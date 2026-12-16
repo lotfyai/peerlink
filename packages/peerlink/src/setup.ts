@@ -51,7 +51,7 @@ function runAnswering(bin: string, args: string[], answer: string, timeout: numb
   });
 }
 
-export const VERSION = "0.2.5";
+export const VERSION = "0.2.6";
 const PKG_NAME = "peerlink-cli";
 /**
  * Oldest Claude Code with everything peerlink relies on: plugin monitors (they wake an idle session),
@@ -100,8 +100,8 @@ export const claudeVersion = () => versionOf(claudeBin());
 export const opencodeVersion = () => versionOf(opencodeBin());
 export const geminiVersion = () => versionOf(geminiBin());
 export const codexVersion = () => versionOf(codexBin());
-const AGENT_VERSION: Record<SetupAgent, () => Promise<string | null>> = { "claude-code": () => claudeVersion(), opencode: () => opencodeVersion(), gemini: () => geminiVersion(), codex: () => codexVersion() };
-const AGENT_MIN: Record<SetupAgent, string> = { "claude-code": MIN_CLAUDE, opencode: MIN_OPENCODE, gemini: MIN_GEMINI, codex: MIN_CODEX };
+export const AGENT_VERSION: Record<SetupAgent, () => Promise<string | null>> = { "claude-code": () => claudeVersion(), opencode: () => opencodeVersion(), gemini: () => geminiVersion(), codex: () => codexVersion() };
+export const AGENT_MIN: Record<SetupAgent, string> = { "claude-code": MIN_CLAUDE, opencode: MIN_OPENCODE, gemini: MIN_GEMINI, codex: MIN_CODEX };
 
 export function managedSettingsPaths(): string[] {
   if (process.env.PEERLINK_MANAGED_SETTINGS) return [process.env.PEERLINK_MANAGED_SETTINGS];
@@ -148,8 +148,18 @@ export interface SetupResult {
   next?: Next;
 }
 
+/**
+ * One spinner for the whole setup (the default screen): each step only changes its words, and the
+ * caller prints one "ready" line at the end. Without it, every step gets its own line.
+ */
+let compactStep: Step | null = null;
+
 /** A step with a spinner in a terminal; nothing off a terminal. */
 async function withStep<T>(label: string, work: (s: Step) => Promise<T>, done: (v: T) => string): Promise<T> {
+  if (compactStep) {
+    compactStep.label(label);
+    return work(compactStep);
+  }
   const s = step(label);
   try {
     const v = await work(s);
@@ -177,11 +187,32 @@ class SetupError extends Error {
  * Install peerlink for the chosen agents. In a terminal each step draws its own line; the caller draws
  * the header, the step counter and the last screen.
  */
-export async function setup(opts: { relay?: string; name?: string; agents: SetupAgent[] }): Promise<SetupResult> {
+/**
+ * The agents setup connects without a question (owner decision, 2026-12-16): Claude Code and Codex,
+ * when installed and new enough. Both change nothing unless the user starts them with peerlink.
+ * OpenCode and Gemini CLI connect globally (every session), so only with --agent.
+ */
+export async function autoAgents(): Promise<{ agents: SetupAgent[]; old: string[] }> {
+  const ids: SetupAgent[] = ["claude-code", "codex"];
+  const versions = await Promise.all(ids.map((a) => AGENT_VERSION[a]()));
+  const agents: SetupAgent[] = [];
+  const old: string[] = [];
+  ids.forEach((a, i) => {
+    const v = versions[i];
+    if (!v) return;
+    if (compareVersions(v, AGENT_MIN[a]) >= 0) agents.push(a);
+    else old.push(`${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${AGENT_MIN[a]} or newer). Run: ${a === "codex" ? "codex update" : "claude update"}`);
+  });
+  return { agents, old };
+}
+
+export async function setup(opts: { relay?: string; name?: string; agents: SetupAgent[]; compact?: Step }): Promise<SetupResult> {
+  compactStep = opts.compact ?? null;
   try {
-    // 1. Agent versions first: nothing is created for an agent that cannot work.
-    for (const a of opts.agents) {
-      const v = await AGENT_VERSION[a]();
+    // 1. Agent versions first (all at the same time): nothing is created for an agent that cannot work.
+    const versions = await Promise.all(opts.agents.map((a) => AGENT_VERSION[a]()));
+    for (const [i, a] of opts.agents.entries()) {
+      const v = versions[i];
       const min = AGENT_MIN[a];
       const update = { "claude-code": "claude update", opencode: "opencode upgrade", gemini: "npm install -g @google/gemini-cli@latest", codex: "codex update" }[a];
       const install = { "claude-code": "https://claude.com/claude-code", opencode: "https://opencode.ai", gemini: "https://github.com/google-gemini/gemini-cli", codex: "https://developers.openai.com/codex" }[a];
@@ -248,8 +279,8 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
     const app = await withStep("Installing peerlink…", () => installApp(VERSION), () => `Installed peerlink ${VERSION}.`);
     // 5. The agents.
     let opencodeCommand: string | null = null;
-    for (const a of opts.agents) {
-      await withStep(
+    const connectOne = async (a: SetupAgent) =>
+      withStep(
         `Connecting ${AGENT_NAMES[a]}…`,
         async () => {
           if (a === "claude-code") {
@@ -281,7 +312,11 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
         },
         () => READY[a],
       );
-    }
+    if (compactStep) {
+      // One loading line: all agents at the same time.
+      compactStep.label(`Connecting ${opts.agents.map((a) => AGENT_NAMES[a]).join(" and ")}…`);
+      await Promise.all(opts.agents.map((a) => connectOne(a)));
+    } else for (const a of opts.agents) await connectOne(a);
     // 6. The `peerlink` command.
     let launcher: string | null = null;
     const startAgent: "claude-code" | "codex" = opts.agents.includes("claude-code") || !opts.agents.includes("codex") ? "claude-code" : "codex";
@@ -303,9 +338,10 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
         : first === "codex"
           ? { command: "codex --no-daemon --profile peerlink", sentence: `Once: choose "Trust all and continue" for peerlink's hooks, then type /exit. After that, always start Codex with: ${launcher && launcherOnPath(launcher) ? "peerlink codex" : `${cmd} codex`} (a plain codex session has no peerlink). ${add}` }
           : { command: first === "opencode" ? "opencode" : "gemini", sentence: add };
+    const codexToo = first === "claude-code" && opts.agents.includes("codex") ? ` Codex, one time only: codex --no-daemon --profile peerlink, choose "Trust all and continue", then /exit; from then on: peerlink codex` : "";
     const line =
       first === "claude-code"
-        ? `Ready. Start Claude Code with: ${next.command}`
+        ? `Ready. Start Claude Code with: ${next.command}.${codexToo}`.replace(/\.$/, "")
         : first === "codex"
           ? `Ready. Once, let Codex trust peerlink's hooks: ${next.command} (choose "Trust all and continue", then /exit). Then always start Codex with: peerlink codex (a plain codex session has no peerlink)`
           : first === "opencode"

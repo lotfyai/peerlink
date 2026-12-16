@@ -5,7 +5,7 @@ import path from "node:path";
 import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgents } from "./install.ts";
-import { AGENT_NAMES, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
+import { AGENT_NAMES, autoAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { wrap, bold, cmd, confirm, dim, green, header, interactive, line, multiSelect, red, step, stepTitle } from "./ui.ts";
 import { LEVELS, writeApproval, readApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import { SessionApp } from "./session-app.ts";
@@ -52,45 +52,38 @@ export async function runSetup(args: string[]): Promise<void> {
   if (agents === false) return;
   if (tty) {
     header();
-    stepTitle(1, 3, "Your coding agents");
+    if (agents) stepTitle(1, 3, "Your coding agents");
+    else line();
   }
+  // No --agent: Claude Code and Codex, with no question (owner decision, 2026-12-16). Both change
+  // nothing unless the user starts them with peerlink. OpenCode and Gemini CLI only with --agent.
+  let compact: ReturnType<typeof step> | undefined;
   if (!agents) {
-    const s = step("Looking for coding agents on this computer…");
-    const found = await detectAgents();
-    const usable = found.filter((a) => a.supported && a.version);
-    if (!usable.length) {
-      const msg = "No supported coding agent was found on this computer.";
-      const fix = "Install Claude Code, Codex, OpenCode or Gemini CLI, then run: npx -y peerlink-cli setup";
+    compact = tty ? step("Getting peerlink ready…") : undefined;
+    const auto = await autoAgents();
+    if (!auto.agents.length) {
+      const msg = auto.old.length ? auto.old.join(". ") : "peerlink found neither Claude Code nor Codex on this computer.";
+      const fix = auto.old.length ? "" : "Install Claude Code or Codex, then run setup again. For OpenCode or Gemini CLI, run: npx -y peerlink-cli setup --agent opencode (or --agent gemini)";
       if (tty) {
-        s.fail(msg);
-        for (const l of wrap(fix)) line(l);
+        compact?.fail(msg);
+        if (fix) {
+          line();
+          for (const l of wrap(fix)) line(l);
+        }
         line();
-      } else process.stdout.write(`${msg} ${fix}\n`);
+      } else process.stdout.write(`${fix ? `${msg} ${fix}` : msg}\n`);
       process.exitCode = 1;
       return;
     }
-    s.done(`Found ${usable.map((a) => `${a.name} ${a.version}`).join(", ")}.`);
-    if (tty && usable.length > 1) {
-      line();
-      line("Which coding agent do you use?");
-      line();
-      agents = (await multiSelect(
-        found.map((a) => ({
-          id: a.id,
-          label: a.name,
-          hint: !a.supported ? a.works : !a.version ? "not installed" : a.works,
-          // Nothing is on at the start: peerlink connects only what the user chooses.
-          checked: false,
-          disabled: !a.supported || !a.version,
-        })),
-      )) as SetupAgent[];
-    } else agents = [usable.find((a) => a.id === "claude-code")?.id ?? usable[0]!.id] as SetupAgent[];
+    agents = auto.agents;
   }
   // Claude Code first: its `peerlink` command is the next step on the last screen.
   agents.sort((a, b) => AGENT_IDS.indexOf(a) - AGENT_IDS.indexOf(b));
-  if (tty && agentsFlag(args)) line(`${green("✓")} Using ${agents.map((a) => AGENT_NAMES[a]).join(", ")}.`);
-  if (tty) stepTitle(2, 3, "Setting up");
-  const r = await setup({ relay: flag(args, "relay"), name: flag(args, "name"), agents });
+  if (tty && !compact) {
+    line(`${green("✓")} Using ${agents.map((a) => AGENT_NAMES[a]).join(", ")}.`);
+    stepTitle(2, 3, "Setting up");
+  }
+  const r = await setup({ relay: flag(args, "relay"), name: flag(args, "name"), agents, compact });
   if (!r.ok) {
     if (tty) {
       if (!r.shown) wrap(r.line.replace(` ${r.fix ?? ""}`, ""), 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
@@ -105,14 +98,35 @@ export async function runSetup(args: string[]): Promise<void> {
     process.stdout.write(`${r.line}\n`);
     return;
   }
-  stepTitle(3, 3, "Done. peerlink is ready.");
+  if (compact) compact.done(`peerlink is ready for ${agents.map((a) => AGENT_NAMES[a]).join(" and ")}.`);
+  else stepTitle(3, 3, "Done. peerlink is ready.");
   line();
-  const firstAgent = agents.includes("claude-code") ? "claude-code" : agents.includes("codex") ? "codex" : agents[0]!;
-  line(firstAgent === "claude-code" || firstAgent === "codex" ? `Start ${AGENT_NAMES[firstAgent]} with peerlink:` : `Start ${AGENT_NAMES[firstAgent]} as usual:`);
-  line();
-  line(`  ${cmd(r.next!.command)}`);
-  line();
-  for (const l of wrap(r.next!.sentence)) line(l);
+  const add = "Then type: add <name> to invite someone, or accept <link> if you got an invite link.";
+  if (agents.includes("claude-code")) {
+    line("Start Claude Code with peerlink:");
+    line();
+    line(`  ${cmd(r.next!.command.startsWith("codex") ? "peerlink" : r.next!.command)}`);
+    line();
+  }
+  if (agents.includes("codex")) {
+    // Codex trusts a hook only after the user says so once; until then peerlink cannot guard Codex.
+    line(agents.includes("claude-code") ? "Codex, one time only:" : "Start Codex with peerlink (one time only, first):");
+    line(`  1. Run: ${cmd("codex --no-daemon --profile peerlink")}`);
+    line(`  2. Choose "Trust all and continue", then type /exit.`);
+    line(`  3. From then on, start Codex with: ${cmd("peerlink codex")}`);
+    line();
+  }
+  if (!agents.includes("claude-code") && !agents.includes("codex")) {
+    line(`Start ${AGENT_NAMES[agents[0]!]} as usual:`);
+    line();
+    line(`  ${cmd(r.next!.command)}`);
+    line();
+  }
+  for (const l of wrap(add)) line(l);
+  if (compact) {
+    line();
+    for (const l of wrap("Using OpenCode or Gemini CLI? Run: npx -y peerlink-cli setup --agent opencode (or --agent gemini)")) line(dim(l));
+  }
   line();
 }
 

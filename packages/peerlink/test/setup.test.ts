@@ -72,6 +72,9 @@ const envFor = (name: string, extra: Record<string, string> = {}) => ({
   PEERLINK_CLAUDE_BIN: path.join(fakeBin, "claude"),
   PEERLINK_MANAGED_SETTINGS: path.join(tmp, name, "managed-settings.json"),
   PEERLINK_CLAUDE_SETTINGS: path.join(tmp, name, "claude-settings.json"),
+  // Setup finds Codex by itself now: tests never see the machine's real Codex or ~/.codex.
+  PEERLINK_CODEX_BIN: path.join(tmp, name, "no-codex"),
+  CODEX_HOME: path.join(tmp, name, "codex-home"),
   PATH: `${path.join(tmp, name, "bin")}:${fakeBin}:${process.env.PATH}`,
   ...extra,
 });
