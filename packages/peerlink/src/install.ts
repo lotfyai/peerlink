@@ -240,18 +240,24 @@ export async function installApp(version: string): Promise<string> {
     await fs.writeFile(path.join(plugin, ".mcp.json"), `${JSON.stringify({ mcpServers: { peerlink: { command: node, args: [cli, "serve"] } } }, null, 2)}\n`);
     // Hooks and the monitor run with this Node.js, not whatever `node` a session's PATH has.
     const hooksFile = path.join(plugin, "hooks", "hooks.json");
-    const hooks = JSON.parse(await fs.readFile(hooksFile, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
+    const hooks = JSON.parse(await fs.readFile(hooksFile, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string; args?: string[] }> }>> };
     for (const list of Object.values(hooks.hooks)) for (const m of list) for (const h of m.hooks) if (h.command === "node") h.command = node;
+    // Windows has no sh: there the guard runs in Node from its first step (a failing hook blocks every tool).
+    if (process.platform === "win32")
+      for (const m of hooks.hooks.PreToolUse ?? []) for (const h of m.hooks) if (h.command === "sh") [h.command, h.args] = [node, (h.args ?? []).map((a) => a.replace(/guard\.sh$/, "guard.mjs"))];
     await fs.writeFile(hooksFile, `${JSON.stringify(hooks, null, 2)}\n`);
     const manifestFile = path.join(plugin, ".claude-plugin", "plugin.json");
     const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as { version?: string; experimental?: { monitors?: Array<{ command: string }> } };
     manifest.version = version;
     const sh = (v: string) => `'${v.replace(/'/g, "'\\''")}'`;
     for (const m of manifest.experimental?.monitors ?? []) m.command = m.command.replace(/^node /, `${sh(node)} `);
+    // Windows has no sh: there the monitor stays the Node one.
+    if (process.platform === "win32") for (const m of manifest.experimental?.monitors ?? []) m.command = m.command.replace(/^sh "(.*)monitor\.sh"$/, `${sh(node)} "$1monitor.mjs"`);
     await fs.writeFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
     // The status line of sessions started with peerlink: the user's own status line, then who can reach
     // this session ("status-line" runs the user's own command first and adds peerlink's part).
-    const statusLine = { type: "command", command: `${sh(node)} ${sh(cli)} status-line`, padding: 0 };
+    // A small script with Node's own modules only: Claude Code runs it on almost every update.
+    const statusLine = { type: "command", command: `${sh(node)} ${sh(path.join(dst, "claude-plugin", "hooks", "status-line.mjs"))}`, padding: 0 };
     await fs.writeFile(path.join(tmp, "claude-settings.json"), `${JSON.stringify({ permissions: { allow: allowRules() }, statusLine }, null, 2)}\n`);
   }
   // The Gemini CLI extension (this folder) runs this copy too.

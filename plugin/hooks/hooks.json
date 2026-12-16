@@ -37,9 +37,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
+            "command": "sh",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"
+              "${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh"
             ],
             "timeout": 5,
             "onFailure": "block"

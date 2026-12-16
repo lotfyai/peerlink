@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+// peerlink's part of Claude Code's status line (sessions started with peerlink). Claude Code runs it on
+// almost every update, so it is small: Node's own modules only (no peerlink program, no crypto). It runs
+// the user's own status line first, then adds who can reach this session and the last message.
+import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
+const readJson = (f) => {
+  try {
+    return JSON.parse(readFileSync(f, "utf8"));
+  } catch {
+    return null;
+  }
+};
+const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 20);
+const WORDS = { sent: "sent", delivered: "delivered", queued: "queued", waiting_open: "waiting", started: "reading", waiting_approval: "waiting for approval", done: "done", replied: "replied", refused: "refused", closed: "closed", lost: "lost", expired: "expired", failed: "failed" };
+
+async function readStdin() {
+  if (process.stdin.isTTY) return "";
+  return new Promise((resolve) => {
+    let buf = "";
+    process.stdin.on("data", (d) => (buf += d));
+    process.stdin.on("end", () => resolve(buf));
+    setTimeout(() => resolve(buf), 500);
+  });
+}
+
+export async function main() {
+  const input = await readStdin();
+  let info = {};
+  try {
+    info = JSON.parse(input);
+  } catch {
+    /* no input */
+  }
+  // 1. The user's own status line, if they have one (never peerlink's own: no loop).
+  let own = "";
+  try {
+    const cfg = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+    const s = readJson(path.join(cfg, "settings.json"));
+    const c = s?.statusLine?.type === "command" && typeof s.statusLine.command === "string" ? s.statusLine.command : "";
+    if (c && !c.includes("status-line")) own = execSync(c, { input, encoding: "utf8", timeout: 2000, stdio: ["pipe", "pipe", "ignore"] }).split("\n")[0].trimEnd();
+  } catch {
+    /* their command failed: peerlink's part only */
+  }
+  // 2. Who can reach this session (its project folder's shares).
+  let part = "not shared";
+  const dir = info.workspace?.project_dir || info.workspace?.current_dir || info.cwd || process.cwd();
+  const ep = readJson(path.join(home(), "endpoints.json"))?.byDir?.[path.resolve(dir)];
+  const contacts = readJson(path.join(home(), "contacts.json"))?.contacts ?? [];
+  const names = (ep?.shares ?? []).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code));
+  if (names.length) part = `shared with ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` +${names.length - 3}` : ""}`;
+  // 3. The last message from this computer and its state, while it is recent (one hour).
+  const o = readJson(path.join(home(), "state.json"))?.outgoing?.at(-1);
+  const e = o ? (o.timeline ?? [{ state: "sent", at: o.sent_at }]).at(-1) : null;
+  if (o && e && Date.now() - e.at < 3_600_000) {
+    const mins = Math.max(0, Math.round((Date.now() - e.at) / 60_000));
+    part += ` · ${clean(o.name)} ${WORDS[e.state] ?? e.state} ${mins < 1 ? "now" : `${mins}m ago`}`;
+  }
+  process.stdout.write(`${own ? `${own} · ` : ""}peerlink: ${part}\n`);
+}
+
+// Run directly (Claude Code's statusLine command), not when imported by the peerlink command line.
+if (process.argv[1] && path.basename(process.argv[1]) === "status-line.mjs") await main();

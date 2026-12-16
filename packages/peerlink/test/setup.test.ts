@@ -93,7 +93,8 @@ describe("one-command setup (Claude Code)", () => {
     const mcp = JSON.parse(await fs.readFile(path.join(app, "claude-plugin", ".mcp.json"), "utf8"));
     expect(mcp.mcpServers.peerlink).toEqual({ command: process.execPath, args: [path.join(app, "dist", "cli.js"), "serve"] });
     const manifest = JSON.parse(await fs.readFile(path.join(app, "claude-plugin", ".claude-plugin", "plugin.json"), "utf8"));
-    expect(manifest.experimental.monitors).toEqual([{ name: "peerlink", command: `'${process.execPath}' "\${CLAUDE_PLUGIN_ROOT}/hooks/monitor.mjs"`, description: "peerlink inbox" }]);
+    // The monitor is a tail of one file (monitor.sh; the Node monitor is its fallback and the Windows one).
+    expect(manifest.experimental.monitors).toEqual([{ name: "peerlink", command: 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/monitor.sh"', description: "peerlink inbox" }]);
     const hooks = await fs.readFile(path.join(app, "claude-plugin", "hooks", "hooks.json"), "utf8");
     expect(hooks).not.toContain('"command": "node"');
     expect(JSON.parse(await fs.readFile(path.join(app, "claude-settings.json"), "utf8")).permissions.allow).toContain("mcp__plugin_peerlink_peerlink__command");

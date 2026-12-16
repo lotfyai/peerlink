@@ -227,53 +227,9 @@ async function stats(): Promise<void> {
  * a status line must always print something quickly.
  */
 async function statusLine(): Promise<void> {
-  const input = await new Promise<string>((resolve) => {
-    let buf = "";
-    if (process.stdin.isTTY) return resolve("");
-    process.stdin.on("data", (d) => (buf += d));
-    process.stdin.on("end", () => resolve(buf));
-    setTimeout(() => resolve(buf), 500);
-  });
-  let info: { workspace?: { project_dir?: string; current_dir?: string }; cwd?: string } = {};
-  try {
-    info = JSON.parse(input) as typeof info;
-  } catch {
-    /* no input */
-  }
-  // 1. The user's own status line, if they have one.
-  let own = "";
-  try {
-    const cfg = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-    const s = JSON.parse(readFileSync(path.join(cfg, "settings.json"), "utf8")) as { statusLine?: { type?: string; command?: string } };
-    const c = s.statusLine?.type === "command" && typeof s.statusLine.command === "string" ? s.statusLine.command : "";
-    if (c && !c.includes("status-line")) own = execSync(c, { input, encoding: "utf8", timeout: 2000, stdio: ["pipe", "pipe", "ignore"] }).split("\n")[0]!.trimEnd();
-  } catch {
-    /* their command failed: show peerlink's part only */
-  }
-  // 2. Who can reach this session (its project folder's shares).
-  let part = "";
-  try {
-    const dir = info.workspace?.project_dir || info.workspace?.current_dir || info.cwd || process.cwd();
-    const ep = (JSON.parse(readFileSync(path.join(peerlinkHome(), "endpoints.json"), "utf8")) as { byDir?: Record<string, { shares?: string[] }> }).byDir?.[path.resolve(dir)];
-    const contacts = await loadContacts();
-    const names = (ep?.shares ?? []).map((code) => contacts.find((c) => c.code === code)?.name ?? code).map((n) => n.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 20));
-    part = names.length ? `shared with ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` +${names.length - 3}` : ""}` : "not shared";
-  } catch {
-    part = "not shared";
-  }
-  // 3. The last message from this machine and its state, while it is recent (one hour).
-  try {
-    const o = (await loadState()).outgoing?.at(-1);
-    const e = o ? (o.timeline ?? [{ state: "sent", at: o.sent_at }]).at(-1)! : null;
-    if (o && e && Date.now() - e.at < 3_600_000) {
-      const mins = Math.max(0, Math.round((Date.now() - e.at) / 60_000));
-      const word = ({ sent: "sent", delivered: "delivered", queued: "queued", waiting_open: "waiting", started: "reading", waiting_approval: "waiting for approval", done: "done", replied: "replied", refused: "refused", closed: "closed", lost: "lost", expired: "expired", failed: "failed" } as Record<string, string>)[e.state] ?? e.state;
-      part += ` · ${o.name.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 20)} ${word} ${mins < 1 ? "now" : `${mins}m ago`}`;
-    }
-  } catch {
-    /* no state */
-  }
-  process.stdout.write(`${own ? `${own} · ` : ""}peerlink: ${part}\n`);
+  // One implementation: the small script that Claude Code's statusLine runs directly (no peerlink program).
+  const { main } = await import("../../../plugin/hooks/status-line.mjs");
+  await main();
 }
 
 /** peerlink level [ask|trusted|auto] [--contact X | --hook Y] [--clear] */

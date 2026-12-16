@@ -13,7 +13,8 @@ function sourceOfMeta(meta: Record<string, string>): Source {
 import { HookBridge, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
 import { projectDir } from "./session-name.ts";
 import { promisify } from "node:util";
@@ -155,12 +156,57 @@ export class SessionApp extends PeerApp {
         });
       });
     }
+    // Claude Code: the file monitor (a tail of one file) when it runs; else the Node monitor's socket.
+    const f = this.fileMonitor();
+    if (f) {
+      try {
+        appendFileSync(f, `${line.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 300)}\n`);
+        return true;
+      } catch (e) {
+        this.log(`monitor file not written: ${(e as Error).message}`);
+      }
+    }
     return this.bridge?.isAttached ? (await this.bridge.inject(line, {})).ok : false;
+  }
+
+  /** Claude Code session ids this helper heard of (hooks, its own environment): the monitor file is named by one. */
+  private claudeSessionIds: string[] = process.env.CLAUDE_CODE_SESSION_ID && /^[A-Za-z0-9_-]{1,100}$/.test(process.env.CLAUDE_CODE_SESSION_ID) ? [process.env.CLAUDE_CODE_SESSION_ID] : [];
+
+  /** The file of this session's running file monitor (run/monitor-<session id>.log), or null. */
+  private fileMonitor(): string | null {
+    const dir = path.join(peerlinkHome(), "run");
+    for (const id of this.claudeSessionIds) {
+      try {
+        const pid = Number(readFileSync(path.join(dir, `monitor-${id}.pid`), "utf8").trim());
+        if (Number.isInteger(pid) && pid > 1) {
+          process.kill(pid, 0);
+          return path.join(dir, `monitor-${id}.log`);
+        }
+      } catch {
+        /* no file, or that monitor is gone */
+      }
+    }
+    return null;
+  }
+
+  /** A file monitor that starts later: noticed within 5 seconds (then held messages are announced). */
+  private watchFileMonitor(): void {
+    let had = false;
+    const t = setInterval(() => {
+      const now = this.fileMonitor() !== null;
+      if (now && !had) {
+        this.monitorSeen = true;
+        this.monitorNoticeShown = false;
+        void this.announceHeld();
+      }
+      had = now;
+    }, 5000);
+    t.unref();
   }
 
   /** A short line can reach the session now. */
   private async canAnnounce(): Promise<boolean> {
-    return (await this.agentKind) === "codex" ? this.codexThread !== null : (this.bridge?.isAttached ?? false);
+    return (await this.agentKind) === "codex" ? this.codexThread !== null : this.fileMonitor() !== null || (this.bridge?.isAttached ?? false);
   }
 
   /** The "peerlink inbox" monitor connected once in this session (Claude Code, monitor mode). */
@@ -169,7 +215,7 @@ export class SessionApp extends PeerApp {
 
   /** The monitor connected before and is gone now: new messages cannot wake this session. */
   get monitorStopped(): boolean {
-    return this.monitorSeen && !this.channelOn && !(this.bridge?.isAttached ?? false);
+    return this.monitorSeen && !this.channelOn && !(this.bridge?.isAttached ?? false) && this.fileMonitor() === null;
   }
 
   /** The words for a stopped monitor (shown only then). */
@@ -435,16 +481,18 @@ export class SessionApp extends PeerApp {
       return null;
     });
     this.ancestors = reg?.ancestors ?? [process.ppid];
+    if (this.bridge) this.watchFileMonitor();
     // PEERLINK_DELIVERY=channel: channel tags even without the flag on the command line (tests, MCP clients
     // that read channel notifications); =monitor: the monitor line even with the flag.
     const forced = process.env.PEERLINK_DELIVERY;
     // PEERLINK_TEST_CLAUDE_ARGS: tests only (the test runner is not Claude Code).
     const args = process.env.VITEST && process.env.PEERLINK_TEST_CLAUDE_ARGS !== undefined ? process.env.PEERLINK_TEST_CLAUDE_ARGS : await claudeArgs(this.ancestors);
     this.printMode = args !== null && PRINT_FLAG.test(` ${args}`);
+    this.claudeCommandLine = args;
     this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
     // Channel mode found late: messages that arrived while connecting go in now.
     if (this.channelOn) void this.flushHeld();
-    this.selfIssues = await selfCheck(this.ancestors, this.clientVersion());
+    this.selfIssues = await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine);
     for (const i of this.selfIssues) this.log(`self-check: ${i}`);
     // Also as a system notice. "Cannot receive" means the channel is not registered, so Claude Code
     // would drop that notice: the SessionStart hook and the next tool result tell the user instead.
@@ -498,7 +546,7 @@ export class SessionApp extends PeerApp {
   async doctorTool(): Promise<Record<string, unknown>> {
     const agent = await this.agentKind;
     const info = ADAPTERS[agent];
-    const issues = await selfCheck(this.ancestors, this.clientVersion());
+    const issues = await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine);
     if (agent === "opencode" && !this.bridge?.isAttached) issues.push("The peerlink OpenCode plugin is not connected, so messages wait. Run: peerlink setup --agent opencode, then restart OpenCode.");
     const pushed = await this.push("peerlink doctor: this is a test event. If you can read it, tell the user in one sentence: peerlink delivery works.", {
       kind: "system",
@@ -551,6 +599,9 @@ export class SessionApp extends PeerApp {
   taintTurn(from: string, hook: string | null, source: Source): void {
     // OpenCode's guard runs in its plugin, which keeps its own turn state: tell it too.
     this.bridge?.tellTaint(oneLine(from), hook);
+    // Claude Code's guard starts with a shell check of this file (no Node process in normal turns):
+    // write it now, before the message text can reach the model.
+    this.writeTaintFile(oneLine(from), hook);
     if (!this.turn.tainted) {
       // Pushed into a running turn: that turn may have read files already.
       this.turn = { tainted: true, from: oneLine(from), exposed: this.status === "busy", asked: new Set(), hook, sources: [source] };
@@ -602,11 +653,31 @@ export class SessionApp extends PeerApp {
     return this.turnInfo();
   }
 
+  /** Claude Code's process id (the SessionStart hook names it); the guard's taint file is named by it. */
+  private claudePid: number | null = null;
+
+  /** The guard file for this turn (the same format as the hooks' writeTaint). Best effort, synchronous. */
+  private writeTaintFile(from: string, hook: string | null): void {
+    const pid = this.claudePid ?? (process.ppid > 1 ? process.ppid : null);
+    if (!pid) return;
+    try {
+      const dir = path.join(peerlinkHome(), "run");
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const t = { tainted: true, from, exposed: this.status === "busy", hook, level: this.turnLevel(), since: Date.now() };
+      writeFileSync(path.join(dir, `taint-${pid}.json`), JSON.stringify(t), { mode: 0o600 });
+    } catch (e) {
+      this.log(`taint file not written: ${(e as Error).message}`);
+    }
+  }
+
   /** A question the user saw ("Send it?", "Invite Sara?"): a typed yes/no answers it on the fast path. */
   private hookQuestion: { id: string; at: number } | null = null;
 
   /** Claude Code runs this session without a screen (claude -p): its prompts are not typed by a person. */
   private printMode = false;
+
+  /** Claude Code's command line, read once at start (each read starts several ps processes). */
+  private claudeCommandLine: string | null | undefined = undefined;
 
   /** A tool result that asks the user (model path): a typed yes/no may answer it on the fast path. */
   noteQuestion(v: unknown): void {
@@ -733,15 +804,21 @@ export class SessionApp extends PeerApp {
   onHookSignal(s: HookSignal): unknown {
     this.hookSeen = true;
     // Codex: the hooks name this session's thread; once it is known, waiting messages are announced.
+    // Claude Code's session id (it changes after /clear): the file monitor is named by one of them.
+    if (typeof s.session_id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(s.session_id) && this.claudeSessionIds[0] !== s.session_id)
+      this.claudeSessionIds = [s.session_id, ...this.claudeSessionIds.filter((x) => x !== s.session_id)].slice(0, 5);
     if (this.agentNow === "codex" && typeof s.session_id === "string" && s.session_id && s.session_id !== this.codexThread) {
       this.codexThread = s.session_id;
       this.log(`codex thread ${s.session_id}`);
       void this.announceHeld();
     }
     switch (s.event) {
-      case "SessionStart":
+      case "SessionStart": {
         this.setStatus("idle");
+        const cp = Number((s as { claude_pid?: unknown }).claude_pid);
+        if (Number.isInteger(cp) && cp > 1) this.claudePid = cp;
         break;
+      }
       case "Busy":
         // Work goes on after a permission answer (OpenCode plugin).
         this.setStatus("busy");
@@ -1165,10 +1242,10 @@ async function claudeArgs(ancestors: number[]): Promise<string | null> {
 }
 
 /** Startup self-check: Claude Code version, non-interactive mode, and (channel mode only) organization policy. */
-export async function selfCheck(ancestors: number[], clientVersion: string | null): Promise<string[]> {
+export async function selfCheck(ancestors: number[], clientVersion: string | null, known?: string | null): Promise<string[]> {
   const issues: string[] = [];
   if (clientVersion && compareVersions(clientVersion, MIN_CLAUDE) < 0) issues.push(`Claude Code ${clientVersion} is too old for peerlink. Run: claude update`);
-  const args = await claudeArgs(ancestors);
+  const args = known !== undefined ? known : await claudeArgs(ancestors);
   if (args !== null && PRINT_FLAG.test(` ${args}`)) issues.push("This session is non-interactive (-p), so peerlink cannot bring messages into it. Start an interactive session with: peerlink");
   if (args !== null && CHANNEL_FLAG.test(args) && (await orgBlocksChannels())) issues.push("Your organization turns Claude Code channels off. Start peerlink without the channel option: peerlink");
   return issues;

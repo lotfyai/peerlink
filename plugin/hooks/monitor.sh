@@ -1,0 +1,20 @@
+#!/bin/sh
+# peerlink's plugin monitor (plugin.json > experimental.monitors). Claude Code runs it for the whole
+# session and turns every line it prints into an event that wakes the session. It prints only the short
+# lines that this session's peerlink helper appends to one file ("peerlink: new message from Sara ..."),
+# never message text. A plain tail (1-2 MB) instead of a Node process. No session id: the Node monitor.
+here=$(dirname "$0")
+id="${CLAUDE_CODE_SESSION_ID:-}"
+case "$id" in
+  "" | *[!A-Za-z0-9_-]*)
+    n=$(sed -n 's/.*"command": *"\([^"]*\)".*/\1/p' "$here/../.mcp.json" 2>/dev/null | head -n 1)
+    [ -n "$n" ] && [ -x "$n" ] || n=node
+    exec "$n" "$here/monitor.mjs" ;;
+esac
+dir="${PEERLINK_HOME:-$HOME/.peerlink}/run"
+mkdir -p "$dir" 2>/dev/null && chmod 700 "$dir" 2>/dev/null
+f="$dir/monitor-$id.log"
+: >> "$f" && chmod 600 "$f" 2>/dev/null
+# The helper writes to this file only while this process lives (exec keeps the process id).
+printf '%s\n' "$$" > "$dir/monitor-$id.pid"
+exec tail -n0 -F "$f" 2>/dev/null

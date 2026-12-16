@@ -2,7 +2,7 @@
 // Plugin hook: tell this session's peerlink helper what Claude is doing.
 // Usage (from hooks.json): node signal.mjs <SessionStart|UserPromptSubmit|Stop|Notification|SessionEnd>
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { channelTags, clearTaint, findHelper, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, signal, userTyped, writeTaint } from "./lib.mjs";
+import { channelTags, claudePid, clearTaint, findHelper, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, signal, userTyped, writeTaint } from "./lib.mjs";
 
 const event = process.argv[2];
 
@@ -15,7 +15,8 @@ async function main() {
   const base = { event, session_id: input.session_id };
   switch (event) {
     case "SessionStart": {
-      await signal(helper, { ...base, source: input.source });
+      // The helper writes the guard's taint file under Claude Code's process id: tell it the id.
+      await signal(helper, { ...base, source: input.source, claude_pid: claudePid() });
       // Shown to the user once, at the start of a session started with peerlink.
       // The model gets a short note (the user does not see it): plain peerlink phrases go to the command tool.
       const forms =

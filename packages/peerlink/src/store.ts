@@ -243,6 +243,9 @@ export async function updateState(fn: (s: StateFile) => void): Promise<StateFile
     const now = Date.now();
     for (const sess of Object.values(s.sessions)) {
       for (const [id, t] of Object.entries(sess.seen)) if (now - t > SEEN_MS) delete sess.seen[id];
+      // At most the newest 2,000 ids (receipts too): the file is rewritten on every message.
+      const seen = Object.entries(sess.seen);
+      if (seen.length > 2000) sess.seen = Object.fromEntries(seen.sort((a, b) => b[1] - a[1]).slice(0, 2000));
       const inbox = Object.entries(sess.inbox).filter(([, e]) => now - e.received_at < WEEK);
       inbox.sort((a, b) => b[1].received_at - a[1].received_at);
       sess.inbox = Object.fromEntries(inbox.slice(0, 500));

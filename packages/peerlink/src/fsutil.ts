@@ -81,7 +81,8 @@ export async function updateJson<T>(name: string, empty: () => T, fn: (v: T) => 
     const file = homeFile(`${name}.json`);
     const cur = (await readJson<T>(file)) ?? empty();
     const next = (fn(cur) ?? cur) as T;
-    await writeFileAtomic(file, JSON.stringify(next, null, 2));
+    // state.json is rewritten on every message: compact. Other files stay readable.
+    await writeFileAtomic(file, name === "state" ? JSON.stringify(next) : JSON.stringify(next, null, 2));
     return next;
   });
 }
