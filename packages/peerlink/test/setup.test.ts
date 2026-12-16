@@ -231,6 +231,20 @@ describe("broken setups print exactly one sentence with the real cause and the f
     expect(r.out).toBe("The peerlink server (127.0.0.1:9) cannot be reached. This address comes from --relay: check it, or run setup without it: npx peerlink-cli setup\n");
   });
 
+  it("too many sign-ups from one network today: the real cause and a fix that works (not 'wait a minute')", async () => {
+    const strict = await startRelay({ limits: { newCodesPerIpDay: 0 } });
+    try {
+      const r = await cli(["setup", "--relay", strict.url], envFor("u5"));
+      expect(r.code).toBe(1);
+      const host = new URL(strict.url).host;
+      expect(r.out).toBe(
+        `The peerlink server (${host}) refused the sign-up: 0 people already signed up from this network today, the most for one day. Run setup again tomorrow, or from another network (for example a phone hotspot).\n`,
+      );
+    } finally {
+      await strict.dispose();
+    }
+  });
+
   it("the default relay is the public one; with no default and no --relay, setup says what to do", async () => {
     expect(DEFAULT_RELAY).toBe("https://relay.peerlink-cli.com");
     const r = await cli(["setup"], envFor("u4", { PEERLINK_DEFAULT_RELAY: "" }));

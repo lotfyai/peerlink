@@ -203,7 +203,14 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
                 : "Check the internet connection, then run: npx peerlink-cli setup",
             );
           }
-          throw new SetupError(`The peerlink server (${host}) refused the sign-up: ${m}`, "Wait a minute, then run setup again.");
+          const perDay = /max (\d+) new codes per network per day/i.exec(m);
+          if (perDay)
+            throw new SetupError(
+              `The peerlink server (${host}) refused the sign-up: ${perDay[1]} people already signed up from this network today, the most for one day.`,
+              "Run setup again tomorrow, or from another network (for example a phone hotspot).",
+            );
+          if (/proof of work|pow/i.test(m)) throw new SetupError(`The peerlink server (${host}) refused the sign-up check.`, "Run setup again: npx peerlink-cli setup");
+          throw new SetupError(`The peerlink server (${host}) refused the sign-up: ${m}`, "Wait a minute, then run setup again: npx peerlink-cli setup");
         }
         await updateState((s) => {
           s.relays[identity.relay!] = { registered_at: Date.now() };
