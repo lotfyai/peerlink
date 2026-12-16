@@ -8,6 +8,59 @@ import type { SessionApp } from "./session-app.ts";
 import { RelayCallError } from "./relay-client.ts";
 import { DEFAULT_GITHUB_INSTRUCTION, createHook, githubRepo, listHooks, revokeHook, rotateHook } from "./hooks.ts";
 import { runCommand } from "./command.ts";
+import { endpointById } from "./endpoints.ts";
+import { loadContacts, loadState } from "./store.ts";
+
+/** Who can reach this session, and the last message: the words of peerlink's status bar. */
+export async function reachText(a: SessionApp): Promise<{ shared: string[]; linked: string[]; last: string | null }> {
+  const clean = (x: string) => x.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 20);
+  const ep = await endpointById(a.session);
+  const contacts = await loadContacts();
+  const st = await loadState();
+  const shared = (ep?.shares ?? []).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code));
+  const linked = (st.links ?? []).filter((l) => l.from === a.session).map((l) => clean(l.name));
+  const o = st.outgoing?.at(-1);
+  const e = o ? (o.timeline ?? [{ state: "sent" as const, at: o.sent_at }]).at(-1)! : null;
+  let last: string | null = null;
+  if (o && e && Date.now() - e.at < 3_600_000) {
+    const mins = Math.max(0, Math.round((Date.now() - e.at) / 60_000));
+    const word = ({ started: "reading", waiting_open: "waiting", waiting_approval: "waiting for approval" } as Record<string, string>)[e.state] ?? e.state;
+    last = `${clean(o.name)} ${word} ${mins < 1 ? "now" : `${mins}m ago`}`;
+  }
+  return { shared, linked, last };
+}
+
+/**
+ * Codex's footer (its status line provider, read about once a second): a small UI tree. It never fails:
+ * an error would stop Codex's footer until the user picks it again.
+ */
+let barCache: { at: number; text: string } | null = null;
+async function codexStatusBar(a: SessionApp, snapshot: unknown): Promise<string> {
+  if (barCache && Date.now() - barCache.at < 900) return barCache.text;
+  const text = (children: string[], color: string) => ({ type: "text", props: { color }, children });
+  const nodes: unknown[] = [text(["peerlink"], "accent")];
+  try {
+    const r = await reachText(a);
+    const list = (xs: string[]) => `${xs.slice(0, 3).join(", ")}${xs.length > 3 ? ` +${xs.length - 3}` : ""}`;
+    const reach = [r.shared.length ? `shared with ${list(r.shared)}` : "", r.linked.length ? `linked with ${list(r.linked)}` : ""].filter(Boolean).join(" · ");
+    // The dot carries the color: peerlink's Azure when someone can reach this session, dim when not.
+    if (reach) nodes.push(text(["●"], "#1D7CF2"), { type: "text", props: {}, children: [reach] });
+    else nodes.push(text(["● not shared"], "status-metadata"));
+    if (r.last) nodes.push(text([r.last], "status-metadata"));
+    // peerlink's footer replaces Codex's own one: keep the model name when Codex gives it.
+    const model = (snapshot as { thread?: { model?: unknown } } | null)?.thread?.model;
+    const name = typeof model === "string" ? model : typeof (model as { slug?: unknown })?.slug === "string" ? (model as { slug: string }).slug : null;
+    if (name) nodes.push(text([name.slice(0, 40)], "status-metadata"));
+  } catch {
+    /* the name alone */
+  }
+  const out = JSON.stringify({ type: "row", props: { gap: 1 }, children: nodes });
+  barCache = { at: Date.now(), text: out };
+  return out;
+}
+
+/** The resource Codex reads for its footer (named by the status_bar tool). */
+export const STATUS_BAR_URI = "ui://peerlink/status";
 
 export const SERVER_NAME = "peerlink";
 export const VERSION = "0.2.6";
@@ -363,6 +416,24 @@ export function createServer(getApp: () => SessionApp): McpServer {
     },
     wrap((a: { id?: string; from?: string }) => app().readHeld(a.from, a.id)),
   );
+
+  // Codex: peerlink's status bar in Codex's footer ([tui] status_line_provider in peerlink's profile).
+  mcp.registerTool(
+    "status_bar",
+    {
+      title: "peerlink",
+      description: "Who can reach this session (the status bar the user sees). Rarely needed in a conversation.",
+      inputSchema: {},
+      _meta: { "openai/ui": { entrypoints: [{ type: "statusline", resourceUri: STATUS_BAR_URI }] } },
+    },
+    wrap(async () => {
+      const r = await reachText(app());
+      return { say: r.shared.length || r.linked.length ? `This session is ${[r.shared.length ? `shared with ${r.shared.join(", ")}` : "", r.linked.length ? `linked with ${r.linked.join(", ")}` : ""].filter(Boolean).join(" and ")}.` : "This session is not shared." };
+    }),
+  );
+  mcp.registerResource("peerlink status bar", STATUS_BAR_URI, { mimeType: "application/json" }, async (uri, extra) => ({
+    contents: [{ uri: uri.href, mimeType: "application/json", text: await codexStatusBar(app(), (extra?._meta as Record<string, unknown> | undefined)?.["com.openai/codex-statusline-state"] ?? null) }],
+  }));
 
   mcp.registerTool(
     "doctor",

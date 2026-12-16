@@ -106,7 +106,20 @@ describe("the status line is a small script", () => {
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
     });
-    expect(none.trim()).toBe("peerlink · not shared");
+    expect(none.trim()).toBe("peerlink ● not shared");
+    // With colors: the dot is peerlink's Azure (#1D7CF2) when shared.
+    const colored = await new Promise<string>((resolve) => {
+      const env2 = { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), TERM: "xterm-256color" } as Record<string, string>;
+      delete env2.NO_COLOR;
+      void fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", shares: ["pl-AAAA-AAAA"] } } })).then(() => {
+        const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: env2 });
+        let o = "";
+        c.stdout.on("data", (d) => (o += d));
+        c.on("close", () => resolve(o));
+        c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
+      });
+    });
+    expect(colored).toContain("\x1b[38;2;29;124;242m●\x1b[39m shared with Ali");
   });
 });
 
@@ -138,6 +151,15 @@ describe("the helper writes the guard's taint file before peer text reaches the 
     // Session start tells who can reach the session (the hook shows it: a shared session is never forgotten).
     const reach = await sara.signal({ event: "SessionStart", source: "resume", claude_pid: 777001 });
     expect(reach).toEqual({ shared_with: [], linked_with: [] }); // this test session uses a fixed name, not a shared folder session
+    // Codex's footer: the status_bar tool names a ui:// resource; reading it gives a small UI tree.
+    const tools = (await (sara as unknown as { client: { listTools(): Promise<{ tools: Array<{ name: string; _meta?: Record<string, unknown> }> }> } }).client.listTools()).tools;
+    expect(tools.find((t) => t.name === "status_bar")?._meta?.["openai/ui"]).toEqual({ entrypoints: [{ type: "statusline", resourceUri: "ui://peerlink/status" }] });
+    const res = await (sara as unknown as { client: { readResource(p: { uri: string }): Promise<{ contents: Array<{ uri: string; mimeType?: string; text?: string }> }> } }).client.readResource({ uri: "ui://peerlink/status" });
+    expect(res.contents[0]).toMatchObject({ uri: "ui://peerlink/status", mimeType: "application/json" });
+    const tree = JSON.parse(String(res.contents[0]!.text));
+    expect(tree.type).toBe("row");
+    expect(tree.children[0]).toMatchObject({ type: "text", children: ["peerlink"] });
+    expect(tree.children[1]).toMatchObject({ type: "text", children: ["● not shared"] });
     const f = path.join(b, "run", "taint-777001.json");
     for (let i = 0; i < 40 && !existsSync(f); i++) await new Promise((r2) => setTimeout(r2, 50));
     expect(JSON.parse(readFileSync(f, "utf8"))).toMatchObject({ tainted: true, from: "Ali" });

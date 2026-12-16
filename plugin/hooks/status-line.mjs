@@ -47,9 +47,10 @@ export async function main() {
     /* their command failed: peerlink's part only */
   }
   // 2. Who can reach this session: the people it is shared with, and my own linked sessions. A shared
-  // session must never be forgotten: a green dot and the names. Not shared: one dim word.
+  // session must never be forgotten: an Azure dot (peerlink's color) and the names. Not shared: a dim
+  // dot and two dim words, in the same place.
   const color = !process.env.NO_COLOR && process.env.TERM !== "dumb";
-  const green = (t) => (color ? `\x1b[32m${t}\x1b[39m` : t);
+  const azure = (t) => (color ? `\x1b[38;2;29;124;242m${t}\x1b[39m` : t);
   const dim = (t) => (color ? `\x1b[2m${t}\x1b[22m` : t);
   const list = (xs) => `${xs.slice(0, 3).join(", ")}${xs.length > 3 ? ` +${xs.length - 3}` : ""}`;
   const dir = info.workspace?.project_dir || info.workspace?.current_dir || info.cwd || process.cwd();
@@ -59,7 +60,7 @@ export async function main() {
   const names = (ep?.shares ?? []).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code));
   const linked = (state?.links ?? []).filter((l) => ep?.id && l.from === ep.id).map((l) => clean(l.name));
   const reach = [names.length ? `shared with ${list(names)}` : "", linked.length ? `linked with ${list(linked)}` : ""].filter(Boolean);
-  let part = reach.length ? `${green("●")} ${reach.join(" · ")}` : dim("· not shared");
+  let part = reach.length ? `${azure("●")} ${reach.join(" · ")}` : dim("● not shared");
   // 3. The last message from this computer and its state, while it is recent (one hour).
   const o = state?.outgoing?.at(-1);
   const e = o ? (o.timeline ?? [{ state: "sent", at: o.sent_at }]).at(-1) : null;
