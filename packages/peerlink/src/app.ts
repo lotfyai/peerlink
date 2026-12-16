@@ -398,7 +398,9 @@ export class PeerApp {
   private async connectHome(): Promise<void> {
     const base = this.identity.relay!;
     try {
-      await this.ensureRegistered(base, true);
+      // Sign up only when this computer never did at this server (two network trips saved on every
+      // start); a login that fails (a server that lost the account) signs up again (onAuthFailed).
+      await this.ensureRegistered(base);
     } catch (e) {
       this.log(`registration at ${base} failed: ${(e as Error).message}; will retry on connect`);
     }
