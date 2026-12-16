@@ -55,7 +55,7 @@ export async function runSetup(args: string[]): Promise<void> {
     const usable = found.filter((a) => a.supported && a.version);
     if (!usable.length) {
       const msg = "No supported coding agent was found on this computer.";
-      const fix = "Install Claude Code (https://claude.com/claude-code), then run: npx peerlink-cli setup";
+      const fix = "Install Claude Code, OpenCode or Gemini CLI, then run: npx peerlink-cli setup";
       if (tty) {
         s.fail(msg);
         line(fix);
