@@ -247,16 +247,10 @@ async function invite(app: SessionApp, name: string): Promise<Record<string, unk
   const inv = await app.createInvite(shown);
   const copied = await copyToClipboard(`Join me on peerlink:\n1. In a terminal: npx -y peerlink-cli setup\n2. Start your agent the way the setup says.\n3. In the agent, type: accept ${String(inv.link)}`);
   return {
-    say: [
-      `Invite for ${shown}${copied ? ", copied to your clipboard" : ""}. It works one time, for 24 hours. Send it only to ${shown}, in a private chat:`,
-      "",
-      "  Join me on peerlink:",
-      "  1. In a terminal: npx -y peerlink-cli setup",
-      "  2. Start your agent the way the setup says.",
-      `  3. In the agent, type: accept ${String(inv.link)}`,
-      "",
-      `When ${shown} accepts, you see it here.`,
-    ].join("\n"),
+    // Short: the link and one line. The join steps are in the copied text, which the other person gets.
+    say: copied
+      ? `Invite for ${shown} copied (with join steps). Send it only to ${shown}; it works once, for 24 hours:\n${String(inv.link)}`
+      : `Invite for ${shown}. Send it only to ${shown}; it works once, for 24 hours:\n${String(inv.link)}\n${shown} joins with: npx -y peerlink-cli setup, then types: accept <link>`,
     link: inv.link,
     ...(inv.note ? { note: inv.note } : {}),
   };
