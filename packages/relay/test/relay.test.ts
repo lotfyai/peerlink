@@ -1,0 +1,363 @@
+import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { fromB64, fromUtf8, openSealBox, toB64, randomBytes, registerMessage, type SystemPlain } from "@peerlink/protocol";
+import type { Mailbox } from "../src/presence.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, sig, signedPost, sleep, type Frame } from "./helpers.ts";
+
+function openSystem(f: Frame, c: { boxPk: Uint8Array; boxSk: Uint8Array }): SystemPlain {
+  const env = f.env as { ciphertext: string };
+  return JSON.parse(fromUtf8(openSealBox(fromB64(env.ciphertext), c.boxPk, c.boxSk))) as SystemPlain;
+}
+
+async function count(code: string, table: string): Promise<number> {
+  return runInDurableObject(env.MAILBOX.getByName(code), async (_i: Mailbox, state) => {
+    return state.storage.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).one().n;
+  });
+}
+
+describe("registration", () => {
+  it("serves a banner", async () => {
+    expect(await (await call("/")).text()).toContain("peerlink relay");
+  });
+
+  it("registers with challenge + signature and serves public keys", async () => {
+    const a = newClient();
+    await register(a);
+    const k = (await (await call(`/keys/${a.code}`)).json()) as { sign_pk: string; box_pk: string };
+    expect(k.sign_pk).toBe(toB64(a.signPk));
+    expect(k.box_pk).toBe(toB64(a.boxPk));
+    // Registering the same keys again is fine.
+    await register(a);
+  });
+
+  it("rejects a wrong signature", async () => {
+    const a = newClient();
+    const r1 = await postJson("/register", { sign_pk: toB64(a.signPk), box_pk: toB64(a.boxPk) });
+    const { challenge } = (await r1.json()) as { challenge: string };
+    const other = newClient();
+    const r2 = await postJson("/register/verify", { code: a.code, challenge, sig: sig(other, registerMessage(ORIGIN, a.code, challenge)) });
+    expect(r2.status).toBe(401);
+    expect((await call(`/keys/${a.code}`)).status).toBe(404);
+  });
+
+  it("rejects a code that exists with different keys", async () => {
+    const a = newClient();
+    await register(a);
+    // Force a collision: same code, other keys, written straight into storage is not possible
+    // through the API; check the conflict path by changing the stored keys.
+    await runInDurableObject(env.MAILBOX.getByName(a.code), async (_i: Mailbox, state) => {
+      state.storage.sql.exec("UPDATE meta SET v = ? WHERE k = 'box_pk'", toB64(randomBytes(32)));
+    });
+    await evictDurableObject(env.MAILBOX.getByName(a.code));
+    const r = await postJson("/register", { sign_pk: toB64(a.signPk), box_pk: toB64(a.boxPk) });
+    expect(r.status).toBe(409);
+  });
+});
+
+describe("websocket auth", () => {
+  it("accepts a valid signature and rejects a bad one", async () => {
+    const a = newClient();
+    await register(a);
+    const ok = await connect(a, "main");
+    expect((await ok.req("whoami")).ok).toBe(true);
+    ok.close();
+    const bad = await connect(a, "main2", { badSig: true });
+    expect((await bad.waitClosed()).code).toBe(4001);
+  });
+
+  it("rejects a login signed for another relay origin", async () => {
+    const a = newClient();
+    await register(a);
+    const bad = await connect(a, "main", { badSig: false, origin: "https://other-relay.example" }).catch((e: Error) => e);
+    expect(String(bad)).toContain("4001");
+  });
+
+  it("rejects a registration signed for another origin, and a reused challenge", async () => {
+    const a = newClient();
+    const r1 = await postJson("/register", { sign_pk: toB64(a.signPk), box_pk: toB64(a.boxPk) });
+    const { challenge } = (await r1.json()) as { challenge: string };
+    const wrongOrigin = await postJson("/register/verify", { code: a.code, challenge, sig: sig(a, registerMessage("https://evil.example", a.code, challenge)) });
+    expect(wrongOrigin.status).toBe(401);
+    // The challenge was used (even by a failed attempt): a correct signature is now refused too.
+    const reuse = await postJson("/register/verify", { code: a.code, challenge, sig: sig(a, registerMessage(ORIGIN, a.code, challenge)) });
+    expect(reuse.status).toBe(401);
+  });
+
+  it("lets two live instances share a session name; the same helper reconnecting replaces its old socket", async () => {
+    const a = newClient();
+    const b = newClient();
+    await register(a);
+    await register(b);
+    const one = await connect(b, "main", { instance: "aaaaaa", machine: "laptop", folder: "api" });
+    const two = await connect(b, "main", { instance: "bbbbbb", machine: "desktop", folder: "web" });
+    await one.req("allow", { code: a.code });
+    const ac = await connect(a, "x");
+    const r = await ac.req("send", { env: peerEnvelope(a, b, "hi", "main") });
+    const d = r.data as { status: string; choices: Array<{ target: string; machine: string; folder: string }> };
+    expect(d.status).toBe("needs_session_choice");
+    expect(d.choices.map((c) => c.target).sort()).toEqual(["main~aaaaaa", "main~bbbbbb"]);
+    expect(d.choices.find((c) => c.target === "main~bbbbbb")).toMatchObject({ machine: "desktop", folder: "web" });
+    const r2 = await ac.req("send", { env: peerEnvelope(a, b, "to desktop", "main~bbbbbb") });
+    expect((r2.data as { status: string }).status).toBe("delivered");
+    await two.next((f) => f.t === "env");
+    expect(one.frames.filter((f) => f.t === "env")).toHaveLength(0);
+    // Same instance id again: the old socket is closed as replaced.
+    const again = await connect(b, "main", { instance: "aaaaaa" });
+    expect((await one.waitClosed(5000)).code).toBe(4010);
+    for (const c of [again, two, ac]) c.close();
+  });
+});
+
+describe("delivery", () => {
+  async function pair() {
+    const a = newClient();
+    const b = newClient();
+    await register(a);
+    await register(b);
+    return { a, b };
+  }
+
+  it("pushes to the single online session and deletes after ack", async () => {
+    const { a, b } = await pair();
+    const bc = await connect(b, "work");
+    expect((await bc.req("allow", { code: a.code })).ok).toBe(true);
+    const ac = await connect(a, "main");
+    const res = await ac.req("send", { env: peerEnvelope(a, b, "hi") });
+    expect((res.data as { status: string; session: string }).status).toBe("delivered");
+    expect((res.data as { session: string }).session).toBe("work");
+    const f = await bc.next((x) => x.t === "env");
+    expect((f.env as { from: string }).from).toBe(a.code);
+    expect(await count(b.code, "envelopes")).toBe(1);
+    // Nothing in the database is plaintext ("hi" was the message; it lives only inside the ciphertext).
+    const dump = await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => {
+      const tables = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%'").toArray();
+      return tables.map((t) => JSON.stringify(state.storage.sql.exec(`SELECT * FROM "${t.name}"`).toArray())).join("\n");
+    });
+    expect(dump).toContain((f.env as { ciphertext: string }).ciphertext);
+    expect(dump).not.toMatch(/"text"|\bhi\b/);
+    bc.ack([f.seq as number]);
+    await sleep(50);
+    expect(await count(b.code, "envelopes")).toBe(0);
+    ac.close();
+    bc.close();
+  });
+
+  it("queues for an offline session and delivers when it connects", async () => {
+    const { a, b } = await pair();
+    const bc0 = await connect(b, "other");
+    await bc0.req("allow", { code: a.code });
+    bc0.close();
+    await sleep(20);
+    const ac = await connect(a, "main");
+    const res = await ac.req("send", { env: peerEnvelope(a, b, "later", "work") });
+    expect((res.data as { status: string }).status).toBe("queued");
+    const bc = await connect(b, "work");
+    const f = await bc.next((x) => x.t === "env");
+    expect((f.env as { session: string }).session).toBe("work");
+    bc.close();
+    ac.close();
+  });
+
+  it("on reconnect sends only envelopes after the last acked seq (at-least-once)", async () => {
+    const { a, b } = await pair();
+    const bc = await connect(b, "work");
+    await bc.req("allow", { code: a.code });
+    const ac = await connect(a, "main");
+    await ac.req("send", { env: peerEnvelope(a, b, "one") });
+    await ac.req("send", { env: peerEnvelope(a, b, "two") });
+    const f1 = await bc.next((x) => x.t === "env");
+    const f2 = await bc.next((x) => x.t === "env");
+    bc.close(); // no ack sent
+    await sleep(30);
+    const again = await connect(b, "work", { lastSeq: f1.seq as number });
+    const r = await again.next((x) => x.t === "env");
+    expect(r.seq).toBe(f2.seq);
+    await sleep(50);
+    expect(again.frames.filter((x) => x.t === "env")).toHaveLength(0);
+    again.close();
+    ac.close();
+  });
+
+  it("routes 'any session' to the sender's preferred live session, else asks", async () => {
+    const { a, b } = await pair();
+    const b1 = await connect(b, "api");
+    const b2 = await connect(b, "web");
+    await b1.req("allow", { code: a.code });
+    const ac = await connect(a, "main");
+    const r = await ac.req("send", { env: peerEnvelope(a, b, "pref"), prefer: "web" });
+    expect(r.data).toMatchObject({ status: "delivered", session: "web" });
+    await b2.next((x) => x.t === "env");
+    const r2 = await ac.req("send", { env: peerEnvelope(a, b, "no pref") });
+    expect((r2.data as { status: string }).status).toBe("needs_session_choice");
+    for (const c of [b1, b2, ac]) c.close();
+  });
+
+  it("queues 'any session' for the most recently active session when none is online", async () => {
+    const { a, b } = await pair();
+    const old = await connect(b, "old");
+    await old.req("allow", { code: a.code });
+    old.close();
+    await sleep(30);
+    const recent = await connect(b, "recent");
+    recent.close();
+    await sleep(30);
+    const ac = await connect(a, "main");
+    const r = await ac.req("send", { env: peerEnvelope(a, b, "later") });
+    expect(r.data).toMatchObject({ status: "queued", session: "recent" });
+    ac.close();
+  });
+
+  it("asks the sender to choose when several sessions are online", async () => {
+    const { a, b } = await pair();
+    const b1 = await connect(b, "api");
+    const b2 = await connect(b, "web");
+    await b1.req("allow", { code: a.code });
+    const ac = await connect(a, "main");
+    const res = await ac.req("send", { env: peerEnvelope(a, b, "which?") });
+    expect(res.data).toMatchObject({ status: "needs_session_choice", sessions: ["api", "web"] });
+    expect(await count(b.code, "envelopes")).toBe(0);
+    const res2 = await ac.req("send", { env: peerEnvelope(a, b, "to web", "web") });
+    expect((res2.data as { status: string }).status).toBe("delivered");
+    await b2.next((x) => x.t === "env");
+    // list_sessions works for accepted contacts only
+    const ls = (await ac.req("list_sessions", { code: b.code })).data as { sessions: Array<{ session: string; online: boolean }> };
+    expect(ls.sessions.filter((x) => x.online).map((x) => x.session).sort()).toEqual(["api", "web"]);
+    const stranger = newClient();
+    await register(stranger);
+    const sc = await connect(stranger, "x");
+    expect((await sc.req("list_sessions", { code: b.code })).error).toBe("forbidden");
+    for (const c of [b1, b2, ac, sc]) c.close();
+  });
+
+  it("keeps a message from an unknown sender in requests until accepted", async () => {
+    const { a, b } = await pair();
+    const bc = await connect(b, "work");
+    const ac = await connect(a, "main");
+    const res = await ac.req("send", { env: peerEnvelope(a, b, "hello stranger") });
+    expect((res.data as { status: string }).status).toBe("request_sent");
+    // A contact request never becomes an envelope (it must not wake Claude): only a small frame.
+    const hint = await bc.next((x) => x.t === "requests");
+    expect(hint).toMatchObject({ n: 1, from: a.code });
+    expect(bc.frames.filter((x) => x.t === "env")).toHaveLength(0);
+    const lr = await bc.req("list_requests");
+    expect((lr.data as { requests: Array<{ from_code: string; n: number }> }).requests).toEqual([expect.objectContaining({ from_code: a.code, n: 1 })]);
+    const acc = await bc.req("accept_request", { code: a.code });
+    expect((acc.data as { moved: number }).moved).toBe(1);
+    const msg = await bc.next((x) => x.t === "env" && (x.env as { kind: string }).kind === "peer");
+    expect((msg.env as { from: string }).from).toBe(a.code);
+    expect(await count(b.code, "requests")).toBe(0);
+    bc.close();
+    ac.close();
+  });
+
+  it("drops messages from a blocked sender without telling it", async () => {
+    const { a, b } = await pair();
+    const bc = await connect(b, "work");
+    await bc.req("block", { code: a.code });
+    const ac = await connect(a, "main");
+    const res = await ac.req("send", { env: peerEnvelope(a, b, "spam") });
+    expect((res.data as { status: string }).status).toBe("queued");
+    await sleep(50);
+    expect(bc.frames.filter((f) => f.t === "env")).toHaveLength(0);
+    expect(await count(b.code, "envelopes")).toBe(0);
+    bc.close();
+    ac.close();
+  });
+
+  it("survives hibernation: the socket and its session stay attached", async () => {
+    const { a, b } = await pair();
+    const bc = await connect(b, "work");
+    await bc.req("allow", { code: a.code });
+    await evictDurableObject(env.MAILBOX.getByName(b.code), { webSockets: "hibernate" });
+    const ac = await connect(a, "main");
+    const res = await ac.req("send", { env: peerEnvelope(a, b, "after sleep") });
+    expect((res.data as { status: string }).status).toBe("delivered");
+    await bc.next((x) => x.t === "env");
+    bc.close();
+    ac.close();
+  });
+
+  it("expires undelivered envelopes after 7 days with an alarm", async () => {
+    const { a, b } = await pair();
+    const bc = await connect(b, "x");
+    await bc.req("allow", { code: a.code });
+    bc.close();
+    const ac = await connect(a, "main");
+    await ac.req("send", { env: peerEnvelope(a, b, "old", "gone") });
+    ac.close();
+    const stub = env.MAILBOX.getByName(b.code);
+    await runInDurableObject(stub, async (_i: Mailbox, state) => {
+      state.storage.sql.exec("UPDATE envelopes SET ts = ?", Date.now() - 8 * 24 * 3600 * 1000);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await count(b.code, "envelopes")).toBe(0);
+  });
+});
+
+describe("limits and spoofing", () => {
+  it("rejects a forged from, a big envelope, and too many messages", async () => {
+    const a = newClient();
+    const b = newClient();
+    const c = newClient();
+    await register(a);
+    await register(b);
+    const ac = await connect(a, "main");
+    const forged = await ac.req("send", { env: peerEnvelope(c, b, "i am c") });
+    expect(forged.error).toBe("forbidden");
+    const big = peerEnvelope(a, b, "x");
+    big.ciphertext = toB64(randomBytes(70 * 1024));
+    expect((await ac.req("send", { env: big })).error).toBe("too_large");
+    let limited = 0;
+    for (let i = 0; i < 31; i++) {
+      const r = await ac.req("send", { env: peerEnvelope(a, a, `n${i}`, "nobody") });
+      if (r.error === "rate_limited") limited++;
+    }
+    expect(limited).toBe(1);
+    ac.close();
+  });
+
+  it("enforces the daily per-pair limit", async () => {
+    const a = newClient();
+    const b = newClient();
+    await register(a);
+    await register(b);
+    const day = new Date().toISOString().slice(0, 10);
+    await runInDurableObject(env.MAILBOX.getByName(a.code), async (_i: Mailbox, state) => {
+      state.storage.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 300, ?)", `pair:${b.code}:${day}`, Date.now() + 1e9);
+    });
+    const ac = await connect(a, "main");
+    expect((await ac.req("send", { env: peerEnvelope(a, b, "one more") })).error).toBe("rate_limited");
+    ac.close();
+  });
+});
+
+describe("signed HTTP", () => {
+  it("sends over POST /send and refuses replays and bad signatures", async () => {
+    const a = newClient();
+    const b = newClient();
+    await register(a);
+    await register(b);
+    const bc = await connect(b, "work");
+    await bc.req("allow", { code: a.code });
+    const ts = Date.now();
+    const body = { env: peerEnvelope(a, b, "over http") };
+    const r = await signedPost(a, "/send", body, ts);
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as { status: string }).status).toBe("delivered");
+    await bc.next((x) => x.t === "env");
+    const replay = await signedPost(a, "/send", body, ts);
+    // Same body + same time = same signature: refused.
+    expect(replay.status).toBe(401);
+    const bad = await postJson("/send", body, { "x-peerlink-code": a.code, "x-peerlink-time": String(Date.now()), "x-peerlink-signature": toB64(randomBytes(64)) });
+    expect(bad.status).toBe(401);
+    const old = await signedPost(a, "/send", { env: peerEnvelope(a, b, "late") }, Date.now() - 10 * 60_000);
+    expect(old.status).toBe(401);
+    const op = await signedPost(a, "/op", { op: "list_sessions", args: { code: b.code } });
+    expect(((await op.json()) as { data: { sessions: Array<{ session: string; online: boolean }> } }).data.sessions.filter((x) => x.online).map((x) => x.session)).toEqual(["work"]);
+    const notAllowed = await signedPost(a, "/op", { op: "create_hook", args: {} });
+    expect(notAllowed.status).toBe(400);
+    bc.close();
+  });
+});

@@ -1,0 +1,40 @@
+// WebSocket frames between the local helper and its Mailbox.
+import type { Envelope } from "./envelope.ts";
+
+/** Keepalive strings. The relay answers with setWebSocketAutoResponse, so they never wake the Durable Object. */
+export const PING = "pl-ping";
+export const PONG = "pl-pong";
+
+export type ServerFrame =
+  | { t: "challenge"; nonce: string; ts: number }
+  | { t: "ready"; code: string; session: string; online: string[]; ts: number }
+  | { t: "env"; seq: number; env: Envelope }
+  | { t: "res"; rid: string; ok: true; data: unknown }
+  | { t: "res"; rid: string; ok: false; error: string; message: string }
+  | { t: "error"; error: string; message: string };
+
+export type ClientFrame =
+  | { t: "auth"; sig: string; last_seq: number }
+  | { t: "ack"; seqs: number[] }
+  | { t: "req"; rid: string; op: string; args: Record<string, unknown> };
+
+/** WebSocket close codes used by the relay (4000-4999 are application codes). */
+export const CLOSE = {
+  AUTH_FAILED: 4001,
+  SESSION_TAKEN: 4009,
+  REPLACED: 4010,
+  UNKNOWN_CODE: 4004,
+  PROTOCOL: 4002,
+  LOST: 4008,
+  /** Too many frames after login (one code must not use up the relay's daily quota). */
+  RATE_LIMITED: 4029,
+} as const;
+
+export type SendStatus = "delivered" | "queued" | "needs_session_choice" | "request_sent";
+
+export interface SendResult {
+  status: SendStatus;
+  id: string;
+  session: string | null;
+  sessions?: string[];
+}

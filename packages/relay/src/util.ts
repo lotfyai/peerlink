@@ -1,0 +1,146 @@
+import { DEFAULT_LIMITS, ab, equalBytes, fromB64, toHex, utf8, type Limits } from "@peerlink/protocol";
+
+export interface Env {
+  MAILBOX: DurableObjectNamespace<import("./presence.ts").Mailbox>;
+  DIRECTORY: DurableObjectNamespace<import("./directory.ts").Directory>;
+  OPERATOR_CODE?: string;
+  LIMITS?: string;
+  /** "off" turns off the Durable Object usage counters for /stats. */
+  STATS?: string;
+  RL_IP?: RateLimit;
+  RL_CODE?: RateLimit;
+  /** Worker secret (wrangler secret put IP_HASH_KEY): key of the daily IP hash used for new-code limits. */
+  IP_HASH_KEY?: string;
+}
+
+export function limitsFromEnv(env: { LIMITS?: string }): Limits {
+  if (!env.LIMITS) return DEFAULT_LIMITS;
+  try {
+    return { ...DEFAULT_LIMITS, ...(JSON.parse(env.LIMITS) as Partial<Limits>) };
+  } catch {
+    return DEFAULT_LIMITS;
+  }
+}
+
+/** Error with an HTTP status and a stable machine code. Crosses RPC as a plain message. */
+export class RelayError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(`${code}: ${message}`);
+  }
+}
+
+export function parseRelayError(e: unknown): { status: number; code: string; message: string } {
+  const msg = e instanceof Error ? e.message : String(e);
+  // RPC turns thrown errors into plain Errors that keep the message.
+  const m = /^(\w+): (.*)$/s.exec(msg);
+  const STATUS: Record<string, number> = {
+    bad_request: 400,
+    bad_envelope: 400,
+    unauthorized: 401,
+    forbidden: 403,
+    not_found: 404,
+    unknown_code: 404,
+    conflict: 409,
+    gone: 410,
+    too_large: 413,
+    rate_limited: 429,
+  };
+  if (m && STATUS[m[1]!]) return { status: STATUS[m[1]!]!, code: m[1]!, message: m[2]! };
+  return { status: 500, code: "internal", message: "internal error" };
+}
+
+export function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers },
+  });
+}
+
+export function errorResponse(e: unknown): Response {
+  const { status, code, message } = parseRelayError(e);
+  if (status === 500) console.error("relay error", e instanceof Error ? e.stack : e);
+  return json({ ok: false, error: code, message }, status);
+}
+
+export async function sha256Hex(data: Uint8Array | string): Promise<string> {
+  const bytes = typeof data === "string" ? utf8(data) : data;
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", ab(bytes))));
+}
+
+export async function hmacSha256(key: string, data: Uint8Array): Promise<Uint8Array> {
+  const k = await crypto.subtle.importKey("raw", ab(utf8(key)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", k, ab(data)));
+}
+
+/** Constant-time compare; uses the Workers extension when present. */
+export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual?: (a: BufferSource, b: BufferSource) => boolean };
+  if (typeof subtle.timingSafeEqual === "function") return subtle.timingSafeEqual(ab(a), ab(b));
+  return equalBytes(a, b);
+}
+
+const keyCache = new Map<string, CryptoKey>();
+
+export async function verifyEd25519(signPkB64: string, sigB64: string, message: Uint8Array): Promise<boolean> {
+  let sig: Uint8Array;
+  try {
+    sig = fromB64(sigB64);
+  } catch {
+    return false;
+  }
+  if (sig.length !== 64) return false;
+  let key = keyCache.get(signPkB64);
+  if (!key) {
+    key = await crypto.subtle.importKey("raw", ab(fromB64(signPkB64)), { name: "Ed25519" }, false, ["verify"]);
+    if (keyCache.size > 1000) keyCache.clear();
+    keyCache.set(signPkB64, key);
+  }
+  return crypto.subtle.verify({ name: "Ed25519" }, key, ab(sig), ab(message));
+}
+
+export function utcDay(ts = Date.now()): string {
+  return new Date(ts).toISOString().slice(0, 10);
+}
+
+export async function readBodyLimited(req: Request, max: number): Promise<Uint8Array> {
+  const len = Number(req.headers.get("content-length") ?? "0");
+  if (len > max) throw new RelayError(413, "too_large", `body over ${max} bytes`);
+  const buf = new Uint8Array(await req.arrayBuffer());
+  if (buf.length > max) throw new RelayError(413, "too_large", `body over ${max} bytes`);
+  return buf;
+}
+
+/**
+ * Daily IP hash for the "new codes per IP per day" limit. HMAC with a Worker secret, so the
+ * stored value cannot be reversed by hashing every IPv4 address, and the day is part of the
+ * input, so hashes of different days cannot be linked. Without the secret the relay refuses
+ * new registrations instead of falling back to a weak hash.
+ */
+/**
+ * The network a request comes from, for limits per network: an IPv4 address, or the /64 prefix of
+ * an IPv6 address (one home or office can change addresses freely inside its /64).
+ */
+export function networkOf(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const [head = "", tail = ""] = ip.toLowerCase().split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const full = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return `${full
+    .slice(0, 4)
+    .map((x) => (x || "0").replace(/^0+(?=.)/, ""))
+    .join(":")}::/64`;
+}
+
+export async function ipHash(env: Pick<Env, "IP_HASH_KEY">, ip: string, now = new Date()): Promise<string> {
+  if (!env.IP_HASH_KEY || env.IP_HASH_KEY.length < 16) {
+    throw new RelayError(503, "not_configured", "this relay has no IP_HASH_KEY secret; the operator must run: wrangler secret put IP_HASH_KEY");
+  }
+  const day = now.toISOString().slice(0, 10);
+  return toHex(await hmacSha256(env.IP_HASH_KEY, utf8(`ip:${day}:${networkOf(ip)}`)));
+}

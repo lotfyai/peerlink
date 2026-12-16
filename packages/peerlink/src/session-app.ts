@@ -1,0 +1,715 @@
+// Presence, receipts and the hook bridge on top of PeerApp.
+import { isSessionTarget, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
+import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
+import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, label, nameMatches, type AppOptions, type Meta, type Out } from "./app.ts";
+import { turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
+
+/** The source of a pushed or held event (for the approval level of its turn). */
+function sourceOfMeta(meta: Record<string, string>): Source {
+  if (meta.kind === "hook" && meta.hook_name) return { kind: "hook", name: meta.hook_name };
+  if (meta.kind === "peer" && meta.from_code) return { kind: "peer", code: meta.from_code };
+  return { kind: "unknown" };
+}
+import { HookBridge, type HookSignal } from "./bridge.ts";
+import { neutralize } from "./safety.ts";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { MIN_CLAUDE, compareVersions, orgBlocksChannels } from "./setup.ts";
+import { addToTimeline, loadContacts, loadState, parseAddress, updateState, type OutgoingRecord } from "./store.ts";
+
+/** Who sent a message we received, and from which of their sessions (for receipts). */
+interface Origin {
+  from: string;
+  session: string | null;
+}
+
+type Status = "idle" | "busy" | "waiting_permission";
+
+/**
+ * Held messages: at most 100 per sender (its oldest go first), 500 in all. One sender can no longer
+ * fill the list and push out the messages of others.
+ */
+export function capHeld<T extends { key: string }>(held: T[], key: string): T[] {
+  let out = held;
+  const mine = out.filter((h) => h.key === key);
+  if (mine.length > 100) {
+    const drop = new Set(mine.slice(0, mine.length - 100));
+    out = out.filter((h) => !drop.has(h));
+  }
+  return out.length > 500 ? out.slice(-500) : out;
+}
+
+/** The one webhook that all these events come from, or null (a peer message, or several hooks). */
+function oneHookOf(items: Array<{ meta: Record<string, string> }>): string | null {
+  const names = new Set(items.map((h) => (h.meta.kind === "hook" ? (h.meta.hook_name ?? "") : "")));
+  const [only] = [...names];
+  return names.size === 1 && only && HOOK_NAME.test(only) ? only : null;
+}
+
+const oneLine = (v: string): string => v.replace(/[\u0000-\u001f\u007f"<>]/g, " ").trim().slice(0, 60) || "a peer";
+
+const STATUS_DEBOUNCE_MS = 2000;
+/** Receiver-side budgets per contact and per hook, independent of the relay and of hop. */
+export const BUDGET = { perHour: Number(process.env.PEERLINK_BUDGET_HOUR ?? 20), perDay: Number(process.env.PEERLINK_BUDGET_DAY ?? 100) };
+
+export class SessionApp extends PeerApp {
+  bridge: HookBridge | null = null;
+  status: Status = "idle";
+  private statusSince = Date.now();
+  private statusTimer: NodeJS.Timeout | null = null;
+  private sentStatus: Status | null = null;
+  /** Peer messages pushed to Claude but not yet part of a turn. */
+  private pendingStart = new Map<string, Origin>();
+  /** Peer messages that started in the current turn. */
+  private startedThisTurn = new Map<string, Origin>();
+  /** Messages whose "waiting for approval" receipt was sent in this turn. */
+  private approvalTold = new Set<string>();
+  /** "invisible": only "delivered" receipts go out (no queued, started, done or waiting). */
+  private invisible = false;
+  /** Receipts go out one after another, in the order things happened. */
+  private receiptChain: Promise<void> = Promise.resolve();
+  ended = false;
+  /** Problems found at startup; each is shown once in a tool result (and on stderr). */
+  private selfIssues: string[] = [];
+  clientVersion: () => string | null = () => null;
+  /** The agent that started this helper; known after the MCP handshake (adapters.ts). */
+  agentKind: Promise<AgentKind> = Promise.resolve("claude-code");
+  private ancestors: number[] = [process.ppid];
+
+  constructor(opts: AppOptions & { bridge?: boolean }) {
+    super(opts);
+    if (opts.bridge !== false)
+      this.bridge = new HookBridge(
+        (s) => (s.event === "Pull" ? this.pull(s) : this.onHookSignal(s)),
+        ({ agent }) => {
+          this.log(`plugin attached (${agent})`);
+          void this.flushHeld();
+        },
+      );
+  }
+
+  /**
+   * Put one event in front of the agent. Claude Code: a channel event. OpenCode: the attached
+   * plugin adds it as a synthetic message. Other agents: false (the caller keeps it for read_held).
+   */
+  async push(content: string, meta: Meta): Promise<boolean> {
+    const agent = await this.agentKind;
+    if (agent === "claude-code") {
+      const m: Meta = {};
+      for (const [k, v] of Object.entries(meta)) m[k] = neutralize(v);
+      await this.opts.notify(neutralize(content), m);
+      return true;
+    }
+    if (agent === "opencode" && this.bridge) return (await this.bridge.inject(wrapForAgent(content, meta), meta)).ok;
+    return false;
+  }
+
+  /** Keep an event that could not be pushed; read_held returns it, and a plugin that attaches later gets it. */
+  private async keep(id: string, key: string, name: string, out: Out): Promise<void> {
+    await updateState((s) => {
+      s.held ??= [];
+      if (s.held.some((h) => h.id === id)) return;
+      s.held.push({ id, key, name, content: out.content, meta: out.meta, at: Date.now(), why: "not_pushed", session: this.session });
+      s.held = capHeld(s.held, key);
+    });
+  }
+
+  /**
+   * Tier 2 agents (Gemini CLI): a hook at a turn start or after a tool call takes the events that
+   * wait, oldest first (at most 10 or about 32 KB), already wrapped. Then the hook's own event
+   * applies: peer messages taken here count as started.
+   */
+  async pull(s: HookSignal): Promise<{ events: Array<{ text: string; kind: string; from: string; msg_id: string | null; code: string | null; hook: string | null }> }> {
+    const taken: Array<{ id: string; key: string; name: string; content: string; meta: Record<string, string> }> = [];
+    await updateState((st) => {
+      let size = 0;
+      const keep: NonNullable<typeof st.held> = [];
+      for (const h of st.held ?? []) {
+        if (h.why === "not_pushed" && h.session === this.session && taken.length < 10 && size + h.content.length < 32_000) {
+          taken.push(h);
+          size += h.content.length;
+        } else keep.push(h);
+      }
+      st.held = keep;
+    });
+    const ids: string[] = [];
+    for (const h of taken) {
+      if (h.meta.kind === "peer") {
+        this.pendingStart.set(h.id, { from: h.key, session: h.meta.session ?? null });
+        ids.push(h.id);
+      }
+    }
+    const peerish = taken.filter((h) => h.meta.kind === "peer" || h.meta.kind === "hook");
+    if (s.then) {
+      this.onHookSignal({
+        event: s.then,
+        exact: true,
+        msg_ids: ids,
+        user_typed: s.user_typed,
+        tainted: peerish.length > 0,
+        from: peerish.at(-1)?.name,
+        ...(peerish.length ? { hook: oneHookOf(peerish), sources: peerish.map((h) => sourceOfMeta(h.meta)) } : {}),
+      });
+    }
+    if (taken.some((h) => h.meta.kind === "peer" || h.meta.kind === "hook")) {
+      const last = taken.filter((h) => h.meta.kind === "peer" || h.meta.kind === "hook").at(-1)!;
+      await this.bridge?.notePush(last.meta.kind!, last.name);
+    }
+    return {
+      events: taken.map((h) => ({
+        text: wrapForAgent(h.content, h.meta),
+        kind: h.meta.kind ?? "event",
+        from: h.name,
+        msg_id: h.meta.msg_id ?? null,
+        code: h.meta.kind === "peer" ? (h.meta.from_code ?? null) : null,
+        hook: h.meta.kind === "hook" ? (h.meta.hook_name ?? null) : null,
+      })),
+    };
+  }
+
+  /** A plugin attached: give it the events that waited, oldest first. */
+  private flushing = false;
+  async flushHeld(): Promise<void> {
+    if (this.flushing) return;
+    this.flushing = true;
+    try {
+      const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session);
+      for (const h of waiting) {
+        if (!(await this.push(h.content, h.meta))) break;
+        await updateState((s) => {
+          s.held = (s.held ?? []).filter((x) => x.id !== h.id);
+        });
+        if (h.meta.kind === "peer") {
+          const who = { from: h.key, session: h.meta.session ?? null };
+          this.pendingStart.set(h.id, who);
+          if (this.status === "busy") this.sendReceipt(h.id, who, "queued");
+        }
+        if (h.meta.kind === "peer" || h.meta.kind === "hook") this.taintTurn(h.name, oneHookOf([h]), sourceOfMeta(h.meta));
+      }
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  override async start(): Promise<void> {
+    void this.agentKind.then((a) => (this.agentNow = a));
+    await super.start();
+    const reg = await this.bridge?.start({ session: this.session, instance: this.instance }).catch((e) => {
+      this.log(`hook bridge failed: ${(e as Error).message}`);
+      return null;
+    });
+    this.ancestors = reg?.ancestors ?? [process.ppid];
+    this.selfIssues = await selfCheck(this.ancestors, this.clientVersion());
+    for (const i of this.selfIssues) this.log(`self-check: ${i}`);
+    // Also as a system notice. "Cannot receive" means the channel is not registered, so Claude Code
+    // would drop that notice: the SessionStart hook and the next tool result tell the user instead.
+    const notice = this.selfIssues.filter((i) => !i.startsWith("peerlink can send but not receive"));
+    if (notice.length) {
+      await this.push(notice.join(" "), { kind: "system", event: "self_check" }).catch(() => false);
+    }
+    this.invisible = (await loadState()).share_status === "invisible";
+    this.conn?.on("ready", (info) => {
+      // After a reconnect the relay forgets the status: send it again.
+      this.sentStatus = null;
+      this.flushStatus();
+      if (info.share_status) {
+        this.invisible = info.share_status === "invisible";
+        void updateState((s) => {
+          s.share_status = info.share_status!;
+        });
+      }
+    });
+  }
+
+  override takeHint(): string | null {
+    const lines = [...this.selfIssues];
+    this.selfIssues = [];
+    const base = super.takeHint();
+    if (base) lines.push(base);
+    return lines.length ? lines.join("\n") : null;
+  }
+
+  /** `doctor` tool: checks from inside the session, and a test event Claude should confirm. */
+  async doctorTool(): Promise<Record<string, unknown>> {
+    const agent = await this.agentKind;
+    const info = ADAPTERS[agent];
+    const issues = await selfCheck(this.ancestors, this.clientVersion());
+    if (agent === "opencode" && !this.bridge?.isAttached) issues.push("The peerlink OpenCode plugin is not connected, so messages wait. Run: peerlink setup --agent opencode, then restart OpenCode.");
+    const pushed = await this.push("peerlink doctor: this is a test event. If you can read it, tell the user in one sentence: peerlink delivery works.", {
+      kind: "system",
+      event: "doctor_test",
+    }).catch(() => false);
+    return {
+      agent: info.label,
+      tier: info.tier,
+      works: Object.entries(info.capabilities).filter(([, v]) => v).map(([k]) => k),
+      does_not_work: info.limits.length ? info.limits : ["nothing: every feature works here"],
+      relay: this.conn?.state ?? "no relay",
+      hooks: this.bridge ? (agent === "opencode" ? (this.bridge.isAttached ? "plugin connected" : "plugin not connected") : "listening") : "off",
+      client_version: this.clientVersion() ?? "unknown",
+      problems: issues.length ? issues : ["none found"],
+      test_event: pushed
+        ? "sent: if the doctor event arrives, delivery works; if not, start the agent with peerlink's launcher or plugin"
+        : "not sent: this agent cannot receive pushed events (see does_not_work)",
+    };
+  }
+
+  override myCode(): Record<string, unknown> {
+    return { ...super.myCode(), status: this.status, hooks: this.bridge ? "listening" : "off" };
+  }
+
+  // ------------------------------------------------------------------ hook signals
+
+  /** The agent, once the MCP handshake told it. */
+  private agentNow: AgentKind | null = null;
+
+  /**
+   * Agents with hooks (Claude Code, OpenCode, Gemini CLI) report the user's prompts: a confirmation
+   * needs one. Only agents without hooks (tier 3) cannot be checked (null).
+   */
+  override userSaidSince(t: number): boolean | null {
+    if (this.agentNow && !ADAPTERS[this.agentNow].capabilities.statusHooks) return null;
+    return super.userSaidSince(t);
+  }
+
+  /**
+   * A peer or webhook message reached the agent: the turn that handles it is guarded. `hook`: the
+   * webhook it came from (null for a peer message); a second source removes the hook's allowed commands.
+   */
+  taintTurn(from: string, hook: string | null, source: Source): void {
+    if (!this.turn.tainted) {
+      // Pushed into a running turn: that turn may have read files already.
+      this.turn = { tainted: true, from: oneLine(from), exposed: this.status === "busy", asked: new Set(), hook, sources: [source] };
+      return;
+    }
+    if (this.turn.hook !== hook) this.turn.hook = null;
+    this.turn.sources = addSources(this.turn.sources, [source]);
+  }
+
+  private turnInfo(): { tainted: boolean; from: string; exposed: boolean; hook: string | null; level: "ask" | "auto"; ci: boolean } {
+    return {
+      tainted: this.turn.tainted,
+      from: this.turn.from,
+      exposed: this.turn.exposed,
+      hook: this.turn.tainted ? this.turn.hook : null,
+      level: this.turnLevel(),
+      ci: this.turn.tainted && turnCiAllowed(this.turn.sources),
+    };
+  }
+
+  /** A new prompt: a peer or webhook message guards the turn; the user's own prompt ends the guard. */
+  private updateTurn(s: HookSignal, midTurn: boolean): ReturnType<SessionApp["turnInfo"]> {
+    if (s.tainted === true) {
+      // undefined: the hook could not tell (a push it did not see); keep what we know.
+      const hook = s.hook === undefined ? undefined : typeof s.hook === "string" && HOOK_NAME.test(s.hook) ? s.hook : null;
+      const sources = cleanSources(s.sources);
+      if (!this.turn.tainted || !midTurn) {
+        // A new turn: exposure and the texts the user saw start fresh. Pushes this helper made count.
+        const known = this.turn.tainted ? this.turn.hook : null;
+        const before = this.turn.tainted ? this.turn.sources : [];
+        this.turn = {
+          tainted: true,
+          from: oneLine(s.from ?? this.turn.from ?? "a peer"),
+          exposed: midTurn,
+          asked: new Set(),
+          hook: hook === undefined ? known : hook,
+          // No source named at all: unknown, so the turn counts as "ask".
+          sources: addSources(before, sources.length ? sources : before.length ? [] : [{ kind: "unknown" }]),
+        };
+      } else {
+        if (hook !== undefined && hook !== this.turn.hook) this.turn.hook = null;
+        this.turn.sources = addSources(this.turn.sources, sources);
+      }
+    } else if (s.user_typed) this.turn = cleanTurn();
+    return this.turnInfo();
+  }
+
+  /** Hook signals. A return value other than undefined goes back to the hook as one JSON line. */
+  onHookSignal(s: HookSignal): unknown {
+    switch (s.event) {
+      case "SessionStart":
+        this.setStatus("idle");
+        break;
+      case "Busy":
+        // Work goes on after a permission answer (OpenCode plugin).
+        this.setStatus("busy");
+        break;
+      case "UserPromptSubmit": {
+        const midTurn = this.status === "busy";
+        this.setStatus("busy");
+        if (s.user_typed) this.lastUserPromptAt = Date.now();
+        // Exact: the prompt names the msg_ids it carries. Fallback: every message pushed but not started.
+        const ids =
+          s.exact || s.msg_ids?.length ? (s.msg_ids ?? []).filter((id) => this.pendingStart.has(id)) : [...this.pendingStart.keys()];
+        for (const id of ids) {
+          const m = this.pendingStart.get(id)!;
+          this.pendingStart.delete(id);
+          this.startedThisTurn.set(id, m);
+          this.sendReceipt(id, m, "started");
+        }
+        return this.updateTurn(s, midTurn);
+      }
+      case "Turn":
+        // Adapter plugins (OpenCode): a peer message was added, or the user typed a prompt.
+        return this.updateTurn(s, this.status === "busy");
+      case "TurnState":
+        return this.turnInfo();
+      case "Exposed":
+        if (this.turn.tainted) this.turn.exposed = true;
+        return this.turnInfo();
+      case "GuardAsked":
+        if (typeof s.hash === "string" && /^[0-9a-f]{64}$/.test(s.hash)) {
+          if (this.turn.asked.size >= 50) this.turn.asked.clear();
+          this.turn.asked.add(s.hash);
+        }
+        break;
+      case "Stop":
+        // "done": the turn that held the message ended (not: the task worked).
+        this.setStatus("idle");
+        for (const [id, m] of this.startedThisTurn) this.sendReceipt(id, m, "done");
+        this.startedThisTurn.clear();
+        this.approvalTold.clear();
+        break;
+      case "Notification":
+        if (s.notification_type === "permission_prompt") {
+          this.setStatus("waiting_permission");
+          for (const [id, m] of this.startedThisTurn) {
+            if (this.approvalTold.has(id)) continue;
+            this.approvalTold.add(id);
+            this.sendReceipt(id, m, "waiting_approval");
+          }
+        }
+        break;
+      case "SessionEnd":
+        // /clear and /resume end a conversation, not the session.
+        if (s.reason !== "clear" && s.reason !== "resume") void this.goodbye();
+        break;
+    }
+  }
+
+  private setStatus(st: Status): void {
+    if (st === this.status && this.statusTimer === null) return;
+    if (st !== this.status) {
+      this.status = st;
+      this.statusSince = Date.now();
+    }
+    // Send only when stable for 2 s (busy/idle flips during a turn cost nothing).
+    if (this.statusTimer) clearTimeout(this.statusTimer);
+    this.statusTimer = setTimeout(() => {
+      this.statusTimer = null;
+      this.flushStatus();
+    }, STATUS_DEBOUNCE_MS);
+    this.statusTimer.unref();
+  }
+
+  private flushStatus(): void {
+    if (this.sentStatus === this.status) return;
+    if (this.conn?.sendFrame({ t: "status", status: this.status, since: this.statusSince })) this.sentStatus = this.status;
+  }
+
+  /**
+   * An end-to-end encrypted receipt to the sender of message `id`. The relay sees only that a
+   * receipt exists. Invisible: only "delivered". Sent in order, best effort.
+   */
+  private sendReceipt(id: string, to: Origin, state: ReceiptState): void {
+    if (this.invisible && state !== "delivered") return;
+    this.receiptChain = this.receiptChain
+      .then(async () => {
+        const c = (await loadContacts()).find((x) => x.code === to.from && !x.blocked);
+        if (!c || c.key_mismatch || c.key_confirm) return;
+        const session = to.session && isSessionTarget(to.session) ? to.session : null;
+        const env = this.buildReceipt(c, id, state, session);
+        // Right after a reconnect the relay connection may not be online yet: wait and try again.
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await this.sendEnvelope(env, c.relay);
+            return;
+          } catch (e) {
+            if (attempt >= 3) throw e;
+            await this.conn?.waitOnline(10_000).catch(() => {});
+            await new Promise((r) => setTimeout(r, 300 * attempt));
+          }
+        }
+      })
+      .catch((e) => this.log(`receipt "${state}" for ${id} not sent: ${(e as Error).message}`));
+  }
+
+  protected override async deliverToClaude(env: Envelope, out: Out): Promise<void> {
+    // "delivered": this helper got and decrypted the message (also when it is kept for later).
+    const who: Origin | null = env.kind === "peer" && out.inbox ? { from: env.from, session: out.inbox.plain.from_session ?? null } : null;
+    if (who) this.sendReceipt(env.id, who, "delivered");
+    if ((env.kind === "peer" && out.inbox) || env.kind === "hook") {
+      const key = env.kind === "hook" ? env.from : env.from;
+      const name = out.meta.from_name ?? env.from;
+      if (await this.overBudget(key, env, out, name)) return;
+    }
+    if (!(await this.push(out.content, out.meta))) {
+      await this.keep(env.id, env.kind === "system" ? "system" : env.from, out.meta.from_name ?? env.from, out);
+      return;
+    }
+    if (who) {
+      this.pendingStart.set(env.id, who);
+      // The session is in another turn: the message waits until that turn can take it.
+      if (this.status === "busy" || this.status === "waiting_permission") this.sendReceipt(env.id, who, "queued");
+    }
+    if (env.kind === "peer" || env.kind === "hook") {
+      this.taintTurn(out.meta.from_name ?? env.from, env.kind === "hook" ? (out.meta.hook_name ?? null) : null, sourceOfMeta(out.meta));
+      await this.bridge?.notePush(env.kind, out.meta.from_name ?? env.from);
+    }
+  }
+
+  /** Over budget: keep the message locally, and send one summary notice per hour per sender. */
+  private async overBudget(key: string, env: Envelope, out: Out, name: string): Promise<boolean> {
+    const now = Date.now();
+    let held = false;
+    let notice: string | null = null;
+    await updateState((s) => {
+      s.budgets ??= {};
+      s.held ??= [];
+      const times = (s.budgets[key] ??= { times: [], noticed_at: 0 }).times.filter((t) => now - t < 24 * 3600_000);
+      const lastHour = times.filter((t) => now - t < 3600_000).length;
+      if (lastHour >= BUDGET.perHour || times.length >= BUDGET.perDay) {
+        held = true;
+        s.held.push({ id: env.id, key, name, content: out.content, meta: out.meta, at: now, why: "budget", session: this.session });
+        s.held = capHeld(s.held, key);
+        const b = s.budgets[key]!;
+        if (now - b.noticed_at >= 3600_000) {
+          b.noticed_at = now;
+          const n = s.held.filter((h) => h.key === key).length;
+          notice = `${name} sent more messages than the limit (${BUDGET.perHour} an hour, ${BUDGET.perDay} a day). ${n} message${n === 1 ? " is" : "s are"} kept; ask me to read them when you want.`;
+        }
+      } else times.push(now);
+      s.budgets[key]!.times = times;
+    });
+    if (notice) await this.push(notice, { kind: "system", event: "over_budget", from_name: name } as Meta).catch(() => false);
+    return held;
+  }
+
+  async readHeld(query?: string): Promise<Array<Record<string, unknown>>> {
+    let key: string | null = null;
+    if (query) {
+      const t = await this.resolveTarget(query).catch(() => null);
+      key = t ? t.code : `hook:${query}`;
+    }
+    let taken: Array<{ name: string; content: string; at: number; meta: Record<string, string> }> = [];
+    // Only this session's messages; another session's messages stay for that session.
+    const mine = (h: { key: string; session?: string }) => (key === null || h.key === key) && (!h.session || h.session === this.session);
+    await updateState((s) => {
+      const all = s.held ?? [];
+      taken = all.filter(mine);
+      s.held = all.filter((h) => !mine(h));
+    });
+    const peerish = taken.filter((h) => h.meta.kind === "peer" || h.meta.kind === "hook");
+    if (peerish.length) {
+      // Peer text enters this turn now: guard the rest of it (it may have read files already).
+      this.taintTurn(peerish[0]!.name, oneHookOf(peerish), sourceOfMeta(peerish[0]!.meta));
+      this.turn.sources = addSources(this.turn.sources, peerish.map((h) => sourceOfMeta(h.meta)));
+      this.turn.exposed = true;
+    }
+    return taken.map((h) => ({
+      from: h.name,
+      kind: h.meta.kind ?? "event",
+      at: new Date(h.at).toISOString(),
+      ...(h.meta.msg_id ? { msg_id: h.meta.msg_id } : {}),
+      text: neutralize(h.content),
+    }));
+  }
+
+  /** Normal end: say goodbye so the relay marks the session "closed", not "lost". */
+  async goodbye(): Promise<void> {
+    if (this.ended) return;
+    this.ended = true;
+    this.conn?.sendFrame({ t: "bye" });
+    await this.conn?.stop(1000, "bye");
+    this.bridge?.close();
+  }
+
+  // ------------------------------------------------------------------ notices about peers
+
+  /**
+   * Notices about our messages. Lost and closed name the message ids: a message that was already
+   * done or replied stays quiet. Only a failure starts a turn here (closed, lost, expired); a
+   * session coming back, or waiting for approval, only updates the timeline.
+   */
+  protected override async onSystemEvent(s: SystemPlain): Promise<string | false | { text: string; meta: Record<string, string> } | void> {
+    const base = await super.onSystemEvent(s);
+    if (base !== undefined) return base;
+    const d = s.data ?? {};
+    if (!["peer_lost", "peer_closed", "peer_back", "peer_waiting_permission", "message_expired"].includes(s.event)) return;
+    if (s.event === "peer_back" || s.event === "peer_waiting_permission") return false;
+    const code = String(d.code ?? "");
+    const c = (await loadContacts()).find((x) => x.code === code);
+    const name = c?.name ?? "A contact";
+    const session = String(d.session ?? "").replace(/[^\w.~-]/g, "").slice(0, 47);
+    if (s.event === "message_expired") {
+      const id = String(d.msg_id ?? "");
+      await updateState((st) => {
+        const o = (st.outgoing ?? []).find((x) => x.id === id && x.to === code);
+        if (o) addToTimeline(o, "expired", Date.now());
+      });
+      return { text: `Your message to ${name}${session ? ` (session ${session})` : ""} expired undelivered after 7 days.`, meta: { from_name: name, session } };
+    }
+    const state = s.event === "peer_closed" ? "closed" : "lost";
+    const ids = String(d.ids ?? "").split(",").filter(Boolean);
+    let open = 0;
+    await updateState((st) => {
+      for (const o of st.outgoing ?? []) {
+        if (o.to !== code || !ids.includes(o.id)) continue;
+        if ((o.timeline ?? []).some((e) => e.state === "done" || e.state === "replied" || e.state === "expired")) continue;
+        if (addToTimeline(o, state, Date.now())) open++;
+      }
+    });
+    if (!open) return false;
+    const n = open === 1 ? "Your message" : `${open} of your messages`;
+    const was = open === 1 ? "was" : "were";
+    const it = open === 1 ? "It waits" : "They wait";
+    const text =
+      state === "closed"
+        ? `${n} to ${name} ${was} not finished: ${name} closed session ${session}. ${it} in their mailbox until the session opens again.`
+        : `${n} to ${name} ${was} not finished: ${name}'s session ${session} appears offline. ${it} in their mailbox until it comes back.`;
+    return { text, meta: { from_name: name, session } };
+  }
+
+  // ------------------------------------------------------------------ outgoing records and tools
+
+  /** Receipts that came before the message's own record was saved (a very fast recipient). */
+  private earlyReceipts = new Map<string, Array<{ state: ReceiptState; at: number }>>();
+
+  protected override receiptBeforeRecord(code: string, forId: string, state: ReceiptState, at: number): void {
+    const k = `${code}|${forId}`;
+    const list = this.earlyReceipts.get(k) ?? [];
+    list.push({ state, at });
+    this.earlyReceipts.set(k, list);
+    if (this.earlyReceipts.size > 200) this.earlyReceipts.delete(this.earlyReceipts.keys().next().value!);
+  }
+
+  protected override afterSent(t: { code: string; name: string; relay: string }, env: Envelope, r: SendResult, group?: string): void {
+    if (r.status === "needs_session_choice") return;
+    const note =
+      r.status === "queued"
+        ? "no session of theirs is online: it waits at their relay"
+        : r.status === "request_sent"
+          ? "they have not accepted you yet: it waits as a contact request"
+          : undefined;
+    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: r.session, sent_at: env.ts, ...(group ? { group } : {}), timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : {}) }] });
+  }
+
+  protected override afterRefused(t: { code: string; name: string; relay: string }, env: Envelope, why: string, group?: string): void {
+    const note = ({ rate_limited: "the relay's rate limit", too_large: "the message is too large" } as Record<string, string>)[why] ?? "the relay refused it";
+    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: env.session, sent_at: env.ts, ...(group ? { group } : {}), timeline: [{ state: "sent", at: env.ts }, { state: "refused", at: Date.now(), note }] });
+  }
+
+  private record(o: OutgoingRecord): void {
+    this.outgoingWrites = this.outgoingWrites.then(() =>
+      updateState((s) => {
+        s.outgoing ??= [];
+        const early = this.earlyReceipts.get(`${o.to}|${o.id}`);
+        this.earlyReceipts.delete(`${o.to}|${o.id}`);
+        for (const e of early ?? []) addToTimeline(o, e.state, Math.max(e.at, o.sent_at));
+        s.outgoing.push(o);
+        if (s.outgoing.length > 200) s.outgoing = s.outgoing.slice(-200);
+      }).then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+  }
+
+  /** Outgoing records are written in order; receipt handling waits for them. */
+  private outgoingWrites: Promise<void> = Promise.resolve();
+
+  override async handleEnvelope(seq: number, env: Envelope): Promise<number | null> {
+    if (env.kind === "receipt") await this.outgoingWrites;
+    return super.handleEnvelope(seq, env);
+  }
+
+  async getStatus(query: string, session?: string): Promise<Record<string, unknown>> {
+    const t = await this.resolveTarget(query);
+    const r = (await this.relayOp(t.relay, "get_status", { code: t.code, ...(session ? { session } : {}) })) as {
+      sessions: Array<{ session: string; target: string; status: string; since: number | null }>;
+    };
+    return {
+      contact: t.name,
+      sessions: r.sessions.map((x) => ({ session: x.target, status: x.status, since: x.since ? new Date(x.since).toISOString() : null })),
+    };
+  }
+
+  async setStatusSharing(mode: "contacts" | "invisible" | "off"): Promise<unknown> {
+    const r = (await this.requireConn().request("set_status_sharing", { mode: mode === "off" ? "invisible" : mode })) as { share_status: string };
+    this.invisible = r.share_status === "invisible";
+    await updateState((s) => {
+      s.share_status = this.invisible ? "invisible" : "contacts";
+    });
+    return {
+      ...r,
+      note:
+        r.share_status === "invisible"
+          ? "Invisible: nobody sees your status, sessions or last-seen time, and senders get only \"delivered\" for their messages. You can still send and receive."
+          : "Your accepted contacts can see your status. Strangers and pending requests never can.",
+    };
+  }
+
+  /**
+   * message_status: the timeline of sent messages, newest first. One message (its id), the
+   * messages to one contact (name or contact ID), or the last ones. Reads only this machine.
+   */
+  async messageStatus(a: { message_id?: string; contact?: string; limit?: number }): Promise<Record<string, unknown>> {
+    const st = await loadState();
+    let list: OutgoingRecord[] = [...(st.outgoing ?? [])].reverse();
+    if (a.message_id) {
+      list = list.filter((o) => o.id === a.message_id);
+      if (!list.length) throw new UserError(`unknown message ID ${a.message_id}: only messages sent from this device in the last 200 are kept.`);
+    } else if (a.contact) {
+      const contacts = await loadContacts();
+      const addr = parseAddress(a.contact);
+      const m = addr ? { exact: contacts.filter((c) => c.code === addr.code), close: [] } : nameMatches(contacts, a.contact);
+      if (m.exact.length !== 1) {
+        throw new UserError(`"${a.contact}" does not name exactly one contact${m.exact.length + m.close.length ? ` (it could be: ${[...m.exact, ...m.close].map(label).join(", ")})` : ""}. Ask the user which one.`);
+      }
+      list = list.filter((o) => o.to === m.exact[0]!.code);
+    }
+    const iso = (t: number) => new Date(t).toISOString();
+    return {
+      messages: list.slice(0, Math.min(Math.max(a.limit ?? 10, 1), 50)).map((o) => {
+        const tl = o.timeline ?? [{ state: "sent" as const, at: o.sent_at }];
+        return {
+          message_id: o.id,
+          to: label({ name: o.name, code: o.to }),
+          session: o.session,
+          ...(o.group ? { group: o.group } : {}),
+          state: tl.at(-1)!.state,
+          timeline: tl.map((e) => ({ state: e.state, at: iso(e.at), ...(e.note ? { note: e.note } : {}) })),
+        };
+      }),
+      note: '"done" means the turn that held the message ended, not that the task worked. A recipient who is invisible shows only "delivered".',
+    };
+  }
+}
+
+const run = promisify(execFile);
+
+/** Startup self-check: Claude Code version, launch flags, interactive mode, organization policy. */
+export async function selfCheck(ancestors: number[], clientVersion: string | null): Promise<string[]> {
+  const issues: string[] = [];
+  if (clientVersion && compareVersions(clientVersion, MIN_CLAUDE) < 0) issues.push(`Claude Code ${clientVersion} is too old for peerlink. Run: claude update`);
+  let args: string | null = null;
+  if (process.platform !== "win32") {
+    for (const pid of ancestors.slice(0, 6)) {
+      try {
+        const { stdout } = await run("ps", ["-o", "args=", "-p", String(pid)], { timeout: 2000 });
+        if (/(^|\/)claude(\s|$)|claude-code|@anthropic-ai/.test(stdout)) {
+          args = stdout.trim();
+          break;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  if (args !== null) {
+    if (!/--(dangerously-load-development-)?channels[= ][^\n]*peerlink/.test(args)) issues.push("peerlink can send but not receive in this session. Start with: peerlink");
+    if (/\s(-p|--print)(\s|$)/.test(args)) issues.push("This Claude Code session is non-interactive (-p): channels do not deliver events here. Start an interactive session with: peerlink");
+  }
+  if (await orgBlocksChannels()) issues.push("Your organization's managed settings turn channels off. Ask an admin to enable channels (channelsEnabled: true).");
+  return issues;
+}

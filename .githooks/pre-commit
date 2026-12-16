@@ -1,0 +1,14 @@
+#!/bin/sh
+# Enable once per clone: git config core.hooksPath .githooks
+# 1. Refuse files that must never be public, even when added with `git add -f`.
+bad=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^(marketing|\.claude|notes|private|peerlink-private)/|(^|/)dist/|\.(bak|orig|backup|swp)$|~$|\.local\.md$' || true)
+if [ -n "$bad" ]; then
+  echo "pre-commit: these files must never be committed:" >&2
+  echo "$bad" >&2
+  exit 1
+fi
+# 2. Stop a commit that contains a secret.
+if command -v gitleaks >/dev/null 2>&1; then
+  exec gitleaks git --pre-commit --staged --redact --no-banner --exit-code 1 .
+fi
+echo "pre-commit: gitleaks is not installed, so staged files were not scanned for secrets (brew install gitleaks)." >&2

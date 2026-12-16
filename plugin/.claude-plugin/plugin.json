@@ -1,0 +1,11 @@
+{
+  "name": "peerlink",
+  "version": "0.1.0",
+  "description": "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.",
+  "author": { "name": "Lotfy", "url": "https://lotfy.ai" },
+  "homepage": "https://github.com/lotfyai/peerlink",
+  "repository": "https://github.com/lotfyai/peerlink",
+  "license": "MIT",
+  "keywords": ["channels", "messaging", "webhooks", "e2ee", "collaboration"],
+  "channels": [{ "server": "peerlink", "displayName": "peerlink" }]
+}

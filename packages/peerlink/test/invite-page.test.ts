@@ -1,0 +1,50 @@
+// The invite page (site/i/index.html) is one static file that reads the key in
+// the browser only. It loads nothing from other hosts, sends nothing and stores nothing.
+import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const page = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../site/i/index.html"), "utf8");
+const sha = (s: string) => `'sha256-${createHash("sha256").update(s, "utf8").digest("base64")}'`;
+
+describe("invite page", () => {
+  it("has a strict Content-Security-Policy whose hashes match the inline style and script", () => {
+    const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(page)?.[1] ?? "";
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("connect-src 'none'");
+    expect(csp).toContain("form-action 'none'");
+    expect(csp).toContain("base-uri 'none'");
+    expect(csp).not.toContain("unsafe-inline");
+    const style = /<style>([\s\S]*?)<\/style>/.exec(page)![1]!;
+    const script = /<script>([\s\S]*?)<\/script>/.exec(page)![1]!;
+    expect(csp).toContain(`style-src ${sha(style)}`);
+    expect(csp).toContain(`script-src ${sha(script)}`);
+    expect(page.match(/<script/g)).toHaveLength(1);
+    expect(page.match(/<style/g)).toHaveLength(1);
+  });
+
+  it("sends no referrer, is not indexed, and loads nothing from anywhere", () => {
+    expect(page).toContain('<meta name="referrer" content="no-referrer">');
+    expect(page).toContain('<meta name="robots" content="noindex, nofollow">');
+    expect(page).not.toMatch(/\s(src|href|action)=/i);
+    expect(page).not.toMatch(/https?:\/\//);
+    expect(page).not.toMatch(/@import|url\(/);
+  });
+
+  it("reads the key only in the browser: no network, storage or logging calls", () => {
+    const script = /<script>([\s\S]*?)<\/script>/.exec(page)![1]!;
+    for (const bad of ["fetch(", "XMLHttpRequest", "sendBeacon", "WebSocket", "EventSource", "localStorage", "sessionStorage", "indexedDB", "document.cookie", "console.", "postMessage", "window.open", "location.assign", "location.replace", "<img", "new Image", "import("]) {
+      expect(script, bad).not.toContain(bad);
+    }
+    expect(script).toContain("location.hash");
+  });
+
+  it("shows commands in lowercase: no command inside an uppercase label, and code never changes case", () => {
+    const style = /<style>([\s\S]*?)<\/style>/.exec(page)![1]!;
+    expect(/(^|\n)code\{[^}]*text-transform:none/.test(style)).toBe(true);
+    for (const label of page.match(/<p class="label">[\s\S]*?<\/p>/g) ?? []) expect(label, label).not.toContain("<code>");
+    expect(page).toContain("<code>npx peerlink-cli setup</code>");
+  });
+});

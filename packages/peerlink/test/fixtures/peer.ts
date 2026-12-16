@@ -1,0 +1,152 @@
+// Runs the real `peerlink serve` process and talks to it like Claude Code does:
+// MCP over stdio, tool calls, and notifications/claude/channel events.
+import { execFileSync } from "node:child_process";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { z } from "zod";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+export const CLI = path.resolve(here, "../../dist/cli.js");
+
+export const ChannelEvent = z.object({
+  method: z.literal("notifications/claude/channel"),
+  params: z.object({ content: z.string(), meta: z.record(z.string(), z.string()).optional() }),
+});
+export type Event = { content: string; meta: Record<string, string> };
+
+export async function newHome(label: string): Promise<string> {
+  return fs.mkdtemp(path.join(os.tmpdir(), `pl-${label}-`));
+}
+
+/** `peerlink init` in a separate PEERLINK_HOME. Returns the code. */
+export function initIdentity(home: string, relay: string, name: string): string {
+  const out = execFileSync(process.execPath, [CLI, "init", "--relay", relay, "--name", name], { env: { ...process.env, PEERLINK_HOME: home }, encoding: "utf8" });
+  const m = /code:\s+(pl-\S+)/.exec(out);
+  if (!m) throw new Error(`no code in: ${out}`);
+  return m[1]!;
+}
+
+export class Peer {
+  events: Event[] = [];
+  stderr = "";
+  constructor(
+    public client: Client,
+    public transport: StdioClientTransport,
+    public session: string,
+    public home: string,
+  ) {}
+
+  get pid(): number | null {
+    return this.transport.pid;
+  }
+
+  async call(name: string, args: Record<string, unknown> = {}): Promise<{ data: any; isError: boolean; text: string }> {
+    const r = (await this.client.callTool({ name, arguments: args })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
+    // The first item is the result; later items are one-line hints (contact requests, self-check).
+    const text = r.content.map((c) => c.text).join("\n");
+    let data: unknown = r.content[0]?.text;
+    try {
+      data = JSON.parse(String(data));
+    } catch {
+      /* plain text */
+    }
+    return { data, isError: Boolean(r.isError), text };
+  }
+
+  async waitEvent(pred: (e: Event) => boolean = () => true, timeoutMs = 8000): Promise<Event> {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      const i = this.events.findIndex(pred);
+      if (i >= 0) return this.events.splice(i, 1)[0]!;
+      if (Date.now() > end) throw new Error(`no matching event in ${timeoutMs} ms; have ${JSON.stringify(this.events)}\n--- stderr ---\n${this.stderr.slice(-2000)}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  async waitOnline(timeoutMs = 10000): Promise<void> {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      const r = await this.call("my_code");
+      if (r.data?.connection === "online") return;
+      if (Date.now() > end) throw new Error(`not online: ${r.text}\n${this.stderr.slice(-1500)}`);
+      await new Promise((r2) => setTimeout(r2, 50));
+    }
+  }
+
+  /** The signal a real prompt typed by the user produces (Claude Code's UserPromptSubmit hook). */
+  async userSays(): Promise<void> {
+    await new Promise((r) => setTimeout(r, 5));
+    // The helper writes its registry file right after it starts: wait for it (at most 5 s).
+    const file = path.join(this.home, "run", `h-${this.pid}.json`);
+    for (let i = 0; i < 100; i++) {
+      if (await fs.access(file).then(() => true, () => false)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const reg = JSON.parse(await fs.readFile(file, "utf8")) as { sock: string };
+    await new Promise<void>((resolve, reject) => {
+      const c = net.connect(reg.sock);
+      c.on("connect", () => c.write(`${JSON.stringify({ event: "UserPromptSubmit", user_typed: true, exact: true, msg_ids: [] })}\n`));
+      c.on("data", () => {
+        c.end();
+        resolve();
+      });
+      c.on("error", reject);
+    });
+  }
+
+  /** The contact_id of the one contact the words name exactly (as the agent does with find_contact). */
+  async contactId(words: string): Promise<string> {
+    if (/^pl-/i.test(words)) return words;
+    const r = await this.call("find_contact", { words });
+    const id = r.data?.exact?.[0]?.contact_id;
+    if (!id) throw new Error(`no exact contact for "${words}": ${r.text}`);
+    return id;
+  }
+
+  /** send_message like an agent that follows the rules: the user says yes when peerlink asks. */
+  async send(words: string, text: string, opts: { session?: string; about?: string } = {}): Promise<{ data: any; isError: boolean; text: string }> {
+    const r = await this.call("send_message", { contact_id: await this.contactId(words), user_words: words, text, ...opts });
+    if (r.data?.status !== "needs_confirmation") return r;
+    await this.userSays();
+    return this.call("confirm_send", { confirm_id: r.data.confirm_id });
+  }
+
+  /** reply, with the user's yes when peerlink asks (first message to that contact). */
+  async reply(msgId: string | undefined, text: string): Promise<{ data: any; isError: boolean; text: string }> {
+    if (!msgId) throw new Error("reply: no msg_id");
+    const r = await this.call("reply", { msg_id: msgId, text });
+    if (r.data?.status !== "needs_confirmation") return r;
+    await this.userSays();
+    return this.call("confirm_send", { confirm_id: r.data.confirm_id });
+  }
+
+  async close(): Promise<void> {
+    await this.client.close().catch(() => {});
+  }
+}
+
+export async function startPeer(home: string, session: string, extraEnv: Record<string, string> = {}): Promise<Peer> {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [CLI, "serve"],
+    env: { ...(process.env as Record<string, string>), PEERLINK_HOME: home, PEERLINK_NAME: session, PEERLINK_AGENT: "claude-code", ...extraEnv },
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "fake-claude-code", version: "1.0.0" }, { capabilities: {} });
+  const peer = new Peer(client, transport, session, home);
+  transport.stderr?.on("data", (d: Buffer) => {
+    peer.stderr += d.toString();
+    if (process.env.PW_DEBUG) process.stderr.write(`[${session}] ${d}`);
+  });
+  client.setNotificationHandler(ChannelEvent, (n) => {
+    peer.events.push({ content: n.params.content, meta: n.params.meta ?? {} });
+  });
+  await client.connect(transport);
+  await peer.waitOnline();
+  return peer;
+}

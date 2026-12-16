@@ -1,0 +1,217 @@
+// A live timeline for each sent message: sent -> delivered -> queued -> started -> done -> replied,
+// and the failures closed, lost, refused, expired. Receipts are end-to-end encrypted; they update
+// the sender's timeline and never start a turn there. Only a reply or a failure does.
+// The real helpers, a real local relay, and the real plugin hooks (as Claude Code runs them).
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { execFileSync, spawn } from "node:child_process";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
+import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+
+const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
+let relay: LocalRelay;
+const homes: string[] = [];
+const peers: Peer[] = [];
+
+async function person(label: string, display: string, session: string): Promise<{ p: Peer; home: string; code: string }> {
+  const home = await newHome(label);
+  homes.push(home);
+  const code = initIdentity(home, relay.url, display);
+  const p = await startPeer(home, session);
+  peers.push(p);
+  return { p, home, code };
+}
+
+async function connect(a: { p: Peer }, b: { p: Peer }, name: string): Promise<void> {
+  const inv = await a.p.call("create_invite", { name });
+  await b.p.call("accept_invite", { link: inv.data.link });
+  await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+}
+
+/** A plugin hook, run as Claude Code runs it (this test process plays Claude Code). */
+async function hook(home: string, event: string, input: Record<string, unknown> = {}): Promise<void> {
+  const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), event], {
+    env: { ...process.env, PEERLINK_HOME: home, CLAUDE_PID: String(process.pid) },
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+  child.stdin.end(JSON.stringify(input));
+  await new Promise((r) => child.on("exit", r));
+}
+
+const channel = (msgId: string) => `<channel source="peerlink" kind="peer" from_name="Me" session="me-app" msg_id="${msgId}">x</channel>`;
+const quiet = (ms = 800) => new Promise((r) => setTimeout(r, ms));
+
+async function timeline(p: Peer, id: string): Promise<Array<{ state: string; at: string }>> {
+  return (await p.call("message_status", { message_id: id })).data.messages[0].timeline;
+}
+
+/** Wait until the timeline of `id` has `state`. */
+async function until(p: Peer, id: string, state: string, ms = 8000): Promise<Array<{ state: string; at: string }>> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const tl = await timeline(p, id);
+    if (tl.some((e) => e.state === state)) return tl;
+    if (Date.now() > end) throw new Error(`no "${state}" in ${JSON.stringify(tl)}`);
+    await quiet(50);
+  }
+}
+
+const states = (tl: Array<{ state: string }>) => tl.map((e) => e.state);
+const inOrder = (tl: Array<{ at: string }>) => tl.every((e, i) => i === 0 || Date.parse(e.at) >= Date.parse(tl[i - 1]!.at));
+
+beforeAll(async () => {
+  relay = await startRelay();
+});
+
+afterAll(async () => {
+  for (const p of peers) await p.close();
+  await relay?.dispose();
+  for (const h of homes) await fs.rm(h, { recursive: true, force: true });
+});
+
+describe("message timeline", () => {
+  it("happy path: sent -> delivered -> started -> done -> replied, each with a time, in order", async () => {
+    const me = await person("me1", "Me", "me-app");
+    const bob = await person("bob1", "Bob", "bob-api");
+    await connect(me, bob, "Bob");
+    const s = await me.p.send("Bob", "please run the tests");
+    expect(s.data.status).toBe("delivered");
+    expect(s.data.msg_id).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    const e = await bob.p.waitEvent((x) => x.content === "please run the tests");
+    await until(me.p, s.data.msg_id, "delivered");
+    await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
+    await until(me.p, s.data.msg_id, "started");
+    await hook(bob.home, "Stop");
+    await until(me.p, s.data.msg_id, "done");
+    expect((await bob.p.reply(e.meta.msg_id, "tests pass")).data.status).toBe("delivered");
+    await me.p.waitEvent((x) => x.content === "tests pass");
+    const tl = await until(me.p, s.data.msg_id, "replied");
+    expect(states(tl)).toEqual(["sent", "delivered", "started", "done", "replied"]);
+    expect(inOrder(tl)).toBe(true);
+    // The status line shows the last message and its state, from this machine only.
+    const line = execFileSync(process.execPath, [CLI, "status-line"], { env: { ...process.env, PEERLINK_HOME: me.home }, encoding: "utf8" });
+    expect(line).toMatch(/^peerlink → Bob: replied (now|\d+m ago)\n$/);
+  });
+
+  it("busy receiver: delivered, then queued while its session is in another turn, then started when that turn takes it", async () => {
+    const me = await person("me2", "Me", "me-app");
+    const bob = await person("bob2", "Bob", "bob-api");
+    await connect(me, bob, "Bob");
+    await hook(bob.home, "UserPromptSubmit", { prompt: "the user's own long task" });
+    const s = await me.p.send("Bob", "when you have a minute");
+    const e = await bob.p.waitEvent((x) => x.content === "when you have a minute");
+    await until(me.p, s.data.msg_id, "queued");
+    expect((await me.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("queued");
+    // The running turn takes the message (Claude Code injects it between tool calls).
+    await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
+    await until(me.p, s.data.msg_id, "started");
+    await hook(bob.home, "Stop");
+    const tl = await until(me.p, s.data.msg_id, "done");
+    expect(states(tl)).toEqual(["sent", "delivered", "queued", "started", "done"]);
+    expect(inOrder(tl)).toBe(true);
+  });
+
+  it("the receiver closes its session after 'started': the sender sees 'closed', and that failure starts a turn", async () => {
+    const me = await person("me3", "Me", "me-app");
+    const bob = await person("bob3", "Bob", "bob-api");
+    await connect(me, bob, "Bob");
+    const s = await me.p.send("Bob", "a long job");
+    const e = await bob.p.waitEvent((x) => x.content === "a long job");
+    await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
+    await until(me.p, s.data.msg_id, "started");
+    await hook(bob.home, "SessionEnd", { reason: "prompt_input_exit" });
+    const n = await me.p.waitEvent((x) => x.meta.event === "peer_closed", 5000);
+    expect(n.content).toBe("Your message to Bob was not finished: Bob closed session bob-api. It waits in their mailbox until the session opens again.");
+    const tl = await until(me.p, s.data.msg_id, "closed");
+    expect(states(tl)).toEqual(["sent", "delivered", "started", "closed"]);
+    expect(inOrder(tl)).toBe(true);
+  });
+
+  it("a message that was done stays quiet when the receiver closes later", async () => {
+    const me = await person("me4", "Me", "me-app");
+    const bob = await person("bob4", "Bob", "bob-api");
+    await connect(me, bob, "Bob");
+    const s = await me.p.send("Bob", "quick one");
+    const e = await bob.p.waitEvent((x) => x.content === "quick one");
+    await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
+    await hook(bob.home, "Stop");
+    await until(me.p, s.data.msg_id, "done");
+    await hook(bob.home, "SessionEnd", { reason: "prompt_input_exit" });
+    await quiet(1500);
+    expect(me.p.events.filter((x) => x.meta.kind === "system")).toHaveLength(0);
+    expect(states(await timeline(me.p, s.data.msg_id))).toEqual(["sent", "delivered", "started", "done"]);
+  });
+
+  it("invisible receiver: the sender sees only 'delivered' (no queued, started, done, and no closed)", async () => {
+    const me = await person("me5", "Me", "me-app");
+    const bob = await person("bob5", "Bob", "bob-api");
+    await connect(me, bob, "Bob");
+    expect((await bob.p.call("set_status_sharing", { mode: "invisible" })).data.share_status).toBe("invisible");
+    await hook(bob.home, "UserPromptSubmit", { prompt: "busy with my own work" });
+    const s = await me.p.send("Bob", "are you there?");
+    const e = await bob.p.waitEvent((x) => x.content === "are you there?");
+    await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
+    await hook(bob.home, "Notification", { notification_type: "permission_prompt" });
+    await hook(bob.home, "Stop");
+    await until(me.p, s.data.msg_id, "delivered");
+    await hook(bob.home, "SessionEnd", { reason: "prompt_input_exit" });
+    await quiet(1500);
+    expect(states(await timeline(me.p, s.data.msg_id))).toEqual(["sent", "delivered"]);
+    expect(me.p.events.filter((x) => x.meta.kind === "system")).toHaveLength(0);
+  });
+
+  it("receipts never start a turn on the sender's side; only a reply and a failure do", async () => {
+    const me = await person("me6", "Me", "me-app");
+    const bob = await person("bob6", "Bob", "bob-api");
+    await connect(me, bob, "Bob");
+    me.p.events.length = 0;
+    await hook(bob.home, "UserPromptSubmit", { prompt: "the user's own task" });
+    const s = await me.p.send("Bob", "first");
+    const e = await bob.p.waitEvent((x) => x.content === "first");
+    await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
+    await hook(bob.home, "Notification", { notification_type: "permission_prompt" });
+    await hook(bob.home, "Stop");
+    const tl = await until(me.p, s.data.msg_id, "done");
+    expect(states(tl)).toEqual(["sent", "delivered", "queued", "started", "waiting_approval", "done"]);
+    await quiet();
+    expect(me.p.events).toHaveLength(0); // five receipts, no turn
+    await bob.p.reply(e.meta.msg_id, "answer");
+    await me.p.waitEvent((x) => x.content === "answer");
+    expect(me.p.events).toHaveLength(0);
+    // A failure: a second message is open when Bob's session closes.
+    const s2 = await me.p.send("Bob", "second");
+    await bob.p.waitEvent((x) => x.content === "second");
+    await hook(bob.home, "SessionEnd", { reason: "prompt_input_exit" });
+    const n = await me.p.waitEvent((x) => x.meta.event === "peer_closed", 5000);
+    expect(n.content).toContain("was not finished");
+    await quiet();
+    expect(me.p.events).toHaveLength(0);
+    // Bob was in a turn (the reply), so the second message was queued first.
+    expect(states(await timeline(me.p, s2.data.msg_id))).toEqual(["sent", "delivered", "queued", "closed"]);
+  });
+
+  it("a list send: each person has their own timeline", async () => {
+    const me = await person("me7", "Me", "me-app");
+    const sara = await person("sara7", "Sara", "sara-app");
+    const dan = await person("dan7", "Dan", "dan-app");
+    await connect(me, sara, "Sara");
+    await connect(me, dan, "Dan");
+    const r = await me.p.call("send_message", { contact_ids: [sara.code, dan.code], user_words: "Sara and Dan", text: "standup in 5" });
+    expect(r.data.status).toBe("needs_confirmation");
+    await me.p.userSays();
+    const sent = await me.p.call("confirm_send", { confirm_id: r.data.confirm_id });
+    expect(sent.data.sent_to).toBe(2);
+    const atSara = await sara.p.waitEvent((x) => x.content === "standup in 5");
+    await dan.p.waitEvent((x) => x.content === "standup in 5");
+    await hook(sara.home, "UserPromptSubmit", { prompt: channel(atSara.meta.msg_id!) });
+    const [toSara, toDan] = [sent.data.results.find((x: { to: string }) => x.to.startsWith("Sara")), sent.data.results.find((x: { to: string }) => x.to.startsWith("Dan"))];
+    await until(me.p, toSara.msg_id, "started");
+    await until(me.p, toDan.msg_id, "delivered");
+    expect(states(await timeline(me.p, toSara.msg_id))).toEqual(["sent", "delivered", "started"]);
+    expect(states(await timeline(me.p, toDan.msg_id))).toEqual(["sent", "delivered"]);
+    const byContact = (await me.p.call("message_status", { contact: "Dan" })).data.messages;
+    expect(byContact.map((m: { message_id: string }) => m.message_id)).toEqual([toDan.msg_id]);
+  });
+});

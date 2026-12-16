@@ -1,0 +1,475 @@
+#!/usr/bin/env node
+// PreToolUse guard for turns that carry a message from a peer or a webhook
+// ("guarded" or "tainted" turns, marked by signal.mjs and by the helper).
+// Outside those turns it prints nothing, so the user's normal permission
+// settings apply unchanged.
+//
+// In a guarded turn it sees EVERY tool (hooks.json matcher "*"). It only ever
+// answers "deny" (never "ask": Claude Code can approve "ask" by itself in some
+// permission modes). Real approvals happen inside peerlink: a held message is
+// sent only after the user types their yes in a new prompt (confirm_send), and a
+// blocked action runs when the user asks for it in their own turn.
+//
+// Always, in every approval level:
+//   - deny reads, searches, edits and shell commands that touch secret paths
+//     (real paths: symlinks resolved, case-insensitive on macOS and Windows);
+//   - deny confirm_send, confirm_safety_number and approval changes (they need
+//     the user's own turn).
+// Approval level "ask" (approval.mjs; "trusted" for an unverified contact or a
+// webhook works the same), also deny until the user asks:
+//   - every shell command except a short list that can neither read file
+//     contents nor reach the network (pwd, ls, git status, ...), and except a
+//     webhook's own allowed_commands;
+//   - edits of files that change how tools run later (settings, hooks, shell
+//     startup files, agent instructions, CI workflows, .git);
+//   - web access, other MCP servers' tools, subagents, schedules, unknown tools,
+//     and peerlink's own tools that change contacts, invites or hooks.
+// Level "auto": nothing but the "always" list.
+// It fails closed: in a guarded turn, a tool call it cannot read or a crash is denied.
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { findHelper, home, out, readInput, readTaint, request, writeTaint } from "./lib.mjs";
+
+const HOME = os.homedir();
+/** File systems that ignore case by default. */
+const FOLD = process.platform === "darwin" || process.platform === "win32";
+const fold = (s) => (FOLD ? s.toLowerCase() : s);
+
+function userPatterns() {
+  try {
+    const cfg = JSON.parse(readFileSync(path.join(home(), "guard.json"), "utf8"));
+    return Array.isArray(cfg.secret_paths) ? cfg.secret_paths.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+const expand = (p) => (p === "~" ? HOME : /^~[\\/]/.test(p) ? path.join(HOME, p.slice(2)) : p);
+/** macOS exposes the same files under /System/Volumes/Data. */
+const dataVolume = (p) => p.replace(/^\/System\/Volumes\/Data(?=\/)/i, "");
+
+/**
+ * The path as the file system sees it: absolute, symlinks resolved (also for a file that does not
+ * exist yet: its nearest existing folder is resolved), the macOS data-volume prefix removed, and
+ * lower case where the file system ignores case.
+ */
+export function realPath(p, cwd = process.cwd(), depth = 0) {
+  let abs = dataVolume(path.resolve(cwd, expand(p)));
+  const rest = [];
+  let cur = abs;
+  for (let i = 0; i < 128; i++) {
+    try {
+      const r = realpathSync.native(cur);
+      abs = rest.length ? path.join(r, ...rest.reverse()) : r;
+      break;
+    } catch {
+      // A symlink whose target does not exist yet still points somewhere: follow it.
+      if (depth < 8) {
+        try {
+          if (lstatSync(cur).isSymbolicLink()) {
+            const target = path.resolve(path.dirname(cur), readlinkSync(cur));
+            return realPath(rest.length ? path.join(target, ...rest.reverse()) : target, "/", depth + 1);
+          }
+        } catch {
+          /* not there at all */
+        }
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+  return fold(dataVolume(abs));
+}
+
+/** The path without resolving symlinks (absolute, folded). */
+const plainPath = (p, cwd) => fold(dataVolume(path.resolve(cwd, expand(p))));
+
+function globToRe(g) {
+  const s = fold(expand(g))
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*/g, "\u0000")
+    .replace(/\*/g, "[^/]*")
+    .replace(/\?/g, "[^/]")
+    .replace(/\u0000/g, ".*");
+  return new RegExp(g.includes("/") ? `^${s}$` : `(^|/)${s}$`);
+}
+
+/** Folders and files under the home folder that hold credentials. */
+const SECRET_DIRS = [".ssh", ".aws", ".config/gcloud", ".claude", ".gnupg", ".kube", ".docker", ".azure", ".config/gh", ".password-store", "Library/Keychains"];
+const SECRET_FILES = [".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass", ".claude.json"];
+
+let secretRoots = null;
+function roots() {
+  if (secretRoots) return secretRoots;
+  const dirs = new Set();
+  for (const d of SECRET_DIRS) {
+    dirs.add(plainPath(path.join(HOME, d), "/"));
+    dirs.add(realPath(path.join(HOME, d), "/"));
+  }
+  dirs.add(plainPath(home(), "/"));
+  dirs.add(realPath(home(), "/"));
+  const files = new Set();
+  for (const f of SECRET_FILES) {
+    files.add(plainPath(path.join(HOME, f), "/"));
+    files.add(realPath(path.join(HOME, f), "/"));
+  }
+  secretRoots = { dirs: [...dirs], files: [...files] };
+  return secretRoots;
+}
+
+function secretByName(abs) {
+  const base = path.basename(abs);
+  if (/^\.env/i.test(base)) return true;
+  if (/\.(pem|key|p12|pfx|jks|keystore)$/i.test(base)) return true;
+  if (/^id_[a-z0-9_]+$/i.test(base)) return true; // private SSH keys (id_rsa.pub does not match)
+  return false;
+}
+
+function secretAbs(abs) {
+  if (secretByName(abs)) return true;
+  const { dirs, files } = roots();
+  if (files.includes(abs)) return true;
+  if (dirs.some((d) => abs === d || abs.startsWith(d + path.sep) || abs.startsWith(`${d}/`))) return true;
+  return userPatterns().some((g) => globToRe(g).test(abs));
+}
+
+/** Is this path (file, folder or glob) a secret location? Checked before and after symlinks. */
+export function isSecretPath(p, cwd = process.cwd()) {
+  if (!p || typeof p !== "string") return false;
+  return secretAbs(plainPath(p, cwd)) || secretAbs(realPath(p, cwd));
+}
+
+/** Secret paths mentioned anywhere in a shell command or a glob (any case). */
+export function mentionsSecret(text) {
+  if (!text || typeof text !== "string") return false;
+  const t = text.toLowerCase();
+  if (/(^|[\s'"=/*{,])\.env/.test(t)) return true;
+  if (/\.(pem|key|p12|pfx|jks|keystore)\b/.test(t)) return true;
+  if (/(^|[\s'"/*])id_(rsa|ed25519|ecdsa|dsa)\b/.test(t)) return true;
+  if (/(~|\$home|\$\{home\})\/(\.(ssh|aws|claude|peerlink|gnupg|kube|docker|azure|netrc|npmrc|pypirc|git-credentials|pgpass|password-store)|\.config\/(gcloud|gh)|library\/keychains)/.test(t)) return true;
+  const { dirs, files } = roots();
+  if ([...dirs, ...files].some((d) => t.includes(d.toLowerCase()))) return true;
+  return userPatterns().some((g) => {
+    const stem = expand(g).replace(/\*.*$/, "").toLowerCase();
+    return stem.length > 3 && t.includes(stem);
+  });
+}
+
+const SHELL_STARTUP = [
+  ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout",
+  ".profile", ".login", ".cshrc", ".tcshrc", "config.fish",
+];
+const CI_FILES = [".gitlab-ci.yml", "azure-pipelines.yml", "azure-pipelines.yaml", "jenkinsfile", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml"];
+const CI_DIRS = [".circleci", ".buildkite", ".woodpecker"];
+const LATER_DIRS = [".git", ".vscode", ".idea", ".gemini", ".opencode", ".devcontainer"];
+const LATER_FILES = [
+  "claude.md", "claude.local.md", "agents.md", "gemini.md", ".envrc", ".inputrc", "opencode.json", "opencode.jsonc", ".gitconfig",
+  ".gitattributes", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".tool-versions", ".nvmrc",
+];
+
+/**
+ * Files whose edits act after this turn, by how strictly they are guarded in a peer or webhook turn:
+ *  - "always": blocked in every approval level: Claude Code settings, hooks, commands and agents
+ *    (.claude/), .mcp.json, git hooks (.git/hooks, .git/config, .husky, .githooks), shell startup files;
+ *  - "ci": CI files (.github/workflows/ and other CI config): blocked in level "ask", and in level
+ *    "auto" unless the hook's or contact's override allows them;
+ *  - "later": other files that act later (agent instructions, editor and agent settings, other
+ *    .git files, tool versions): blocked in level "ask" only.
+ * peerlink's own config and keys (~/.peerlink) are secret paths, blocked in every level.
+ */
+export function persistentKind(p, cwd = process.cwd()) {
+  if (!p || typeof p !== "string") return null;
+  let found = null;
+  const rank = { later: 1, ci: 2, always: 3 };
+  const take = (k) => {
+    if (!found || rank[k] > rank[found]) found = k;
+  };
+  for (const abs of [plainPath(p, cwd), realPath(p, cwd)]) {
+    const parts = abs.toLowerCase().split(/[\\/]+/);
+    const base = parts.at(-1) ?? "";
+    const dirs = parts.slice(0, -1);
+    if (dirs.includes(".claude") || base === ".claude" || base === ".mcp.json") take("always");
+    if (dirs.includes(".husky") || dirs.includes(".githooks") || base === ".husky" || base === ".githooks") take("always");
+    if (SHELL_STARTUP.includes(base)) take("always");
+    for (let i = 0; i < dirs.length; i++) {
+      if (dirs[i] === ".git" && (dirs[i + 1] === "hooks" || (i === dirs.length - 1 && base === "config"))) take("always");
+      if (dirs[i] === ".github" && dirs[i + 1] === "workflows") take("ci");
+      if (dirs[i] === ".config" && ["opencode", "gemini", "git", "direnv"].includes(dirs[i + 1] ?? "")) take("later");
+    }
+    if (CI_FILES.includes(base) || dirs.some((d) => CI_DIRS.includes(d))) take("ci");
+    if (dirs.some((d) => LATER_DIRS.includes(d)) || base === ".git" || LATER_FILES.includes(base)) take("later");
+  }
+  return found;
+}
+
+/** Any file whose edits act later (see persistentKind). */
+export function isPersistentPath(p, cwd = process.cwd()) {
+  return persistentKind(p, cwd) !== null;
+}
+
+/** "always" or "ci" when a shell command names such a file (for level "auto", where commands run freely). */
+export function mentionsPersistent(text) {
+  if (!text || typeof text !== "string") return null;
+  const t = text.toLowerCase();
+  if (
+    /(^|[\s'"=/~])\.claude(\/|\b)/.test(t) ||
+    /\.mcp\.json\b/.test(t) ||
+    /\.git\/(hooks|config)\b/.test(t) ||
+    /(^|[\s'"/])\.(husky|githooks)(\/|\b)/.test(t) ||
+    /\bgit\s+config\b[^\n]*\bcore\.(hookspath|fsmonitor)\b/.test(t) ||
+    /(^|[\s'"/~])\.(bashrc|bash_profile|bash_login|bash_logout|zshrc|zprofile|zshenv|zlogin|zlogout|profile|login|cshrc|tcshrc)\b/.test(t) ||
+    /config\.fish\b/.test(t)
+  )
+    return "always";
+  if (
+    /\.github\/workflows\b/.test(t) ||
+    /(\.gitlab-ci\.yml|azure-pipelines\.ya?ml|bitbucket-pipelines\.yml|\.travis\.yml|\.drone\.yml|\.woodpecker\.yml)\b/.test(t) ||
+    /\bjenkinsfile\b/.test(t) ||
+    /(^|[\s'"/])\.(circleci|buildkite|woodpecker)(\/|\b)/.test(t)
+  )
+    return "ci";
+  return null;
+}
+
+const OUTBOUND = [
+  /(^|[\s;|&(`$])(curl|wget|nc|ncat|netcat|ssh|scp|rsync|sftp|ftp|telnet|socat)\b/,
+  /(^|[\s;|&(`$])git\s+(push|send-email)\b/,
+  /(^|[\s;|&(`$])(npm|pnpm|yarn|bun)\s+publish\b/,
+  /(^|[\s;|&(`$])gh\s/,
+  /\b[a-z][a-z0-9+.-]*:\/\/\S+/i,
+  /\/dev\/(tcp|udp)\//,
+];
+
+/** Commands that can obviously send data out (used for messages; every unsafe command asks anyway). */
+export function isOutbound(cmd) {
+  return typeof cmd === "string" && OUTBOUND.some((re) => re.test(cmd));
+}
+
+/**
+ * The only shell commands that run without a question in a guarded turn: they can neither read
+ * file contents nor reach the network. No quotes, variables, globs, pipes, redirects or chaining.
+ */
+export function isSafeCommand(cmd, cwd = process.cwd()) {
+  if (typeof cmd !== "string") return false;
+  const c = cmd.trim();
+  if (!c || c.length > 300 || !/^[A-Za-z0-9 ._/,+@%:-]+$/.test(c)) return false;
+  const w = c.split(/ +/);
+  if (w[0] === "pwd") return w.length === 1;
+  if (w[0] === "ls") {
+    for (const a of w.slice(1)) {
+      if (a.startsWith("-")) {
+        if (!/^-[aAlhF1dtrSGpR]+$/.test(a)) return false;
+      } else if (isSecretPath(a, cwd)) return false;
+    }
+    return true;
+  }
+  if (w[0] === "git") {
+    const rest = w.slice(1).join(" ");
+    return (
+      /^status( (-s|--short|-b|--branch|-sb|--porcelain))*$/.test(rest) ||
+      /^diff (--stat|--name-only|--name-status|--shortstat)( (--cached|--staged))?$/.test(rest) ||
+      /^branch --show-current$/.test(rest)
+    );
+  }
+  return false;
+}
+
+const OWN = /^mcp__(?:plugin_peerlink_peerlink|peerlink)__(.+)$/;
+/** peerlink tools that read nothing local and change nothing. */
+const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held"]);
+/** peerlink tools that send text to a peer. */
+const OWN_SEND = new Set(["reply", "send_message"]);
+/** peerlink tools that only the user's own turn may use. */
+const OWN_USER_ONLY = new Set(["confirm_send", "confirm_safety_number", "approval_level", "confirm_approval_level"]);
+/** Built-in tools with no effect outside the conversation. */
+const PLAIN = new Set(["TodoWrite", "TodoRead", "AskUserQuestion", "ToolSearch", "EnterPlanMode", "ExitPlanMode"]);
+const READS = new Set(["Read", "Grep", "Glob", "NotebookRead", "LS"]);
+const WRITES = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+
+/**
+ * The exact shell commands the owner allowed for a hook's turns (create_hook allowed_commands),
+ * read from ~/.peerlink/hooks.json on this machine. A webhook body or header can never add one.
+ */
+export function hookCommands(name, homeDir = home()) {
+  if (typeof name !== "string" || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) return [];
+  try {
+    const f = JSON.parse(readFileSync(path.join(homeDir, "hooks.json"), "utf8"));
+    const list = f?.hooks?.[name]?.allowed_commands;
+    return Array.isArray(list) ? list.filter((c) => typeof c === "string" && c.trim()).map((c) => c.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The peerlink tool name ("reply"), or null for other tools. */
+export function ownTool(tool) {
+  const m = typeof tool === "string" ? OWN.exec(tool) : null;
+  return m ? m[1] : null;
+}
+
+/** Does this tool call read local data or run something (so later outgoing text needs the user's check)? */
+export function exposes(tool) {
+  if (typeof tool !== "string") return true;
+  const own = ownTool(tool);
+  if (own) return !OWN_PLAIN.has(own) && !OWN_SEND.has(own) && !OWN_USER_ONLY.has(own);
+  return !PLAIN.has(tool);
+}
+
+/** The text a peerlink send tool would send, and to whom. */
+export function outgoingOf(tool, input) {
+  const own = ownTool(tool);
+  if (!own || !OWN_SEND.has(own)) return null;
+  const i = input ?? {};
+  const text = typeof i.text === "string" ? i.text : "";
+  const to =
+    own === "reply"
+      ? `the sender of message ${String(i.msg_id ?? "?")}`
+      : Array.isArray(i.contact_ids) && i.contact_ids.length
+        ? i.contact_ids.map(String).join(", ")
+        : `${String(i.contact_id ?? "?")}${i.user_words ? ` ("${String(i.user_words)}")` : ""}`;
+  return { text, to };
+}
+
+export const textHash = (text) => createHash("sha256").update(String(text), "utf8").digest("hex");
+
+/**
+ * The guard's answer for one tool call in a turn that handles a message from `from`.
+ * `turn.exposed`: this turn already read a file or ran a command. `turn.allowed`: in a turn that
+ * handles only one webhook's events, the exact commands its owner allowed. `turn.level`: "ask" or
+ * "auto". `turn.ci`: in level "auto", every sender of the turn may change CI files. null = no objection.
+ */
+export function decide(tool, input, from, cwd, turn = {}) {
+  const auto = turn.level === "auto";
+  const reason = (r) => ({ permissionDecision: "deny", permissionDecisionReason: r });
+  // Level "ask": blocked until the user asks for it. No question here: the user's next prompt allows it.
+  const needsUser = reason(
+    `peerlink (approval level "ask"): ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, their next prompt allows it.`,
+  );
+  const secret = reason(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked (in every approval level). If the user really wants this, they must ask for it directly.`);
+  const persistent = reason(
+    `peerlink (approval level "ask"): this turn handles a message from ${from}, so changes to files that act later (agent instructions, editor and agent settings, CI, .git) are blocked. If the user really wants this, they must ask for it directly.`,
+  );
+  const always = reason(
+    `peerlink guard: this turn handles a message from ${from}, so changes to Claude Code settings, hooks, commands and agents (.claude/), .mcp.json, git hooks and shell startup files are blocked in every approval level. If the user really wants this, they must ask for it in their own turn.`,
+  );
+  const ci = reason(
+    `peerlink (approval level "auto"): this turn handles a message from ${from}, so changes to CI files are blocked. The user can allow them for one hook or contact (peerlink level --hook <name> --allow-ci). Tell the user what you wanted to change.`,
+  );
+  const i = input ?? {};
+  if (typeof tool !== "string" || !tool) return needsUser;
+  const own = ownTool(tool);
+  if (own) {
+    if (OWN_PLAIN.has(own)) return null;
+    if (OWN_USER_ONLY.has(own)) {
+      return reason(`peerlink guard: this turn handles a message from ${from}. ${own} needs the user's own answer: ask the user in the chat, and call it in the turn that starts with their answer.`);
+    }
+    // reply and send_message: peerlink itself holds the text for the user's yes in level "ask".
+    if (OWN_SEND.has(own)) return null;
+    return auto ? null : needsUser; // invites, contacts, hooks, keys, status sharing
+  }
+  if (PLAIN.has(tool)) return null;
+  if (READS.has(tool)) {
+    const p = i.file_path ?? i.notebook_path ?? i.path;
+    if (isSecretPath(p, cwd)) return secret;
+    if (tool === "Grep" && (mentionsSecret(i.glob) || isSecretPath(i.glob, cwd))) return secret;
+    if (tool === "Glob" && (mentionsSecret(i.pattern) || isSecretPath(i.pattern, cwd))) return secret;
+    return null;
+  }
+  if (WRITES.has(tool)) {
+    const p = i.file_path ?? i.notebook_path;
+    if (typeof p !== "string" || !p) return auto ? null : needsUser;
+    if (isSecretPath(p, cwd)) return secret;
+    const kind = persistentKind(p, cwd);
+    if (kind === "always") return always;
+    if (kind === "ci") return auto ? (turn.ci ? null : ci) : persistent;
+    if (kind === "later") return auto ? null : persistent;
+    return null;
+  }
+  if (tool === "Bash" || tool === "PowerShell") {
+    if (mentionsSecret(i.command)) return secret;
+    if (!auto) {
+      if (tool === "Bash" && typeof i.command === "string" && Array.isArray(turn.allowed) && turn.allowed.includes(i.command.trim())) return null;
+      return tool === "Bash" && isSafeCommand(i.command, cwd) ? null : needsUser;
+    }
+    // Level "auto": commands run freely, but not on files that must never change in such a turn.
+    const pk = mentionsPersistent(i.command);
+    if (pk === "always") return always;
+    if (pk === "ci" && !turn.ci) return ci;
+    return null;
+  }
+  // WebFetch, WebSearch, other MCP servers, Agent/Task, Skill, Monitor, schedules, and every tool not listed above.
+  return auto ? null : needsUser;
+}
+
+async function main() {
+  let taint = readTaint();
+  let input;
+  if (!taint) {
+    // No guard file. The helper may still know of a peer message in this turn (pushed into a
+    // running turn, or read with read_held); without a helper no message can arrive.
+    input = await readInput();
+    const helper = findHelper(input?.session_id);
+    if (!helper) return;
+    const r = await request(helper, { event: "TurnState" }, 400);
+    if (!r || typeof r !== "object" || r.tainted !== true) return; // not a guarded turn: normal permissions apply
+    taint = { tainted: true, from: typeof r.from === "string" && r.from ? r.from : "a peer", exposed: r.exposed === true, hook: typeof r.hook === "string" ? r.hook : null, level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true };
+    writeTaint({ ...taint, since: Date.now() });
+  }
+  const from = taint.from || "a peer";
+  try {
+    input ??= await readInput();
+    const tool = input?.tool_name;
+    if (typeof tool !== "string" || !tool) {
+      out({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: `peerlink guard: this turn handles a message from ${from}, and the guard could not read this tool call, so it is blocked.`,
+        },
+      });
+      return;
+    }
+    const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
+    const allowed = typeof taint.hook === "string" ? hookCommands(taint.hook) : [];
+    // Anything but a clear "auto" from the helper (or the guard file) counts as "ask".
+    const d = decide(tool, input.tool_input, from, cwd, { exposed: taint.exposed === true, allowed, level: taint.level === "auto" ? "auto" : "ask", ci: taint.ci === true });
+    const helper = d?.permissionDecision === "deny" ? null : findHelper(input.session_id);
+    if (d?.permissionDecision !== "deny" && exposes(tool) && taint.exposed !== true) {
+      writeTaint({ ...taint, exposed: true });
+      await request(helper, { event: "Exposed" }, 500);
+    }
+    if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
+  } catch {
+    out({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: `peerlink guard: this turn handles a message from ${from}, and the guard failed on this tool call, so it is blocked.`,
+      },
+    });
+  }
+}
+
+/** True when this file is the script node was started with (any OS, spaces in the path, symlinks). */
+function isMain() {
+  const arg = process.argv[1];
+  // The OpenCode plugin and the Gemini hook bundle these rules: never run main() there.
+  if (!arg || !/(^|[\\/])guard\.mjs$/.test(arg)) return false;
+  try {
+    const me = realpathSync(fileURLToPath(import.meta.url));
+    return me === realpathSync(arg);
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
+  main()
+    .catch(() => {})
+    .finally(() => process.exit(0));
+}

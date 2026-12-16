@@ -1,0 +1,83 @@
+# Every day, install the LATEST Claude Code, start a real session with the
+# development channel flag, push a channel event, and check that the session
+# receives it (its UserPromptSubmit hook logs the <channel> tag). On failure,
+# open an issue. Needs the repository secret ANTHROPIC_API_KEY (paid API use), so it runs only
+# when the repository variable COMPAT_CLAUDE_CODE is "true".
+name: compat
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  latest-claude-code:
+    if: vars.COMPAT_CLAUDE_CODE == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22 }
+      - run: sudo apt-get update && sudo apt-get install -y tmux
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm --filter peerlink-cli build
+      - run: npm install -g @anthropic-ai/claude-code@latest && claude --version
+      - name: channel event reaches a real session
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: node scripts/e2e/sessions.mjs --only S1 --model haiku
+      - name: MCP handshake stays on the earlier revision
+        run: pnpm --filter peerlink-cli exec vitest run test/channel.test.ts -t "earlier handshake"
+      - name: open an issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --title "Compatibility check failed with Claude Code $(claude --version | head -1)" \
+            --body "The daily check could not deliver a channel event to a real session. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+  latest-opencode:
+    # The OpenCode adapter against the LATEST OpenCode 2, with a fake model (no account needed).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22 }
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm --filter peerlink-cli build
+      - run: npm install -g @opencode/cli@latest && opencode --version
+      - name: OpenCode adapter end to end
+        run: node scripts/e2e/opencode.mjs
+      - name: open an issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --title "Compatibility check failed with OpenCode $(opencode --version | head -1)" \
+            --body "The daily OpenCode adapter check failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+  latest-gemini-cli:
+    # The Gemini CLI adapter against the LATEST Gemini CLI, with a fake Gemini API (no account needed).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22 }
+      - run: sudo apt-get update && sudo apt-get install -y tmux
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm --filter peerlink-cli build
+      - run: npm install -g @google/gemini-cli@latest && gemini --version
+      - name: Gemini CLI adapter end to end
+        run: node scripts/e2e/gemini.mjs
+      - name: open an issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --title "Compatibility check failed with Gemini CLI $(gemini --version | head -1)" \
+            --body "The daily Gemini CLI adapter check failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { fromB64, fromUtf8, openSealBox, type SystemPlain } from "@peerlink/protocol";
+import type { Directory } from "../src/directory.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, register, signedPost, type Frame } from "./helpers.ts";
+
+function openSystem(f: Frame, c: { boxPk: Uint8Array; boxSk: Uint8Array }): SystemPlain {
+  return JSON.parse(fromUtf8(openSealBox(fromB64((f.env as { ciphertext: string }).ciphertext), c.boxPk, c.boxSk))) as SystemPlain;
+}
+
+const PREVIEW_BOTS = [
+  "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)",
+  "Slack-ImgProxy (+https://api.slack.com/robots)",
+  "WhatsApp/2.23.20.0 A",
+  "facebookexternalhit/1.1",
+  "TelegramBot (like TwitterBot)",
+];
+
+async function setup() {
+  const a = newClient();
+  const b = newClient();
+  await register(a);
+  await register(b);
+  const ac = await connect(a, "main");
+  const r = await ac.req("create_invite", { payload: "inviter-secret-payload", expires_in_hours: 24 });
+  expect(r.ok).toBe(true);
+  return { a, b, ac, token: (r.data as { token: string }).token };
+}
+
+describe("invites", () => {
+  it("serves no invite page: a link opens a static page elsewhere, and visiting /i/<token> here changes nothing", async () => {
+    const { b, ac, token } = await setup();
+    for (const ua of PREVIEW_BOTS) {
+      for (const method of ["GET", "HEAD"]) {
+        const res = await call(`/i/${token}`, { method, headers: { "user-agent": ua } });
+        expect(res.status, `${method} ${ua}`).toBe(404);
+      }
+    }
+    // An unknown token gets the same answer: visiting cannot test whether a token exists.
+    const fake = await call("/i/AAAAAAAAAAAAAAAAAAAAAA");
+    expect(fake.status).toBe(404);
+    // The token still works after all those visits.
+    const acc = await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "accepter-payload" });
+    expect(acc.status).toBe(200);
+    ac.close();
+  });
+
+  it("accepts in one signed request, adds both contacts, tells the inviter, and is single-use", async () => {
+    const { a, b, ac, token } = await setup();
+    const acc = await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "accepter-payload" });
+    const j = (await acc.json()) as { code: string; payload: string };
+    expect(j.code).toBe(a.code);
+    expect(j.payload).toBe("inviter-secret-payload");
+    const notice = await ac.next((f) => f.t === "env");
+    const plain = openSystem(notice, a);
+    expect(plain.event).toBe("invite_accepted");
+    expect(plain.data).toMatchObject({ code: b.code, payload: "accepter-payload", relay: ORIGIN });
+    // Both directions deliver at once (no contact request).
+    const bc = await connect(b, "work");
+    expect(((await ac.req("send", { env: peerEnvelope(a, b, "hi b") })).data as { status: string }).status).toBe("delivered");
+    expect(((await bc.req("send", { env: peerEnvelope(b, a, "hi a") })).data as { status: string }).status).toBe("delivered");
+    // Single use.
+    const c = newClient();
+    await register(c);
+    const again = await signedPost(c, "/invite/accept", { token, relay: ORIGIN, payload: "x" });
+    expect(again.status).toBe(410);
+    ac.close();
+    bc.close();
+  });
+
+  it("refuses an expired invite, an unsigned accept, and your own invite", async () => {
+    const { a, b, ac, token } = await setup();
+    const unsigned = await call("/invite/accept", { method: "POST", body: JSON.stringify({ token, relay: ORIGIN, payload: "p" }) });
+    expect(unsigned.status).toBe(401);
+    const own = await signedPost(a, "/invite/accept", { token, relay: ORIGIN, payload: "p" });
+    expect(own.status).toBe(400);
+    await runInDurableObject(env.DIRECTORY.getByName("global"), async (_i: Directory, state) => {
+      state.storage.sql.exec("UPDATE invites SET expires = ?", Date.now() - 1000);
+    });
+    const expired = await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "p" });
+    expect(expired.status).toBe(410);
+    ac.close();
+  });
+});
+

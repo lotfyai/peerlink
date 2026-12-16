@@ -1,0 +1,29 @@
+{
+  "name": "@peerlink/protocol",
+  "description": "peerlink protocol (private workspace package). Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "Lotfy <hi@lotfy.ai> (https://lotfy.ai)",
+  "exports": {
+    ".": "./src/index.ts",
+    "./sodium": "./src/sodium.ts"
+  },
+  "scripts": {
+    "test": "vitest run --pool=forks --maxWorkers=1",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
+    "libsodium-wrappers-sumo": "^0.8.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.0",
+    "@types/libsodium-wrappers-sumo": "^0.8.2"
+  }
+}

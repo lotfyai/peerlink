@@ -1,0 +1,71 @@
+{
+  "name": "peerlink-cli",
+  "version": "0.1.0",
+  "description": "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Lotfy <hi@lotfy.ai> (https://lotfy.ai)",
+  "bin": {
+    "peerlink": "dist/cli.js"
+  },
+  "exports": {
+    "./server": "./dist/opencode-plugin.js",
+    "./opencode": "./dist/opencode-plugin.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "gemini-extension.json",
+    "GEMINI.md",
+    "hooks"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lotfyai/peerlink.git",
+    "directory": "packages/peerlink"
+  },
+  "homepage": "https://peerlink-cli.com",
+  "bugs": "https://github.com/lotfyai/peerlink/issues",
+  "keywords": [
+    "claude-code",
+    "mcp",
+    "channels",
+    "e2ee",
+    "webhooks",
+    "cloudflare"
+  ],
+  "scripts": {
+    "build": "tsup && node scripts/third-party-licenses.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "~1.32.2",
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
+    "@peerlink/protocol": "workspace:*",
+    "@types/libsodium-wrappers-sumo": "^0.8.2",
+    "@types/node": "^22",
+    "@types/ws": "^8.18.2",
+    "libsodium-wrappers-sumo": "^0.8.4",
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.173.1",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "2.1.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

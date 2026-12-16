@@ -1,0 +1,286 @@
+// peerlink hooks for Gemini CLI (tier 2 adapter). One script for every event:
+//   node gemini-hook.js <SessionStart|BeforeAgent|AfterTool|BeforeTool|AfterAgent|Notification|SessionEnd>
+//
+// Gemini CLI has no API to add a message to a session, so messages are given at
+// the two points a hook can add text: when a turn starts (BeforeAgent, and
+// SessionStart for messages that came while the session was closed) and after
+// each tool call of a running turn (AfterTool). An idle session does not wake.
+//
+// The guard: a turn that took a peer or webhook message is "tainted" until the
+// user's next prompt. Gemini CLI hooks can only allow or deny, so where the
+// Claude Code guard asks, this one denies and tells the model to ask the user.
+//
+// No network. Outside a guarded turn every error ends in silence (exit 0, no
+// output), so a broken helper never blocks Gemini CLI. In a guarded turn a tool
+// call the hook cannot read, or an error, is denied (fail closed).
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { procAncestors } from "./bridge.ts";
+import net from "node:net";
+import path from "node:path";
+import { decide, exposes, hookCommands, ownTool } from "../../../plugin/hooks/guard.mjs";
+import { turnCiAllowed, turnLevel, type Source } from "../../../plugin/hooks/approval.mjs";
+import { readInput, runDir } from "../../../plugin/hooks/lib.mjs";
+
+interface Registry {
+  pid: number;
+  sock: string;
+  cwd?: string;
+  ancestors?: number[];
+  started_at?: number;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** This process's ancestors, nearest first. */
+function myAncestors(): number[] {
+  if (process.platform === "win32") return [process.ppid];
+  if (process.platform === "linux" && existsSync("/proc/self/stat")) {
+    const viaProc = procAncestors(process.pid);
+    if (viaProc.length) return viaProc;
+  }
+  try {
+    const parent = new Map<number, number>();
+    for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 1500, maxBuffer: 4 << 20 }).split("\n")) {
+      const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      if (m) parent.set(Number(m[1]), Number(m[2]));
+    }
+    const out: number[] = [];
+    let p = process.ppid;
+    while (p > 1 && out.length < 16 && !out.includes(p)) {
+      out.push(p);
+      p = parent.get(p) ?? 0;
+    }
+    return out;
+  } catch {
+    return [process.ppid];
+  }
+}
+
+/**
+ * The helper of THIS Gemini CLI session: Gemini starts both the helper and the hooks, so the
+ * nearest process that is an ancestor of both is that Gemini process. The nearest match wins;
+ * the same folder breaks a tie.
+ */
+export function findHelper(cwd: string | undefined, mine = myAncestors()): Registry | null {
+  let files: string[] = [];
+  try {
+    files = readdirSync(runDir()).filter((f) => /^h-\d+\.json$/.test(f));
+  } catch {
+    return null;
+  }
+  let best: { r: Registry; depth: number; sameDir: boolean } | null = null;
+  for (const f of files) {
+    try {
+      const r = JSON.parse(readFileSync(path.join(runDir(), f), "utf8")) as Registry;
+      if (!alive(r.pid) || !Array.isArray(r.ancestors)) continue;
+      const depth = mine.findIndex((p) => r.ancestors!.includes(p));
+      if (depth < 0 || depth > 3) continue;
+      const sameDir = Boolean(cwd && r.cwd && path.resolve(r.cwd) === path.resolve(cwd));
+      if (!best || depth < best.depth || (depth === best.depth && sameDir && !best.sameDir)) best = { r, depth, sameDir };
+    } catch {
+      /* ignore */
+    }
+  }
+  return best?.r ?? null;
+}
+
+/** One request to the helper; its JSON answer, or null (no answer in waitMs). */
+function request(h: Registry, msg: Record<string, unknown>, waitMs = 1500): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
+    const c = net.connect(h.sock);
+    let buf = "";
+    const t = setTimeout(() => {
+      c.destroy();
+      resolve(null);
+    }, waitMs);
+    c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
+    c.on("data", (d) => {
+      buf += d.toString();
+      const i = buf.indexOf("\n");
+      if (i < 0) return;
+      clearTimeout(t);
+      c.end();
+      try {
+        const v = JSON.parse(buf.slice(0, i));
+        resolve(typeof v === "object" && v ? (v as Record<string, unknown>) : {});
+      } catch {
+        resolve({});
+      }
+    });
+    c.on("error", () => {
+      clearTimeout(t);
+      resolve(null);
+    });
+  });
+}
+
+const taintFile = (h: Registry) => path.join(runDir(), `taint-g-${h.pid}.json`);
+
+/** The guard of this session's turn, or null. Fails closed: a taint file that exists but cannot be read counts. */
+function readTaint(h: Registry): { from: string; hook: string | null; sources: Source[] } | null {
+  let raw: string;
+  try {
+    raw = readFileSync(taintFile(h), "utf8");
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? null : { from: "a peer", hook: null, sources: [] };
+  }
+  try {
+    const t = JSON.parse(raw) as { from?: unknown; hook?: unknown; sources?: unknown };
+    return { from: typeof t.from === "string" && t.from ? t.from : "a peer", hook: typeof t.hook === "string" ? t.hook : null, sources: Array.isArray(t.sources) ? (t.sources as Source[]) : [] };
+  } catch {
+    return { from: "a peer", hook: null, sources: [] };
+  }
+}
+
+function writeTaint(h: Registry, from: string, hook: string | null, sources: Source[]): void {
+  try {
+    mkdirSync(runDir(), { recursive: true, mode: 0o700 });
+    const tmp = `${taintFile(h)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ from, at: Date.now(), hook, sources }), { mode: 0o600 });
+    renameSync(tmp, taintFile(h));
+  } catch {
+    /* ignore */
+  }
+}
+
+function clearTaint(h: Registry): void {
+  try {
+    unlinkSync(taintFile(h));
+  } catch {
+    /* none */
+  }
+}
+
+/** Gemini CLI tool -> the Claude Code tool and input that guard.mjs knows. Unknown tools keep their name (the guard asks). */
+function asClaudeTool(tool: string, i: Record<string, unknown>): [string, Record<string, unknown>] {
+  const p = (i.file_path ?? i.absolute_path ?? i.path ?? i.dir_path) as unknown;
+  switch (tool) {
+    case "read_file":
+    case "list_directory":
+      return ["Read", { file_path: p }];
+    case "read_many_files": {
+      const paths = [...((i.paths as unknown[]) ?? []), ...((i.include as unknown[]) ?? [])].filter((x) => typeof x === "string") as string[];
+      return ["Glob", { pattern: paths.join(" ") }];
+    }
+    case "write_file":
+    case "replace":
+      return ["Edit", { file_path: p }];
+    case "glob":
+      return ["Glob", { pattern: i.pattern, path: p }];
+    case "search_file_content":
+    case "grep_search":
+      return ["Grep", { path: p, glob: i.include_pattern ?? i.include ?? i.glob }];
+    case "run_shell_command":
+      return ["Bash", { command: i.command }];
+    case "web_fetch":
+      return ["WebFetch", {}];
+    case "google_web_search":
+      return ["WebSearch", {}];
+    case "write_todos":
+      return ["TodoWrite", {}];
+    case "save_memory":
+      // Gemini keeps memories in ~/.gemini/GEMINI.md: instructions for every later session.
+      return ["Write", { file_path: "~/.gemini/GEMINI.md" }];
+    default:
+      // MCP tools are mcp_<server>_<tool>; ours follow the rules for peerlink's own tools.
+      if (tool.startsWith("mcp_peerlink_")) return [`mcp__peerlink__${tool.slice("mcp_peerlink_".length)}`, i];
+      return [tool, i];
+  }
+}
+
+/** The guard's answer for one Gemini tool call in a turn that handles a message from `from`. */
+export function geminiGuard(
+  tool: string,
+  input: Record<string, unknown>,
+  from: string,
+  cwd: string,
+  allowed: string[] = [],
+  level: "ask" | "auto" = "ask",
+  ci = false,
+): { decision: "deny"; reason: string } | null {
+  if (!tool) return { decision: "deny", reason: `peerlink guard: this turn handles a message from ${from}, and the guard could not read this tool call, so it is blocked.` };
+  const mapped = asClaudeTool(tool, input ?? {});
+  // reply and send_message: the helper itself holds the text for the user's check once the turn
+  // read files or ran commands (Gemini CLI hooks cannot show it in a question).
+  const own = ownTool(mapped[0]);
+  const d = own === "reply" || own === "send_message" ? null : decide(mapped[0], mapped[1], from, cwd, { allowed, level, ci });
+  return d ? { decision: "deny", reason: d.permissionDecisionReason } : null;
+}
+
+/** Does this Gemini tool call read local data or run something? */
+export function geminiExposes(tool: string, input: Record<string, unknown>): boolean {
+  return exposes(asClaudeTool(tool, input ?? {})[0]);
+}
+
+const say = (o: Record<string, unknown>) => process.stdout.write(JSON.stringify(o));
+
+async function main(): Promise<void> {
+  const event = process.argv[2] ?? "";
+  const input = ((await readInput()) ?? {}) as Record<string, unknown>;
+  const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
+  const h = findHelper(cwd);
+  if (!h) return;
+
+  const pullInto = async (hookEventName: string, then: string, userTyped: boolean) => {
+    const r = await request(h, { event: "Pull", then, user_typed: userTyped });
+    const events = (r?.events as Array<{ text: string; kind: string; from: string; code?: string | null; hook?: string | null }>) ?? [];
+    const peer = events.filter((e) => e.kind === "peer" || e.kind === "hook");
+    if (peer.length) {
+      // Only one webhook's events (and no earlier peer message in this turn): its allowed commands apply.
+      const before = hookEventName === "AfterTool" ? readTaint(h) : null; // a new turn starts fresh
+      const names = new Set(peer.map((e) => (e.kind === "hook" ? e.from : "")));
+      const one = names.size === 1 && [...names][0] ? [...names][0]! : null;
+      const sources: Source[] = peer.map((e) => (e.kind === "hook" && e.hook ? { kind: "hook", name: e.hook } : e.kind === "peer" && e.code ? { kind: "peer", code: e.code } : { kind: "unknown" }));
+      writeTaint(h, peer.at(-1)!.from, before && before.hook !== one ? null : one, [...(before?.sources ?? []), ...sources]);
+    }
+    else if (hookEventName === "BeforeAgent") clearTaint(h); // the user's own turn
+    if (events.length) say({ hookSpecificOutput: { hookEventName, additionalContext: events.map((e) => e.text).join("\n\n") } });
+  };
+
+  switch (event) {
+    case "SessionStart":
+      return pullInto("SessionStart", "SessionStart", false);
+    case "BeforeAgent":
+      return pullInto("BeforeAgent", "UserPromptSubmit", true);
+    case "AfterTool":
+      return pullInto("AfterTool", "UserPromptSubmit", false);
+    case "BeforeTool": {
+      const t = readTaint(h);
+      if (!t) return;
+      try {
+        const tool = typeof input.tool_name === "string" ? input.tool_name : "";
+        const ti = (input.tool_input as Record<string, unknown>) ?? {};
+        const d = geminiGuard(tool, ti, t.from, cwd, t.hook ? hookCommands(t.hook) : [], turnLevel(t.sources), turnCiAllowed(t.sources));
+        if (!d && geminiExposes(tool, ti)) await request(h, { event: "Exposed" }, 500);
+        if (d) say(d);
+      } catch {
+        say({ decision: "deny", reason: `peerlink guard: this turn handles a message from ${t.from}, and the guard failed on this tool call, so it is blocked.` });
+      }
+      return;
+    }
+    case "AfterAgent":
+      await request(h, { event: "Stop" }, 500);
+      return;
+    case "Notification":
+      if (input.notification_type === "ToolPermission") await request(h, { event: "Notification", notification_type: "permission_prompt" }, 500);
+      return;
+    case "SessionEnd":
+      await request(h, { event: "SessionEnd", reason: input.reason }, 500);
+      return;
+  }
+}
+
+if (process.argv[1] && /gemini-hook\.(js|ts|mjs)$/.test(process.argv[1])) {
+  main()
+    .catch(() => {})
+    .finally(() => process.exit(0));
+}

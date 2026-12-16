@@ -1,0 +1,41 @@
+# Deploy the relay Worker. Trusted events only: a push to main, or a manual run on main.
+# Never on pull_request or pull_request_target: code from a pull request never sees the token.
+# Credentials come only from repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
+# (the owner adds them). Relay runtime secrets (IP_HASH_KEY) are Worker secrets, set once with
+# `wrangler secret put`; they are not in this file or in wrangler.jsonc.
+# Deploys run only when the repository variable RELAY_DEPLOY is "true" (set it after the token exists).
+name: deploy-relay
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/relay/**"
+      - "packages/protocol/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/deploy-relay.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-relay
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && vars.RELAY_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    # Add required reviewers to this environment in the repository settings to approve each deploy.
+    environment: relay
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22 }
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm --filter @peerlink/protocol test && pnpm --filter @peerlink/relay test
+      - name: deploy
+        working-directory: packages/relay
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: pnpm exec wrangler deploy

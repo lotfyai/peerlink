@@ -1,0 +1,1351 @@
+// Mailbox: one Durable Object per code (getByName(code)), SQLite storage.
+// Holds the WebSockets of that code's sessions (Hibernation API), stores
+// ciphertext envelopes until the session acks them, and pushes new ones
+// immediately. The Mailbox never sees plaintext of peer messages. It creates
+// hook and system envelopes itself and seals them to the owner's key at once.
+import { DurableObject } from "cloudflare:workers";
+import {
+  CHALLENGE_TTL_MS,
+  CLOSE,
+  INSTANCE_RE,
+  REQUEST_MAX_SKEW_MS,
+  deriveCode,
+  envelopeBytes,
+  fromB64,
+  isCode,
+  isSessionName,
+  isSessionTarget,
+  keysFromB64,
+  leadingZeroBits,
+  powInput,
+  originOf,
+  randomToken,
+  registerMessage,
+  rotateMessage,
+  sealBox,
+  splitTarget,
+  toB64,
+  ulid,
+  utf8,
+  validateEnvelope,
+  wsAuthMessage,
+  type Envelope,
+  type Limits,
+  type SendResult,
+  type SystemPlain,
+} from "@peerlink/protocol";
+import { RelayError, limitsFromEnv, parseRelayError, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
+import {
+  dedupeKeys,
+  hmacTimestampHeader,
+  visibleDeliveryId,
+  eventType,
+  summarizePayload,
+  tryParseJson,
+  verifyHookSignature,
+  type HookHeaders,
+  type SigningKind,
+} from "./hooks.ts";
+import type { HookPlain } from "@peerlink/protocol";
+
+export interface Attachment {
+  state: "auth" | "ok";
+  code: string;
+  /** Session name. */
+  session: string;
+  /** Random id of the helper process; several live sessions may share a name. */
+  instance: string;
+  machine: string;
+  folder: string;
+  nonce: string;
+  origin: string;
+  /** Connect time, then login time. */
+  at: number;
+  /** busy | idle | waiting_permission, reported by the helper (kept here, not in SQLite: no rows written). */
+  status?: string;
+  status_since?: number;
+  /** The helper said goodbye before closing: a normal session end. */
+  bye?: boolean;
+}
+
+export interface Keys {
+  code: string;
+  sign_pk: string;
+  box_pk: string;
+}
+
+export interface SessionInfo {
+  /** Value to put in the envelope "session" field to reach it. */
+  target: string;
+  session: string;
+  instance: string | null;
+  machine: string | null;
+  folder: string | null;
+  online: boolean;
+  last_active: number | null;
+}
+
+export type DeliverResult = SendResult & { choices?: SessionInfo[] };
+
+export interface HookResult {
+  status: number;
+  body: { ok: boolean; error?: string; message?: string; duplicate?: boolean };
+}
+
+export interface DeliverOpts {
+  /** The sender reached its daily limit of new contact requests. */
+  noNewRequests?: boolean;
+  /** Session target the sender would like when the envelope says "any session". */
+  prefer?: string | null;
+  /** Sender's session (for notices back to it). */
+  fromSession?: string | null;
+}
+
+const MAX_SESSIONS = 10;
+const MAX_INVITE_HOURS = 24 * 7;
+
+/** Ops a client may run through POST /op with a signed request (no WebSocket needed). */
+export const HTTP_OPS = new Set([
+  "send",
+  "list_sessions",
+  "allow",
+  "block",
+  "unblock",
+  "list_requests",
+  "accept_request",
+  "rotate_keys",
+  "whoami",
+  "create_invite",
+  "accept_invite",
+  "get_status",
+]);
+
+function str(v: unknown, name: string, max = 4096): string {
+  if (typeof v !== "string" || v.length === 0 || v.length > max) throw new RelayError(400, "bad_request", `${name} must be a string`);
+  return v;
+}
+
+function codeArg(v: unknown, name = "code"): string {
+  if (!isCode(v)) throw new RelayError(400, "bad_request", `${name} must be a code`);
+  return v;
+}
+
+function closeQuietly(ws: WebSocket, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    /* already closed */
+  }
+}
+
+function label(v: string | null, max = 64): string {
+  return (v ?? "").replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, max);
+}
+
+export class MailboxBase extends DurableObject<Env> {
+  protected sql: SqlStorage;
+  protected limits: Limits;
+  private keyCache: Keys | null | undefined;
+  private challenges = new Map<string, { keys: Keys; exp: number }>();
+  /** Send times of this sender in the last minute (in memory; resets on eviction). */
+  private sendTimes: number[] = [];
+  /** Cached alarm time: undefined = not loaded. */
+  private alarmAt: number | null | undefined;
+  protected probes = new Map<string, (ok: boolean) => void>();
+
+  /** Usage counters for /stats, flushed to the Directory about once a minute. */
+  protected stat: Record<string, number> = { do_requests: 0, ws_messages: 0, rows_written: 0, probes_sent: 0, probes_failed: 0, alarms: 0 };
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const real = ctx.storage.sql;
+    // Count rows written by every statement (rowsWritten is final right after exec).
+    this.sql = new Proxy(real, {
+      get: (t, prop) => {
+        if (prop === "exec") {
+          return (q: string, ...args: SqlStorageValue[]) => {
+            const c = t.exec(q, ...args);
+            if (c.rowsWritten) {
+              this.stat.rows_written! += c.rowsWritten;
+              this.scheduleFlush();
+            }
+            return c;
+          };
+        }
+        const v = Reflect.get(t, prop) as unknown;
+        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+      },
+    });
+    this.limits = limitsFromEnv(env);
+    this.migrate();
+    // Keepalive: clients send WebSocket protocol ping frames. The runtime answers
+    // them without waking this object, so no auto-response string is needed.
+  }
+
+  protected migrate(): void {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS envelopes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, session TEXT, instance TEXT,
+        from_code TEXT, from_session TEXT, ts INTEGER NOT NULL, pushed_at INTEGER, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, from_code TEXT NOT NULL, ts INTEGER NOT NULL, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS contacts (code TEXT PRIMARY KEY, state TEXT NOT NULL, ts INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS seen_sigs (h TEXT PRIMARY KEY, exp INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS sessions (name TEXT PRIMARY KEY, instance TEXT, machine TEXT, folder TEXT, last_seen INTEGER NOT NULL, state TEXT, since INTEGER, wip_next INTEGER, wip_step INTEGER);
+      CREATE TABLE IF NOT EXISTS invites (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS hooks (
+        name TEXT PRIMARY KEY, hash TEXT NOT NULL, prev_hash TEXT, prev_until INTEGER, session TEXT NOT NULL,
+        signing TEXT NOT NULL, signing_secret TEXT, header TEXT, ts_header TEXT, instruction_sealed TEXT,
+        allow_text INTEGER NOT NULL DEFAULT 0, extra_fields TEXT, secret_sealed TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, last_event INTEGER);
+      CREATE TABLE IF NOT EXISTS hook_dedupe (k TEXT PRIMARY KEY, exp INTEGER NOT NULL);
+    `);
+  }
+
+  /** Count one billed request. */
+  protected req(kind: "do_requests" | "ws_messages" = "do_requests"): void {
+    this.stat[kind] = (this.stat[kind] ?? 0) + 1;
+    this.scheduleFlush();
+  }
+
+  /**
+   * Send the counters to the Directory 5 s after the first unsent count, so they
+   * are not lost when this object hibernates. Cost: one Directory request and one
+   * row written per burst of activity (not per message). STATS=off turns it off.
+   */
+  private scheduleFlush(): void {
+    if (this.flushTimer || this.env.STATS === "off") return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      const deltas = this.stat;
+      this.stat = { do_requests: 0, ws_messages: 0, rows_written: 0, probes_sent: 0, probes_failed: 0, alarms: 0 };
+      deltas.do_requests! += 1; // the flush itself is a request to the Directory
+      this.env.DIRECTORY.getByName("global")
+        .addCounters(utcDay(), deltas)
+        .catch(() => {});
+    }, 5000);
+  }
+
+  /** Operator usage alerts (from the Directory). */
+  async operatorNotice(event: string, text: string, data: Record<string, string | number>): Promise<void> {
+    this.req();
+    if (!this.keys()) return;
+    await this.notify(event, text, data, null);
+  }
+
+  // ---------------------------------------------------------------- keys
+
+  protected keys(): Keys | null {
+    if (this.keyCache !== undefined) return this.keyCache;
+    const rows = this.sql.exec<{ k: string; v: string }>("SELECT k, v FROM meta WHERE k IN ('code','sign_pk','box_pk')").toArray();
+    const m = Object.fromEntries(rows.map((r) => [r.k, r.v]));
+    this.keyCache = m.code && m.sign_pk && m.box_pk ? { code: m.code, sign_pk: m.sign_pk, box_pk: m.box_pk } : null;
+    return this.keyCache;
+  }
+
+  protected requireKeys(): Keys {
+    const k = this.keys();
+    if (!k) throw new RelayError(404, "unknown_code", "this code is not registered");
+    return k;
+  }
+
+  protected getMeta(k: string): string | null {
+    return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v ?? null;
+  }
+
+  protected setMeta(k: string, v: string): void {
+    this.sql.exec("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
+  }
+
+  getKeys(): Keys | null {
+    this.req();
+    return this.keys();
+  }
+
+  /** Step 1 of registration: return a random single-use challenge (60 s). */
+  registerStart(code: string, sign_pk: string, box_pk: string): { challenge: string; pow: number } {
+    this.req();
+    const keys = keysFromB64({ sign_pk, box_pk });
+    if (deriveCode(keys) !== code) throw new RelayError(400, "bad_request", "code does not match keys");
+    const cur = this.keys();
+    if (cur && (cur.sign_pk !== sign_pk || cur.box_pk !== box_pk)) throw new RelayError(409, "conflict", "code already registered with different keys");
+    const now = Date.now();
+    for (const [c, v] of this.challenges) if (v.exp < now) this.challenges.delete(c);
+    const challenge = randomToken(256);
+    this.challenges.set(challenge, { keys: { code, sign_pk, box_pk }, exp: now + CHALLENGE_TTL_MS });
+    // A NEW code costs a small proof of work (about 1 s on a laptop); re-registration is free.
+    return { challenge, pow: cur ? 0 : this.limits.powBits };
+  }
+
+  /** Step 2: verify the signature over the challenge (bound to this relay's origin) and store code -> keys. */
+  async registerFinish(code: string, challenge: string, sig: string, origin: string, nonce = "", ipHash = ""): Promise<{ code: string; created: boolean }> {
+    this.req();
+    const c = this.challenges.get(challenge);
+    this.challenges.delete(challenge);
+    if (!c || c.exp < Date.now() || c.keys.code !== code) throw new RelayError(401, "unauthorized", "unknown or expired challenge");
+    if (!(await verifyEd25519(c.keys.sign_pk, sig, registerMessage(origin, code, challenge)))) throw new RelayError(401, "unauthorized", "bad signature");
+    const cur = this.keys();
+    if (cur) {
+      if (cur.sign_pk !== c.keys.sign_pk || cur.box_pk !== c.keys.box_pk) throw new RelayError(409, "conflict", "code already registered with different keys");
+      return { code, created: false };
+    }
+    const work = new Uint8Array(await crypto.subtle.digest("SHA-256", powInput(challenge, nonce)));
+    if (leadingZeroBits(work) < this.limits.powBits) throw new RelayError(401, "unauthorized", "proof of work missing or too weak");
+    if (!(await this.env.DIRECTORY.getByName("global").allowNewCode(ipHash || "unknown"))) {
+      throw new RelayError(429, "rate_limited", `max ${this.limits.newCodesPerIpDay} new codes per network per day`);
+    }
+    this.setMeta("code", code);
+    this.setMeta("sign_pk", c.keys.sign_pk);
+    this.setMeta("box_pk", c.keys.box_pk);
+    this.setMeta("created", String(Date.now()));
+    this.keyCache = undefined;
+    return { code, created: true };
+  }
+
+  // ---------------------------------------------------------------- websockets
+
+  override async fetch(req: Request): Promise<Response> {
+    this.req();
+    const url = new URL(req.url);
+    if (url.pathname !== "/ws") return new Response("not found", { status: 404 });
+    if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected websocket", { status: 426 });
+    const keys = this.keys();
+    if (!keys) return Response.json({ ok: false, error: "unknown_code", message: "register first" }, { status: 404 });
+    const session = url.searchParams.get("session");
+    if (!isSessionName(session)) return Response.json({ ok: false, error: "bad_request", message: "bad session name" }, { status: 400 });
+    const instance = url.searchParams.get("instance") ?? "";
+    if (!INSTANCE_RE.test(instance)) return Response.json({ ok: false, error: "bad_request", message: "bad instance id" }, { status: 400 });
+    this.dropStaleLogins();
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    // Hibernation API: never server.accept().
+    this.ctx.acceptWebSocket(server, [`s:${session}`, `i:${instance}`]);
+    const nonce = randomToken(256);
+    const att: Attachment = {
+      state: "auth",
+      code: keys.code,
+      session,
+      instance,
+      machine: label(url.searchParams.get("machine")),
+      folder: label(url.searchParams.get("folder")),
+      nonce,
+      origin: originOf(url),
+      at: Date.now(),
+    };
+    server.serializeAttachment(att);
+    server.send(JSON.stringify({ t: "challenge", nonce, ts: Date.now() }));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * Sockets that never log in must not lock the owner out (anyone can open them: the code is
+   * public). Close those past the login deadline, and keep at most maxPendingLogins waiting: the
+   * oldest goes first. Logged-in sessions are limited separately (MAX_SESSIONS, at login).
+   */
+  private dropStaleLogins(): void {
+    const now = Date.now();
+    const waiting: Array<{ ws: WebSocket; at: number }> = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() as Attachment | null;
+      if (!a || a.state !== "auth") continue;
+      if (a.at === 0 || now - a.at > this.limits.loginDeadlineMs) {
+        closeQuietly(ws, CLOSE.AUTH_FAILED, "login timeout");
+        continue;
+      }
+      waiting.push({ ws, at: a.at });
+    }
+    waiting.sort((x, y) => x.at - y.at);
+    while (waiting.length >= this.limits.maxPendingLogins) {
+      const w = waiting.shift()!;
+      w.ws.serializeAttachment({ ...(w.ws.deserializeAttachment() as Attachment), at: 0 });
+      closeQuietly(w.ws, CLOSE.AUTH_FAILED, "too many logins waiting");
+    }
+  }
+
+  /** WebSocket frames after login, all sessions of this code together, in the current minute. */
+  private frames = { minute: 0, n: 0 };
+
+  /** Authenticated sockets with their attachments. */
+  protected sockets(): Array<{ ws: WebSocket; a: Attachment }> {
+    const out: Array<{ ws: WebSocket; a: Attachment }> = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() as Attachment | null;
+      if (a?.state === "ok") out.push({ ws, a });
+    }
+    return out;
+  }
+
+  /** Live session names (several instances may share one). */
+  protected onlineNames(): string[] {
+    return [...new Set(this.sockets().map((s) => s.a.session))].sort();
+  }
+
+  protected sessionInfos(): SessionInfo[] {
+    const live = this.sockets();
+    const byName = new Map<string, number>();
+    for (const s of live) byName.set(s.a.session, (byName.get(s.a.session) ?? 0) + 1);
+    const out: SessionInfo[] = live.map(({ a }) => ({
+      target: (byName.get(a.session) ?? 0) > 1 ? `${a.session}~${a.instance}` : a.session,
+      session: a.session,
+      instance: a.instance,
+      machine: a.machine || null,
+      folder: a.folder || null,
+      online: true,
+      last_active: a.at,
+    }));
+    for (const r of this.sql.exec<{ name: string; machine: string | null; folder: string | null; last_seen: number }>("SELECT name, machine, folder, last_seen FROM sessions ORDER BY last_seen DESC LIMIT 10")) {
+      if (byName.has(r.name)) continue;
+      out.push({ target: r.name, session: r.name, instance: null, machine: r.machine, folder: r.folder, online: false, last_active: r.last_seen });
+    }
+    return out.sort((x, y) => Number(y.online) - Number(x.online) || (y.last_active ?? 0) - (x.last_active ?? 0));
+  }
+
+  /**
+   * On-demand liveness check: send {"t":"probe"} to one socket and wait for
+   * {"t":"probe_ok"}. Used only when it matters (delivery, takeover, get_status).
+   */
+  protected async probe(ws: WebSocket, timeoutMs: number): Promise<boolean> {
+    const n = randomToken(64);
+    this.countProbe("sent");
+    const ok = await new Promise<boolean>((resolve) => {
+      const t = setTimeout(() => {
+        this.probes.delete(n);
+        resolve(false);
+      }, timeoutMs);
+      this.probes.set(n, (v) => {
+        clearTimeout(t);
+        this.probes.delete(n);
+        resolve(v);
+      });
+      try {
+        ws.send(JSON.stringify({ t: "probe", n }));
+      } catch {
+        this.probes.get(n)?.(false);
+      }
+    });
+    if (!ok) this.countProbe("failed");
+    return ok;
+  }
+
+  protected countProbe(what: "sent" | "failed"): void {
+    this.stat[what === "sent" ? "probes_sent" : "probes_failed"]! += 1;
+    this.scheduleFlush();
+  }
+
+  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.req("ws_messages");
+    if (typeof message !== "string") return ws.close(CLOSE.PROTOCOL, "text frames only");
+    // Hard cap per frame. Envelopes over the limit get a "too_large" reply instead.
+    if (message.length > Math.max(this.limits.maxEnvelopeBytes * 4, 256 * 1024)) return ws.close(CLOSE.PROTOCOL, "frame too large");
+    let f: Record<string, unknown>;
+    try {
+      f = JSON.parse(message) as Record<string, unknown>;
+    } catch {
+      return ws.close(CLOSE.PROTOCOL, "bad json");
+    }
+    const att = ws.deserializeAttachment() as Attachment;
+    if (att.state === "auth") return this.onAuth(ws, att, f);
+    // One code must not use up the relay's daily quota with frames after login.
+    const minute = Math.floor(Date.now() / 60_000);
+    if (minute !== this.frames.minute) this.frames = { minute, n: 0 };
+    this.frames.n += 1;
+    if (this.frames.n > this.limits.framesPerMinute) {
+      if (f.t === "req") ws.send(JSON.stringify({ t: "res", rid: typeof f.rid === "string" ? f.rid.slice(0, 64) : "", ok: false, error: "rate_limited", message: "too many frames" }));
+      if (this.frames.n > this.limits.framesPerMinute * 2) closeQuietly(ws, CLOSE.RATE_LIMITED, "too many frames");
+      return;
+    }
+    if (f.t === "probe_ok") {
+      this.probes.get(String(f.n))?.(true);
+      return;
+    }
+    if (f.t === "ack") return this.onAck(ws, att, f);
+    if (f.t === "req") {
+      const rid = typeof f.rid === "string" ? f.rid.slice(0, 64) : "";
+      try {
+        const data = await this.op(String(f.op), (f.args as Record<string, unknown>) ?? {}, att);
+        ws.send(JSON.stringify({ t: "res", rid, ok: true, data }));
+      } catch (e) {
+        const { code, message: msg } = parseRelayError(e);
+        if (code === "internal") console.error("op failed", f.op, e instanceof Error ? e.stack : e);
+        ws.send(JSON.stringify({ t: "res", rid, ok: false, error: code, message: msg }));
+      }
+      return;
+    }
+    await this.onFrame(ws, att, f);
+  }
+
+  /** Extension point for later frame types. */
+  protected async onFrame(_ws: WebSocket, _att: Attachment, _f: Record<string, unknown>): Promise<void> {}
+
+  private async onAuth(ws: WebSocket, att: Attachment, f: Record<string, unknown>): Promise<void> {
+    const keys = this.keys();
+    // The nonce is single-use: it lives only in this attachment and expires after 60 s.
+    if (f.t !== "auth" || !keys || Date.now() - att.at > CHALLENGE_TTL_MS) return ws.close(CLOSE.AUTH_FAILED, "auth failed");
+    const target = `${att.session}~${att.instance}`;
+    const ok = typeof f.sig === "string" && (await verifyEd25519(keys.sign_pk, f.sig, wsAuthMessage(att.origin, att.code, target, att.nonce)));
+    if (!ok) return ws.close(CLOSE.AUTH_FAILED, "auth failed");
+    // The same helper reconnecting (same instance id): its old socket is dead. Replace it.
+    for (const other of this.ctx.getWebSockets(`i:${att.instance}`)) {
+      if (other === ws) continue;
+      const oa = other.deserializeAttachment() as Attachment | null;
+      if (oa?.state !== "ok" || oa.session !== att.session) continue;
+      other.serializeAttachment({ ...oa, state: "auth", at: 0 });
+      try {
+        other.close(CLOSE.REPLACED, "replaced by a new connection of the same helper");
+      } catch {
+        /* already closed */
+      }
+    }
+    if (this.sockets().length >= MAX_SESSIONS) return ws.close(CLOSE.SESSION_TAKEN, "too many sessions");
+    att.state = "ok";
+    att.at = Date.now();
+    att.nonce = "";
+    ws.serializeAttachment(att);
+
+    const lastSeq = typeof f.last_seq === "number" && Number.isInteger(f.last_seq) ? f.last_seq : 0;
+    this.purgeExpired();
+    if (lastSeq > 0) this.sql.exec("DELETE FROM envelopes WHERE session = ? AND seq <= ?", att.session, lastSeq);
+    const live = this.sockets();
+    // Envelopes for "any session" go to the first session when it is the only one online.
+    if (live.length === 1 && this.sql.exec("SELECT 1 FROM envelopes WHERE session IS NULL LIMIT 1").toArray().length) {
+      // Re-insert with new seqs, so seqs stay increasing per session and last_seq stays safe.
+      this.sql.exec(
+        "INSERT INTO envelopes (id, session, instance, from_code, from_session, ts, body) SELECT id, ?, NULL, from_code, from_session, ts, body FROM envelopes WHERE session IS NULL ORDER BY seq",
+        att.session,
+      );
+      this.sql.exec("DELETE FROM envelopes WHERE session IS NULL");
+    }
+    this.sql.exec(
+      "INSERT INTO sessions (name, instance, machine, folder, last_seen, state, since) VALUES (?, ?, ?, ?, ?, 'online', ?) ON CONFLICT(name) DO UPDATE SET instance = excluded.instance, machine = excluded.machine, folder = excluded.folder, last_seen = excluded.last_seen, state = 'online', since = excluded.since",
+      att.session,
+      att.instance,
+      att.machine,
+      att.folder,
+      Date.now(),
+      Date.now(),
+    );
+    ws.send(
+      JSON.stringify({
+        t: "ready",
+        code: att.code,
+        session: att.session,
+        instance: att.instance,
+        online: this.onlineNames(),
+        requests: this.pendingRequestCount(),
+        share_status: this.getMeta("share_status") === "off" ? "invisible" : "contacts",
+        ts: Date.now(),
+      }),
+    );
+    this.pushPending(ws, att);
+    await this.onSessionOnline(ws, att);
+  }
+
+  /** Send every stored envelope meant for this socket. */
+  protected pushPending(ws: WebSocket, att: Attachment): void {
+    const liveInstances = new Set(this.sockets().filter((s) => s.a.session === att.session).map((s) => s.a.instance));
+    const rows = this.sql
+      .exec<{ seq: number; body: string; instance: string | null }>("SELECT seq, body, instance FROM envelopes WHERE session = ? ORDER BY seq", att.session)
+      .toArray()
+      // Meant for another live instance with the same name: leave it for that one.
+      .filter((r) => r.instance === null || r.instance === att.instance || !liveInstances.has(r.instance));
+    const now = Date.now();
+    for (const r of rows) ws.send(`{"t":"env","seq":${r.seq},"env":${r.body}}`);
+    if (rows.length) this.afterPush(rows.map((r) => r.seq), now);
+  }
+
+  /** Extension point (receipts / delivery checks). */
+  protected afterPush(_seqs: number[], _at: number): void {}
+
+  /** Extension point (presence). */
+  protected async onSessionOnline(_ws: WebSocket, _att: Attachment): Promise<void> {}
+
+  private onAck(_ws: WebSocket, att: Attachment, f: Record<string, unknown>): void {
+    if (!Array.isArray(f.seqs)) return;
+    const ids = f.seqs.filter((s): s is number => typeof s === "number" && Number.isInteger(s)).slice(0, 500);
+    if (ids.length === 0) return;
+    this.onAcked(att, ids, f);
+    this.sql.exec(`DELETE FROM envelopes WHERE session = ? AND seq IN (${ids.map(() => "?").join(",")})`, att.session, ...ids);
+    this.scheduleAlarm().catch((e) => console.error("alarm", e));
+  }
+
+  /** Extension point (receipts). Runs before the acked rows are deleted. */
+  protected onAcked(_att: Attachment, _seqs: number[], _frame: Record<string, unknown>): void {}
+
+  override async webSocketClose(ws: WebSocket, code: number, reason: string, _wasClean: boolean): Promise<void> {
+    // Reply to the Close frame unless the connection died without one (1006).
+    if (code !== 1006) {
+      try {
+        if (code === 1005) ws.close();
+        else ws.close(code, reason);
+      } catch {
+        /* already closed */
+      }
+    }
+    const att = ws.deserializeAttachment() as Attachment | null;
+    if (att?.state === "ok") await this.sessionGone(ws, att, code);
+  }
+
+  override async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    const att = ws.deserializeAttachment() as Attachment | null;
+    if (att?.state === "ok") await this.sessionGone(ws, att, 1006);
+  }
+
+  /** A live socket ended. */
+  protected async sessionGone(ws: WebSocket, att: Attachment, code: number): Promise<void> {
+    ws.serializeAttachment({ ...att, state: "auth", at: 0 });
+    const stillLive = this.sockets().some((s) => s.a.session === att.session && s.ws !== ws);
+    if (!stillLive) this.sql.exec("UPDATE sessions SET last_seen = ? WHERE name = ?", Date.now(), att.session);
+    await this.onSessionClosed(att, code, stillLive);
+  }
+
+  /** Extension point (presence). */
+  protected async onSessionClosed(_att: Attachment, _code: number, _stillLive: boolean): Promise<void> {}
+
+  // ---------------------------------------------------------------- ops
+
+  /** Signed HTTP request from the Worker: verify, block replays, then run the op. */
+  async signedOp(code: string, msgB64: string, sig: string, ts: number, op: string, args: Record<string, unknown>): Promise<unknown> {
+    this.req();
+    const keys = this.requireKeys();
+    if (keys.code !== code) throw new RelayError(401, "unauthorized", "wrong mailbox");
+    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > REQUEST_MAX_SKEW_MS) throw new RelayError(401, "unauthorized", "request time too far from relay time");
+    if (!(await verifyEd25519(keys.sign_pk, sig, fromB64(msgB64)))) throw new RelayError(401, "unauthorized", "bad signature");
+    const h = await sha256Hex(sig);
+    const now = Date.now();
+    this.sql.exec("DELETE FROM seen_sigs WHERE exp < ?", now);
+    if (this.sql.exec("SELECT 1 FROM seen_sigs WHERE h = ?", h).toArray().length) throw new RelayError(401, "unauthorized", "replayed request");
+    this.sql.exec("INSERT INTO seen_sigs (h, exp) VALUES (?, ?)", h, now + REQUEST_MAX_SKEW_MS * 2);
+    return this.op(op, args, null);
+  }
+
+  /** Operations for the authenticated owner of this mailbox. `att` is null for signed HTTP requests. */
+  protected async op(op: string, args: Record<string, unknown>, att: Attachment | null): Promise<unknown> {
+    switch (op) {
+      case "_http": {
+        const inner = String(args.op ?? "");
+        if (!HTTP_OPS.has(inner)) throw new RelayError(400, "bad_request", `op ${inner} is not available over HTTP`);
+        return this.op(inner, (args.args as Record<string, unknown>) ?? {}, null);
+      }
+      case "send":
+        return this.sendEnvelope(args.env, { prefer: typeof args.prefer === "string" && isSessionTarget(args.prefer) ? args.prefer : null, fromSession: att?.session ?? null });
+      case "list_sessions":
+        return this.listSessionsOf(codeArg(args.code));
+      case "allow":
+        this.setContact(codeArg(args.code), "allowed");
+        return { ok: true };
+      case "block": {
+        const c = codeArg(args.code);
+        this.setContact(c, "blocked");
+        this.sql.exec("DELETE FROM requests WHERE from_code = ?", c);
+        return { ok: true };
+      }
+      case "unblock":
+        this.sql.exec("DELETE FROM contacts WHERE code = ? AND state = 'blocked'", codeArg(args.code));
+        return { ok: true };
+      case "list_requests":
+        return {
+          requests: this.sql
+            .exec<{ from_code: string; n: number; first: number }>("SELECT from_code, COUNT(*) AS n, MIN(ts) AS first FROM requests GROUP BY from_code ORDER BY first")
+            .toArray(),
+        };
+      case "accept_request":
+        return this.acceptRequest(codeArg(args.code), att);
+      case "rotate_keys":
+        return this.rotateKeys(args);
+      case "whoami": {
+        const k = this.requireKeys();
+        return { ...k, online: this.onlineNames() };
+      }
+      case "create_invite":
+        return this.createInvite(args);
+      case "accept_invite":
+        return this.acceptInviteOut(args);
+      case "stats": {
+        const me = this.requireKeys();
+        if (!this.env.OPERATOR_CODE || me.code !== this.env.OPERATOR_CODE) throw new RelayError(403, "forbidden", "only the relay operator can read /stats");
+        return this.env.DIRECTORY.getByName("global").stats(utcDay());
+      }
+      default:
+        return this.extraOp(op, args, att);
+    }
+  }
+
+  /** Ops added by later phases. */
+  protected async extraOp(op: string, args: Record<string, unknown>, att: Attachment | null): Promise<unknown> {
+    switch (op) {
+      case "create_hook":
+        return this.createHook(args, att);
+      case "list_hooks":
+        return this.listHooks();
+      case "revoke_hook":
+        return this.revokeHook(str(args.name, "name", 40));
+      case "rotate_hook":
+        return this.rotateHook(str(args.name, "name", 40));
+      default:
+        return this.moreOp(op, args, att);
+    }
+  }
+
+  /** Ops of the presence layer (subclass). */
+  protected async moreOp(op: string, _args: Record<string, unknown>, _att: Attachment | null): Promise<unknown> {
+    throw new RelayError(400, "bad_request", `unknown op ${op}`);
+  }
+
+  // ---------------------------------------------------------------- public webhooks
+
+  private hookRate = new Map<string, { bucket: number; count: number; overSince: number | null; lastBucketOver: boolean }>();
+  private hookTotal = { minute: 0, n: 0, day: "", perDay: 0 };
+
+  private async createHook(args: Record<string, unknown>, att: Attachment | null): Promise<{ url_path: string; name: string; session: string; signing: string; warning?: string }> {
+    const me = this.requireKeys();
+    const name = str(args.name, "name", 40);
+    if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) throw new RelayError(400, "bad_request", "hook name: lowercase letters, digits, - and _");
+    const session = typeof args.session === "string" && isSessionName(args.session) ? args.session : att?.session;
+    if (!session) throw new RelayError(400, "bad_request", "session is required");
+    const signing = String(args.signing ?? "none") as SigningKind;
+    if (!["none", "github", "stripe", "hmac-sha256"].includes(signing)) throw new RelayError(400, "bad_request", "signing must be none, github, stripe or hmac-sha256");
+    const signingSecret = typeof args.signing_secret === "string" ? args.signing_secret : null;
+    // Providers that sign deliveries need a secret: the URL is only a routing id.
+    if (signing !== "none" && (!signingSecret || signingSecret.length < 16)) throw new RelayError(400, "bad_request", "a signing secret of at least 16 characters is required");
+    const count = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM hooks").one().n;
+    if (count >= 20 && !this.sql.exec("SELECT 1 FROM hooks WHERE name = ?", name).toArray().length) throw new RelayError(429, "rate_limited", "max 20 hooks per code");
+    const old = this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks WHERE name = ?", name).toArray()[0];
+    const secret = randomToken(128);
+    const hash = await sha256Hex(secret);
+    const secretSealed = toB64(await sealBox(utf8(secret), fromB64(me.box_pk)));
+    const dir = this.env.DIRECTORY.getByName("global");
+    if (old) {
+      await dir.deleteHook(old.hash);
+      if (old.prev_hash) await dir.deleteHook(old.prev_hash);
+    }
+    await dir.putHook(hash, me.code);
+    this.sql.exec(
+      `INSERT INTO hooks (name, hash, session, signing, signing_secret, header, ts_header, instruction_sealed, allow_text, extra_fields, secret_sealed, enabled, created)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+       ON CONFLICT(name) DO UPDATE SET hash = excluded.hash, prev_hash = NULL, prev_until = NULL, session = excluded.session, signing = excluded.signing,
+         signing_secret = excluded.signing_secret, header = excluded.header, ts_header = excluded.ts_header, instruction_sealed = excluded.instruction_sealed,
+         allow_text = excluded.allow_text, extra_fields = excluded.extra_fields, secret_sealed = excluded.secret_sealed, enabled = 1, created = excluded.created, last_event = NULL`,
+      name,
+      hash,
+      session,
+      signing,
+      signingSecret,
+      typeof args.header === "string" ? args.header.slice(0, 100) : null,
+      // hmac-sha256 always signs a timestamp (default header X-Timestamp).
+      typeof args.timestamp_header === "string" && args.timestamp_header ? args.timestamp_header.slice(0, 100) : signing === "hmac-sha256" ? hmacTimestampHeader(null) : null,
+      // The owner's instruction stays on the owner's machine (a sealed box from here would have no sender).
+      null,
+      args.allow_text === true ? 1 : 0,
+      Array.isArray(args.extra_fields) ? JSON.stringify((args.extra_fields as unknown[]).filter((x) => typeof x === "string").slice(0, 20)) : null,
+      secretSealed,
+      Date.now(),
+    );
+    return {
+      url_path: `/h/${secret}`,
+      name,
+      session,
+      signing,
+      ...(signing === "none" ? { warning: "This hook has no signature check: anyone who learns the URL can send events. Use github, stripe or hmac-sha256 when the sender supports it." } : {}),
+    };
+  }
+
+  private listHooks(): { hooks: Array<Record<string, unknown>> } {
+    const rows = this.sql
+      .exec<{ name: string; session: string; signing: string; enabled: number; created: number; last_event: number | null; secret_sealed: string; prev_until: number | null; allow_text: number }>(
+        "SELECT name, session, signing, enabled, created, last_event, secret_sealed, prev_until, allow_text FROM hooks ORDER BY name",
+      )
+      .toArray();
+    return {
+      hooks: rows.map((r) => ({
+        name: r.name,
+        session: r.session,
+        signing: r.signing,
+        enabled: r.enabled === 1,
+        created: r.created,
+        last_event: r.last_event,
+        allow_text: r.allow_text === 1,
+        secret_sealed: r.secret_sealed,
+        ...(r.prev_until && r.prev_until > Date.now() ? { old_url_valid_until: r.prev_until } : {}),
+        ...(r.signing === "none" ? { warning: "no signature check" } : {}),
+      })),
+    };
+  }
+
+  private async revokeHook(name: string): Promise<{ revoked: boolean }> {
+    const row = this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks WHERE name = ?", name).toArray()[0];
+    if (!row) throw new RelayError(404, "not_found", `no hook named ${name}`);
+    const dir = this.env.DIRECTORY.getByName("global");
+    await dir.deleteHook(row.hash);
+    if (row.prev_hash) await dir.deleteHook(row.prev_hash);
+    this.sql.exec("DELETE FROM hooks WHERE name = ?", name);
+    return { revoked: true };
+  }
+
+  /** New URL; the old one keeps working for 24 hours. */
+  private async rotateHook(name: string): Promise<{ url_path: string; old_url_valid_until: number }> {
+    const me = this.requireKeys();
+    const row = this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks WHERE name = ?", name).toArray()[0];
+    if (!row) throw new RelayError(404, "not_found", `no hook named ${name}`);
+    const secret = randomToken(128);
+    const hash = await sha256Hex(secret);
+    const dir = this.env.DIRECTORY.getByName("global");
+    if (row.prev_hash) await dir.deleteHook(row.prev_hash);
+    await dir.putHook(hash, me.code);
+    const until = Date.now() + 24 * 3600 * 1000;
+    const secretSealed = toB64(await sealBox(utf8(secret), fromB64(me.box_pk)));
+    this.sql.exec("UPDATE hooks SET prev_hash = hash, prev_until = ?, hash = ?, secret_sealed = ? WHERE name = ?", until, hash, secretSealed, name);
+    return { url_path: `/h/${secret}`, old_url_valid_until: until };
+  }
+
+  /**
+   * POST /h/<secret>: verify the signature before anything else, then rate
+   * limit, dedupe, summarize, seal to the owner, and queue for the bound session.
+   */
+  async hookIn(hash: string, headers: HookHeaders, body: ArrayBuffer | Uint8Array): Promise<HookResult> {
+    this.req();
+    const me = this.keys();
+    if (!me) return { status: 404, body: { ok: false, error: "not_found" } };
+    const now = Date.now();
+    const row = this.sql
+      .exec<{
+        name: string; hash: string; prev_hash: string | null; prev_until: number | null; session: string; signing: string; signing_secret: string | null;
+        header: string | null; ts_header: string | null; instruction_sealed: string | null; allow_text: number; extra_fields: string | null; enabled: number;
+      }>("SELECT * FROM hooks WHERE hash = ? OR (prev_hash = ? AND prev_until > ?)", hash, hash, now)
+      .toArray()[0];
+    if (!row) {
+      // A rotated URL past its 24 hours: forget it in the Directory too.
+      await this.env.DIRECTORY.getByName("global").deleteHook(hash);
+      return { status: 404, body: { ok: false, error: "not_found" } };
+    }
+    const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
+    const bad = await verifyHookSignature({ kind: row.signing as SigningKind, secret: row.signing_secret, header: row.header, tsHeader: row.ts_header }, headers, bytes, now);
+    if (bad) return { status: 401, body: { ok: false, error: "unauthorized" } };
+    if (!row.enabled) return { status: 410, body: { ok: false, error: "gone", message: "hook disabled" } };
+
+    // A repeat (a provider retry, or a replay of a captured request) is answered before any limit
+    // counts it, and is never delivered twice.
+    const parsed = tryParseJson(bytes);
+    const keys = (await dedupeKeys(row.signing as SigningKind, headers, parsed, bytes, row.ts_header)).map((x) => ({ k: `${row.name}:${x.k}`, ttlMs: x.ttlMs }));
+    this.sql.exec("DELETE FROM hook_dedupe WHERE exp < ?", now);
+    for (const x of keys) {
+      if (this.sql.exec("SELECT 1 FROM hook_dedupe WHERE k = ?", x.k).toArray().length) return { status: 200, body: { ok: true, duplicate: true } };
+    }
+
+    // All hooks of this code together: per minute and per day (in memory; a soft limit), and a full mailbox.
+    const minute = Math.floor(now / 60_000);
+    const day = utcDay(now);
+    if (this.hookTotal.minute !== minute) this.hookTotal = { ...this.hookTotal, minute, n: 0 };
+    if (this.hookTotal.day !== day) this.hookTotal = { ...this.hookTotal, day, perDay: 0 };
+    if (this.hookTotal.n >= this.limits.hookEventsPerMinuteTotal || this.hookTotal.perDay >= this.limits.hookEventsPerDay) {
+      return { status: 429, body: { ok: false, error: "rate_limited" } };
+    }
+    if (this.queuedCount() >= this.limits.maxQueued) return { status: 429, body: { ok: false, error: "rate_limited", message: "mailbox full" } };
+    this.hookTotal.n += 1;
+    this.hookTotal.perDay += 1;
+
+    // 60 per minute; auto-disable after 10 minutes above the limit.
+    const r = this.hookRate.get(row.name) ?? { bucket: 0, count: 0, overSince: null, lastBucketOver: false };
+    const bucket = Math.floor(now / 60_000);
+    if (bucket !== r.bucket) {
+      const prevOver = r.count > this.limits.hookPerMinute && bucket - r.bucket === 1;
+      if (!prevOver) r.overSince = null;
+      r.bucket = bucket;
+      r.count = 0;
+    }
+    r.count++;
+    this.hookRate.set(row.name, r);
+    if (r.count > this.limits.hookPerMinute) {
+      r.overSince ??= bucket * 60_000;
+      if (now - r.overSince >= this.limits.hookDisableAfterMinutes * 60_000) {
+        this.sql.exec("UPDATE hooks SET enabled = 0 WHERE name = ?", row.name);
+        await this.notify(
+          "hook_disabled",
+          `The event URL "${row.name}" was turned off: it received more than ${this.limits.hookPerMinute} events a minute for ${this.limits.hookDisableAfterMinutes} minutes. Ask me for a new event URL to turn it on again.`,
+          { hook_name: row.name },
+          row.session,
+        );
+        return { status: 410, body: { ok: false, error: "gone", message: "hook disabled" } };
+      }
+      return { status: 429, body: { ok: false, error: "rate_limited" } };
+    }
+
+    const event = eventType(headers, parsed);
+    for (const x of keys) this.sql.exec("INSERT OR IGNORE INTO hook_dedupe (k, exp) VALUES (?, ?)", x.k, now + x.ttlMs);
+    const did = visibleDeliveryId(keys);
+
+    const { summary, truncated } = summarizePayload(event, parsed, bytes, this.limits.hookSummaryBytes, {
+      allowText: row.allow_text === 1,
+      extraFields: row.extra_fields ? (JSON.parse(row.extra_fields) as string[]) : [],
+    });
+    const id = ulid();
+    const plain: HookPlain = {
+      t: "hook",
+      id,
+      to: me.code,
+      hook: row.name,
+      event,
+      delivery: did,
+      received_at: now,
+      summary,
+      truncated,
+      instruction_sealed: null,
+    };
+    // Plaintext is sealed at once; only ciphertext is stored.
+    const ct = await sealBox(utf8(JSON.stringify(plain)), fromB64(me.box_pk));
+    const env: Envelope = { v: 1, id, kind: "hook", from: `hook:${row.name}`, to: me.code, session: row.session, hop: 0, ts: now, ciphertext: toB64(ct) };
+    const m = this.sockets().filter((x) => x.a.session === row.session);
+    this.store(env, row.session, m.length === 1 ? m[0]! : null);
+    this.sql.exec("UPDATE hooks SET last_event = ? WHERE name = ?", now, row.name);
+    return { status: 200, body: { ok: true } };
+  }
+
+  protected contactState(code: string): "allowed" | "blocked" | null {
+    const r = this.sql.exec<{ state: string }>("SELECT state FROM contacts WHERE code = ?", code).toArray()[0];
+    return (r?.state as "allowed" | "blocked" | undefined) ?? null;
+  }
+
+  protected setContact(code: string, state: "allowed" | "blocked"): void {
+    if (state === "allowed" && !this.sql.exec("SELECT 1 FROM contacts WHERE code = ?", code).toArray().length && this.contactCount() >= this.limits.maxContacts) {
+      throw new RelayError(429, "rate_limited", `max ${this.limits.maxContacts} contacts per code`);
+    }
+    this.sql.exec("INSERT INTO contacts (code, state, ts) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET state = excluded.state, ts = excluded.ts", code, state, Date.now());
+  }
+
+  private contactCount(): number {
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM contacts").one().n;
+  }
+
+  /** Envelopes waiting in this mailbox (all sessions). */
+  protected queuedCount(): number {
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes").one().n;
+  }
+
+  private async listSessionsOf(code: string): Promise<{ sessions: SessionInfo[] }> {
+    const me = this.requireKeys();
+    if (code === me.code) return { sessions: this.sessionInfos() };
+    return this.env.MAILBOX.getByName(code).sessionsFor(me.code);
+  }
+
+  /** Session details, only for accepted contacts. */
+  sessionsFor(requester: string): { sessions: SessionInfo[] } {
+    this.req();
+    this.requireKeys();
+    if (this.contactState(requester) !== "allowed") throw new RelayError(403, "forbidden", "you are not an accepted contact of this code");
+    // Invisible: contacts learn nothing about sessions (names, machines, folders, online, last seen).
+    if (this.getMeta("share_status") === "off") return { sessions: [] };
+    return { sessions: this.sessionInfos() };
+  }
+
+  private async rotateKeys(args: Record<string, unknown>): Promise<{ ok: true }> {
+    const k = this.requireKeys();
+    const sign_pk = str(args.sign_pk, "sign_pk");
+    const box_pk = str(args.box_pk, "box_pk");
+    keysFromB64({ sign_pk, box_pk });
+    const ts = Number(args.ts);
+    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > REQUEST_MAX_SKEW_MS) throw new RelayError(400, "bad_request", "bad ts");
+    const msg = rotateMessage(k.code, sign_pk, box_pk, ts);
+    if (!(await verifyEd25519(k.sign_pk, str(args.sig_old, "sig_old"), msg))) throw new RelayError(401, "unauthorized", "old key signature invalid");
+    if (!(await verifyEd25519(sign_pk, str(args.sig_new, "sig_new"), msg))) throw new RelayError(401, "unauthorized", "new key signature invalid");
+    this.setMeta("sign_pk", sign_pk);
+    this.setMeta("box_pk", box_pk);
+    this.setMeta("rotated", String(Date.now()));
+    this.keyCache = undefined;
+    return { ok: true };
+  }
+
+  // ---------------------------------------------------------------- invites
+
+  /** Owner creates a single-use invite. The payload is encrypted by the owner with a key the relay never sees. */
+  private async createInvite(args: Record<string, unknown>): Promise<{ token: string; expires: number }> {
+    const me = this.requireKeys();
+    const hours = Math.min(Math.max(Number(args.expires_in_hours ?? 24) || 24, 1 / 60), MAX_INVITE_HOURS);
+    const payload = str(args.payload, "payload", 4096);
+    this.sql.exec("DELETE FROM invites WHERE expires < ?", Date.now());
+    const open = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM invites").one().n;
+    if (open >= this.limits.maxOpenInvites) throw new RelayError(429, "rate_limited", `max ${this.limits.maxOpenInvites} open invites per code`);
+    const dayKey = `invites:${utcDay()}`;
+    const today = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", dayKey).toArray()[0]?.n ?? 0;
+    if (today >= this.limits.invitesPerDay) throw new RelayError(429, "rate_limited", `max ${this.limits.invitesPerDay} new invites per code per day`);
+    this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", dayKey, Date.now() + 2 * 24 * 3600 * 1000);
+    const token = randomToken(128);
+    const hash = await sha256Hex(token);
+    const expires = Date.now() + hours * 3600 * 1000;
+    this.sql.exec("INSERT INTO invites (hash, expires, payload) VALUES (?, ?, ?)", hash, expires, payload);
+    await this.env.DIRECTORY.getByName("global").putInvite(hash, me.code, expires);
+    return { token, expires };
+  }
+
+  /**
+   * In the ACCEPTER's mailbox (signed request already verified): look up the
+   * invite and accept it in the owner's mailbox, in one round trip for the client.
+   */
+  private async acceptInviteOut(args: Record<string, unknown>): Promise<unknown> {
+    const me = this.requireKeys();
+    const token = str(args.token, "token", 64);
+    const relay = str(args.relay, "relay", 300);
+    const payload = str(args.payload, "payload", 4096);
+    const hash = await sha256Hex(token);
+    const inv = await this.env.DIRECTORY.getByName("global").getInvite(hash);
+    if (!inv) throw new RelayError(410, "gone", "this invite link is used, expired or unknown");
+    if (inv.code === me.code) throw new RelayError(400, "bad_request", "this is your own invite link");
+    const owner = (await this.env.MAILBOX.getByName(inv.code).acceptInvite(hash, me, relay, payload)) as { code: string; sign_pk: string; box_pk: string; payload: string };
+    // Messages from the inviter must not land in "requests".
+    this.setContact(owner.code, "allowed");
+    return owner;
+  }
+
+  /** In the OWNER's mailbox: consume the token, allow the accepter, tell the owner. */
+  async acceptInvite(hash: string, accepter: Keys, relay: string, payload: string): Promise<{ code: string; sign_pk: string; box_pk: string; payload: string }> {
+    this.req();
+    const me = this.requireKeys();
+    const row = this.sql.exec<{ expires: number; payload: string }>("SELECT expires, payload FROM invites WHERE hash = ?", hash).toArray()[0];
+    this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
+    await this.env.DIRECTORY.getByName("global").deleteInvite(hash);
+    if (!row || row.expires < Date.now()) throw new RelayError(410, "gone", "this invite link is used, expired or unknown");
+    this.setContact(accepter.code, "allowed");
+    await this.notify(
+      "invite_accepted",
+      `${accepter.code} accepted your invite.`,
+      { code: accepter.code, sign_pk: accepter.sign_pk, box_pk: accepter.box_pk, relay, payload, token_hash: hash },
+      null,
+    );
+    return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: row.payload };
+  }
+
+  // ---------------------------------------------------------------- send and deliver
+
+  /** From the owner: validate, apply sender limits, and hand to the recipient's Mailbox. */
+  protected async sendEnvelope(raw: unknown, opts: DeliverOpts): Promise<DeliverResult> {
+    const me = this.requireKeys();
+    let env: Envelope;
+    try {
+      env = validateEnvelope(raw);
+    } catch (e) {
+      throw new RelayError(400, "bad_envelope", e instanceof Error ? e.message : "bad envelope");
+    }
+    if (env.kind !== "peer" && env.kind !== "receipt") throw new RelayError(400, "bad_request", "clients send only peer and receipt envelopes");
+    if (env.from !== me.code) throw new RelayError(403, "forbidden", "from must be your own code");
+    if (env.kind === "receipt") return this.sendReceipt(env);
+    if (envelopeBytes(env) > this.limits.maxEnvelopeBytes) throw new RelayError(413, "too_large", `envelope over ${this.limits.maxEnvelopeBytes} bytes`);
+
+    const now = Date.now();
+    this.sendTimes = this.sendTimes.filter((t) => now - t < 60_000);
+    if (this.sendTimes.length >= this.limits.peerPerMinute) throw new RelayError(429, "rate_limited", `max ${this.limits.peerPerMinute} messages per minute`);
+    const k = `pair:${env.to}:${utcDay(now)}`;
+    const n = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", k).toArray()[0]?.n ?? 0;
+    if (n >= this.limits.peerPerDayPair) throw new RelayError(429, "rate_limited", `max ${this.limits.peerPerDayPair} messages per day to one code`);
+    const reqKey = `req_out:${utcDay(now)}`;
+    const reqOut = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", reqKey).toArray()[0]?.n ?? 0;
+    // Reserve before the await: sends that run at the same time must not all pass the same check.
+    const slot = now + Math.random();
+    this.sendTimes.push(slot);
+    this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, now + 2 * 24 * 3600 * 1000);
+    if (reqOut < this.limits.requestsPerSenderDay) this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", reqKey, now + 2 * 24 * 3600 * 1000);
+    const release = (requestToo: boolean) => {
+      this.sendTimes = this.sendTimes.filter((t) => t !== slot);
+      this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", k);
+      if (requestToo && reqOut < this.limits.requestsPerSenderDay) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
+    };
+
+    const o = { ...opts, noNewRequests: reqOut >= this.limits.requestsPerSenderDay };
+    let result: DeliverResult;
+    try {
+      if (env.to === me.code) result = await this.deliver(env, o);
+      else result = await this.env.MAILBOX.getByName(env.to).deliver(env, o);
+    } catch (e) {
+      release(true);
+      throw e;
+    }
+    // The new-request slot counts only when a new request was made.
+    if (result.status !== "request_sent" && reqOut < this.limits.requestsPerSenderDay) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
+
+    // Count only what the recipient took.
+    if (result.status === "needs_session_choice") release(false);
+    else {
+      this.sql.exec("DELETE FROM counters WHERE exp < ?", now);
+      // Replies from someone you write to must not land in "requests".
+      if (env.to !== me.code && this.contactCount() < this.limits.maxContacts) this.sql.exec("INSERT OR IGNORE INTO contacts (code, state, ts) VALUES (?, 'allowed', ?)", env.to, now);
+    }
+    await this.afterSend(env, result, opts);
+    return result;
+  }
+
+  private receiptTimes: number[] = [];
+
+  /**
+   * An end-to-end encrypted receipt for the code that sent us a message. Small, its own per-minute
+   * limit, never a contact request, and only to a code that this one may write to.
+   */
+  private async sendReceipt(env: Envelope): Promise<DeliverResult> {
+    if (envelopeBytes(env) > 4096) throw new RelayError(413, "too_large", "receipt over 4096 bytes");
+    const now = Date.now();
+    this.receiptTimes = this.receiptTimes.filter((t) => now - t < 60_000);
+    if (this.receiptTimes.length >= this.limits.receiptsPerMinute) throw new RelayError(429, "rate_limited", `max ${this.limits.receiptsPerMinute} receipts per minute`);
+    this.receiptTimes.push(now);
+    const me = this.requireKeys();
+    if (env.to === me.code) return this.deliverReceipt(env);
+    return this.env.MAILBOX.getByName(env.to).deliverReceipt(env);
+  }
+
+  /** RPC from the receipt sender's Mailbox: push to the session that sent the message, or any live one. */
+  async deliverReceipt(env: Envelope): Promise<DeliverResult> {
+    this.req();
+    const me = this.requireKeys();
+    if (env.to !== me.code || env.kind !== "receipt") throw new RelayError(400, "bad_request", "wrong mailbox");
+    // Only from a code this mailbox wrote to (or allowed); the answer never tells the sender.
+    const quiet: DeliverResult = { status: "queued", id: env.id, session: null };
+    if (env.from !== me.code && this.contactState(env.from) !== "allowed") return quiet;
+    if (this.queuedCount() >= this.limits.maxQueued) return quiet;
+    const live = this.sockets();
+    const name = env.session ? splitTarget(env.session).name : null;
+    const sock = (name ? live.find((s) => s.a.session === name) : undefined) ?? live[0] ?? null;
+    return this.store(env, sock ? sock.a.session : name, sock);
+  }
+
+  /** Extension point (presence, receipts). */
+  protected async afterSend(_env: Envelope, _result: DeliverResult, _opts: DeliverOpts): Promise<void> {}
+
+  /** RPC from the sender's Mailbox. */
+  async deliver(env: Envelope, opts: DeliverOpts = {}): Promise<DeliverResult> {
+    this.req();
+    const me = this.requireKeys();
+    if (env.to !== me.code) throw new RelayError(400, "bad_request", "wrong mailbox");
+    const state = env.from === me.code ? "allowed" : this.contactState(env.from);
+    // Do not tell a blocked sender that it is blocked.
+    if (state === "blocked") return { status: "queued", id: env.id, session: env.session };
+    if (state === null) return this.storeRequest(env, opts);
+    if (this.queuedCount() >= this.limits.maxQueued) throw new RelayError(429, "rate_limited", "the recipient's mailbox is full");
+    return this.route(env, opts);
+  }
+
+  /** Pick the target session and store + push. */
+  protected route(env: Envelope, opts: DeliverOpts): DeliverResult {
+    const live = this.sockets();
+    const invisible = this.getMeta("share_status") === "off";
+    const choicesResult = (): DeliverResult => ({
+      status: "needs_session_choice",
+      id: env.id,
+      session: null,
+      sessions: [...new Set(live.map((s) => s.a.session))].sort(),
+      choices: this.sessionInfos().filter((s) => s.online),
+    });
+    const choices = (): DeliverResult => {
+      // Invisible: no list of sessions goes back to the sender; the most recently active one gets it.
+      if (invisible) {
+        const cand = env.session !== null ? pick(env.session) : live;
+        const best = [...cand].sort((x, y) => (y.a.status_since ?? y.a.at) - (x.a.status_since ?? x.a.at))[0]!;
+        return this.store(env, best.a.session, best, null, opts.fromSession);
+      }
+      return choicesResult();
+    };
+    const pick = (target: string): Array<{ ws: WebSocket; a: Attachment }> => {
+      const { name, instance } = splitTarget(target);
+      return live.filter((s) => s.a.session === name && (instance === null || s.a.instance === instance));
+    };
+    if (env.session !== null) {
+      const { name, instance } = splitTarget(env.session);
+      const m = pick(env.session);
+      if (m.length > 1) return choices();
+      if (m.length === 1) return this.store(env, name, m[0]!, null, opts.fromSession);
+      return this.store(env, name, null, instance, opts.fromSession);
+    }
+    // "Any session": the sender's preference, then the single live session.
+    if (opts.prefer) {
+      const m = pick(opts.prefer);
+      if (m.length === 1) return this.store(env, m[0]!.a.session, m[0]!, null, opts.fromSession);
+    }
+    if (live.length === 1) return this.store(env, live[0]!.a.session, live[0]!, null, opts.fromSession);
+    if (live.length > 1) return choices();
+    // Nobody online: queue for the most recently active session.
+    const recent = this.sql.exec<{ name: string }>("SELECT name FROM sessions ORDER BY last_seen DESC LIMIT 1").toArray()[0]?.name ?? null;
+    return this.store(env, recent, null, null, opts.fromSession);
+  }
+
+  /** Insert (once per id) and push if a live socket was chosen. */
+  protected store(env: Envelope, session: string | null, sock: { ws: WebSocket; a: Attachment } | null, instance: string | null = null, fromSession: string | null = null): DeliverResult {
+    const body = JSON.stringify(env);
+    const target = sock ? sock.a.session : session;
+    const inst = sock ? sock.a.instance : instance;
+    const dup = this.sql.exec<{ seq: number }>("SELECT seq FROM envelopes WHERE id = ? AND session IS ?", env.id, target).toArray()[0];
+    const now = Date.now();
+    const seq =
+      dup?.seq ??
+      this.sql
+        .exec<{ seq: number }>(
+          "INSERT INTO envelopes (id, session, instance, from_code, from_session, ts, pushed_at, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
+          env.id,
+          target,
+          inst,
+          env.kind === "peer" ? env.from : null,
+          fromSession,
+          now,
+          sock ? now : null,
+          body,
+        )
+        .one().seq;
+    if (!dup) {
+      this.onStored(env, seq, target, fromSession);
+      this.scheduleAlarm().catch((e) => console.error("alarm", e));
+    }
+    if (sock) {
+      try {
+        sock.ws.send(`{"t":"env","seq":${seq},"env":${body}}`);
+        return { status: "delivered", id: env.id, session: target };
+      } catch {
+        /* closed under us: stays queued */
+      }
+    }
+    return { status: "queued", id: env.id, session: target };
+  }
+
+  /** Extension point (receipts). */
+  protected onStored(_env: Envelope, _seq: number, _session: string | null, _fromSession: string | null): void {}
+
+  protected pendingRequestCount(): number {
+    return this.sql.exec<{ n: number }>("SELECT COUNT(DISTINCT from_code) AS n FROM requests").one().n;
+  }
+
+  private async storeRequest(env: Envelope, opts: DeliverOpts): Promise<DeliverResult> {
+    const mineBefore = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM requests WHERE from_code = ?", env.from).one().n;
+    // A new contact request: 5 per sender per day, 20 per recipient per day.
+    if (mineBefore === 0) {
+      if (opts.noNewRequests) throw new RelayError(429, "rate_limited", "max 5 new contact requests per day");
+      const k = `req_in:${utcDay()}`;
+      const n = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", k).toArray()[0]?.n ?? 0;
+      if (n >= this.limits.requestsPerRecipientDay) throw new RelayError(429, "rate_limited", "the recipient got too many contact requests today");
+      this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, Date.now() + 2 * 24 * 3600 * 1000);
+    }
+    const total = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM requests").one().n;
+    if (total >= this.limits.maxPendingRequests) throw new RelayError(429, "rate_limited", "recipient has too many pending contact requests");
+    const mine = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM requests WHERE from_code = ?", env.from).one().n;
+    if (mine >= this.limits.maxRequestsPerSender) throw new RelayError(429, "rate_limited", "too many messages before the recipient accepts you");
+    this.checkRequestBudget(env.from);
+    this.sql.exec("INSERT INTO requests (from_code, ts, body) VALUES (?, ?, ?)", env.from, Date.now(), JSON.stringify(env));
+    this.scheduleAlarm().catch((e) => console.error("alarm", e));
+    if (mine === 0) this.onNewRequest(env.from);
+    return { status: "request_sent", id: env.id, session: null };
+  }
+
+  /** Extension point (request limits per day). */
+  protected checkRequestBudget(_from: string): void {}
+
+  /**
+   * A new contact request never wakes Claude. Online helpers get a small frame
+   * (no stored envelope) and mention it in their next tool result.
+   */
+  protected onNewRequest(from: string): void {
+    const frame = JSON.stringify({ t: "requests", n: this.pendingRequestCount(), from });
+    for (const s of this.sockets()) {
+      try {
+        s.ws.send(frame);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private async acceptRequest(code: string, att: Attachment | null): Promise<{ moved: number }> {
+    this.setContact(code, "allowed");
+    const live = this.sockets();
+    const sock = att ? (live.find((s) => s.a.instance === att.instance) ?? null) : live.length === 1 ? live[0]! : null;
+    const rows = this.sql.exec<{ seq: number; body: string }>("SELECT seq, body FROM requests WHERE from_code = ? ORDER BY seq", code).toArray();
+    for (const r of rows) this.store(JSON.parse(r.body) as Envelope, sock?.a.session ?? null, sock);
+    this.sql.exec("DELETE FROM requests WHERE from_code = ?", code);
+    return { moved: rows.length };
+  }
+
+  /** Create a sealed "system" envelope for the owner. session null = every online session (or the next one to connect). */
+  protected async notify(event: string, text: string, data: SystemPlain["data"], session: string | null): Promise<void> {
+    const me = this.requireKeys();
+    const id = ulid();
+    const plain: SystemPlain = { t: "system", id, to: me.code, ts: Date.now(), event, text, ...(data ? { data } : {}) };
+    const ct = await sealBox(utf8(JSON.stringify(plain)), fromB64(me.box_pk));
+    const env: Envelope = { v: 1, id, kind: "system", from: "relay", to: me.code, session, hop: 0, ts: Date.now(), ciphertext: toB64(ct) };
+    const live = this.sockets();
+    if (session !== null) {
+      const m = live.filter((s) => s.a.session === session);
+      this.store(env, session, m.length === 1 ? m[0]! : null);
+      return;
+    }
+    if (live.length === 0) {
+      this.store(env, null, null);
+      return;
+    }
+    // One copy per live session name (the first instance of each).
+    const seen = new Set<string>();
+    for (const s of live) {
+      if (seen.has(s.a.session)) continue;
+      seen.add(s.a.session);
+      this.store(env, s.a.session, s);
+    }
+  }
+
+  // ---------------------------------------------------------------- expiry and alarms
+
+  protected purgeExpired(): void {
+    const cutoff = Date.now() - this.limits.envelopeTtlMs;
+    this.onExpire(cutoff);
+    this.sql.exec("DELETE FROM envelopes WHERE ts < ?", cutoff);
+    this.sql.exec("DELETE FROM requests WHERE ts < ?", cutoff);
+  }
+
+  /** Extension point: tell senders about envelopes that expire now. */
+  protected onExpire(_cutoff: number): void {}
+
+  /** Next time an alarm is needed, or null. */
+  protected nextAlarm(): number | null {
+    const r = this.sql
+      .exec<{ t: number | null }>("SELECT MIN(t) AS t FROM (SELECT MIN(ts) AS t FROM envelopes UNION ALL SELECT MIN(ts) AS t FROM requests)")
+      .one();
+    const expiry = r.t === null ? null : r.t + this.limits.envelopeTtlMs + 1000;
+    const extra = this.nextExtraDeadline();
+    if (expiry === null) return extra;
+    if (extra === null) return expiry;
+    return Math.min(expiry, extra);
+  }
+
+  /** Extension point: other deadlines (delivery checks, probes). */
+  protected nextExtraDeadline(): number | null {
+    return null;
+  }
+
+  protected async scheduleAlarm(): Promise<void> {
+    const want = this.nextAlarm();
+    if (this.alarmAt === undefined) this.alarmAt = await this.ctx.storage.getAlarm();
+    if (want === null) {
+      if (this.alarmAt !== null) {
+        await this.ctx.storage.deleteAlarm();
+        this.stat.rows_written! += 1;
+        this.scheduleFlush();
+        this.alarmAt = null;
+      }
+      return;
+    }
+    // Each setAlarm() is billed as one row written: change it only when needed.
+    if (this.alarmAt === null || Math.abs(want - this.alarmAt) > 500) {
+      await this.ctx.storage.setAlarm(want);
+      this.stat.rows_written! += 1; // each setAlarm() is billed as one row written
+      this.scheduleFlush();
+      this.alarmAt = want;
+    }
+  }
+
+  override async alarm(): Promise<void> {
+    this.alarmAt = null;
+    this.countAlarm();
+    this.purgeExpired();
+    await this.onAlarm();
+    await this.scheduleAlarm();
+  }
+
+  protected countAlarm(): void {
+    this.stat.alarms! += 1;
+    this.req();
+  }
+
+  /** Extension point (presence checks). */
+  protected async onAlarm(): Promise<void> {}
+}

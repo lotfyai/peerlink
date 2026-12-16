@@ -1,0 +1,216 @@
+// Shared code for peerlink's plugin hooks. No dependencies, no network.
+// Every hook finishes in well under 100 ms. signal.mjs exits 0 on any internal
+// error; guard.mjs fails closed in a guarded turn (see guard.mjs).
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { readdirSync, readFileSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+
+export const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
+export const runDir = () => path.join(home(), "run");
+export const claudePid = () => {
+  const n = Number(process.env.CLAUDE_PID);
+  return Number.isInteger(n) && n > 1 ? n : null;
+};
+
+/** Read the hook's JSON input from stdin (bounded in time and size). null when it is missing or not JSON. */
+export function readInput(timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    let buf = "";
+    let over = false;
+    const done = () => {
+      if (over) return resolve(null);
+      try {
+        const v = buf ? JSON.parse(buf) : null;
+        resolve(v && typeof v === "object" && !Array.isArray(v) ? v : null);
+      } catch {
+        resolve(null);
+      }
+    };
+    const t = setTimeout(done, timeoutMs);
+    process.stdin.on("data", (d) => {
+      buf += d;
+      if (buf.length > 4_000_000) over = true;
+    });
+    process.stdin.on("end", () => {
+      clearTimeout(t);
+      done();
+    });
+    process.stdin.on("error", () => {
+      clearTimeout(t);
+      done();
+    });
+  });
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+
+/** The helper of THIS session: its ancestors contain CLAUDE_PID (fallback: same Claude session id). */
+export function findHelper(sessionId) {
+  const pid = claudePid();
+  let byId = null;
+  let files = [];
+  try {
+    files = readdirSync(runDir()).filter((f) => /^h-\d+\.json$/.test(f));
+  } catch {
+    return null;
+  }
+  for (const f of files) {
+    let r;
+    try {
+      r = JSON.parse(readFileSync(path.join(runDir(), f), "utf8"));
+    } catch {
+      continue;
+    }
+    if (!alive(r.pid)) continue;
+    if (pid && Array.isArray(r.ancestors) && r.ancestors.includes(pid)) return r;
+    if (sessionId && r.claude_session_id === sessionId) byId = r;
+  }
+  return byId;
+}
+
+/** Send one JSON line to the helper; its answer (parsed JSON, or true for "ok"), or null after waitMs. */
+export function request(helper, msg, waitMs = 60) {
+  return new Promise((resolve) => {
+    if (!helper?.sock) return resolve(null);
+    const c = net.connect(helper.sock);
+    let buf = "";
+    const t = setTimeout(() => {
+      c.destroy();
+      resolve(null);
+    }, waitMs);
+    c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
+    c.on("data", (d) => {
+      buf += d;
+      const i = buf.indexOf("\n");
+      if (i < 0 && buf.length < 65536) return;
+      clearTimeout(t);
+      c.end();
+      const line = (i < 0 ? buf : buf.slice(0, i)).trim();
+      if (line === "ok") return resolve(true);
+      try {
+        resolve(JSON.parse(line));
+      } catch {
+        resolve(true);
+      }
+    });
+    c.on("error", () => {
+      clearTimeout(t);
+      resolve(null);
+    });
+  });
+}
+
+/** Send one JSON line to the helper; true when it answered within waitMs. */
+export async function signal(helper, msg, waitMs = 60) {
+  return (await request(helper, msg, waitMs)) !== null;
+}
+
+const taintFile = () => (claudePid() ? path.join(runDir(), `taint-${claudePid()}.json`) : null);
+
+/**
+ * The guard state of this session's current turn, or null when the turn is not guarded.
+ * Fails closed: a taint file that exists but cannot be read or parsed counts as guarded.
+ */
+export function readTaint() {
+  const f = taintFile();
+  if (!f) return null;
+  let raw;
+  try {
+    raw = readFileSync(f, "utf8");
+  } catch (e) {
+    if (e?.code === "ENOENT") return null;
+    return { tainted: true, from: "a peer", exposed: true, unreadable: true };
+  }
+  try {
+    const t = JSON.parse(raw);
+    if (t && t.tainted === false) return null;
+    return { ...(t && typeof t === "object" ? t : {}), tainted: true, from: typeof t?.from === "string" ? t.from : "a peer" };
+  } catch {
+    return { tainted: true, from: "a peer", exposed: true, unreadable: true };
+  }
+}
+
+export function writeTaint(t) {
+  const f = taintFile();
+  if (!f) return;
+  try {
+    mkdirSync(runDir(), { recursive: true, mode: 0o700 });
+    const tmp = `${f}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, JSON.stringify(t), { mode: 0o600 });
+    renameSync(tmp, f);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearTaint() {
+  const f = taintFile();
+  if (f) {
+    try {
+      unlinkSync(f);
+    } catch {
+      /* none */
+    }
+  }
+}
+
+/**
+ * peerlink channel tags in a prompt: <channel source="peerlink" or "plugin:peerlink:peerlink" ...>.
+ * `kinds` keeps every kind="…" value of the tag: a forged second kind attribute must not hide a peer message.
+ */
+export function channelTags(prompt) {
+  const out = [];
+  if (typeof prompt !== "string") return out;
+  const re = /<channel\s+source="(?:plugin:peerlink:)?peerlink"([^>]*)>/g;
+  let m;
+  while ((m = re.exec(prompt))) {
+    const attrs = {};
+    const kinds = [];
+    for (const a of m[1].matchAll(/([A-Za-z0-9_]+)="([^"]*)"/g)) {
+      if (a[1] === "kind") kinds.push(a[2]);
+      if (!(a[1] in attrs)) attrs[a[1]] = a[2];
+    }
+    out.push({ ...attrs, kinds });
+  }
+  return out;
+}
+
+/** A tag that may carry a peer or webhook message: anything but one clean kind="system". */
+export function fromPeerOrHook(tag) {
+  const kinds = tag.kinds ?? (tag.kind ? [tag.kind] : []);
+  return !(kinds.length === 1 && kinds[0] === "system");
+}
+
+/** The prompt has text besides channel tags: the user typed something (or a scheduled task fired). */
+export function userTyped(prompt) {
+  if (typeof prompt !== "string") return false;
+  return prompt.replace(/<channel\b[^>]*>[\s\S]*?<\/channel>/g, "").trim().length > 0;
+}
+
+/** Was Claude Code started with peerlink enabled as a channel? (reads its own command line) */
+export function launchedWithChannel() {
+  const pid = claudePid();
+  if (!pid || process.platform === "win32") return null;
+  try {
+    const args = execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 500 });
+    if (/--dangerously-load-development-channels\b[^-]*peerlink/.test(args)) return true;
+    if (/--channels\b[^-]*peerlink/.test(args)) return true;
+    return false;
+  } catch {
+    return null;
+  }
+}
+
+export function out(obj) {
+  process.stdout.write(JSON.stringify(obj));
+}

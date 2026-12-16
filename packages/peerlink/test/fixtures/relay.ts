@@ -1,0 +1,38 @@
+// A real relay (the Worker in packages/relay) in a local workerd, started with
+// Wrangler's programmatic API for one test file and stopped in afterAll.
+import { unstable_dev } from "wrangler";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const RELAY = path.resolve(here, "../../../relay");
+
+export interface LocalRelay {
+  url: string;
+  dispose: () => Promise<void>;
+}
+
+export async function startRelay(opts: { limits?: Record<string, number>; operator?: string } = {}): Promise<LocalRelay> {
+  const start = unstable_dev(path.join(RELAY, "src/index.ts"), {
+    config: path.join(RELAY, "wrangler.jsonc"),
+    ip: "127.0.0.1",
+    port: 0,
+    inspectorPort: 0,
+    persist: false,
+    logLevel: "warn",
+    // Tests create many identities from 127.0.0.1: lift the per-network limit, keep a small proof of work.
+    vars: { IP_HASH_KEY: `local-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`, OPERATOR_CODE: opts.operator ?? "", LIMITS: JSON.stringify({ newCodesPerIpDay: 1000, powBits: 12, ...(opts.limits ?? {}) }) },
+    experimental: { disableExperimentalWarning: true, disableDevRegistry: true },
+  });
+  // unstable_dev can wait forever when the runtime fails to start: fail the test instead.
+  const worker = await Promise.race([
+    start,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("local relay did not start in 60 s")), 60_000)),
+  ]);
+  const probe = await fetch(`http://127.0.0.1:${worker.port}/`).catch((e: Error) => e);
+  if (probe instanceof Error || !probe.ok) {
+    await worker.stop();
+    throw new Error(`local relay is not answering: ${probe instanceof Error ? probe.message : probe.status}`);
+  }
+  return { url: `http://127.0.0.1:${worker.port}`, dispose: () => worker.stop() };
+}

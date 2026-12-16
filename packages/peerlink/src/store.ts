@@ -1,0 +1,201 @@
+// contacts.json and state.json under ~/.peerlink (mode 600). Several sessions
+// share these files, so every change goes through a lock.
+import { normalizeCode, keysFromB64, safetyNumber, type PublicKeys } from "@peerlink/protocol";
+import { homeFile, readJson, updateJson } from "./fsutil.ts";
+
+export interface Contact {
+  name: string;
+  code: string;
+  /** Relay where this contact receives messages. */
+  relay: string;
+  sign_pk: string;
+  box_pk: string;
+  added_at: number;
+  /** How the keys were checked: "invite" (fingerprint in the link, automatic) or "unverified" (added by code). */
+  verified: "invite" | "unverified" | "compared";
+  blocked?: boolean;
+  /** The relay returned other keys than the pinned ones: sending is refused until the user verifies. */
+  key_mismatch?: { sign_pk: string; box_pk: string; at: number };
+  /** Name the contact chose for itself. Not trusted. */
+  display_name?: string;
+  key_changed_at?: number;
+  /** The keys changed (signed rotation or relay mismatch): every send is blocked until the user confirms the new safety number. */
+  key_confirm?: { since: number; kind: "rotated" | "relay_mismatch" };
+  /** Time of the first message sent to this contact (the first one needs the user's yes). */
+  first_sent_at?: number;
+}
+
+interface ContactsFile {
+  v: 1;
+  contacts: Contact[];
+}
+
+export async function loadContacts(): Promise<Contact[]> {
+  return (await readJson<ContactsFile>(homeFile("contacts.json")))?.contacts ?? [];
+}
+
+export async function updateContacts(fn: (list: Contact[]) => Contact[] | void): Promise<Contact[]> {
+  const f = await updateJson<ContactsFile>("contacts", () => ({ v: 1, contacts: [] }), (cur) => {
+    const next = fn(cur.contacts);
+    if (next) cur.contacts = next;
+  });
+  return f.contacts;
+}
+
+/** "pl-XXXX-XXXX@relay.example.com" -> { code, host } */
+export function parseAddress(input: string): { code: string; host: string | null } | null {
+  const t = input.trim();
+  // A raw code must carry the "pl" prefix, so a name like "mohammed" is never read as a code.
+  if (!/^pl-?[0-9a-z]{4}-?[0-9a-z]{4}(@[a-z0-9.:-]+)?$/i.test(t)) return null;
+  const [left, host] = t.split("@");
+  const code = normalizeCode(left ?? "");
+  if (!code) return null;
+  return { code, host: host ? host.toLowerCase() : null };
+}
+
+/** Find by exact name (case-insensitive), by code, or by code@host. */
+export function findContact(list: Contact[], query: string): Contact | null {
+  const q = query.trim();
+  const byName = list.find((c) => c.name.toLowerCase() === q.toLowerCase());
+  if (byName) return byName;
+  const addr = parseAddress(q);
+  if (addr) return list.find((c) => c.code === addr.code) ?? null;
+  return null;
+}
+
+export function contactKeys(c: Pick<Contact, "sign_pk" | "box_pk">): PublicKeys {
+  return keysFromB64(c);
+}
+
+export function contactSafety(c: Pick<Contact, "sign_pk" | "box_pk">, mine: PublicKeys): string {
+  return safetyNumber(contactKeys(c), mine);
+}
+
+// ---------------------------------------------------------------- state.json
+
+export interface InboxEntry {
+  from: string;
+  relay: string;
+  from_session: string | null;
+  thread: string;
+  hop: number;
+  received_at: number;
+}
+
+export interface SessionState {
+  last_seq: number;
+  /** Envelope ids already handled (dedupe), id -> time. */
+  seen: Record<string, number>;
+  /** Recent peer messages, for reply(msg_id). */
+  inbox: Record<string, InboxEntry>;
+}
+
+export interface StateFile {
+  v: 1;
+  /** Relays where this identity is registered. */
+  relays: Record<string, { registered_at: number }>;
+  sessions: Record<string, SessionState>;
+  /** Receiver budgets per sender key (contact code or hook:<name>). */
+  budgets?: Record<string, { times: number[]; noticed_at: number }>;
+  /** Messages kept back by the budget. */
+  /** Events kept on this machine: over the receiver budget, or not pushed (the agent cannot receive). */
+  held?: Array<{
+    id: string;
+    key: string;
+    name: string;
+    content: string;
+    meta: Record<string, string>;
+    at: number;
+    why?: "budget" | "not_pushed";
+    session?: string;
+  }>;
+  /** Messages this identity sent (newest last, max 200), each with its timeline, for message_status. */
+  outgoing?: OutgoingRecord[];
+  /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */
+  share_status?: "contacts" | "invisible";
+  /** Invites this identity created: token hash -> name for the person who accepts, and the link secret. */
+  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string }>;
+}
+
+/** What happened to a sent message, in order. "done" means the turn ended, not that the task worked. */
+export type TimelineState =
+  | "sent"
+  | "delivered"
+  | "queued"
+  | "started"
+  | "waiting_approval"
+  | "done"
+  | "replied"
+  | "closed"
+  | "lost"
+  | "refused"
+  | "expired";
+
+export interface TimelineEntry {
+  state: TimelineState;
+  at: number;
+  /** A short fixed note (for example why it was refused). Never message text. */
+  note?: string;
+}
+
+export interface OutgoingRecord {
+  id: string;
+  to: string;
+  name: string;
+  relay: string;
+  session: string | null;
+  sent_at: number;
+  /** Several recipients from one send share this id; each has its own record and timeline. */
+  group?: string;
+  timeline?: TimelineEntry[];
+}
+
+/** Add a state once (the first time it happens counts). Returns true when it is new. */
+export function addToTimeline(o: OutgoingRecord, state: TimelineState, at: number, note?: string): boolean {
+  o.timeline ??= [{ state: "sent", at: o.sent_at }];
+  if (o.timeline.some((e) => e.state === state)) return false;
+  // Any later receipt, and a reply, mean the recipient's helper got it (its own receipt may be lost).
+  if (["queued", "started", "waiting_approval", "done", "replied"].includes(state) && !o.timeline.some((e) => e.state === "delivered")) {
+    o.timeline.push({ state: "delivered", at: Math.min(at, ...o.timeline.filter((e) => e.state !== "sent").map((e) => e.at), at) });
+  }
+  o.timeline.push({ state, at, ...(note ? { note } : {}) });
+  o.timeline.sort((a, b) => a.at - b.at);
+  return true;
+}
+
+const emptyState = (): StateFile => ({ v: 1, relays: {}, sessions: {}, invites: {} });
+
+export async function loadState(): Promise<StateFile> {
+  const s = (await readJson<StateFile>(homeFile("state.json"))) ?? emptyState();
+  s.relays ??= {};
+  s.sessions ??= {};
+  s.invites ??= {};
+  return s;
+}
+
+const WEEK = 7 * 24 * 3600 * 1000;
+/** Dedupe window for envelope ids. */
+const SEEN_MS = 30 * 24 * 3600 * 1000;
+
+export async function updateState(fn: (s: StateFile) => void): Promise<StateFile> {
+  return updateJson<StateFile>("state", emptyState, (s) => {
+    s.relays ??= {};
+    s.sessions ??= {};
+    s.invites ??= {};
+    fn(s);
+    // Keep the file small.
+    const now = Date.now();
+    for (const sess of Object.values(s.sessions)) {
+      for (const [id, t] of Object.entries(sess.seen)) if (now - t > SEEN_MS) delete sess.seen[id];
+      const inbox = Object.entries(sess.inbox).filter(([, e]) => now - e.received_at < WEEK);
+      inbox.sort((a, b) => b[1].received_at - a[1].received_at);
+      sess.inbox = Object.fromEntries(inbox.slice(0, 500));
+    }
+    for (const [h, inv] of Object.entries(s.invites)) if (inv.expires < now - WEEK) delete s.invites[h];
+  });
+}
+
+export function sessionState(s: StateFile, name: string): SessionState {
+  s.sessions[name] ??= { last_seq: 0, seen: {}, inbox: {} };
+  return s.sessions[name];
+}

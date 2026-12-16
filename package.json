@@ -1,0 +1,17 @@
+{
+  "name": "peerlink-monorepo",
+  "description": "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.",
+  "private": true,
+  "license": "MIT",
+  "author": "Lotfy <hi@lotfy.ai> (https://lotfy.ai)",
+  "packageManager": "pnpm@10.34.10",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "pnpm -r --workspace-concurrency=1 run test",
+    "typecheck": "pnpm -r --workspace-concurrency=1 run typecheck",
+    "build": "pnpm -r --workspace-concurrency=1 run build"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild", "workerd", "sharp"]
+  }
+}

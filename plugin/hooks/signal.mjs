@@ -1,0 +1,88 @@
+#!/usr/bin/env node
+// Plugin hook: tell this session's peerlink helper what Claude is doing.
+// Usage (from hooks.json): node signal.mjs <SessionStart|UserPromptSubmit|Stop|Notification|SessionEnd>
+import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
+import { channelTags, clearTaint, findHelper, fromPeerOrHook, launchedWithChannel, out, readInput, readTaint, request, signal, userTyped, writeTaint } from "./lib.mjs";
+
+const event = process.argv[2];
+
+async function main() {
+  const input = (await readInput(1000)) ?? {};
+  const helper = findHelper(input.session_id);
+  const base = { event, session_id: input.session_id };
+  switch (event) {
+    case "SessionStart": {
+      await signal(helper, { ...base, source: input.source });
+      if (launchedWithChannel() === false) {
+        out({ systemMessage: "peerlink can send but not receive in this session. Start with: peerlink" });
+      }
+      return;
+    }
+    case "UserPromptSubmit": {
+      const tags = channelTags(input.prompt);
+      const fromPeer = tags.filter(fromPeerOrHook);
+      const recentPush = helper?.last_push_at && Date.now() - helper.last_push_at < 5000 && (helper.last_push_kind === "peer" || helper.last_push_kind === "hook");
+      const typed = userTyped(input.prompt);
+      // Guarded turn: it carries a peer or hook event, or starts within 5 s after one was pushed.
+      const tainted = Boolean(fromPeer.length || recentPush);
+      const from = fromPeer[0]?.from_name || fromPeer[0]?.hook_name || helper?.last_push_from || "a peer";
+      // A turn with only one webhook's events: that hook's allowed commands apply. A peer message
+      // or a second hook removes them.
+      const oneHook =
+        fromPeer.length > 0 && fromPeer.every((t) => t.kinds.length === 1 && t.kinds[0] === "hook" && t.hook_name && t.hook_name === fromPeer[0].hook_name)
+          ? fromPeer[0].hook_name
+          : null;
+      const before = readTaint();
+      // The helper keeps the turn state (it also knows about pushes the prompt does not show).
+      const sources = sourcesOfTags(fromPeer);
+      const r = await request(helper, { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, tainted, from, sources, ...(fromPeer.length ? { hook: oneHook } : {}) }, 1500);
+      const state =
+        r && typeof r === "object" && typeof r.tainted === "boolean"
+          ? r
+          : // No answer: decide here. A prompt that is not typed keeps an earlier guard on.
+            tainted
+            ? {
+                tainted: true,
+                from,
+                exposed: before?.exposed === true,
+                hook: before ? (before.hook === oneHook ? oneHook : null) : oneHook,
+                // Only the prompt's own sources are known here (a push it does not show counts as "ask").
+                level: recentPush && !fromPeer.length ? "ask" : before?.level === "ask" ? "ask" : turnLevel(sources),
+                ci: !recentPush && before?.ci !== false && turnCiAllowed(sources),
+              }
+            : before && !typed
+              ? before
+              : { tainted: false };
+      if (state.tainted) {
+        writeTaint({
+          tainted: true,
+          since: Date.now(),
+          from: state.from || from,
+          exposed: state.exposed === true,
+          hook: typeof state.hook === "string" ? state.hook : null,
+          level: state.level === "auto" ? "auto" : "ask",
+          ci: state.ci === true,
+        });
+      }
+      else clearTaint();
+      return;
+    }
+    case "Stop":
+      // Async hook: it may run after the next turn has started, so it does not touch
+      // the taint flag. UserPromptSubmit sets or clears it at the start of every turn.
+      await signal(helper, base);
+      return;
+    case "Notification":
+      await signal(helper, { ...base, notification_type: input.notification_type });
+      return;
+    case "SessionEnd":
+      clearTaint();
+      await signal(helper, { ...base, reason: input.reason }, 300);
+      return;
+    default:
+  }
+}
+
+main()
+  .catch(() => {})
+  .finally(() => process.exit(0));

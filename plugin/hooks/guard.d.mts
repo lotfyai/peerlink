@@ -1,0 +1,22 @@
+// Types for guard.mjs (the OpenCode plugin and the Gemini hook bundle the same rules).
+export type GuardDecision = { permissionDecision: "ask" | "deny"; permissionDecisionReason: string };
+export function realPath(p: string, cwd?: string): string;
+export function isSecretPath(p: unknown, cwd?: string): boolean;
+export function mentionsSecret(text: unknown): boolean;
+export function isPersistentPath(p: unknown, cwd?: string): boolean;
+export function persistentKind(p: unknown, cwd?: string): "always" | "ci" | "later" | null;
+export function mentionsPersistent(text: unknown): "always" | "ci" | null;
+export function isOutbound(cmd: unknown): boolean;
+export function isSafeCommand(cmd: unknown, cwd?: string): boolean;
+export function ownTool(tool: unknown): string | null;
+export function exposes(tool: unknown): boolean;
+export function outgoingOf(tool: string, input: Record<string, unknown> | null | undefined): { text: string; to: string } | null;
+export function textHash(text: string): string;
+export function hookCommands(name: unknown, homeDir?: string): string[];
+export function decide(
+  tool: string,
+  input: Record<string, unknown> | null | undefined,
+  from: string,
+  cwd: string,
+  turn?: { exposed?: boolean; allowed?: string[]; level?: "ask" | "auto"; ci?: boolean },
+): GuardDecision | null;

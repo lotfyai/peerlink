@@ -1,0 +1,126 @@
+// Approval levels for turns that handle a peer or webhook message. No dependencies, no network.
+//
+//   ask      (default) every outgoing message waits for the user's yes in a new prompt, and every
+//            shell command except a short read-nothing list is blocked until the user asks for it;
+//   trusted  no questions for contacts whose safety number is verified (invite link or compared);
+//            webhook turns and unverified contacts work as "ask";
+//   auto     no questions at all, for peers and webhooks.
+//
+// Overrides per contact (code) and per hook (name). A turn with several sources uses the strictest.
+// Always on, in every level: secret files are never read in such a turn and never sent; messages
+// from codes that are not contacts never reach the session; webhook bodies are marked untrusted.
+// This is a peerlink setting, stored in ~/.peerlink/approval.json; it is not Claude Code's
+// permission mode.
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import path from "node:path";
+import { home } from "./lib.mjs";
+
+export const LEVELS = ["ask", "trusted", "auto"];
+const RANK = { ask: 0, trusted: 1, auto: 2 };
+const isLevel = (x) => typeof x === "string" && LEVELS.includes(x);
+
+/** One-line explanations, shown by setup and by the tool. */
+export const LEVEL_HELP = {
+  ask: "ask: every reply waits for your yes, and commands are blocked until you ask for them (default).",
+  trusted: "trusted: no questions for contacts whose safety number is verified; webhooks and unverified contacts work as ask.",
+  auto: "auto: no questions at all, for peers and webhooks (secret files stay blocked).",
+};
+
+export function emptyApproval() {
+  // ci: contacts and hooks whose turns may change CI files in level "auto" (blocked by default).
+  return { v: 1, level: "ask", contacts: {}, hooks: {}, ci: { contacts: {}, hooks: {} } };
+}
+
+/** The settings, or the defaults ("ask") when the file is missing or broken. */
+export function readApproval(dir = home()) {
+  try {
+    const f = JSON.parse(readFileSync(path.join(dir, "approval.json"), "utf8"));
+    const out = emptyApproval();
+    if (isLevel(f?.level)) out.level = f.level;
+    for (const [k, v] of Object.entries(f?.contacts ?? {})) if (/^pl-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(k) && isLevel(v)) out.contacts[k] = v;
+    for (const [k, v] of Object.entries(f?.hooks ?? {})) if (/^[a-z0-9][a-z0-9_-]{0,39}$/.test(k) && isLevel(v)) out.hooks[k] = v;
+    for (const [k, v] of Object.entries(f?.ci?.contacts ?? {})) if (/^pl-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(k) && v === true) out.ci.contacts[k] = true;
+    for (const [k, v] of Object.entries(f?.ci?.hooks ?? {})) if (/^[a-z0-9][a-z0-9_-]{0,39}$/.test(k) && v === true) out.ci.hooks[k] = true;
+    return out;
+  } catch {
+    return emptyApproval();
+  }
+}
+
+export function writeApproval(a, dir = home()) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const f = path.join(dir, "approval.json");
+  const tmp = `${f}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(a, null, 2)}\n`, { mode: 0o600 });
+  renameSync(tmp, f);
+}
+
+/** Saved contacts (public data only), for the "verified" check. */
+export function readContactList(dir = home()) {
+  try {
+    const f = JSON.parse(readFileSync(path.join(dir, "contacts.json"), "utf8"));
+    return Array.isArray(f?.contacts) ? f.contacts : [];
+  } catch {
+    return [];
+  }
+}
+
+const verified = (c) => Boolean(c) && !c.blocked && (c.verified === "invite" || c.verified === "compared") && !c.key_mismatch && !c.key_confirm;
+
+/** The level that applies to one source: "ask" or "auto". */
+export function sourceLevel(src, approval, contacts) {
+  if (src?.kind === "peer" && typeof src.code === "string") {
+    const c = contacts.find((x) => x.code === src.code);
+    if (!c) return "ask";
+    const lvl = approval.contacts[src.code] ?? approval.level;
+    if (lvl === "trusted") return verified(c) ? "auto" : "ask";
+    return lvl === "auto" ? "auto" : "ask";
+  }
+  if (src?.kind === "hook" && typeof src.name === "string") {
+    const lvl = approval.hooks[src.name] ?? approval.level;
+    return lvl === "auto" ? "auto" : "ask"; // "trusted" does not cover webhooks
+  }
+  return "ask";
+}
+
+/** The level of a turn: "auto" only when every source of the turn is "auto". No known source: "ask". */
+export function turnLevel(sources, approval = readApproval(), contacts = readContactList()) {
+  if (!Array.isArray(sources) || sources.length === 0) return "ask";
+  return sources.every((s) => sourceLevel(s, approval, contacts) === "auto") ? "auto" : "ask";
+}
+
+/** In level "auto", may this turn change CI files? Only when every sender of the turn is allowed. */
+export function turnCiAllowed(sources, approval = readApproval()) {
+  if (!Array.isArray(sources) || sources.length === 0) return false;
+  return sources.every((s) => (s?.kind === "peer" ? approval.ci.contacts[s.code] === true : s?.kind === "hook" ? approval.ci.hooks[s.name] === true : false));
+}
+
+/**
+ * Is the level the user configured for these senders literally "auto"? ("trusted" is not, even for a
+ * verified contact.) Used for the question about code and long text, which only "auto" drops.
+ */
+export function configuredAuto(sources, approval = readApproval()) {
+  if (!Array.isArray(sources) || sources.length === 0) return false;
+  return sources.every((s) =>
+    s?.kind === "peer" ? (approval.contacts[s.code] ?? approval.level) === "auto" : s?.kind === "hook" ? (approval.hooks[s.name] ?? approval.level) === "auto" : false,
+  );
+}
+
+/** Is `next` less strict than `cur`? (Lowering a level needs the user's yes.) */
+export function looser(next, cur) {
+  return RANK[next] > RANK[cur];
+}
+
+/** The sources of a turn from peerlink <channel> tags (attributes from_code, hook_name, kind). */
+export function sourcesOfTags(tags) {
+  const out = [];
+  for (const t of tags ?? []) {
+    const kinds = t.kinds ?? (t.kind ? [t.kind] : []);
+    if (kinds.length === 1 && kinds[0] === "system") continue;
+    if (kinds.length === 1 && kinds[0] === "hook" && t.hook_name) out.push({ kind: "hook", name: t.hook_name });
+    else if (kinds.length === 1 && kinds[0] === "peer" && t.from_code) out.push({ kind: "peer", code: t.from_code });
+    else out.push({ kind: "unknown" });
+  }
+  return out;
+}

@@ -1,0 +1,3 @@
+# Keep LF line ends on every system. On Windows, Git would otherwise check files out with CRLF,
+# which changes the bytes of site/i/index.html (its CSP hashes cover the exact inline style and script).
+* text=auto eol=lf

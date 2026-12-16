@@ -1,0 +1,167 @@
+// Phase 4: invite links, automatic verification, names, key pinning.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { promises as fs } from "node:fs";
+import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
+import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+
+let relay: LocalRelay;
+const homes: string[] = [];
+const peers: Peer[] = [];
+
+async function person(label: string, display: string, session: string): Promise<{ p: Peer; home: string; code: string }> {
+  const home = await newHome(label);
+  homes.push(home);
+  const code = initIdentity(home, relay.url, display);
+  const p = await startPeer(home, session);
+  peers.push(p);
+  return { p, home, code };
+}
+
+beforeAll(async () => {
+  relay = await startRelay();
+});
+
+afterAll(async () => {
+  for (const p of peers) await p.close();
+  await relay?.dispose();
+  for (const h of homes) await fs.rm(h, { recursive: true, force: true });
+});
+
+describe("invite links", () => {
+  it("connect me with Ahmed: one link, one paste, both sides saved by name and verified", async () => {
+    const mo = await person("mo", "Mohamed", "shop");
+    const ahmed = await person("ahmed", "أحمد", "api");
+    const inv = await mo.p.call("create_invite", { name: "Ahmed" });
+    expect(inv.data.say).toBe("Send this link to Ahmed:");
+    // The link opens a static page on peerlink-cli.com, never a relay page; the key and the relay stay after "#".
+    expect(inv.data.link).toMatch(new RegExp(`^https://peerlink-cli\\.com/i/[A-Za-z0-9_-]{22}#k=[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{22}&r=${encodeURIComponent(relay.url).replace(/[.]/g, "\\.")}$`));
+    // The link shows no code or key to the user.
+    expect(inv.text).not.toContain(mo.code);
+
+    const acc = await ahmed.p.call("accept_invite", { link: inv.data.link });
+    expect(acc.isError, acc.text).toBe(false);
+    // Saved by the inviter's display name, with no safety number shown.
+    expect(acc.data).toMatchObject({ connected: `Mohamed (${mo.code})` });
+    expect(acc.text).not.toMatch(/\d{5} \d{5}/);
+
+    // The inviter learns in one sentence, and saves the contact under the name it chose ("Ahmed").
+    const note = await mo.p.waitEvent((e) => e.meta.event === "invite_accepted");
+    expect(note.content).toBe(`Ahmed (${ahmed.code}) accepted your invite and is now a contact.`);
+
+    const c1 = (await mo.p.call("list_contacts")).data;
+    const c2 = (await ahmed.p.call("list_contacts")).data;
+    expect(c1).toEqual([expect.objectContaining({ name: "Ahmed", verified: true, status: "active" })]);
+    expect(c2).toEqual([expect.objectContaining({ name: "Mohamed", verified: true })]);
+    expect(c1[0].safety_number).toBe(c2[0].safety_number);
+
+    // Another spelling (Arabic for "Ahmed", "mohammed" for "Mohamed") is not an exact match: nothing is
+    // sent, the candidate comes back, and it goes out only after the user picks it.
+    const viaChoice = async (from: typeof mo, to: typeof ahmed, words: string, text: string) => {
+      const r = await from.p.call("send_message", { contact_id: to.code, user_words: words, text });
+      expect(r.data.status).toBe("no_exact_match");
+      expect(r.data.candidates).toEqual([expect.objectContaining({ contact_id: to.code })]);
+      await from.p.userSays();
+      return from.p.call("confirm_send", { confirm_id: r.data.candidates[0].confirm_id });
+    };
+    const s1 = await viaChoice(mo, ahmed, "أحمد", "hello from mo");
+    expect(s1.data).toMatchObject({ status: "delivered", to: `Ahmed (${ahmed.code})` });
+    expect(s1.data.warning).toBeUndefined();
+    await ahmed.p.waitEvent((e) => e.content === "hello from mo");
+    // Ahmed's own user asks for this send (a new prompt), after Mohamed's message arrived.
+    await ahmed.p.userSays();
+    const s2 = await viaChoice(ahmed, mo, "mohammed", "hi mo");
+    expect(s2.data).toMatchObject({ status: "delivered", to: `Mohamed (${mo.code})` });
+    await mo.p.waitEvent((e) => e.content === "hi mo");
+
+    // Single use: a second person cannot reuse the link.
+    const eve = await person("eve", "Eve", "x");
+    const again = await eve.p.call("accept_invite", { link: inv.data.link });
+    expect(again.isError).toBe(true);
+    expect(again.text).toContain("used, expired or unknown");
+  });
+
+  it("refuses a link whose fingerprint does not match the inviter's keys", async () => {
+    const a = await person("fa", "Faris", "one");
+    const b = await person("fb", "Bilal", "two");
+    const inv = await a.p.call("create_invite", { name: "Bilal" });
+    const link = String(inv.data.link);
+    const tampered = link.replace(/#k=([A-Za-z0-9_-])/, (_m, ch: string) => `#k=${ch === "A" ? "B" : "A"}`);
+    const r = await b.p.call("accept_invite", { link: tampered });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("does not match");
+    expect((await b.p.call("list_contacts")).data).toEqual([]);
+  });
+
+  it("asks when two contacts match a name", async () => {
+    const me = await person("me", "Me", "m");
+    const x = await person("x1", "Ahmed Ali", "s1");
+    const y = await person("x2", "Ahmed Omar", "s2");
+    for (const other of [x, y]) {
+      const inv = await me.p.call("create_invite", {});
+      await other.p.call("accept_invite", { link: inv.data.link });
+      await me.p.waitEvent((e) => e.meta.event === "invite_accepted");
+    }
+    const r = await me.p.call("send_message", { contact_id: y.code, user_words: "Ahmed", text: "which ahmed?" });
+    expect(r.data.status).toBe("needs_choice");
+    expect(r.data.candidates.map((c: { contact: string }) => c.contact).sort()).toEqual([`Ahmed Ali (${x.code})`, `Ahmed Omar (${y.code})`]);
+    const ok = await me.p.send("ahmed omar", "hi omar");
+    expect(ok.data.to).toBe(`Ahmed Omar (${y.code})`);
+  });
+
+  it("refuses to send when the relay keys for a pinned contact change, and says so", async () => {
+    const a = await person("ka", "Kamal", "k1");
+    const b = await person("kb", "Basma", "k2");
+    const inv = await a.p.call("create_invite", { name: "Basma" });
+    await b.p.call("accept_invite", { link: inv.data.link });
+    await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+    // Corrupt Kamal's pinned keys for Basma (as if the relay had swapped them earlier).
+    const file = `${a.home}/contacts.json`;
+    const cj = JSON.parse(await fs.readFile(file, "utf8"));
+    cj.contacts[0].box_pk = cj.contacts[0].sign_pk;
+    await fs.writeFile(file, JSON.stringify(cj));
+    // Basma writes; Kamal cannot verify it with the pinned keys and finds that the relay has other keys.
+    await b.p.send("Kamal", "are you there");
+    const warn = await a.p.waitEvent((e) => e.meta.event === "key_change");
+    expect(warn.content).toContain(`Basma (${b.code})'s keys changed at the relay.`);
+    expect(warn.content).not.toContain("are you there"); // the unreadable message itself never reaches the session
+    const s = await a.p.send("Basma", "hello");
+    expect(s.isError).toBe(true);
+    expect(s.text).toContain(`Sending to Basma (${b.code}) is blocked: their keys changed.`);
+    expect(s.text).toContain("Nothing was sent.");
+    // A new invite link re-verifies and clears the block.
+    const inv2 = await a.p.call("create_invite", { name: "Basma" });
+    await b.p.call("accept_invite", { link: inv2.data.link });
+    await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+    expect((await a.p.send("Basma", "fixed")).data.status).toBe("delivered");
+  });
+
+  it("rotate_keys: contacts get a notice signed with the old key, and messages keep working both ways", async () => {
+    const a = await person("ra", "Rami", "r1");
+    const b = await person("rb", "Nour", "r2");
+    const inv = await a.p.call("create_invite", { name: "Nour" });
+    await b.p.call("accept_invite", { link: inv.data.link });
+    await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+    const before = JSON.parse(await fs.readFile(`${a.home}/identity.json`, "utf8"));
+    const r = await a.p.call("rotate_keys");
+    expect(r.data).toMatchObject({ rotated: true, notified: ["Nour"], failed: [] });
+    const after = JSON.parse(await fs.readFile(`${a.home}/identity.json`, "utf8"));
+    expect(after.code).toBe(before.code);
+    expect(after.sign_pk).not.toBe(before.sign_pk);
+    const note = await b.p.waitEvent((e) => e.meta.event === "key_change");
+    expect(note.content).toContain(`Rami (${a.code}) changed their keys`);
+    // Relay serves the new keys. Nour cannot send to Rami until the user confirms the new safety number.
+    const k = await (await fetch(`${relay.url}/keys/${a.code}`)).json();
+    expect(k.sign_pk).toBe(after.sign_pk);
+    const blocked = await b.p.send("Rami", "after rotation");
+    expect(blocked.isError).toBe(true);
+    expect(blocked.text).toContain("is blocked: their keys changed");
+    const sn = /New safety number: ([\d ]+)\./.exec(blocked.text)![1]!;
+    expect(note.content).toContain(sn.trim());
+    await b.p.userSays();
+    expect((await b.p.call("confirm_safety_number", { contact_id: a.code, safety_number: sn })).data.note).toContain("Confirmed");
+    expect((await b.p.send("Rami", "after rotation")).data.status).toBe("delivered");
+    await a.p.waitEvent((e) => e.content === "after rotation");
+    expect((await a.p.send("Nour", "me too")).data.status).toBe("delivered");
+    await b.p.waitEvent((e) => e.content === "me too");
+  });
+});

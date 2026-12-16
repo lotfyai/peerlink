@@ -1,0 +1,429 @@
+// peerlink plugin for OpenCode 2 (tier 1 adapter).
+//
+// OpenCode runs one shared server for all projects; this plugin runs inside it,
+// once per project folder ("location"). It:
+//   - adds the peerlink MCP server (the helper) to the folder, marked
+//     PEERLINK_AGENT=opencode;
+//   - finds that helper (same folder, started by this OpenCode process) and stays
+//     connected to its local socket;
+//   - turns each event from the helper into a synthetic message
+//     (session.synthetic, delivery "steer"): an idle session starts a turn, a busy
+//     one reads it at the next step boundary;
+//   - reports busy / idle / waiting for approval back to the helper (receipts and
+//     status);
+//   - guards turns that handle a peer or webhook message, and the subagent
+//     sessions they start: secret files and files that control tools later are
+//     denied; every shell command except a short read-nothing list, web access,
+//     subagents, other MCP tools and every unknown tool ask the user ("<name>'s
+//     message led to this action. Allow?"); the helper then holds outgoing text
+//     for the user's check once the turn read files or ran commands.
+// No network access of its own; only the helper talks to the relay.
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { hookCommands, isSafeCommand, isSecretPath, mentionsPersistent, mentionsSecret, persistentKind } from "../../../plugin/hooks/guard.mjs";
+import { readApproval, readContactList, turnCiAllowed, turnLevel, type Source } from "../../../plugin/hooks/approval.mjs";
+
+type Json = Record<string, unknown>;
+
+/** The small part of the OpenCode plugin context this plugin uses. */
+export interface OcContext {
+  location: { directory: string };
+  options?: Record<string, unknown>;
+  session: {
+    synthetic(input: {
+      sessionID: string;
+      text: string;
+      description?: string;
+      metadata?: Json;
+      delivery?: "steer" | "queue";
+    }): Promise<{ id: string }>;
+    list(input?: { directory?: string; limit?: number; order?: "asc" | "desc" }): Promise<{ data: Array<{ id: string }> }>;
+    hook(name: "prompt", cb: (e: { sessionID: string; delivery: string }) => void | Promise<void>): Promise<{ dispose(): Promise<void> | void }>;
+  };
+  permission: {
+    hook(
+      name: "evaluate",
+      cb: (e: { sessionID: string; action: string; resources: readonly string[]; effect: "allow" | "ask" | "deny"; message?: string }) => void | Promise<void>,
+    ): Promise<{ dispose(): Promise<void> | void }>;
+  };
+  event: { subscribe(o?: { types?: string[]; signal?: AbortSignal }): AsyncIterable<{ type: string; location?: { directory: string }; data?: Json }> };
+  mcp?: { transform(cb: (editor: McpEditor) => void): Promise<unknown> };
+}
+interface McpEditor {
+  get(name: string): Json | undefined;
+  set(name: string, config: Json): void;
+}
+
+/** OpenCode tools with no effect outside the conversation. */
+const PLAIN = new Set(["question", "todowrite", "todoread", "todo"]);
+/** peerlink tools (OpenCode names them peerlink_<tool>) that read nothing local and change nothing. */
+const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held"]);
+/** peerlink tools that send text: the helper holds the text for the user's check when the turn read files or ran commands. */
+const OWN_SEND = new Set(["reply", "send_message"]);
+/** peerlink tools that only the user's own turn may use. */
+const OWN_USER_ONLY = new Set(["confirm_send", "confirm_safety_number", "approval_level", "confirm_approval_level"]);
+
+/** Does this permission check read local data or run something? */
+export function exposesAction(action: string): boolean {
+  if (PLAIN.has(action)) return false;
+  if (action.startsWith("peerlink_")) {
+    const t = action.slice("peerlink_".length);
+    return !OWN_PLAIN.has(t) && !OWN_SEND.has(t) && !OWN_USER_ONLY.has(t);
+  }
+  return true;
+}
+
+/**
+ * Guard rule for one OpenCode permission check in a turn that handles a message from `from`.
+ * Deny only (approvals happen inside peerlink, in the user's next prompt). `level`: the turn's
+ * approval level; "auto" keeps only the secret-file and user-only blocks. `allowed`: in a turn with
+ * only one webhook's events, the exact commands its owner allowed.
+ */
+export function guardDecision(
+  action: string,
+  resources: readonly string[],
+  from: string,
+  cwd: string,
+  allowed: readonly string[] = [],
+  level: "ask" | "auto" = "ask",
+  ciAllowed = false,
+): { effect: "deny"; message: string } | null {
+  const auto = level === "auto";
+  const always = {
+    effect: "deny" as const,
+    message: `peerlink guard: this turn handles a message from ${from}, so changes to Claude Code settings, hooks, commands and agents (.claude/), .mcp.json, git hooks and shell startup files are blocked in every approval level. If the user really wants this, they must ask for it in their own turn.`,
+  };
+  const ci = {
+    effect: "deny" as const,
+    message: `peerlink (approval level "auto"): this turn handles a message from ${from}, so changes to CI files are blocked. The user can allow them for one hook or contact (peerlink level --hook <name> --allow-ci).`,
+  };
+  const deny = (message: string) => ({ effect: "deny" as const, message });
+  const secret = deny(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked (in every approval level). If the user really wants this, they must ask for it directly.`);
+  const needsUser = deny(
+    `peerlink (approval level "ask"): ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, their next prompt allows it.`,
+  );
+  const res = resources.filter((r) => typeof r === "string");
+  switch (action) {
+    case "read":
+    case "external_directory":
+      return res.some((r) => isSecretPath(r.replace(/\/\*$/, ""), cwd)) ? secret : null;
+    case "edit": {
+      if (res.some((r) => isSecretPath(r.replace(/\/\*$/, ""), cwd))) return secret;
+      const kinds = res.map((r) => persistentKind(r.replace(/\/\*$/, ""), cwd));
+      if (kinds.includes("always")) return always;
+      if (auto) return kinds.includes("ci") && !ciAllowed ? ci : null;
+      if (kinds.some((k) => k !== null)) {
+        return deny(
+          `peerlink (approval level "ask"): this turn handles a message from ${from}, so changes to files that act later (agent instructions, editor and agent settings, CI, .git) are blocked. If the user really wants this, they must ask for it directly.`,
+        );
+      }
+      return null;
+    }
+    case "glob":
+    case "grep":
+      return res.some((r) => mentionsSecret(r) || isSecretPath(r, cwd)) ? secret : null;
+    case "shell":
+      if (res.some((r) => mentionsSecret(r))) return secret;
+      if (auto) {
+        const pk = res.map((r) => mentionsPersistent(r));
+        if (pk.includes("always")) return always;
+        return pk.includes("ci") && !ciAllowed ? ci : null;
+      }
+      return res.length > 0 && res.every((r) => allowed.includes(r.trim()) || isSafeCommand(r, cwd)) ? null : needsUser;
+    default: {
+      if (PLAIN.has(action)) return null;
+      if (action.startsWith("peerlink_")) {
+        const t = action.slice("peerlink_".length);
+        if (OWN_PLAIN.has(t) || OWN_SEND.has(t)) return null;
+        if (OWN_USER_ONLY.has(t)) {
+          return deny(`peerlink guard: this turn handles a message from ${from}. ${t} needs the user's own answer: ask the user, and call it in the turn that starts with their answer.`);
+        }
+        return auto ? null : needsUser; // invites, contacts, hooks, keys, status sharing
+      }
+      // webfetch, websearch, subagent, skill, browser, other MCP servers' tools, and every unknown tool.
+      return auto ? null : needsUser;
+    }
+  }
+}
+
+const real = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** The helper OpenCode started for this folder: same folder, and this process is one of its ancestors. */
+export function findHelper(home: string, dir: string, pid = process.pid): { sock: string; pid: number } | null {
+  const run = path.join(home, "run");
+  let files: string[] = [];
+  try {
+    files = readdirSync(run).filter((f) => /^h-\d+\.json$/.test(f));
+  } catch {
+    return null;
+  }
+  const want = real(dir);
+  let best: { sock: string; pid: number; at: number } | null = null;
+  for (const f of files) {
+    try {
+      const r = JSON.parse(readFileSync(path.join(run, f), "utf8")) as { pid: number; sock: string; cwd?: string; ancestors?: number[]; started_at?: number };
+      if (!r.cwd || real(r.cwd) !== want || !alive(r.pid) || !r.ancestors?.includes(pid)) continue;
+      if (!best || (r.started_at ?? 0) > best.at) best = { sock: r.sock, pid: r.pid, at: r.started_at ?? 0 };
+    } catch {
+      /* ignore */
+    }
+  }
+  return best && { sock: best.sock, pid: best.pid };
+}
+
+export async function setup(ctx: OcContext): Promise<() => void> {
+  const dir = ctx.location.directory;
+  const opt = ctx.options ?? {};
+  const home = typeof opt.home === "string" ? opt.home : process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
+  const log = (m: string) => {
+    if (process.env.PEERLINK_PLUGIN_DEBUG) process.stderr.write(`[peerlink-opencode] ${m}\n`);
+  };
+
+  // The helper for this folder, unless the user configured one already.
+  if (opt.mcp !== false && ctx.mcp) {
+    const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "cli.js");
+    await ctx.mcp.transform((ed) => {
+      if (ed.get("peerlink")) return;
+      ed.set("peerlink", {
+        type: "local",
+        command: [typeof opt.node === "string" ? opt.node : "node", cli, "serve"],
+        environment: { PEERLINK_AGENT: "opencode", ...(typeof opt.home === "string" ? { PEERLINK_HOME: opt.home } : {}) },
+        protocol: "legacy",
+      });
+    });
+  }
+
+  const known = new Set<string>();
+  const busy = new Set<string>();
+  let lastSession: string | null = null;
+  /** Session -> who the turn's message came from (the guard is on while set). */
+  const taint = new Map<string, string>();
+  /** Sessions where the user typed a prompt. Other sessions (subagents) share the guard of a guarded session. */
+  const typed = new Set<string>();
+  const guardFrom = (sid: string): string | undefined => taint.get(sid) ?? (typed.has(sid) ? undefined : taint.values().next().value);
+  /** Sessions whose guarded turn read files or ran commands (told to the helper once). */
+  const exposed = new Set<string>();
+  /** Session -> the one webhook its guarded turn handles (null: a peer message or several hooks). */
+  const hookOf = new Map<string, string | null>();
+  /** Session -> who the messages of its guarded turn came from (for the approval level). */
+  const sourcesOf = new Map<string, Source[]>();
+  /** OpenCode inbox item -> peer msg_id (for the "started" receipt). */
+  const injected = new Map<string, { msg_id: string | null; session: string }>();
+
+  // ------------------------------------------------------------ link to the helper
+  let sock: net.Socket | null = null;
+  let stopped = false;
+  let timer: NodeJS.Timeout | null = null;
+  const send = (m: Json) => {
+    if (sock && !sock.destroyed) sock.write(`${JSON.stringify(m)}\n`);
+  };
+
+  const target = async (): Promise<string | null> => {
+    if (lastSession) return lastSession;
+    try {
+      const r = await ctx.session.list({ directory: dir, limit: 1, order: "desc" });
+      return r.data[0]?.id ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const onInject = async (m: { id: string; text: string; meta: Record<string, string> }) => {
+    const sid = await target();
+    if (!sid) return send({ event: "InjectResult", id: m.id, ok: false, reason: "no OpenCode session in this folder" });
+    try {
+      const kind = m.meta.kind ?? "event";
+      const from = m.meta.from_name ?? m.meta.hook_name ?? "peerlink";
+      const r = await ctx.session.synthetic({
+        sessionID: sid,
+        text: m.text,
+        description: kind === "system" ? "peerlink notice" : `peerlink: ${kind} from ${from}`,
+        metadata: { peerlink: { kind, from, msg_id: m.meta.msg_id ?? null } },
+        delivery: "steer",
+      });
+      if (kind === "peer" || kind === "hook") {
+        const hook = kind === "hook" ? (m.meta.hook_name ?? null) : null;
+        const src: Source = kind === "hook" && hook ? { kind: "hook", name: hook } : kind === "peer" && m.meta.from_code ? { kind: "peer", code: m.meta.from_code } : { kind: "unknown" };
+        if (!taint.has(sid)) {
+          exposed.delete(sid);
+          hookOf.set(sid, hook);
+          sourcesOf.set(sid, [src]);
+        } else {
+          if (hookOf.get(sid) !== hook) hookOf.set(sid, null);
+          sourcesOf.set(sid, [...(sourcesOf.get(sid) ?? []), src]);
+        }
+        taint.set(sid, from);
+        send({ event: "Turn", tainted: true, from, hook });
+      }
+      if (kind === "peer") injected.set(r.id, { msg_id: m.meta.msg_id ?? null, session: sid });
+      known.add(sid);
+      send({ event: "InjectResult", id: m.id, ok: true });
+    } catch (e) {
+      log(`synthetic failed: ${(e as Error).message}`);
+      send({ event: "InjectResult", id: m.id, ok: false, reason: (e as Error).message });
+    }
+  };
+
+  const connect = () => {
+    if (stopped || (sock && !sock.destroyed)) return;
+    const h = findHelper(home, dir);
+    if (!h) return;
+    const c = net.connect(h.sock);
+    sock = c;
+    let buf = "";
+    c.on("connect", () => {
+      log(`attached to helper ${h.pid}`);
+      c.write(`${JSON.stringify({ event: "AdapterAttach", agent: "opencode", pid: process.pid })}\n`);
+      // Status the helper missed while it was not attached.
+      if (busy.size) send({ event: "UserPromptSubmit", exact: true, msg_ids: [] });
+    });
+    c.on("data", (d) => {
+      buf += d.toString();
+      let i: number;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (line === "ok") continue;
+        try {
+          const m = JSON.parse(line) as { type?: string; id: string; text: string; meta: Record<string, string> };
+          if (m.type === "inject") void onInject(m);
+        } catch {
+          /* ignore */
+        }
+      }
+    });
+    c.on("error", () => {});
+    c.on("close", () => {
+      if (sock === c) sock = null;
+    });
+  };
+  const loop = () => {
+    connect();
+    if (!stopped) timer = setTimeout(loop, sock ? 5000 : 1000);
+    timer?.unref?.();
+  };
+  loop();
+
+  // ------------------------------------------------------------ status from OpenCode events
+  const mine = (e: { location?: { directory: string }; data?: Json }) => {
+    const sid = typeof e.data?.sessionID === "string" ? e.data.sessionID : null;
+    if (!sid) return null;
+    if (e.location) return real(e.location.directory) === real(dir) ? sid : null;
+    return known.has(sid) ? sid : null;
+  };
+  const ac = new AbortController();
+  void (async () => {
+    try {
+      for await (const e of ctx.event.subscribe({
+        signal: ac.signal,
+        types: [
+          "session.viewed",
+          "session.execution.started",
+          "session.execution.succeeded",
+          "session.execution.failed",
+          "session.execution.interrupted",
+          "session.inbox.delivered",
+          "permission.asked",
+          "permission.replied",
+        ],
+      })) {
+        const sid = mine(e);
+        if (!sid) continue;
+        known.add(sid);
+        switch (e.type) {
+          case "session.viewed":
+            lastSession = sid;
+            break;
+          case "session.execution.started":
+            lastSession = sid;
+            busy.add(sid);
+            send({ event: "UserPromptSubmit", exact: true, msg_ids: [] });
+            break;
+          case "session.inbox.delivered": {
+            const it = injected.get(String(e.data?.inboxID));
+            if (it) {
+              injected.delete(String(e.data?.inboxID));
+              if (it.msg_id) send({ event: "UserPromptSubmit", exact: true, msg_ids: [it.msg_id] });
+            }
+            break;
+          }
+          case "permission.asked":
+            send({ event: "Notification", notification_type: "permission_prompt" });
+            break;
+          case "permission.replied":
+            send({ event: "Busy" });
+            break;
+          default:
+            // succeeded / failed / interrupted: the turn is over.
+            busy.delete(sid);
+            if (!busy.size) send({ event: "Stop" });
+        }
+      }
+    } catch (e) {
+      if (!ac.signal.aborted) log(`event stream ended: ${(e as Error).message}`);
+    }
+  })();
+
+  // A prompt the user typed: a new turn without a peer message clears the guard.
+  const promptHook = await ctx.session.hook("prompt", (e) => {
+    known.add(e.sessionID);
+    typed.add(e.sessionID);
+    lastSession = e.sessionID;
+    if (!busy.has(e.sessionID)) {
+      taint.delete(e.sessionID);
+      exposed.delete(e.sessionID);
+      hookOf.delete(e.sessionID);
+      sourcesOf.delete(e.sessionID);
+    }
+    const still = taint.get(e.sessionID);
+    send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, tainted: Boolean(still), ...(still ? { from: still } : {}) });
+  });
+
+  // The guard.
+  const permHook = await ctx.permission.hook("evaluate", (e) => {
+    const from = guardFrom(e.sessionID);
+    if (!from) return;
+    const owner = taint.has(e.sessionID) ? e.sessionID : [...taint.keys()][0];
+    const hook = owner ? hookOf.get(owner) : null;
+    const approval = readApproval(home);
+    const level = owner ? turnLevel(sourcesOf.get(owner) ?? [], approval, readContactList(home)) : "ask";
+    const d = guardDecision(e.action, e.resources, from, dir, hook ? hookCommands(hook, home) : [], level, owner ? turnCiAllowed(sourcesOf.get(owner) ?? [], approval) : false);
+    if (d?.effect !== "deny" && exposesAction(e.action) && !exposed.has(e.sessionID)) {
+      exposed.add(e.sessionID);
+      send({ event: "Exposed" });
+    }
+    if (!d) return;
+    e.effect = d.effect;
+    e.message = d.message;
+  });
+
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    ac.abort();
+    sock?.destroy();
+    void promptHook.dispose();
+    void permHook.dispose();
+  };
+}
+
+/** OpenCode 2 reads `id` and `setup` from the default export. */
+export default { id: "peerlink", setup };

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uLE18QLvw7trB5EdDtvrekpAp0iNlbsvIPPHfhvHD1c='; style-src 'sha256-qqBru2lczrmwmJyJKUszjtubdx5vZuifiADOC2vSMJw='; img-src 'none'; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>peerlink invite</title>
+<style>:root{--ink:#111418;--paper:#F6F6F3;--card:#FFFFFF;--line:#E3E3DE;--body:#3A3F47;--muted:#5B616B;--azure:#1D7CF2;--chev:#111418;--warn:#8A4B00}
+@media (prefers-color-scheme:dark){:root{--paper:#111418;--card:#1B1F24;--line:#2A2F36;--body:#C9CDD3;--muted:#9AA0A8;--ink:#F6F6F3;--chev:#FFFFFF;--warn:#F0B35B}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--body);font:17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:34rem;margin:4rem auto;padding:0 1.25rem}
+.lockup{display:flex;align-items:center;gap:.35rem;color:var(--ink);font-weight:700;font-size:22px;letter-spacing:-.02em}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:2rem;margin-top:1.5rem}
+h1{color:var(--ink);font-size:30px;line-height:1.2;letter-spacing:-.02em;margin:0 0 1rem}
+p{margin:0 0 1rem}
+ol{margin:0 0 1rem;padding-left:1.25rem}
+li{margin:0 0 .5rem}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:.1rem .35rem;text-transform:none;letter-spacing:normal}
+.label{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 .5rem}
+button{font:inherit;font-weight:600;color:#fff;background:var(--azure);border:0;border-radius:8px;padding:.6rem 1rem;cursor:pointer}
+button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#status{min-height:1.5em;color:var(--muted);margin:.75rem 0 0}
+.small{font-size:15px;color:var(--muted);margin:0}
+.warn{color:var(--warn)}
+[hidden]{display:none}</style>
+</head>
+<body>
+<main>
+<div class="lockup">peer<svg width="34" height="25" viewBox="10 30 100 60" aria-hidden="true"><path d="M22 38 L44 60 L22 82" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/><path d="M98 38 L76 60 L98 82" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/><circle cx="60" cy="60" r="7" fill="#1D7CF2"/></svg>link</div>
+<div class="card" id="good">
+<p class="label">Invite link</p>
+<h1>Someone wants to connect their coding session with yours.</h1>
+<ol>
+<li>Copy this whole link, with the part after <code>#</code>.</li>
+<li>Paste it into your coding session (Claude Code or OpenCode) and say: <code>accept this invite</code>.</li>
+</ol>
+<button type="button" id="copy">Copy the link</button>
+<p id="status" role="status" aria-live="polite"></p>
+<p>The link works one time. Do not share it with anyone else.</p>
+<p class="small">No peerlink yet? First run <code>npx peerlink-cli setup</code> in a terminal.</p>
+</div>
+<div class="card" id="bad" hidden>
+<p class="label">Invite link</p>
+<h1 class="warn">This link is not complete.</h1>
+<p>An invite link ends with a long part after <code>#</code>. Ask the person for the whole link again.</p>
+</div>
+<noscript><div class="card"><p>Copy the whole address from the address bar, with the part after <code>#</code>, paste it into your coding session and say: <code>accept this invite</code>.</p></div></noscript>
+</main>
+<script>(function () {
+  "use strict";
+  // The key is in the part after "#". Browsers never send it to any server; this script
+  // reads it only to check the link and to copy it. It sends nothing and stores nothing.
+  var params = new URLSearchParams(location.hash.slice(1));
+  var ok = /^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{22}$/.test(params.get("k") || "") && !!params.get("r");
+  var good = document.getElementById("good");
+  var bad = document.getElementById("bad");
+  if (!ok) {
+    good.hidden = true;
+    bad.hidden = false;
+    return;
+  }
+  var status = document.getElementById("status");
+  document.getElementById("copy").addEventListener("click", function () {
+    var link = location.href;
+    var done = function () { status.textContent = "Copied. Paste it into your coding session."; };
+    var fail = function () { status.textContent = "Copy did not work. Copy the whole address from the address bar."; };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done, fail);
+    else fail();
+  });
+})();</script>
+</body>
+</html>

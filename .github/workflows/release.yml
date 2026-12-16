@@ -1,0 +1,93 @@
+# Publish only from CI, from a tag on the protected main branch, after a
+# required review (GitHub environment "npm-release" with required reviewers),
+# through npm trusted publishing (OIDC, provenance; no npm token stored), and
+# add SHA-256 checksums to the GitHub release notes.
+#
+# Three jobs. Only "build" installs dependencies and runs their
+# code (tests, tsup), and it has no secret, no OIDC token and read-only access.
+# "publish" and "notes" install nothing from the project: they get the packed
+# tarball as an artifact, check its SHA-256, and publish or attach it.
+name: release
+on:
+  release:
+    types: [published]
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: tag must be on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22 }
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm --filter @peerlink/protocol test && pnpm --filter @peerlink/relay test && pnpm --filter peerlink-cli test
+      - run: pnpm --filter peerlink-cli build
+      - name: pack
+        id: pack
+        working-directory: packages/peerlink
+        # pnpm pack turns workspace:* into real versions in the packed package.json.
+        run: |
+          pnpm pack
+          sha256sum peerlink-*.tgz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "sha256=$(cut -d' ' -f1 SHA256SUMS.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package
+          path: |
+            packages/peerlink/peerlink-*.tgz
+            packages/peerlink/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm-release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: package }
+      - name: the tarball is the one the build job packed
+        env:
+          WANT: ${{ needs.build.outputs.sha256 }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          test "$(cut -d' ' -f1 SHA256SUMS.txt)" = "$WANT"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22, registry-url: "https://registry.npmjs.org" }
+      # Trusted publishing needs npm 11.5.1 or later; Node 22 ships npm 10.
+      - run: npm install -g npm@11 --ignore-scripts && npm --version
+      - name: publish with provenance (trusted publishing)
+        run: npm publish ./peerlink-*.tgz --provenance --access public --ignore-scripts
+
+  notes:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: package }
+      - name: checksums in the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WANT: ${{ needs.build.outputs.sha256 }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          test "$(cut -d' ' -f1 SHA256SUMS.txt)" = "$WANT"
+          gh release view "$GITHUB_REF_NAME" --json body -q .body > notes.md
+          printf '\n\n### SHA-256\n```\n%s\n```\n' "$(cat SHA256SUMS.txt)" >> notes.md
+          gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+          gh release upload "$GITHUB_REF_NAME" peerlink-*.tgz SHA256SUMS.txt

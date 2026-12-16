@@ -1,0 +1,40 @@
+// The tagline, the one-line description and the security wording stay the same everywhere.
+import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { CLI } from "./fixtures/peer.ts";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const read = (f: string) => readFileSync(path.join(ROOT, f), "utf8");
+const TAGLINE = "Sessions that talk. And listen.";
+const ONE_LINE = "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.";
+
+describe("wording", () => {
+  it("the CLI help shows the tagline and the one-line description", () => {
+    const help = execFileSync(process.execPath, [CLI, "--help"], { encoding: "utf8" });
+    expect(help).toContain(TAGLINE);
+    expect(help).toContain(ONE_LINE);
+  });
+
+  it("every package and plugin description is the one-line description", () => {
+    for (const f of ["package.json", "packages/peerlink/package.json", "packages/peerlink/gemini-extension.json", "plugin/.claude-plugin/plugin.json"]) {
+      expect(JSON.parse(read(f)).description, f).toBe(ONE_LINE);
+    }
+    for (const f of ["packages/protocol/package.json", "packages/relay/package.json"]) expect(JSON.parse(read(f)).description, f).toContain(ONE_LINE);
+    expect(read("README.md")).toContain(`**${TAGLINE}**`);
+    expect(read("packages/peerlink/README.md")).toContain(`**${TAGLINE}**`);
+  });
+
+  it("never calls webhook delivery end-to-end, and never says the relay only forwards ciphertext without the webhook exception", () => {
+    for (const f of ["README.md", "packages/peerlink/README.md", "docs/SECURITY.md", "docs/PROTOCOL.md"]) {
+      const t = read(f);
+      expect(t, f).not.toMatch(/Sessions that talk\.(?! And listen)/);
+      expect(t, f).not.toMatch(/forwards ciphertext only|stores and forwards ciphertext/i);
+      expect(t, f).not.toMatch(/webhooks?[^.\n]{0,60}\bare end-to-end encrypted/i);
+    }
+    expect(read("README.md")).toContain("Messages between sessions are end-to-end encrypted. The relay cannot read them.");
+    expect(read("README.md")).toContain("the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext");
+  });
+});

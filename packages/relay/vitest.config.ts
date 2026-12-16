@@ -1,0 +1,20 @@
+import { defineConfig } from "vitest/config";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import { OP_CODE } from "./test/operator.ts";
+
+export default defineConfig({
+  plugins: [
+    cloudflareTest({
+      wrangler: { configPath: "./wrangler.jsonc" },
+      miniflare: {
+        // Cheap proof of work in tests; the default (21 bits) is measured in the helper tests.
+        bindings: { OPERATOR_CODE: OP_CODE, LIMITS: JSON.stringify({ powBits: 8 }), IP_HASH_KEY: "test-ip-hash-key-0123456789" },
+      },
+    }),
+  ],
+  test: {
+    // RAM budget on dev machines: one worker.
+    maxWorkers: 1,
+    testTimeout: 45000,
+  },
+});
