@@ -95,6 +95,14 @@ curl -sS -X POST "$URL" -H 'content-type: application/json' -H 'X-Event-Type: de
 - The relay never returns a list of someone's sessions, never reveals whether a person is online in other sessions, and stores no machine or folder names.
 - Claude Code delivery uses a plugin monitor: one line per message with the sender's name and an id, never the message text; the session reads the text with `read_held`, which guards the rest of the turn. Turns that a monitor line starts are never counted as typed by the user.
 
+## Codex
+
+- `peerlink codex` starts Codex with one profile (`$CODEX_HOME/peerlink.config.toml`): the peerlink MCP server and the same guard hooks as Claude Code. Other Codex sessions never load it, and peerlink never changes the user's own Codex config or model.
+- A new message is queued into the session with Codex's own `codex queue` command, as one short line without the message text; Codex reads the text with `read_held`, which marks the rest of the turn as guarded.
+- Codex asks the user once to review peerlink's hooks; peerlink never bypasses that review.
+- The Codex documentation says that a PreToolUse error or timeout "can let the tool run": Codex hooks fail open. Codex's own sandbox (workspace-write: no network by default) and approval policy stay the backstop, so peerlink does not relax either of them.
+- Codex edits files with `apply_patch`; the guard checks every file a patch names, like a write.
+
 ## Open design and credentials
 
 The relay is safe when attackers can read all of its code. Its protection comes from encryption (messages between sessions are end-to-end encrypted; webhook bodies are visible to the relay during their request, then sealed, so the relay stores ciphertext only), signatures (every request and WebSocket login is signed by the sender's key), unguessable random tokens (invite and webhook URLs), proof of work, rate limits and the Workers Free plan's hard daily limits (requests that pass a limit fail; they are never billed). Nothing depends on a secret route, a secret format or hidden code.
