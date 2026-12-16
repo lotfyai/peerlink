@@ -871,7 +871,7 @@ export class PeerApp {
     }
     return {
       say: shared
-        ? `Connected with ${contactName}. This session ("${this.sessionLabel}") is now shared with ${contactName}: ${contactName} can send messages to it. To undo that, type: unshare ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}. To send ${contactName} a message, type: message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>`
+        ? `Connected with ${contactName}. To send ${contactName} a message, type: message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>\n${contactName} can also send messages to this session ("${this.sessionLabel}"). To stop that, type: unshare ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}`
         : `Connected with ${contactName}. To send ${contactName} a message, type: message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>`,
       connected: taken ? contactName : label({ name: contactName, code: r.code }),
       ...(taken
@@ -926,7 +926,7 @@ export class PeerApp {
     const low = (name.split(" ")[0] ?? name).toLowerCase();
     return taken
       ? `${label({ name, code: String(d.code) })} accepted your invite. You already have a contact named "${wanted}", so ask the user for a different name for this one (rename_contact).`
-      : `${label({ name, code: String(d.code) })} accepted your invite.${sharedHere ? ` The session where you made the link is now shared with ${name}: ${name} can send messages to it. To undo that, type: unshare ${low}.` : ""} To send a message, type: message ${low}: <text>`;
+      : `${label({ name, code: String(d.code) })} accepted your invite. To send ${name} a message, type: message ${low}: <text>${sharedHere ? `\n${name} can also send messages to this session. To stop that, type: unshare ${low}` : ""}`;
   }
 
   // ---------------------------------------------------------------- files (0.2.0)
@@ -1149,7 +1149,7 @@ export class PeerApp {
       return {
         status: "needs_confirmation",
         confirm_id: id,
-        say: `This is the first file from ${f.from_name} in this session: ${f.name} (${sizeText(f.size)}, ${kindWord(f.type)}). It goes to a quarantine folder; nothing opens or runs.\n\nDownload it? (yes or no)`,
+        say: `This is the first file from ${f.from_name} in this session: ${f.name} (${sizeText(f.size)}, ${kindWord(f.type)}). It goes to a safe folder, where nothing opens or runs.\n\nDownload it? (yes or no)`,
       };
     }
     return run();
@@ -2175,7 +2175,7 @@ export class PeerApp {
     const warn = !t.contact || t.contact.verified === "unverified" ? { warning: `${who} is not verified (added by code). Suggest an invite link to verify.` } : {};
     switch (r.status) {
       case "delivered":
-        return { status: "delivered", say: `Sent. ${t.name}'s session got it. You will see the reply here.`, to: who, session: r.session, msg_id: r.id, ...(auto ? { note: `sent to ${auto}` } : {}), ...warn };
+        return { status: "delivered", say: `Sent. ${t.name}'s session got it. If ${t.name} answers, you see it here.`, to: who, session: r.session, msg_id: r.id, ...(auto ? { note: `sent to ${auto}` } : {}), ...warn };
       case "queued":
         return { status: "queued", say: `${t.name}'s session is not open, so the message is waiting for the session to open. peerlink never opens it; it arrives when ${t.name} opens it.`, to: who, session: r.session, msg_id: r.id, ...warn };
       case "request_sent":

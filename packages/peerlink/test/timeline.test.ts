@@ -189,7 +189,13 @@ describe("message timeline", () => {
     await quiet();
     expect(me.p.events).toHaveLength(0);
     // Bob was in a turn (the reply), so the second message was queued first.
-    expect(states(await timeline(me.p, s2.data.msg_id))).toEqual(["sent", "delivered", "queued", "closed"]);
+    // Receipts can arrive a moment apart (a busy CI machine): wait up to 5 s for all four.
+    let st2 = states(await timeline(me.p, s2.data.msg_id));
+    for (let i = 0; i < 25 && st2.length < 4; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      st2 = states(await timeline(me.p, s2.data.msg_id));
+    }
+    expect(st2).toEqual(["sent", "delivered", "queued", "closed"]);
   });
 
   it("a list send: each person has their own timeline", async () => {

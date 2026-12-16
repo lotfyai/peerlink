@@ -245,13 +245,17 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
 async function invite(app: SessionApp, name: string): Promise<Record<string, unknown>> {
   const shown = capital(name);
   const inv = await app.createInvite(shown);
-  const copied = await copyToClipboard(String(inv.link));
+  const copied = await copyToClipboard(`Join me on peerlink:\n1. In a terminal: npx -y peerlink-cli setup\n2. Start your agent the way the setup says.\n3. In the agent, type: accept ${String(inv.link)}`);
   return {
     say: [
-      `Invite link for ${shown}${copied ? " (copied to your clipboard)" : ""}. Send it only to ${shown}, in a private chat. It works one time, for 24 hours:`,
-      String(inv.link),
-      `${shown} needs peerlink too: npx -y peerlink-cli setup, then start peerlink (Codex: peerlink codex), then: accept <link>`,
-      `When ${shown} accepts, you see it here. Then ${shown} can send messages to this session ("${app.sessionLabel}").`,
+      `Invite for ${shown}${copied ? ", copied to your clipboard" : ""}. It works one time, for 24 hours. Send it only to ${shown}, in a private chat:`,
+      "",
+      "  Join me on peerlink:",
+      "  1. In a terminal: npx -y peerlink-cli setup",
+      "  2. Start your agent the way the setup says.",
+      `  3. In the agent, type: accept ${String(inv.link)}`,
+      "",
+      `When ${shown} accepts, you see it here.`,
     ].join("\n"),
     link: inv.link,
     ...(inv.note ? { note: inv.note } : {}),

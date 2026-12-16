@@ -116,7 +116,7 @@ export function codexHooksTrusted(profile = codexProfilePath()): boolean {
 
 /** The one fix when Codex has not trusted peerlink's hooks. */
 export const CODEX_TRUST_FIX =
-  "Codex has not trusted peerlink's hooks yet, and without them peerlink cannot guard your session. Run: codex --no-daemon --profile peerlink, choose \"Trust all and continue\", type /exit, then start again with: peerlink codex";
+  "Codex does not trust peerlink's hooks yet, so peerlink cannot guard this session. Do this one time:\n  1. Run: codex --no-daemon --profile peerlink\n  2. Choose \"Trust all and continue\", then type /exit.\n  3. Run: peerlink codex";
 
 /**
  * Keep Codex's own records (hook trust, folder trust, its [tui] settings) when setup writes the profile

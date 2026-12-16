@@ -79,9 +79,10 @@ describe("contacts vs session access", () => {
   it("an invite shares only the two sessions where it was made and accepted; other sessions stay private and untouched", async () => {
     const inv = await cmd(aliApp, "add sara");
     const link = String(inv.data.link);
-    expect(inv.data.say).toContain("Send it only to Sara, in a private chat.");
+    expect(inv.data.say).toContain("Send it only to Sara, in a private chat:");
+    expect(inv.data.say).toContain(`3. In the agent, type: accept ${link}`);
     const acc = await cmd(payments, `accept ${link}`);
-    expect(acc.data.say).toBe('Connected with Ali. This session ("payments") is now shared with Ali: Ali can send messages to it. To undo that, type: unshare ali. To send Ali a message, type: message ali: <text>');
+    expect(acc.data.say).toBe('Connected with Ali. To send Ali a message, type: message ali: <text>\nAli can also send messages to this session ("payments"). To stop that, type: unshare ali');
     await until(() => statusOf(aliApp), (s) => s.includes("You can send to: sara/payments"));
     // The plain words: a second "add" names the contact; "peerlink status" is the status.
     expect((await cmd(aliApp, "add sara")).data.say).toBe("Sara is already a contact. To send a message, type: message sara: <text>");

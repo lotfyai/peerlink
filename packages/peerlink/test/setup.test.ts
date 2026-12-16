@@ -247,7 +247,7 @@ describe("setup for Codex", () => {
       c.on("close", (code) => resolve({ code, err }));
     });
     expect(stop.code).toBe(1);
-    expect(stop.err).toContain("Codex has not trusted peerlink's hooks yet");
+    expect(stop.err).toContain("Codex does not trust peerlink's hooks yet");
     // Codex's trust records survive a second setup.
     const prof = path.join(codexHome, "peerlink.config.toml");
     const trust = ["session_start", "user_prompt_submit", "pre_tool_use", "stop", "session_end"].map((e) => `\n[hooks.state."${prof}:${e}:0:0"]\ntrusted_hash = "sha256:${"a".repeat(64)}"\n`).join("");

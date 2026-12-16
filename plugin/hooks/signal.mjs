@@ -21,7 +21,7 @@ async function main() {
         ? 'peerlink is on. Short requests like "add <name>", "accept <link>", "message <name>: <text>", "send <name> the file <file>", "stop files from <name>", "share with <name>", "peerlink status" are peerlink requests about people, not about project files: call the peerlink command tool first (see its description). If the person or message is unclear, ask and send nothing. A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (read_held with the id after #).'
         : context;
       if (input.source === "startup" || input.source === undefined)
-        out({ systemMessage: "peerlink is on. Type: add <name> to invite someone.", hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
+        out({ systemMessage: "peerlink is on. Type: add <name> to invite someone, or accept <link> if you got an invite link.", hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       else out({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       return;
     }

@@ -776,6 +776,8 @@ export class SessionApp extends PeerApp {
       at: new Date(h.at).toISOString(),
       ...(h.meta.msg_id ? { msg_id: h.meta.msg_id } : {}),
       text: neutralize(h.content),
+      // The one next step, so that no agent invents its own question.
+      ...(h.meta.kind === "peer" ? { next: `Show the text. To answer, the user types: message ${(h.name.split(" ")[0] ?? h.name).toLowerCase().replace(/[^\p{L}\p{N}._-]/gu, "")}: <text>` } : {}),
     }));
   }
 
