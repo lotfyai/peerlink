@@ -10,6 +10,7 @@ import { DEFAULT_GITHUB_INSTRUCTION, createHook, githubRepo, listHooks, revokeHo
 import { runCommand } from "./command.ts";
 import { endpointById } from "./endpoints.ts";
 import { loadContacts, loadState } from "./store.ts";
+import { AZURE, STATUS_COLORS } from "../../../plugin/hooks/colors.mjs";
 
 /** Who can reach this session, and the last message: the words of peerlink's status bar. */
 export async function reachText(a: SessionApp): Promise<{ shared: string[]; linked: string[]; last: string | null }> {
@@ -37,15 +38,17 @@ export async function reachText(a: SessionApp): Promise<{ shared: string[]; link
 let barCache: { at: number; text: string } | null = null;
 async function codexStatusBar(a: SessionApp, snapshot: unknown): Promise<string> {
   if (barCache && Date.now() - barCache.at < 900) return barCache.text;
-  const text = (children: string[], color: string) => ({ type: "text", props: { color }, children });
-  const nodes: unknown[] = [text(["peerlink"], "accent")];
+  const text = (children: string[], color?: string) => ({ type: "text", props: color ? { color } : {}, children });
+  // The mark: peer>●<link, only the dot is Azure (a row with no gap keeps it one word).
+  const nodes: unknown[] = [{ type: "row", props: { gap: 0 }, children: [text(["peer>"]), text(["●"], AZURE), text(["<link"])] }];
   try {
     const r = await reachText(a);
     const list = (xs: string[]) => `${xs.slice(0, 3).join(", ")}${xs.length > 3 ? ` +${xs.length - 3}` : ""}`;
     const reach = [r.shared.length ? `shared with ${list(r.shared)}` : "", r.linked.length ? `linked with ${list(r.linked)}` : ""].filter(Boolean).join(" · ");
-    // The dot carries the color: peerlink's Azure when someone can reach this session, dim when not.
-    if (reach) nodes.push(text(["●"], "#1D7CF2"), { type: "text", props: {}, children: [reach] });
-    else nodes.push(text(["● not shared"], "status-metadata"));
+    // This session's status: a dot in the status color and a word (never color alone).
+    const state = a.sessionState();
+    nodes.push({ type: "row", props: { gap: 1 }, children: [text(["●"], STATUS_COLORS.dark[state]), text([state])] });
+    nodes.push(reach ? text([reach]) : text(["not shared"], "status-metadata"));
     if (r.last) nodes.push(text([r.last], "status-metadata"));
     // peerlink's footer replaces Codex's own one: keep the model name when Codex gives it.
     const model = (snapshot as { thread?: { model?: unknown } } | null)?.thread?.model;

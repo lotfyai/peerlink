@@ -368,7 +368,7 @@ describe("broken setups print exactly one sentence with the real cause and the f
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
     });
-    expect(out.trim()).toBe("my-own-line · peerlink ● shared with Ali");
+    expect(out.trim()).toBe("my-own-line · peer>●<link  shared with Ali");
   });
 
   it("uninstall when the keys cannot be read: removes nothing and says why; --local removes this computer's part", async () => {

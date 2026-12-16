@@ -189,10 +189,39 @@ export class SessionApp extends PeerApp {
     return null;
   }
 
-  /** A file monitor that starts later: noticed within 5 seconds (then held messages are announced). */
+  /** This session's state for its status bar: online, working (a turn runs), lost (connection gone, coming back), failed. */
+  sessionState(): "online" | "working" | "lost" | "failed" {
+    const c = this.conn?.state;
+    if (c === "online") {
+      this.wasOnline = true;
+      return this.status === "busy" ? "working" : "online";
+    }
+    if (!this.conn || !this.identity?.relay) return "failed";
+    // Never online since the start and a cause is known (refused, too many sessions): failed. Else lost.
+    return !this.wasOnline && this.conn.lastError ? "failed" : "lost";
+  }
+  private wasOnline = false;
+  private writtenState: string | null = null;
+
+  /** run/state-<session>.json for the status bar (read by a small script; written only on a change). */
+  private writeSessionState(): void {
+    const state = this.sessionState();
+    if (state === this.writtenState) return;
+    try {
+      const dir = path.join(peerlinkHome(), "run");
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(path.join(dir, `state-${this.session}.json`), JSON.stringify({ state, pid: process.pid, at: Date.now() }), { mode: 0o600 });
+      this.writtenState = state;
+    } catch {
+      /* the bar shows no status */
+    }
+  }
+
+  /** Every 2 s: the status bar state, and a file monitor that starts later (then held messages are announced). */
   private watchFileMonitor(): void {
     let had = false;
     const t = setInterval(() => {
+      this.writeSessionState();
       const now = this.fileMonitor() !== null;
       if (now && !had) {
         this.monitorSeen = true;
@@ -200,7 +229,7 @@ export class SessionApp extends PeerApp {
         void this.announceHeld();
       }
       had = now;
-    }, 5000);
+    }, 2000);
     t.unref();
   }
 
@@ -911,6 +940,7 @@ export class SessionApp extends PeerApp {
     if (st !== this.status) {
       this.status = st;
       this.statusSince = Date.now();
+      this.writeSessionState();
     }
     // Send only when stable for 2 s (busy/idle flips during a turn cost nothing).
     if (this.statusTimer) clearTimeout(this.statusTimer);

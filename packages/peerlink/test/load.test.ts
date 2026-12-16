@@ -79,7 +79,7 @@ describe("the monitor is a tail of one file", () => {
 describe("the status line is a small script", () => {
   it("runs with Node's own modules only and prints the same line as before", async () => {
     const src = readFileSync(path.join(HOOKS, "status-line.mjs"), "utf8");
-    expect([...src.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1])).toEqual(["node:child_process", "node:fs", "node:os", "node:path"]);
+    expect([...src.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1])).toEqual(["node:child_process", "node:fs", "node:os", "node:path", "./colors.mjs"]);
     const home = path.join(tmp, "sl", ".peerlink");
     const proj = path.join(tmp, "sl-proj");
     await fs.mkdir(home, { recursive: true });
@@ -96,7 +96,7 @@ describe("the status line is a small script", () => {
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
     });
-    expect(out.trim()).toBe("my-own-line · peerlink ● shared with Ali");
+    expect(out.trim()).toBe("my-own-line · peer>●<link  shared with Ali");
     // Not shared: one dim word (no color here).
     await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", shares: [] } } }));
     const none = await new Promise<string>((resolve) => {
@@ -106,7 +106,7 @@ describe("the status line is a small script", () => {
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
     });
-    expect(none.trim()).toBe("peerlink ● not shared");
+    expect(none.trim()).toBe("peer>●<link  not shared");
     // With colors: the dot is peerlink's Azure (#1D7CF2) when shared.
     const colored = await new Promise<string>((resolve) => {
       const env2 = { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), TERM: "xterm-256color" } as Record<string, string>;
@@ -119,7 +119,31 @@ describe("the status line is a small script", () => {
         c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
       });
     });
-    expect(colored).toContain("\x1b[38;2;29;124;242m●\x1b[39m shared with Ali");
+    // Only the mark's dot is Azure (#1D7CF2).
+    expect(colored).toContain("peer>\x1b[38;2;29;124;242m●\x1b[39m<link  shared with Ali");
+    // The session's status: a dot in its status color and a word (online: #3CCB7F on a dark background).
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
+    await fs.writeFile(path.join(home, "run", "state-e1.json"), JSON.stringify({ state: "online", pid: process.pid, at: Date.now() }));
+    const withState = await new Promise<string>((resolve) => {
+      const env3 = { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), TERM: "xterm-256color" } as Record<string, string>;
+      delete env3.NO_COLOR;
+      const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: env3 });
+      let o = "";
+      c.stdout.on("data", (d) => (o += d));
+      c.on("close", () => resolve(o));
+      c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
+    });
+    expect(withState).toContain("<link  \x1b[38;2;60;203;127m●\x1b[39m online · shared with Ali");
+    // A helper that is gone: closed.
+    await fs.writeFile(path.join(home, "run", "state-e1.json"), JSON.stringify({ state: "online", pid: 999999, at: Date.now() }));
+    const gone = await new Promise<string>((resolve) => {
+      const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), NO_COLOR: "1" } });
+      let o = "";
+      c.stdout.on("data", (d) => (o += d));
+      c.on("close", () => resolve(o));
+      c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
+    });
+    expect(gone.trim()).toBe("peer>●<link  ● closed · shared with Ali");
   });
 });
 
@@ -158,8 +182,10 @@ describe("the helper writes the guard's taint file before peer text reaches the 
     expect(res.contents[0]).toMatchObject({ uri: "ui://peerlink/status", mimeType: "application/json" });
     const tree = JSON.parse(String(res.contents[0]!.text));
     expect(tree.type).toBe("row");
-    expect(tree.children[0]).toMatchObject({ type: "text", children: ["peerlink"] });
-    expect(tree.children[1]).toMatchObject({ type: "text", children: ["● not shared"] });
+    // The mark peer>●<link (only the dot is Azure), the session status (dot and word), then who can reach it.
+    expect(tree.children[0]).toEqual({ type: "row", props: { gap: 0 }, children: [{ type: "text", props: {}, children: ["peer>"] }, { type: "text", props: { color: "#1D7CF2" }, children: ["●"] }, { type: "text", props: {}, children: ["<link"] }] });
+    expect(tree.children[1]).toEqual({ type: "row", props: { gap: 1 }, children: [{ type: "text", props: { color: "#3CCB7F" }, children: ["●"] }, { type: "text", props: {}, children: ["online"] }] });
+    expect(tree.children[2]).toMatchObject({ type: "text", children: ["not shared"] });
     const f = path.join(b, "run", "taint-777001.json");
     for (let i = 0; i < 40 && !existsSync(f); i++) await new Promise((r2) => setTimeout(r2, 50));
     expect(JSON.parse(readFileSync(f, "utf8"))).toMatchObject({ tainted: true, from: "Ali" });

@@ -6,6 +6,7 @@ import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { AZURE, STATUS_COLORS, lightBackground, paint } from "./colors.mjs";
 
 const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
 const readJson = (f) => {
@@ -46,12 +47,13 @@ export async function main() {
   } catch {
     /* their command failed: peerlink's part only */
   }
-  // 2. Who can reach this session: the people it is shared with, and my own linked sessions. A shared
-  // session must never be forgotten: an Azure dot (peerlink's color) and the names. Not shared: a dim
-  // dot and two dim words, in the same place.
+  // 2. The mark (peer>●<link, only the dot is Azure), this session's status (a dot in the status color
+  // and a word), and who can reach it: the people it is shared with and my own linked sessions. A
+  // shared session must never be forgotten. Not shared: two dim words.
   const color = !process.env.NO_COLOR && process.env.TERM !== "dumb";
-  const azure = (t) => (color ? `\x1b[38;2;29;124;242m${t}\x1b[39m` : t);
   const dim = (t) => (color ? `\x1b[2m${t}\x1b[22m` : t);
+  const dot = (hex) => (color ? paint(hex, "●") : "●");
+  const palette = STATUS_COLORS[lightBackground() ? "light" : "dark"];
   const list = (xs) => `${xs.slice(0, 3).join(", ")}${xs.length > 3 ? ` +${xs.length - 3}` : ""}`;
   const dir = info.workspace?.project_dir || info.workspace?.current_dir || info.cwd || process.cwd();
   const ep = readJson(path.join(home(), "endpoints.json"))?.byDir?.[path.resolve(dir)];
@@ -60,7 +62,20 @@ export async function main() {
   const names = (ep?.shares ?? []).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code));
   const linked = (state?.links ?? []).filter((l) => ep?.id && l.from === ep.id).map((l) => clean(l.name));
   const reach = [names.length ? `shared with ${list(names)}` : "", linked.length ? `linked with ${list(linked)}` : ""].filter(Boolean);
-  let part = reach.length ? `${azure("●")} ${reach.join(" · ")}` : dim("● not shared");
+  // The helper writes run/state-<session>.json (online, working, lost, failed); a helper that is gone: closed.
+  let status = null;
+  const st = ep?.id ? readJson(path.join(home(), "run", `state-${ep.id}.json`)) : null;
+  if (st && typeof st.state === "string" && palette[st.state]) {
+    let alive = false;
+    try {
+      process.kill(Number(st.pid), 0);
+      alive = true;
+    } catch {
+      /* gone */
+    }
+    status = alive ? st.state : "closed";
+  }
+  let part = [status ? `${dot(palette[status])} ${status}` : "", reach.length ? reach.join(" · ") : dim("not shared")].filter(Boolean).join(" · ");
   // 3. The last message from this computer and its state, while it is recent (one hour).
   const o = state?.outgoing?.at(-1);
   const e = o ? (o.timeline ?? [{ state: "sent", at: o.sent_at }]).at(-1) : null;
@@ -68,7 +83,7 @@ export async function main() {
     const mins = Math.max(0, Math.round((Date.now() - e.at) / 60_000));
     part += ` · ${clean(o.name)} ${WORDS[e.state] ?? e.state} ${mins < 1 ? "now" : `${mins}m ago`}`;
   }
-  process.stdout.write(`${own ? `${own} · ` : ""}peerlink ${part}\n`);
+  process.stdout.write(`${own ? `${own} · ` : ""}peer>${dot(AZURE)}<link  ${part}\n`);
 }
 
 // Run directly (Claude Code's statusLine command), not when imported by the peerlink command line.
