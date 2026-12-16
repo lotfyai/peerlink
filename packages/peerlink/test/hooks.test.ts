@@ -77,8 +77,10 @@ describe("event URLs", () => {
     expect(say).toContain("Keep both private");
     expect(say).toContain("When a webhook event wakes this session, the agent cannot run shell commands.");
     const lines = say.split("\n");
-    const test = lines[lines.indexOf("Test it now in a terminal:") + 1]!;
+    const start = lines.indexOf("Test it now in a terminal (copy all 6 lines):") + 1;
+    const test = lines.slice(start, start + 6).join("\n");
     expect(test).toContain("curl -sS -X POST");
+    for (const l of lines.slice(start, start + 6)) expect(l.length, l).toBeLessThanOrEqual(110);
     const out = execFileSync("bash", ["-c", test], { encoding: "utf8" });
     expect(out).toBe('{"ok":true}');
     const ev = await p.waitEvent((e) => e.meta.kind === "hook" && e.meta.hook_name === "deploy");

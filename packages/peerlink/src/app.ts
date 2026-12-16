@@ -741,7 +741,7 @@ export class PeerApp {
           const sh = (known.name.split(" ")[0] ?? known.name).toLowerCase();
           return { say: `You already accepted this link: you and ${known.name} are connected. To send a message, type: /peerlink ${sh} <message>` };
         }
-        throw new UserError("This invite link was already used, or it expired (a link works one time, for 24 hours). Ask the person for a new link.");
+        throw new UserError("This invite link does not work: it was already used, or it expired (a link works one time, for 24 hours), or it is not complete. Ask the person to send the whole link again, or a new link.");
       }
       if (/fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN/i.test(m))
         throw new UserError(`The peerlink server of this link (${new URL(relay).host}) cannot be reached. Check the internet connection, then accept the link again.`);
@@ -1354,7 +1354,7 @@ export class PeerApp {
       const shown = (guarded ? text : preview).split("\n").map((l) => `> ${l}`).join("\n");
       return {
         status: "needs_confirmation",
-        say: `${why}\n${shown}\nSend it?`,
+        say: `${why}\n${shown}\n\nSend it? (yes or no)`,
         to: label(c),
         ...(session ? { session } : {}),
         preview,
@@ -1681,7 +1681,7 @@ export class PeerApp {
       const shown = (guarded ? text : previewOf(text)).split("\n").map((l) => `> ${l}`).join("\n");
       return {
         status: "needs_confirmation",
-        say: `${why}\n${shown}\nSend it?`,
+        say: `${why}\n${shown}\n\nSend it? (yes or no)`,
         to: label(c),
         preview: previewOf(text),
         ...(guarded ? { full_text: text } : {}),

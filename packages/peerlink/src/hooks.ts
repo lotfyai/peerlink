@@ -43,16 +43,26 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
         `Header X-Timestamp: the current Unix time in seconds. Header X-Signature: hex HMAC-SHA256 of "<timestamp>.<raw body>" with the secret ${secret}`,
         "The peerlink server refuses a timestamp more than 5 minutes from its clock, and the same timestamp and body a second time.",
         "Keep this URL and the secret private: anyone who has both can send events.",
-        `Test it now: ${hmacTestCommand(url, secret!)}`,
+        `Test it now in a terminal:\n${hmacTestCommand(url, secret!)}`,
       ];
     default:
       return [`POST to ${url}`, "Anyone who knows this URL can send events: keep it private.", "Use a signed provider when the sender supports it."];
   }
 }
 
-/** One shell line that sends a correctly signed test event to an hmac-sha256 hook. */
+/**
+ * Shell lines that send a correctly signed test event to an hmac-sha256 hook. Short lines (no line
+ * longer than the URL line), so a copy from a narrow terminal does not break a command in two.
+ */
 export function hmacTestCommand(url: string, secret: string): string {
-  return `BODY='{"event":"test"}'; TS=$(date +%s); SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac '${secret}' | sed 's/^.*= //'); curl -sS -X POST '${url}' -H 'content-type: application/json' -H "X-Timestamp: $TS" -H "X-Signature: $SIG" --data "$BODY"`;
+  return [
+    `SECRET='${secret}'`,
+    `URL='${url}'`,
+    `BODY='{"event":"test"}'; TS=$(date +%s)`,
+    `SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.*= //')`,
+    `curl -sS -X POST "$URL" -H 'content-type: application/json' -H "X-Timestamp: $TS" \\`,
+    `  -H "X-Signature: $SIG" --data "$BODY"`,
+  ].join("\n");
 }
 
 /**

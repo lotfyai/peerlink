@@ -264,8 +264,8 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
     const first = opts.agents[0] ?? "claude-code";
     const next: Next =
       first === "claude-code"
-        ? { command: launcher && launcherOnPath(launcher) ? "peerlink" : (launcher ?? "peerlink"), sentence: "Then type /peerlink and a name, for example /peerlink sara, to invite someone." }
-        : { command: first === "opencode" ? "opencode" : "gemini", sentence: "Then type /peerlink and a name, for example /peerlink sara, to invite someone." };
+        ? { command: launcher && launcherOnPath(launcher) ? "peerlink" : (launcher ?? "peerlink"), sentence: "Then type /peerlink sara to invite someone, or /peerlink accept <link> if you got an invite link." }
+        : { command: first === "opencode" ? "opencode" : "gemini", sentence: "Then type /peerlink sara to invite someone, or /peerlink accept <link> if you got an invite link." };
     const line =
       first === "claude-code"
         ? `Ready. Start Claude Code with: ${next.command}`

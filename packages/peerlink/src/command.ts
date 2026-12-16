@@ -134,8 +134,9 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
         `Signing secret: ${secret}`,
         "Keep both private: anyone who has them can send events.",
         'Each request needs 2 headers: X-Timestamp (Unix time in seconds) and X-Signature (hex HMAC-SHA256 of "<timestamp>.<body>" with the secret).',
-        "Test it now in a terminal:",
+        "Test it now in a terminal (copy all 6 lines):",
         hmacTestCommand(url, secret),
+        "GitHub and Stripe sign events their own way: for them, ask for a GitHub (or Stripe) webhook URL in your own words.",
         "When a webhook event wakes this session, the agent cannot run shell commands.",
       ].join("\n"),
     };
@@ -284,7 +285,7 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
       const last = tl.at(-1)!;
       const where = o.session_name ? `${short({ name: o.name })}/${o.session_name}` : o.name;
       const state = last.state === "refused" && last.note ? `refused: ${last.note}` : last.state === "replied" ? `${o.name} replied` : (STATE_WORDS[last.state] ?? last.state);
-      lines.push(`  You to ${where}, ${ago(o.sent_at)}: ${state}`);
+      lines.push(`  To ${where}, ${ago(o.sent_at)}. ${state.charAt(0).toUpperCase()}${state.slice(1)}.`);
     }
   }
   return { say: lines.join("\n") };
