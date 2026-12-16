@@ -66,7 +66,8 @@ import { cleanSessionName, endpointById, isEndpointId, updateEndpoint } from "./
 import { notifyOs } from "./notify.ts";
 import { homeFile, readJson } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
-import { LEVELS, LEVEL_HELP, configuredAuto, looser, readApproval, turnLevel, writeApproval, type Level, type Source } from "../../../plugin/hooks/approval.mjs";
+import { LEVELS, LEVEL_HELP, configuredAuto, looser, readApproval, readContactList, turnLevel, writeApproval, type Level, type Source } from "../../../plugin/hooks/approval.mjs";
+import { LOCAL_QUEUE_MAX, addToLocalQueue, askHelper, findHelperFor, takeLocalQueue, type LocalMessage } from "./bridge.ts";
 import {
   addToTimeline,
   contactSafety,
@@ -228,8 +229,40 @@ interface PendingSend {
   codes?: string[];
   text: string;
   session: string | null;
-  extra: { reply_to?: string; thread?: string; hop?: number; about?: string; group?: string; session_name?: string };
+  /** relayed_from: a send to my other session, asked in a turn that handled this contact's or hook's message. */
+  extra: { reply_to?: string; thread?: string; hop?: number; about?: string; group?: string; session_name?: string; relayed_from?: string };
   created_at: number;
+}
+
+/**
+ * A LocalMessage line from another helper of this person (from its socket, or from this session's
+ * waiting file), checked field by field like a relay envelope. null: not valid.
+ */
+export function checkLocalMessage(raw: unknown): LocalMessage | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const { event, id, from_session, text, hop, reply_to, thread, relayed_from, linked, queued_at } = raw as Record<string, unknown>;
+  if (event !== "LocalMessage") return null;
+  if (typeof id !== "string" || !ULID_RE.test(id)) return null;
+  if (!isEndpointId(from_session)) return null;
+  if (typeof hop !== "number" || !Number.isInteger(hop) || hop < 0 || hop > MAX_HOP) return null;
+  if (reply_to !== undefined && (typeof reply_to !== "string" || !ULID_RE.test(reply_to))) return null;
+  if (thread !== undefined && (typeof thread !== "string" || !ULID_RE.test(thread))) return null;
+  if (relayed_from !== undefined && (typeof relayed_from !== "string" || relayed_from.length > 200)) return null;
+  if (queued_at !== undefined && (typeof queued_at !== "number" || !Number.isFinite(queued_at))) return null;
+  // A message has text (at most 64 KB, as over the relay); the "linked" notice has none.
+  const notice = linked === true;
+  if (!notice && (typeof text !== "string" || !text.trim() || Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS)) return null;
+  return {
+    event: "LocalMessage",
+    id,
+    from_session,
+    hop,
+    ...(notice ? { linked: true as const } : { text: text as string }),
+    ...(typeof reply_to === "string" ? { reply_to } : {}),
+    ...(typeof thread === "string" ? { thread } : {}),
+    ...(typeof relayed_from === "string" ? { relayed_from } : {}),
+    ...(typeof queued_at === "number" ? { queued_at } : {}),
+  };
 }
 
 /** "image/png" -> "image"; "text/markdown" -> "text". */
@@ -525,9 +558,15 @@ export class PeerApp {
   }
 
   private async onPeer(env: Envelope): Promise<Out | null> {
+    // My own code: messages between my sessions go on this computer (LocalMessage), never through the
+    // relay. Whatever comes from the relay under my code never reaches a session.
+    if (env.from === this.identity.code) {
+      this.log(`dropped envelope ${env.id} from my own code: messages between my sessions do not use the relay`);
+      return null;
+    }
     // Only saved contacts reach the session. The relay should hold messages from other codes as
     // contact requests; a relay that delivers one anyway (and supplies its keys) is not trusted.
-    let c = await this.contactOf(env.from, null);
+    const c = await this.contactOf(env.from, null);
     if (!c) {
       this.droppedUnknown += 1;
       throw new Error(`message from ${env.from}, which is not a saved contact (dropped)`);
@@ -558,22 +597,6 @@ export class PeerApp {
     const bad = checkBinding(env, plain, originOf(this.identity.relay!));
     if (bad) throw new Error(`envelope rejected: ${bad}`);
     if (plain.to !== this.identity.code) throw new Error("not for this code");
-    const self = env.from === this.identity.code;
-    if (self) {
-      // Another of my sessions: only a linked session takes it (key changes are mine already).
-      if (plain.t === "control") {
-        if (plain.op !== "linked" || plain.endpoint !== this.session) return null;
-        const l = (await this.localLinks()).find((x) => x.name === plain.name);
-        if (!l) return null;
-        const what = l.agent ? `Your ${agentWord(l.agent)} session` : "Your other session";
-        return {
-          content: `${what} accepted your invite link: it is "${l.name}" now. To send it a message, type: message ${l.name}: <text>`,
-          meta: cleanMeta({ kind: "system", event: "linked", from_name: l.name, msg_id: env.id }),
-        };
-      }
-      if (plain.t !== "msg") return null;
-      c = (await this.contactOf(env.from, plain.from_session ?? null))!;
-    }
     if (plain.t === "key_change") {
       // The keys are updated (or the notice is refused) either way; only a session shared with that
       // contact is woken, at most once in 6 hours per contact (rule 3: nothing else enters a session).
@@ -855,8 +878,9 @@ export class PeerApp {
     });
     // The server uses the link up too (it answers "your own invite link"), so nobody else can accept it.
     if (this.identity.relay) await this.relayFor(this.identity.relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay), payload: "local" }).catch(() => {});
-    // The session that made the link hears about it (like "<name> accepted your invite").
-    await this.sendControl(this.selfContact(callHere), "linked", { endpoint, name: callHere }).catch((e) => this.log(`linked notice failed: ${(e as Error).message}`));
+    // The session that made the link hears about it (like "<name> accepted your invite"), on this
+    // computer: at once when it is open, else when it opens.
+    await this.handToSession(endpoint, { event: "LocalMessage", id: ulid(), from_session: this.session, hop: 0, linked: true }).catch((e) => this.log(`linked notice failed: ${(e as Error).message}`));
     const what = inv.agent ? `your ${agentWord(inv.agent)} session` : "your other session";
     return {
       say: `Connected to ${what} "${callThere}". To send it a message, type: message ${callThere}: <text>\nIt sends messages to this session with: message ${callHere}: <text>`,
@@ -1442,10 +1466,6 @@ export class PeerApp {
     if (this.openAccess) return true;
     const target = (env.session ?? "").split("~")[0];
     if (target !== this.session) return false;
-    if (c.code === this.identity.code) {
-      const from = typeof plain.from_session === "string" ? plain.from_session.split("~")[0] : "";
-      return (await this.localLinks()).some((l) => l.to === from);
-    }
     const ep = await endpointById(this.session);
     if (ep?.shares.includes(c.code)) return true;
     if (typeof plain.reply_to === "string" && ULID_RE.test(plain.reply_to)) {
@@ -1862,7 +1882,13 @@ export class PeerApp {
 
   /** "ask" or "auto" for the current turn (a turn without a peer or webhook message: "auto"). */
   turnLevel(): "ask" | "auto" {
-    return this.turn.tainted ? turnLevel(this.turn.sources) : "auto";
+    if (!this.turn.tainted) return "auto";
+    // A message from my other session (a local link) follows the general level: my own code counts as
+    // a verified contact with no level of its own. There is no separate level for own sessions.
+    const me = this.identity?.code;
+    if (me && this.turn.sources.some((s) => s.kind === "peer" && s.code === me))
+      return turnLevel(this.turn.sources, readApproval(), [...readContactList(), { code: me, verified: "invite" }]);
+    return turnLevel(this.turn.sources);
   }
 
   /** A tool that shows local secrets (hook URLs, invite links) ran: in a guarded turn, later outgoing text needs the user's check. */
@@ -2011,17 +2037,20 @@ export class PeerApp {
     return this.deliver(c, text, session ?? null, extra);
   }
 
-  /** A message to another of my own sessions (a local link). It leaves nobody's hands: no first-message
-   * or content question, except in a turn that a peer or webhook started. */
+  /** A message to another of my own sessions (a local link). It goes on this computer, never through
+   * the relay, and leaves nobody's hands: no first-message or content question, except in a turn that a
+   * peer or webhook started. */
   async sendLocal(link: LocalLink, text: string, extra: PendingSend["extra"] = {}): Promise<Record<string, unknown>> {
     if (!text.trim()) throw new UserError("text is empty");
     if (Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS)
       throw new UserError("This text is longer than 64 KB, the most for one message. Send it as a file instead. Nothing was sent.");
     this.checkOutgoing(text);
-    const c = this.selfContact(link.name);
+    // A turn that handles a contact's or webhook's message: the other session sees who started it.
+    const relayed = extra.relayed_from ?? (await this.relayedFrom());
+    if (relayed) extra = { ...extra, relayed_from: relayed };
     const guarded = this.guardedSendReason(text);
     if (guarded) {
-      const p = this.addPending(c.code, text, link.to, { ...extra, session_name: link.name }, randomToken(48));
+      const p = this.addPending(this.identity.code, text, link.to, { ...extra, session_name: link.name }, randomToken(48));
       return {
         status: "needs_confirmation",
         say: `This message to ${link.name} waits for your OK (${guarded}):\n${text.split("\n").map((l) => `> ${l}`).join("\n")}\n\nSend it? (yes or no)`,
@@ -2032,7 +2061,209 @@ export class PeerApp {
         note: `Nothing was sent yet. Show the user the "say" text exactly (it has the FULL text), and ask nothing else. Call confirm_send only after the user says yes in a new message.`,
       };
     }
-    return this.deliver(c, text, link.to, { ...extra, session_name: link.name });
+    return this.deliverLocal(link, text, extra);
+  }
+
+  /**
+   * In a turn that handles a message from a contact, a webhook or an unknown sender: who that was (a
+   * message to my other session from this turn may carry their text). A turn that handles only
+   * messages from my own sessions relays nobody: undefined.
+   */
+  private async relayedFrom(): Promise<string | undefined> {
+    if (!this.turn.tainted) return undefined;
+    const me = this.identity.code;
+    const other = this.turn.sources.find((s) => !(s.kind === "peer" && s.code === me));
+    if (!other && this.turn.sources.length) return undefined;
+    if (other?.kind === "peer") return (await loadContacts()).find((c) => c.code === other.code)?.name ?? "a contact";
+    if (other?.kind === "hook") return `webhook ${other.name}`;
+    return this.turn.from || "a peer";
+  }
+
+  /** The link from this session to my other session `to` (an endpoint id, maybe with "~instance"). */
+  private async linkTo(to: string | null): Promise<LocalLink | null> {
+    const target = (to ?? "").split("~")[0];
+    return target ? ((await this.localLinks()).find((l) => l.to === target) ?? null) : null;
+  }
+
+  /**
+   * Give one line to another session of mine: to its helper's socket when that session is open, else to
+   * its waiting file on this computer. "full": too many messages wait for it already. "refused": its
+   * helper answered that it does not take this line.
+   */
+  protected async handToSession(to: string, msg: LocalMessage): Promise<"delivered" | "queued" | "full" | "refused"> {
+    const live = await findHelperFor(to);
+    if (live) {
+      const r = await askHelper(live.sock, msg);
+      if (r?.ok === true) return "delivered";
+      if (r?.ok === false) return "refused";
+      // No answer (busy, or an older peerlink): the waiting file. The id stops a second copy.
+    }
+    if (!(await addToLocalQueue(to, { ...msg, queued_at: Date.now() }))) return "full";
+    // That session may have opened just now, after its helper read the waiting file: it looks again.
+    const now = await findHelperFor(to);
+    if (now) await askHelper(now.sock, { event: "LocalQueue" }, 2000);
+    return "queued";
+  }
+
+  /** Send to another session of mine on this computer (all checks done by the caller). */
+  private async deliverLocal(link: LocalLink, text: string, extra: PendingSend["extra"]): Promise<Record<string, unknown>> {
+    const id = ulid();
+    const now = Date.now();
+    const me = this.identity.code;
+    const msg: LocalMessage = {
+      event: "LocalMessage",
+      id,
+      from_session: this.session,
+      text,
+      hop: extra.hop ?? 0,
+      ...(extra.reply_to ? { reply_to: extra.reply_to } : {}),
+      ...(extra.thread ? { thread: extra.thread } : {}),
+      ...(extra.relayed_from ? { relayed_from: oneLine(extra.relayed_from, 60) } : {}),
+    };
+    // The record first: the other session writes its receipts into it (state.json is shared on this computer).
+    await updateState((s) => {
+      s.outgoing ??= [];
+      s.outgoing.push({ id, to: me, name: link.name, relay: "local", session: link.to, from: this.session, sent_at: now, timeline: [{ state: "sent", at: now }] });
+      if (s.outgoing.length > 200) s.outgoing = s.outgoing.slice(-200);
+    });
+    const r = await this.handToSession(link.to, msg).catch((e) => (this.log(`local message ${id} failed: ${(e as Error).message}`), "failed" as const));
+    await updateState((s) => {
+      const o = (s.outgoing ?? []).find((x) => x.id === id && x.to === me);
+      if (!o) return;
+      if (r === "delivered") addToTimeline(o, "delivered", Date.now());
+      // Not open: it waits on this computer, like a message that waits at the relay for a closed session.
+      else if (r === "queued") addToTimeline(o, "waiting_open", Date.now());
+      else addToTimeline(o, "refused", Date.now(), r === "full" ? "too many messages wait for that session" : "that session did not take it");
+    });
+    if (r === "delivered") return { status: "delivered", say: `Sent. ${link.name}'s session got it. If ${link.name} answers, you see it here.`, to: link.name, msg_id: id };
+    if (r === "queued") return { status: "queued", say: `${link.name}'s session is not open, so the message waits on this computer. It arrives when that session opens.`, to: link.name, msg_id: id };
+    if (r === "full") throw new UserError(`Nothing was sent: ${link.name}'s session is not open, and ${LOCAL_QUEUE_MAX} messages already wait for it on this computer. Open that session, then send again.`);
+    if (r === "refused") throw new UserError(`Nothing was sent: ${link.name}'s session did not take the message. To connect the two sessions again, type in one of them: add <name>. Then accept that link in the other.`);
+    throw new UserError(`Nothing was sent: peerlink could not give the message to ${link.name}'s session on this computer. Try again.`);
+  }
+
+  /** Local messages go into this session one after another, in the order they came. */
+  private localChain: Promise<void> = Promise.resolve();
+
+  /**
+   * A LocalMessage from another helper of this person (its socket, or this session's waiting file).
+   * Checked, saved for reply, then delivered on the same path as a peer message from the relay (guard,
+   * approval level, monitor line, receipts). The answer goes back to the sending helper at once; the
+   * delivery itself follows.
+   */
+  async onLocalMessage(raw: unknown): Promise<{ ok: boolean; reason?: string }> {
+    const m = checkLocalMessage(raw);
+    if (!m || !this.identity || !isEndpointId(this.session)) {
+      this.log("refused a local message: it is not valid");
+      return { ok: false, reason: "not valid" };
+    }
+    const link = await this.linkTo(m.from_session);
+    if (!link) {
+      this.log(`refused local message ${m.id}: this session has no link to session ${m.from_session}`);
+      return { ok: false, reason: "not linked" };
+    }
+    const me = this.identity.code;
+    let fresh = false;
+    await updateState((s) => {
+      const ss = sessionState(s, this.session);
+      if (ss.seen[m.id]) return;
+      fresh = true;
+      ss.seen[m.id] = Date.now();
+      if (m.linked) return;
+      // Reply context first, so reply(msg_id) works the moment the session sees the message.
+      ss.inbox[m.id] = { from: me, relay: this.identity.relay ?? "", from_session: m.from_session, thread: m.thread ?? m.id, hop: m.hop, received_at: Date.now() };
+      // An answer to a message this session sent: that message's timeline says "replied".
+      if (m.reply_to) {
+        const o = (s.outgoing ?? []).find((x) => x.id === m.reply_to && x.to === me && x.from === this.session);
+        if (o) addToTimeline(o, "replied", Date.now());
+      }
+    });
+    // The same message twice (its socket gave no answer in time, so it also went to the waiting file).
+    if (!fresh) return { ok: true };
+    const out = m.linked ? this.linkedNotice(link, m.id) : await this.localOut(link, m);
+    const env: Envelope = { v: 1, id: m.id, kind: m.linked ? "system" : "peer", from: me, to: me, session: this.session, hop: m.hop, ts: Date.now(), ciphertext: "" };
+    this.localChain = this.localChain.then(() => this.deliverToClaude(env, out)).catch((e) => this.log(`local message ${m.id} failed: ${(e as Error).message}`));
+    return { ok: true };
+  }
+
+  /** The "linked" notice: my other session accepted the invite link this session made. */
+  private linkedNotice(link: LocalLink, id: string): Out {
+    const what = link.agent ? `Your ${agentWord(link.agent)} session` : "Your other session";
+    return {
+      content: `${what} accepted your invite link: it is "${link.name}" now. To send it a message, type: message ${link.name}: <text>`,
+      meta: cleanMeta({ kind: "system", event: "linked", from_name: link.name, msg_id: id }),
+    };
+  }
+
+  /**
+   * A message from my other session, as this session sees it: a peer message named by the link. When the
+   * sender's turn handled a contact's or webhook's message, the name says so and the message has no
+   * from_code: its turn counts as an unknown sender (level "ask"), never as my own session.
+   */
+  private async localOut(link: LocalLink, m: LocalMessage): Promise<Out> {
+    const me = this.identity.code;
+    const text = m.text ?? "";
+    const relayed = m.relayed_from ? peerName(m.relayed_from, "a peer") : null;
+    const sessionName = (await endpointById(m.from_session))?.name;
+    const plain: PeerMsgPlain = {
+      t: "msg",
+      id: m.id,
+      from: me,
+      to: me,
+      to_session: this.session,
+      created_at: Date.now(),
+      hop: m.hop,
+      relay_origin: "",
+      text,
+      from_session: m.from_session,
+      ...(m.reply_to ? { reply_to: m.reply_to } : {}),
+      ...(m.thread ? { thread: m.thread } : {}),
+    };
+    return {
+      content: text,
+      meta: cleanMeta({
+        kind: "peer",
+        from_name: relayed ? `${link.name} (relaying a message from ${relayed})` : link.name,
+        ...(relayed ? {} : { from_code: me }),
+        session: m.from_session,
+        ...(sessionName ? { session_name: cleanSessionName(sessionName) } : {}),
+        msg_id: m.id,
+        reply_to: m.reply_to,
+        hop: m.hop,
+      }),
+      inbox: { plain, contact: this.selfContact(link.name) },
+    };
+  }
+
+  /** Messages from my other sessions that waited on this computer while this session was closed. */
+  async drainLocalQueue(): Promise<void> {
+    if (!isEndpointId(this.session) || !this.identity) return;
+    const items = await takeLocalQueue(this.session).catch((e) => (this.log(`waiting messages not read: ${(e as Error).message}`), [] as unknown[]));
+    for (const raw of items) {
+      const m = checkLocalMessage(raw);
+      // Like the relay's mailbox: a message that waited 7 days expires (the sender's status says so).
+      if (m?.queued_at && Date.now() - m.queued_at > 7 * 24 * 3_600_000) {
+        await updateState((s) => {
+          const o = (s.outgoing ?? []).find((x) => x.id === m.id && x.to === this.identity.code && x.from === m.from_session);
+          if (o) addToTimeline(o, "expired", Date.now());
+        });
+        continue;
+      }
+      await this.onLocalMessage(raw).catch((e) => this.log(`waiting message not taken: ${(e as Error).message}`));
+    }
+  }
+
+  /**
+   * What happened to a message from my other session (started, done, ...): written into the sender's
+   * record, which is in the state file both sessions share on this computer. Nothing goes to the relay.
+   */
+  protected async localReceipt(forId: string, fromSession: string | null, state: ReceiptState): Promise<void> {
+    if (state === "not_shared") return;
+    const from = (fromSession ?? "").split("~")[0];
+    await updateState((s) => {
+      const o = (s.outgoing ?? []).find((x) => x.id === forId && x.to === this.identity.code && x.from === from);
+      if (o) addToTimeline(o, state, Date.now());
+    });
   }
 
   /**
@@ -2136,6 +2367,14 @@ export class PeerApp {
       throw new UserError(
         `The user has not answered yet. Ask the user in the chat: send this to ${c ? label(c) : p.code}? Call confirm_send only after their yes. Nothing was sent.`,
       );
+    }
+    // To my other session (a local link): on this computer, not through the relay.
+    if (p.code === this.identity.code && !p.codes) {
+      const link = await this.linkTo(p.session);
+      if (!link) throw new UserError("That session is not connected with this session any more. Nothing was sent.");
+      for (const [k, v] of this.pending) if (v.group === p.group) this.pending.delete(k);
+      const r = await this.deliverLocal(link, p.text, p.extra);
+      return said === null ? { ...r, warning: "peerlink could not check that the user said yes: this agent gives no prompt signals." } : r;
     }
     if (p.codes) {
       for (const [k, v] of this.pending) if (v.group === p.group) this.pending.delete(k);
@@ -2432,6 +2671,12 @@ export class PeerApp {
         `Loop protection: this thread already had ${MAX_HOP} automatic replies with no user prompt in between. Do not reply. Tell the user what the peer said and ask whether to answer.`,
       );
     }
+    // A message from my other session: the answer goes back on this computer, by the link.
+    if (entry.from === this.identity.code) {
+      const link = await this.linkTo(entry.from_session);
+      if (!link) throw new UserError("The session that sent this message is not connected with this session any more, so nothing was sent.");
+      return this.sendLocal(link, text, { reply_to: msgId, thread: entry.thread, hop });
+    }
     if (!text.trim()) throw new UserError("text is empty");
     if (Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS)
       throw new UserError("This text is longer than 64 KB, the most for one message. Send it as a file: write it to a file, then type: send <name> the file <file name>. Nothing was sent.");
@@ -2443,9 +2688,8 @@ export class PeerApp {
     const guarded = this.guardedSendReason(text);
     const reasons: string[] = [];
     if (guarded) reasons.push(guarded);
-    // A reply goes to the person who wrote first: no "first message" question. Code or long text to
-    // another of my own sessions leaves nobody's hands: no question either.
-    if (c.code !== this.identity.code) reasons.push(...this.contentQuestion(text, c.code));
+    // A reply goes to the person who wrote first: no "first message" question.
+    reasons.push(...this.contentQuestion(text, c.code));
     if (reasons.length) {
       const p = this.addPending(c.code, text, entry.from_session, extra, randomToken(48));
       const why = !c.first_sent_at && reasons.length === 1 ? `This is your first message to ${c.name}, so this reply waits for your OK:` : `This reply to ${c.name} waits for your OK (${reasons.join("; ")}):`;

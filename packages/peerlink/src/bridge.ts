@@ -14,7 +14,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { ensureHome, peerlinkHome, writeFileAtomic } from "./fsutil.ts";
+import { ensureHome, peerlinkHome, withLock, writeFileAtomic } from "./fsutil.ts";
 
 const run = promisify(execFile);
 
@@ -328,4 +328,127 @@ export class HookBridge {
     this.attached?.destroy();
     this.server?.close();
   }
+}
+
+// ---------------------------------------------------------------- links between my own sessions
+//
+// Two sessions of the same person that are linked (an own invite link accepted in the other session)
+// talk on this computer, never through the relay: the sending helper finds the other session's helper
+// in the registry files and writes one line to its socket. When that session is not open, the line
+// waits in a file for it (run/queue-<endpoint id>.jsonl) and its helper takes it at start.
+// This part has no other imports on purpose: the Gemini hook bundles this file.
+
+/** One message (or the "linked" notice) from another helper of this person. Checked by the receiver. */
+export interface LocalMessage {
+  event: "LocalMessage";
+  /** A ULID: the message id (msg_id for replies and receipts). */
+  id: string;
+  /** The sending session (endpoint id). */
+  from_session: string;
+  text?: string;
+  reply_to?: string;
+  thread?: string;
+  hop: number;
+  /** The sender's turn handled a message from this contact or hook (its name): the text may come from them. */
+  relayed_from?: string;
+  /** Not a message: the other session accepted this session's invite link. */
+  linked?: true;
+  /** Set when the message went into the waiting file. */
+  queued_at?: number;
+}
+
+/** At most this many messages wait for one closed session (each up to 64 KB). */
+export const LOCAL_QUEUE_MAX = 100;
+
+/** The waiting file of one session. The id is checked first: it becomes a file name. */
+export function localQueueFile(endpoint: string): string {
+  if (!/^[a-z0-9]{1,40}$/.test(endpoint)) throw new Error("not a session id");
+  return path.join(runDir(), `queue-${endpoint}.jsonl`);
+}
+
+/** The newest live helper (not this process) that serves `session`, or null when that session is not open. */
+export async function findHelperFor(session: string): Promise<Registry | null> {
+  let best: Registry | null = null;
+  for (const f of await fs.readdir(runDir()).catch(() => [] as string[])) {
+    const m = /^h-(\d+)\.json$/.exec(f);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === process.pid || !alive(pid)) continue;
+    let r: Registry;
+    try {
+      r = JSON.parse(await fs.readFile(path.join(runDir(), f), "utf8")) as Registry;
+    } catch {
+      continue;
+    }
+    if (r?.session !== session || r.pid !== pid || typeof r.sock !== "string") continue;
+    if (!best || (r.started_at ?? 0) > (best.started_at ?? 0)) best = r;
+  }
+  return best;
+}
+
+/** Write one JSON line to a helper's socket and read its one-line answer. null: no answer in `ms`, or no connection. */
+export function askHelper(sock: string, msg: unknown, ms = 5000): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
+    let buf = "";
+    let done = false;
+    const c = net.connect(sock);
+    const finish = (v: Record<string, unknown> | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      c.destroy();
+      resolve(v);
+    };
+    const t = setTimeout(() => finish(null), ms);
+    c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
+    c.on("data", (d) => {
+      buf += d.toString();
+      if (buf.length > 64 * 1024) return finish(null);
+      const i = buf.indexOf("\n");
+      if (i < 0) return;
+      try {
+        const v = JSON.parse(buf.slice(0, i)) as unknown;
+        finish(v && typeof v === "object" ? (v as Record<string, unknown>) : null);
+      } catch {
+        finish(null);
+      }
+    });
+    c.on("error", () => finish(null));
+    c.on("close", () => finish(null));
+  });
+}
+
+/** Put a message in the waiting file of a closed session (0600). false: that file is full. */
+export async function addToLocalQueue(endpoint: string, msg: LocalMessage): Promise<boolean> {
+  const file = localQueueFile(endpoint);
+  await fs.mkdir(runDir(), { recursive: true, mode: 0o700 });
+  return withLock(`queue-${endpoint}`, async () => {
+    const cur = await fs.readFile(file, "utf8").catch(() => "");
+    if (cur.split("\n").filter((l) => l.trim()).length >= LOCAL_QUEUE_MAX) return false;
+    await fs.appendFile(file, `${JSON.stringify(msg)}\n`, { mode: 0o600 });
+    await fs.chmod(file, 0o600).catch(() => {});
+    return true;
+  });
+}
+
+/** Take everything that waits for this session (the file is removed). Lines that are not JSON are dropped. */
+export async function takeLocalQueue(endpoint: string): Promise<unknown[]> {
+  const file = localQueueFile(endpoint);
+  // Nothing waits (the usual case): no lock file at all.
+  if (!existsSync(file)) return [];
+  const text = await withLock(`queue-${endpoint}`, async () => {
+    const t = await fs.readFile(file, "utf8").catch(() => "");
+    await fs.unlink(file).catch(() => {});
+    return t;
+  });
+  const out: unknown[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      out.push(JSON.parse(line));
+    } catch {
+      /* a broken line is dropped */
+    }
+  }
+  return out;
 }

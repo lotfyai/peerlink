@@ -111,6 +111,7 @@ export interface FileIn {
 
 /** A link between two sessions of the same person (see StateFile.links). */
 export interface LocalLink {
+  /** Endpoint ids: the session that sends with this link, and the session it reaches. */
   from: string;
   to: string;
   name: string;
@@ -156,7 +157,9 @@ export interface StateFile {
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
   invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean }>;
   /** Links between two sessions of this person (an own invite link accepted in another session):
-   * `from` calls `to` by `name`. Each link is saved in both directions. */
+   * `from` calls `to` by `name`. Each link is saved in both directions. Their messages go on this
+   * computer (helper to helper, or a waiting file in run/), never through the relay; the receiver
+   * writes its receipts into the sender's outgoing record here. */
   links?: LocalLink[];
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
   reachable?: Array<{ code: string; endpoint: string; name: string; at: number }>;
