@@ -16,7 +16,7 @@ const TAG_NAMES = new Set([
   "pastedcontent", "localcommandstdout", "localcommandcaveat", "peerlinkevent", "peerlink",
   "userpromptsubmithook", "tasknotification", "persistedoutput", "bashinput", "bashstdout", "bashstderr", "toolusererror", "commandoutput",
 ]);
-const TAG_PREFIXES = ["antml", "untrusted", "localcommand", "functionresult", "systemreminder", "userprompt", "tasknotif", "hookoutput", "toolresult", "pastedcontent"];
+const TAG_PREFIXES = ["peerlink", "antml", "untrusted", "localcommand", "functionresult", "systemreminder", "userprompt", "tasknotif", "hookoutput", "toolresult", "pastedcontent"];
 
 /** Fold common homoglyphs (Cyrillic, Greek, fullwidth) to ASCII for matching only. */
 function fold(s: string): string {
@@ -121,6 +121,33 @@ export function findSecret(text: string): SecretHit | null {
   for (const m of text.matchAll(/(?:[0-9a-f]{2,8}[\s:-]){8,}[0-9a-f]{2,8}/gi)) {
     const digits = m[0].replace(/[^0-9a-f]/gi, "");
     if (digits.length >= 32 && entropy(digits) >= 3) return { kind: "hex bytes (possible key or token)" };
+  }
+  return null;
+}
+
+/**
+ * Text that the relay chose (error messages, list fields): letters, digits, spaces and plain
+ * punctuation only, no tags or shell characters, at most 240 characters. The relay is not trusted.
+ */
+export function relayText(s: unknown): string {
+  return String(s ?? "")
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{M}\p{N} .,:;!?()/'%+=_@#-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+}
+
+/** relayText for every string in a value the relay returned (objects and arrays, bounded). */
+export function relaySafe(v: unknown, depth = 0): unknown {
+  if (typeof v === "string") return relayText(v);
+  if (typeof v === "number" || typeof v === "boolean" || v === null || v === undefined) return v;
+  if (depth > 4) return null;
+  if (Array.isArray(v)) return v.slice(0, 100).map((x) => relaySafe(x, depth + 1));
+  if (typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v as Record<string, unknown>).slice(0, 50)) out[relayText(k).slice(0, 40)] = relaySafe(x, depth + 1);
+    return out;
   }
   return null;
 }

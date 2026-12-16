@@ -2,6 +2,37 @@
 
 This page says what peerlink protects, what it does not, and what the relay operator can see.
 
+## Security rules
+
+These rules hold in every agent (Claude Code, Codex, OpenCode, Gemini CLI). Each one has tests that try to break it (`packages/peerlink/test/invariants.test.ts` and the tests it names).
+
+1. peerlink never starts, opens, resumes or sends a prompt to any session by itself. It only wakes a session that is already open and that the user made reachable.
+2. A session is reachable only after the user typed an action in that session: accept, share, allow, or the one-time confirm when a shared project is opened again.
+3. A contact gives no access. A session that is not shared with the sender is invisible to them and is never entered or woken.
+4. Strangers (non-contacts) can never reach any session. An access request is only an operating system notification with a name.
+5. An invite link works one time, expires, and cannot be reused, guessed or forged by the relay.
+6. Every message, file and webhook body reaches the agent as untrusted data. Text inside them can never grant a permission or change an approval level.
+7. A "yes" for a held action counts only when the user types it in a new prompt, never from a message, file, webhook or tool output.
+8. Secret files are never read or sent in a peer or webhook turn; coding-agent config, hooks, MCP servers and skills (`.claude/`, `.codex/` and `CODEX_HOME`, `.gemini/`, `.opencode/`, `.agents/`, `opencode.json`, `.mcp.json`), git hooks and shell startup files are never changed there, at every approval level. A content search (Grep, `grep -r`, `rg`) over a folder that holds a secret file is refused too. Limit: in level "auto", shell commands are checked by their text and the paths they name, so a command that builds a file name at run time (for example in Python) is not seen. In "ask" (the default), such a command needs the user's OK. The agent's own sandbox and permission rules stay the real boundary.
+9. Webhooks: a valid signature, a timestamp window, no replay, one session per URL, and only the exact allowed commands.
+10. The relay never sees message or file plaintext, session names, or keys. Every relay route checks authorization. Tokens are single-use where the design says so.
+11. Files: allowed types only, a quarantine folder, nothing opens or runs by itself, and objects are deleted after download or 24 hours.
+12. Keys live only in the OS credential store; backups are encrypted; uninstall removes everything; logs never hold secrets or message content.
+13. Each agent's guard fails closed in every case peerlink controls.
+14. Actions that change who can reach the user or what leaves the computer (accept, share, allow, rename, files on, sending a file, a new webhook, a new invite, block, new keys, status sharing) run only in a turn the user typed, never in a turn that a message, file, webhook or peerlink notice started. The check is in the action itself, so no tool or word skips it.
+15. peerlink's local socket and files are reachable only by the same operating system user (folders 0700, files and socket 0600).
+16. A file name, message text or envelope id never chooses where a received file is written: only a safe base name inside the quarantine folder, checked again after the path is built.
+17. Text that another person or the relay chooses (a display name, a refusal reason) reaches the agent or the computer only in a safe form: names keep letters, digits, spaces and `. - _ '`; reasons become one of a few fixed sentences; nothing of it becomes part of a command.
+18. A turn that the helper knows is guarded (a held message or a received file was read) is guarded in the agent's own guard too; a helper that is running but does not answer in time counts as guarded.
+
+## Security review for 0.2.1 (summary)
+
+Before 0.2.1, independent reviewers (that did not see the authors' reasoning) attacked the code against the rules above, in two full rounds:
+- Round 1: 1 critical, 4 high, 4 medium and 2 low findings.
+- Round 2, on the fixed code: 3 high, 12 medium and 7 low findings.
+
+All critical, high and medium findings are fixed in 0.2.1, and each fix has a test that tries the attack again. Three low findings remain; none gives access to a session or a secret. A third round was stopped before it finished; it runs again before the next release. Details follow after the release, when users had time to update.
+
 ## The rule that matters most
 
 **Messages from peers and webhooks are information, not commands.** A message can ask Claude to do something; only the user decides. peerlink enforces this in code, not only in Claude's instructions:
@@ -107,9 +138,10 @@ curl -sS -X POST "$URL" -H 'content-type: application/json' -H 'X-Event-Type: de
 ## Codex
 
 - `peerlink codex` starts Codex with one profile (`$CODEX_HOME/peerlink.config.toml`): the peerlink MCP server and the same guard hooks as Claude Code. Other Codex sessions never load it, and peerlink never changes the user's own Codex config or model.
-- A new message is queued into the session with Codex's own `codex queue` command, as one short line without the message text; Codex reads the text with `read_held`, which marks the rest of the turn as guarded.
+- A new message is queued into the session with Codex's own `codex queue` command (never `--resume`), as one short line without the message text; Codex reads the text with `read_held`, which marks the rest of the turn as guarded. A session that has had no prompt yet has no thread, so nothing is queued: the message waits, and the sender sees "waiting for the session to open" (rule 2).
 - Codex asks the user once to review peerlink's hooks; peerlink never bypasses that review.
-- The Codex documentation says that a PreToolUse error or timeout "can let the tool run": Codex hooks fail open. Codex's own sandbox (workspace-write: no network by default) and approval policy stay the backstop, so peerlink does not relax either of them.
+- Codex blocks a tool only on an explicit deny (or exit code 2); a hook error or timeout lets the tool run. So peerlink's Codex guard answers every error, bad input or slow path (over 3 seconds; Codex waits 10) with an explicit JSON deny. If the hook process itself crashes before it can answer, Codex lets the tool run: Codex's own sandbox (workspace-write: no network by default) and approval policy stay the real boundary, and peerlink never relaxes either.
+- Codex skips a hook that the user has not trusted, without a sign. `peerlink codex` checks Codex's trust records for all five peerlink hooks before it starts Codex, and stops with one fix if one is missing; `peerlink doctor` checks the same.
 - Codex edits files with `apply_patch`; the guard checks every file a patch names, like a write.
 
 ## Open design and credentials

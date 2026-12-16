@@ -34,8 +34,14 @@ export function newEndpointId(): string {
 export const isEndpointId = (s: unknown): s is string => typeof s === "string" && /^e[a-z0-9]{19}$/.test(s);
 
 /** A clean visible name: 1-40 characters, no line breaks, quotes or angle brackets. */
+/** A session name: letters, digits, spaces and . _ - only (it is shown to other people's agents). */
 export function cleanSessionName(s: string): string {
-  return s.replace(/[\u0000-\u001f\u007f"<>`]/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
+  return s
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{M}\p{N} ._-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40);
 }
 
 export async function endpointForDir(dir: string): Promise<Endpoint> {

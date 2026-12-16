@@ -172,8 +172,8 @@ export interface KeyChangePlain extends BoundFields {
  *  - done: that turn ended (not: the task worked);
  *  - waiting_approval: that turn waits for the recipient's permission answer.
  */
-export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waiting_approval" | "not_shared";
-export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared"];
+export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waiting_approval" | "not_shared" | "waiting_open";
+export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared", "waiting_open"];
 
 export interface ReceiptPlain extends BoundFields {
   t: "receipt";

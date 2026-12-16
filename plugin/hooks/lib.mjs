@@ -82,15 +82,18 @@ export function findHelper(sessionId) {
   return byId;
 }
 
-/** Send one JSON line to the helper; its answer (parsed JSON, or true for "ok"), or null after waitMs. */
-export function request(helper, msg, waitMs = 60) {
+/**
+ * Send one JSON line to the helper; its answer (parsed JSON, or true for "ok"), or null after waitMs
+ * or on a connection error. `onTimeout`: the value for "the helper is there but did not answer in time".
+ */
+export function request(helper, msg, waitMs = 60, onTimeout = null) {
   return new Promise((resolve) => {
     if (!helper?.sock) return resolve(null);
     const c = net.connect(helper.sock);
     let buf = "";
     const t = setTimeout(() => {
       c.destroy();
-      resolve(null);
+      resolve(onTimeout);
     }, waitMs);
     c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
     c.on("data", (d) => {

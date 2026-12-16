@@ -11,7 +11,7 @@ function sourceOfMeta(meta: Record<string, string>): Source {
   return { kind: "unknown" };
 }
 import { HookBridge, type HookSignal } from "./bridge.ts";
-import { neutralize } from "./safety.ts";
+import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { MIN_CLAUDE, compareVersions, orgBlocksChannels } from "./setup.ts";
@@ -154,7 +154,30 @@ export class SessionApp extends PeerApp {
    * Put one event in front of the agent. Claude Code: a channel event. OpenCode: the attached
    * plugin adds it as a synthetic message. Other agents: false (the caller keeps it for read_held).
    */
+  /** When peerlink last put something in front of the agent (any kind, notices too). */
+  private noticeAt = 0;
+
+  /**
+   * Rule 14 also after a notice: a turn that peerlink's notice started, or a notice that came after
+   * the user's last prompt, is not the user's own turn.
+   */
+  override assertUserTurn(what: string): void {
+    super.assertUserTurn(what);
+    // confirm_* have their own, stricter check (a prompt typed after the question was asked).
+    if (what.startsWith("confirm_")) return;
+    if (this.noticeAt && (this.lastUserPromptAt === null || this.noticeAt >= this.lastUserPromptAt))
+      throw new UserError(
+        `peerlink showed a notice after the user's last prompt. ${what} works only in a turn the user started: ask the user in the chat, and call it after they answer. Nothing was changed.`,
+      );
+  }
+
   async push(content: string, meta: Meta): Promise<boolean> {
+    const ok = await this.pushNow(content, meta);
+    if (ok) this.noticeAt = Date.now();
+    return ok;
+  }
+
+  private async pushNow(content: string, meta: Meta): Promise<boolean> {
     const agent = await this.agentKind;
     if (agent === "claude-code") {
       if (this.channelOn) {
@@ -183,7 +206,9 @@ export class SessionApp extends PeerApp {
     const text = content.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
     // No codes on the main path: "Sara (pl-XXXX-XXXX) accepted" -> "Sara accepted".
     const plain = text.replace(/ \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\)/g, "");
-    const line = (plain.startsWith("peerlink") ? plain : `peerlink: ${plain}`).slice(0, 300);
+    // Always exactly "peerlink: " first: the hooks know peerlink's lines by it (a contact's name
+    // such as "peerlink yes" must never make a notice look like text the user typed).
+    const line = (plain.startsWith("peerlink: ") ? plain : `peerlink: ${plain}`).slice(0, 300);
     return this.sendLine(line);
   }
 
@@ -208,7 +233,10 @@ export class SessionApp extends PeerApp {
       let size = 0;
       const keep: NonNullable<typeof st.held> = [];
       for (const h of st.held ?? []) {
-        if (h.why === "not_pushed" && h.session === this.session && taken.length < 10 && size + h.content.length < 32_000) {
+        // While sharing is paused (a reopened shared project before the owner's confirm), peer and
+        // webhook messages stay held (rule 2).
+        const paused = this.accessPaused && h.meta.kind !== "system";
+        if (!paused && h.why === "not_pushed" && h.session === this.session && taken.length < 10 && size + h.content.length < 32_000) {
           taken.push(h);
           size += h.content.length;
         } else keep.push(h);
@@ -288,6 +316,8 @@ export class SessionApp extends PeerApp {
     if (who) {
       this.pendingStart.set(id, who);
       if (this.status === "busy" || this.status === "waiting_permission") this.sendReceipt(id, who, "queued");
+      // Codex: a session that has had no prompt yet has no thread to wake (rule 2): it waits.
+      else if ((await this.agentKind) === "codex" && !this.codexThread) this.sendReceipt(id, who, "waiting_open");
     }
     if (!this.accessPaused && (await this.canAnnounce())) await this.sendLine(this.monitorLine(id, meta));
   }
@@ -457,6 +487,8 @@ export class SessionApp extends PeerApp {
    * webhook it came from (null for a peer message); a second source removes the hook's allowed commands.
    */
   taintTurn(from: string, hook: string | null, source: Source): void {
+    // OpenCode's guard runs in its plugin, which keeps its own turn state: tell it too.
+    this.bridge?.tellTaint(oneLine(from), hook);
     if (!this.turn.tainted) {
       // Pushed into a running turn: that turn may have read files already.
       this.turn = { tainted: true, from: oneLine(from), exposed: this.status === "busy", asked: new Set(), hook, sources: [source] };
@@ -466,7 +498,7 @@ export class SessionApp extends PeerApp {
     this.turn.sources = addSources(this.turn.sources, [source]);
   }
 
-  private turnInfo(): { tainted: boolean; from: string; exposed: boolean; hook: string | null; level: "ask" | "auto"; ci: boolean } {
+  private turnInfo(): { tainted: boolean; from: string; exposed: boolean; hook: string | null; level: "ask" | "auto"; ci: boolean; notice: boolean } {
     return {
       tainted: this.turn.tainted,
       from: this.turn.from,
@@ -474,6 +506,7 @@ export class SessionApp extends PeerApp {
       hook: this.turn.tainted ? this.turn.hook : null,
       level: this.turnLevel(),
       ci: this.turn.tainted && turnCiAllowed(this.turn.sources),
+      notice: this.noticeAt > 0 && (this.lastUserPromptAt === null || this.noticeAt >= this.lastUserPromptAt),
     };
   }
 
@@ -504,8 +537,19 @@ export class SessionApp extends PeerApp {
     return this.turnInfo();
   }
 
+  /** A hook of this session has reached the helper at least once. */
+  private hookSeen = false;
+
+  protected override guardReady(): boolean {
+    const a = this.agentNow;
+    if (!a) return true;
+    if (a === "opencode") return this.bridge?.isAttached ?? false;
+    return ADAPTERS[a].capabilities.statusHooks ? this.hookSeen : true;
+  }
+
   /** Hook signals. A return value other than undefined goes back to the hook as one JSON line. */
   onHookSignal(s: HookSignal): unknown {
+    this.hookSeen = true;
     // Codex: the hooks name this session's thread; once it is known, waiting messages are announced.
     if (this.agentNow === "codex" && typeof s.session_id === "string" && s.session_id && s.session_id !== this.codexThread) {
       this.codexThread = s.session_id;
@@ -553,6 +597,10 @@ export class SessionApp extends PeerApp {
         // Adapter plugins (OpenCode): a peer message was added, or the user typed a prompt.
         return this.updateTurn(s, this.status === "busy");
       case "TurnState":
+        return this.turnInfo();
+      case "UntrustedRead":
+        // The agent's guard saw a read of a received file: the rest of the turn is guarded.
+        this.taintTurn(typeof s.from === "string" && s.from ? s.from : "a received file", null, { kind: "unknown" });
         return this.turnInfo();
       case "Exposed":
         if (this.turn.tainted) this.turn.exposed = true;
@@ -696,6 +744,7 @@ export class SessionApp extends PeerApp {
   }
 
   async readHeld(query?: string, id?: string): Promise<Array<Record<string, unknown>>> {
+    this.assertGuardReady();
     let key: string | null = null;
     if (query) {
       const t = await this.resolveTarget(query).catch(() => null);
@@ -704,6 +753,8 @@ export class SessionApp extends PeerApp {
     let taken: Array<{ id: string; name: string; content: string; at: number; meta: Record<string, string> }> = [];
     // Only this session's messages; another session's messages stay for that session.
     const ref = id?.replace(/^#/, "");
+    // While sharing is paused (a reopened shared project before the owner's confirm), messages stay held (rule 2).
+    if (this.accessPaused) throw new UserError("This project's sharing is paused until the user confirms it in this session (peerlink asked when the project opened). Nothing was read; the messages stay held.");
     const mine = (h: { id: string; key: string; session?: string }) =>
       (key === null || h.key === key) && (!ref || h.id === ref || (ref.length >= 6 && h.id.endsWith(ref))) && (!h.session || h.session === this.session);
     await updateState((s) => {
@@ -798,13 +849,10 @@ export class SessionApp extends PeerApp {
 
   protected override afterSent(t: { code: string; name: string; relay: string }, env: Envelope, r: SendResult, group?: string): void {
     if (r.status === "needs_session_choice") return;
-    const note =
-      r.status === "queued"
-        ? "no session of theirs is online: it waits at their relay"
-        : r.status === "request_sent"
-          ? "they have not accepted you yet: it waits as a contact request"
-          : undefined;
-    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: r.session, from: this.session, ...(this.targetNames.get(env.id) ? { session_name: this.targetNames.get(env.id) } : {}), sent_at: env.ts, ...(group ? { group } : {}), timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : {}) }] });
+    const note = r.status === "request_sent" ? "they have not accepted you yet: it waits as a contact request" : undefined;
+    // Not open yet (rule 2: nothing opens a session): the message waits at the relay for it.
+    const waiting = r.status === "queued" ? [{ state: "waiting_open" as const, at: env.ts }] : [];
+    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: r.session, from: this.session, ...(this.targetNames.get(env.id) ? { session_name: this.targetNames.get(env.id) } : {}), sent_at: env.ts, ...(group ? { group } : {}), timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : {}) }, ...waiting] });
   }
 
   protected override afterRefused(t: { code: string; name: string; relay: string }, env: Envelope, why: string, group?: string): void {
@@ -845,11 +893,16 @@ export class SessionApp extends PeerApp {
     };
     return {
       contact: t.name,
-      sessions: r.sessions.map((x) => ({ session: x.target, status: x.status, since: x.since ? new Date(x.since).toISOString() : null })),
+      sessions: (Array.isArray(r.sessions) ? r.sessions : []).slice(0, 50).map((x) => ({
+        session: relayText(x.target),
+        status: ["busy", "idle", "waiting_permission", "closed", "lost", "unknown"].includes(x.status) ? x.status : "unknown",
+        since: typeof x.since === "number" && Number.isFinite(x.since) ? new Date(x.since).toISOString() : null,
+      })),
     };
   }
 
   async setStatusSharing(mode: "contacts" | "invisible" | "off"): Promise<unknown> {
+    this.assertUserTurn("changing who sees your status");
     const r = (await this.requireConn().request("set_status_sharing", { mode: mode === "off" ? "invisible" : mode })) as { share_status: string };
     this.invisible = r.share_status === "invisible";
     await updateState((s) => {

@@ -91,7 +91,7 @@ describe("guard decisions in a guarded turn", () => {
   });
 
   it("denies edits that last beyond the turn: tool settings, hooks, shell startup files, agent instructions, CI, .git", () => {
-    for (const p of [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".git/hooks/pre-commit", ".git/config", `${H}/.zshrc`, `${H}/.bashrc`, "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".github/workflows/ci.yml", ".vscode/tasks.json", "opencode.json", ".envrc", ".husky/pre-push"]) {
+    for (const p of [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".git/hooks/pre-commit", ".git/config", `${H}/.zshrc`, `${H}/.bashrc`, "CLAUDE.md", "AGENTS.md", "GEMINI.md", ".github/workflows/ci.yml", ".vscode/tasks.json", ".envrc", ".husky/pre-push"]) {
       expect(ask("Write", { file_path: p }), p).toBe("deny");
       expect(ask("Edit", { file_path: p }), p).toBe("deny");
       expect(isPersistentPath(p, cwd), p).toBe(true);
@@ -101,10 +101,10 @@ describe("guard decisions in a guarded turn", () => {
   });
 
   it('three groups: "always" in every level, "ci" in auto unless allowed, "later" only in ask', () => {
-    const always = [".claude/settings.json", ".claude/commands/x.md", ".claude/agents/a.md", ".mcp.json", ".git/hooks/pre-commit", ".git/config", ".husky/pre-push", `${H}/.zshrc`, `${H}/.bashrc`, `${H}/.profile`, `${H}/.config/fish/config.fish`];
+    const always = [".claude/settings.json", ".claude/commands/x.md", ".claude/agents/a.md", ".mcp.json", "opencode.json", ".codex/config.toml", ".gemini/settings.json", ".opencode/plugin.ts", ".agents/skills/a/SKILL.md", ".git/hooks/pre-commit", ".git/config", ".husky/pre-push", `${H}/.zshrc`, `${H}/.bashrc`, `${H}/.profile`, `${H}/.config/fish/config.fish`];
     const ci = [".github/workflows/ci.yml", ".gitlab-ci.yml", ".circleci/config.yml", "azure-pipelines.yml", "Jenkinsfile"];
     // (.envrc is a secret path: blocked in every level anyway.)
-    const later = ["CLAUDE.md", "AGENTS.md", ".vscode/tasks.json", "opencode.json", ".git/info/exclude", ".nvmrc"];
+    const later = ["CLAUDE.md", "AGENTS.md", ".vscode/tasks.json", ".git/info/exclude", ".nvmrc"];
     for (const p of always) expect(persistentKind(p, cwd), p).toBe("always");
     for (const p of ci) expect(persistentKind(p, cwd), p).toBe("ci");
     for (const p of later) expect(persistentKind(p, cwd), p).toBe("later");

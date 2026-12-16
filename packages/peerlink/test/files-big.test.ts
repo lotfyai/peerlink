@@ -62,7 +62,7 @@ describe.skipIf(!big)("the daily maximum", () => {
     expect(r.text).toMatch(/part-51\.txt was not sent: you already sent 50 files today, the most for one day; the limit resets at \d{4}-\d\d-\d\dT00:00:00\.000Z/);
     // Sara got one line per file and can download one; the relay deletes it.
     for (let i = 0; i < 40 && !sara.peer.events.some((e) => e.content.includes("Ali sent part-50.txt")); i++) await new Promise((res) => setTimeout(res, 250));
-    const lines = sara.peer.events.flatMap((e) => e.content.split("\n")).filter((l) => l.startsWith("peerlink: Ali sent part-"));
+    const lines = sara.peer.events.flatMap((e) => e.content.split("\n")).filter((l) => l.startsWith("Ali sent part-"));
     expect(lines).toHaveLength(50);
     const g = await sara.peer.call("command", { args: "get part-07.txt" });
     await sara.peer.userSays();

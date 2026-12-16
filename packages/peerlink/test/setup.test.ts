@@ -223,7 +223,7 @@ describe("setup for Codex", () => {
     const codexHome = path.join(tmp, "cx1", "codex-home");
     const env = envFor("cx1", { PEERLINK_CODEX_BIN: bin, CODEX_HOME: codexHome });
     const r = await cli(["setup", "--agent", "codex", "--relay", relay.url, "--name", "Cody"], env);
-    expect(r.out).toMatch(/^Ready\. Start Codex with: /);
+    expect(r.out).toContain("Ready. Once, let Codex trust peerlink's hooks: codex --no-daemon --profile peerlink");
     const profile = await fs.readFile(path.join(codexHome, "peerlink.config.toml"), "utf8");
     const app = path.join(env.PEERLINK_HOME, "app", VERSION);
     expect(profile).toContain("[mcp_servers.peerlink]");
@@ -238,7 +238,24 @@ describe("setup for Codex", () => {
     // The profile never sets a model: the user's own choice stays.
     expect(profile).not.toMatch(/^model\s*=/m);
     const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
-    expect(launcher.trim().split("\n").at(-1)).toBe(`exec '${bin}' --no-daemon --profile peerlink "$@"`);
+    expect(launcher.trim().split("\n").at(-1)).toBe(`'${process.execPath}' "$APP/dist/cli.js" codex-check || exit 1; tty_or_stop; exec '${bin}' --no-daemon --profile peerlink "$@"`);
+    // Codex has not trusted the hooks yet: "peerlink codex" stops with the fix and starts nothing.
+    const stop = await new Promise<{ code: number | null; err: string }>((resolve) => {
+      const c = spawn(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["codex"], { env: { ...process.env, ...env } });
+      let err = "";
+      c.stderr.on("data", (d) => (err += d));
+      c.on("close", (code) => resolve({ code, err }));
+    });
+    expect(stop.code).toBe(1);
+    expect(stop.err).toContain("Codex has not trusted peerlink's hooks yet");
+    // Codex's trust records survive a second setup.
+    const prof = path.join(codexHome, "peerlink.config.toml");
+    const trust = ["session_start", "user_prompt_submit", "pre_tool_use", "stop", "session_end"].map((e) => `\n[hooks.state."${prof}:${e}:0:0"]\ntrusted_hash = "sha256:${"a".repeat(64)}"\n`).join("");
+    await fs.writeFile(prof, `${await fs.readFile(prof, "utf8")}\n[hooks.state]\n${trust}`);
+    await cli(["setup", "--agent", "codex", "--relay", relay.url, "--name", "Cody"], env);
+    expect(await fs.readFile(prof, "utf8")).toContain(`[hooks.state."${prof}:pre_tool_use:0:0"]`);
+    const d = await cli(["doctor"], env);
+    expect(d.out).toContain("ok    Codex trusts peerlink's hooks");
     expect(launcher).toContain("claude) shift;");
     const un = await cli(["uninstall", "--yes"], env);
     expect(un.code).toBe(0);
@@ -299,5 +316,15 @@ describe("broken setups print exactly one sentence with the real cause and the f
     expect(await selfCheck([plain.pid!], MIN_CLAUDE)).toEqual([]);
     expect(await selfCheck([plain.pid!], "2.0.1")).toEqual([`Claude Code 2.0.1 is too old for peerlink. Run: claude update`]);
     expect((await selfCheck([print.pid!], MIN_CLAUDE))[0]).toContain("non-interactive (-p)");
+  });
+
+  it("<command> --help shows the help and changes nothing", async () => {
+    const env = envFor("help");
+    for (const c of ["setup", "uninstall", "init", "restore"]) {
+      const r = await cli([c, "--help"], env);
+      expect(r.out, c).toContain("peerlink");
+    }
+    expect(existsSync(path.join(env.PEERLINK_HOME, "install.json"))).toBe(false);
+    expect(existsSync(path.join(env.PEERLINK_HOME, "identity.json"))).toBe(false);
   });
 });

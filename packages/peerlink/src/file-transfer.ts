@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { fileSignMessage, fromB64, toB64, type FileManifest } from "@peerlink/protocol";
+import { ULID_RE, fileSignMessage, fromB64, toB64, type FileManifest } from "@peerlink/protocol";
 import { fileCipherSize, fileDecrypt, fileEncrypt, randomBuf, sign, verify } from "@peerlink/protocol/sodium";
 import { classify, safeName, sizeText, type CheckedFile } from "./files.ts";
 import { peerlinkHome } from "./fsutil.ts";
@@ -39,7 +39,7 @@ export async function uploadFile(
           dropOnce.part = 0;
           throw new Error("test: connection dropped during the upload");
         }
-        const res = await fetch(`${o.origin}${start.upload}?part=${i}`, { method: "PUT", body: Buffer.from(body), headers: { "content-length": String(body.length) } });
+        const res = await fetch(`${sameOrigin(o.origin, start.upload)}?part=${i}`, { method: "PUT", body: Buffer.from(body), headers: { "content-length": String(body.length) } });
         if (!res.ok) throw new Error(`upload part ${i}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
         o.onBytes(body.length);
         return;
@@ -93,12 +93,13 @@ export async function downloadFile(
   m: FileManifest,
   o: { request: Request; origin: string; msgId: string; maxBytes: number; onBytes: (n: number) => void },
 ): Promise<{ path: string; kind: string }> {
+  inboxFolder(o.msgId, m.name); // checked before anything is downloaded
   const parts: Uint8Array[] = [];
   let have = 0;
   for (let attempt = 1; have < m.csize; attempt++) {
     try {
       const g = (await o.request("file_get", { id: m.id })) as { download: string };
-      const res = await fetch(`${o.origin}${g.download}`, have ? { headers: { range: `bytes=${have}-` } } : {});
+      const res = await fetch(sameOrigin(o.origin, g.download), have ? { headers: { range: `bytes=${have}-` } } : {});
       if (!res.ok || !res.body) throw new Error(`download: HTTP ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
       const reader = res.body.getReader();
       for (;;) {
@@ -134,7 +135,7 @@ export async function downloadFile(
   if (!plain || plain.length !== m.size || sha(plain) !== m.sha256) throw new FileCheckError("the file could not be decrypted or was changed");
   // The receiver checks the type again: a changed sender must not get a program through.
   const { kind } = classify(m.name, plain, o.maxBytes);
-  const dir = path.join(inboxDir(), o.msgId);
+  const dir = inboxFolder(o.msgId, m.name);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   await cleanInbox(plain.length);
   let file = path.join(dir, m.name);
@@ -144,6 +145,26 @@ export async function downloadFile(
 }
 
 export class FileCheckError extends Error {}
+
+/** A path the relay gave, as a URL on the relay's own origin (never another host). */
+export function sameOrigin(origin: string, p: unknown): string {
+  if (typeof p !== "string" || !/^\/f\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(p)) throw new Error("the peerlink server gave a file link that is not valid");
+  const u = new URL(p, origin);
+  if (u.origin !== new URL(origin).origin) throw new Error("the peerlink server gave a file link for another server");
+  return u.toString();
+}
+
+/**
+ * The quarantine folder for one received file. The folder name comes from the envelope id and the
+ * file name from the signed manifest: both are checked, and the final path must stay inside the inbox.
+ */
+export function inboxFolder(msgId: string, name: string): string {
+  if (!ULID_RE.test(msgId) || safeName(name) !== name) throw new FileCheckError("the file's id or name is not safe");
+  const dir = path.join(inboxDir(), msgId);
+  const rel = path.relative(inboxDir(), path.join(dir, name)).split(path.sep);
+  if (rel.length !== 2 || rel[0] !== msgId || rel[1] !== name) throw new FileCheckError("the file's id or name is not safe");
+  return dir;
+}
 
 export const inboxDir = () => path.join(peerlinkHome(), "inbox");
 const INBOX_MAX = () => Number(process.env.PEERLINK_INBOX_MAX_BYTES ?? 500_000_000);

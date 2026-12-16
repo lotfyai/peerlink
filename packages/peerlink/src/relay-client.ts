@@ -36,17 +36,21 @@ import {
 } from "@peerlink/protocol";
 import { sign } from "@peerlink/protocol/sodium";
 import type { Identity } from "./identity.ts";
+import { relayText } from "./safety.ts";
 
 /** About 1 s at 20 bits on a laptop; every extra bit doubles the time. */
 export const MAX_POW_BITS = 24;
 
 export class RelayCallError extends Error {
+  public code: string;
   constructor(
     public status: number,
-    public code: string,
+    code: string,
     message: string,
   ) {
-    super(message);
+    // The relay chooses the code and the message: both are cleaned before anything shows them.
+    super(relayText(message));
+    this.code = /^[a-z_]{1,40}$/.test(code) ? code : "error";
   }
 }
 

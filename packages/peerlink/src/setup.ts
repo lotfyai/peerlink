@@ -20,6 +20,9 @@ import {
   codexHome,
   codexProfile,
   codexProfilePath,
+  codexHooksTrusted,
+  keepCodexState,
+  CODEX_TRUST_FIX,
   installApp,
   installLauncher,
   launcherDir,
@@ -34,7 +37,7 @@ import { step, type Step } from "./ui.ts";
 
 const run = promisify(execFile);
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.2.1";
 const PKG_NAME = "peerlink-cli";
 /**
  * Oldest Claude Code with everything peerlink relies on: plugin monitors (they wake an idle session),
@@ -110,8 +113,8 @@ export const AGENT_NAMES: Record<SetupAgent, string> = { "claude-code": "Claude 
 const READY: Record<SetupAgent, string> = {
   "claude-code": "Claude Code: ready. A new message wakes your session.",
   opencode: "OpenCode: ready. A new message wakes your session.",
-  gemini: "Gemini CLI: ready. A new message waits for your next prompt.",
-  codex: "Codex: ready. A new message wakes your session after your first prompt in it.",
+  gemini: "Gemini CLI: ready. A message arrives with your next prompt.",
+  codex: "Codex: ready. A new message wakes your session.",
 };
 
 /** What the last screen shows: one command and one sentence. */
@@ -239,7 +242,8 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
             await removeOldClaudePlugin();
           } else if (a === "opencode") {
             try {
-              await run(opencodeBin(), ["plugin", "add", `${PKG_NAME}@${VERSION}`], { timeout: 180000 });
+              // PEERLINK_OPENCODE_PLUGIN: tests install an unpublished build (file:<tarball>).
+              await run(opencodeBin(), ["plugin", "add", process.env.PEERLINK_OPENCODE_PLUGIN || `${PKG_NAME}@${VERSION}`], { timeout: 180000 });
             } catch (e) {
               const m = `${(e as { stderr?: string }).stderr ?? ""} ${(e as Error).message}`;
               if (!/already/i.test(m)) throw new SetupError("OpenCode did not accept the peerlink plugin.", `Run: opencode plugin add ${PKG_NAME}@${VERSION}`);
@@ -249,7 +253,8 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
             await fs.writeFile(opencodeCommand, OPENCODE_COMMAND);
           } else if (a === "codex") {
             await fs.mkdir(codexHome(), { recursive: true });
-            await fs.writeFile(codexProfilePath(), codexProfile(app));
+            const before = await fs.readFile(codexProfilePath(), "utf8").catch(() => null);
+            await fs.writeFile(codexProfilePath(), keepCodexState(before, codexProfile(app)));
           } else {
             try {
               await run(geminiBin(), ["extensions", "install", app, "--consent"], { timeout: 180000 });
@@ -281,13 +286,13 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
       first === "claude-code"
         ? { command: cmd, sentence: add }
         : first === "codex"
-          ? { command: launcher && launcherOnPath(launcher) ? "peerlink codex" : `${cmd} codex`, sentence: "Codex asks once to review peerlink's hooks: choose Trust all and continue. " + add }
+          ? { command: "codex --no-daemon --profile peerlink", sentence: `Once: choose "Trust all and continue" for peerlink's hooks, then type /exit. After that, always start Codex with: ${launcher && launcherOnPath(launcher) ? "peerlink codex" : `${cmd} codex`} (a plain codex session has no peerlink). ${add}` }
           : { command: first === "opencode" ? "opencode" : "gemini", sentence: add };
     const line =
       first === "claude-code"
         ? `Ready. Start Claude Code with: ${next.command}`
         : first === "codex"
-          ? `Ready. Start Codex with: ${next.command}`
+          ? `Ready. Once, let Codex trust peerlink's hooks: ${next.command} (choose "Trust all and continue", then /exit). Then always start Codex with: peerlink codex (a plain codex session has no peerlink)`
           : first === "opencode"
             ? "Ready. Start OpenCode in your project folder: opencode"
             : "Ready. Start Gemini CLI in your project folder: gemini";
@@ -311,6 +316,7 @@ export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]
     if (!v) checks.push({ name: `${AGENT_NAMES[a]} installed`, ok: false, fix: `${AGENT_NAMES[a]} is not installed. Install it, then run: npx -y ${PKG_NAME} setup` });
     else checks.push({ name: `${AGENT_NAMES[a]} ${v}`, ok: compareVersions(v, min) >= 0, fix: `${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${min} or newer). Update it, then run peerlink again.` });
   }
+  if (agents.includes("codex")) checks.push({ name: "Codex trusts peerlink's hooks", ok: codexHooksTrusted(), fix: CODEX_TRUST_FIX });
   checks.push(...(await identityChecks()));
   const app = rec?.app ?? appDir(VERSION);
   checks.push({ name: "peerlink installed", ok: existsSync(path.join(app, "dist", "cli.js")), fix: `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });

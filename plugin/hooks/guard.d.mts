@@ -24,3 +24,6 @@ export function decide(
 export function patchPaths(input: unknown): string[];
 /** A Codex patch in a guarded turn: the strictest answer for any of its files. */
 export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; level?: string; ci?: boolean }): { permissionDecision: string; permissionDecisionReason: string } | null;
+export function folderHoldsSecret(dir: string, cwd?: string): boolean;
+export function shellTouchesSecret(cmd: string, cwd?: string): boolean;
+export function isInboxPath(p: string, cwd?: string): boolean;

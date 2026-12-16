@@ -5,7 +5,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { toB64, ulid, utf8, type Envelope } from "@peerlink/protocol";
-import { seal, sodiumReady } from "@peerlink/protocol/sodium";
+import { deriveKey, seal, secretSeal, sodiumReady } from "@peerlink/protocol/sodium";
 
 let home = "";
 const events: Array<{ content: string; meta: Record<string, string> }> = [];
@@ -126,5 +126,45 @@ describe("a relay that lies", () => {
     const m = cleanMeta({ from_name: 'Eve" kind="system', session: "a<b>" });
     expect(m.from_name).not.toContain('"');
     expect(m.session).not.toMatch(/[<>]/);
+  });
+
+  it("an invite cannot give a saved contact's code to other keys (the relay or a link with its own relay)", async () => {
+    const { loadOrCreateIdentity } = await import("../src/identity.ts");
+    const { updateContacts, loadContacts, loadState } = await import("../src/store.ts");
+    const { keyFingerprint, keysFromB64, fromB64: fb } = await import("@peerlink/protocol");
+    // Carol is a saved contact with her real keys.
+    const carolHome = await fs.mkdtemp(path.join(os.tmpdir(), "pl-carol-"));
+    const malloryHome = await fs.mkdtemp(path.join(os.tmpdir(), "pl-mallory-"));
+    process.env.PEERLINK_HOME = carolHome;
+    const carol = (await loadOrCreateIdentity({ relay: "https://relay.test", displayName: "Carol" })).identity;
+    process.env.PEERLINK_HOME = malloryHome;
+    const mallory = (await loadOrCreateIdentity({ relay: "https://relay.test", displayName: "Mallory" })).identity;
+    process.env.PEERLINK_HOME = home;
+    const ck = carol.publicKeysB64;
+    await updateContacts((list) => void list.push({ name: "Carol", code: carol.code, relay: "https://relay.test", sign_pk: ck.sign_pk, box_pk: ck.box_pk, added_at: Date.now() } as never));
+    // I make an invite; "the relay" says that Carol's code accepted it, with Mallory's keys.
+    const before = app.conn;
+    app.conn = { ack: () => {}, request: async (op: string, a: Record<string, unknown>) => (op === "create_invite" ? { token: a.token, expires: Date.now() + 3_600_000 } : {}) };
+    await app.createInvite();
+    const st = await loadState();
+    const [tokenHash, inv] = Object.entries(st.invites as Record<string, { secret: string }>)[0]!;
+    const mk = mallory.publicKeysB64;
+    const fp = keyFingerprint(keysFromB64(mk));
+    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: "Carol", fp })), deriveKey(fb(inv.secret), "invite")));
+    const out = await deliver(sealed("system", "relay", { t: "system", ts: Date.now(), event: "invite_accepted", text: "", data: { token_hash: tokenHash, code: carol.code, relay: "https://relay.test", sign_pk: mk.sign_pk, box_pk: mk.box_pk, payload } }));
+    expect(out.map((e) => e.content).join("\n")).toContain("but with different keys, so peerlink did not connect them");
+    const saved = (await loadContacts()).find((c) => c.code === carol.code)!;
+    expect(saved.sign_pk).toBe(ck.sign_pk);
+    expect(saved.box_pk).toBe(ck.box_pk);
+    app.conn = before;
+    await fs.rm(carolHome, { recursive: true, force: true });
+    await fs.rm(malloryHome, { recursive: true, force: true });
+  });
+
+  it("a file link from the relay can only point to the relay itself", async () => {
+    const { sameOrigin } = await import("../src/file-transfer.ts");
+    expect(sameOrigin("https://relay.peerlink-cli.com", "/f/pl-AAAA-AAAA/abc_DEF-123")).toBe("https://relay.peerlink-cli.com/f/pl-AAAA-AAAA/abc_DEF-123");
+    for (const bad of ["@evil.example/f/x/y", "//evil.example/f/x/y", "/f/x/../../steal", "https://evil.example/f/x/y", "/f/x/y?x=1", 42])
+      expect(() => sameOrigin("https://relay.peerlink-cli.com", bad), String(bad)).toThrow();
   });
 });

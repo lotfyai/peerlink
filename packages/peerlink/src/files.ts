@@ -28,11 +28,16 @@ export interface CheckedFile {
 
 export class FileRefused extends Error {}
 
-/** Base name only: no folders, "..", control or direction-changing characters; at most 120 characters. */
+/**
+ * Base name only: no folders, "..", control or direction-changing characters, and none of the
+ * characters that mean something to a shell or to tags (< > " ' ` $ | ; & * ? : \\); at most 120.
+ * A received name is shown to the agent, so it must not be able to carry a tag.
+ */
 export function safeName(name: string): string {
   let n = name.split(/[\\/]/).pop() ?? "";
   // Control characters, and Unicode bidi overrides/isolates that can make "exe.png" look like "png.exe".
   n = n.replace(/[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩﻿]/g, "");
+  n = n.replace(/[<>"'`$|;&*?:\uFF1C\uFF1E]/g, "_");
   n = n.replace(/\.{2,}/g, ".").replace(/^[.\s]+/, "").trim();
   if (n.length > MAX_NAME) {
     const ext = path.extname(n).slice(0, 12);
@@ -240,7 +245,7 @@ export function pdfText(b: Uint8Array): string {
     let data = Buffer.from(s.slice(start, end), "latin1");
     if (/\/FlateDecode/.test(m[1]!)) {
       try {
-        data = inflateSync(data);
+        data = inflateSync(data, { maxOutputLength: 20_000_000 }); // a small "zip bomb" must not use all memory
       } catch {
         continue;
       }

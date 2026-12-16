@@ -27,11 +27,11 @@
 // Level "auto": nothing but the "always" list.
 // It fails closed: in a guarded turn, a tool call it cannot read or a crash is denied.
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { findHelper, home, out, readInput, readTaint, request, writeTaint } from "./lib.mjs";
+import { findHelper, home, isCodexHook, out, readInput, readTaint, request, writeTaint } from "./lib.mjs";
 
 const HOME = os.homedir();
 /** File systems that ignore case by default. */
@@ -100,8 +100,8 @@ function globToRe(g) {
 }
 
 /** Folders and files under the home folder that hold credentials. */
-const SECRET_DIRS = [".ssh", ".aws", ".config/gcloud", ".claude", ".gnupg", ".kube", ".docker", ".azure", ".config/gh", ".password-store", "Library/Keychains"];
-const SECRET_FILES = [".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass", ".claude.json"];
+const SECRET_DIRS = [".ssh", ".aws", ".config/gcloud", ".claude", ".gnupg", ".kube", ".docker", ".azure", ".config/gh", ".password-store", "Library/Keychains", ".wrangler", ".config/.wrangler", "Library/Preferences/.wrangler", ".terraform.d"];
+const SECRET_FILES = [".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass", ".claude.json", ".vault-token", ".cargo/credentials.toml", ".cargo/credentials", ".bash_history", ".zsh_history", ".histfile", ".python_history", ".node_repl_history", ".psql_history", ".mysql_history"];
 
 let secretRoots = null;
 function roots() {
@@ -124,7 +124,8 @@ function roots() {
 
 function secretByName(abs) {
   const base = path.basename(abs);
-  if (/^\.env/i.test(base)) return true;
+  if (/^\/proc\/[^/]+\/environ$/.test(abs)) return true; // Linux: a process's environment (tokens)
+  if (/^\.env/i.test(base) || /^\.dev\.vars/i.test(base)) return true;
   if (/\.(pem|key|p12|pfx|jks|keystore)$/i.test(base)) return true;
   if (/^id_[a-z0-9_]+$/i.test(base)) return true; // private SSH keys (id_rsa.pub does not match)
   return false;
@@ -138,17 +139,124 @@ function secretAbs(abs) {
   return userPatterns().some((g) => globToRe(g).test(abs));
 }
 
+/**
+ * Level "auto": the paths a shell command names, each checked with the folder it runs in (a cd
+ * earlier in the command counts): a secret path, or a recursive search over a folder that holds one.
+ */
+const SEARCHERS = /^(grep|egrep|fgrep|rg|ag|ack|find|tar|zip|7z|rsync|cp|scp|du)$/;
+export function shellTouchesSecret(cmd, cwd = process.cwd()) {
+  if (typeof cmd !== "string") return false;
+  let dir = cwd;
+  for (const seg of cmd.split(/&&|\|\||[;|\n]/)) {
+    const words = seg.replace(/["'`\\]/g, "").trim().split(/\s+/).filter(Boolean);
+    if (!words.length) continue;
+    const at = (w) => (w === "~" ? HOME : w.startsWith("~/") ? path.join(HOME, w.slice(2)) : w);
+    if (words[0] === "cd") {
+      dir = path.resolve(dir, at(words[1] ?? "~"));
+      continue;
+    }
+    const args = words.slice(1).filter((w) => !w.startsWith("-")).map(at);
+    for (const a of args) if (isSecretPath(a, dir) && !isInboxPath(a, dir)) return true;
+    const recursive = /^(rg|ag|ack|find|tar|zip|7z|rsync|du)$/.test(words[0]) || words.slice(1).some((w) => /^-[a-z]*[rR]|^--recursive$|^-a$/.test(w));
+    if (SEARCHERS.test(words[0]) && recursive) {
+      const folders = args.filter((a) => {
+        try {
+          return lstatSync(path.resolve(dir, a)).isDirectory();
+        } catch {
+          return false;
+        }
+      });
+      for (const f of folders.length ? folders : [dir]) if (folderHoldsSecret(f, dir)) return true;
+    }
+  }
+  return false;
+}
+
+/** A file in peerlink's quarantine folder for received files (before and after symlinks). */
+export function isInboxPath(p, cwd = process.cwd()) {
+  if (!p || typeof p !== "string") return false;
+  const inbox = [plainPath(path.join(home(), "inbox"), "/"), realPath(path.join(home(), "inbox"), "/")];
+  const a = plainPath(p, cwd);
+  const r = realPath(p, cwd);
+  const inside = (x) => inbox.some((d) => x.startsWith(d + "/") || x.startsWith(d + path.sep));
+  return inside(a) && inside(r);
+}
+
+/**
+ * Does a search over this folder reach a secret? Yes if the folder holds a secret root (the home
+ * folder, ~/.config, ...), or if a bounded walk finds a secret-named file in it. A folder too big to
+ * walk counts as yes (search a smaller folder or name the files).
+ */
+export function folderHoldsSecret(dir, cwd = process.cwd()) {
+  if (!dir || typeof dir !== "string") return false;
+  const abs = plainPath(dir, cwd);
+  const real = realPath(dir, cwd);
+  let st;
+  try {
+    st = lstatSync(real);
+  } catch {
+    return false;
+  }
+  if (!st.isDirectory()) return false;
+  const { dirs, files } = roots();
+  for (const r of [...dirs, ...files]) for (const d of [abs, real]) if (r === d || r.startsWith(d.endsWith("/") ? d : d + "/")) return true;
+  let seen = 0;
+  const stack = [real];
+  while (stack.length) {
+    const d = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(d, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (++seen > 5000) return true;
+      const full = path.join(d, e.name);
+      if (e.isDirectory()) {
+        if (e.name === "node_modules" || e.name === ".git") continue;
+        if (secretAbs(full)) return true;
+        stack.push(full);
+      } else if (secretAbs(full)) return true;
+    }
+  }
+  return false;
+}
+
 /** Is this path (file, folder or glob) a secret location? Checked before and after symlinks. */
 export function isSecretPath(p, cwd = process.cwd()) {
   if (!p || typeof p !== "string") return false;
   return secretAbs(plainPath(p, cwd)) || secretAbs(realPath(p, cwd));
 }
 
+/**
+ * A shell command as text, lower case, and the same text without quotes and backslashes, so that
+ * cat .e""nv or ~/.z''shrc is still seen. Text matching cannot see a name built at run time
+ * (for example in Python); docs/SECURITY.md says so (rule 8).
+ */
+function shellForms(text) {
+  const t = text.toLowerCase();
+  const plain = t.replace(/["'`\\]|\$(?=["'])/g, "");
+  // Also without variable expansions and [x] classes: cat .e${_}nv, cat .en[v].
+  const bare = plain.replace(/\$\{[^}]*\}|\$[a-z_][a-z0-9_]*|\$[_@*#?$!-]/g, "").replace(/\[(.)\]/g, "$1");
+  return [...new Set([t, plain, bare])];
+}
+
 /** Secret paths mentioned anywhere in a shell command or a glob (any case). */
 export function mentionsSecret(text) {
   if (!text || typeof text !== "string") return false;
-  const t = text.toLowerCase();
+  return shellForms(text).some(mentionsSecretIn);
+}
+
+function mentionsSecretIn(t) {
   if (/(^|[\s'"=/*{,])\.env/.test(t)) return true;
+  // A glob that can match .env and other dot-files (.e*, .en?, .*), and ANSI-C quoting of a dot.
+  if (/(^|[\s'"=/{,])\.(e|en|env)?[*?[]/.test(t)) return true;
+  if (/\$'[^']*\\(x2e|056|u002e)/i.test(t)) return true;
+  // Home credential folders and files named without ~/ (after cd ~, or from the home folder).
+  if (/(^|[\s'"=/])\.(ssh|aws|gnupg|kube|docker|azure|password-store|peerlink|netrc|npmrc|pypirc|git-credentials|pgpass|vault-token|cargo\/credentials|terraform\.d)(\/|\b)/.test(t)) return true;
+  if (/(^|[\s'"=/])\.config\/(gcloud|gh|\.wrangler|wrangler)\b/.test(t)) return true;
+  if (/(^|[\s'"=/*{,])\.dev\.vars\b/.test(t)) return true;
   if (/\.(pem|key|p12|pfx|jks|keystore)\b/.test(t)) return true;
   if (/(^|[\s'"/*])id_(rsa|ed25519|ecdsa|dsa)\b/.test(t)) return true;
   if (/(~|\$home|\$\{home\})\/(\.(ssh|aws|claude|peerlink|gnupg|kube|docker|azure|netrc|npmrc|pypirc|git-credentials|pgpass|password-store)|\.config\/(gcloud|gh)|library\/keychains)/.test(t)) return true;
@@ -166,16 +274,21 @@ const SHELL_STARTUP = [
 ];
 const CI_FILES = [".gitlab-ci.yml", "azure-pipelines.yml", "azure-pipelines.yaml", "jenkinsfile", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml"];
 const CI_DIRS = [".circleci", ".buildkite", ".woodpecker"];
-const LATER_DIRS = [".git", ".vscode", ".idea", ".gemini", ".opencode", ".devcontainer"];
+const LATER_DIRS = [".git", ".vscode", ".idea", ".devcontainer"];
+/** Folders of coding agents (settings, hooks, MCP servers, skills): blocked in every level. */
+const AGENT_DIRS = [".claude", ".codex", ".gemini", ".opencode", ".agents"];
+const AGENT_FILES = [".mcp.json", "opencode.json", "opencode.jsonc"];
 const LATER_FILES = [
-  "claude.md", "claude.local.md", "agents.md", "gemini.md", ".envrc", ".inputrc", "opencode.json", "opencode.jsonc", ".gitconfig",
+  "claude.md", "claude.local.md", "agents.md", "gemini.md", ".envrc", ".inputrc", ".gitconfig",
   ".gitattributes", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".tool-versions", ".nvmrc",
 ];
 
 /**
  * Files whose edits act after this turn, by how strictly they are guarded in a peer or webhook turn:
- *  - "always": blocked in every approval level: Claude Code settings, hooks, commands and agents
- *    (.claude/), .mcp.json, git hooks (.git/hooks, .git/config, .husky, .githooks), shell startup files;
+ *  - "always": blocked in every approval level: coding-agent settings, hooks, MCP servers, skills and
+ *    agents (.claude/, .codex/ and CODEX_HOME, .gemini/, .opencode/, .agents/, ~/.config/opencode,
+ *    ~/.config/gemini), .mcp.json, opencode.json, git hooks (.git/hooks, .git/config, .husky,
+ *    .githooks), shell startup files;
  *  - "ci": CI files (.github/workflows/ and other CI config): blocked in level "ask", and in level
  *    "auto" unless the hook's or contact's override allows them;
  *  - "later": other files that act later (agent instructions, editor and agent settings, other
@@ -189,17 +302,22 @@ export function persistentKind(p, cwd = process.cwd()) {
   const take = (k) => {
     if (!found || rank[k] > rank[found]) found = k;
   };
+  const codexHome = process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME).toLowerCase() : null;
   for (const abs of [plainPath(p, cwd), realPath(p, cwd)]) {
     const parts = abs.toLowerCase().split(/[\\/]+/);
     const base = parts.at(-1) ?? "";
     const dirs = parts.slice(0, -1);
-    if (dirs.includes(".claude") || base === ".claude" || base === ".mcp.json") take("always");
+    if (dirs.some((d) => AGENT_DIRS.includes(d)) || AGENT_DIRS.includes(base) || AGENT_FILES.includes(base)) take("always");
+    if (codexHome && (abs.toLowerCase() === codexHome || abs.toLowerCase().startsWith(codexHome + "/"))) take("always");
     if (dirs.includes(".husky") || dirs.includes(".githooks") || base === ".husky" || base === ".githooks") take("always");
     if (SHELL_STARTUP.includes(base)) take("always");
+    // Hooks and config under any .git folder (also .git/modules/<submodule>/hooks and /config).
+    const gi = dirs.indexOf(".git");
+    if (gi >= 0 && (dirs.slice(gi + 1).includes("hooks") || base === "config")) take("always");
     for (let i = 0; i < dirs.length; i++) {
-      if (dirs[i] === ".git" && (dirs[i + 1] === "hooks" || (i === dirs.length - 1 && base === "config"))) take("always");
       if (dirs[i] === ".github" && dirs[i + 1] === "workflows") take("ci");
-      if (dirs[i] === ".config" && ["opencode", "gemini", "git", "direnv"].includes(dirs[i + 1] ?? "")) take("later");
+      if (dirs[i] === ".config" && ["opencode", "gemini"].includes(dirs[i + 1] ?? "")) take("always");
+      if (dirs[i] === ".config" && ["git", "direnv"].includes(dirs[i + 1] ?? "")) take("later");
     }
     if (CI_FILES.includes(base) || dirs.some((d) => CI_DIRS.includes(d))) take("ci");
     if (dirs.some((d) => LATER_DIRS.includes(d)) || base === ".git" || LATER_FILES.includes(base)) take("later");
@@ -215,13 +333,25 @@ export function isPersistentPath(p, cwd = process.cwd()) {
 /** "always" or "ci" when a shell command names such a file (for level "auto", where commands run freely). */
 export function mentionsPersistent(text) {
   if (!text || typeof text !== "string") return null;
-  const t = text.toLowerCase();
+  const found = shellForms(text).map(mentionsPersistentIn);
+  return found.includes("always") ? "always" : found.includes("ci") ? "ci" : null;
+}
+
+function mentionsPersistentIn(t) {
+  const codexHome = process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME).toLowerCase() : null;
   if (
-    /(^|[\s'"=/~])\.claude(\/|\b)/.test(t) ||
+    /(^|[\s'"=/~])\.(claude|codex|gemini|opencode|agents)(\/|\b)/.test(t) ||
+    /\.config\/(opencode|gemini)\b/.test(t) ||
+    /\bopencode\.jsonc?\b/.test(t) ||
+    (codexHome !== null && t.includes(codexHome)) ||
+    /\$\{?codex_home\b/.test(t) ||
     /\.mcp\.json\b/.test(t) ||
     /\.git\/(hooks|config)\b/.test(t) ||
     /(^|[\s'"/])\.(husky|githooks)(\/|\b)/.test(t) ||
     /\bgit\s+config\b[^\n]*\bcore\.(hookspath|fsmonitor)\b/.test(t) ||
+    // Any git config write (pager, alias, sshCommand, filters run commands later); reads are fine.
+    (/\bgit\s+(-c\s+\S+\s+)*config\b/.test(t) && !/\bgit\s+(-c\s+\S+\s+)*config\s+(--get|--get-all|--get-regexp|--list|-l\b|--show-origin)/.test(t)) ||
+    /\.git\/modules\/\S*\/(hooks|config)\b/.test(t) ||
     /(^|[\s'"/~])\.(bashrc|bash_profile|bash_login|bash_logout|zshrc|zprofile|zshenv|zlogin|zlogout|profile|login|cshrc|tcshrc)\b/.test(t) ||
     /config\.fish\b/.test(t)
   )
@@ -375,8 +505,11 @@ export function decide(tool, input, from, cwd, turn = {}) {
   if (PLAIN.has(tool)) return null;
   if (READS.has(tool)) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
-    if (isSecretPath(p, cwd)) return secret;
+    // Received files (quarantine folder) are data the user asked for: they can be read.
+    if (isSecretPath(p, cwd) && !isInboxPath(p, cwd)) return secret;
     if (tool === "Grep" && (mentionsSecret(i.glob) || isSecretPath(i.glob, cwd))) return secret;
+    // A content search over a folder must not reach secret files it does not name.
+    if (tool === "Grep" && folderHoldsSecret(typeof p === "string" && p ? p : cwd, cwd)) return secret;
     if (tool === "Glob" && (mentionsSecret(i.pattern) || isSecretPath(i.pattern, cwd))) return secret;
     return null;
   }
@@ -392,6 +525,7 @@ export function decide(tool, input, from, cwd, turn = {}) {
   }
   if (tool === "Bash" || tool === "PowerShell") {
     if (mentionsSecret(i.command)) return secret;
+    if (shellTouchesSecret(i.command, cwd)) return secret;
     if (!auto) {
       if (tool === "Bash" && typeof i.command === "string" && Array.isArray(turn.allowed) && turn.allowed.includes(i.command.trim())) return null;
       return tool === "Bash" && isSafeCommand(i.command, cwd) ? null : needsUser;
@@ -426,18 +560,47 @@ export function decidePatch(input, from, cwd, turn) {
 }
 
 async function main() {
+  // Tests only: make the guard slow or make it fail, to prove the fail-closed paths.
+  if (process.env.PEERLINK_TEST_GUARD_SLOW_MS) await new Promise((r) => setTimeout(r, Number(process.env.PEERLINK_TEST_GUARD_SLOW_MS)));
+  if (process.env.PEERLINK_TEST_GUARD_THROW === "1") throw new Error("test failure");
   let taint = readTaint();
   let input;
   if (!taint) {
     // No guard file. The helper may still know of a peer message in this turn (pushed into a
     // running turn, or read with read_held); without a helper no message can arrive.
     input = await readInput();
+    // Codex: input that cannot be read is answered with a deny (Codex would let the tool run).
+    if (!input && isCodexHook()) throw new Error("unreadable hook input");
     const helper = findHelper(input?.session_id);
     if (!helper) return;
-    const r = await request(helper, { event: "TurnState" }, 400);
-    if (!r || typeof r !== "object" || r.tainted !== true) return; // not a guarded turn: normal permissions apply
-    taint = { tainted: true, from: typeof r.from === "string" && r.from ? r.from : "a peer", exposed: r.exposed === true, hook: typeof r.hook === "string" ? r.hook : null, level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true };
-    writeTaint({ ...taint, since: Date.now() });
+    const r = await request(helper, { event: "TurnState" }, 1500, "timeout");
+    // A helper that is running but does not answer in time: fail closed (it may know of a message in
+    // this turn). A helper that is gone (connection refused) cannot have received anything.
+    if (r === "timeout") taint = { tainted: true, from: "an unknown sender", exposed: true, hook: null, level: "ask", ci: false };
+    else if (!r || typeof r !== "object" || r.tainted !== true) {
+      // Not a guarded turn, but the agent opens a received file: from now on this turn is guarded.
+      const p = input?.tool_input?.file_path ?? input?.tool_input?.path ?? input?.tool_input?.notebook_path;
+      if (!(typeof input?.tool_name === "string" && READS.has(input.tool_name) && isInboxPath(p, typeof input?.cwd === "string" ? input.cwd : process.cwd()))) return;
+      taint = { tainted: true, from: "a received file", exposed: false, hook: null, level: "ask", ci: false };
+      writeTaint({ ...taint, since: Date.now() });
+      await request(helper, { event: "UntrustedRead", from: "a received file" }, 500);
+    }
+    else {
+      taint = { tainted: true, from: typeof r.from === "string" && r.from ? r.from : "a peer", exposed: r.exposed === true, hook: typeof r.hook === "string" ? r.hook : null, level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true };
+      writeTaint({ ...taint, since: Date.now() });
+    }
+  }
+  // The guard file may be older than the helper's state: a second sender in the same turn makes the
+  // level stricter and removes a webhook's allowed commands. Ask the helper when it matters.
+  if (taint.level === "auto" || typeof taint.hook === "string") {
+    input ??= await readInput();
+    const helper = findHelper(input?.session_id);
+    if (helper) {
+      const r = await request(helper, { event: "TurnState" }, 1500, "timeout");
+      if (r === "timeout") taint = { ...taint, level: "ask", hook: null, ci: false };
+      else if (r && typeof r === "object" && r.tainted === true)
+        taint = { ...taint, level: taint.level === "auto" && r.level === "auto" ? "auto" : "ask", hook: taint.hook && r.hook === taint.hook ? taint.hook : null, ci: taint.ci === true && r.ci === true };
+    }
   }
   const from = taint.from || "a peer";
   try {
@@ -454,16 +617,20 @@ async function main() {
       return;
     }
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
-    const allowed = typeof taint.hook === "string" ? hookCommands(taint.hook) : [];
+    // A webhook's allowed commands stop after any file edit in its turn: the edit could change what
+    // the command runs (a test file, a package.json script).
+    const allowed = typeof taint.hook === "string" && taint.wrote !== true ? hookCommands(taint.hook) : [];
     // Anything but a clear "auto" from the helper (or the guard file) counts as "ask".
     const turn = { exposed: taint.exposed === true, allowed, level: taint.level === "auto" ? "auto" : "ask", ci: taint.ci === true };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
     const helper = d?.permissionDecision === "deny" ? null : findHelper(input.session_id);
     if (d?.permissionDecision !== "deny" && exposes(tool === "apply_patch" ? "Write" : tool) && taint.exposed !== true) {
-      writeTaint({ ...taint, exposed: true });
+      taint = { ...taint, exposed: true };
+      writeTaint(taint);
       await request(helper, { event: "Exposed" }, 500);
     }
+    if (d?.permissionDecision !== "deny" && (WRITES.has(tool) || tool === "apply_patch") && typeof taint.hook === "string" && taint.wrote !== true) writeTaint({ ...taint, wrote: true });
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
   } catch {
     out({
@@ -489,8 +656,48 @@ function isMain() {
   }
 }
 
+/**
+ * Codex lets a tool run when a hook fails, times out or answers something it cannot read (only an
+ * explicit deny or exit code 2 blocks). So for Codex every error, bad input or slow path in this
+ * process answers with an explicit JSON deny (it works on Windows too), well before Codex's own
+ * hook timeout. A crash of the process before it can answer stays possible: then Codex's sandbox
+ * and approval policy are the boundary (docs/SECURITY.md).
+ */
+export const CODEX_GUARD_LIMIT_MS = 3000;
+let answered = false;
+function codexDeny(why) {
+  if (answered) return;
+  answered = true;
+  try {
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `peerlink guard: ${why}, so this tool call is blocked to be safe. Try it again.` } })}\n`);
+  } catch {
+    /* stdout closed: nothing else can be done */
+  }
+}
+
 if (isMain()) {
+  const codex = isCodexHook();
+  let timer = null;
+  if (codex) {
+    timer = setTimeout(() => {
+      codexDeny("the guard did not finish in time");
+      process.exit(0);
+    }, CODEX_GUARD_LIMIT_MS);
+    process.on("uncaughtException", () => {
+      codexDeny("the guard failed");
+      process.exit(0);
+    });
+    process.on("unhandledRejection", () => {
+      codexDeny("the guard failed");
+      process.exit(0);
+    });
+  }
   main()
-    .catch(() => {})
-    .finally(() => process.exit(0));
+    .catch(() => {
+      if (codex) codexDeny("the guard failed");
+    })
+    .finally(() => {
+      if (timer) clearTimeout(timer);
+      process.exit(0);
+    });
 }

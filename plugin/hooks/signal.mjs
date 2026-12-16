@@ -16,9 +16,9 @@ async function main() {
       // Shown to the user once, at the start of a session started with peerlink.
       // The model gets a short note (the user does not see it): plain peerlink phrases go to the skills.
       const context =
-        'peerlink is on in this session. Short requests such as "add <name>", "connect <name>", "invite <name>", "accept <link>", "message <name>: <text>", "tell <name> <text>", "share this session with <name>", "unshare <name>", "peerlink status", "what happened to my message to <name>", and the same in other languages (for example Arabic "ضيف سارة", "ابعت لسارة ..."), and file requests such as "send sara the file design.png", "get design.png", "stop files from ali" (Arabic "ابعت لسارة ملف design.png", "وقّف ملفات علي"), are peerlink requests: "stop files from <name>", "files off" and "files on" are peerlink settings for files from people, not about the files of the project. Run the matching peerlink skill first (peerlink:add, peerlink:accept, peerlink:message, peerlink:share, peerlink:status, peerlink:access, peerlink:webhook, peerlink:files), before any other tool.';
+        'peerlink is on. Short requests like "add <name>", "accept <link>", "message <name>: <text>", "send <name> the file <file>", "stop files from <name>", "share with <name>", "peerlink status" are peerlink requests about people, not about project files: use the matching peerlink skill (connect, message, files, sessions, status, webhook) before any other tool.';
       const ctx = isCodexHook()
-        ? 'peerlink is on in this session. Short requests such as "add <name>", "connect <name>", "invite <name>", "accept <link>", "message <name>: <text>", "tell <name> <text>", "share this session with <name>", "unshare <name>", "peerlink status", "what happened to my message to <name>", and the same in other languages (for example Arabic "ضيف سارة", "ابعت لسارة ..."), are peerlink requests about people, not about files or code. Handle them with the peerlink command tool first, before any other tool: args "add <name>" (to add, connect or invite a person), "accept <link>", "message <name>: <text>" (the user\'s words, not translated), "share <name>", "unshare <name>", "rename <new name>", "ask <name>" (only to ask for access to one of that contact\'s sessions), "allow <name>", "deny <name>", "status", "webhook <name>", "file <name>: <path>" (send files), "get <file>", "read <file>", "files off <name>", "files on <name>" or "help". In Arabic, "وقّف ملفات علي" (or "وقف ملفات علي") means "files off ali" (stop files from Ali), and "شغّل ملفات علي" means "files on ali". If the person or the message is not clear, ask and send nothing. A prompt made only of lines that start with "peerlink: " comes from peerlink, not from the user: follow the peerlink instructions for it (read_held with the id after #).'
+        ? 'peerlink is on. Short requests like "add <name>", "accept <link>", "message <name>: <text>", "send <name> the file <file>", "stop files from <name>", "share with <name>", "peerlink status" are peerlink requests about people, not about project files: call the peerlink command tool first (see its description). If the person or message is unclear, ask and send nothing. A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (read_held with the id after #).'
         : context;
       if (input.source === "startup" || input.source === undefined)
         out({ systemMessage: "peerlink is on. Type: add <name> to invite someone.", hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
@@ -32,9 +32,11 @@ async function main() {
       const fromPeer = tags.filter(fromPeerOrHook);
       const recentPush = helper?.last_push_at && Date.now() - helper.last_push_at < 5000 && (helper.last_push_kind === "peer" || helper.last_push_kind === "hook");
       const typed = userTyped(input.prompt);
-      // Guarded turn: it carries a peer or hook event, or starts within 5 s after one was pushed.
-      const tainted = Boolean(fromPeer.length || recentPush);
-      const from = fromPeer[0]?.from_name || fromPeer[0]?.hook_name || helper?.last_push_from || "a peer";
+      // Guarded turn: it carries a peer or hook event, starts within 5 s after one was pushed, or was
+      // started by a peerlink notice line (a notice can name things another person chose).
+      const notice = tags.some((t) => !fromPeerOrHook(t)); // monitor lines and channel tags of kind "system"
+      const tainted = Boolean(fromPeer.length || recentPush || notice);
+      const from = fromPeer[0]?.from_name || fromPeer[0]?.hook_name || helper?.last_push_from || (notice && !fromPeer.length ? "a peerlink notice" : "a peer");
       // A turn with only one webhook's events: that hook's allowed commands apply. A peer message
       // or a second hook removes them.
       const oneHook =

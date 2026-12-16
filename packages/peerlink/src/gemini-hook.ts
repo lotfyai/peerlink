@@ -93,14 +93,14 @@ export function findHelper(cwd: string | undefined, mine = myAncestors()): Regis
   return best?.r ?? null;
 }
 
-/** One request to the helper; its JSON answer, or null (no answer in waitMs). */
-function request(h: Registry, msg: Record<string, unknown>, waitMs = 1500): Promise<Record<string, unknown> | null> {
+/** One request to the helper; its JSON answer, or null (no answer in waitMs, or no helper); `onTimeout` for "no answer in time". */
+function request(h: Registry, msg: Record<string, unknown>, waitMs = 1500, onTimeout: Record<string, unknown> | null = null): Promise<Record<string, unknown> | null> {
   return new Promise((resolve) => {
     const c = net.connect(h.sock);
     let buf = "";
     const t = setTimeout(() => {
       c.destroy();
-      resolve(null);
+      resolve(onTimeout);
     }, waitMs);
     c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
     c.on("data", (d) => {
@@ -212,6 +212,14 @@ export function geminiGuard(
   // reply and send_message: the helper itself holds the text for the user's check once the turn
   // read files or ran commands (Gemini CLI hooks cannot show it in a question).
   const own = ownTool(mapped[0]);
+  // read_many_files: each path is checked on its own (one joined string hides a relative secret path).
+  if (tool === "read_many_files") {
+    const paths = [...((input?.paths as unknown[]) ?? []), ...((input?.include as unknown[]) ?? [])].filter((x) => typeof x === "string") as string[];
+    for (const p of paths) {
+      const d = decide("Glob", { pattern: p }, from, cwd, { allowed, level, ci }) ?? decide("Read", { file_path: p }, from, cwd, { allowed, level, ci });
+      if (d) return { decision: "deny", reason: d.permissionDecisionReason };
+    }
+  }
   const d = own === "reply" || own === "send_message" ? null : decide(mapped[0], mapped[1], from, cwd, { allowed, level, ci });
   return d ? { decision: "deny", reason: d.permissionDecisionReason } : null;
 }
@@ -254,13 +262,31 @@ async function main(): Promise<void> {
     case "AfterTool":
       return pullInto("AfterTool", "UserPromptSubmit", false);
     case "BeforeTool": {
-      const t = readTaint(h);
+      let t: { from: string; hook: string | null; level: "ask" | "auto"; ci: boolean } | null = null;
+      const file = readTaint(h);
+      if (file) {
+        t = { from: file.from, hook: file.hook, level: turnLevel(file.sources), ci: turnCiAllowed(file.sources) };
+        // The file may be older than the helper's state (a second sender): use the stricter answer.
+        if (t.level === "auto" || t.hook) {
+          const r = await request(h, { event: "TurnState" }, 1500, { tainted: true, level: "ask", hook: null, ci: false });
+          if (r && r.tainted === true) t = { ...t, level: t.level === "auto" && r.level === "auto" ? "auto" : "ask", hook: t.hook && r.hook === t.hook ? t.hook : null, ci: t.ci && r.ci === true };
+        }
+      }
+      else {
+        // No guard file: the helper may have guarded the turn itself (read_held, read <file>).
+        // A helper that is running but does not answer in time: fail closed.
+        const r = await request(h, { event: "TurnState" }, 1500, { tainted: true, from: "an unknown sender" });
+        if (r && r.tainted === true)
+          t = { from: typeof r.from === "string" && r.from ? r.from : "a peer", hook: typeof r.hook === "string" ? r.hook : null, level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true };
+      }
       if (!t) return;
       try {
         const tool = typeof input.tool_name === "string" ? input.tool_name : "";
         const ti = (input.tool_input as Record<string, unknown>) ?? {};
-        const d = geminiGuard(tool, ti, t.from, cwd, t.hook ? hookCommands(t.hook) : [], turnLevel(t.sources), turnCiAllowed(t.sources));
+        const d = geminiGuard(tool, ti, t.from, cwd, t.hook ? hookCommands(t.hook) : [], t.level, t.ci);
         if (!d && geminiExposes(tool, ti)) await request(h, { event: "Exposed" }, 500);
+        // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn.
+        if (!d && t.hook && file && (tool === "write_file" || tool === "replace")) writeTaint(h, t.from, null, file.sources);
         if (d) say(d);
       } catch {
         say({ decision: "deny", reason: `peerlink guard: this turn handles a message from ${t.from}, and the guard failed on this tool call, so it is blocked.` });

@@ -108,7 +108,15 @@ export async function loadIdentity(): Promise<Identity | null> {
   if (raw.v === 1) return migrateV1(raw);
   const { store } = await openKeyStore(raw.code, raw.keystore);
   const secrets = await store.load();
-  if (!secrets) throw new Error(`The private keys for ${raw.code} are missing from the ${raw.keystore === "os" ? "OS credential store" : "key file"}. Restore a backup with \`peerlink restore <file>\`.`);
+  if (!secrets) {
+    // Inside an agent's sandbox (for example a Codex shell command) the OS credential store is closed:
+    // the keys are not missing, peerlink only cannot read them there.
+    if (raw.keystore === "os" && (process.env.CODEX_SANDBOX || process.env.CODEX_SANDBOX_NETWORK_DISABLED))
+      throw new Error("peerlink cannot read its keys inside the Codex sandbox (the sandbox closes the system keychain). Use peerlink in Codex through its tools: start Codex with: peerlink codex");
+    throw new Error(
+      `peerlink could not read the private keys for ${raw.code} from the ${raw.keystore === "os" ? "OS credential store" : "key file"}. If this runs inside a sandbox, run it in a normal terminal. If the keys are really gone, restore a backup: peerlink restore <file>`,
+    );
+  }
   return new Identity(raw, secrets, store);
 }
 

@@ -6,7 +6,7 @@
 // so only sessions started with `peerlink` load it. Other sessions get no helper, no hooks and no
 // connection. `uninstall` removes every file, the keychain item and the identity at the server.
 import { execFile } from "node:child_process";
-import { existsSync, promises as fs } from "node:fs";
+import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -28,8 +28,8 @@ export interface AgentInfo {
 export const AGENT_LINES: Record<AgentInfo["id"], string> = {
   "claude-code": "a new message wakes your session",
   opencode: "a new message wakes your session",
-  gemini: "a new message waits for your next prompt",
-  codex: "a new message wakes your session (after your first prompt in it)",
+  gemini: "a message arrives with your next prompt",
+  codex: "a new message wakes your session",
 };
 
 const bin = (envName: string, fallback: string) => process.env[envName] || fallback;
@@ -95,6 +95,54 @@ export const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(),
 /** The Codex profile that `peerlink codex` loads (codex --profile peerlink). Other Codex sessions never load it. */
 export const codexProfilePath = () => path.join(codexHome(), "peerlink.config.toml");
 
+/** The hooks in the peerlink profile, by the event name Codex uses in its trust records. */
+export const CODEX_HOOK_EVENTS = ["session_start", "user_prompt_submit", "pre_tool_use", "stop", "session_end"];
+
+/**
+ * Has Codex trusted peerlink's hooks? Codex writes one record per hook into the profile file:
+ * [hooks.state."<profile path>:<event>:0:0"] trusted_hash = "sha256:...". Codex silently skips a hook
+ * that is not trusted, and then peerlink's guard would not run.
+ */
+export function codexHooksTrusted(profile = codexProfilePath()): boolean {
+  let text: string;
+  try {
+    text = readFileSync(profile, "utf8");
+  } catch {
+    return false;
+  }
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return CODEX_HOOK_EVENTS.every((ev) => new RegExp(`\\[hooks\\.state\\."${esc(profile)}:${ev}:0:0"\\]\\s*\\ntrusted_hash = "sha256:[0-9a-f]{64}"`).test(text));
+}
+
+/** The one fix when Codex has not trusted peerlink's hooks. */
+export const CODEX_TRUST_FIX =
+  "Codex has not trusted peerlink's hooks yet, and without them peerlink cannot guard your session. Run: codex --no-daemon --profile peerlink, choose \"Trust all and continue\", type /exit, then start again with: peerlink codex";
+
+/**
+ * Keep Codex's own records (hook trust, folder trust, its [tui] settings) when setup writes the profile
+ * again. If peerlink's hooks changed, their old trust records are dropped: Codex must ask again, and
+ * "a trust record exists" keeps meaning "the user trusted these exact hooks" (codexHooksTrusted).
+ */
+export function keepCodexState(oldProfile: string | null, fresh: string): string {
+  if (!oldProfile) return fresh;
+  const i = oldProfile.indexOf("\n[hooks.state]");
+  if (i < 0) return fresh;
+  const j = fresh.indexOf("\n[hooks.state]");
+  const sameHooks = oldProfile.slice(0, i).trimEnd() === (j < 0 ? fresh : fresh.slice(0, j)).trimEnd();
+  let tail = oldProfile.slice(i);
+  if (!sameHooks) {
+    // Drop every [hooks.state...] table with its lines; keep the other tables Codex wrote.
+    const out: string[] = [];
+    let skip = false;
+    for (const line of tail.split("\n")) {
+      if (/^\[/.test(line)) skip = /^\[hooks\.state[\].]/.test(line);
+      if (!skip) out.push(line);
+    }
+    tail = `\n${out.join("\n").replace(/^\n+/, "")}`;
+  }
+  return `${(j < 0 ? fresh : fresh.slice(0, j)).trimEnd()}\n${tail}`;
+}
+
 /** A command found on PATH, as an absolute path (or the name itself). */
 export function whichBin(name: string): string {
   if (path.isAbsolute(name)) return name;
@@ -117,9 +165,11 @@ export function codexProfile(app: string): string {
   if (process.env.PEERLINK_HOME) env.PEERLINK_HOME = process.env.PEERLINK_HOME;
   const envToml = Object.entries(env).map(([k, v]) => `${k} = ${t(v)}`).join(", ");
   const sh = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-  const hookEnv = process.env.PEERLINK_HOME ? `/usr/bin/env PEERLINK_HOME=${sh(process.env.PEERLINK_HOME)} ` : "";
+  // The guard protects the Codex folder by its path, so the hooks get CODEX_HOME too.
+  const hookEnv = `/usr/bin/env ${process.env.PEERLINK_HOME ? `PEERLINK_HOME=${sh(process.env.PEERLINK_HOME)} ` : ""}CODEX_HOME=${sh(codexHome())} `;
+  // Codex allows at most 3 seconds for SessionEnd (it warns and clamps a longer value).
   const hook = (event: string, script = "signal.mjs", arg = event) =>
-    `[[hooks.${event}]]\n[[hooks.${event}.hooks]]\ntype = "command"\ncommand = ${t(`${hookEnv}${sh(node)} ${sh(path.join(app, "claude-plugin", "hooks", script))}${arg ? ` ${arg}` : ""} --codex`)}\n`;
+    `[[hooks.${event}]]\n[[hooks.${event}.hooks]]\ntype = "command"\ncommand = ${t(`${hookEnv}${sh(node)} ${sh(path.join(app, "claude-plugin", "hooks", script))}${arg ? ` ${arg}` : ""} --codex`)}\ntimeout = ${event === "SessionEnd" ? 3 : 10}\n`;
   return [
     "# peerlink for Codex (written by \"peerlink setup\"). Only sessions started with \"peerlink codex\" load it.",
     "",
@@ -243,14 +293,17 @@ export async function launcherDir(): Promise<string> {
 
 export const launcherOnPath = (file: string): boolean => onPath(path.dirname(file));
 
-const CLI_COMMANDS = ["setup", "doctor", "status", "invite", "level", "uninstall", "backup", "restore", "whoami", "stats", "version", "help", "--help", "-h", "init", "serve", "status-line"];
+const CLI_COMMANDS = ["setup", "doctor", "codex-check", "status", "invite", "level", "uninstall", "backup", "restore", "whoami", "stats", "version", "help", "--help", "-h", "init", "serve", "status-line"];
 
 export function launcherScript(app: string, first: "claude-code" | "codex" = "claude-code"): string {
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
   const home = process.env.PEERLINK_HOME ? `export PEERLINK_HOME=${q(process.env.PEERLINK_HOME)}\n` : "";
   const claude = `exec ${q(whichBin(claudeBin()))} --plugin-dir "$APP/claude-plugin" --settings "$APP/claude-settings.json" "$@"`;
   // --no-daemon: a profile needs Codex's embedded mode; saying so avoids Codex's warning about it.
-  const codex = `exec ${q(whichBin(codexBin()))} --no-daemon --profile peerlink "$@"`;
+  // Codex: first check that Codex trusts peerlink's hooks (an untrusted hook is skipped silently).
+  const codex = `${q(process.execPath)} "$APP/dist/cli.js" codex-check || exit 1; exec ${q(whichBin(codexBin()))} --no-daemon --profile peerlink "$@"`;
+  // The trust check first (its fix is the useful answer), then the terminal check, then Codex.
+  const codexStart = codex.replace(" || exit 1; exec ", " || exit 1; tty_or_stop; exec ");
   return `#!/bin/sh
 # peerlink: start your coding agent with peerlink (installed by "peerlink setup"), for that session only.
 #   peerlink           ${first === "codex" ? "Codex" : "Claude Code"}; extra arguments go to it
@@ -258,12 +311,19 @@ export function launcherScript(app: string, first: "claude-code" | "codex" = "cl
 #   peerlink <${CLI_COMMANDS.slice(0, 6).join("|")}|...>   the peerlink command line
 ${home}export PEERLINK_LAUNCHER=1
 APP=${q(app)}
+# A coding session needs a terminal: another program (for example an agent's shell) gets a short answer.
+tty_or_stop() {
+  if [ ! -t 0 ] || [ ! -t 1 ]; then
+    echo "peerlink starts a coding session, so it needs a terminal. In a session, ask in plain words (add <name>, message <name>: <text>). Terminal commands: peerlink help" >&2
+    exit 2
+  fi
+}
 case "$1" in
   ${CLI_COMMANDS.join("|")}) exec ${q(process.execPath)} "$APP/dist/cli.js" "$@" ;;
-  claude) shift; ${claude} ;;
-  codex) shift; ${codex} ;;
+  claude) shift; tty_or_stop; ${claude} ;;
+  codex) shift; ${codexStart} ;;
 esac
-${first === "codex" ? codex : claude}
+${first === "codex" ? codexStart : `tty_or_stop; ${claude}`}
 `;
 }
 

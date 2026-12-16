@@ -94,7 +94,7 @@ export function guardDecision(
   const auto = level === "auto";
   const always = {
     effect: "deny" as const,
-    message: `peerlink guard: this turn handles a message from ${from}, so changes to coding-agent settings, hooks, commands and agents (.claude/, .opencode/, .gemini/), .mcp.json, git hooks and shell startup files are blocked in every approval level. If the user really wants this, they must ask for it in their own turn.`,
+    message: `peerlink guard: this turn handles a message from ${from}, so changes to coding-agent settings, hooks, commands and agents (.claude/, .codex/, .opencode/, .gemini/, .agents/, opencode.json), .mcp.json, git hooks and shell startup files are blocked in every approval level. If the user really wants this, they must ask for it in their own turn.`,
   };
   const ci = {
     effect: "deny" as const,
@@ -213,6 +213,8 @@ export async function setup(ctx: OcContext): Promise<() => void> {
 
   const known = new Set<string>();
   const busy = new Set<string>();
+  /** Sessions whose guarded turn already edited a file (no webhook commands after that). */
+  const wrote = new Set<string>();
   let lastSession: string | null = null;
   /** Session -> who the turn's message came from (the guard is on while set). */
   const taint = new Map<string, string>();
@@ -264,6 +266,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         const src: Source = kind === "hook" && hook ? { kind: "hook", name: hook } : kind === "peer" && m.meta.from_code ? { kind: "peer", code: m.meta.from_code } : { kind: "unknown" };
         if (!taint.has(sid)) {
           exposed.delete(sid);
+          wrote.delete(sid);
           hookOf.set(sid, hook);
           sourcesOf.set(sid, [src]);
         } else {
@@ -303,8 +306,24 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         buf = buf.slice(i + 1);
         if (line === "ok") continue;
         try {
-          const m = JSON.parse(line) as { type?: string; id: string; text: string; meta: Record<string, string> };
+          const m = JSON.parse(line) as { type?: string; id: string; text: string; meta: Record<string, string>; from?: string; hook?: string | null };
           if (m.type === "inject") void onInject(m);
+          else if (m.type === "taint") {
+            // The helper guarded the turn (the agent read a held message or a received file).
+            const sid = lastSession ?? [...known][0];
+            if (sid) {
+              if (!taint.has(sid)) {
+                exposed.delete(sid);
+                hookOf.set(sid, m.hook ?? null);
+                sourcesOf.set(sid, [{ kind: "unknown" }]);
+              } else {
+                // A second sender in the same turn: the strictest level, no webhook commands.
+                if (hookOf.get(sid) !== (m.hook ?? null)) hookOf.set(sid, null);
+                sourcesOf.set(sid, [...(sourcesOf.get(sid) ?? []), { kind: "unknown" }]);
+              }
+              taint.set(sid, typeof m.from === "string" && m.from ? m.from : "a peer");
+            }
+          }
         } catch {
           /* ignore */
         }
@@ -388,6 +407,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     typed.add(e.sessionID);
     lastSession = e.sessionID;
     if (!busy.has(e.sessionID)) {
+      wrote.delete(e.sessionID);
       taint.delete(e.sessionID);
       exposed.delete(e.sessionID);
       hookOf.delete(e.sessionID);
@@ -405,7 +425,9 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     const hook = owner ? hookOf.get(owner) : null;
     const approval = readApproval(home);
     const level = owner ? turnLevel(sourcesOf.get(owner) ?? [], approval, readContactList(home)) : "ask";
-    const d = guardDecision(e.action, e.resources, from, dir, hook ? hookCommands(hook, home) : [], level, owner ? turnCiAllowed(sourcesOf.get(owner) ?? [], approval) : false);
+    const d = guardDecision(e.action, e.resources, from, dir, hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : [], level, owner ? turnCiAllowed(sourcesOf.get(owner) ?? [], approval) : false);
+    // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn.
+    if (d?.effect !== "deny" && e.action === "edit" && owner) wrote.add(owner);
     if (d?.effect !== "deny" && exposesAction(e.action) && !exposed.has(e.sessionID)) {
       exposed.add(e.sessionID);
       send({ event: "Exposed" });

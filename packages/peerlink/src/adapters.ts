@@ -59,7 +59,7 @@ export const ADAPTERS: Record<AgentKind, AdapterInfo> = {
     tier: 1,
     capabilities: { officialInject: true, wakesIdle: true, midTurn: false, hasGuard: true, statusHooks: true },
     limits: [
-      "A Codex session can be woken only after your first prompt in it (Codex creates the session then); a message that comes before waits for that prompt.",
+      "A session becomes reachable only after the user acts in it (rule 2): a message to a Codex session that has had no prompt yet waits, and the sender's timeline says so.",
       "A message that arrives while Codex works is handled after that turn ends.",
     ],
   },
@@ -69,7 +69,7 @@ export const ADAPTERS: Record<AgentKind, AdapterInfo> = {
     tier: 2,
     capabilities: { officialInject: false, wakesIdle: false, midTurn: true, hasGuard: true, statusHooks: true },
     limits: [
-      "An idle Gemini CLI session does not wake up: a new message waits for your next prompt, or for the next tool call of a running turn.",
+      "A message arrives with your next prompt (or after a tool call of a running turn): Gemini CLI has no way to add a message to an idle session.",
       "Gemini CLI hooks cannot ask you a question: in a turn that handles a peer message, the guard blocks outbound commands, web access and other MCP tools, and the model must ask you first.",
     ],
   },

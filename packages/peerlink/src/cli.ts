@@ -269,6 +269,8 @@ async function level(args: string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const [cmd = "serve", ...rest] = process.argv.slice(2);
+  // "peerlink <command> --help" shows the help and runs nothing (setup changes this computer).
+  if (rest.includes("--help") || rest.includes("-h")) return usage();
   switch (cmd) {
     case "serve":
       return serve();
@@ -278,6 +280,15 @@ async function main(): Promise<void> {
       return runSetup(rest);
     case "doctor":
       return runDoctor(rest);
+    case "codex-check": {
+      // Used by "peerlink codex" before Codex starts.
+      const { codexHooksTrusted, CODEX_TRUST_FIX } = await import("./install.ts");
+      if (!codexHooksTrusted()) {
+        process.stderr.write(`${CODEX_TRUST_FIX}\n`);
+        process.exitCode = 1;
+      }
+      return;
+    }
     case "uninstall":
       return runUninstall(rest);
     case "invite":

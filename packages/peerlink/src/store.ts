@@ -156,6 +156,7 @@ export interface StateFile {
 /** What happened to a sent message, in order. "done" means the turn ended, not that the task worked. */
 export type TimelineState =
   | "sent"
+  | "waiting_open"
   | "delivered"
   | "queued"
   | "started"

@@ -45,7 +45,33 @@ export class Peer {
     return this.transport.pid;
   }
 
+  /**
+   * Actions that work only in a turn the user typed (rule 14). Before them the test plays the user's
+   * prompt, as a real session would have one; the rule tests turn this off (userTurns = false).
+   */
+  userTurns = true;
+  static readonly USER_ACTIONS = new Set(["command", "create_invite", "accept_invite", "save_contact", "accept_request", "create_hook", "rotate_hook", "revoke_hook", "rename_contact", "block", "set_status_sharing", "rotate_keys"]);
+
   async call(name: string, args: Record<string, unknown> = {}): Promise<{ data: any; isError: boolean; text: string }> {
+    // Only when a message guards the current turn: that turn ends, the user types, the action runs,
+    // and the user's turn ends (as in a real session).
+    let played = false;
+    if (this.userTurns && Peer.USER_ACTIONS.has(name)) {
+      const t = await this.signal({ event: "TurnState" }).catch(() => null);
+      if (t?.tainted === true || t?.notice === true) {
+        await this.signal({ event: "Stop" }).catch(() => null);
+        await this.userSays().catch(() => {});
+        played = true;
+      }
+    }
+    try {
+      return await this.callRaw(name, args);
+    } finally {
+      if (played) await this.signal({ event: "Stop" }).catch(() => null);
+    }
+  }
+
+  private async callRaw(name: string, args: Record<string, unknown>): Promise<{ data: any; isError: boolean; text: string }> {
     const r = (await this.client.callTool({ name, arguments: args })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
     // The first item is the result; later items are one-line hints (contact requests, self-check).
     const text = r.content.map((c) => c.text).join("\n");
@@ -99,6 +125,39 @@ export class Peer {
     });
   }
 
+  /** Send any hook signal to this helper (as Claude Code's or Codex's hooks do); returns its answer. */
+  async signal(msg: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    const file = path.join(this.home, "run", `h-${this.pid}.json`);
+    for (let i = 0; i < 100; i++) {
+      if (await fs.access(file).then(() => true, () => false)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const reg = JSON.parse(await fs.readFile(file, "utf8")) as { sock: string };
+    return new Promise((resolve, reject) => {
+      const c = net.connect(reg.sock);
+      let buf = "";
+      c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
+      c.on("data", (d) => {
+        buf += d.toString();
+        if (buf.includes("\n")) {
+          c.end();
+          try {
+            resolve(JSON.parse(buf.split("\n")[0]!) as Record<string, unknown>);
+          } catch {
+            resolve(null);
+          }
+        }
+      });
+      c.on("end", () => resolve(null));
+      c.on("error", reject);
+    });
+  }
+
+  /** A turn that a peer message started (not typed by the user): the guard is on for the rest of it. */
+  async peerTurn(from = "a peer"): Promise<void> {
+    await this.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from, msg_ids: [] });
+  }
+
   /** The contact_id of the one contact the words name exactly (as the agent does with find_contact). */
   async contactId(words: string): Promise<string> {
     if (/^pl-/i.test(words)) return words;
@@ -148,5 +207,7 @@ export async function startPeer(home: string, session: string, extraEnv: Record<
   });
   await client.connect(transport);
   if (opts.waitOnline !== false) await peer.waitOnline();
+  // As Claude Code does: the SessionStart hook reaches the helper when the session starts.
+  if (opts.waitOnline !== false) await peer.signal({ event: "SessionStart", source: "startup" }).catch(() => null);
   return peer;
 }

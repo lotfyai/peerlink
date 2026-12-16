@@ -304,7 +304,7 @@ describe("Gemini CLI link (tier 2)", () => {
     console.log(`[gemini hook timing] AfterTool ${after.ms.toFixed(0)} ms, BeforeAgent ${before.ms.toFixed(0)} ms`);
     const doc = await dave.p.call("doctor");
     expect(doc.data.tier).toBe(2);
-    expect(String(doc.data.does_not_work)).toContain("does not wake up");
+    expect(String(doc.data.does_not_work)).toContain("A message arrives with your next prompt");
   });
 });
 

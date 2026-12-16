@@ -122,8 +122,14 @@ export function runDir(): string {
 export function socketPath(pid = process.pid): string {
   if (process.platform === "win32") return `\\\\.\\pipe\\peerlink-${createHash("sha256").update(peerlinkHome()).digest("hex").slice(0, 8)}-${pid}`;
   const p = path.join(runDir(), `h-${pid}.sock`);
-  // Unix socket paths are limited to about 104 bytes.
-  return p.length < 100 ? p : path.join(os.tmpdir(), `pl-${createHash("sha256").update(peerlinkHome()).digest("hex").slice(0, 8)}-${pid}.sock`);
+  // Unix socket paths are limited to about 104 bytes: then a private folder (0700) in the temp folder.
+  return p.length < 100 ? p : path.join(privateSockDir(), `h-${pid}.sock`);
+}
+
+/** A folder only this OS user can open, for sockets whose normal path is too long. */
+export function privateSockDir(): string {
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  return path.join(os.tmpdir(), `peerlink-${uid}-${createHash("sha256").update(peerlinkHome()).digest("hex").slice(0, 8)}`);
 }
 
 function alive(pid: number): boolean {
@@ -152,6 +158,12 @@ export class HookBridge {
 
   get isAttached(): boolean {
     return this.attached !== null && !this.attached.destroyed;
+  }
+
+  /** Tell the attached plugin (OpenCode) that the helper guarded the current turn (read_held, read <file>). */
+  tellTaint(from: string, hook: string | null): void {
+    const c = this.attached;
+    if (c && !c.destroyed) c.write(`${JSON.stringify({ type: "taint", from, hook })}\n`);
   }
 
   /** Give one event to the attached plugin. Not attached, or no answer in 5 s: ok=false. */
@@ -238,12 +250,26 @@ export class HookBridge {
     await fs.mkdir(runDir(), { recursive: true, mode: 0o700 });
     await this.cleanStale();
     const sock = socketPath();
+    if (process.platform !== "win32" && path.dirname(sock) !== runDir()) {
+      // The temp folder is shared: the socket's folder must be ours and closed to others.
+      const dir = path.dirname(sock);
+      await fs.mkdir(dir, { mode: 0o700 }).catch(() => {});
+      const st = await fs.lstat(dir);
+      if (!st.isDirectory() || st.isSymbolicLink() || (typeof process.getuid === "function" && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0)
+        throw new Error(`${dir} is not a private folder of this user; peerlink will not put its socket there`);
+    }
     await fs.unlink(sock).catch(() => {});
     this.server = net.createServer((c) => this.handle(c));
-    await new Promise<void>((resolve, reject) => {
-      this.server!.once("error", reject);
-      this.server!.listen(sock, () => resolve());
-    });
+    // The socket is created with no access for others (umask), then set to 0600.
+    const oldMask = process.platform === "win32" ? null : process.umask(0o077);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        this.server!.once("error", reject);
+        this.server!.listen(sock, () => resolve());
+      });
+    } finally {
+      if (oldMask !== null) process.umask(oldMask);
+    }
     if (process.platform !== "win32") await fs.chmod(sock, 0o600).catch(() => {});
     this.server.unref();
     this.reg = {

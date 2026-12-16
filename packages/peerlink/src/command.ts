@@ -45,6 +45,7 @@ export const COMMAND_HELP = [
 /** Plain words for a message timeline state. */
 export const STATE_WORDS: Record<string, string> = {
   sent: "sent",
+  waiting_open: "waiting for the session to open",
   delivered: "delivered",
   queued: "waiting: that session is closed or busy",
   started: "being read",
@@ -97,6 +98,16 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) return { say: COMMAND_HELP };
   let first = words[0]!.toLowerCase();
   let rest1 = words.slice(1).join(" ");
+  // Rule 14: actions that change who can reach the user, or what leaves this computer, run only in a
+  // turn the user typed, never in a turn that a message, a file or a webhook started.
+  const gated: Record<string, string> = { add: "add", invite: "add", connect: "add", accept: "accept", share: "share", allow: "allow", deny: "deny", rename: "rename", name: "rename", ask: "ask", webhook: "webhook" };
+  if (gated[first] && !(first === "name" && !rest1)) app.assertUserTurn(gated[first]!);
+  if (first === "files" && /^on\b/i.test(rest1)) app.assertUserTurn("files on");
+  if (first === "file" || first === "files-send" || (first === "send" && /\bfiles?\b/i.test(rest1.split(":")[0] ?? ""))) app.assertUserTurn("sending a file");
+  // The user's answer to peerlink's one open question ("Send it? (yes or no)"). confirm_send's checks apply.
+  if (/^(yes|y|ok|send it|yes please)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(true);
+  if (/^(no|n|cancel|don'?t)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(false);
+  if (first === "confirm" && /^[A-Za-z0-9_-]{4,40}$/.test(rest1)) return app.confirmSend(rest1);
   // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
   if (first === "peerlink" && words.length >= 2) return runCommand(app, rest1);
   if (first === "share" && /^with\s+/i.test(rest1)) rest1 = rest1.replace(/^with\s+/i, "");
@@ -221,9 +232,10 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     };
   }
   if (!contactId) {
+    // Never an invite from a single unknown word: an invite needs the words "add", "invite" or "connect".
     const shown = capital(name);
     if (rest) return { say: `${shown} is not a contact yet, so nothing was sent. To invite ${shown}, type: add ${name}` };
-    return invite(app, name);
+    return { say: `${shown} is not a contact. To invite ${shown}, type: add ${name}` };
   }
   if (!rest) return { ask: `What should I send to ${name}?`, contact_id: contactId, next: `Then call the command tool with: ${name} <message>` };
   return app.sendMessage(contactId, name, rest, null, {});

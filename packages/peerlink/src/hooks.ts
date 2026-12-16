@@ -97,6 +97,7 @@ export async function createHook(
   app: PeerApp,
   a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[] },
 ): Promise<Record<string, unknown>> {
+  app.assertUserTurn("making a webhook");
   const conn = app.conn;
   if (!conn || !app.identity.relay) throw new UserError("peerlink is not set up yet. Run `npx -y peerlink-cli setup`.");
   const provider: Provider = a.provider ?? "github";
@@ -175,6 +176,7 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
 }
 
 export async function revokeHook(app: PeerApp, name: string): Promise<Record<string, unknown>> {
+  app.assertUserTurn("turning a webhook off");
   if (!app.conn) throw new UserError("peerlink is not set up yet.");
   await app.conn.request("revoke_hook", { name });
   const local = await loadLocal();
@@ -195,6 +197,7 @@ export async function revokeHook(app: PeerApp, name: string): Promise<Record<str
 }
 
 export async function rotateHook(app: PeerApp, name: string): Promise<Record<string, unknown>> {
+  app.assertUserTurn("making a new webhook URL");
   if (!app.conn) throw new UserError("peerlink is not set up yet.");
   const r = (await app.conn.request("rotate_hook", { name })) as { url_path: string; old_url_valid_until: number };
   const url = `${originOf(app.identity.relay!)}${r.url_path}`;
