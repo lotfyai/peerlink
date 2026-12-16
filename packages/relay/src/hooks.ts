@@ -371,6 +371,11 @@ export function summarizePayload(
   let obj: J | null = null;
   if (event?.startsWith("github:") && parsed && typeof parsed === "object") obj = summarizeGithub(event.slice(7), parsed as J, o);
   else if (event?.startsWith("stripe:") && parsed && typeof parsed === "object") obj = summarizeStripe(parsed as J, o);
+  else if (event?.startsWith("github:")) {
+    // A GitHub event whose payload cannot be read: never the raw body (anyone who can open an issue writes in it).
+    obj = quarantine({ event: event.slice(7) });
+    obj.note = "the payload could not be read, so nothing from it is shown";
+  }
   if (obj) {
     const s = JSON.stringify(obj, null, 1);
     if (utf8(s).length <= maxBytes) return { summary: s, truncated: false };
@@ -389,6 +394,23 @@ export function tryParseJson(body: Uint8Array): unknown {
   if (body.length === 0 || body.length > 1024 * 1024) return null;
   try {
     return JSON.parse(fromUtf8(body));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The parsed payload of a hook body. GitHub can send its webhooks as a form (content type
+ * application/x-www-form-urlencoded): then the JSON is in the `payload` field, and it goes
+ * through the same field filter as a JSON body.
+ */
+export function parseHookBody(headers: HookHeaders, body: Uint8Array): unknown {
+  const type = (headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+  if (type !== "application/x-www-form-urlencoded" || !headers["x-github-event"]) return tryParseJson(body);
+  if (body.length === 0 || body.length > 1024 * 1024) return null;
+  try {
+    const payload = new URLSearchParams(fromUtf8(body)).get("payload");
+    return payload === null ? null : (JSON.parse(payload) as unknown);
   } catch {
     return null;
   }

@@ -41,8 +41,8 @@ import {
   hmacTimestampHeader,
   visibleDeliveryId,
   eventType,
+  parseHookBody,
   summarizePayload,
-  tryParseJson,
   verifyHookSignature,
   type HookHeaders,
   type SigningKind,
@@ -528,7 +528,10 @@ export class MailboxBase extends DurableObject<Env> {
     att.nonce = "";
     ws.serializeAttachment(att);
 
-    const lastSeq = typeof f.last_seq === "number" && Number.isInteger(f.last_seq) ? f.last_seq : 0;
+    const saved = typeof f.last_seq === "number" && Number.isInteger(f.last_seq) ? f.last_seq : 0;
+    // Higher than any seq this mailbox ever gave out: it comes from other relay data (a reset relay, a new
+    // relay, a restored client) and says nothing about what this session saw. Deliver everything waiting.
+    const lastSeq = saved > this.maxIssuedSeq() ? 0 : saved;
     this.purgeExpired();
     if (lastSeq > 0) this.sql.exec("DELETE FROM envelopes WHERE session = ? AND seq <= ?", att.session, lastSeq);
     const live = this.sockets();
@@ -565,6 +568,11 @@ export class MailboxBase extends DurableObject<Env> {
     );
     this.pushPending(ws, att);
     await this.onSessionOnline(ws, att);
+  }
+
+  /** Highest envelope seq ever given out here (AUTOINCREMENT keeps it in sqlite_sequence, also after deletes). */
+  private maxIssuedSeq(): number {
+    return this.sql.exec<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'envelopes'").toArray()[0]?.seq ?? 0;
   }
 
   /** Send every stored envelope meant for this socket. */
@@ -1122,7 +1130,7 @@ export class MailboxBase extends DurableObject<Env> {
 
     // A repeat (a provider retry, or a replay of a captured request) is answered before any limit
     // counts it, and is never delivered twice.
-    const parsed = tryParseJson(bytes);
+    const parsed = parseHookBody(headers, bytes);
     const keys = (await dedupeKeys(row.signing as SigningKind, headers, parsed, bytes, row.ts_header)).map((x) => ({ k: `${row.name}:${x.k}`, ttlMs: x.ttlMs }));
     this.sql.exec("DELETE FROM hook_dedupe WHERE exp < ?", now);
     for (const x of keys) {
@@ -1354,7 +1362,7 @@ export class MailboxBase extends DurableObject<Env> {
     };
 
     const o = { ...opts, noNewRequests: reqOut >= this.limits.requestsPerSenderDay };
-    let result: DeliverResult;
+    let result: DeliverResult & { accepted?: true };
     try {
       if (env.to === me.code) result = await this.deliver(env, o);
       else result = await this.env.MAILBOX.getByName(env.to).deliver(env, o);
@@ -1362,6 +1370,9 @@ export class MailboxBase extends DurableObject<Env> {
       release(true);
       throw e;
     }
+    // Between Mailboxes only: the client never learns it (a blocked sender must not learn that it is blocked).
+    const accepted = result.accepted === true;
+    delete result.accepted;
     // The new-request slot counts only when a new request was made.
     if (result.status !== "request_sent" && reqOut < this.limits.requestsPerSenderDay) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
 
@@ -1369,8 +1380,9 @@ export class MailboxBase extends DurableObject<Env> {
     if (result.status === "needs_session_choice") release(false);
     else {
       this.sql.exec("DELETE FROM counters WHERE exp < ?", now);
-      // Replies from someone you write to must not land in "requests".
-      if (env.to !== me.code && this.contactCount() < this.limits.maxContacts) this.sql.exec("INSERT OR IGNORE INTO contacts (code, state, ts) VALUES (?, 'allowed', ?)", env.to, now);
+      // Replies from someone you write to must not land in "requests", but only from a code that accepted
+      // you: a message to a stranger (a mistyped code) is a contact request and makes nobody a contact.
+      if (accepted && env.to !== me.code && this.contactCount() < this.limits.maxContacts) this.sql.exec("INSERT OR IGNORE INTO contacts (code, state, ts) VALUES (?, 'allowed', ?)", env.to, now);
     }
     await this.afterSend(env, result, opts);
     return result;
@@ -1411,8 +1423,8 @@ export class MailboxBase extends DurableObject<Env> {
   /** Extension point (presence, receipts). */
   protected async afterSend(_env: Envelope, _result: DeliverResult, _opts: DeliverOpts): Promise<void> {}
 
-  /** RPC from the sender's Mailbox. */
-  async deliver(env: Envelope, opts: DeliverOpts = {}): Promise<DeliverResult> {
+  /** RPC from the sender's Mailbox. `accepted`: this code accepted the sender (for the sender's Mailbox only). */
+  async deliver(env: Envelope, opts: DeliverOpts = {}): Promise<DeliverResult & { accepted?: true }> {
     this.req();
     const me = this.requireKeys();
     if (env.to !== me.code) throw new RelayError(400, "bad_request", "wrong mailbox");
@@ -1421,7 +1433,7 @@ export class MailboxBase extends DurableObject<Env> {
     if (state === "blocked") return { status: "queued", id: env.id, session: env.session };
     if (state === null) return this.storeRequest(env, opts);
     if (this.queuedCount() >= this.limits.maxQueued) throw new RelayError(429, "rate_limited", "the recipient's mailbox is full");
-    return this.route(env, opts);
+    return { ...this.route(env, opts), accepted: true };
   }
 
   /** Pick the target session and store + push. */

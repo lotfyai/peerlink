@@ -180,6 +180,27 @@ describe("delivery", () => {
     ac.close();
   });
 
+  it("a saved last_seq above every seq this relay gave out (relay reset, new relay, restored client) deletes nothing and delivers all", async () => {
+    const { a, b } = await pair();
+    const b0 = await connect(b, "other");
+    await b0.req("allow", { code: a.code });
+    b0.close();
+    await sleep(20);
+    const ac = await connect(a, "main");
+    const ids: string[] = [];
+    for (const text of ["one", "two"]) {
+      const r = await ac.req("send", { env: peerEnvelope(a, b, text, "work") });
+      expect((r.data as { status: string }).status).toBe("queued");
+      ids.push((r.data as { id: string }).id);
+    }
+    const bc = await connect(b, "work", { lastSeq: 1_000_000 });
+    const got = [await bc.next((x) => x.t === "env"), await bc.next((x) => x.t === "env")].map((f) => (f.env as { id: string }).id);
+    expect(got).toEqual(ids);
+    expect(await count(b.code, "envelopes")).toBe(2);
+    bc.close();
+    ac.close();
+  });
+
   it("a control message (session x-control) reaches every live session, and no list goes back", async () => {
     const { a, b } = await pair();
     const b1 = await connect(b, "api");
@@ -268,6 +289,36 @@ describe("delivery", () => {
     expect(await count(b.code, "envelopes")).toBe(0);
     bc.close();
     ac.close();
+  });
+
+  it("a message to a code that has not accepted me (a mistyped code) makes nobody a contact; a code that accepted me does", async () => {
+    const { a, b } = await pair();
+    const bc = await connect(b, "work");
+    const ac = await connect(a, "main");
+    const status = (r: Frame) => (r.data as { status: string }).status;
+    expect(status(await ac.req("send", { env: peerEnvelope(a, b, "meant for someone else") }))).toBe("request_sent");
+    expect(await count(a.code, "contacts")).toBe(0);
+    expect(await count(b.code, "contacts")).toBe(0);
+    // The stranger writes back: a contact request, never a message in my sessions.
+    expect(status(await bc.req("send", { env: peerEnvelope(b, a, "who are you?") }))).toBe("request_sent");
+    await sleep(50);
+    expect(ac.frames.filter((f) => f.t === "env")).toHaveLength(0);
+    expect(await count(a.code, "contacts")).toBe(0);
+    // A code that blocked me has not accepted me either, and the answer still does not say so.
+    const c = newClient();
+    await register(c);
+    const cc = await connect(c, "x");
+    await cc.req("block", { code: a.code });
+    const toC = await ac.req("send", { env: peerEnvelope(a, c, "hi") });
+    expect(toC.data).toEqual({ status: "queued", id: expect.any(String), session: null });
+    expect(await count(a.code, "contacts")).toBe(0);
+    // A code that accepted me: my mailbox lets its replies in, as before.
+    await bc.req("accept_request", { code: a.code });
+    expect(status(await ac.req("send", { env: peerEnvelope(a, b, "second") }))).toBe("delivered");
+    expect(await count(a.code, "contacts")).toBe(1);
+    expect(status(await bc.req("send", { env: peerEnvelope(b, a, "reply") }))).toBe("delivered");
+    await ac.next((f) => f.t === "env");
+    for (const x of [ac, bc, cc]) x.close();
   });
 
   it("survives hibernation: the socket and its session stay attached", async () => {

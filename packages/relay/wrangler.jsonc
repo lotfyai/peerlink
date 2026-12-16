@@ -7,9 +7,13 @@
   // address and no preview addresses, which would show the account's workers.dev subdomain.
   "workers_dev": false,
   "preview_urls": false,
-  // Invocation logs would keep every request URL, and webhook URLs hold their secret: off.
-  // console.* logs stay (they never print a URL or a body).
-  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  // Webhook URLs hold their secret (/h/<secret>), so nothing may store request URLs. These must stay
+  // off: invocation logs (one line per request, with its URL), traces and Issues (their records can
+  // hold the URL too) and Logpush. Written out here, so that a deploy also turns off what someone
+  // turned on in the dashboard. console.* logs stay (they never print a URL or a body).
+  // `wrangler tail` still shows URLs live to the operator; nothing of it is stored.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false }, "traces": { "enabled": false }, "issues": { "enabled": false } },
+  "logpush": false,
   // Encrypted files (store and forward). Lifecycle backstop on the bucket: expire after 1 day,
   // abort unfinished multipart uploads after 1 day (wrangler r2 bucket lifecycle add).
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "peerlink-files" }],
