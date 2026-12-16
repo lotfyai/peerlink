@@ -1,6 +1,6 @@
 {
   "name": "peerlink",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.",
   "author": {
     "name": "Lotfy",

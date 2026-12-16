@@ -51,7 +51,7 @@ function runAnswering(bin: string, args: string[], answer: string, timeout: numb
   });
 }
 
-export const VERSION = "0.2.4";
+export const VERSION = "0.2.5";
 const PKG_NAME = "peerlink-cli";
 /**
  * Oldest Claude Code with everything peerlink relies on: plugin monitors (they wake an idle session),
