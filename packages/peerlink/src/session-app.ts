@@ -10,10 +10,11 @@ function sourceOfMeta(meta: Record<string, string>): Source {
   if (meta.kind === "peer" && meta.from_code) return { kind: "peer", code: meta.from_code };
   return { kind: "unknown" };
 }
-import { HookBridge, type HookSignal } from "./bridge.ts";
+import { HookBridge, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { unwrapPastes } from "./paste.ts";
 import { peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
 import { projectDir } from "./session-name.ts";
@@ -203,6 +204,50 @@ export class SessionApp extends PeerApp {
   private wasOnline = false;
   private writtenState: string | null = null;
 
+  /** The newest notice for the person ("Sara accepted your invite"), shown in the bar for 10 minutes. */
+  private barNotice: { text: string; at: number } | null = null;
+  /** Notices for agents with no bar (Codex, Gemini CLI): shown at the next hook, never to the model. */
+  private userNotices: string[] = [];
+
+  private userNotice(text: string): void {
+    this.barNotice = { text, at: Date.now() };
+    this.writtenState = null;
+    this.writeSessionState();
+    const agent = this.agentNow;
+    if (agent === "opencode" && this.bridge?.isAttached) {
+      // OpenCode: a line in the session that starts no turn (resume: false).
+      void this.bridge.inject(`peerlink: ${text}.`, { kind: "notice" }).catch(() => {});
+      return;
+    }
+    if (agent && agent !== "claude-code") this.userNotices = [...this.userNotices, text].slice(-10);
+  }
+
+  /** Who can reach this session: the people it is shared with, and my linked sessions. */
+  async reach(): Promise<{ shared_with: string[]; linked_with: string[] }> {
+    const ep = await endpointById(this.session);
+    const contacts = await loadContacts();
+    return {
+      shared_with: (ep?.shares ?? []).map((code) => contacts.find((c) => c.code === code)?.name ?? code),
+      linked_with: (await this.localLinks()).map((l) => l.name),
+    };
+  }
+
+  /** The same line the Claude Code and Codex hooks show at a session's start, or null when nobody can reach it. */
+  async reachLine(): Promise<string | null> {
+    const r = await this.reach();
+    const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : (xs[0] ?? ""));
+    if (r.shared_with.length)
+      return `this session is shared with ${and(r.shared_with)}${r.linked_with.length ? ` and linked with your session ${and(r.linked_with)}` : ""}. They can send messages to it. To stop: unshare <name>`;
+    return r.linked_with.length ? `this session is linked with your session ${and(r.linked_with)}` : null;
+  }
+
+  /** The notices for the person since the last hook (each one once). */
+  takeUserNotices(): string[] {
+    const n = this.userNotices;
+    this.userNotices = [];
+    return n;
+  }
+
   /** run/state-<session>.json for the status bar (read by a small script; written only on a change). */
   private writeSessionState(): void {
     const state = this.sessionState();
@@ -210,7 +255,8 @@ export class SessionApp extends PeerApp {
     try {
       const dir = path.join(peerlinkHome(), "run");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      writeFileSync(path.join(dir, `state-${this.session}.json`), JSON.stringify({ state, pid: process.pid, at: Date.now() }), { mode: 0o600 });
+      const notice = this.barNotice && Date.now() - this.barNotice.at < 10 * 60_000 ? { notice: this.barNotice } : {};
+      writeFileSync(path.join(dir, `state-${this.session}.json`), JSON.stringify({ state, pid: process.pid, at: Date.now(), ...notice }), { mode: 0o600 });
       this.writtenState = state;
     } catch {
       /* the bar shows no status */
@@ -267,6 +313,12 @@ export class SessionApp extends PeerApp {
             this.monitorNoticeShown = false;
           }
           void (agent === "claude-monitor" ? this.announceHeld() : this.flushHeld());
+          // OpenCode has no bar (yet): when its plugin connects, the user sees who can reach this session,
+          // as a line that starts no turn.
+          if (agent === "opencode")
+            void this.reachLine()
+              .then((line) => (line && this.bridge?.isAttached ? this.bridge.inject(`peerlink: ${line}.`, { kind: "notice" }) : null))
+              .catch(() => {});
         },
       );
   }
@@ -351,7 +403,7 @@ export class SessionApp extends PeerApp {
    * wait, oldest first (at most 10 or about 32 KB), already wrapped. Then the hook's own event
    * applies: peer messages taken here count as started.
    */
-  async pull(s: HookSignal): Promise<{ events: Array<{ text: string; kind: string; from: string; msg_id: string | null; code: string | null; hook: string | null }> }> {
+  async pull(s: HookSignal): Promise<{ notices: string[]; events: Array<{ text: string; kind: string; from: string; msg_id: string | null; code: string | null; hook: string | null }> }> {
     const taken: Array<{ id: string; key: string; name: string; content: string; meta: Record<string, string> }> = [];
     await updateState((st) => {
       let size = 0;
@@ -390,7 +442,11 @@ export class SessionApp extends PeerApp {
       const last = taken.filter((h) => h.meta.kind === "peer" || h.meta.kind === "hook").at(-1)!;
       await this.bridge?.notePush(last.meta.kind!, last.name);
     }
+    // Gemini CLI has no bar: at a session's start the user sees who can reach it.
+    const reachLine = s.then === "SessionStart" ? await this.reachLine() : null;
     return {
+      // Gemini CLI shows these to the user (systemMessage), not to the model.
+      notices: [...(reachLine ? [reachLine] : []), ...this.takeUserNotices()],
       events: taken.map((h) => ({
         text: wrapForAgent(h.content, h.meta),
         kind: h.meta.kind ?? "event",
@@ -744,12 +800,20 @@ export class SessionApp extends PeerApp {
    * question the user saw. "add <name>" asks first ("add stripe" may be a coding task); "invite <name>" runs.
    * Checks first, then runs: { handled: false } means nothing was done.
    */
-  async runFromHook(raw: string): Promise<{ handled: boolean; say?: string }> {
-    const a = raw.trim();
-    if (!a || a.includes("\n") || a.length > 4000) return { handled: false };
+  async runFromHook(raw: string, opts: { prefixed?: boolean } = {}): Promise<{ handled: boolean; say?: string }> {
+    // Pasted text: Claude Code wraps it (<pasted_content id="N">); the words the person typed stay outside.
+    const u = unwrapPastes(raw.trim());
+    const a = u.text.trim();
+    // Line breaks belong to a message (or reply) only when they came in a paste, or after "peerlink
+    // message" (the word peerlink makes it clear); a typed line break may start a coding request.
+    const isMessage = /^(message|reply)\b/i.test(a);
+    const longOk = isMessage && (u.pastes > 0 ? !u.typed.trim().includes("\n") && u.typed.length <= 4000 : opts.prefixed === true);
+    if (!a || (!longOk && (a.includes("\n") || a.length > 4000))) return { handled: false };
+    // Never in a session without a screen (claude -p): nobody typed it; the model handles it.
+    if (this.printMode) return { handled: false };
     // Never inside a running turn: a peer's message may be in it, and this prompt must not end its guard.
-    // Never in a session without a screen (claude -p): nobody typed it. The model handles both.
-    if (this.status === "busy" || this.printMode) return { handled: false };
+    // A pasted message says so (it must not go to the model, which would have to copy all of it).
+    if (this.status === "busy") return longOk ? { handled: true, say: "A turn is running, so nothing was sent. When it ends, press Enter again (your text is still in the input box)." } : { handled: false };
     if (this.lastHookRun && Date.now() - this.lastHookRun.at > 30_000) this.lastHookRun = null;
     // A question that came after the last fast command: a yes/no to it is new, not a second Enter.
     const freshQuestion = /^(yes|no)$/i.test(a) && this.hookQuestion !== null && (!this.lastHookRun || this.hookQuestion.at > this.lastHookRun.at);
@@ -770,6 +834,10 @@ export class SessionApp extends PeerApp {
     } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+$/i.test(a)) args = a;
     else if ((m = /^reply(?:\s+([^:]{1,40}?))?\s*:\s*\S/is.exec(a)) && (await this.replyTarget(m[1] ?? ""))) args = a;
     else if ((m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && ((await contact(m[1]!.trim())) || (!m[2] && (await this.localLink(m[1]!.trim()))))) args = a;
+    // A pasted message to a name that is not exactly one contact: say so (the model would have to copy it all).
+    else if (longOk && (m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:/is.exec(a)))
+      return { handled: true, say: `No contact is named exactly "${m[1]!.trim()}", so nothing was sent. To see your contacts, type: peerlink status` };
+    else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone, type: message <name>: <text>" };
     // "invite sara" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
     else if ((m = /^(add|invite)\s+([\p{L}\p{N}][\p{L}\p{N}_.-]{0,39})$/iu.exec(a)) && (m[1]!.toLowerCase() === "invite" || addLooksLikeName(m[2]!))) {
       const word = m[2]!;
@@ -813,6 +881,7 @@ export class SessionApp extends PeerApp {
       await this.ensureConnected();
       r = await runCommand(this, args);
     } catch (e) {
+      if (!(e instanceof UserError)) this.log(`fast path: ${(e as Error).stack ?? String(e)}`);
       return { handled: true, say: (e as Error).message };
     }
     if (/^(yes|no)$/.test(args)) this.hookQuestion = null;
@@ -873,14 +942,7 @@ export class SessionApp extends PeerApp {
         const cp = Number((s as { claude_pid?: unknown }).claude_pid);
         if (Number.isInteger(cp) && cp > 1) this.claudePid = cp;
         // Who can reach this session: the hook shows it, so a shared session is never forgotten.
-        return (async () => {
-          const ep = await endpointById(this.session);
-          const contacts = await loadContacts();
-          return {
-            shared_with: (ep?.shares ?? []).map((code) => contacts.find((c) => c.code === code)?.name ?? code),
-            linked_with: (await this.localLinks()).map((l) => l.name),
-          };
-        })();
+        return this.reach();
       }
       case "Busy":
         // Work goes on after a permission answer (OpenCode plugin).
@@ -920,10 +982,13 @@ export class SessionApp extends PeerApp {
         return this.updateTurn(s, this.status === "busy");
       case "TurnState":
         return this.turnInfo();
+      case "TakeNotices":
+        // Codex: the plugin hook shows these to the user (systemMessage), never to the model.
+        return { notices: this.takeUserNotices() };
       case "RunCommand":
         // The UserPromptSubmit hook found an exact peerlink command that the user typed: run it
         // without the model (under 1 second). Anything not exact goes to the model as usual.
-        return this.runFromHook(typeof s.args === "string" ? s.args : "");
+        return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true });
       case "UntrustedRead":
         // The agent's guard saw a read of a received file: the rest of the turn is guarded.
         this.taintTurn(typeof s.from === "string" && s.from ? s.from : "a received file", null, { kind: "unknown" });
@@ -1017,6 +1082,12 @@ export class SessionApp extends PeerApp {
   }
 
   protected override async deliverToClaude(env: Envelope, out: Out): Promise<void> {
+    // "Sara accepted your invite": for the person only. It never starts a model turn (owner's rule):
+    // the bar shows it; an agent with no bar gets it at its next hook, as a line for the user.
+    if (env.kind === "system" && (out.meta.event === "invite_accepted" || out.meta.event === "linked") && !/already have a contact/.test(out.content)) {
+      this.userNotice(barNotice(out.content));
+      return;
+    }
     // "delivered": this helper got and decrypted the message (also when it is kept for later).
     const who: Origin | null = env.kind === "peer" && out.inbox ? { from: env.from, session: out.inbox.plain.from_session ?? null } : null;
     if (who) this.sendReceipt(env.id, who, "delivered");
@@ -1317,7 +1388,36 @@ export async function selfCheck(ancestors: number[], clientVersion: string | nul
   const issues: string[] = [];
   if (clientVersion && compareVersions(clientVersion, MIN_CLAUDE) < 0) issues.push(`Claude Code ${clientVersion} is too old for peerlink. Run: claude update`);
   const args = known !== undefined ? known : await claudeArgs(ancestors);
-  if (args !== null && PRINT_FLAG.test(` ${args}`)) issues.push("This session is non-interactive (-p), so peerlink cannot bring messages into it. Start an interactive session with: peerlink");
+  if (args !== null && PRINT_FLAG.test(` ${args}`)) issues.push("This session is non-interactive (-p), so peerlink cannot bring messages into it. Start an interactive session (claude) in this folder.");
   if (args !== null && CHANNEL_FLAG.test(args) && (await orgBlocksChannels())) issues.push("Your organization turns Claude Code channels off. Start peerlink without the channel option: peerlink");
   return issues;
+}
+
+/**
+ * The words of a RunCommand signal: inline, or (a big paste) in a private file that the hook wrote in
+ * peerlink's run folder. Only a file named by peerlink's pattern, directly in that folder; it is deleted
+ * after one read.
+ */
+export function hookArgs(s: HookSignal): string {
+  if (typeof s.args === "string") return s.args;
+  const name = typeof s.args_file === "string" ? s.args_file : "";
+  if (!/^in-[a-z0-9]{16,64}\.txt$/.test(name)) return "";
+  const file = path.join(runDir(), name);
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  } finally {
+    try {
+      unlinkSync(file);
+    } catch {
+      /* gone */
+    }
+  }
+}
+
+/** "Sara (pl-XXXX-XXXX) accepted your invite. To send ..." -> "Sara accepted your invite" (for the bar). */
+export function barNotice(content: string): string {
+  const first = (content.split(/\.(\s|$)/)[0] ?? content).replace(/\s*\(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\)/g, "");
+  return first.replace(/: it is "([^"]{1,40})" now$/, ' (it is "$1" now)').slice(0, 80);
 }

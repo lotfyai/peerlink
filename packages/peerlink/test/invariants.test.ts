@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import net from "node:net";
 import os from "node:os";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { barNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 import { PeerApp, peerName } from "../src/app.ts";
 import { notifyText } from "../src/notify.ts";
 import { inboxFolder } from "../src/file-transfer.ts";
@@ -337,13 +337,17 @@ describe("round 2 of the attacker review", () => {
     expect(peerName("Peerlink: hi", "pl-X")).toBe("pl-X");
   });
 
-  it("M3: after a peerlink notice, access actions wait for the user's next prompt", async () => {
+  it("M3: after a peerlink notice, access actions wait for the user's next prompt; 'accepted' is for the person only", async () => {
     await aliApp.userSays();
     const zed = await person("ized", "Zed");
     const zedApp = await session(zed, "z");
     const inv = await cmd(aliApp, "add zed");
     await cmd(zedApp, `accept ${String(inv.data.link)}`);
-    await until(async () => aliApp.events.map((e) => e.content).join("\n"), (t) => t.includes("Zed") && t.includes("accepted your invite"));
+    // "Zed accepted your invite" goes to the bar only: no model turn, so it blocks nothing.
+    expect(await barNotice(ali.home, "Zed accepted your invite")).toBe("Zed accepted your invite");
+    expect(aliApp.events.some((e) => e.content.includes("accepted your invite"))).toBe(false);
+    // A notice that is put in front of the agent (here the doctor's test event): access actions wait.
+    await cmd(aliApp, "doctor");
     expect((await cmd(aliApp, "share with zed")).text).toContain("works only in a turn the user started");
     await aliApp.userSays();
     expect((await cmd(aliApp, "share with zed")).text).not.toContain("works only in a turn");
@@ -357,7 +361,7 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
     await aliApp.userSays();
     const inv = await cmd(aliApp, "add kim");
     await cmd(kimApp, `accept ${String(inv.data.link)}`);
-    await until(async () => aliApp.events.map((e) => e.content).join("\n"), (t) => t.includes("Kim") && t.includes("accepted your invite"));
+    await barNotice(ali.home, "Kim accepted your invite");
     await aliApp.userSays();
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (x) => x.includes("kim/k"));
     await aliApp.userSays();

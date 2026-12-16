@@ -103,7 +103,10 @@ export async function runSetup(args: string[]): Promise<void> {
   if (!tty) {
     // [commands anywhere] Off a terminal: only with --anywhere (an earlier install is kept up to date).
     const anywhere = await anywhereForSetup(agents, { tty: false, flag: args.includes("--anywhere") });
-    process.stdout.write(`${r.line}\n${anywhere.line ? `${anywhere.line}\n` : ""}`);
+    // Without the prompt filter, peerlink cannot turn itself on in a project: say what works instead.
+    const inSessions = r.line.startsWith("Ready. In any ") && !anywhere.installed;
+    const text = inSessions ? "Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, run setup again with --anywhere." : r.line;
+    process.stdout.write(`${text}\n${anywhere.line ? `${anywhere.line}\n` : ""}`);
     for (const w of r.warnings ?? []) process.stdout.write(`${w}\n`);
     return;
   }
@@ -121,34 +124,33 @@ export async function runSetup(args: string[]): Promise<void> {
   // [commands anywhere] One yes/no question, then the prompt filter for sessions not started with peerlink.
   const anywhere = await anywhereForSetup(agents, { tty: true, flag: args.includes("--anywhere") });
   line();
-  const add = "Then type: add <name> to invite someone, or accept <link> if you got an invite link.";
-  if (all.includes("claude-code")) {
-    line("Start Claude Code with peerlink:");
+  // No start command: Claude Code and Codex start as usual; the first peerlink command in a project turns
+  // peerlink on there (one restart, then the sharing bar and new messages).
+  const main = all.filter((a) => a === "claude-code" || a === "codex");
+  if (main.length && !anywhere.installed) {
+    // Said no: without the prompt filter, peerlink cannot turn itself on in a project.
+    line("In the terminal, type:");
+    line(`  ${cmd(`${start} invite <name>`)}    to invite someone`);
+    line(`  ${cmd(`${start} accept <link>`)}    if you got an invite link`);
     line();
-    line(`  ${cmd(start)}`);
+    for (const l of wrap("peerlink does not catch commands in your coding sessions, so it cannot turn itself on in your projects. To change it, run setup again.")) line(dim(l));
+    line();
+  } else if (main.length) {
+    line(`In any ${main.map((a) => AGENT_NAMES[a]).join(" or ")} session, type:`);
+    line(`  ${cmd("peerlink invite <name>")}    to invite someone`);
+    line(`  ${cmd("peerlink accept <link>")}    if you got an invite link`);
+    line();
+    for (const l of wrap("The first time in a project, peerlink turns itself on there.")) line(l);
     line();
   }
-  if (all.includes("codex")) {
-    // Codex trusts a hook only after the user says so once; until then peerlink cannot guard Codex.
-    line(all.includes("claude-code") ? "Codex, one time only:" : "Start Codex with peerlink (one time only, first):");
-    line(`  1. Run: ${cmd("codex --no-daemon --profile peerlink")}`);
-    line(`  2. Choose "Trust all and continue", then type /exit.`);
-    line(`  3. From then on, start Codex with: ${cmd(`${start} codex`)}`);
-    line();
-  }
-  // OpenCode and Gemini CLI load peerlink only in a session started with the peerlink command.
+  // OpenCode and Gemini CLI: started with the peerlink command, for now.
   for (const a of ["opencode", "gemini"] as const) {
     if (!all.includes(a)) continue;
     line(`Start ${AGENT_NAMES[a]} with peerlink, in your project folder:`);
     line();
     line(`  ${cmd(`${start} ${AGENT_WORD[a]}`)}`);
     line();
-    for (const l of wrap(`A plain ${AGENT_WORD[a]} session has no peerlink, so it starts no peerlink helper.`)) line(dim(l));
-    line();
   }
-  for (const l of wrap(add)) line(l);
-  // [commands anywhere]
-  if (anywhere.installed) for (const l of wrap("In any other session, type: peerlink invite <name>, peerlink accept <link>, peerlink status.")) line(l);
   if (compact) {
     line();
     for (const l of wrap("Using OpenCode or Gemini CLI? Run: npx -y peerlink-cli setup --agent opencode (or --agent gemini)")) line(dim(l));
@@ -222,7 +224,7 @@ export async function runUninstall(args: string[]): Promise<void> {
     // Stopped: the lines say what happened and the fix; nothing (more) was removed.
     if (!r.stopped) {
       line(r.ok ? bold("peerlink is removed from this computer.") : "peerlink is removed from this computer, except what is listed above.");
-      line("Close your open sessions that were started with peerlink.");
+      line("Close your open sessions where peerlink is on.");
       line();
     }
   } else {

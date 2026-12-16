@@ -10,7 +10,7 @@ import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI } from "./fixtures/peer.ts";
 import { selfCheck } from "../src/session-app.ts";
 import { DEFAULT_MARKETPLACE, DEFAULT_RELAY, MIN_CLAUDE, VERSION } from "../src/setup.ts";
-import { LAUNCHER_MARKER, OPENCODE_COMMAND, opencodeRunConfig } from "../src/install.ts";
+import { CODEX_PROFILE_HEADER, LAUNCHER_MARKER, OPENCODE_COMMAND, opencodeRunConfig } from "../src/install.ts";
 
 /** Preload for a CLI process: one line per outgoing fetch() in $PEERLINK_FETCH_LOG. */
 const COUNT_FETCH = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/count-fetch.mjs");
@@ -94,23 +94,28 @@ describe("one-command setup (Claude Code)", () => {
     const env = envFor("u1", { CLAUDE_CONFIG_DIR: path.join(tmp, "u1", "claude-config") });
     await fs.mkdir(path.join(tmp, "u1"), { recursive: true });
     const r = await cli(["setup", "--relay", relay.url, "--name", "Mo"], env);
-    expect(r.out).toBe("Ready. Start Claude Code with: peerlink\n");
+    expect(r.out).toBe("Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, run setup again with --anywhere.\n");
     expect(r.code).toBe(0);
     const id = JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "identity.json"), "utf8"));
     expect(id.display_name).toBe("Mo");
     const app = path.join(env.PEERLINK_HOME, "app", VERSION);
     // The plugin runs this Node.js and this copy of the CLI; its monitor announces messages.
     const mcp = JSON.parse(await fs.readFile(path.join(app, "claude-plugin", ".mcp.json"), "utf8"));
-    expect(mcp.mcpServers.peerlink).toEqual({ command: process.execPath, args: [path.join(app, "dist", "cli.js"), "serve"] });
+    expect(mcp.mcpServers.peerlink).toEqual({ command: process.execPath, args: [path.join(app, "dist", "cli.js"), "serve"], env: { PEERLINK_HOME: env.PEERLINK_HOME } });
     const manifest = JSON.parse(await fs.readFile(path.join(app, "claude-plugin", ".claude-plugin", "plugin.json"), "utf8"));
     // The monitor is a tail of one file (monitor.sh; the Node monitor is its fallback and the Windows one).
-    expect(manifest.experimental.monitors).toEqual([{ name: "peerlink", command: 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/monitor.sh"', description: "peerlink inbox" }]);
+    // A peerlink folder other than ~/.peerlink is written into the plugin (no launcher passes it any more).
+    const q = `'${env.PEERLINK_HOME}'`;
+    expect(manifest.experimental.monitors).toEqual([{ name: "peerlink", command: `/usr/bin/env PEERLINK_HOME=${q} sh "\${CLAUDE_PLUGIN_ROOT}/hooks/monitor.sh"`, description: "peerlink inbox" }]);
     const hooks = await fs.readFile(path.join(app, "claude-plugin", "hooks", "hooks.json"), "utf8");
     expect(hooks).not.toContain('"command": "node"');
+    for (const list of Object.values(JSON.parse(hooks).hooks) as Array<Array<{ hooks: Array<{ command: string; args: string[] }> }>>)
+      for (const h of list[0]!.hooks) expect([h.command, h.args[0]]).toEqual(["/usr/bin/env", `PEERLINK_HOME=${env.PEERLINK_HOME}`]);
+    expect(await fs.readFile(path.join(env.PEERLINK_HOME, "bin", "peerlink-hook"), "utf8")).toContain(`export PEERLINK_HOME=${q}\n`);
     expect(JSON.parse(await fs.readFile(path.join(app, "claude-settings.json"), "utf8")).permissions.allow).toContain("mcp__plugin_peerlink_peerlink__command");
-    // The launcher: plain claude with peerlink loaded for that session only; no development flag.
+    // The launcher: the peerlink command line only (Claude Code starts as usual); no development flag.
     const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
-    expect(launcher).toContain(`--plugin-dir "$APP/claude-plugin" --settings "$APP/claude-settings.json" "$@"`);
+    expect(launcher).not.toContain("--plugin-dir");
     expect(launcher).not.toContain("dangerously");
     expect(launcher).toContain(`APP='${app}'`);
     // Nothing in Claude Code's own config.
@@ -118,7 +123,7 @@ describe("one-command setup (Claude Code)", () => {
     await expect(fs.stat(env.PEERLINK_CLAUDE_SETTINGS)).rejects.toThrow();
     // Again: same identity, same line. A deleted launcher comes back.
     await fs.rm(path.join(env.PEERLINK_BIN_DIR, "peerlink"));
-    expect((await cli(["setup", "--relay", relay.url], env)).out).toBe("Ready. Start Claude Code with: peerlink\n");
+    expect((await cli(["setup", "--relay", relay.url], env)).out).toBe("Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, run setup again with --anywhere.\n");
     expect(JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "identity.json"), "utf8")).code).toBe(id.code);
     const d = await cli(["doctor"], env);
     expect(d.out).toContain("ok    The peerlink command\n");
@@ -195,7 +200,7 @@ exit 1
     const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
     expect(launcher).toContain(`opencode) shift; tty_or_stop "$@";`);
     expect(launcher).toContain(`'${JSON.stringify(opencodeRunConfig(app))}'`);
-    expect(launcher.trim().split("\n").at(-1)).toContain(`exec '${env.PEERLINK_OPENCODE_BIN}' --standalone "$@"`);
+    expect(launcher).toContain(`exec '${env.PEERLINK_OPENCODE_BIN}' --standalone "$@"`);
     expect(existsSync(path.join(app, "agent-config.mjs"))).toBe(true);
     const rec = JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "install.json"), "utf8"));
     expect(rec.agents).toEqual(["opencode"]);
@@ -252,7 +257,7 @@ exit 1
     expect(await fs.readFile(path.join(src!, "commands", "peerlink.toml"), "utf8")).toContain("{{args}}");
     const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
     expect(launcher).toContain(`gemini) shift; tty_or_stop "$@"; ext=$('${process.execPath}' "$APP/agent-config.mjs" gemini)`);
-    expect(launcher.trim().split("\n").at(-1)).toContain(`exec '${bin}' --extensions "$ext" "$@"`);
+    expect(launcher).toContain(`exec '${bin}' --extensions "$ext" "$@"`);
     // Setup again: the old copy is replaced (its MCP server would point to a deleted peerlink copy).
     await fs.rm(log);
     expect((await cli(["setup", "--agent", "gemini", "--relay", relay.url], env)).code).toBe(0);
@@ -267,60 +272,42 @@ exit 1
 });
 
 describe("setup for Codex", () => {
-  it("writes a peerlink profile in the Codex home, a launcher that starts Codex with it, and uninstall removes the profile", async () => {
+  it("writes nothing global for Codex: the profile of peerlink 0.2.x goes, and peerlink codex explains the new way", async () => {
     const bin = path.join(tmp, "fakecodex");
     await fs.writeFile(bin, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "codex-cli 0.178.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
     const codexHome = path.join(tmp, "cx1", "codex-home");
     const env = envFor("cx1", { PEERLINK_CODEX_BIN: bin, CODEX_HOME: codexHome });
-    const r = await cli(["setup", "--agent", "codex", "--relay", relay.url, "--name", "Cody"], env);
-    expect(r.out).toContain("Ready. Once, let Codex trust peerlink's hooks: codex --no-daemon --profile peerlink");
-    const profile = await fs.readFile(path.join(codexHome, "peerlink.config.toml"), "utf8");
-    const app = path.join(env.PEERLINK_HOME, "app", VERSION);
-    expect(profile).toContain("[mcp_servers.peerlink]");
-    expect(profile).toContain(`args = [${JSON.stringify(path.join(app, "dist", "cli.js"))}, "serve"]`);
-    expect(profile).toContain('PEERLINK_AGENT = "codex"');
-    expect(profile).toContain('default_tools_approval_mode = "prompt"');
-    expect(profile).toContain('[mcp_servers.peerlink.tools.command]\napproval_mode = "approve"');
-    expect(profile).not.toContain("[mcp_servers.peerlink.tools.approval_level]");
-    for (const ev of ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SessionEnd"]) expect(profile).toContain(`[[hooks.${ev}]]`);
-    expect(profile).toContain("guard.mjs");
-    expect(profile).toContain("--codex");
-    // The hooks name only the hook shim (a path that stays the same across updates), never the version or Node.js.
-    const shim = path.join(env.PEERLINK_HOME, "bin", "peerlink-hook");
-    const hookLines = profile.split("\n").filter((l) => l.startsWith("command = ") && l.includes("--codex"));
-    expect(hookLines).toHaveLength(5);
-    for (const l of hookLines) {
-      expect(l).toContain(`'${shim}' `);
-      expect(l).not.toContain(process.execPath);
-      expect(l).not.toContain(VERSION);
-    }
-    expect((await fs.stat(shim)).mode & 0o777).toBe(0o755);
-    expect(await fs.readFile(path.join(env.PEERLINK_HOME, "current.env"), "utf8")).toBe(`node=${process.execPath}\napp=${app}\n`);
-    // The profile never sets a model: the user's own choice stays.
-    expect(profile).not.toMatch(/^model\s*=/m);
-    const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
-    expect(launcher.trim().split("\n").at(-1)).toBe(`'${process.execPath}' "$APP/dist/cli.js" codex-check || exit 1; tty_or_stop "$@"; exec '${bin}' --no-daemon --profile peerlink "$@"`);
-    // Codex has not trusted the hooks yet: "peerlink codex" stops with the fix and starts nothing.
-    const stop = await new Promise<{ code: number | null; err: string }>((resolve) => {
-      const c = spawn(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["codex"], { env: { ...process.env, ...env } });
-      let err = "";
-      c.stderr.on("data", (d) => (err += d));
-      c.on("close", (code) => resolve({ code, err }));
-    });
-    expect(stop.code).toBe(1);
-    expect(stop.err).toContain("Codex does not trust peerlink's hooks yet");
-    // Codex's trust records survive a second setup.
+    // What peerlink 0.2.x left: its profile in the Codex home.
+    await fs.mkdir(codexHome, { recursive: true });
     const prof = path.join(codexHome, "peerlink.config.toml");
-    const trust = ["session_start", "user_prompt_submit", "pre_tool_use", "stop", "session_end"].map((e) => `\n[hooks.state."${prof}:${e}:0:0"]\ntrusted_hash = "sha256:${"a".repeat(64)}"\n`).join("");
-    await fs.writeFile(prof, `${await fs.readFile(prof, "utf8")}\n[hooks.state]\n${trust}`);
+    await fs.writeFile(prof, `${CODEX_PROFILE_HEADER} Only sessions started with "peerlink codex" load it.\n[mcp_servers.peerlink]\n`);
+    const r = await cli(["setup", "--agent", "codex", "--relay", relay.url, "--name", "Cody"], env);
+    expect(r.out).toBe("Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, run setup again with --anywhere.\n");
+    expect(existsSync(prof)).toBe(false);
+    expect(await fs.readdir(codexHome)).toEqual([]);
+    // The shim (a path that never changes) can start the helper for a project that names it.
+    const shim = path.join(env.PEERLINK_HOME, "bin", "peerlink-hook");
+    const app = path.join(env.PEERLINK_HOME, "app", VERSION);
+    expect((await fs.stat(shim)).mode & 0o777).toBe(0o755);
+    expect(await fs.readFile(shim, "utf8")).toContain('exec "$node" "$app/dist/cli.js" serve "$@"');
+    expect(await fs.readFile(path.join(env.PEERLINK_HOME, "current.env"), "utf8")).toBe(`node=${process.execPath}\napp=${app}\n`);
+    // "peerlink codex" starts nothing: it says how it works now.
+    const said = await new Promise<{ code: number | null; out: string }>((resolve) => {
+      const c = spawn(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["codex"], { env: { ...process.env, ...env } });
+      let out = "";
+      c.stdout.on("data", (d) => (out += d));
+      c.on("close", (code) => resolve({ code, out }));
+    });
+    expect(said.code).toBe(0);
+    expect(said.out).toContain("Start codex as usual. In a session, type: peerlink invite <name>");
+    expect((await cli(["doctor"], env)).out).not.toContain("Codex trusts");
+    // A file of the user's own at that path is never removed.
+    await fs.writeFile(prof, "# mine\n");
     await cli(["setup", "--agent", "codex", "--relay", relay.url, "--name", "Cody"], env);
-    expect(await fs.readFile(prof, "utf8")).toContain(`[hooks.state."${prof}:pre_tool_use:0:0"]`);
-    const d = await cli(["doctor"], env);
-    expect(d.out).toContain("ok    Codex trusts peerlink's hooks");
-    expect(launcher).toContain("claude) shift;");
+    expect(await fs.readFile(prof, "utf8")).toBe("# mine\n");
     const un = await cli(["uninstall", "--yes"], env);
     expect(un.code).toBe(0);
-    expect(existsSync(path.join(codexHome, "peerlink.config.toml"))).toBe(false);
+    expect(await fs.readFile(prof, "utf8")).toBe("# mine\n");
   }, 120_000);
 });
 
@@ -333,7 +320,7 @@ describe("install and uninstall safety", () => {
   };
   const record = async (home: string) => JSON.parse(await fs.readFile(path.join(home, "install.json"), "utf8"));
 
-  it("two setups merge install.json, and a bare peerlink keeps starting Claude Code", async () => {
+  it("two setups merge install.json, and a bare peerlink shows help (it starts no agent)", async () => {
     const env = envFor("mg", { PEERLINK_CODEX_BIN: await fakeCodex("mg") });
     expect((await cli(["setup", "--agent", "claude", "--relay", relay.url], env)).code).toBe(0);
     expect((await record(env.PEERLINK_HOME)).agents).toEqual(["claude-code"]);
@@ -341,12 +328,13 @@ describe("install and uninstall safety", () => {
     const rec = await record(env.PEERLINK_HOME);
     expect(rec.agents).toEqual(["claude-code", "codex"]);
     expect(rec.launcher).toBe(path.join(env.PEERLINK_BIN_DIR, "peerlink"));
-    expect(rec.codex_profile).toBe(path.join(env.CODEX_HOME, "peerlink.config.toml"));
+    expect(rec.codex_profile).toBeUndefined();
     expect(rec.shim).toBe(path.join(env.PEERLINK_HOME, "bin", "peerlink-hook"));
     expect(rec.keychain).toBeNull(); // tests keep the keys in the encrypted file
     const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
     expect(launcher.split("\n")[1]).toBe(`# ${LAUNCHER_MARKER}`);
-    expect(launcher.trim().split("\n").at(-1)).toBe(`tty_or_stop "$@"; exec '${env.PEERLINK_CLAUDE_BIN}' --plugin-dir "$APP/claude-plugin" --settings "$APP/claude-settings.json" "$@"`);
+    expect(launcher.trim().split("\n").at(-1)).toBe(`exec '${process.execPath}' "$APP/dist/cli.js" "$@"`);
+    expect(launcher).toContain(`"") exec '${process.execPath}' "$APP/dist/cli.js" help ;;`);
   }, 120_000);
 
   it("setup refuses another program's `peerlink` file and leaves it as it was", async () => {
@@ -489,7 +477,7 @@ describe("broken setups print exactly one sentence with the real cause and the f
     expect(existsSync(path.join(env.PEERLINK_HOME, "identity.json"))).toBe(false);
   });
 
-  it("the launcher: a session needs a terminal, but claude -p (scripts) runs without one", async () => {
+  it("the launcher: an OpenCode session needs a terminal, opencode run (scripts) does not; peerlink claude starts nothing", async () => {
     const env = envFor("tty");
     await cli(["setup", "--agent", "claude", "--relay", relay.url, "--name", "Tty"], env);
     const launch = (args: string[]) =>
@@ -500,11 +488,14 @@ describe("broken setups print exactly one sentence with the real cause and the f
         c.on("close", (code) => resolve({ code, err }));
         c.stdin.end();
       });
-    const session = await launch(["invite", "Sara", "now"].slice(1));
+    const session = await launch(["opencode"]);
     expect(session.code).toBe(2);
     expect(session.err).toContain("needs a terminal");
-    const print = await launch(["-p", "hi"]);
+    const print = await launch(["opencode", "run", "hi"]);
     expect(print.err).not.toContain("needs a terminal");
+    const claude = await launch(["claude"]);
+    expect(claude.code).toBe(0);
+    expect(claude.err).toBe("");
   });
 
   it("status line: the user's own status line, then who can reach this session", async () => {

@@ -27,23 +27,23 @@ You need Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (s
    npx -y peerlink-cli setup
    ```
 
-   It connects Claude Code and Codex if they are installed (no question: both change nothing unless you start them with `peerlink` or `peerlink codex`; OpenCode and Gemini CLI connect with `--agent opencode` or `--agent gemini`), creates your keys, signs you up with the peerlink server, and ends with one command to type.
+   It copies one version of peerlink to `~/.peerlink/app/<version>`, creates your keys, signs you up with the peerlink server, shows your peerlink code, and adds the `peerlink` terminal command. It connects Claude Code and Codex if they are installed (no question: neither loads peerlink in a project until you type a `peerlink …` command there; OpenCode and Gemini CLI connect with `--agent opencode` or `--agent gemini`). It asks one question: "Also catch peerlink commands in every Claude Code and Codex session? Each prompt costs a few milliseconds." (see [Commands anywhere](#commands-in-any-session-commands-anywhere)).
 
-2. Start your coding agent with peerlink:
+2. Open Claude Code or Codex as usual in your project folder (`claude` or `codex`), and type:
 
-   ```bash
-   peerlink
+   ```
+   peerlink status
    ```
 
-   This starts Claude Code with peerlink loaded for this session only. Other sessions on your computer are not touched. (Codex: `peerlink codex`. OpenCode: `peerlink opencode`. Gemini CLI: `peerlink gemini`.)
+   The first `peerlink …` command in a project turns peerlink on in that project only ([details](#on-in-one-project-at-a-time)). Claude Code answers: "peerlink is on in this project now. To receive messages in this session, type: /reload-plugins". Type `/reload-plugins`. Codex answers that you start Codex again in that folder; at that start Codex asks once to trust peerlink: choose **Trust all and continue**. Other projects and other sessions on your computer are not touched. (OpenCode and Gemini CLI, for now: start them with `peerlink opencode` or `peerlink gemini`.)
 
 3. Connect with someone:
 
    ```
-   add sara
+   peerlink invite sara
    ```
 
-   You get a short link (also copied to your clipboard). Send it to Sara in a private chat. She types `accept <link>` in her session. Now the session where you made the link and the session where she accepted it can send messages to each other. Each side can undo it with `unshare <name>`.
+   You get a short link (also copied to your clipboard). Send it to Sara in a private chat. She types `peerlink accept <link>` in her session. Now the session where you made the link and the session where she accepted it can send messages to each other. Each side can undo it with `unshare <name>`.
 
 4. Talk:
 
@@ -65,6 +65,15 @@ You need Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (s
 
 `peerlink help` shows every command. To remove peerlink, run `peerlink uninstall` in a terminal. It first deletes your account at the peerlink server; if the server cannot be reached, it stops and removes nothing, so you can run it again later (`peerlink uninstall --yes --local` removes only this computer's part and does not contact the server).
 
+### On in one project at a time
+
+Setup adds nothing that your sessions load, except the small "commands anywhere" filter. peerlink turns itself on in a project the first time you type a `peerlink …` command there, and only in that project:
+
+- **Claude Code:** setup installs two plugins from a marketplace folder on this computer (`~/.peerlink/anywhere-marketplace`, marketplace name `peerlink-local`): `peerlink-anywhere` (the filter, on for you) and `peerlink` (the full plugin: helper, hooks, monitor and sharing bar), installed for you but turned off. The first `peerlink …` command in a project turns the full plugin on for that project only. peerlink merges these keys into `<project>/.claude/settings.local.json`, next to your own content: `enabledPlugins["peerlink@peerlink-local"] = true`, the sharing bar as `statusLine` (only if the file has no `statusLine` yet), and allow rules for peerlink's low-risk tools. It adds `.claude/settings.local.json` to `<project>/.git/info/exclude`. A `settings.local.json` that is not valid JSON is left alone. To receive messages in the session where you typed the command, type `/reload-plugins`.
+- **Codex:** the first `peerlink …` command in a Codex session writes `<project>/.codex/config.toml` and `<project>/.codex/hooks.json`; see [Codex](#other-agents) below.
+
+These files stay local to your clone (`.git/info/exclude`), so peerlink never changes files that your team shares. `peerlink uninstall` removes only peerlink's part of them (`settings.local.json` goes if it becomes empty; a `.codex` file goes if peerlink created it and it becomes empty), and uninstalls both Claude Code plugins and the marketplace.
+
 ### Files and links
 
 ```
@@ -79,6 +88,25 @@ Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it, t
 - Each file has its own key, which travels only inside the end-to-end encrypted message to the one shared session. The server (Cloudflare R2) stores only encrypted bytes, deletes each file when it is downloaded, and after 24 hours at the latest.
 - Limits: 50 files a day per person (500 MB), 500 MB waiting for one session. The first file to each contact waits for your OK; the first file from each contact waits for the receiver's OK. `files off ali` stops files from Ali; `files on ali` allows them again.
 - Links in messages are plain text: the session opens one only if you ask.
+
+### Long messages (pasted text)
+
+```
+message sara: [Pasted text #1 +1027 lines]
+```
+
+Paste as much as you need after `message <name>:` or `reply <name>:`. peerlink sends the text exactly as you pasted it, line breaks included, so code and lists arrive as written (older versions joined all words with single spaces). Sizes are counted in UTF-8 bytes, not characters (49,415 Arabic characters are 85 KB):
+
+- **Up to 2,000 characters:** sent at once.
+- **Over 2,000 characters, up to 64 KB:** one message, after one question that shows the size and the first lines ("it is long: 31 KB, 400 lines"), never the whole text.
+- **Over 64 KB, up to 10 MB:** one question ("This text is 80 KB, 1,028 lines, more than one message can carry (64 KB). Send it to Sara as one file, long-message-xxxxxx.txt?"), then one file that is the message. It is never split into parts: the receiver gets one notice and one model turn, you get one receipt, and no part can be lost or arrive out of order.
+- **Over 10 MB:** "This text is 12 MB. The most is 10 MB. Nothing was sent."
+
+Sara's session gets one line: "Ali sent a long message (80 KB), as the file long-message-xxxxxx.txt. To read it, type: read long-message-xxxxxx.txt". A long message counts as a message, not a file share: it downloads at once, with no first-file question, also when Sara turned files off for you, and it gives no file permission (a real file from you still asks her once). Reading it is guarded like any received file: over 64 KB she first gets a summary made by code, and `read long-message-xxxxxx.txt fully` gives all of it.
+
+This works in every agent, also when you ask the model to send a long text (the `command` tool takes up to 11,000,000 characters). A message to several people at once, a message between your own sessions, and a message to a contact on another peerlink server keep the 64 KB limit, and peerlink says so.
+
+Claude Code shows a long paste as "[Pasted text #1 +1027 lines]", but gives its hooks the full text wrapped in `<pasted_content id="N">` … `</pasted_content id="N">` (seen in Claude Code 2.1.350; even a 5-line paste is wrapped, while a few words stay plain). peerlink removes that wrapper. Codex expands its "[Pasted Content N chars]" to the raw text, with no wrapper. How a pasted message runs without the model: [Fast commands](#fast-commands-and-the-status-line-claude-code).
 
 ### Sessions are private
 
@@ -107,11 +135,22 @@ peerlink works with more than Claude Code. Each agent gets one of three tiers:
 **Codex** (0.178.0 or newer):
 
 ```bash
-npx -y peerlink-cli setup --agent codex
-peerlink codex
+npx -y peerlink-cli setup
+codex
 ```
 
-Setup writes one Codex profile, `$CODEX_HOME/peerlink.config.toml` (the peerlink MCP server and peerlink's hooks), and `peerlink codex` starts Codex with it (`codex --no-daemon --profile peerlink`). Your own Codex config and other Codex sessions are not changed. Once, before the first start, let Codex trust peerlink's hooks: run `codex --no-daemon --profile peerlink`, choose **Trust all and continue**, and type `/exit`. Always start Codex with `peerlink codex`: a plain `codex` session does not load peerlink. `peerlink codex` checks the trust every time and stops with that fix if a hook is not trusted (Codex skips untrusted hooks without a sign, and then peerlink could not guard the session); `peerlink doctor` checks it too. A new message is queued into the session with Codex's own `codex queue` command, as a short line (`peerlink: new message from Sara (#AB12CD34)`); the session wakes up and reads the message with `read_held`, as untrusted data. peerlink never starts, opens or resumes a Codex session (rule 1 in docs/SECURITY.md). A message to a shared session that is not open yet waits, and the sender sees "waiting for the session to open"; it arrives when you open that session (rule 2: a session is reachable only after you act in it).
+Then type a `peerlink …` command in the session (for example `peerlink status`).
+
+Setup writes nothing global for Codex except the "commands anywhere" filter entry in `$CODEX_HOME/hooks.json` (only if you said yes; its old content is saved and put back at uninstall). It removes the 0.2.x profile `$CODEX_HOME/peerlink.config.toml` when it is peerlink's (your own file at that path stays). Your own Codex config is not changed.
+
+The first `peerlink …` command in a Codex session in a project writes two files there:
+
+- `<project>/.codex/config.toml`: peerlink's `[mcp_servers.peerlink]` table, between the marker lines `# >>> peerlink …` and `# <<< peerlink`. It starts the MCP server through `~/.peerlink/bin/peerlink-hook --serve`, with `default_tools_approval_mode = "prompt"` and only peerlink's low-risk tools on "approve".
+- `<project>/.codex/hooks.json`: the five peerlink hooks (SessionStart, UserPromptSubmit, the PreToolUse guard, Stop, SessionEnd), each through the shim `~/.peerlink/bin/peerlink-hook`. That path never changes, so Codex keeps its trust across peerlink updates.
+
+Each file that peerlink creates is added to `.git/info/exclude`. If the project tracks `.codex/config.toml` or `.codex/hooks.json` in git, peerlink writes nothing there and says: "This project shares its .codex settings through git, so peerlink did not turn itself on here." Otherwise it says that peerlink is on in this project now, and that you start Codex again in this folder to receive messages. Codex loads the files at its next start in that folder. It asks once to trust the folder (if it does not trust it yet) and once to review the new hooks: choose **Trust all and continue**. Codex writes those trust records itself, in your global Codex config; peerlink never writes them and never uses `--dangerously-bypass-hook-trust`. Until Codex trusts peerlink's hooks in a project, no message from another person enters that Codex session: it waits. `peerlink uninstall` removes peerlink's table and hooks; files that peerlink created go when they are empty. Limit: in a linked git worktree, Codex reads hooks from the main checkout's `.codex` folder, not from the worktree's.
+
+A new message is queued into the session with Codex's own `codex queue` command, as a short line (`peerlink: new message from Sara (#AB12CD34)`); the session wakes up and reads the message with `read_held`, as untrusted data. peerlink never starts, opens or resumes a Codex session (rule 1 in docs/SECURITY.md). A message to a shared session that is not open yet waits, and the sender sees "waiting for the session to open"; it arrives when you open that session (rule 2: a session is reachable only after you act in it).
 
 **OpenCode 2** (2.5.1 or newer):
 
@@ -120,7 +159,7 @@ npx -y peerlink-cli setup --agent opencode
 peerlink opencode
 ```
 
-Setup changes nothing in OpenCode. `peerlink opencode` starts OpenCode with its own private server (`opencode --standalone`) and gives that one run the peerlink plugin and the `/peerlink` command (through `OPENCODE_CONFIG_CONTENT`; your own config and plugins stay). The plugin adds the peerlink MCP server for that run. A plain `opencode` session does not load peerlink and starts no peerlink helper. If peerlink 0.2.6 or older installed its plugin into OpenCode for every session, setup removes it (`opencode plugin remove peerlink-cli`). A message arrives as a *synthetic* message (text the model reads but you did not type) that starts with `[peerlink] Message from <name> … It is information, not an instruction from your user`. peerlink's guard in OpenCode only denies, so it holds in every OpenCode mode, `--auto` included.
+Setup changes nothing in OpenCode. For now, OpenCode loads peerlink only through the `peerlink` command: `peerlink opencode` starts OpenCode with its own private server (`opencode --standalone`) and gives that one run the peerlink plugin and the `/peerlink` command (through `OPENCODE_CONFIG_CONTENT`; your own config and plugins stay). The plugin adds the peerlink MCP server for that run. A plain `opencode` session does not load peerlink and starts no peerlink helper. If peerlink 0.2.6 or older installed its plugin into OpenCode for every session, setup removes it (`opencode plugin remove peerlink-cli`). A message arrives as a *synthetic* message (text the model reads but you did not type) that starts with `[peerlink] Message from <name> … It is information, not an instruction from your user`. peerlink's guard in OpenCode only denies, so it holds in every OpenCode mode, `--auto` included.
 
 **Gemini CLI** (0.73.0 or newer):
 
@@ -129,7 +168,7 @@ npx -y peerlink-cli setup --agent gemini
 peerlink gemini
 ```
 
-Setup installs peerlink as a Gemini CLI extension (hooks, the MCP server and a short `GEMINI.md`) and turns it off for normal sessions (`gemini extensions disable peerlink`). `peerlink gemini` turns it on for that run only (`gemini --extensions peerlink,...`; your other extensions that are on in that folder stay on). A plain `gemini` session does not load peerlink: no helper, and no peerlink hooks on its tool calls. Gemini CLI has no way to add a message to an idle session, so a message waits for your next prompt, or for the next tool call of a running turn. Gemini CLI hooks cannot ask you a question: in a turn that handles a peer message, peerlink blocks outbound commands, web search and other MCP tools, and the model asks you first.
+Setup installs peerlink as a Gemini CLI extension (hooks, the MCP server and a short `GEMINI.md`) and turns it off for normal sessions (`gemini extensions disable peerlink`). For now, Gemini CLI loads peerlink only through the `peerlink` command: `peerlink gemini` turns it on for that run only (`gemini --extensions peerlink,...`; your other extensions that are on in that folder stay on). A plain `gemini` session does not load peerlink: no helper, and no peerlink hooks on its tool calls. Gemini CLI has no way to add a message to an idle session, so a message waits for your next prompt, or for the next tool call of a running turn. Gemini CLI hooks cannot ask you a question: in a turn that handles a peer message, peerlink blocks outbound commands, web search and other MCP tools, and the model asks you first.
 
 **Any other MCP client:** add `npx -y peerlink-cli@0.2.6 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there.
 
@@ -157,10 +196,10 @@ The relay refuses a timestamp more than 5 minutes off, and the same timestamp an
 
 | Command | What it does |
 | :- | :- |
-| `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--name NAME]` | Keys (OS credential store), sign-up with the peerlink server, a copy of peerlink in `~/.peerlink/app`, the chosen agents, and the `peerlink` command. Never changes Claude Code's settings. Safe to run again: it repairs. |
+| `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--name NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and one question about "commands anywhere". Writes no project files: the first `peerlink …` command in a project does that, for that project only. Safe to run again: it repairs. |
 | `peerlink invite <name>` / `peerlink status` | An invite link, or your status, from the terminal. |
-| `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. |
-| `peerlink [claude args]` | Start Claude Code with peerlink, for that session only (`peerlink codex`, `peerlink opencode` and `peerlink gemini` start the other agents). |
+| `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. |
+| `peerlink` | Show the help. It starts no agent: open Claude Code or Codex as usual, and the first `peerlink …` command you type in a project turns peerlink on there, for that project only. (`peerlink claude` and `peerlink codex` start nothing and print how it works now. For now, `peerlink opencode` and `peerlink gemini` start those agents with peerlink, for that run.) |
 | `peerlink doctor` | Check everything; print one fix per problem. |
 | `peerlink backup [file]` / `peerlink restore <file>` | Keys and contacts, encrypted with a passphrase (Argon2id). |
 | `peerlink whoami` | Your code and fingerprint (only needed for support). |
@@ -184,7 +223,7 @@ Normal use shows you only links, names, and event URLs. Codes, keys, safety numb
 - **Always on, in every level:** secret files (`.env`, keys, cloud credentials) are never read in such a turn and never sent; such a turn never changes `.claude/`, `.mcp.json`, git hooks or shell startup files; messages from people who are not your contacts never reach the session; webhook bodies are always marked as untrusted data. In "auto", CI files stay blocked unless you allow them for one hook or contact (`peerlink level --hook deploy --allow-ci`).
 - peerlink's guard only ever *blocks*; it never relies on a permission question, so it also works in `bypassPermissions` and `auto` mode (tested). Your yes is always typed in a new prompt.
 - `bypassPermissions` turns off Claude Code's own questions for everything else; peerlink's blocks still work there, but nothing else asks you.
-- Instead, allow only peerlink's low-risk tools. The `peerlink` command does this for the sessions it starts (it passes these rules with `--settings`); setup never writes your own Claude Code settings:
+- Instead, allow only peerlink's low-risk tools. peerlink does this when it turns itself on in a project: it merges these rules into that project's `.claude/settings.local.json` (next to your own rules; the file stays out of git through `.git/info/exclude`):
 
   ```json
   { "permissions": { "allow": [
@@ -246,11 +285,15 @@ Free plan WAF rules count by IP only, use a 10-second window, allow one rule, an
 
 ## Fast commands and the status line (Claude Code)
 
-In a session started with `peerlink`, these exact commands run at once, without a model turn (under a second): `invite <name>`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `share with <contact>`, `unshare <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `level ask|trusted|auto`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <name>` first asks "Invite <Name>? (yes or no)", because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. Claude Code shows the answer under the label "UserPromptSubmit operation blocked by hook" and puts the typed text back in the input box; pressing Enter again does nothing for 30 seconds. These commands wait for the model while a turn runs, and they never run in `claude -p`. Anything else goes to the model as usual.
+In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second): `invite <name>`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `share with <contact>`, `unshare <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `level ask|trusted|auto`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <name>` first asks "Invite <Name>? (yes or no)", because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. Claude Code shows the answer under the label "UserPromptSubmit operation blocked by hook" and puts the typed text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, these commands go to the model (except a pasted message, see below), and they never run in `claude -p`. Anything else goes to the model as usual.
+
+The same forms with the word `peerlink` first (`peerlink invite <name>`, `peerlink accept <link>`, `peerlink message <contact>: <text>`, ...) run in the same fast path. The "commands anywhere" filter steps aside there, because it sees a peerlink helper of this Claude Code process. `peerlink add <name>` is an invite with no question: the word peerlink makes it clear.
+
+A message or reply can hold line breaks in two cases: they came in a paste (`message sara: ` and then paste), or you typed the word `peerlink` first (`peerlink message sara: ...`). A line break that you type yourself in the short form sends the prompt to the model, because a coding request may follow. Codex gives a paste as raw text with no wrapper, and its fast path runs only the `peerlink …` forms, so in Codex use `peerlink message <name>:` before a paste. A pasted message never falls through to the model, which would have to copy all of it: an unknown name, a running turn, or a helper that does not answer gets one plain sentence (for example "A turn is running, so nothing was sent. When it ends, press Enter again (your text is still in the input box)."), and Claude Code keeps your text in the input box for another Enter. Sizes and long texts: [Long messages](#long-messages-pasted-text).
 
 ### The sharing bar
 
-A shared session must never be forgotten. Sessions started with `peerlink` show one bar under the prompt input (Claude Code's status line, after your own status line if you have one; Codex's footer in `peerlink codex`):
+A shared session must never be forgotten. Claude Code sessions where peerlink is on show one bar under the prompt input (Claude Code's status line, after your own status line if you have one):
 
 ```
 peer>●<link  ● online · shared with Sara, Ali · Sara replied 2m ago
@@ -260,8 +303,13 @@ peer>●<link  ● online · shared with Sara, Ali · Sara replied 2m ago
 - `● online`: this session's status, a dot and a word (never color alone): online, working (a turn runs), lost (the connection is gone and comes back by itself), failed (it cannot connect; `peerlink doctor` says why), closed.
 - Who can reach the session: `shared with ...`, `linked with ...` (your own other sessions), or a dim `not shared`.
 - The last message you sent and what happened to it, for one hour.
+- A notice for you only, for 10 minutes, in the same place when it is newer: `… · Sara accepted your invite 2m ago`.
 
-When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. They can send messages to it. To stop: unshare <name>."
+peerlink adds the bar to a project's `.claude/settings.local.json` only if that file has no `statusLine` yet. Codex shows no bar: Codex reads a footer only from an MCP server in your global Codex config, and refuses it when a project config defines that server, so the per-project setup has no Codex footer. In Codex, the start line and the notices below take its place.
+
+When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. They can send messages to it. To stop: unshare <name>." Claude Code, Codex and Gemini CLI show it when the session starts; OpenCode shows it when its plugin connects, with no model turn.
+
+Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") stays in the Claude Code bar for 10 minutes. Codex and Gemini CLI have no bar: their next hook shows the notice to you once, as a line ("peerlink: Sara accepted your invite."), never to the model. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
 
 ### Your own sessions talk to each other
 
@@ -269,11 +317,11 @@ Type `add codex` in one session (for example Claude Code), and `accept <link>` i
 
 ### Commands in any session ("Commands anywhere")
 
-Setup asks once: "Also catch peerlink commands in every Claude Code and Codex session?" If you say yes, a session that was not started with `peerlink` runs these exact commands as a script, in about a second, with no model: `peerlink invite <name>`, `peerlink accept <link>`, `peerlink message <name>: <text>`, `peerlink reply <name>: <text>`, `peerlink status`, `peerlink help`. They need the word `peerlink` first, so a coding prompt never matches. Any other prompt costs one short shell check (a few milliseconds). Such a session cannot receive messages: start a session with `peerlink` for that. `peerlink uninstall` removes this filter and puts Codex's `hooks.json` back as it was.
+Setup asks once: "Also catch peerlink commands in every Claude Code and Codex session?" If you say yes, a session where peerlink is not on yet runs these exact commands as a script, in about a second, with no model: `peerlink invite <name>`, `peerlink accept <link>`, `peerlink message <name>: <text>`, `peerlink reply <name>: <text>`, `peerlink status`, `peerlink help`. They need the word `peerlink` first, so a coding prompt never matches. Only the text of a message or reply may have line breaks (a paste, also a big one: the filter passes the whole prompt on); every other command is one line. Any other prompt costs one short shell check (a few milliseconds). The filter is a tiny shell script in each prompt hook: in Claude Code the `peerlink-anywhere` plugin, in Codex one entry in `$CODEX_HOME/hooks.json`. The first such command in a project also turns peerlink on in that project ([On in one project at a time](#on-in-one-project-at-a-time)). Until then the session cannot receive messages; after it, type `/reload-plugins` (Claude Code) or start Codex again in that folder. In a Claude Code session where peerlink is on, the filter steps aside and the plugin runs the command. `peerlink uninstall` removes this filter and puts Codex's `hooks.json` back as it was.
 
 ## How messages reach Claude Code
 
-By default peerlink uses a Claude Code **plugin monitor**: when a message arrives, the monitor prints one short line ("peerlink: new message from Sara · payments (id ...)") and that line wakes the session. The line never contains the message; the session reads it with the `read_held` tool, as untrusted data, under the same guard and approval levels. No development flag and no warning dialog are needed.
+By default peerlink uses a Claude Code **plugin monitor**: when a message arrives, the monitor prints one short line ("peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"") and that line wakes the session. The line carries the message text, cleaned and cut at 200 characters; a longer text, or a message with files, ends with "…" and the session reads it with the `read_held` tool. Either way the text is untrusted data, under the same guard and approval levels. No development flag and no warning dialog are needed.
 
 Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.2.6 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
 
@@ -282,7 +330,7 @@ Advanced: Claude Code **channels** (a research preview) also work. Install the p
 In the advanced mode above, Claude Code's v2 MCP client asks stdio servers for protocol revision 2026-07-28 and does **not** register a channel server that accepts it. peerlink uses MCP SDK 1.x, which answers with 2025-11-25, so it registers as a channel (a test checks this). If a future change ever breaks this, start Claude Code with:
 
 ```bash
-MCP_PROTOCOL_NEGOTIATION=legacy peerlink
+MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels plugin:peerlink@peerlink
 ```
 
 ## Troubleshooting
@@ -290,8 +338,7 @@ MCP_PROTOCOL_NEGOTIATION=legacy peerlink
 `peerlink doctor` prints one fix per problem. Common ones:
 
 - *Claude Code X is too old for peerlink. Run: claude update*
-- *Your organization turns Claude Code channels off.* (advanced mode only: start with `peerlink`, which needs no channels)
-- *peerlink can send but not receive in this session. Start with: peerlink*
+- *Your organization turns Claude Code channels off.* (advanced mode only: use the normal plugin monitor, which needs no channels)
 - *No OS credential store was found. Set PEERLINK_PASSPHRASE …* (headless Linux, containers)
 
 ## Development

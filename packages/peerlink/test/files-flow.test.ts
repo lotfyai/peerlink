@@ -154,9 +154,9 @@ describe("files between contacts", () => {
     expect(private_.events.filter((e) => e.meta.kind === "peer")).toEqual([]);
   }, 60_000);
 
-  it("text over 64 KB is not sent as a message: it must go as a file", async () => {
-    const r = await cmd(aliApp, `message sara: ${"x".repeat(65 * 1024)}`);
-    expect(r.text).toContain("longer than 64 KB, the most for one message. Send it as a file");
+  it("text over 64 KB is not sent as a message: peerlink offers to send it as one file", async () => {
+    const r = await cmd(aliApp, `message sara/payments: ${"x".repeat(65 * 1024)}`);
+    expect(r.text).toMatch(/This text is 67 KB, 1 line, more than one message can carry \(64 KB\)\. Send it to Sara as one file, long-message-[a-z0-9]{6}\.txt\?/);
   });
 
   it("the receiver is offline for a while: the file waits, then she gets it", async () => {

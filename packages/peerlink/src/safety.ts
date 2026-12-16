@@ -104,7 +104,8 @@ export function findSecretPattern(text: string): SecretHit | null {
 export function findSecret(text: string): SecretHit | null {
   for (const [kind, re] of SECRET_PATTERNS) if (re.test(text)) return { kind };
   // High-entropy strings longer than 32 characters.
-  for (const m of text.matchAll(/[A-Za-z0-9+/=_-]{33,}/g)) {
+  // At most 2,048 characters a match: a longer run is read in parts (one huge run made the regex overflow).
+  for (const m of text.matchAll(/[A-Za-z0-9+/=_-]{33,2048}/g)) {
     const tok = m[0];
     if (/^[0-9a-f]+$/i.test(tok)) {
       // Hex: a key or token written as hex (webhook signing secrets are 64 hex digits). A git commit

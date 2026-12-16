@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -21,7 +21,7 @@ async function person(label: string, display: string, session: string): Promise<
 async function connect(a: { p: Peer }, b: { p: Peer }, name: string): Promise<void> {
   const inv = await a.p.call("create_invite", { name });
   await b.p.call("accept_invite", { link: inv.data.link });
-  await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+  await nextBarNotice(a.p.home);
 }
 
 let me: Awaited<ReturnType<typeof person>>;

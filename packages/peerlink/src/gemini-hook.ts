@@ -241,6 +241,8 @@ async function main(): Promise<void> {
   const pullInto = async (hookEventName: string, then: string, userTyped: boolean) => {
     const r = await request(h, { event: "Pull", then, user_typed: userTyped });
     const events = (r?.events as Array<{ text: string; kind: string; from: string; code?: string | null; hook?: string | null }>) ?? [];
+    // Notices for the person ("Sara accepted your invite"): shown to the user, never to the model.
+    const notices = ((r?.notices as unknown[]) ?? []).filter((x): x is string => typeof x === "string").map((x) => `peerlink: ${x.slice(0, 200)}.`);
     const peer = events.filter((e) => e.kind === "peer" || e.kind === "hook");
     if (peer.length) {
       // Only one webhook's events (and no earlier peer message in this turn): its allowed commands apply.
@@ -251,7 +253,11 @@ async function main(): Promise<void> {
       writeTaint(h, peer.at(-1)!.from, before && before.hook !== one ? null : one, [...(before?.sources ?? []), ...sources]);
     }
     else if (hookEventName === "BeforeAgent") clearTaint(h); // the user's own turn
-    if (events.length) say({ hookSpecificOutput: { hookEventName, additionalContext: events.map((e) => e.text).join("\n\n") } });
+    if (events.length || notices.length)
+      say({
+        ...(notices.length ? { systemMessage: notices.join("\n") } : {}),
+        ...(events.length ? { hookSpecificOutput: { hookEventName, additionalContext: events.map((e) => e.text).join("\n\n") } } : {}),
+      });
   };
 
   switch (event) {

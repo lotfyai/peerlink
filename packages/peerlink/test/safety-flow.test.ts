@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHmac } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -26,7 +26,7 @@ beforeAll(async () => {
   bob = await person("bob", "Bob", "worker", { PEERLINK_BUDGET_HOUR: "3", PEERLINK_BUDGET_DAY: "100" });
   const inv = await alice.call("create_invite", { name: "Bob" });
   await bob.call("accept_invite", { link: inv.data.link });
-  await alice.waitEvent((e) => e.meta.event === "invite_accepted");
+  await nextBarNotice(alice.home);
 });
 
 afterAll(async () => {

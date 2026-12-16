@@ -114,6 +114,18 @@ const mb = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replac
 export { mb as sizeText };
 
 /** Read and check one file from disk for sending. Throws FileRefused with the reason. */
+/**
+ * A text that is too long for one message, as one .txt file (no disk file: the bytes come from the text).
+ * The same secret check as for any text file.
+ */
+export function textAsFile(name: string, text: string, maxBytes: number): CheckedFile {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length > maxBytes) throw new FileRefused(`the text is ${mb(bytes.length)}; the most is ${mb(maxBytes)}`);
+  const hit = findSecretPattern(text);
+  if (hit) throw new FileRefused(`the text contains what looks like a secret (${hit.kind}); nothing was sent`);
+  return { name: safeName(name), kind: "text", type: "text/plain", bytes, notes: [] };
+}
+
 export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd()): Promise<CheckedFile> {
   const abs = path.resolve(cwd, p);
   let st;

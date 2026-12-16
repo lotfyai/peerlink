@@ -107,6 +107,8 @@ export interface FileIn {
   state: "waiting" | "downloaded" | "refused" | "expired" | "failed";
   path?: string;
   note?: string;
+  /** The file is a long message (a text over 64 KB): it downloads with no file question. */
+  long_text?: boolean;
 }
 
 /** A link between two sessions of the same person (see StateFile.links). */

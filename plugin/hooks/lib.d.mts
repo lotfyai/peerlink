@@ -13,3 +13,5 @@ export function userTyped(prompt: unknown): boolean;
 export function peerlinkLinesOnly(prompt: unknown): boolean;
 /** The hook runs for Codex ("--codex" argument). */
 export function isCodexHook(): boolean;
+/** The Codex process among the parents in a `ps -A -o pid=,ppid=,comm=` listing, starting at pid (Codex runs hooks through $SHELL -lc). */
+export function codexAmongParents(ps: string, pid: number): number | null;

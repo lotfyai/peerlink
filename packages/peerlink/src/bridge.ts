@@ -23,6 +23,10 @@ export interface HookSignal {
   session_id?: string;
   /** RunCommand: the exact words the user typed (the hook fast path). */
   args?: string;
+  /** RunCommand: the words are in this private file in peerlink's run folder (a big paste); read once, then deleted. */
+  args_file?: string;
+  /** RunCommand: the user typed "peerlink" before the command (then line breaks in a message are the message's). */
+  prefixed?: boolean;
   /** msg_id attributes of peerlink channel tags found in the prompt. */
   msg_ids?: string[];
   /** The prompt had text besides channel tags: the user typed it. */

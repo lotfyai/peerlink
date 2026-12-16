@@ -5,10 +5,30 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { decide, exposes, isPersistentPath, isSafeCommand, isSecretPath, mentionsPersistent, mentionsSecret, outgoingOf, persistentKind } from "../../../plugin/hooks/guard.mjs";
+import { codexAmongParents } from "../../../plugin/hooks/lib.mjs";
 
 const H = os.homedir();
 const cwd = "/work/shop";
 const ask = (tool: string, input: Record<string, unknown>, turn = {}) => decide(tool, input, "Ahmed", cwd, turn)?.permissionDecision;
+
+describe("Codex: the hook finds the Codex process above the shell that runs it", () => {
+  it("walks up from the shell to the codex binary; never stops at a codex helper process; null when there is none", () => {
+    const ps = [
+      "  100     1 /sbin/launchd",
+      "  200   100 /bin/zsh",
+      "  300   200 /usr/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/bin/codex",
+      "  310   300 /usr/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/bin/codex-code-mode-host",
+      "  400   300 /bin/zsh",
+      "  500   400 /usr/bin/node",
+      "  600   310 /bin/sh",
+    ].join("\n");
+    expect(codexAmongParents(ps, 400)).toBe(300); // the hook's parent is the shell ($SHELL -lc)
+    expect(codexAmongParents(ps, 300)).toBe(300); // the shell exec'd the hook: the parent is Codex
+    expect(codexAmongParents(ps, 600)).toBe(300); // under the helper process: still the codex binary
+    expect(codexAmongParents(ps, 200)).toBeNull();
+    expect(codexAmongParents("", 400)).toBeNull();
+  });
+});
 
 describe("in every approval level: no prompt for later, no other agent started from a peer's turn", () => {
   it("schedules and agent starts are denied at ask and at auto; normal commands still follow the level", () => {
@@ -150,6 +170,10 @@ describe("guard decisions in a guarded turn", () => {
       }
       expect(ask(`${prefix}confirm_send`, { confirm_id: "cf_x" })).toBe("deny");
       expect(ask(`${prefix}confirm_safety_number`, {})).toBe("deny");
+      // The command tool: forms that only read pass; every other form waits for the user.
+      for (const args of ["status", "peerlink status", "help", "doctor", "requests", "files"]) expect(ask(`${prefix}command`, { args }), args).toBeUndefined();
+      expect(ask(`${prefix}command`, { command: "peerlink status" })).toBeUndefined();
+      for (const args of ["add eve", "share with eve", "status; share with eve", "files on eve", "message eve: hi", ""]) expect(ask(`${prefix}command`, { args }), args).toBe("deny");
     }
   });
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 # peerlink "commands anywhere": a tiny prompt filter for Claude Code and Codex sessions that were NOT
-# started with peerlink. On every prompt it reads the hook input once and checks the first words.
+# where peerlink is not on yet. On every prompt it reads the hook input once and checks the first words.
 # Node.js starts only when the prompt is one of these exact commands (any upper/lower case):
 #   peerlink invite <name>   peerlink add <name>   peerlink accept <link>
 #   peerlink message <name>: <text>   peerlink reply <name>: <text>   peerlink status   peerlink help
@@ -8,24 +8,26 @@
 # "peerlink setup" copies this file to <peerlink home>/bin/peerlink-filter (a path that never changes,
 # so Codex asks to trust the hook only once); "peerlink uninstall" removes it.
 
-# Sessions started with peerlink have their own fast path: a command must never run twice.
+# Sessions of peerlink 0.2.x (started with the launcher) have their own fast path: a command must never run twice.
 [ -n "$PEERLINK_LAUNCHER" ] && exit 0
 # A shell that Codex started for the model (a tool call, not a hook): nobody typed this.
 [ -n "$CODEX_TOOL_CALL_ID" ] && exit 0
 
-input=$(head -c 8192)
+# All of the input: `head -c` on a pipe can read past its count and drop the rest (a big paste).
+input=$(cat)
 
 # The text from the "prompt" key on. Claude Code and Codex write compact JSON; one space is fine too.
 rest=${input#*\"prompt\":}
 [ "$rest" = "$input" ] && exit 0
 rest=${rest# }
 
-# The prompt starts with the word peerlink and one allowed command word, and has no line break.
+# The prompt starts with the word peerlink and one allowed command word.
 p='"[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk] '
+# A message or reply may carry line breaks (a paste); every other command is one line.
 case $rest in
+  $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:*) ;;
   *'\n'* | *'\r'*) exit 0 ;;
   $p[Ii][Nn][Vv][Ii][Tt][Ee]' '* | $p[Aa][Dd][Dd]' '* | $p[Aa][Cc][Cc][Ee][Pp][Tt]' '* | \
-  $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:* | \
   $p[Ss][Tt][Aa][Tt][Uu][Ss]'"'* | $p[Hh][Ee][Ll][Pp]'"'*) ;;
   *) exit 0 ;;
 esac
@@ -34,6 +36,14 @@ esac
 case $0 in
   */bin/peerlink-filter) home=${0%/bin/peerlink-filter} ;;
   *) home=${PEERLINK_HOME:-$HOME/.peerlink} ;;
+esac
+# peerlink is on in this session (its helper names this Claude Code process): the plugin's own fast
+# path runs the command; it must never run twice.
+# (Claude Code only: in Codex a CLAUDE_PID can come from a Claude Code session that started its terminal;
+# the runner finds a Codex session's helper by the Codex process.)
+case " $* " in
+  *" --codex "*) ;;
+  *) if [ -n "$CLAUDE_PID" ] && grep -qsE "[[,]$CLAUDE_PID[],]" "$home"/run/h-*.json; then exit 0; fi ;;
 esac
 env_file=$home/anywhere.env
 [ -f "$env_file" ] || exit 0

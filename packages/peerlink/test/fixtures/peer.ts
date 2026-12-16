@@ -211,3 +211,54 @@ export async function startPeer(home: string, session: string, extraEnv: Record<
   if (opts.waitOnline !== false) await peer.signal({ event: "SessionStart", source: "startup" }).catch(() => null);
   return peer;
 }
+
+/**
+ * The notice for the person in a session's bar state (run/state-<session>.json), for example
+ * "Sara accepted your invite". Such notices never reach the agent. Waits up to ms for text matching want.
+ */
+export async function barNotice(home: string, want: RegExp | string, ms = 8000): Promise<string> {
+  const end = Date.now() + ms;
+  const run = path.join(home, "run");
+  for (;;) {
+    for (const f of await fs.readdir(run).catch(() => [] as string[])) {
+      if (!/^state-.+\.json$/.test(f)) continue;
+      try {
+        const t = (JSON.parse(await fs.readFile(path.join(run, f), "utf8")) as { notice?: { text?: string } }).notice?.text;
+        if (typeof t === "string" && (typeof want === "string" ? t.includes(want) : want.test(t))) return t;
+      } catch {
+        /* being written */
+      }
+    }
+    if (Date.now() > end) throw new Error(`no bar notice matching ${String(want)} in ${home}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/** The newest bar notice already returned for each peerlink folder (nextBarNotice waits for a newer one). */
+const seenNotice = new Map<string, number>();
+
+/**
+ * Wait for the next notice for the person in this folder's bar (newer than the one returned before),
+ * for example after an invite was accepted. Returns its text.
+ */
+export async function nextBarNotice(home: string, want: RegExp | string = "accepted your invite", ms = 8000): Promise<string> {
+  const end = Date.now() + ms;
+  const run = path.join(home, "run");
+  for (;;) {
+    for (const f of await fs.readdir(run).catch(() => [] as string[])) {
+      if (!/^state-.+\.json$/.test(f)) continue;
+      try {
+        const n = (JSON.parse(await fs.readFile(path.join(run, f), "utf8")) as { notice?: { text?: string; at?: number } }).notice;
+        const t = n?.text;
+        if (typeof t === "string" && typeof n?.at === "number" && n.at > (seenNotice.get(home) ?? 0) && (typeof want === "string" ? t.includes(want) : want.test(t))) {
+          seenNotice.set(home, n.at);
+          return t;
+        }
+      } catch {
+        /* being written */
+      }
+    }
+    if (Date.now() > end) throw new Error(`no new bar notice matching ${String(want)} in ${home}`);
+    await new Promise((r) => setTimeout(r, 30));
+  }
+}

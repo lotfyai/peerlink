@@ -101,6 +101,8 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) return { say: COMMAND_HELP };
   let first = words[0]!.toLowerCase();
   let rest1 = words.slice(1).join(" ");
+  // The text of a message or reply keeps its line breaks and spaces (code, lists, pasted logs).
+  const rawRest = args.slice(words[0]!.length).trim();
   // Plain file forms (the help teaches them): "send sara the file a.png", "send the files a.png, b.md to
   // sara", "stop files from sara", "allow files from sara".
   let fm: RegExpExecArray | null;
@@ -165,7 +167,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   }
   if (first === "message" || first === "send" || first === "tell") {
     // "message sara: hello", "message sara/payments: hello". The colon ends the name.
-    const m = /^([^:]+?)\s*:\s*([\s\S]*)$/.exec(rest1);
+    const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
     if (!m) return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
     const [, who, text] = m as unknown as [string, string, string];
     const slashed = /^([^/\s]+)\/(.+)$/.exec(who.trim());
@@ -181,7 +183,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
 
   if (first === "reply") {
     // "reply sara: thanks" (the newest message from Sara), "reply: thanks" (the newest message).
-    const m = /^([^:]*?)\s*:\s*([\s\S]*)$/.exec(rest1);
+    const m = /^([^:\n]*?)\s*:\s*([\s\S]*)$/.exec(rawRest);
     if (!m || !m[2]!.trim()) return { ask: `What should I reply${m?.[1] ? ` to ${m[1]}` : ""}?`, next: "Then call the command tool with: reply <name>: <text>" };
     return app.replyByName(m[1]!, m[2]!.trim());
   }
@@ -298,7 +300,7 @@ async function invite(app: SessionApp, name: string): Promise<Record<string, unk
     // Short: the link and one line. The join steps are in the copied text, which the other person gets.
     say: copied
       ? `Invite for ${shown} copied (with join steps). Send it only to ${shown}, or accept it in another session of yours. It works once, for 24 hours:\n${String(inv.link)}`
-      : `Invite for ${shown}. Send it only to ${shown}, or accept it in another session of yours. It works once, for 24 hours:\n${String(inv.link)}\n${shown} joins with: npx -y peerlink-cli setup, then types: accept <link>`,
+      : `Invite for ${shown}. Send it only to ${shown}, or accept it in another session of yours. It works once, for 24 hours:\n${String(inv.link)}\n${shown} joins with: npx -y peerlink-cli setup, then types: peerlink accept <link>`,
     link: inv.link,
     ...(inv.note ? { note: inv.note } : {}),
   };

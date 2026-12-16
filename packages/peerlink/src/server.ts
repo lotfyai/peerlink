@@ -199,9 +199,10 @@ export function createServer(getApp: () => SessionApp): McpServer {
       description:
         'peerlink actions, in one call. args is one of: "add <name>" (an invite link), "accept <link>", "message <name>: <text>" or "message <name>/<session>: <text>" (send the user\'s words), "reply <name>: <text>" (answer the last message from that person), "share <name>", "unshare <name>", "rename <new name>", "ask <name>" (ask for access), "requests", "allow <name>", "deny <name>", "status" (also for "what happened to my message"), "level" or "level <ask|trusted|auto> [for <name>]" (show or change the approval level), "doctor", "webhook <name>", "file <name>: <path>, <path>" (send files; the paths as the user typed them, peerlink checks them), "get <file>" (download a received file), "read <file>", "files", "files off <name>" (stop files from that person), "files on <name>", "help". Show the "say" text exactly and nothing else. "ask": ask that question. "choose": let the user pick, then call command with the option\'s "then". status "needs_confirmation": show "say" and stop; when the user types yes, call command with "yes".',
       inputSchema: {
-        args: z.string().max(80_000).optional().describe('For example "add sara" or "message sara: are the tests green?"'),
+        // Up to one file of text (10 MB): over 64 KB a message goes as one file (any agent, also from the model).
+        args: z.string().max(11_000_000).optional().describe('For example "add sara" or "message sara: are the tests green?"'),
         // Some models name the parameter after the tool; the same text works there.
-        command: z.string().max(80_000).optional().describe("Same as args."),
+        command: z.string().max(11_000_000).optional().describe("Same as args."),
       },
     },
     wrap(async (a: { args?: string; command?: string }, extra?: ToolExtra) => {

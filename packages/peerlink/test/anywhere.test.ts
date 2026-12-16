@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome } from "./fixtures/peer.ts";
-import { ANYWHERE_HELP, RECEIVE_LINE, codexHookCommand, installAnywhere, removeAnywhere, runForm } from "../src/anywhere.ts";
+import { ANYWHERE_HELP, FULL_PLUGIN, RECEIVE_LINE, activateClaudeProject, activateCodexProject, anywhereForm, codexHookCommand, installAnywhere, removeAnywhere, runForm } from "../src/anywhere.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const FILTER = path.join(ROOT, "plugin-anywhere", "hooks", "filter.sh");
@@ -91,10 +91,45 @@ describe("the prompt filter (/bin/sh)", () => {
     expect(sh("not json at all").stdout).toBe("");
   });
 
-  it("a line break in the prompt: no output", () => {
-    const r = sh(hookInput("peerlink message sara: hi\nand more"));
+  it("a line break in a command that is not a message: no output", () => {
+    const r = sh(hookInput("peerlink invite sara\nand more"));
     expect(r.stdout).toBe("");
     expect(r.status).toBe(0);
+  });
+
+  it("a pasted message: the filter takes it (line breaks inside), and hands the runner the WHOLE input, not only the first 8 KB", async () => {
+    const paste = Array.from({ length: 1500 }, (_, i) => `line ${i}: the tests are green`).join("\n");
+    const prompt = `peerlink message sara: \n\n<pasted_content id="8590">\n${paste}\n</pasted_content id="8590">\n`;
+    const input = hookInput(prompt);
+    expect(input.length).toBeGreaterThan(40_000);
+    const r = sh(input);
+    expect(JSON.parse(r.stdout).input).toBe(input);
+    // Line breaks in other commands are still refused.
+    expect(sh(hookInput("peerlink status\nrm -rf x")).stdout).toBe("");
+  });
+
+  it("anywhereForm: a paste is unwrapped; only the typed words must be one line; after peerlink, a message may hold line breaks", () => {
+    const pasted = anywhereForm(`peerlink message sara: \n\n<pasted_content id="1">\na\nb\n</pasted_content id="1">\n`);
+    expect(pasted).toEqual({ kind: "message", words: "message sara:\n\na\nb" });
+    expect(anywhereForm("peerlink message sara: a\nb")).toEqual({ kind: "message", words: "message sara: a\nb" });
+    expect(anywhereForm("peerlink reply: a\nb")).toEqual({ kind: "reply", words: "reply: a\nb" });
+    expect(anywhereForm("peerlink invite sara\nand more")).toBeNull();
+    expect(anywhereForm(`peerlink message sara: <b>hi</b> \n\n<pasted_content id="1">\na\n</pasted_content id="1">\n`)).toBeNull();
+    expect(anywhereForm(`fix the build \n\n<pasted_content id="1">\npeerlink message sara: a\n</pasted_content id="1">\n`)).toBeNull();
+  });
+
+  it("a session where peerlink is on (its helper names this Claude Code process): no output, the plugin runs the command", async () => {
+    const home = path.join(await tmpDir("on"), ".peerlink");
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
+    await fs.writeFile(path.join(home, "run", "h-9001.json"), JSON.stringify({ pid: 9001, ancestors: [9100, 4242, 1], sock: "/x" }));
+    const r = spawnSync("sh", [FILTER], { input: hookInput("peerlink status"), env: baseEnv({ PEERLINK_HOME: home, CLAUDE_PID: "4242" }), encoding: "utf8" });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("");
+    // Another Claude Code process (a plain session): the filter runs (here it finds no anywhere.env, so it stops quietly).
+    const other = spawnSync("sh", [FILTER], { input: hookInput("peerlink status"), env: baseEnv({ PEERLINK_HOME: home, CLAUDE_PID: "424" }), encoding: "utf8" });
+    expect(other.status).toBe(0);
+    // A pid that only appears as part of another number never counts.
+    expect(spawnSync("grep", ["-qsE", "[[,]424[],]", path.join(home, "run", "h-9001.json")]).status).toBe(1);
   });
 
   it("a session started with peerlink (PEERLINK_LAUNCHER) or a Codex tool shell: no output", () => {
@@ -132,15 +167,15 @@ d=$FAKE_CLAUDE_DIR
 mkdir -p "$d"
 echo "$*" >> "$d/log"
 case "$1 $2 $3" in
-  "plugin marketplace list") if [ -f "$d/market" ]; then echo "  peerlink-anywhere (directory)"; fi; exit 0 ;;
+  "plugin marketplace list") if [ -f "$d/market" ]; then echo "  peerlink-local (directory)"; fi; exit 0 ;;
   "plugin marketplace add") touch "$d/market"; exit 0 ;;
   "plugin marketplace remove") rm -f "$d/market"; exit 0 ;;
   "plugin marketplace update") exit 0 ;;
 esac
 case "$1 $2" in
-  "plugin list") if [ -f "$d/plugin" ]; then echo "  peerlink-anywhere@peerlink-anywhere (enabled)"; else echo "No plugins installed"; fi; exit 0 ;;
-  "plugin install") touch "$d/plugin"; exit 0 ;;
-  "plugin uninstall") rm -f "$d/plugin"; exit 0 ;;
+  "plugin list") ls "$d" | sed -n 's/^plugin-//p' | sed 's/^/  /'; exit 0 ;;
+  "plugin install") touch "$d/plugin-$3"; exit 0 ;;
+  "plugin uninstall") rm -f "$d/plugin-$3"; exit 0 ;;
 esac
 exit 0
 `,
@@ -259,24 +294,95 @@ exit 0
     const log = async () => (await fs.readFile(path.join(s.claude, "log"), "utf8")).trim().split("\n");
     expect(await installAnywhere(fakeApp, ["claude-code"])).toEqual({ installed: ["claude-code"], lines: [] });
     const market = path.join(s.home, "anywhere-marketplace");
-    expect(await log()).toEqual(expect.arrayContaining([`plugin marketplace add ${market}`, "plugin install peerlink-anywhere@peerlink-anywhere --scope user"]));
+    expect(await log()).toEqual(expect.arrayContaining([`plugin marketplace add ${market}`, "plugin install peerlink-anywhere@peerlink-local --scope user"]));
     const hooks = JSON.parse(await fs.readFile(path.join(market, "plugin", "hooks", "hooks.json"), "utf8"));
     expect(Object.keys(hooks.hooks)).toEqual(["UserPromptSubmit"]);
     expect(hooks.hooks.UserPromptSubmit).toEqual([{ hooks: [{ type: "command", command: `sh "${s.filter}"`, timeout: 25 }] }]);
     const manifest = JSON.parse(await fs.readFile(path.join(market, "plugin", ".claude-plugin", "plugin.json"), "utf8"));
     expect(manifest).toMatchObject({ name: "peerlink-anywhere", version: "9.9.9" });
     const mk = JSON.parse(await fs.readFile(path.join(market, ".claude-plugin", "marketplace.json"), "utf8"));
-    expect(mk.name).toBe("peerlink-anywhere");
+    expect(mk.name).toBe("peerlink-local");
     expect(mk.plugins).toEqual([expect.objectContaining({ name: "peerlink-anywhere", source: "./plugin" })]);
     // Setup again: an update, not a second install.
     await installAnywhere(fakeApp, ["claude-code"]);
-    expect(await log()).toEqual(expect.arrayContaining(["plugin marketplace update peerlink-anywhere", "plugin update peerlink-anywhere@peerlink-anywhere"]));
+    expect(await log()).toEqual(expect.arrayContaining(["plugin marketplace update peerlink-local", "plugin update peerlink-anywhere@peerlink-local"]));
     expect((await log()).filter((l) => l.startsWith("plugin install"))).toHaveLength(1);
     expect(await removeAnywhere()).toEqual([]);
-    expect(await log()).toEqual(expect.arrayContaining(["plugin uninstall peerlink-anywhere@peerlink-anywhere --scope user", "plugin marketplace remove peerlink-anywhere"]));
-    expect((await log()).join("\n")).not.toContain("peerlink@peerlink");
+    expect(await log()).toEqual(expect.arrayContaining(["plugin uninstall peerlink-anywhere@peerlink-local --scope user", "plugin marketplace remove peerlink-local"]));
+    // Never the old 0.1.0 plugin peerlink@peerlink.
+    expect((await log()).join("\n")).not.toMatch(/peerlink@peerlink(\s|$)/);
     expect(existsSync(market)).toBe(false);
     expect(existsSync(path.join(s.dir, "claude-config"))).toBe(false);
+  });
+
+  it("Codex: the first peerlink command in a project writes .codex/ there (between marker lines); a project that shares .codex through git is left alone; uninstall removes only peerlink's parts", async () => {
+    const s = await sandbox("cx-proj");
+    await installAnywhere(fakeApp, ["codex"]);
+    const proj = await tmpDir("cxp");
+    expect(spawnSync("git", ["init", "-q", proj]).status).toBe(0);
+    await fs.mkdir(path.join(proj, ".codex"), { recursive: true });
+    await fs.writeFile(path.join(proj, ".codex", "config.toml"), 'model = "mine"\n');
+    expect(await activateCodexProject(proj)).toBe("on");
+    const cfg = await fs.readFile(path.join(proj, ".codex", "config.toml"), "utf8");
+    expect(cfg.startsWith('model = "mine"\n\n# >>> peerlink')).toBe(true);
+    expect(cfg).toContain("[mcp_servers.peerlink]");
+    expect(cfg).toContain(`command = ${JSON.stringify(path.join(s.home, "bin", "peerlink-hook"))}`);
+    expect(cfg).toContain('args = ["--serve"]');
+    expect(cfg).toContain('[mcp_servers.peerlink.tools.command]\napproval_mode = "approve"');
+    const hooks = JSON.parse(await fs.readFile(path.join(proj, ".codex", "hooks.json"), "utf8"));
+    expect(Object.keys(hooks.hooks)).toEqual(["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SessionEnd"]);
+    for (const list of Object.values(hooks.hooks) as Array<Array<{ hooks: Array<{ command: string }> }>>) expect(list[0]!.hooks[0]!.command).toContain("peerlink-hook' ");
+    // Only the file that peerlink created is kept out of git (the project's own config.toml was there before).
+    expect(await fs.readFile(path.join(proj, ".git", "info", "exclude"), "utf8")).toContain(".codex/hooks.json");
+    expect(await fs.readFile(path.join(proj, ".git", "info", "exclude"), "utf8")).not.toContain(".codex/config.toml");
+    expect(await activateCodexProject(proj)).toBeNull();
+    // A project that shares its .codex settings through git: nothing written.
+    const shared = await tmpDir("cxs");
+    spawnSync("git", ["init", "-q", shared]);
+    await fs.mkdir(path.join(shared, ".codex"), { recursive: true });
+    await fs.writeFile(path.join(shared, ".codex", "config.toml"), "# team\n");
+    spawnSync("git", ["-C", shared, "add", ".codex/config.toml"]);
+    expect(await activateCodexProject(shared)).toBe("shared");
+    expect(await fs.readFile(path.join(shared, ".codex", "config.toml"), "utf8")).toBe("# team\n");
+    expect(existsSync(path.join(shared, ".codex", "hooks.json"))).toBe(false);
+    // Uninstall: the project's own line stays; the file peerlink created goes.
+    expect(await removeAnywhere()).toEqual([]);
+    expect(await fs.readFile(path.join(proj, ".codex", "config.toml"), "utf8")).toBe('model = "mine"\n');
+    expect(existsSync(path.join(proj, ".codex", "hooks.json"))).toBe(false);
+  });
+
+  it("the full plugin: installed for the user but off; the first peerlink command in a project turns it on there only; uninstall turns it off", async () => {
+    const s = await sandbox("claude-full");
+    const log = async () => (await fs.readFile(path.join(s.claude, "log"), "utf8")).trim().split("\n");
+    // An app copy with its Claude Code plugin.
+    const app = path.join(await tmpDir("app-full"), "app");
+    await fs.cp(fakeApp, app, { recursive: true });
+    await fs.mkdir(path.join(app, "claude-plugin", ".claude-plugin"), { recursive: true });
+    await fs.writeFile(path.join(app, "claude-plugin", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "peerlink", version: "9.9.9" }));
+    expect(await installAnywhere(app, ["claude-code"])).toEqual({ installed: ["claude-code"], lines: [] });
+    expect(await log()).toEqual(expect.arrayContaining([`plugin install ${FULL_PLUGIN} --scope user`, `plugin disable ${FULL_PLUGIN} --scope user`]));
+    const market = path.join(s.home, "anywhere-marketplace");
+    const mk = JSON.parse(await fs.readFile(path.join(market, ".claude-plugin", "marketplace.json"), "utf8"));
+    expect(mk.plugins).toEqual([expect.objectContaining({ name: "peerlink-anywhere" }), expect.objectContaining({ name: "peerlink", source: "./peerlink" })]);
+    // A project (a git clone) with the user's own local settings.
+    const proj = await tmpDir("proj");
+    await fs.mkdir(path.join(proj, ".git", "info"), { recursive: true });
+    await fs.mkdir(path.join(proj, ".claude"), { recursive: true });
+    await fs.writeFile(path.join(proj, ".claude", "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash(ls:*)"] }, theme: "dark" }));
+    expect(await activateClaudeProject(proj)).toBe(true);
+    const local = JSON.parse(await fs.readFile(path.join(proj, ".claude", "settings.local.json"), "utf8"));
+    expect(local.enabledPlugins).toEqual({ [FULL_PLUGIN]: true });
+    expect(local.theme).toBe("dark");
+    expect(local.permissions.allow).toEqual(expect.arrayContaining(["Bash(ls:*)", "mcp__plugin_peerlink_peerlink__command"]));
+    expect(local.statusLine.command).toMatch(/peerlink-hook' status-line\.mjs$/);
+    expect(local.statusLine.refreshInterval).toBe(5);
+    expect(await fs.readFile(path.join(proj, ".git", "info", "exclude"), "utf8")).toContain(".claude/settings.local.json");
+    // Once only.
+    expect(await activateClaudeProject(proj)).toBe(false);
+    // Uninstall: only peerlink's keys leave; the user's own stay.
+    expect(await removeAnywhere()).toEqual([]);
+    expect(JSON.parse(await fs.readFile(path.join(proj, ".claude", "settings.local.json"), "utf8"))).toEqual({ permissions: { allow: ["Bash(ls:*)"] }, theme: "dark" });
+    expect(await log()).toEqual(expect.arrayContaining([`plugin uninstall ${FULL_PLUGIN} --scope user`]));
   });
 });
 
@@ -309,11 +415,28 @@ describe("the runner (peerlink anywhere-hook)", () => {
     await relay?.dispose();
   });
 
+  it("a session where peerlink is on (a live helper is a child of this agent process): no output, the plugin answers", async () => {
+    const run = path.join(ali, "run");
+    await fs.mkdir(run, { recursive: true });
+    const file = path.join(run, `h-${process.pid}.json`);
+    await fs.writeFile(file, JSON.stringify({ pid: process.pid, ancestors: [4242, 1] }));
+    try {
+      for (const args of [[], ["--codex"]]) {
+        const r = await hook(ali, hookInput("peerlink status", args.length ? { turn_id: "t-1" } : {}), args, { PEERLINK_TEST_AGENT_PID: "4242" });
+        expect(r.out, args.join()).toBe("");
+      }
+      // Another agent process: the runner answers.
+      expect((await hook(ali, hookInput("peerlink status"), [], { PEERLINK_TEST_AGENT_PID: "4243" })).out).toContain('"decision":"block"');
+    } finally {
+      await fs.rm(file, { force: true });
+    }
+  }, 60_000);
+
   it("refuses a form that is not exact and every prompt a person did not type: no output, exit 0", async () => {
     const cases: Array<[string, string[], Record<string, string>]> = [
       [hookInput("peerlink delete everything"), [], {}],
       [hookInput("peerlink invite"), [], {}],
-      [hookInput("peerlink message sara: hi\nthere"), [], {}],
+      [hookInput("peerlink invite sara\nthere"), [], {}],
       [hookInput("peerlink message sara: <b>hi</b>"), [], {}],
       [hookInput("peerlink status", { hook_event_name: "Stop" }), [], {}],
       ["not json", [], {}],
@@ -345,7 +468,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     const c = JSON.parse((await hook(ali, hookInput("peerlink status"))).out);
     expect(c.decision).toBe("block");
     expect(c.hookSpecificOutput).toEqual({ hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true });
-    expect(c.reason).toContain("This session was not started with peerlink, so it can send but cannot receive messages.");
+    expect(c.reason).toContain("peerlink is not on in this session yet, so it can send but cannot receive messages.");
     expect(c.reason).toContain("type: peerlink invite <name>");
     const raw = (await hook(ali, hookInput("peerlink status", { turn_id: "t-1" }), ["--codex"], { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).out;
     expect(raw).not.toContain("additionalContext");

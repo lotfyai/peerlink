@@ -251,9 +251,11 @@ describe("the peerlink launcher", () => {
     const gem = s.split("\n").find((l) => l.trimStart().startsWith("gemini) shift;"))!;
     expect(gem).toContain('"$APP/agent-config.mjs" gemini');
     expect(gem).toContain('--extensions "$ext"');
-    // A bare `peerlink` starts the first agent of the setup.
-    expect(launcherScript(app, "opencode").trim().split("\n").at(-1)).toContain("--standalone");
-    expect(launcherScript(app, "gemini").trim().split("\n").at(-1)).toContain("--extensions");
+    // No agent starts from `peerlink` alone or from `peerlink claude|codex`: help, and the new way.
+    expect(s).toContain(`"") exec '${process.execPath}' "$APP/dist/cli.js" help ;;`);
+    expect(s.trim().split("\n").at(-1)).toBe(`exec '${process.execPath}' "$APP/dist/cli.js" "$@"`);
+    expect(s).not.toContain("--plugin-dir");
+    expect(s).not.toContain("--profile peerlink");
   });
 });
 
@@ -338,7 +340,7 @@ describe("generated scripts", () => {
   it("the launcher and the hook shim pass sh -n; agent-config.mjs passes node --check", async () => {
     const app = path.join(home, "app", "0.2.7");
     for (const [name, text] of [
-      ...(["claude-code", "codex", "opencode", "gemini"] as const).map((a) => [`launcher-${a}`, launcherScript(app, a)] as const),
+      ["launcher", launcherScript(app)] as const,
       ["shim", hookShimScript()] as const,
     ]) {
       const f = path.join(dir, name);

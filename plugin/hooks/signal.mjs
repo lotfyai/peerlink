@@ -1,10 +1,47 @@
 #!/usr/bin/env node
 // Plugin hook: tell this session's peerlink helper what Claude is doing.
 // Usage (from hooks.json): node signal.mjs <SessionStart|UserPromptSubmit|Stop|Notification|SessionEnd>
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { channelTags, claudePid, clearTaint, findHelper, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, signal, userTyped, writeTaint } from "./lib.mjs";
+import { channelTags, claudePid, clearTaint, findHelper, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, runDir, signal, userTyped, writeTaint } from "./lib.mjs";
+
+/** Block the prompt with peerlink's answer. Claude Code would otherwise print the whole prompt again (a big paste). */
+const block = (reason) =>
+  out(isCodexHook() ? { decision: "block", reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+
+/** Codex has no bar: notices for the person come at its next hook, as a line for the user (never the model). */
+async function codexNotices(helper) {
+  if (!isCodexHook() || !helper) return [];
+  const r = await request(helper, { event: "TakeNotices" }, 1000);
+  const list = r && typeof r === "object" && Array.isArray(r.notices) ? r.notices : [];
+  return list.filter((x) => typeof x === "string").map((x) => `peerlink: ${x.slice(0, 200)}.`);
+}
+
+/** The RunCommand request: big text (a paste) goes in a private file in the run folder, not in the socket line. */
+function runCommandRequest(args, prefixed) {
+  if (Buffer.byteLength(args, "utf8") <= 256 * 1024) return { event: "RunCommand", args, prefixed };
+  const name = `in-${randomBytes(16).toString("hex")}.txt`;
+  writeFileSync(path.join(runDir(), name), args, { mode: 0o600, flag: "wx" });
+  return { event: "RunCommand", args_file: name, prefixed };
+}
 
 const event = process.argv[2];
+
+/** Codex without a screen (codex exec, or a parent that cannot be read): no fast path (fail closed). */
+function codexWithoutScreen() {
+  if (process.env.PEERLINK_TEST_CODEX_ARGS !== undefined && process.env.VITEST) return /\s(exec|e)(\s|$)/.test(` ${process.env.PEERLINK_TEST_CODEX_ARGS}`);
+  const agent = claudePid();
+  if (process.platform === "win32" || !agent || agent <= 1) return true;
+  try {
+    const args = execFileSync("ps", ["-o", "args=", "-p", String(agent)], { encoding: "utf8", timeout: 2000 }).trim();
+    return !args || /\s(exec|e)(\s|$)/.test(` ${args}`);
+  } catch {
+    return true;
+  }
+}
 
 /** Forms the fast path may try (the helper checks each one again before it does anything). */
 const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119}|level\s+(?:ask|trusted|auto)(?:\s+for\s+\S{1,40})?)$/iu;
@@ -42,15 +79,36 @@ async function main() {
       // Fast path (Claude Code): an exact peerlink command that the user typed runs in the helper, with
       // no model turn; its answer is shown to the user and the prompt goes no further. The helper
       // checks the form first and answers handled:false when it is not exact (then the model handles it).
-      if (!isCodexHook() && helper && typeof input.prompt === "string" && FAST.test(input.prompt.trim()) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
+      // "peerlink invite sara" works here too (the form for sessions where peerlink is not on yet):
+      // the word peerlink makes it clear, so "peerlink add sara" is an invite with no question.
+      const said = typeof input.prompt === "string" ? input.prompt.trim() : "";
+      const prefixed = /^peerlink\s+(?=(?:invite|add|accept|message|reply|share|unshare|send|files?|stop|allow|deny|ask|get|level)\b)/i;
+      const typedPeerlink = prefixed.test(said);
+      const fastArgs = typedPeerlink ? said.replace(prefixed, "").replace(/^add(?=\s+\S+$)/i, "invite") : said;
+      // A pasted message (Claude Code wraps a paste; after "peerlink message" line breaks are the text's)
+      // never goes on to the model: the model would have to copy all of it.
+      const pastedMessage = /^(message|reply)\b/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
+      // Codex: only the peerlink form (the one the user learns), and never without a screen (codex exec).
+      const codexOk = !isCodexHook() || (/^peerlink\s/i.test(said) && !codexWithoutScreen());
+      if (codexOk && helper && fastArgs && FAST.test(fastArgs) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
-        const r = await request(helper, { event: "RunCommand", args: input.prompt.trim() }, 20000, "timeout");
+        let req = null;
+        try {
+          req = runCommandRequest(fastArgs, typedPeerlink);
+        } catch {
+          /* the run folder cannot be written: answered below */
+        }
+        const r = req ? await request(helper, req, 20000, "timeout") : null;
         if (r === "timeout") {
-          out({ decision: "block", reason: "peerlink is still working on this. In a moment, type: peerlink status" });
+          block("peerlink is still working on this. In a moment, type: peerlink status");
           return;
         }
         if (r && typeof r === "object" && r.handled === true && typeof r.say === "string") {
-          out({ decision: "block", reason: r.say, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+          block(r.say);
+          return;
+        }
+        if (pastedMessage && !(r && typeof r === "object" && r.handled === false)) {
+          block("peerlink did not answer, so nothing was sent. Your text is still in the input box: press Enter to try again. If it happens again, type: peerlink doctor");
           return;
         }
       }
@@ -104,15 +162,20 @@ async function main() {
         });
       }
       else clearTaint();
-      // A notice from the helper for the user (for example: the inbox monitor stopped).
-      if (r && typeof r === "object" && typeof r.notice === "string" && r.notice) out({ systemMessage: r.notice.slice(0, 300) });
+      // A notice from the helper for the user (for example: the inbox monitor stopped), and in Codex
+      // (no bar) the notices for the person ("Sara accepted your invite"). Never to the model.
+      const lines = [r && typeof r === "object" && typeof r.notice === "string" ? r.notice.slice(0, 300) : "", ...(await codexNotices(helper))].filter(Boolean);
+      if (lines.length) out({ systemMessage: lines.join("\n") });
       return;
     }
-    case "Stop":
+    case "Stop": {
       // Async hook: it may run after the next turn has started, so it does not touch
       // the taint flag. UserPromptSubmit sets or clears it at the start of every turn.
       await signal(helper, base);
+      const lines = await codexNotices(helper);
+      if (lines.length) out({ systemMessage: lines.join("\n") });
       return;
+    }
     case "Notification":
       await signal(helper, { ...base, notification_type: input.notification_type });
       return;

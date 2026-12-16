@@ -84,10 +84,14 @@ export async function main() {
   // 3. The last message from this computer and its state, while it is recent (one hour).
   const o = state?.outgoing?.at(-1);
   const e = o ? (o.timeline ?? [{ state: "sent", at: o.sent_at }]).at(-1) : null;
-  if (o && e && Date.now() - e.at < 3_600_000) {
-    const mins = Math.max(0, Math.round((Date.now() - e.at) / 60_000));
-    part += ` · ${clean(o.name)} ${WORDS[e.state] ?? e.state} ${mins < 1 ? "now" : `${mins}m ago`}`;
-  }
+  const ago = (at) => {
+    const mins = Math.max(0, Math.round((Date.now() - at) / 60_000));
+    return mins < 1 ? "now" : `${mins}m ago`;
+  };
+  // A notice for the person (for example "Sara accepted your invite"), for 10 minutes, when it is newer.
+  const n = st?.notice && typeof st.notice.text === "string" && Number.isFinite(st.notice.at) && Date.now() - st.notice.at < 600_000 ? st.notice : null;
+  if (n && !(o && e && e.at > n.at)) part += ` · ${String(n.text).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 80)} ${ago(n.at)}`;
+  else if (o && e && Date.now() - e.at < 3_600_000) part += ` · ${clean(o.name)} ${WORDS[e.state] ?? e.state} ${ago(e.at)}`;
   process.stdout.write(`${own ? `${own} · ` : ""}peer>${dot(AZURE)}<link  ${part}\n`);
 }
 

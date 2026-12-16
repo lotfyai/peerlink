@@ -31,15 +31,16 @@ ${DESCRIPTION}
 
 Start:
   npx -y peerlink-cli setup       set up peerlink on this computer (once)
-  peerlink                     start Claude Code with peerlink
-  peerlink codex | opencode | gemini   start that agent with peerlink
 
-In your coding session, type in plain words (any language works):
-  add sara                     invite Sara (you get a link to send her)
-  accept <link>                accept an invite link
+In any Claude Code or Codex session, type (the first time in a project, peerlink turns itself on there):
+  peerlink invite sara         invite Sara (you get a link to send her)
+  peerlink accept <link>       accept an invite link
   message sara: <text>         send Sara a message
   share with sara              let Sara send to this session (unshare sara: stop)
   peerlink status              this session and your last messages
+
+OpenCode and Gemini CLI, for now:
+  peerlink opencode | gemini   start that agent with peerlink
 
 In the terminal:
   peerlink invite <name>       make an invite link
@@ -242,7 +243,7 @@ async function statusLine(): Promise<void> {
 function needsPerson(what: string): boolean {
   const tty = (process.stdin.isTTY && process.stdout.isTTY) || (process.env.VITEST !== undefined && process.env.PEERLINK_TEST_TTY === "1");
   if (tty) return false;
-  process.stderr.write(`peerlink: "${what}" changes who can reach you or sends something, so a person must type it: run it in your own terminal, or type it in a session started with peerlink.\n`);
+  process.stderr.write(`peerlink: "${what}" changes who can reach you or sends something, so a person must type it: run it in your own terminal, or type it in a Claude Code or Codex session.\n`);
   process.exitCode = 2;
   return true;
 }
@@ -304,15 +305,9 @@ async function main(): Promise<void> {
       return runSetup(rest);
     case "doctor":
       return runDoctor(rest);
-    case "codex-check": {
-      // Used by "peerlink codex" before Codex starts.
-      const { codexHooksTrusted, CODEX_TRUST_FIX } = await import("./install.ts");
-      if (!codexHooksTrusted()) {
-        process.stderr.write(`${CODEX_TRUST_FIX}\n`);
-        process.exitCode = 1;
-      }
+    case "codex-check":
+      // peerlink 0.2.x launcher: Codex now loads peerlink per project (nothing to check before it starts).
       return;
-    }
     case "anywhere-hook": {
       // [commands anywhere] The prompt filter (<peerlink home>/bin/peerlink-filter) runs this on an exact match.
       const { anywhereHookMain } = await import("./anywhere.ts");
@@ -351,6 +346,11 @@ async function main(): Promise<void> {
         const readOnly = cmd === "requests" || (cmd === "files" && !rest.length);
         if (!readOnly && needsPerson(`peerlink ${cmd}`)) return;
         return runTerminalCommand("do", [cmd, ...rest].join(" "));
+      }
+      if (cmd === "claude" || cmd === "codex") {
+        // peerlink 0.2.x started these; now they start as usual and turn peerlink on per project.
+        process.stdout.write(`Start ${cmd} as usual. In a session, type: peerlink invite <name> or peerlink accept <link>; the first time in a project, peerlink turns itself on there.\n`);
+        return;
       }
       usage();
       process.exitCode = 2;

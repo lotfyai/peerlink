@@ -10,13 +10,55 @@ import path from "node:path";
 
 export const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
 export const runDir = () => path.join(home(), "run");
-/** Codex runs these hooks with "--codex": the hook's parent process is the Codex session. */
+/** Codex runs these hooks with "--codex". */
 export const isCodexHook = () => process.argv.includes("--codex");
-/** The coding agent's process: Claude Code's CLAUDE_PID, or Codex (the hook's parent). */
+
+/**
+ * The Codex process among the parents in a `ps -A -o pid=,ppid=,comm=` listing, starting at `pid`.
+ * Codex runs each hook through the user's shell ($SHELL -lc "<command>"), so the hook's own parent is
+ * usually that shell, not Codex. null when no Codex process is among the first 8 parents.
+ */
+export function codexAmongParents(ps, pid) {
+  const map = new Map();
+  for (const line of String(ps).split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m) map.set(Number(m[1]), { ppid: Number(m[2]), comm: m[3].trim() });
+  }
+  // The Codex binary itself ("codex"); its helper processes ("codex-code-mode-host") never run hooks.
+  for (let i = 0, at = pid; i < 8 && at > 1; i++) {
+    const p = map.get(at);
+    if (!p) return null;
+    if (/(^|\/)codex$/.test(p.comm)) return at;
+    at = p.ppid;
+  }
+  return null;
+}
+
+let codexPid;
+/**
+ * The coding agent's process: Claude Code's CLAUDE_PID, or the Codex process above this hook (found
+ * once per hook run). The guard file and the helper are found by it: with the shell's pid instead, a
+ * Codex turn that handles a peer message would not be guarded.
+ */
 export const claudePid = () => {
-  const n = Number(process.env.CLAUDE_PID);
-  if (Number.isInteger(n) && n > 1) return n;
-  return isCodexHook() && process.ppid > 1 ? process.ppid : null;
+  // Codex first: a CLAUDE_PID in the environment can come from a Claude Code session that started the
+  // terminal Codex runs in (it names that Claude Code process, not this Codex session).
+  if (!isCodexHook()) {
+    const n = Number(process.env.CLAUDE_PID);
+    return Number.isInteger(n) && n > 1 ? n : null;
+  }
+  if (codexPid === undefined) {
+    let found = null;
+    if (process.platform !== "win32") {
+      try {
+        found = codexAmongParents(execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8", timeout: 1500, maxBuffer: 8 << 20 }), process.ppid);
+      } catch {
+        /* no ps: the parent below */
+      }
+    }
+    codexPid = found ?? (process.ppid > 1 ? process.ppid : null);
+  }
+  return codexPid;
 };
 
 /** Read the hook's JSON input from stdin (bounded in time and size). null when it is missing or not JSON. */
@@ -36,7 +78,8 @@ export function readInput(timeoutMs = 3000) {
     const t = setTimeout(done, timeoutMs);
     process.stdin.on("data", (d) => {
       buf += d;
-      if (buf.length > 4_000_000) over = true;
+      // A big paste reaches the hook whole (seen: 1.2 MB); a message file can be 10 MB.
+      if (buf.length > 16_000_000) over = true;
     });
     process.stdin.on("end", () => {
       clearTimeout(t);

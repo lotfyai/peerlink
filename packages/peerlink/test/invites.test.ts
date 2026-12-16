@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { barNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -45,9 +45,9 @@ describe("invite links", () => {
     expect(acc.data).toMatchObject({ connected: `Mohamed (${mo.code})` });
     expect(acc.text).not.toMatch(/\d{5} \d{5}/);
 
-    // The inviter learns in one sentence, and saves the contact under the name it chose ("Ahmed").
-    const note = await mo.p.waitEvent((e) => e.meta.event === "invite_accepted");
-    expect(note.content).toBe(`Ahmed (${ahmed.code}) accepted your invite. To send Ahmed a message, type: message ahmed: <text>`);
+    // The inviter learns it in the bar (no model turn), and saves the contact under the name it chose ("Ahmed").
+    expect(await barNotice(mo.home, "accepted your invite")).toBe("Ahmed accepted your invite");
+    expect(mo.p.events.some((e) => e.meta.event === "invite_accepted")).toBe(false);
 
     const c1 = (await mo.p.call("list_contacts")).data;
     const c2 = (await ahmed.p.call("list_contacts")).data;
@@ -109,7 +109,7 @@ describe("invite links", () => {
     for (const other of [x, y]) {
       const inv = await me.p.call("create_invite", {});
       await other.p.call("accept_invite", { link: inv.data.link });
-      await me.p.waitEvent((e) => e.meta.event === "invite_accepted");
+      await barNotice(me.home, "accepted your invite");
     }
     const r = await me.p.call("send_message", { contact_id: y.code, user_words: "Ahmed", text: "which ahmed?" });
     expect(r.data.status).toBe("needs_choice");
@@ -123,7 +123,7 @@ describe("invite links", () => {
     const b = await person("kb", "Basma", "k2");
     const inv = await a.p.call("create_invite", { name: "Basma" });
     await b.p.call("accept_invite", { link: inv.data.link });
-    await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+    await barNotice(a.home, "accepted your invite");
     // Corrupt Kamal's pinned keys for Basma (as if the relay had swapped them earlier).
     const file = `${a.home}/contacts.json`;
     const cj = JSON.parse(await fs.readFile(file, "utf8"));
@@ -141,7 +141,7 @@ describe("invite links", () => {
     // A new invite link re-verifies and clears the block.
     const inv2 = await a.p.call("create_invite", { name: "Basma" });
     await b.p.call("accept_invite", { link: inv2.data.link });
-    await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+    await barNotice(a.home, "accepted your invite");
     expect((await a.p.send("Basma", "fixed")).data.status).toBe("delivered");
   });
 
@@ -150,7 +150,7 @@ describe("invite links", () => {
     const b = await person("rb", "Nour", "r2");
     const inv = await a.p.call("create_invite", { name: "Nour" });
     await b.p.call("accept_invite", { link: inv.data.link });
-    await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+    await barNotice(a.home, "accepted your invite");
     const before = JSON.parse(await fs.readFile(`${a.home}/identity.json`, "utf8"));
     const r = await a.p.call("rotate_keys");
     expect(r.data).toMatchObject({ rotated: true, notified: ["Nour"], failed: [] });

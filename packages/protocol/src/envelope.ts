@@ -119,6 +119,8 @@ export interface PeerMsgPlain extends BoundFields {
   thread?: string;
   /** Files that come with this message (store and forward; the key is only here). */
   files?: FileManifest[];
+  /** The one file is the message itself: a text over 64 KB sent as a .txt file (no file questions). */
+  long_text?: boolean;
 }
 
 /**

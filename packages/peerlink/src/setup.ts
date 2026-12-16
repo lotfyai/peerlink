@@ -337,11 +337,11 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
           } else if (a === "opencode") {
             await connectOpenCode(before);
           } else if (a === "codex") {
+            // Nothing global for Codex any more: the first peerlink command in a project turns it on
+            // there (.codex/ in that project). The profile of peerlink 0.2.x ("peerlink codex") goes.
             const file = codexProfilePath();
-            await updateRecord({ codex_profile: file });
-            await fs.mkdir(codexHome(), { recursive: true });
             const old = await fs.readFile(file, "utf8").catch(() => null);
-            await writeFileAtomic(file, keepCodexState(old, codexProfile(app)));
+            if (old !== null && old.startsWith(CODEX_PROFILE_HEADER)) await fs.rm(file, { force: true });
           } else {
             await connectGemini(app);
           }
@@ -379,23 +379,19 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
       },
       (f) => (launcherOnPath(f) ? "The peerlink command is ready." : `The peerlink command is ready: ${f}`),
     );
-    // 7. The last screen.
+    // 7. The last screen. No start command: the agents start as usual; the first peerlink command in a
+    // project turns peerlink on there.
     const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : (opts.agents[0] ?? "claude-code");
     const cmd = launcherOnPath(launcher) ? "peerlink" : launcher;
-    const add = "Then type: add <name> to invite someone, or accept <link> if you got an invite link.";
-    const next: Next =
-      first === "claude-code"
-        ? { command: cmd, sentence: add }
-        : first === "codex"
-          ? { command: "codex --no-daemon --profile peerlink", sentence: `Once: choose "Trust all and continue" for peerlink's hooks, then type /exit. After that, always start Codex with: ${cmd} codex (a plain codex session has no peerlink). ${add}` }
-          : { command: `${cmd} ${AGENT_WORD[first]}`, sentence: add };
-    const codexToo = first === "claude-code" && opts.agents.includes("codex") ? ` Codex, one time only: codex --no-daemon --profile peerlink, choose "Trust all and continue", then /exit; from then on: ${cmd} codex` : "";
-    const line =
-      first === "claude-code"
-        ? `Ready. Start Claude Code with: ${next.command}.${codexToo}`.replace(/\.$/, "")
-        : first === "codex"
-          ? `Ready. Once, let Codex trust peerlink's hooks: ${next.command} (choose "Trust all and continue", then /exit). Then always start Codex with: ${cmd} codex (a plain codex session has no peerlink)`
-          : `Ready. Start ${AGENT_NAMES[first]} with: ${next.command} (a plain ${AGENT_WORD[first]} session has no peerlink)`;
+    const where = opts.agents.filter((a) => a === "claude-code" || a === "codex").map((a) => AGENT_NAMES[a]).join(" or ");
+    const add = `In any ${where} session, type: peerlink invite <name> to invite someone, or peerlink accept <link> if you got an invite link.`;
+    // OpenCode and Gemini CLI alone: started with the peerlink command, for now.
+    const next: Next = where
+      ? { command: first === "codex" ? "codex" : "claude", sentence: add }
+      : { command: `${cmd} ${AGENT_WORD[first]}`, sentence: "Then type: /peerlink invite <name> to invite someone, or /peerlink accept <link> if you got an invite link." };
+    const line = where
+      ? `Ready. ${add} The first time in a project, peerlink turns itself on there.`
+      : `Ready. Start ${AGENT_NAMES[first]} with: ${next.command} (a plain ${AGENT_WORD[first]} session has no peerlink)`;
     return { ok: true, line, next, agents, start: cmd, code: identity.code, ...(warnings.length ? { warnings } : {}) };
   } catch (e) {
     if (e instanceof SetupError) return { ok: false, line: `${e.message} ${e.fix}`, fix: e.fix, shown: e.shown };
@@ -465,7 +461,8 @@ export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]
     if (!v) checks.push({ name: `${AGENT_NAMES[a]} installed`, ok: false, fix: `${AGENT_NAMES[a]} is not installed. Install it, then run: npx -y ${PKG_NAME} setup` });
     else checks.push({ name: `${AGENT_NAMES[a]} ${v}`, ok: compareVersions(v, min) >= 0, fix: `${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${min} or newer). Update it, then run peerlink again.` });
   }
-  if (agents.includes("codex")) checks.push({ name: "Codex trusts peerlink's hooks", ok: codexHooksTrusted(), fix: CODEX_TRUST_FIX });
+  // Codex: peerlink is turned on per project (.codex/ there); Codex asks to trust it at its next start in
+  // that folder, so there is no global trust to check here.
   if (agents.includes("claude-code")) {
     // The old marketplace plugin next to the launcher: two peerlink copies (two helpers, double hooks) in one session.
     const listed = await run(claudeBin(), ["plugin", "list"], { timeout: 15000 }).then((r) => r.stdout, () => "");

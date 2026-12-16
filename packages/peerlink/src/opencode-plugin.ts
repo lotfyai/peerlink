@@ -260,10 +260,12 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       const r = await ctx.session.synthetic({
         sessionID: sid,
         text: m.text,
-        description: kind === "system" ? "peerlink notice" : `peerlink: ${kind} from ${from}`,
+        description: kind === "system" || kind === "notice" ? "peerlink notice" : `peerlink: ${kind} from ${from}`,
         metadata: { peerlink: { kind, from, msg_id: m.meta.msg_id ?? null } },
         delivery: "steer",
-      });
+        // A notice for the person ("Sara accepted your invite") starts no turn.
+        ...(kind === "notice" ? { resume: false } : {}),
+      } as Parameters<typeof ctx.session.synthetic>[0]);
       if (kind === "peer" || kind === "hook") {
         const hook = kind === "hook" ? (m.meta.hook_name ?? null) : null;
         const src: Source = kind === "hook" && hook ? { kind: "hook", name: hook } : kind === "peer" && m.meta.from_code ? { kind: "peer", code: m.meta.from_code } : { kind: "unknown" };

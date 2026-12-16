@@ -4,7 +4,7 @@ import { existsSync, promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const PRELOAD = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/count-fetch.mjs");
 let relay: LocalRelay;
@@ -33,7 +33,7 @@ describe("no polling", () => {
     peers.push(a, b);
     const inv = await a.call("create_invite", { name: "B" });
     await b.call("accept_invite", { link: inv.data.link });
-    await a.waitEvent((e) => e.meta.event === "invite_accepted");
+    await nextBarNotice(a.home);
     const before = existsSync(logB) ? readFileSync(logB, "utf8").split("\n").filter(Boolean).length : 0;
     await new Promise((r) => setTimeout(r, 8000)); // idle
     const t0 = Date.now();

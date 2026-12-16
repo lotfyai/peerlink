@@ -504,6 +504,11 @@ export function decide(tool, input, from, cwd, turn = {}) {
   const own = ownTool(tool);
   if (own) {
     if (OWN_PLAIN.has(own)) return null;
+    // The command tool with a form that only reads (status, help, doctor, waiting requests, the files list).
+    if (own === "command") {
+      const words = String(i.args ?? i.command ?? "").trim().replace(/^peerlink\s+/i, "").toLowerCase();
+      if (/^(status|help|doctor|requests|files)$/.test(words)) return null;
+    }
     if (OWN_USER_ONLY.has(own)) {
       return reason(`peerlink guard: this turn handles a message from ${from}. ${own} needs the user's own answer: ask the user in the chat, and call it in the turn that starts with their answer.`);
     }

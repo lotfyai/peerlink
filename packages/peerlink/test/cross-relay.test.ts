@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 let r1: LocalRelay;
 let r2: LocalRelay;
@@ -36,7 +36,7 @@ describe("two relays", () => {
     expect(inv.data.link.endsWith(`&r=${encodeURIComponent(r1.url)}`)).toBe(true);
     const acc = await b.call("accept_invite", { link: inv.data.link });
     expect(acc.isError, acc.text).toBe(false);
-    await a.waitEvent((e) => e.meta.event === "invite_accepted");
+    await nextBarNotice(a.home);
     const ca = (await a.call("list_contacts")).data[0];
     const cb = (await b.call("list_contacts")).data[0];
     expect(ca.relay).toBe(new URL(r2.url).host);

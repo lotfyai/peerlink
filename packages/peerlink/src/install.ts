@@ -159,7 +159,8 @@ export function hookShimScript(): string {
   return `#!/bin/sh
 # peerlink hook shim (written by "peerlink setup"). It runs one hook script of the current peerlink copy.
 # Its path never changes, so Codex keeps its trust in peerlink's hooks across peerlink and Node.js updates.
-f=${shq(currentEnvPath())}
+${process.env.PEERLINK_HOME && process.platform !== "win32" ? `export PEERLINK_HOME=${shq(process.env.PEERLINK_HOME)}
+` : ""}f=${shq(currentEnvPath())}
 [ -r "$f" ] || exit 0
 node=
 app=
@@ -169,6 +170,12 @@ while IFS='=' read -r k v; do
     app) app=$v ;;
   esac
 done < "$f"
+# --serve: peerlink's helper (an MCP server) for a project that names this path (Codex .codex/config.toml).
+if [ "$1" = "--serve" ]; then
+  [ -n "$node" ] && [ -x "$node" ] && [ -f "$app/dist/cli.js" ] || exit 1
+  shift
+  exec "$node" "$app/dist/cli.js" serve "$@"
+fi
 script=$1
 case "$script" in
   ''|*[!A-Za-z0-9._-]*) exit 0 ;;
@@ -288,6 +295,40 @@ export function whichBin(name: string): string {
  * version or the Node.js path: Codex's trust hash covers the command string and the timeout, so they
  * stay the same across peerlink and Node.js updates and Codex asks for trust only once.
  */
+/** The marker lines around peerlink's table in a project's .codex/config.toml. */
+export const CODEX_PROJECT_BEGIN = '# >>> peerlink (added when you first used peerlink in this project; "peerlink uninstall" removes it)';
+export const CODEX_PROJECT_END = "# <<< peerlink";
+
+/** Codex, one project: peerlink's MCP server, started through the path that never changes (the shim). */
+export function codexProjectToml(): string {
+  const t = (s: string) => JSON.stringify(s);
+  const env: Record<string, string> = { PEERLINK_AGENT: "codex", PEERLINK_CODEX_BIN: whichBin(codexBin()), CODEX_HOME: codexHome() };
+  if (process.env.PEERLINK_HOME) env.PEERLINK_HOME = process.env.PEERLINK_HOME;
+  return [
+    CODEX_PROJECT_BEGIN,
+    "[mcp_servers.peerlink]",
+    `command = ${t(hookShimPath())}`,
+    'args = ["--serve"]',
+    `env = { ${Object.entries(env).map(([k, v]) => `${k} = ${t(v)}`).join(", ")} }`,
+    'env_vars = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "PEERLINK_NO_CLIPBOARD", "PEERLINK_NOTIFY_LOG", "PEERLINK_RELAY"]',
+    'default_tools_approval_mode = "prompt"',
+    "",
+    ...SAFE_TOOLS.map((tool) => `[mcp_servers.peerlink.tools.${tool}]\napproval_mode = "approve"\n`),
+    CODEX_PROJECT_END,
+    "",
+  ].join("\n");
+}
+
+/** Codex, one project: peerlink's hooks for .codex/hooks.json (the same commands in every version). */
+export function codexProjectHooks(): Record<string, Array<{ hooks: Array<{ type: "command"; command: string; timeout: number }> }>> {
+  const sh = shq;
+  const hookEnv = `/usr/bin/env ${process.env.PEERLINK_HOME ? `PEERLINK_HOME=${sh(process.env.PEERLINK_HOME)} ` : ""}CODEX_HOME=${sh(codexHome())} `;
+  const one = (event: string, script = "signal.mjs", arg = event) => [
+    { hooks: [{ type: "command" as const, command: `${hookEnv}${sh(hookShimPath())} ${script}${arg ? ` ${arg}` : ""} --codex`, timeout: event === "SessionEnd" ? 3 : 10 }] },
+  ];
+  return { SessionStart: one("SessionStart"), UserPromptSubmit: one("UserPromptSubmit"), PreToolUse: one("PreToolUse", "guard.mjs", ""), Stop: one("Stop"), SessionEnd: one("SessionEnd") };
+}
+
 export function codexProfile(app: string): string {
   const t = (s: string) => JSON.stringify(s); // a TOML basic string
   const node = process.execPath;
@@ -373,7 +414,10 @@ export async function installApp(version: string): Promise<string> {
   const cli = path.join(dst, "dist", "cli.js");
   const plugin = path.join(tmp, "claude-plugin");
   if (existsSync(plugin)) {
-    await fs.writeFile(path.join(plugin, ".mcp.json"), `${JSON.stringify({ mcpServers: { peerlink: { command: node, args: [cli, "serve"] } } }, null, 2)}\n`);
+    // A peerlink folder other than ~/.peerlink (PEERLINK_HOME at setup) is written into the plugin: no
+    // launcher passes it any more, and the plugin must never fall back to another person's ~/.peerlink.
+    const home = process.platform === "win32" ? undefined : process.env.PEERLINK_HOME;
+    await fs.writeFile(path.join(plugin, ".mcp.json"), `${JSON.stringify({ mcpServers: { peerlink: { command: node, args: [cli, "serve"], ...(home ? { env: { PEERLINK_HOME: home } } : {}) } } }, null, 2)}\n`);
     // Hooks and the monitor run with this Node.js, not whatever `node` a session's PATH has.
     const hooksFile = path.join(plugin, "hooks", "hooks.json");
     const hooks = JSON.parse(await fs.readFile(hooksFile, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string; args?: string[] }> }>> };
@@ -381,19 +425,23 @@ export async function installApp(version: string): Promise<string> {
     // Windows has no sh: there the guard runs in Node from its first step (a failing hook blocks every tool).
     if (process.platform === "win32")
       for (const m of hooks.hooks.PreToolUse ?? []) for (const h of m.hooks) if (h.command === "sh") [h.command, h.args] = [node, (h.args ?? []).map((a) => a.replace(/guard\.sh$/, "guard.mjs"))];
+    if (home) for (const list of Object.values(hooks.hooks)) for (const m of list) for (const h of m.hooks) [h.command, h.args] = ["/usr/bin/env", [`PEERLINK_HOME=${home}`, h.command, ...(h.args ?? [])]];
     await fs.writeFile(hooksFile, `${JSON.stringify(hooks, null, 2)}\n`);
     const manifestFile = path.join(plugin, ".claude-plugin", "plugin.json");
     const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as { version?: string; experimental?: { monitors?: Array<{ command: string }> } };
     manifest.version = version;
     const sh = (v: string) => `'${v.replace(/'/g, "'\\''")}'`;
     for (const m of manifest.experimental?.monitors ?? []) m.command = m.command.replace(/^node /, `${sh(node)} `);
+    if (home) for (const m of manifest.experimental?.monitors ?? []) m.command = `/usr/bin/env PEERLINK_HOME=${sh(home)} ${m.command}`;
     // Windows has no sh: there the monitor stays the Node one.
     if (process.platform === "win32") for (const m of manifest.experimental?.monitors ?? []) m.command = m.command.replace(/^sh "(.*)monitor\.sh"$/, `${sh(node)} "$1monitor.mjs"`);
     await fs.writeFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
     // The status line of sessions started with peerlink: the user's own status line, then who can reach
     // this session ("status-line" runs the user's own command first and adds peerlink's part).
     // A small script with Node's own modules only: Claude Code runs it on almost every update.
-    const statusLine = { type: "command", command: `${sh(node)} ${sh(path.join(dst, "claude-plugin", "hooks", "status-line.mjs"))}`, padding: 0 };
+    // refreshInterval: Claude Code redraws the bar only on chat events; a command peerlink runs with no model
+    // turn, or a notice, adds none. Every 5 s the bar shows the current state (one small script run).
+    const statusLine = { type: "command", command: `${sh(node)} ${sh(path.join(dst, "claude-plugin", "hooks", "status-line.mjs"))}`, padding: 0, refreshInterval: 5 };
     await fs.writeFile(path.join(tmp, "claude-settings.json"), `${JSON.stringify({ permissions: { allow: allowRules() }, statusLine }, null, 2)}\n`);
   }
   // The Gemini CLI extension (this folder) runs this copy too.
@@ -601,16 +649,10 @@ export function opencodeRunConfig(app: string): { plugins: string[]; commands: R
   return { plugins: [app], commands: { peerlink: { description: OPENCODE_COMMAND_DESCRIPTION, template: OPENCODE_COMMAND_TEMPLATE } } };
 }
 
-export function launcherScript(app: string, first: LaunchAgent = "claude-code"): string {
+export function launcherScript(app: string): string {
   const q = shq;
   const node = q(process.execPath);
   const home = process.env.PEERLINK_HOME ? `export PEERLINK_HOME=${q(process.env.PEERLINK_HOME)}\n` : "";
-  const claude = `exec ${q(whichBin(claudeBin()))} --plugin-dir "$APP/claude-plugin" --settings "$APP/claude-settings.json" "$@"`;
-  // --no-daemon: a profile needs Codex's embedded mode; saying so avoids Codex's warning about it.
-  // Codex: first check that Codex trusts peerlink's hooks (an untrusted hook is skipped silently).
-  const codex = `${node} "$APP/dist/cli.js" codex-check || exit 1; exec ${q(whichBin(codexBin()))} --no-daemon --profile peerlink "$@"`;
-  // The trust check first (its fix is the useful answer), then the terminal check, then Codex.
-  const codexStart = codex.replace(" || exit 1; exec ", ' || exit 1; tty_or_stop "$@"; exec ');
   // OpenCode 2 runs one shared background server for all sessions, and that server does not take a
   // client's OPENCODE_CONFIG* variables. --standalone starts a private server for this run only, and it
   // reads OPENCODE_CONFIG_CONTENT; plugin lists from all config sources are combined, so the user's own
@@ -631,20 +673,17 @@ export function launcherScript(app: string, first: LaunchAgent = "claude-code"):
   // gemini-cli source packages/cli/src/config/extensions/extensionEnablement.ts ("If we have explicit
   // overrides, only enable those extensions").
   const gemini = `ext=$(${node} "$APP/agent-config.mjs" gemini) || ext=; [ -n "$ext" ] || ext=peerlink; exec ${q(whichBin(geminiBin()))} --extensions "$ext" "$@"`;
-  const start: Record<LaunchAgent, string> = {
-    "claude-code": `tty_or_stop "$@"; ${claude}`,
-    codex: codexStart,
+  // Claude Code and Codex start as usual (peerlink turns itself on per project); OpenCode and Gemini CLI, for now, here.
+  const start = {
     opencode: `tty_or_stop "$@"; ${opencode}`,
     gemini: `tty_or_stop "$@"; ${gemini}`,
   };
   return `#!/bin/sh
 # ${LAUNCHER_MARKER}
-# peerlink: start your coding agent with peerlink, for that session only.
-#   peerlink           ${{ "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", gemini: "Gemini CLI" }[first]}; extra arguments go to it
-#   peerlink claude    Claude Code       peerlink codex     Codex
-#   peerlink opencode  OpenCode          peerlink gemini    Gemini CLI
-#   peerlink <${CLI_COMMANDS.slice(0, 6).join("|")}|...>   the peerlink command line
-${home}export PEERLINK_LAUNCHER=1
+# peerlink: the peerlink command line (peerlink status, peerlink invite <name>, peerlink doctor, ...).
+# Claude Code and Codex start as usual: the first peerlink command in a project turns peerlink on there.
+#   peerlink opencode  OpenCode          peerlink gemini    Gemini CLI   (these two, for now)
+${home}
 APP=${q(app)}
 # A coding session needs a terminal: another program (for example an agent's shell) gets a short answer.
 tty_or_stop() {
@@ -656,13 +695,11 @@ tty_or_stop() {
   fi
 }
 case "$1" in
-  ${CLI_COMMANDS.join("|")}) exec ${node} "$APP/dist/cli.js" "$@" ;;
-  claude) shift; ${start["claude-code"]} ;;
-  codex) shift; ${start.codex} ;;
   opencode) shift; ${start.opencode} ;;
   gemini) shift; ${start.gemini} ;;
+  "") exec ${node} "$APP/dist/cli.js" help ;;
 esac
-${start[first]}
+exec ${node} "$APP/dist/cli.js" "$@"
 `;
 }
 
@@ -676,8 +713,8 @@ export async function installLauncher(app: string, first: LaunchAgent = "claude-
   await checkLauncherSlot(target);
   const text =
     process.platform === "win32"
-      ? `@echo off\r\nREM ${LAUNCHER_MARKER}\r\nset PEERLINK_LAUNCHER=1\r\nfor %%c in (${CLI_COMMANDS.filter((c) => !c.startsWith("-")).join(" ")}) do if /I "%1"=="%%c" ("${process.execPath}" "${app}\\dist\\cli.js" %* & exit /b)\r\n${claudeBin()} --plugin-dir "${app}\\claude-plugin" --settings "${app}\\claude-settings.json" %*\r\n`
-      : launcherScript(app, first);
+      ? `@echo off\r\nREM ${LAUNCHER_MARKER}\r\nif "%~1"=="" ("${process.execPath}" "${app}\\dist\\cli.js" help & exit /b)\r\n"${process.execPath}" "${app}\\dist\\cli.js" %*\r\n`
+      : launcherScript(app);
   const tmp = `${target}.${process.pid}.tmp`;
   try {
     await fs.rm(tmp, { force: true });
@@ -713,7 +750,8 @@ export async function removeOldClaudePlugin(): Promise<boolean> {
   let changed = false;
   try {
     const { stdout } = await run(claudeBin(), ["plugin", "list"], { timeout: 30000 });
-    if (/peerlink@peerlink/.test(stdout)) {
+    // Exactly peerlink@peerlink (0.1.0), never peerlink@peerlink-local (this version's plugin).
+    if (/peerlink@peerlink(?![\w.-])/.test(stdout)) {
       await run(claudeBin(), ["plugin", "uninstall", "peerlink@peerlink"], { timeout: 60000 }).catch(() => {});
       await run(claudeBin(), ["plugin", "marketplace", "remove", "peerlink"], { timeout: 60000 }).catch(() => {});
       changed = true;

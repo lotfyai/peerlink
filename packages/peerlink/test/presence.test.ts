@@ -5,7 +5,7 @@ import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 
@@ -41,7 +41,7 @@ async function person(label: string, display: string, session: string) {
 async function connect(a: { p: Peer }, b: { p: Peer }, name: string) {
   const inv = await a.p.call("create_invite", { name });
   await b.p.call("accept_invite", { link: inv.data.link });
-  await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+  await nextBarNotice(a.p.home);
 }
 
 let alice: Awaited<ReturnType<typeof person>>;

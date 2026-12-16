@@ -13,7 +13,7 @@ import { geminiGuard } from "../src/gemini-hook.ts";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 describe("agent detection and the wrapper", () => {
   it("PEERLINK_AGENT wins; MCP client names map to agents; anything else is tier 3", () => {
@@ -139,7 +139,7 @@ async function person(label: string, display: string, session: string, env: Reco
 async function connect(a: { p: Peer }, b: { p: Peer }, name: string) {
   const inv = await a.p.call("create_invite", { name });
   await b.p.call("accept_invite", { link: inv.data.link });
-  await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+  await nextBarNotice(a.p.home);
 }
 
 /** Stands in for the OpenCode plugin: attaches to the helper's socket and records "inject" lines. */

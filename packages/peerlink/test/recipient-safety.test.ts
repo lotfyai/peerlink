@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -22,7 +22,7 @@ async function person(label: string, display: string, session: string): Promise<
 async function connect(a: { p: Peer }, b: { p: Peer }, name: string): Promise<void> {
   const inv = await a.p.call("create_invite", { name });
   await b.p.call("accept_invite", { link: inv.data.link });
-  await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+  await nextBarNotice(a.p.home);
 }
 
 const quiet = (ms = 800) => new Promise((r) => setTimeout(r, ms));
@@ -130,7 +130,7 @@ describe("confirm before sending (three cases only)", () => {
     for (const [text, reason] of [
       ["here:\n```\nnpm test\n```", "it contains a code block"],
       ["diff --git a/x b/x\n--- a/x\n+++ b/x", "it contains file contents"],
-      ["x".repeat(2001), "it is longer than 2000 characters"],
+      ["x".repeat(2001), "it is long: 2 KB, 1 line"],
     ] as const) {
       const r = await me.p.call("send_message", { contact_id: dan.code, user_words: "dan", text });
       expect(r.data.status).toBe("needs_confirmation");

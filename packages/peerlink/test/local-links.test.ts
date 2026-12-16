@@ -7,7 +7,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { MAX_HOP } from "@peerlink/protocol";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { barNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 import { addLooksLikeName } from "../src/session-app.ts";
 import { checkLocalMessage } from "../src/app.ts";
 
@@ -132,9 +132,8 @@ describe("links between two sessions of one person", () => {
     expect(acc.data.say).toBe(
       'Connected to your Claude Code session "claude". To send it a message, type: message claude: <text>\nIt sends messages to this session with: message lotfy_codex: <text>',
     );
-    // The session that made the link hears about it (helper to helper).
-    const note = await claude.waitEvent((e) => e.meta.event === "linked");
-    expect(note.content).toBe('Your Codex session accepted your invite link: it is "lotfy_codex" now. To send it a message, type: message lotfy_codex: <text>');
+    // The session that made the link hears about it (helper to helper), in its bar: no model turn.
+    expect(await barNotice(home, "Your Codex session accepted your invite link")).toBe('Your Codex session accepted your invite link (it is "lotfy_codex" now)');
     // From here on, nothing between these two sessions needs the relay.
     await relay.dispose();
     relayStopped = true;

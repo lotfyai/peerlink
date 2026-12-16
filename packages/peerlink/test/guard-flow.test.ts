@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { nextBarNotice, CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 const SECRET_LINE = "staging password: purple-elephant-42";
@@ -40,7 +40,7 @@ function setLevel(home: string, ...args: string[]): void {
 async function pair(a: { p: Peer; home: string; code: string }, aName: string, b: { p: Peer; home: string; code: string }, bName: string): Promise<void> {
   const inv = await a.p.call("create_invite", { name: bName });
   await b.p.call("accept_invite", { link: inv.data.link, name: aName });
-  await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+  await nextBarNotice(a.p.home);
   await a.p.send(bName, "hi");
   await b.p.waitEvent((e) => e.meta.kind === "peer" && e.content === "hi");
   await b.p.send(aName, "hello");
@@ -92,7 +92,7 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
     const alice = await person("alice", "Alice", "alice-app");
     const inv = await me.p.call("create_invite", { name: "Alice" });
     await alice.p.call("accept_invite", { link: inv.data.link, name: "Me" });
-    await me.p.waitEvent((e) => e.meta.event === "invite_accepted");
+    await nextBarNotice(me.p.home);
     // Both have written before (no first-message question), and my turn has ended.
     const s1 = await me.p.send("Alice", "hi");
     expect(s1.data.status, s1.text).toBe("delivered");
@@ -347,7 +347,7 @@ describe("approval levels", () => {
     for (const [who, name] of [[sarah, "Sarah"], [dan, "Dan"]] as const) {
       const inv = await me.p.call("create_invite", { name });
       await who.p.call("accept_invite", { link: inv.data.link, name: "Me" });
-      await me.p.waitEvent((e) => e.meta.event === "invite_accepted");
+      await nextBarNotice(me.p.home);
     }
     setLevel(me.home, "auto");
     const code = "Here is the fix:\n```ts\nexport const x = 1;\n```";

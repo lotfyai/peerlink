@@ -8,7 +8,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { nextBarNotice, CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 let relay: LocalRelay;
@@ -27,7 +27,7 @@ async function person(label: string, display: string, session: string): Promise<
 async function connect(a: { p: Peer }, b: { p: Peer }, name: string): Promise<void> {
   const inv = await a.p.call("create_invite", { name });
   await b.p.call("accept_invite", { link: inv.data.link });
-  await a.p.waitEvent((e) => e.meta.event === "invite_accepted");
+  await nextBarNotice(a.p.home);
 }
 
 /** A plugin hook, run as Claude Code runs it (this test process plays Claude Code). */
