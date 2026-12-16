@@ -1,0 +1,11 @@
+{
+  "name": "peerlink-anywhere",
+  "description": "peerlink commands in every Claude Code session: type peerlink invite <name>, peerlink accept <link>, peerlink message <name>: <text> or peerlink status. Every other prompt goes to the model as usual.",
+  "author": {
+    "name": "Lotfy",
+    "url": "https://lotfy.ai"
+  },
+  "homepage": "https://github.com/lotfyai/peerlink",
+  "repository": "https://github.com/lotfyai/peerlink",
+  "license": "MIT"
+}

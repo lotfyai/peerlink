@@ -53,6 +53,7 @@ In the terminal:
 
 Advanced:
   peerlink setup --agent claude-code,opencode,gemini [--relay <url>] [--name <you>] [--level ask|trusted|auto]
+  peerlink setup --anywhere    also catch "peerlink invite/accept/message/status" in every Claude Code and Codex session
   peerlink serve               the MCP server (your coding agent starts it)
   peerlink status-line         one line about your last message (for Claude Code's statusLine)
 `);
@@ -310,6 +311,11 @@ async function main(): Promise<void> {
         process.exitCode = 1;
       }
       return;
+    }
+    case "anywhere-hook": {
+      // [commands anywhere] The prompt filter (<peerlink home>/bin/peerlink-filter) runs this on an exact match.
+      const { anywhereHookMain } = await import("./anywhere.ts");
+      return anywhereHookMain(rest);
     }
     case "uninstall":
       return runUninstall(rest);

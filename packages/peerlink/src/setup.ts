@@ -34,6 +34,7 @@ import {
   writeRecord,
 } from "./install.ts";
 import { step, type Step } from "./ui.ts";
+import { removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
 
 const run = promisify(execFile);
 
@@ -455,6 +456,8 @@ export async function uninstall(opts: { localOnly?: boolean } = {}): Promise<{ o
   if (agents.includes("gemini")) await run(geminiBin(), ["extensions", "uninstall", "peerlink"], { timeout: 60000 }).catch(() => {});
   if (agents.includes("codex")) await fs.rm(codexProfilePath(), { force: true });
   await removeOldClaudePlugin();
+  // [commands anywhere] The prompt filter in Claude Code and Codex (Codex's hooks.json goes back to how it was).
+  lines.push(...(await removeAnywhere()));
   const launcher = rec?.launcher ?? path.join(await launcherDir(), process.platform === "win32" ? "peerlink.cmd" : "peerlink");
   await withStep("Removing the peerlink command…", () => fs.rm(launcher, { force: true }), () => "The peerlink command is removed.");
   if (agents.length) step("").done(`peerlink is removed from ${agents.map((a) => AGENT_NAMES[a as SetupAgent] ?? a).join(", ")}.`);
