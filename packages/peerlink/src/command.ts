@@ -18,6 +18,7 @@ import type { SessionApp } from "./session-app.ts";
 import { UserError } from "./app.ts";
 import { endpointById } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
+import { createHook, hmacTestCommand } from "./hooks.ts";
 import { loadContacts, loadState, updateState, type Contact } from "./store.ts";
 
 export const COMMAND_HELP = [
@@ -32,7 +33,8 @@ export const COMMAND_HELP = [
   "  /peerlink ask <name>             ask a contact to share a session with you",
   "  /peerlink requests               answer access requests",
   "  /peerlink accept <link>          accept an invite link",
-  "Webhooks: ask in your own words, for example: give me a webhook URL for deploy events.",
+  "  /peerlink webhook <name>         a URL that wakes this session (CI, deploys, any API)",
+  "To remove peerlink, run in a terminal: peerlink uninstall",
 ].join("\n");
 
 /** Plain words for a message timeline state. */
@@ -119,6 +121,25 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     return { say: `Request sent. ${c.name} sees only your name, and chooses which session to share. You see the answer in /peerlink status.` };
   }
   if (first === "requests" && words.length === 1) return requests();
+  if (first === "webhook") {
+    if (!rest1) return { say: "Give the webhook a name, for example: /peerlink webhook deploy" };
+    app.markExposed();
+    const h = await createHook(app, { name: rest1, provider: "hmac-sha256" });
+    const url = String(h.url);
+    const secret = String(h.signing_secret);
+    return {
+      say: [
+        `Webhook "${String(h.name)}" is ready. When an event arrives, this session wakes up and tells you in one sentence what happened.`,
+        `URL: ${url}`,
+        `Signing secret: ${secret}`,
+        "Keep both private: anyone who has them can send events.",
+        'Each request needs 2 headers: X-Timestamp (Unix time in seconds) and X-Signature (hex HMAC-SHA256 of "<timestamp>.<body>" with the secret).',
+        "Test it now in a terminal:",
+        hmacTestCommand(url, secret),
+        "When a webhook event wakes this session, the agent cannot run shell commands.",
+      ].join("\n"),
+    };
+  }
   if ((first === "allow" || first === "deny") && words.length >= 2) return answer(app, first === "allow", rest1);
 
   // "sara/payments hello": one of Sara's shared sessions.
@@ -263,7 +284,7 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
       const last = tl.at(-1)!;
       const where = o.session_name ? `${short({ name: o.name })}/${o.session_name}` : o.name;
       const state = last.state === "refused" && last.note ? `refused: ${last.note}` : last.state === "replied" ? `${o.name} replied` : (STATE_WORDS[last.state] ?? last.state);
-      lines.push(`  to ${where}, ${ago(o.sent_at)}: ${state}`);
+      lines.push(`  You to ${where}, ${ago(o.sent_at)}: ${state}`);
     }
   }
   return { say: lines.join("\n") };

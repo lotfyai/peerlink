@@ -216,7 +216,7 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
           s.relays[identity.relay!] = { registered_at: Date.now() };
         });
       },
-      () => (created ? `Signed up as ${identity.displayName}. Your contacts see this name.` : `Your peerlink address is active (your name: ${identity.displayName}).`),
+      () => (created ? `Signed up as ${identity.displayName}. Your contacts see this name.` : `Your peerlink account is active (your name: ${identity.displayName}).`),
     );
     // 4. The app copy (everything runs from it).
     const app = await withStep("Installing peerlink…", () => installApp(VERSION), () => `Installed peerlink ${VERSION}.`);
@@ -349,10 +349,10 @@ export async function uninstall(): Promise<{ ok: boolean; lines: string[] }> {
         try {
           await new RelayHttp(id!.relay!, id!).op("unregister", {});
         } catch (e) {
-          if (!/unknown_code|not registered/i.test((e as Error).message)) throw new Error(`The peerlink server (${host}) did not answer, so your address stays there.`);
+          if (!/unknown_code|not registered/i.test((e as Error).message)) throw new Error(`The peerlink server (${host}) did not answer, so your account stays there. Run peerlink uninstall again later.`);
         }
       },
-      () => "Your address is deleted from the peerlink server.",
+      () => "Your peerlink account is deleted from the server.",
     ).catch((e: Error) => lines.push(e.message));
   }
   if (id) await withStep("Removing your private keys…", () => id!.store.remove(), () => "Your private keys are removed.").catch((e: Error) => lines.push(e.message));

@@ -14,7 +14,7 @@ async function main() {
     case "SessionStart": {
       await signal(helper, { ...base, source: input.source });
       // Shown to the user once, at the start of a session started with peerlink.
-      if (input.source === "startup" || input.source === undefined) out({ systemMessage: "peerlink is on. Type /peerlink <name> to invite someone, or /peerlink status." });
+      if (input.source === "startup" || input.source === undefined) out({ systemMessage: 'peerlink is on. Messages arrive through the "peerlink inbox" monitor: keep it running. Type /peerlink <name> to invite someone, or /peerlink for help.' });
       return;
     }
     case "UserPromptSubmit": {

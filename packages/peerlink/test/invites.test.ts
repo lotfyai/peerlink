@@ -46,7 +46,7 @@ describe("invite links", () => {
 
     // The inviter learns in one sentence, and saves the contact under the name it chose ("Ahmed").
     const note = await mo.p.waitEvent((e) => e.meta.event === "invite_accepted");
-    expect(note.content).toBe(`Ahmed (${ahmed.code}) accepted your invite and is now a contact.`);
+    expect(note.content).toBe(`Ahmed (${ahmed.code}) accepted your invite and is now a contact. To send a message, type: /peerlink ahmed <message>`);
 
     const c1 = (await mo.p.call("list_contacts")).data;
     const c2 = (await ahmed.p.call("list_contacts")).data;

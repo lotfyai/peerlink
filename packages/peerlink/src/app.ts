@@ -805,7 +805,7 @@ export class PeerApp {
     }
     return taken
       ? `${label({ name, code: String(d.code) })} accepted your invite. You already have a contact named "${wanted}", so ask the user for a different name for this one (rename_contact).`
-      : `${label({ name, code: String(d.code) })} accepted your invite and is now a contact.`;
+      : `${label({ name, code: String(d.code) })} accepted your invite and is now a contact. To send a message, type: /peerlink ${(name.split(" ")[0] ?? name).toLowerCase()} <message>`;
   }
 
   // ---------------------------------------------------------------- session access (contacts vs sessions)

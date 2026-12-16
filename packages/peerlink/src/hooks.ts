@@ -43,11 +43,16 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
         `Header X-Timestamp: the current Unix time in seconds. Header X-Signature: hex HMAC-SHA256 of "<timestamp>.<raw body>" with the secret ${secret}`,
         "The peerlink server refuses a timestamp more than 5 minutes from its clock, and the same timestamp and body a second time.",
         "Keep this URL and the secret private: anyone who has both can send events.",
-        `Test it now: BODY='{"event":"test"}'; TS=$(date +%s); SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac '${secret}' | sed 's/^.*= //'); curl -sS -X POST '${url}' -H 'content-type: application/json' -H "X-Timestamp: $TS" -H "X-Signature: $SIG" --data "$BODY"`,
+        `Test it now: ${hmacTestCommand(url, secret!)}`,
       ];
     default:
       return [`POST to ${url}`, "Anyone who knows this URL can send events: keep it private.", "Use a signed provider when the sender supports it."];
   }
+}
+
+/** One shell line that sends a correctly signed test event to an hmac-sha256 hook. */
+export function hmacTestCommand(url: string, secret: string): string {
+  return `BODY='{"event":"test"}'; TS=$(date +%s); SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac '${secret}' | sed 's/^.*= //'); curl -sS -X POST '${url}' -H 'content-type: application/json' -H "X-Timestamp: $TS" -H "X-Signature: $SIG" --data "$BODY"`;
 }
 
 /**
@@ -112,7 +117,7 @@ export async function createHook(
     instruction,
     allowed_commands: allowed.length
       ? allowed
-      : "none: in a turn this webhook starts, shell commands are blocked (in every permission mode, also auto); the user can allow exact commands for this hook",
+      : "none: when an event of this webhook wakes the session, the agent cannot run shell commands (in every permission mode, also auto). The user can allow exact commands for this webhook.",
     ...(r.warning ? { warning: r.warning } : {}),
   };
   if (provider === "github" && a.github_setup) {

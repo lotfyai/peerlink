@@ -206,6 +206,12 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     const ws = new WebSocket(url.toString(), { headers: { "user-agent": UA }, handshakeTimeout: 15000 });
     this.ws = ws;
     const origin = originOf(this.base);
+    // A socket that never opened failed to reach the server: keep the "error" text (the cause), not "dropped".
+    let opened = false;
+    let failure: string | null = null;
+    ws.on("open", () => {
+      opened = true;
+    });
 
     ws.on("pong", () => {
       this.lastPong = Date.now();
@@ -275,7 +281,10 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         this.setState("offline", "the peerlink server did not accept this device's login, so peerlink is signing up again.");
         void this.opts.onAuthFailed?.().catch(() => {});
       } else {
-        this.setState("offline", `the connection to the peerlink server dropped (${code}${reason ? ` ${reason}` : ""}); peerlink reconnects by itself.`);
+        this.setState(
+          "offline",
+          !opened && failure ? failure : `the connection to the peerlink server dropped (${code}${reason ? ` ${reason}` : ""}); peerlink reconnects by itself.`,
+        );
       }
       // Exponential backoff 1 s, 2 s, 4 s ... 30 s, plus jitter.
       this.backoff = Math.min(this.backoff * 2, 30_000);
@@ -283,7 +292,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     });
 
     ws.on("error", (err) => {
-      this.lastError = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|fetch failed/i.test(err.message)
+      failure = this.lastError = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|fetch failed/i.test(err.message)
         ? `the peerlink server cannot be reached (${new URL(this.base).host}). Check the internet connection; peerlink keeps trying.`
         : `the connection to the peerlink server failed (${err.message}); peerlink keeps trying.`;
     });

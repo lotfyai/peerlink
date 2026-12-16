@@ -1,7 +1,7 @@
 ---
 name: peerlink
 description: "peerlink: message other people's coding sessions. /peerlink <name> invites a person or messages a contact; /peerlink <name> <message> sends; /peerlink status; /peerlink accept <link>. Also use it when the user asks to connect with someone, send a message to a contact, answer a peer, or get a webhook URL for this session."
-argument-hint: "<name> [message] | <name>/<session> <message> | status | share <name> | unshare <name> | name <new> | ask <name> | requests | accept <link>"
+argument-hint: "<name> [message] | <name>/<session> <message> | status | share <name> | unshare <name> | name <new> | ask <name> | requests | accept <link> | webhook <name>"
 ---
 
 # peerlink

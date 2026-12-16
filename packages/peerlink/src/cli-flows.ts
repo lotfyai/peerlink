@@ -123,7 +123,7 @@ export async function runDoctor(args: string[]): Promise<void> {
   if (!tty) {
     for (const c of checks) process.stdout.write(c.ok ? `ok    ${c.name}\n` : `FIX   ${c.name}: ${c.fix}\n`);
   } else {
-    s.done("Checked.");
+    s.done(`${checks.length} checks:`);
     for (const c of checks) line(`${c.ok ? green("✓") : red("✗")} ${c.name}`);
     line();
     if (bad.length) {
@@ -147,8 +147,9 @@ export async function runUninstall(args: string[]): Promise<void> {
     header();
     line();
     line("This removes peerlink from this computer: your keys, contacts and messages,");
-    line("the peerlink command, and peerlink in your coding agents. Your address is");
-    line("also deleted from the peerlink server, so your contacts can no longer reach you.");
+    line("the peerlink command, and peerlink in your coding agents. Your peerlink account");
+    line("is deleted from the server: your contacts can no longer reach you, and your");
+    line("webhook URLs stop working.");
     line();
     if (!(await confirm("Remove peerlink?"))) {
       line("Nothing was removed.");
