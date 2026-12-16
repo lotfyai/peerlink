@@ -312,7 +312,7 @@ describe("limits and spoofing", () => {
     const forged = await ac.req("send", { env: peerEnvelope(c, b, "i am c") });
     expect(forged.error).toBe("forbidden");
     const big = peerEnvelope(a, b, "x");
-    big.ciphertext = toB64(randomBytes(70 * 1024));
+    big.ciphertext = toB64(randomBytes(170 * 1024));
     expect((await ac.req("send", { env: big })).error).toBe("too_large");
     let limited = 0;
     for (let i = 0; i < 31; i++) {

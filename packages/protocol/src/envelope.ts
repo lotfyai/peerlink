@@ -117,6 +117,39 @@ export interface PeerMsgPlain extends BoundFields {
   from_session_name?: string;
   reply_to?: string;
   thread?: string;
+  /** Files that come with this message (store and forward; the key is only here). */
+  files?: FileManifest[];
+}
+
+/**
+ * One file sent with a message. The sender signs it (fileSignMessage) and binds it to sender,
+ * recipient, recipient session and message id; the receiver rejects it on any mismatch.
+ */
+export interface FileManifest {
+  /** The relay's file id (download handle). */
+  id: string;
+  /** Safe base name (no path), at most 120 characters. */
+  name: string;
+  /** Plaintext bytes. */
+  size: number;
+  /** Detected type, for example "image/png" or "text/markdown". */
+  type: string;
+  /** Hex SHA-256 of the plaintext and of the ciphertext the relay stores. */
+  sha256: string;
+  csha256: string;
+  csize: number;
+  /** base64 key of this file only (32 bytes). */
+  key: string;
+  /** ms epoch: the relay deletes the file after this. */
+  expires: number;
+  /** base64 Ed25519 signature by the sender over fileSignMessage(). */
+  sig: string;
+}
+
+/** The exact bytes a sender signs for one file. */
+export function fileSignMessage(f: Omit<FileManifest, "sig" | "key">, b: { from: string; to: string; to_session: string; msg_id: string }): Uint8Array {
+  const fields = [b.from, b.to, b.to_session, b.msg_id, f.id, f.name, f.size, f.type, f.sha256, f.csize, f.csha256, f.expires];
+  return new TextEncoder().encode(`peerlink-file-v1\n${JSON.stringify(fields)}`);
 }
 
 /** Key rotation notice, signed with the OLD signing key. Encrypted with crypto_box to the old keys. */

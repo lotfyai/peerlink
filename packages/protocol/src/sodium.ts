@@ -149,3 +149,62 @@ export function boxDecryptAfterNm(ciphertext: Uint8Array, nonce: Uint8Array, sha
 export function randomBuf(n: number): Uint8Array {
   return s().randombytes_buf(n);
 }
+
+/** Files: XChaCha20-Poly1305 secretstream in 64 KiB chunks (header 24 bytes, 17 bytes per chunk). */
+export const FILE_CHUNK = 64 * 1024;
+
+/** Ciphertext size of a file of `n` plaintext bytes. */
+export function fileCipherSize(n: number): number {
+  const chunks = Math.max(1, Math.ceil(n / FILE_CHUNK));
+  return 24 + n + chunks * 17;
+}
+
+/** Encrypt one file with its own fresh key (32 bytes). The last chunk is tagged FINAL. */
+export function fileEncrypt(plain: Uint8Array, key: Uint8Array): Uint8Array {
+  const so = s();
+  const { state, header } = so.crypto_secretstream_xchacha20poly1305_init_push(key);
+  const out = new Uint8Array(fileCipherSize(plain.length));
+  out.set(header, 0);
+  let o = header.length;
+  const chunks = Math.max(1, Math.ceil(plain.length / FILE_CHUNK));
+  for (let i = 0; i < chunks; i++) {
+    const part = plain.subarray(i * FILE_CHUNK, Math.min((i + 1) * FILE_CHUNK, plain.length));
+    const tag = i === chunks - 1 ? so.crypto_secretstream_xchacha20poly1305_TAG_FINAL : so.crypto_secretstream_xchacha20poly1305_TAG_MESSAGE;
+    const c = so.crypto_secretstream_xchacha20poly1305_push(state, part, null, tag);
+    out.set(c, o);
+    o += c.length;
+  }
+  return out;
+}
+
+/** Decrypt a file; null when any byte was changed, a chunk is missing, or the end is cut off. */
+export function fileDecrypt(cipher: Uint8Array, key: Uint8Array): Uint8Array | null {
+  const so = s();
+  if (cipher.length < 24 + 17) return null;
+  try {
+    const state = so.crypto_secretstream_xchacha20poly1305_init_pull(cipher.subarray(0, 24), key);
+    const parts: Uint8Array[] = [];
+    let o = 24;
+    let final = false;
+    while (o < cipher.length) {
+      if (final) return null;
+      const len = Math.min(FILE_CHUNK + 17, cipher.length - o);
+      const r = so.crypto_secretstream_xchacha20poly1305_pull(state, cipher.subarray(o, o + len), null);
+      if (!r) return null;
+      parts.push(r.message);
+      final = r.tag === so.crypto_secretstream_xchacha20poly1305_TAG_FINAL;
+      o += len;
+    }
+    if (!final) return null;
+    const n = parts.reduce((a, p) => a + p.length, 0);
+    const out = new Uint8Array(n);
+    let w = 0;
+    for (const p of parts) {
+      out.set(p, w);
+      w += p.length;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}

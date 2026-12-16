@@ -23,6 +23,8 @@ export interface Contact {
   key_confirm?: { since: number; kind: "rotated" | "relay_mismatch" };
   /** Time of the first message sent to this contact (the first one needs the user's yes). */
   first_sent_at?: number;
+  /** When the first file to this contact was sent (the first one waits for the user's OK). */
+  first_file_at?: number;
 }
 
 interface ContactsFile {
@@ -90,6 +92,23 @@ export interface SessionState {
   inbox: Record<string, InboxEntry>;
 }
 
+/** A file someone sent to one of this person's sessions. */
+export interface FileIn {
+  id: string;
+  msg_id: string;
+  from: string;
+  from_name: string;
+  session: string;
+  name: string;
+  size: number;
+  type: string;
+  manifest: import("@peerlink/protocol").FileManifest;
+  received_at: number;
+  state: "waiting" | "downloaded" | "refused" | "expired" | "failed";
+  path?: string;
+  note?: string;
+}
+
 export interface StateFile {
   v: 1;
   /** Relays where this identity is registered. */
@@ -115,6 +134,14 @@ export interface StateFile {
   share_status?: "contacts" | "invisible";
   /** sha256 of invite tokens this identity accepted (last 50), to say "you already accepted this link". */
   accepted_invites?: Array<{ h: string; code: string }>;
+  /** Files received (0.2.0): waiting on the relay, downloaded to the quarantine folder, or refused. */
+  files_in?: FileIn[];
+  /** Files turned off by the receiver: for contacts (codes, all sessions) and for sessions (endpoint ids, everyone). */
+  files_off?: { contacts: string[]; sessions: string[] };
+  /** Files this person sent (newest last, max 500): written before the message goes, so an early answer finds them. */
+  files_sent?: Array<{ id: string; msg_id: string; name: string; size: number; to: string; to_name: string; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string; at: number }>;
+  /** "<contact code>|<session>": the receiver allowed the first file from that contact in that session. */
+  files_ok?: string[];
   /** Invites this identity created: token hash -> name for the person who accepts, the link secret, and the
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
   invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string }>;
@@ -161,6 +188,8 @@ export interface OutgoingRecord {
   /** Several recipients from one send share this id; each has its own record and timeline. */
   group?: string;
   timeline?: TimelineEntry[];
+  /** Files sent with this message, each with its own state. */
+  files?: Array<{ id: string; name: string; size: number; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string }>;
 }
 
 /** Add a state once (the first time it happens counts). Returns true when it is new. */

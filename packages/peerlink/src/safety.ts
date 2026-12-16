@@ -94,6 +94,12 @@ function entropy(s: string): number {
   return h;
 }
 
+/** Known secret formats only (no entropy guess): for whole files, where long random strings are normal. */
+export function findSecretPattern(text: string): SecretHit | null {
+  for (const [kind, re] of SECRET_PATTERNS) if (re.test(text)) return { kind };
+  return null;
+}
+
 /** Returns what looks like a secret in outgoing text, or null. */
 export function findSecret(text: string): SecretHit | null {
   for (const [kind, re] of SECRET_PATTERNS) if (re.test(text)) return { kind };

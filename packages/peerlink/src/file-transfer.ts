@@ -1,0 +1,175 @@
+// Upload and download of encrypted files through the relay (0.2.0). Each file: a fresh key, secretstream
+// encryption, multipart upload with retries (an upload resumes at the next missing part), a signed
+// manifest; on the other side a single-use download token, a resumed range on a drop, the full hash
+// check, decryption, the type check again, and the quarantine folder.
+import { createHash } from "node:crypto";
+import { existsSync, promises as fs } from "node:fs";
+import path from "node:path";
+import { fileSignMessage, fromB64, toB64, type FileManifest } from "@peerlink/protocol";
+import { fileCipherSize, fileDecrypt, fileEncrypt, randomBuf, sign, verify } from "@peerlink/protocol/sodium";
+import { classify, safeName, sizeText, type CheckedFile } from "./files.ts";
+import { peerlinkHome } from "./fsutil.ts";
+
+export interface Progress {
+  (p: { files_done: number; files_total: number; bytes_done: number; bytes_total: number; file: string; phase: "upload" | "download" }): void;
+}
+
+type Request = (op: string, args: Record<string, unknown>) => Promise<unknown>;
+
+const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Tests can make one part or one download fail once (a dropped connection). */
+let dropOnce = { part: Number(process.env.PEERLINK_TEST_DROP_PART ?? 0), download: process.env.PEERLINK_TEST_DROP_DOWNLOAD === "1" };
+
+/** Upload one checked file. Returns its manifest (without the signature) and the key. */
+export async function uploadFile(
+  f: CheckedFile,
+  o: { request: Request; origin: string; to: string; toSession: string; onBytes: (n: number) => void },
+): Promise<{ manifest: Omit<FileManifest, "sig">; key: Uint8Array }> {
+  const key = randomBuf(32);
+  const cipher = fileEncrypt(f.bytes, key);
+  const start = (await o.request("file_put_start", { to: o.to, to_session: o.toSession, size: cipher.length })) as { id: string; upload: string; part_bytes: number; expires: number };
+  const n = Math.max(1, Math.ceil(cipher.length / start.part_bytes));
+  const putPart = async (i: number): Promise<void> => {
+    const body = cipher.subarray((i - 1) * start.part_bytes, Math.min(i * start.part_bytes, cipher.length));
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (dropOnce.part === i) {
+          dropOnce.part = 0;
+          throw new Error("test: connection dropped during the upload");
+        }
+        const res = await fetch(`${o.origin}${start.upload}?part=${i}`, { method: "PUT", body: Buffer.from(body), headers: { "content-length": String(body.length) } });
+        if (!res.ok) throw new Error(`upload part ${i}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+        o.onBytes(body.length);
+        return;
+      } catch (e) {
+        if (attempt >= 4) throw e;
+        process.stderr.write(`file upload: part ${i} failed (${(e as Error).message.slice(0, 120)}); retrying\n`);
+        await sleep(500 * 2 ** (attempt - 1));
+        // Resume: skip the part if the relay already has it.
+        const st = (await o.request("file_put_status", { id: start.id }).catch(() => null)) as { parts?: number[] } | null;
+        if (st?.parts?.includes(i)) {
+          o.onBytes(body.length);
+          return;
+        }
+      }
+    }
+  };
+  for (let i = 1; i <= n; i++) await putPart(i);
+  await o.request("file_put_done", { id: start.id });
+  return {
+    key,
+    manifest: { id: start.id, name: f.name, size: f.bytes.length, type: f.type, sha256: sha(f.bytes), csize: cipher.length, csha256: sha(cipher), key: toB64(key), expires: start.expires },
+  };
+}
+
+export function signManifest(m: Omit<FileManifest, "sig">, b: { from: string; to: string; to_session: string; msg_id: string }, signSk: Uint8Array): FileManifest {
+  const { key: _k, ...rest } = m;
+  return { ...m, sig: toB64(sign(fileSignMessage(rest, b), signSk)) };
+}
+
+/** The receiver's checks before anything is stored: the signature and every bound field. */
+export function checkManifest(m: FileManifest, b: { from: string; to: string; to_session: string; msg_id: string }, signPk: Uint8Array, maxBytes: number): string | null {
+  if (!m || typeof m !== "object") return "the file description is missing";
+  for (const k of ["id", "name", "type", "sha256", "csha256", "key", "sig"] as const) if (typeof m[k] !== "string") return `the file's ${k} is missing`;
+  if (!Number.isInteger(m.size) || !Number.isInteger(m.csize) || !Number.isFinite(m.expires)) return "the file's size or expiry is missing";
+  const { sig, key: _k, ...rest } = m;
+  let ok = false;
+  try {
+    ok = verify(fromB64(sig), fileSignMessage(rest, b), signPk);
+  } catch {
+    ok = false;
+  }
+  if (!ok) return "the file's signature does not match the sender, this session or this message";
+  if (m.size > maxBytes || m.csize !== fileCipherSize(m.size)) return "the file's size is not allowed";
+  if (safeName(m.name) !== m.name) return "the file name is not safe";
+  if (m.expires < Date.now()) return "the file expired";
+  return null;
+}
+
+/** Download, verify and decrypt one file into the quarantine folder. */
+export async function downloadFile(
+  m: FileManifest,
+  o: { request: Request; origin: string; msgId: string; maxBytes: number; onBytes: (n: number) => void },
+): Promise<{ path: string; kind: string }> {
+  const parts: Uint8Array[] = [];
+  let have = 0;
+  for (let attempt = 1; have < m.csize; attempt++) {
+    try {
+      const g = (await o.request("file_get", { id: m.id })) as { download: string };
+      const res = await fetch(`${o.origin}${g.download}`, have ? { headers: { range: `bytes=${have}-` } } : {});
+      if (!res.ok || !res.body) throw new Error(`download: HTTP ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        have += value.length;
+        o.onBytes(value.length);
+        if (dropOnce.download && have > 0) {
+          dropOnce.download = false;
+          await reader.cancel().catch(() => {});
+          throw new Error("test: connection dropped during the download");
+        }
+      }
+    } catch (e) {
+      if (/no longer on the peerlink server|gone/i.test((e as Error).message) || attempt >= 4) throw e;
+      process.stderr.write(`file download: ${(e as Error).message.slice(0, 120)}; resuming at byte ${have}\n`);
+      await sleep(500 * 2 ** (attempt - 1));
+    }
+  }
+  const cipher = new Uint8Array(have);
+  let w = 0;
+  for (const p of parts) {
+    cipher.set(p, w);
+    w += p.length;
+  }
+  if (process.env.PEERLINK_TEST_FLIP_BYTE === "1" && cipher.length > 0) {
+    const at = Math.min(100, cipher.length - 1);
+    cipher[at] = (cipher[at] ?? 0) ^ 1; // tests: a changed byte
+  }
+  if (cipher.length !== m.csize || sha(cipher) !== m.csha256) throw new FileCheckError("the downloaded file was changed (its hash does not match)");
+  const plain = fileDecrypt(cipher, fromB64(m.key));
+  if (!plain || plain.length !== m.size || sha(plain) !== m.sha256) throw new FileCheckError("the file could not be decrypted or was changed");
+  // The receiver checks the type again: a changed sender must not get a program through.
+  const { kind } = classify(m.name, plain, o.maxBytes);
+  const dir = path.join(inboxDir(), o.msgId);
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  await cleanInbox(plain.length);
+  let file = path.join(dir, m.name);
+  for (let i = 2; existsSync(file); i++) file = path.join(dir, `${path.parse(m.name).name} (${i})${path.extname(m.name)}`);
+  await fs.writeFile(file, plain, { mode: 0o600 }); // never executable
+  return { path: file, kind };
+}
+
+export class FileCheckError extends Error {}
+
+export const inboxDir = () => path.join(peerlinkHome(), "inbox");
+const INBOX_MAX = () => Number(process.env.PEERLINK_INBOX_MAX_BYTES ?? 500_000_000);
+const INBOX_TTL = 24 * 3600 * 1000;
+
+/** Quarantine: files older than 24 hours go; above 500 MB the oldest go first, to make room for `need` bytes. */
+export async function cleanInbox(need = 0): Promise<void> {
+  const root = inboxDir();
+  if (!existsSync(root)) return;
+  const entries: Array<{ dir: string; mtime: number; size: number }> = [];
+  for (const d of await fs.readdir(root)) {
+    const dir = path.join(root, d);
+    const st = await fs.stat(dir).catch(() => null);
+    if (!st?.isDirectory()) continue;
+    let size = 0;
+    for (const f of await fs.readdir(dir).catch(() => [])) size += (await fs.stat(path.join(dir, f)).catch(() => ({ size: 0 }))).size;
+    entries.push({ dir, mtime: st.mtimeMs, size });
+  }
+  entries.sort((a, b) => a.mtime - b.mtime);
+  let total = entries.reduce((a, e) => a + e.size, 0);
+  for (const e of entries) {
+    if (Date.now() - e.mtime > INBOX_TTL || total + need > INBOX_MAX()) {
+      await fs.rm(e.dir, { recursive: true, force: true });
+      total -= e.size;
+    }
+  }
+}
+
+export { sizeText };

@@ -208,6 +208,14 @@ export class MailboxBase extends DurableObject<Env> {
         allow_text INTEGER NOT NULL DEFAULT 0, extra_fields TEXT, secret_sealed TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, last_event INTEGER);
       CREATE TABLE IF NOT EXISTS hook_dedupe (k TEXT PRIMARY KEY, exp INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS files_out (
+        id TEXT PRIMARY KEY, to_code TEXT NOT NULL, to_session TEXT NOT NULL, obj TEXT NOT NULL, upload_id TEXT NOT NULL,
+        size INTEGER NOT NULL, parts TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL, from_session TEXT,
+        created INTEGER NOT NULL, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS files_in (
+        id TEXT PRIMARY KEY, from_code TEXT NOT NULL, session TEXT NOT NULL, obj TEXT NOT NULL, size INTEGER NOT NULL,
+        state TEXT NOT NULL, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS file_tokens (h TEXT PRIMARY KEY, id TEXT NOT NULL, kind TEXT NOT NULL, exp INTEGER NOT NULL);
     `);
   }
 
@@ -703,6 +711,12 @@ export class MailboxBase extends DurableObject<Env> {
       if (h.prev_hash) await dir.deleteHook(h.prev_hash);
     }
     await dir.deleteInvitesOf(me.code);
+    // Files: waiting files to me are deleted (their senders learn it); my uploads are aborted.
+    for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in").toArray()) await this.fileFinish(f.id, "refused", "the recipient left peerlink").catch(() => {});
+    for (const f of this.sql.exec<{ id: string; to_code: string; obj: string; upload_id: string; state: string }>("SELECT id, to_code, obj, upload_id, state FROM files_out").toArray()) {
+      if (f.state === "uploading") await this.env.FILES?.resumeMultipartUpload(f.obj, f.upload_id).abort().catch(() => {});
+      await this.env.MAILBOX.getByName(f.to_code).fileForget(f.id).catch(() => {});
+    }
     for (const s of this.sockets()) {
       try {
         s.ws.close(CLOSE.DELETED, "identity deleted");
@@ -720,9 +734,242 @@ export class MailboxBase extends DurableObject<Env> {
     return { deleted: true };
   }
 
+  // ---------------------------------------------------------------- files (store and forward, R2)
+  //
+  // Only ciphertext reaches the relay: the sender's helper encrypts each file with a fresh key, which
+  // travels only inside the end-to-end encrypted message. The relay counts and enforces the limits,
+  // hands out single-use tokens, and deletes each object when it is downloaded or expires.
+
+  private bucket(): R2Bucket {
+    if (!this.env.FILES) throw new RelayError(501, "files_off", "this peerlink server does not store files");
+    return this.env.FILES;
+  }
+
+  /** Bytes the relay accepts for a file of maxFileBytes after encryption (stream header and per-chunk tags). */
+  private maxCipherBytes(): number {
+    return this.limits.maxFileBytes + 64 * 1024;
+  }
+
+  private static nextUtcMidnight(now = Date.now()): string {
+    const d = new Date(now);
+    return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
+  }
+
+  /** Sender: reserve room at the recipient and in the bucket, start a multipart upload, return an upload token. */
+  private async filePutStart(args: Record<string, unknown>, att: Attachment | null): Promise<unknown> {
+    const me = this.requireKeys();
+    const bucket = this.bucket();
+    const to = codeArg(args.to);
+    const toSession = str(args.to_session, "to_session", 64);
+    const size = Number(args.size);
+    if (!Number.isInteger(size) || size <= 0) throw new RelayError(400, "bad_request", "size must be a positive integer");
+    if (size > this.maxCipherBytes()) throw new RelayError(413, "file_too_big", `a file can be at most ${Math.round(this.limits.maxFileBytes / 1_000_000)} MB`);
+    const dayKey = `files:${utcDay()}`;
+    const today = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", dayKey).toArray()[0]?.n ?? 0;
+    if (today >= this.limits.filesPerPersonDay)
+      throw new RelayError(429, "files_limit", `you already sent ${this.limits.filesPerPersonDay} files today, the most for one day; the limit resets at ${MailboxBase.nextUtcMidnight()} (midnight UTC)`);
+    const id = ulid();
+    const obj = `f/${randomToken(128)}`;
+    // The recipient's mailbox checks that we are an accepted contact and that the session has room.
+    await this.env.MAILBOX.getByName(to).fileReserve(me.code, toSession, size, id, obj);
+    let uploadId: string;
+    try {
+      uploadId = (await bucket.createMultipartUpload(obj)).uploadId;
+    } catch (e) {
+      await this.env.MAILBOX.getByName(to).fileDrop(id);
+      throw e;
+    }
+    this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", dayKey, Date.now() + 2 * 24 * 3600 * 1000);
+    const now = Date.now();
+    this.sql.exec(
+      "INSERT INTO files_out (id, to_code, to_session, obj, upload_id, size, state, from_session, created, expires) VALUES (?, ?, ?, ?, ?, ?, 'uploading', ?, ?, ?)",
+      id, to, toSession, obj, uploadId, size, att?.session ?? null, now, now + this.limits.fileTtlMs,
+    );
+    const token = await this.fileToken(id, "up", 60 * 60 * 1000);
+    return { id, upload: `/f/${me.code}/${token}`, part_bytes: this.limits.filePartBytes, expires: now + this.limits.fileTtlMs, sent_today: today + 1, per_day: this.limits.filesPerPersonDay };
+  }
+
+  private async fileToken(id: string, kind: "up" | "down", ttlMs: number): Promise<string> {
+    const token = randomToken(256);
+    this.sql.exec("DELETE FROM file_tokens WHERE exp < ?", Date.now());
+    this.sql.exec("INSERT INTO file_tokens (h, id, kind, exp) VALUES (?, ?, ?, ?)", await sha256Hex(token), id, kind, Date.now() + ttlMs);
+    return token;
+  }
+
+  private async tokenRow(token: string, kind: "up" | "down"): Promise<{ id: string } | null> {
+    const h = await sha256Hex(token);
+    const r = this.sql.exec<{ id: string; kind: string; exp: number }>("SELECT id, kind, exp FROM file_tokens WHERE h = ?", h).toArray()[0];
+    if (!r || r.kind !== kind || r.exp < Date.now()) return null;
+    if (kind === "down") this.sql.exec("DELETE FROM file_tokens WHERE h = ?", h); // single use
+    return { id: r.id };
+  }
+
+  /** Worker, before it streams one part to R2: may this token upload part n? */
+  async filePartAuth(token: string, part: number, bytes: number): Promise<{ obj: string; uploadId: string } | null> {
+    this.req();
+    const t = await this.tokenRow(token, "up");
+    if (!t) return null;
+    const f = this.sql.exec<{ obj: string; upload_id: string; size: number; state: string; parts: string }>("SELECT obj, upload_id, size, state, parts FROM files_out WHERE id = ?", t.id).toArray()[0];
+    if (!f || f.state !== "uploading") return null;
+    const maxParts = Math.ceil(f.size / this.limits.filePartBytes);
+    if (!Number.isInteger(part) || part < 1 || part > maxParts) return null;
+    const want = part < maxParts ? this.limits.filePartBytes : f.size - (maxParts - 1) * this.limits.filePartBytes;
+    if (bytes !== want) return null;
+    return { obj: f.obj, uploadId: f.upload_id };
+  }
+
+  /** Worker, after a part is stored: remember its etag (an upload can resume at the next part). */
+  async filePartDone(token: string, part: number, etag: string): Promise<void> {
+    this.req();
+    const t = await this.tokenRow(token, "up");
+    if (!t) return;
+    const f = this.sql.exec<{ parts: string }>("SELECT parts FROM files_out WHERE id = ?", t.id).toArray()[0];
+    if (!f) return;
+    const parts = JSON.parse(f.parts) as Record<string, string>;
+    parts[String(part)] = etag;
+    this.sql.exec("UPDATE files_out SET parts = ? WHERE id = ?", JSON.stringify(parts), t.id);
+  }
+
+  private filePutStatus(id: string): unknown {
+    const f = this.sql.exec<{ parts: string; size: number; state: string }>("SELECT parts, size, state FROM files_out WHERE id = ?", id).toArray()[0];
+    if (!f) throw new RelayError(404, "not_found", "unknown file");
+    return { state: f.state, size: f.size, parts: Object.keys(JSON.parse(f.parts) as Record<string, string>).map(Number).sort((a, b) => a - b) };
+  }
+
+  /** Sender: all parts are stored; complete the object and tell the recipient's mailbox it is ready. */
+  private async filePutDone(id: string): Promise<unknown> {
+    const f = this.sql.exec<{ to_code: string; obj: string; upload_id: string; size: number; parts: string; state: string }>(
+      "SELECT to_code, obj, upload_id, size, parts, state FROM files_out WHERE id = ?", id,
+    ).toArray()[0];
+    if (!f) throw new RelayError(404, "not_found", "unknown file");
+    if (f.state !== "uploading") return { state: f.state };
+    const parts = JSON.parse(f.parts) as Record<string, string>;
+    const n = Math.ceil(f.size / this.limits.filePartBytes);
+    const list = [];
+    for (let i = 1; i <= n; i++) {
+      if (!parts[String(i)]) throw new RelayError(409, "incomplete", `part ${i} of ${n} is missing; upload it again`);
+      list.push({ partNumber: i, etag: parts[String(i)]! });
+    }
+    const done = await this.bucket().resumeMultipartUpload(f.obj, f.upload_id).complete(list);
+    if (done.size !== f.size) {
+      await this.bucket().delete(f.obj);
+      await this.env.MAILBOX.getByName(f.to_code).fileDrop(id);
+      this.sql.exec("UPDATE files_out SET state = 'failed' WHERE id = ?", id);
+      throw new RelayError(409, "size_mismatch", "the stored file has another size than announced; nothing was sent");
+    }
+    this.sql.exec("UPDATE files_out SET state = 'uploaded' WHERE id = ?", id);
+    this.sql.exec("DELETE FROM file_tokens WHERE id = ? AND kind = 'up'", id);
+    await this.env.MAILBOX.getByName(f.to_code).fileReady(id);
+    return { state: "uploaded" };
+  }
+
+  /** Recipient side (called by the sender's mailbox): room for one more file in this session? */
+  async fileReserve(from: string, session: string, size: number, id: string, obj: string): Promise<void> {
+    this.req();
+    this.requireKeys();
+    if (this.contactState(from) !== "allowed") throw new RelayError(403, "forbidden", "you can send files only to your contacts");
+    const waiting = this.sql.exec<{ n: number | null }>("SELECT SUM(size) AS n FROM files_in WHERE session = ?", session).one().n ?? 0;
+    if (waiting + size > this.limits.waitingBytesPerSession)
+      throw new RelayError(429, "session_full", `that session already has ${Math.round(waiting / 1_000_000)} MB of files waiting, the most is ${Math.round(this.limits.waitingBytesPerSession / 1_000_000)} MB; try again when they are downloaded or expire`);
+    if (!(await this.env.DIRECTORY.getByName("global").bytesReserve(size)))
+      throw new RelayError(507, "bucket_full", "the peerlink server's file storage is full right now; try again later");
+    this.sql.exec("INSERT INTO files_in (id, from_code, session, obj, size, state, expires) VALUES (?, ?, ?, ?, ?, 'uploading', ?)", id, from, session, obj, size, Date.now() + this.limits.fileTtlMs);
+    await this.scheduleAlarm();
+  }
+
+  async fileReady(id: string): Promise<void> {
+    this.req();
+    this.sql.exec("UPDATE files_in SET state = 'ready' WHERE id = ?", id);
+  }
+
+  /** The sender gave up before the upload was complete. */
+  async fileDrop(id: string): Promise<void> {
+    this.req();
+    const f = this.sql.exec<{ size: number }>("SELECT size FROM files_in WHERE id = ?", id).toArray()[0];
+    if (!f) return;
+    this.sql.exec("DELETE FROM files_in WHERE id = ?", id);
+    await this.env.DIRECTORY.getByName("global").bytesRelease(f.size);
+  }
+
+  /** Recipient: a single-use download token (2 minutes). */
+  private async fileGet(id: string): Promise<unknown> {
+    const me = this.requireKeys();
+    const f = this.sql.exec<{ state: string; expires: number; size: number }>("SELECT state, expires, size FROM files_in WHERE id = ?", id).toArray()[0];
+    if (!f || f.expires < Date.now()) throw new RelayError(410, "gone", "this file is no longer on the peerlink server (it was downloaded, or it expired after 24 hours); ask the sender to send it again");
+    if (f.state !== "ready") throw new RelayError(409, "not_ready", "this file is still uploading; try again in a moment");
+    const token = await this.fileToken(id, "down", 2 * 60 * 1000);
+    return { download: `/f/${me.code}/${token}`, size: f.size };
+  }
+
+  /** Worker, before it streams a download: the object for this single-use token. */
+  async fileGetAuth(token: string): Promise<{ obj: string; size: number } | null> {
+    this.req();
+    const t = await this.tokenRow(token, "down");
+    if (!t) return null;
+    const f = this.sql.exec<{ obj: string; size: number; state: string; expires: number }>("SELECT obj, size, state, expires FROM files_in WHERE id = ?", t.id).toArray()[0];
+    if (!f || f.state !== "ready" || f.expires < Date.now()) return null;
+    return { obj: f.obj, size: f.size };
+  }
+
+  /** Recipient: downloaded (or refused): delete the object at once and tell the sender. */
+  private async fileFinish(id: string, outcome: "downloaded" | "refused" | "expired", reason?: string): Promise<unknown> {
+    const f = this.sql.exec<{ from_code: string; obj: string; size: number }>("SELECT from_code, obj, size FROM files_in WHERE id = ?", id).toArray()[0];
+    if (!f) return { ok: true };
+    await this.bucket().delete(f.obj);
+    this.sql.exec("DELETE FROM files_in WHERE id = ?", id);
+    this.sql.exec("DELETE FROM file_tokens WHERE id = ?", id);
+    await this.env.DIRECTORY.getByName("global").bytesRelease(f.size);
+    await this.env.MAILBOX.getByName(f.from_code).fileOutcome(id, outcome, reason ?? null);
+    return { ok: true, deleted: true };
+  }
+
+  /** The sender left peerlink: its file to this mailbox goes away. */
+  async fileForget(id: string): Promise<void> {
+    this.req();
+    const f = this.sql.exec<{ obj: string; size: number }>("SELECT obj, size FROM files_in WHERE id = ?", id).toArray()[0];
+    if (!f) return;
+    await this.env.FILES?.delete(f.obj).catch(() => {});
+    this.sql.exec("DELETE FROM files_in WHERE id = ?", id);
+    await this.env.DIRECTORY.getByName("global").bytesRelease(f.size);
+  }
+
+  /** Sender side: what happened to a file it sent (system notice to the sender's sessions). */
+  async fileOutcome(id: string, outcome: "downloaded" | "refused" | "expired", reason: string | null): Promise<void> {
+    this.req();
+    const f = this.sql.exec<{ from_session: string | null; obj: string; upload_id: string; state: string }>("SELECT from_session, obj, upload_id, state FROM files_out WHERE id = ?", id).toArray()[0];
+    if (!f) return;
+    if (f.state === "uploading") await this.env.FILES?.resumeMultipartUpload(f.obj, f.upload_id).abort().catch(() => {});
+    this.sql.exec("DELETE FROM files_out WHERE id = ?", id);
+    this.sql.exec("DELETE FROM file_tokens WHERE id = ?", id);
+    const text = outcome === "downloaded" ? "A file you sent was downloaded." : outcome === "expired" ? "A file you sent expired before it was downloaded." : `A file you sent was refused${reason ? `: ${reason}` : ""}.`;
+    await this.notify(`file_${outcome}`, text, { file_id: id, ...(reason ? { reason } : {}) }, f.from_session);
+  }
+
+  /** Expire files that waited 24 hours (alarm). */
+  private async expireFiles(): Promise<void> {
+    const now = Date.now();
+    for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in WHERE expires < ?", now).toArray()) await this.fileFinish(f.id, "expired").catch(() => {});
+    for (const f of this.sql.exec<{ id: string; obj: string; upload_id: string; state: string }>("SELECT id, obj, upload_id, state FROM files_out WHERE expires < ?", now).toArray()) {
+      if (f.state === "uploading") await this.env.FILES?.resumeMultipartUpload(f.obj, f.upload_id).abort().catch(() => {});
+      this.sql.exec("DELETE FROM files_out WHERE id = ?", f.id);
+    }
+  }
+
   /** Ops added by later phases. */
   protected async extraOp(op: string, args: Record<string, unknown>, att: Attachment | null): Promise<unknown> {
     switch (op) {
+      case "file_put_start":
+        return this.filePutStart(args, att);
+      case "file_put_status":
+        return this.filePutStatus(str(args.id, "id", 64));
+      case "file_put_done":
+        return this.filePutDone(str(args.id, "id", 64));
+      case "file_get":
+        return this.fileGet(str(args.id, "id", 64));
+      case "file_done":
+        return this.fileFinish(str(args.id, "id", 64), "downloaded");
+      case "file_reject":
+        return this.fileFinish(str(args.id, "id", 64), "refused", typeof args.reason === "string" ? args.reason.slice(0, 200) : "refused");
       case "create_hook":
         return this.createHook(args, att);
       case "list_hooks":
@@ -1373,7 +1620,10 @@ export class MailboxBase extends DurableObject<Env> {
     const r = this.sql
       .exec<{ t: number | null }>("SELECT MIN(t) AS t FROM (SELECT MIN(ts) AS t FROM envelopes UNION ALL SELECT MIN(ts) AS t FROM requests)")
       .one();
-    const expiry = r.t === null ? null : r.t + this.limits.envelopeTtlMs + 1000;
+    const envExpiry = r.t === null ? null : r.t + this.limits.envelopeTtlMs + 1000;
+    const fileT = this.sql.exec<{ t: number | null }>("SELECT MIN(t) AS t FROM (SELECT MIN(expires) AS t FROM files_in UNION ALL SELECT MIN(expires) AS t FROM files_out)").one().t;
+    const fileExpiry = fileT === null ? null : fileT + 1000;
+    const expiry = envExpiry === null ? fileExpiry : fileExpiry === null ? envExpiry : Math.min(envExpiry, fileExpiry);
     const extra = this.nextExtraDeadline();
     if (expiry === null) return extra;
     if (extra === null) return expiry;
@@ -1410,6 +1660,7 @@ export class MailboxBase extends DurableObject<Env> {
     this.alarmAt = null;
     this.countAlarm();
     this.purgeExpired();
+    await this.expireFiles();
     await this.onAlarm();
     await this.scheduleAlarm();
   }

@@ -36,6 +36,9 @@ export const COMMAND_HELP = [
   "  allow omar / deny omar      answer a request for access",
   "  peerlink status             this session and your last messages",
   "  webhook deploy              a URL that wakes this session (CI, deploys, any API)",
+  "  send sara the file a.png    send files (text, code, images, PDF; 10 MB each)",
+  "  get a.png / read a.md       download a file you got / read it (as data)",
+  "  files off ali / files on    stop or allow files from someone, or in this session",
   "To remove peerlink, run in a terminal: peerlink uninstall",
 ].join("\n");
 
@@ -108,6 +111,34 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const known = r.exact.length === 1 ? (await loadContacts()).find((c) => c.code === r.exact[0]!.contact_id) : undefined;
     if (known) return { say: `${known.name} is already a contact. To send a message, type: message ${short(known)}: <text>` };
     return invite(app, rest1);
+  }
+  // Files (0.2.0): "file sara: a.png, notes.md", "get a.png", "read a.md [fully]", "files", "files off [name]", "files on [name]".
+  if (first === "file" || first === "files-send" || (first === "send" && /\bfiles?\b/i.test(rest1.split(":")[0] ?? ""))) {
+    const m = /^(?:the\s+files?\s+to\s+|files?\s+to\s+)?([^:]+?)\s*:\s*([\s\S]+)$/i.exec(rest1);
+    if (!m) return { ask: "Which file, and to whom?", next: "Then call the command tool with: file <name>: <file path>" };
+    const [, who, list] = m as unknown as [string, string, string];
+    const slashed = /^([^/\s]+)\/(.+)$/.exec(who.trim());
+    const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
+    const [pathsPart, ...textParts] = list.split(/\s+--\s+/);
+    const paths = pathsPart!.split(/\s*,\s*/).map((p) => p.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+    return app.sendFiles(c, slashed ? slashed[2]! : null, paths, textParts.join(" -- ").trim());
+  }
+  if (first === "get") {
+    if (!rest1) return { say: "Type the file's name: get <file name>" };
+    return app.getFile(rest1.replace(/^the\s+file\s+/i, ""));
+  }
+  if (first === "read") {
+    if (!rest1) return { say: "Type the file's name: read <file name>" };
+    const full = /\s+(fully|all|in full)$/i.test(rest1);
+    return app.readFile(rest1.replace(/\s+(fully|all|in full)$/i, "").replace(/^the\s+file\s+/i, ""), full);
+  }
+  if (first === "files") {
+    const w = rest1.split(/\s+/).filter(Boolean);
+    if (!w.length) return app.listFiles();
+    if (w[0] === "off" || w[0] === "on") {
+      const who = w.slice(1).join(" ").replace(/^(from|for)\s+/i, "");
+      return app.setFiles(w[0] === "on", who ? await oneContact(app, who) : null);
+    }
   }
   if (first === "message" || first === "send" || first === "tell") {
     // "message sara: hello", "message sara/payments: hello". The colon ends the name.

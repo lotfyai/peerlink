@@ -85,7 +85,7 @@ export default {
       // Cheap checks first: unknown routes and bad methods never reach a Durable Object.
       // No invite page here: invite links open a static page on peerlink-cli.com, so a relay never
       // serves the page that holds the secret after "#".
-      const known = /^\/(register(\/verify)?|ws|send|op|stats|invite(\/accept)?|keys\/[^/]+|h\/[A-Za-z0-9_-]{22})?$/.test(p);
+      const known = /^\/(register(\/verify)?|ws|send|op|stats|invite(\/accept)?|keys\/[^/]+|h\/[A-Za-z0-9_-]{22}|f\/[^/]+\/[A-Za-z0-9_-]{20,80})?$/.test(p);
       if (!known) {
         counts.rejected_early! += 1;
         return json({ ok: false, error: "not_found", message: "no such route" }, 404);
@@ -134,6 +134,38 @@ export default {
         const code = normalizeCode(url.searchParams.get("code") ?? "");
         if (!code) return json({ ok: false, error: "bad_request", message: "need ?code=" }, 400);
         return mailbox(env, code).fetch(req);
+      }
+
+      // Files: a token in the path authorizes one upload (its parts) or one download. Only ciphertext.
+      const fileMatch = /^\/f\/([^/]+)\/([A-Za-z0-9_-]{20,80})$/.exec(p);
+      if (fileMatch) {
+        if (!env.FILES) throw new RelayError(501, "files_off", "this peerlink server does not store files");
+        const code = normalizeCode(decodeURIComponent(fileMatch[1]!));
+        if (!code) throw new RelayError(400, "bad_request", "bad code");
+        const token = fileMatch[2]!;
+        if (req.method === "PUT") {
+          const part = Number(url.searchParams.get("part"));
+          const len = Number(req.headers.get("content-length"));
+          if (!Number.isInteger(len) || len <= 0 || !req.body) throw new RelayError(411, "length_required", "send the part with a Content-Length");
+          const auth = await mailbox(env, code).filePartAuth(token, part, len);
+          if (!auth) throw new RelayError(403, "forbidden", "this upload link is not valid for this part (wrong size, used up or expired)");
+          const stored = await env.FILES.resumeMultipartUpload(auth.obj, auth.uploadId).uploadPart(part, req.body);
+          await mailbox(env, code).filePartDone(token, part, stored.etag);
+          return json({ ok: true, part });
+        }
+        if (req.method === "GET") {
+          const auth = await mailbox(env, code).fileGetAuth(token);
+          if (!auth) throw new RelayError(403, "forbidden", "this download link is not valid (it works one time, for 2 minutes)");
+          const range = /^bytes=(\d+)-$/.exec(req.headers.get("range") ?? "");
+          const offset = range ? Number(range[1]) : 0;
+          const obj = await env.FILES.get(auth.obj, offset ? { range: { offset } } : {});
+          if (!obj) throw new RelayError(410, "gone", "this file is no longer on the peerlink server");
+          return new Response(obj.body, {
+            status: offset ? 206 : 200,
+            headers: { "content-type": "application/octet-stream", "content-length": String(auth.size - offset), "cache-control": "no-store", ...(offset ? { "content-range": `bytes ${offset}-${auth.size - 1}/${auth.size}` } : {}) },
+          });
+        }
+        throw new RelayError(405, "bad_request", "use PUT or GET");
       }
 
       const keysMatch = /^\/keys\/([^/]+)$/.exec(p);

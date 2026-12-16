@@ -3,6 +3,8 @@ import { DEFAULT_LIMITS, ab, equalBytes, fromB64, toHex, utf8, type Limits } fro
 export interface Env {
   MAILBOX: DurableObjectNamespace<import("./presence.ts").Mailbox>;
   DIRECTORY: DurableObjectNamespace<import("./directory.ts").Directory>;
+  /** R2 bucket for encrypted files (store and forward). Absent: files are off on this relay. */
+  FILES?: R2Bucket;
   OPERATOR_CODE?: string;
   LIMITS?: string;
   /** "off" turns off the Durable Object usage counters for /stats. */
@@ -48,6 +50,16 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     gone: 410,
     too_large: 413,
     rate_limited: 429,
+    // Files
+    file_too_big: 413,
+    files_limit: 429,
+    session_full: 429,
+    bucket_full: 507,
+    files_off: 501,
+    not_ready: 409,
+    incomplete: 409,
+    size_mismatch: 409,
+    length_required: 411,
   };
   if (m && STATUS[m[1]!]) return { status: STATUS[m[1]!]!, code: m[1]!, message: m[2]! };
   return { status: 500, code: "internal", message: "internal error" };

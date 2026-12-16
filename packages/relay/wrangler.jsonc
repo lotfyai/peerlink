@@ -10,6 +10,9 @@
   // Invocation logs would keep every request URL, and webhook URLs hold their secret: off.
   // console.* logs stay (they never print a URL or a body).
   "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  // Encrypted files (store and forward). Lifecycle backstop on the bucket: expire after 1 day,
+  // abort unfinished multipart uploads after 1 day (wrangler r2 bucket lifecycle add).
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "peerlink-files" }],
   "durable_objects": {
     "bindings": [
       { "name": "MAILBOX", "class_name": "Mailbox" },

@@ -87,6 +87,12 @@ export class SessionApp extends PeerApp {
   accessPaused = false;
   private pausedFor: string[] = [];
   private pauseAsked = false;
+  /** A received file was read: the rest of this turn is guarded, as after read_held. */
+  protected override onUntrustedRead(from: { code: string; name: string }): void {
+    this.taintTurn(from.name, null, sourceOfMeta({ kind: "peer", from_code: from.code, from_name: from.name }));
+    this.turn.exposed = true;
+  }
+
   /** Codex: this session's thread id (from its hooks); a line queued there wakes the session. */
   codexThread: string | null = null;
 

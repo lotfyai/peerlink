@@ -74,6 +74,22 @@ export class Directory extends DurableObject<Env> {
     return this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${utcDay()}:${ipHash}`).toArray()[0]?.n ?? 0;
   }
 
+  /** Reserve bytes in the file bucket (the bucket has no size API, so the relay counts). */
+  bytesReserve(n: number): boolean {
+    const used = this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = 'bucket:bytes'").toArray()[0]?.n ?? 0;
+    if (used + n > limitsFromEnv(this.env).bucketBytes) return false;
+    this.sql.exec("INSERT INTO ip_codes (k, n, day) VALUES ('bucket:bytes', ?, '9999-12-31') ON CONFLICT(k) DO UPDATE SET n = n + ?", n, n);
+    return true;
+  }
+
+  bytesRelease(n: number): void {
+    this.sql.exec("UPDATE ip_codes SET n = MAX(0, n - ?) WHERE k = 'bucket:bytes'", n);
+  }
+
+  bytesUsed(): number {
+    return this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = 'bucket:bytes'").toArray()[0]?.n ?? 0;
+  }
+
   /** Count a NEW code for this IP (hash) today. Returns false above the daily limit. */
   allowNewCode(ipHash: string): boolean {
     const day = utcDay();
