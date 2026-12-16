@@ -5,6 +5,7 @@
 // hook and system envelopes itself and seals them to the owner's key at once.
 import { DurableObject } from "cloudflare:workers";
 import {
+  CONTROL_SESSION,
   CHALLENGE_TTL_MS,
   CLOSE,
   INSTANCE_RE,
@@ -510,8 +511,9 @@ export class MailboxBase extends DurableObject<Env> {
     this.purgeExpired();
     if (lastSeq > 0) this.sql.exec("DELETE FROM envelopes WHERE session = ? AND seq <= ?", att.session, lastSeq);
     const live = this.sockets();
-    // Envelopes for "any session" go to the first session when it is the only one online.
-    if (live.length === 1 && this.sql.exec("SELECT 1 FROM envelopes WHERE session IS NULL LIMIT 1").toArray().length) {
+    // Envelopes for "any session" (control messages between helpers) go to the first session that logs in.
+    void live;
+    if (this.sql.exec("SELECT 1 FROM envelopes WHERE session IS NULL LIMIT 1").toArray().length) {
       // Re-insert with new seqs, so seqs stay increasing per session and last_seq stays safe.
       this.sql.exec(
         "INSERT INTO envelopes (id, session, instance, from_code, from_session, ts, body) SELECT id, ?, NULL, from_code, from_session, ts, body FROM envelopes WHERE session IS NULL ORDER BY seq",
@@ -966,9 +968,10 @@ export class MailboxBase extends DurableObject<Env> {
     this.req();
     this.requireKeys();
     if (this.contactState(requester) !== "allowed") throw new RelayError(403, "forbidden", "you are not an accepted contact of this code");
-    // Invisible: contacts learn nothing about sessions (names, machines, folders, online, last seen).
-    if (this.getMeta("share_status") === "off") return { sessions: [] };
-    return { sessions: this.sessionInfos() };
+    // Sessions are private: a contact never learns which sessions exist (not the count, not the ids).
+    // Shared sessions are announced by the owner's helper, inside the encryption.
+    void requester;
+    return { sessions: [] };
   }
 
   private async rotateKeys(args: Record<string, unknown>): Promise<{ ok: true }> {
@@ -1177,12 +1180,30 @@ export class MailboxBase extends DurableObject<Env> {
       const { name, instance } = splitTarget(target);
       return live.filter((s) => s.a.session === name && (instance === null || s.a.instance === instance));
     };
+    // A control message between the two people's helpers (never shown in a session): every live session
+    // of this person gets a copy; with none live it waits for the first session that logs in.
+    if (env.session === CONTROL_SESSION) {
+      if (!live.length) return this.store(env, null, null, null, opts.fromSession);
+      let last: DeliverResult | null = null;
+      for (const s of live) last = this.store(env, s.a.session, s, null, opts.fromSession);
+      return { ...last!, session: CONTROL_SESSION };
+    }
     if (env.session !== null) {
       const { name, instance } = splitTarget(env.session);
       const m = pick(env.session);
-      if (m.length > 1) return choices();
+      // The same session open twice: the newest connection takes it (no list goes back to the sender).
+      if (m.length > 1) {
+        const newest = [...m].sort((x, y) => y.a.at - x.a.at)[0]!;
+        return this.store(env, name, newest, null, opts.fromSession);
+      }
       if (m.length === 1) return this.store(env, name, m[0]!, null, opts.fromSession);
       return this.store(env, name, null, instance, opts.fromSession);
+    }
+    // No session from another person: never a list back. The most recently active live session gets it
+    // (the recipient's helper drops it unless that session is shared with the sender).
+    if (env.from !== env.to && live.length) {
+      const newest = [...live].sort((x, y) => (y.a.status_since ?? y.a.at) - (x.a.status_since ?? x.a.at))[0]!;
+      return this.store(env, newest.a.session, newest, null, opts.fromSession);
     }
     // "Any session": the sender's preference, then the single live session.
     if (opts.prefer) {

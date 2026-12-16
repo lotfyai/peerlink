@@ -1,0 +1,193 @@
+// Contacts vs session access: a contact gives no access to any session; the owner shares single sessions.
+// Real helpers against a local relay, with access control on (no PEERLINK_TEST_OPEN_ACCESS).
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
+import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+
+let relay: LocalRelay;
+const homes: string[] = [];
+const peers: Peer[] = [];
+
+interface Person {
+  home: string;
+  code: string;
+  notifyLog: string;
+}
+
+async function person(label: string, display: string): Promise<Person> {
+  const home = await newHome(label);
+  homes.push(home);
+  return { home, code: initIdentity(home, relay.url, display), notifyLog: path.join(home, "notifications.log") };
+}
+
+/** A session in a project folder: its endpoint id comes from the folder; no open access. */
+async function session(who: Person, project: string): Promise<Peer> {
+  const dir = path.join(who.home, "projects", project);
+  await fs.mkdir(dir, { recursive: true });
+  const p = await startPeer(who.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, PEERLINK_NOTIFY_LOG: who.notifyLog });
+  peers.push(p);
+  return p;
+}
+
+const cmd = async (p: Peer, args: string) => p.call("command", { args });
+
+/** Send with /peerlink and say yes when the first message waits for it. */
+async function send(p: Peer, args: string): Promise<{ data: any; isError: boolean; text: string }> {
+  const r = await cmd(p, args);
+  if (r.data?.status !== "needs_confirmation") return r;
+  await p.userSays();
+  return p.call("confirm_send", { confirm_id: r.data.confirm_id });
+}
+
+async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 8000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (ok(v)) return v;
+    if (Date.now() > end) throw new Error(`condition not met in ${ms} ms: ${JSON.stringify(v)}`);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+
+const statusOf = async (p: Peer) => String((await cmd(p, "status")).data.say);
+const peerEvents = (p: Peer) => p.events.filter((e) => e.meta.kind === "peer");
+
+let ali: Person, sara: Person, omar: Person;
+let aliApp: Peer, payments: Peer, frontend: Peer, private_: Peer, omarApp: Peer;
+
+beforeAll(async () => {
+  relay = await startRelay();
+  ali = await person("ali", "Ali");
+  sara = await person("sara", "Sara");
+  omar = await person("omar", "Omar");
+  aliApp = await session(ali, "ali-app");
+  payments = await session(sara, "payments");
+  frontend = await session(sara, "frontend");
+  private_ = await session(sara, "secret-project");
+  omarApp = await session(omar, "omar-app");
+}, 120_000);
+
+afterAll(async () => {
+  for (const p of peers) await p.close().catch(() => {});
+  await relay?.dispose();
+  for (const h of homes) await fs.rm(h, { recursive: true, force: true });
+});
+
+describe("contacts vs session access", () => {
+  it("an invite shares only the two sessions where it was made and accepted; other sessions stay private and untouched", async () => {
+    const inv = await cmd(aliApp, "sara");
+    const link = String(inv.data.link);
+    expect(inv.data.say).toContain("Send this link to Sara");
+    const acc = await cmd(payments, `accept ${link}`);
+    expect(acc.data.say).toBe('Connected with Ali. Ali can reach this session ("payments"), and you can reach theirs.');
+    await until(() => statusOf(aliApp), (s) => s.includes("Shared with you: sara/payments"));
+    // Ali sees only what was shared: not the count of Sara's sessions, not their names.
+    const st = await statusOf(aliApp);
+    expect(st).not.toMatch(/frontend|secret-project/);
+    const r = await send(aliApp, "sara are the payment tests green?");
+    expect(r.data.status, r.text).toBe("delivered");
+    const e = await payments.waitEvent((x) => x.content === "are the payment tests green?");
+    expect(e.meta.from_name).toBe("Ali");
+    expect(e.meta.session_name).toBe("ali-app");
+    // A reply goes back to the exact session it came from (not shared with Sara, but she may answer it).
+    const back = await payments.reply(e.meta.msg_id, "yes, all green");
+    expect(back.data.status, back.text).toBe("delivered");
+    await aliApp.waitEvent((x) => x.content === "yes, all green");
+    // The other sessions got nothing.
+    expect(peerEvents(frontend)).toEqual([]);
+    expect(peerEvents(private_)).toEqual([]);
+  }, 60_000);
+
+  it("share: one step, no link; with two shared sessions the sender chooses; a name picks one; rename reaches the sender", async () => {
+    const sh = await cmd(frontend, "share ali");
+    expect(sh.data.say).toBe('Ali can now reach this session ("frontend"). To stop, type: /peerlink unshare ali');
+    await until(() => statusOf(aliApp), (s) => s.includes("sara/frontend"));
+    const choose = await cmd(aliApp, "sara which session gets this?");
+    expect(choose.data.status).toBe("needs_session_choice");
+    expect(choose.data.choose.options.map((o: { label: string }) => o.label).sort()).toEqual(["sara/frontend", "sara/payments"]);
+    const r = await send(aliApp, "sara/frontend the button is blue now");
+    expect(r.data.status, r.text).toBe("delivered");
+    await frontend.waitEvent((x) => x.content === "the button is blue now");
+    expect(peerEvents(payments)).toEqual([]);
+    const ren = await cmd(frontend, "name web-ui");
+    expect(ren.data.say).toBe('This session is now called "web-ui".');
+    await until(() => statusOf(aliApp), (s) => s.includes("sara/web-ui") && !s.includes("sara/frontend"));
+    expect(peerEvents(private_)).toEqual([]);
+  }, 60_000);
+
+  it("unshare while a message is in flight: nothing enters the session, and the sender's timeline says refused", async () => {
+    const before = await until(() => statusOf(aliApp), (s) => s.includes("sara/web-ui"));
+    expect(before).toContain("sara/web-ui");
+    // The message is on its way (the session is closed, so it waits at the relay) when Sara unshares.
+    await frontend.close();
+    const r = await send(aliApp, "sara/web-ui are you still there?");
+    expect(r.data.status, r.text).toBe("queued");
+    const un = await cmd(payments, "share ali");
+    expect(un.data.say).toContain("Ali can now reach");
+    // Unshare from the same project folder, then open it again.
+    const { updateEndpoint, endpointForDir } = await import("../src/endpoints.ts");
+    process.env.PEERLINK_HOME = sara.home;
+    const ep = await endpointForDir(path.join(sara.home, "projects", "frontend"));
+    await updateEndpoint(ep.id, (e) => {
+      e.shares = [];
+    });
+    delete process.env.PEERLINK_HOME;
+    frontend = await session(sara, "frontend");
+    await new Promise((r2) => setTimeout(r2, 1500));
+    expect(peerEvents(frontend)).toEqual([]);
+    const ms = await until(
+      () => aliApp.call("message_status", { message_id: r.data.msg_id }),
+      (x) => x.data.messages?.[0]?.state === "refused",
+    );
+    expect(ms.data.messages[0].timeline.at(-1).note).toBe("that session is not shared with you");
+  }, 60_000);
+
+  it("a closed shared session, reopened: messages wait; one question; after /peerlink share they come in", async () => {
+    await payments.close();
+    const r = await send(aliApp, "sara/payments one more thing");
+    expect(r.data.status, r.text).toBe("queued");
+    payments = await session(sara, "payments");
+    const q = await payments.waitEvent((x) => x.meta.event === "share_paused");
+    expect(q.content).toContain('this session is "payments" again, and Ali could reach it before');
+    await new Promise((r2) => setTimeout(r2, 800));
+    expect(peerEvents(payments)).toEqual([]);
+    const ok = await cmd(payments, "share");
+    expect(ok.data.say).toBe('This session ("payments") stays shared with Ali. Messages that waited come in now.');
+    await payments.waitEvent((x) => x.content === "one more thing");
+  }, 60_000);
+
+  it("access requests: a notification only (never a session); allowed shares one session; denied says only denied", async () => {
+    // Omar becomes a contact from an invite made in Sara's private project, then Sara unshares it.
+    const inv = await cmd(private_, "omar");
+    await cmd(omarApp, `accept ${String(inv.data.link)}`);
+    await until(() => statusOf(omarApp), (s) => s.includes("sara/secret-project"));
+    await cmd(private_, "unshare omar");
+    await until(() => statusOf(omarApp), (s) => !s.includes("sara/secret-project"));
+    const none = await cmd(omarApp, "sara hello?");
+    expect(none.data.status).toBe("not_shared");
+    expect(none.data.say).toBe("Sara has not shared a session with you yet, so nothing was sent. To ask Sara for access, type: /peerlink ask sara");
+    const ask = await cmd(omarApp, "ask sara");
+    expect(ask.data.say).toContain("Request sent");
+    const note = await until(() => fs.readFile(sara.notifyLog, "utf8").catch(() => ""), (s) => s.includes("Omar asks"));
+    expect(note.trim().split("\n").filter((l) => l.includes("Omar asks"))).toHaveLength(1);
+    // It never entered a session.
+    for (const p of [payments, frontend, private_]) expect(p.events.filter((e) => /asks to reach|access/i.test(e.content))).toEqual([]);
+    const req = await cmd(frontend, "requests");
+    expect(req.data.choose.options.map((o: { label: string; then: string }) => [o.label, o.then])).toEqual([
+      ["Allow", "allow omar"],
+      ["Deny", "deny omar"],
+    ]);
+    const allow = await cmd(frontend, "allow omar");
+    expect(allow.data.say).toBe('Omar can now reach this session ("web-ui").');
+    await until(() => statusOf(omarApp), (s) => s.includes("Your request to Sara: allowed: sara/web-ui") && s.includes("Shared with you: sara/web-ui"));
+    // A second request, denied.
+    await cmd(omarApp, "ask sara");
+    await until(() => fs.readFile(sara.notifyLog, "utf8"), (s) => s.split("\n").filter((l) => l.includes("Omar asks")).length === 2);
+    const deny = await cmd(payments, "deny omar");
+    expect(deny.data.say).toBe("Denied. Omar sees only that the request was denied.");
+    await until(() => statusOf(omarApp), (s) => s.includes("Your request to Sara: denied."));
+    expect(peerEvents(payments).filter((e) => /Omar/.test(e.meta.from_name ?? ""))).toEqual([]);
+  }, 90_000);
+});

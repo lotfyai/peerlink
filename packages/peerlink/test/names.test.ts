@@ -34,7 +34,7 @@ describe("fuzzy names", () => {
 });
 
 describe("stable session names", () => {
-  it("uses the folder name, adds a path hash on a clash, and honours PEERLINK_NAME", async () => {
+  it("a random endpoint id per project folder (stable; the relay never sees the folder name), and honours PEERLINK_NAME", async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "pl-names-"));
     process.env.PEERLINK_HOME = path.join(tmp, ".pw");
     delete process.env.PEERLINK_NAME;
@@ -42,11 +42,15 @@ describe("stable session names", () => {
     const b = path.join(tmp, "two", "My Shop");
     await fs.mkdir(a, { recursive: true });
     await fs.mkdir(b, { recursive: true });
-    expect(await stableSessionName(a)).toBe("my-shop");
-    expect(await stableSessionName(a)).toBe("my-shop");
-    const second = await stableSessionName(b);
-    expect(second).toMatch(/^my-shop-[0-9a-f]{4}$/);
-    expect(await stableSessionName(b)).toBe(second);
+    const ia = await stableSessionName(a);
+    expect(ia).toMatch(/^e[a-z0-9]{19}$/);
+    expect(await stableSessionName(a)).toBe(ia);
+    const ib = await stableSessionName(b);
+    expect(ib).toMatch(/^e[a-z0-9]{19}$/);
+    expect(ib).not.toBe(ia);
+    const { endpointById } = await import("../src/endpoints.ts");
+    expect((await endpointById(ia))!.name).toBe("my-shop");
+    expect((await endpointById(ia))!.shares).toEqual([]);
     process.env.PEERLINK_NAME = "custom";
     expect(await stableSessionName(a)).toBe("custom");
     delete process.env.PEERLINK_NAME;

@@ -331,7 +331,8 @@ export class Mailbox extends MailboxBase {
     const me = this.requireKeys();
     const allowed = requester === me.code || this.contactState(requester) === "allowed";
     const share = this.getMeta("share_status") ?? "contacts";
-    if (!allowed || (share === "off" && requester !== me.code)) {
+    // A contact may ask about one session it knows (shared with it), never about all of them.
+    if (!allowed || (share === "off" && requester !== me.code) || (requester !== me.code && session === null)) {
       return { sessions: [{ session: session ?? "*", target: session ?? "*", status: "unknown", since: null }] };
     }
     const live = this.sockets().filter((s) => session === null || s.a.session === session);

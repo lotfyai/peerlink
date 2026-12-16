@@ -111,8 +111,10 @@ export interface PeerMsgPlain extends BoundFields {
   text: string;
   /** Sender's self-chosen display name. Not trusted. */
   name?: string;
-  /** Sender session, so replies go back to it. */
+  /** Sender session (its random endpoint id), so replies go back to it. */
   from_session?: string;
+  /** The name the sender gave that session ("payments"); only inside the encryption, never seen by the relay. */
+  from_session_name?: string;
   reply_to?: string;
   thread?: string;
 }
@@ -137,8 +139,8 @@ export interface KeyChangePlain extends BoundFields {
  *  - done: that turn ended (not: the task worked);
  *  - waiting_approval: that turn waits for the recipient's permission answer.
  */
-export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waiting_approval";
-export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval"];
+export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waiting_approval" | "not_shared";
+export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared"];
 
 export interface ReceiptPlain extends BoundFields {
   t: "receipt";
@@ -149,7 +151,22 @@ export interface ReceiptPlain extends BoundFields {
   at: number;
 }
 
-export type PeerPlain = PeerMsgPlain | KeyChangePlain;
+/**
+ * Session access between two contacts, never shown to a session (encrypted; the relay sees an ordinary
+ * envelope with no session): share / unshare one of the sender's sessions, ask for access, answer.
+ */
+export interface ControlPlain extends BoundFields {
+  t: "control";
+  op: "share" | "unshare" | "access_request" | "access_answer";
+  /** share, unshare, access_answer (allowed): the sender's endpoint id. */
+  endpoint?: string;
+  /** share, access_answer (allowed): that session's name. */
+  name?: string;
+  /** access_answer: allowed or denied. */
+  allowed?: boolean;
+}
+
+export type PeerPlain = PeerMsgPlain | KeyChangePlain | ControlPlain;
 
 export const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 export const MAX_FUTURE_MS = 5 * 60 * 1000;

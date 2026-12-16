@@ -170,38 +170,12 @@ describe("two people, two sessions", () => {
     expect(e.meta.from_name).toBe("alice");
   });
 
-  it("routes between several open sessions: memory, words of the request, else asks", async () => {
+  it("with several sessions open, a message without a session gets no list of sessions back", async () => {
     const bob2 = await peer(bobHome, "api");
-    // Alice's helper remembers the session she used last for bob ("work").
-    const mem = await alice.send("bob", "remembered");
-    expect(mem.data).toMatchObject({ status: "delivered", session: "work" });
-    await bob.waitEvent((x) => x.content === "remembered");
-    // A fresh helper (new conversation) has no memory: it must ask, with at most 3 options.
-    await alice.close();
-    alice = await peer(aliceHome, "main");
     const r = await alice.send("bob", "which one?");
-    expect(r.data.status).toBe("needs_session_choice");
-    expect(r.data.options.length).toBeLessThanOrEqual(3);
-    expect(r.data.options.map((o: { session: string }) => o.session).sort()).toEqual(["api", "work"]);
-    expect(
-      (await alice.call("list_sessions", { contact: "bob" })).data.sessions
-        .filter((x: { online: boolean }) => x.online)
-        .map((x: { session: string }) => x.session)
-        .sort(),
-    ).toEqual(["api", "work"]);
-    // Words from the user's request pick the session when the match is clear.
-    const auto = await alice.send("bob", "the api tests fail", { about: "tell bob the api tests fail" });
-    expect(auto.data).toMatchObject({ status: "delivered", session: "api", note: "sent to api" });
-    await bob2.waitEvent((x) => x.content === "the api tests fail");
-    // The last session used is preferred for follow-ups.
-    const follow = await alice.send("bob", "follow-up");
-    expect(follow.data).toMatchObject({ status: "delivered", session: "api" });
-    await bob2.waitEvent((x) => x.content === "follow-up");
-    // An explicit session always wins.
-    const r2 = await alice.send("bob", "to work", { session: "work" });
-    expect(r2.data.status).toBe("delivered");
-    await bob.waitEvent((x) => x.content === "to work");
-    expect(bob2.events.find((x) => x.content === "to work")).toBeUndefined();
+    expect(r.data.status).toBe("delivered");
+    expect(r.data.options).toBeUndefined();
+    expect(JSON.stringify(r.data)).not.toContain("needs_session_choice");
     await bob2.close();
   });
 

@@ -94,10 +94,11 @@ describe("websocket auth", () => {
     await one.req("allow", { code: a.code });
     const ac = await connect(a, "x");
     const r = await ac.req("send", { env: peerEnvelope(a, b, "hi", "main") });
-    const d = r.data as { status: string; choices: Array<{ target: string; machine: string; folder: string }> };
-    expect(d.status).toBe("needs_session_choice");
-    expect(d.choices.map((c) => c.target).sort()).toEqual(["main~aaaaaa", "main~bbbbbb"]);
-    expect(d.choices.find((c) => c.target === "main~bbbbbb")).toMatchObject({ machine: "desktop", folder: "web" });
+    // The same session open twice: the newest connection takes it, and no list goes back to the sender.
+    const d = r.data as { status: string; choices?: unknown };
+    expect(d.status).toBe("delivered");
+    expect(d.choices).toBeUndefined();
+    await two.next((x) => x.t === "env");
     const r2 = await ac.req("send", { env: peerEnvelope(a, b, "to desktop", "main~bbbbbb") });
     expect((r2.data as { status: string }).status).toBe("delivered");
     await two.next((f) => f.t === "env");
@@ -123,7 +124,7 @@ describe("delivery", () => {
     const bc = await connect(b, "work");
     expect((await bc.req("allow", { code: a.code })).ok).toBe(true);
     const ac = await connect(a, "main");
-    const res = await ac.req("send", { env: peerEnvelope(a, b, "hi") });
+    const res = await ac.req("send", { env: peerEnvelope(a, b, "hi", "work") });
     expect((res.data as { status: string; session: string }).status).toBe("delivered");
     expect((res.data as { session: string }).session).toBe("work");
     const f = await bc.next((x) => x.t === "env");
@@ -179,17 +180,18 @@ describe("delivery", () => {
     ac.close();
   });
 
-  it("routes 'any session' to the sender's preferred live session, else asks", async () => {
+  it("a control message (session x-control) reaches every live session, and no list goes back", async () => {
     const { a, b } = await pair();
     const b1 = await connect(b, "api");
     const b2 = await connect(b, "web");
     await b1.req("allow", { code: a.code });
     const ac = await connect(a, "main");
-    const r = await ac.req("send", { env: peerEnvelope(a, b, "pref"), prefer: "web" });
-    expect(r.data).toMatchObject({ status: "delivered", session: "web" });
+    const r = await ac.req("send", { env: peerEnvelope(a, b, "control", "x-control") });
+    expect(r.data).toMatchObject({ status: "delivered", session: "x-control" });
+    expect((r.data as { sessions?: unknown; choices?: unknown }).sessions).toBeUndefined();
+    expect((r.data as { choices?: unknown }).choices).toBeUndefined();
+    await b1.next((x) => x.t === "env");
     await b2.next((x) => x.t === "env");
-    const r2 = await ac.req("send", { env: peerEnvelope(a, b, "no pref") });
-    expect((r2.data as { status: string }).status).toBe("needs_session_choice");
     for (const c of [b1, b2, ac]) c.close();
   });
 
@@ -205,7 +207,13 @@ describe("delivery", () => {
     const ac = await connect(a, "main");
     const r = await ac.req("send", { env: peerEnvelope(a, b, "later") });
     expect(r.data).toMatchObject({ status: "queued", session: "recent" });
-    ac.close();
+    // A control message with nobody online waits for the first session that logs in.
+    const c2 = await ac.req("send", { env: peerEnvelope(a, b, "control later", "x-control") });
+    expect(c2.data).toMatchObject({ status: "queued", session: null });
+    const next = await connect(b, "next");
+    const f = await next.next((x) => x.t === "env");
+    expect((f.env as { session: string }).session).toBe("x-control");
+    for (const c of [next, ac]) c.close();
   });
 
   it("asks the sender to choose when several sessions are online", async () => {
@@ -214,15 +222,12 @@ describe("delivery", () => {
     const b2 = await connect(b, "web");
     await b1.req("allow", { code: a.code });
     const ac = await connect(a, "main");
-    const res = await ac.req("send", { env: peerEnvelope(a, b, "which?") });
-    expect(res.data).toMatchObject({ status: "needs_session_choice", sessions: ["api", "web"] });
-    expect(await count(b.code, "envelopes")).toBe(0);
     const res2 = await ac.req("send", { env: peerEnvelope(a, b, "to web", "web") });
     expect((res2.data as { status: string }).status).toBe("delivered");
     await b2.next((x) => x.t === "env");
-    // list_sessions works for accepted contacts only
-    const ls = (await ac.req("list_sessions", { code: b.code })).data as { sessions: Array<{ session: string; online: boolean }> };
-    expect(ls.sessions.filter((x) => x.online).map((x) => x.session).sort()).toEqual(["api", "web"]);
+    // Sessions are private: even an accepted contact cannot list them.
+    const ls = (await ac.req("list_sessions", { code: b.code })).data as { sessions: unknown[] };
+    expect(ls.sessions).toEqual([]);
     const stranger = newClient();
     await register(stranger);
     const sc = await connect(stranger, "x");
@@ -355,7 +360,7 @@ describe("signed HTTP", () => {
     const old = await signedPost(a, "/send", { env: peerEnvelope(a, b, "late") }, Date.now() - 10 * 60_000);
     expect(old.status).toBe(401);
     const op = await signedPost(a, "/op", { op: "list_sessions", args: { code: b.code } });
-    expect(((await op.json()) as { data: { sessions: Array<{ session: string; online: boolean }> } }).data.sessions.filter((x) => x.online).map((x) => x.session)).toEqual(["work"]);
+    expect(((await op.json()) as { data: { sessions: unknown[] } }).data.sessions).toEqual([]);
     const notAllowed = await signedPost(a, "/op", { op: "create_hook", args: {} });
     expect(notAllowed.status).toBe(400);
     bc.close();

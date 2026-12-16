@@ -113,12 +113,12 @@ describe("receipts and status", () => {
     await hook(bob.home, "signal.mjs", ["Notification"], { notification_type: "permission_prompt" });
     await new Promise((r) => setTimeout(r, 2500));
     const t0 = Date.now();
-    const g = await alice.p.call("get_status", { contact: "Bob" });
+    const g = await alice.p.call("get_status", { contact: "Bob", session: "worker" });
     expect(Date.now() - t0).toBeLessThan(3000);
     expect(g.data.sessions).toEqual([expect.objectContaining({ session: "worker", status: "waiting_permission" })]);
     await hook(bob.home, "signal.mjs", ["Stop"], {});
     await new Promise((r) => setTimeout(r, 2500));
-    expect((await alice.p.call("get_status", { contact: "Bob" })).data.sessions[0].status).toBe("idle");
+    expect((await alice.p.call("get_status", { contact: "Bob", session: "worker" })).data.sessions[0].status).toBe("idle");
     expect(alice.p.events).toHaveLength(0);
   });
 
@@ -182,7 +182,7 @@ describe("liveness", () => {
       // Earlier messages in this file were never "done" (no Stop), so they can count too.
       expect(n.content).toMatch(/^(Your message|\d+ of your messages) to Bob (was|were) not finished: Bob's session worker appears offline\./);
       expect((await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("lost");
-      const g = await alice.p.call("get_status", { contact: "Bob" });
+      const g = await alice.p.call("get_status", { contact: "Bob", session: "worker" });
       expect(g.data.sessions[0].status).toBe("lost");
     } finally {
       process.kill(pid, "SIGCONT");
@@ -204,7 +204,7 @@ describe("liveness", () => {
     process.kill(pid, "SIGSTOP");
     try {
       const t0 = Date.now();
-      const g = await alice.p.call("get_status", { contact: "Bob" });
+      const g = await alice.p.call("get_status", { contact: "Bob", session: "worker" });
       expect(Date.now() - t0).toBeLessThan(4000);
       expect(g.data.sessions[0].status).toBe("lost");
     } finally {

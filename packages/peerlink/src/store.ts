@@ -113,8 +113,15 @@ export interface StateFile {
   outgoing?: OutgoingRecord[];
   /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */
   share_status?: "contacts" | "invisible";
-  /** Invites this identity created: token hash -> name for the person who accepts, and the link secret. */
-  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string }>;
+  /** Invites this identity created: token hash -> name for the person who accepts, the link secret, and the
+   * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
+  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string }>;
+  /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
+  reachable?: Array<{ code: string; endpoint: string; name: string; at: number }>;
+  /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */
+  requests_in?: Array<{ id: string; from: string; name: string; at: number; state: "pending" | "allowed" | "denied"; session_name?: string }>;
+  /** Access requests this identity sent, and the answer. */
+  requests_out?: Array<{ to: string; name: string; at: number; state: "sent" | "allowed" | "denied"; session_name?: string }>;
 }
 
 /** What happened to a sent message, in order. "done" means the turn ended, not that the task worked. */
@@ -144,6 +151,10 @@ export interface OutgoingRecord {
   name: string;
   relay: string;
   session: string | null;
+  /** The visible name of the session it went to, when known ("payments"). */
+  session_name?: string;
+  /** The sending session (endpoint id): a reply to this message may reach that session. */
+  from?: string;
   sent_at: number;
   /** Several recipients from one send share this id; each has its own record and timeline. */
   group?: string;

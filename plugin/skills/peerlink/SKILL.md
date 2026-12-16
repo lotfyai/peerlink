@@ -1,7 +1,7 @@
 ---
 name: peerlink
 description: "peerlink: message other people's coding sessions. /peerlink <name> invites a person or messages a contact; /peerlink <name> <message> sends; /peerlink status; /peerlink accept <link>. Also use it when the user asks to connect with someone, send a message to a contact, answer a peer, or get a webhook URL for this session."
-argument-hint: "<name> [message] | status | accept <link>"
+argument-hint: "<name> [message] | <name>/<session> <message> | status | share <name> | unshare <name> | name <new> | ask <name> | requests | accept <link>"
 ---
 
 # peerlink
@@ -12,6 +12,7 @@ Call the peerlink `command` tool with `args` set to exactly `$ARGUMENTS` (empty 
 
 - Show its `say` text to the user exactly as it is, with nothing before or after.
 - If it returns `ask`, ask the user that question in one line.
+- If it returns `choose`, ask with your multiple-choice question tool (arrow keys) if you have one, using its `question` and the option `label`s exactly (`multi: true` allows several). Then call the `command` tool again with the chosen option's `then` value. For several chosen options of a share, call it once with `share` and the names joined by commas.
 - If it returns `status: "needs_confirmation"`, show the recipient and the first lines of the message, ask "Send it?", and call `confirm_send` with the `confirm_id` only after the user says yes in the chat.
 - If it fails, show the error sentence as it is: it names the real cause and the fix.
 

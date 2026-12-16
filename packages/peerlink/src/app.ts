@@ -27,6 +27,8 @@ import {
   type KeyChangePlain,
   type PeerMsgPlain,
   type PeerPlain,
+  type ControlPlain,
+  CONTROL_SESSION,
   type ReceiptPlain,
   type ReceiptState,
   RECEIPT_STATES,
@@ -51,6 +53,8 @@ import { RelayCallError, RelayConnection, RelayHttp } from "./relay-client.ts";
 import { matchName, nameScore, normalizeName, pickSession } from "./names.ts";
 import { findSecret, neutralize } from "./safety.ts";
 import { projectDir, stableSessionName } from "./session-name.ts";
+import { cleanSessionName, endpointById, isEndpointId, updateEndpoint } from "./endpoints.ts";
+import { notifyOs } from "./notify.ts";
 import { homeFile, readJson } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
 import { LEVELS, LEVEL_HELP, configuredAuto, looser, readApproval, turnLevel, writeApproval, type Level, type Source } from "../../../plugin/hooks/approval.mjs";
@@ -179,7 +183,7 @@ interface PendingSend {
   codes?: string[];
   text: string;
   session: string | null;
-  extra: { reply_to?: string; thread?: string; hop?: number; about?: string; group?: string };
+  extra: { reply_to?: string; thread?: string; hop?: number; about?: string; group?: string; session_name?: string };
   created_at: number;
 }
 
@@ -281,6 +285,8 @@ export class PeerApp {
 
   async start(): Promise<void> {
     this.session = this.opts.session ?? (await stableSessionName());
+    this.sessionLabel = (await endpointById(this.session))?.name ?? this.session;
+    await this.beforeConnect();
     if (!isSessionName(this.session)) throw new Error(`session name "${this.session}" is not valid`);
     const { identity } = await loadOrCreateIdentity({ relay: this.opts.relay ?? null });
     this.identity = identity;
@@ -297,7 +303,8 @@ export class PeerApp {
     }
     const st = await loadState();
     let lastSeq = st.sessions[this.session]?.last_seq ?? 0;
-    const conn = new RelayConnection(base, this.identity, this.session, this.instance, { machine: this.machine, folder: this.folder }, () => lastSeq, {
+    // No machine or folder names for the relay: it routes by the random endpoint id only.
+    const conn = new RelayConnection(base, this.identity, this.session, this.instance, { machine: "", folder: "" }, () => lastSeq, {
       pingMs: this.opts.pingMs,
       deadMs: this.opts.deadMs,
       onAuthFailed: async () => {
@@ -475,7 +482,17 @@ export class PeerApp {
     if (bad) throw new Error(`envelope rejected: ${bad}`);
     if (plain.to !== this.identity.code) throw new Error("not for this code");
     if (plain.t === "key_change") return this.onKeyChange(c, plain);
+    if (plain.t === "control") {
+      await this.onControl(c, plain, env);
+      return null;
+    }
     if (plain.t !== "msg" || typeof plain.text !== "string") throw new Error("unknown peer body");
+    // A contact gives no access to a session: only a session shared with this sender (or a reply to a
+    // message this session sent them) takes the message. Nothing else enters or wakes it.
+    if (!(await this.mayReachThisSession(c, env, plain))) {
+      await this.onNotShared(env, c, plain);
+      return null;
+    }
     // A reply to one of our messages: that message's timeline says "replied".
     if (typeof plain.reply_to === "string" && ULID_RE.test(plain.reply_to)) {
       await updateState((s) => {
@@ -490,6 +507,7 @@ export class PeerApp {
         from_name: c.name,
         from_code: c.code,
         session: plain.from_session && isSessionTarget(plain.from_session) ? plain.from_session : null,
+        ...(typeof plain.from_session_name === "string" ? { session_name: cleanSessionName(plain.from_session_name) } : {}),
         msg_id: env.id,
         reply_to: plain.reply_to,
         hop: plain.hop,
@@ -564,7 +582,9 @@ export class PeerApp {
       found = true;
       // The recipient's clock: kept between our send time and now.
       const at = Math.min(Math.max(Number(r.at) || Date.now(), o.sent_at), Date.now());
-      addToTimeline(o, r.state, at);
+      // "not_shared": the session it went to is not shared with us (any more): nothing entered it.
+      if (r.state === "not_shared") addToTimeline(o, "refused", at, "that session is not shared with you");
+      else addToTimeline(o, r.state, at);
     });
     if (!found) this.receiptBeforeRecord(c.code, r.for, r.state, Math.min(Number(r.at) || Date.now(), Date.now()));
   }
@@ -668,7 +688,7 @@ export class PeerApp {
     // person gets "name (code)" and the user is asked for a different name.
     const existing = name ? await this.nameOwner(name) : null;
     await updateState((s) => {
-      s.invites[sha256hex(r.token)] = { name, created: Date.now(), expires: r.expires, secret: toB64(secret) };
+      s.invites[sha256hex(r.token)] = { name, created: Date.now(), expires: r.expires, secret: toB64(secret), ...(isEndpointId(this.session) ? { endpoint: this.session } : {}) };
     });
     return {
       say: name ? `Send this link to ${name}:` : "Send this link to the person:",
@@ -729,7 +749,14 @@ export class PeerApp {
     const contactName = taken ? `${wanted} (${r.code})` : wanted;
     await this.storeContact({ name: contactName, code: r.code, relay, ...keys, verified: "invite", display_name: info.name });
     if (originOf(this.identity.relay!) !== relay) await this.allowAtHome(r.code);
+    // The session where the link was accepted is shared with the inviter (and theirs with us).
+    let shared = false;
+    if (isEndpointId(this.session) && !this.openAccess) {
+      const nc = (await loadContacts()).find((x) => x.code === r.code);
+      if (nc) shared = (await this.shareWith([nc]).catch(() => [])).length > 0;
+    }
     return {
+      say: `Connected with ${contactName}.${shared ? ` ${contactName} can reach this session ("${this.sessionLabel}"), and you can reach theirs.` : ""}`,
       connected: taken ? contactName : label({ name: contactName, code: r.code }),
       ...(taken
         ? { ask_user: `You already have a contact named "${wanted}" (${taken.code}). Ask the user for a different name for this new contact, then call rename_contact with contact_id ${r.code}.` }
@@ -757,9 +784,164 @@ export class PeerApp {
     await updateState((x) => {
       delete x.invites[String(d.token_hash)];
     });
+    // The session the invite was made in is shared with the new contact (both sides acted in it).
+    if (inv.endpoint && !this.openAccess) {
+      const nc = (await loadContacts()).find((x) => x.code === String(d.code));
+      if (nc) await this.shareWith([nc], inv.endpoint).catch((e) => this.log(`invite share failed: ${(e as Error).message}`));
+    }
     return taken
       ? `${label({ name, code: String(d.code) })} accepted your invite. You already have a contact named "${wanted}", so ask the user for a different name for this one (rename_contact).`
       : `${label({ name, code: String(d.code) })} accepted your invite and is now a contact.`;
+  }
+
+  // ---------------------------------------------------------------- session access (contacts vs sessions)
+
+  /** The visible name of this session (its endpoint); the relay only sees the random id. */
+  sessionLabel = "";
+  /** Sent message id -> the name of the session it went to (for the timeline). */
+  protected targetNames = new Map<string, string>();
+
+  /** Extension point: runs after the session is known and before the relay connection starts. */
+  protected async beforeConnect(): Promise<void> {}
+
+  /** Tests that are about other features: every contact reaches every session (PEERLINK_TEST_OPEN_ACCESS=1). */
+  protected get openAccess(): boolean {
+    return process.env.PEERLINK_TEST_OPEN_ACCESS === "1";
+  }
+
+  /** May this contact's message enter this session? Shared with them, or a reply to what this session sent them. */
+  protected async mayReachThisSession(c: Contact, env: Envelope, plain: PeerMsgPlain): Promise<boolean> {
+    if (this.openAccess) return true;
+    const target = (env.session ?? "").split("~")[0];
+    if (target !== this.session) return false;
+    const ep = await endpointById(this.session);
+    if (ep?.shares.includes(c.code)) return true;
+    if (typeof plain.reply_to === "string" && ULID_RE.test(plain.reply_to)) {
+      const st = await loadState();
+      if ((st.outgoing ?? []).some((o) => o.id === plain.reply_to && o.to === c.code && o.from === this.session)) return true;
+    }
+    return false;
+  }
+
+  /** Extension point: a message for a session that is not shared with its sender (receipt "refused"). */
+  protected async onNotShared(env: Envelope, c: Contact, _plain: PeerMsgPlain): Promise<void> {
+    this.log(`message ${env.id} from ${c.code} dropped: this session is not shared with them`);
+  }
+
+  /** An encrypted control message to one contact: never shown in their sessions. */
+  async sendControl(c: Contact, op: ControlPlain["op"], extra: { endpoint?: string; name?: string; allowed?: boolean } = {}): Promise<void> {
+    const id = ulid();
+    const created_at = Date.now();
+    const plain: ControlPlain = { t: "control", op, id, from: this.identity.code, to: c.code, to_session: CONTROL_SESSION, created_at, hop: 0, relay_origin: originOf(c.relay), ...extra };
+    const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), this.sharedKey(c));
+    const env: Envelope = { v: 1, id, kind: "peer", from: this.identity.code, to: c.code, session: CONTROL_SESSION, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
+    await this.sendEnvelope(env, c.relay);
+  }
+
+  private async onControl(c: Contact, p: ControlPlain, env: Envelope): Promise<void> {
+    const now = Date.now();
+    if (p.op === "share" && isEndpointId(p.endpoint) && typeof p.name === "string") {
+      const name = cleanSessionName(p.name) || "session";
+      await updateState((s) => {
+        s.reachable = (s.reachable ?? []).filter((r) => !(r.code === c.code && r.endpoint === p.endpoint));
+        s.reachable.push({ code: c.code, endpoint: p.endpoint!, name, at: now });
+      });
+    } else if (p.op === "unshare" && isEndpointId(p.endpoint)) {
+      await updateState((s) => {
+        s.reachable = (s.reachable ?? []).filter((r) => !(r.code === c.code && r.endpoint === p.endpoint));
+      });
+    } else if (p.op === "access_request") {
+      // Every helper of this person gets it; the first one records it and shows one notification.
+      let isNew = false;
+      await updateState((s) => {
+        s.requests_in ??= [];
+        if (s.requests_in.some((r) => r.id === env.id || (r.from === c.code && r.state === "pending"))) return;
+        s.requests_in.push({ id: env.id, from: c.code, name: c.name, at: now, state: "pending" });
+        s.requests_in = s.requests_in.slice(-50);
+        isNew = true;
+      });
+      if (isNew) notifyOs(`${c.name} asks to reach one of your sessions. In the session you want to share, type: /peerlink requests`);
+    } else if (p.op === "access_answer") {
+      const name = typeof p.name === "string" ? cleanSessionName(p.name) : undefined;
+      await updateState((s) => {
+        const r = [...(s.requests_out ?? [])].reverse().find((x) => x.to === c.code && x.state === "sent");
+        if (r) {
+          r.state = p.allowed ? "allowed" : "denied";
+          if (name) r.session_name = name;
+        }
+        if (p.allowed && isEndpointId(p.endpoint) && name) {
+          s.reachable = (s.reachable ?? []).filter((x) => !(x.code === c.code && x.endpoint === p.endpoint));
+          s.reachable.push({ code: c.code, endpoint: p.endpoint!, name, at: now });
+        }
+      });
+    }
+  }
+
+  /** Share this session (its endpoint) with contacts: they can reach it at once. */
+  async shareWith(contacts: Contact[], endpointId = this.session): Promise<string[]> {
+    const ep = await updateEndpoint(endpointId, (e) => {
+      for (const c of contacts) if (!e.shares.includes(c.code)) e.shares.push(c.code);
+    });
+    if (!ep) throw new UserError("This session cannot be shared: it was not started with peerlink.");
+    for (const c of contacts) await this.sendControl(c, "share", { endpoint: ep.id, name: ep.name }).catch((e) => this.log(`share notice to ${c.code} not sent: ${(e as Error).message}`));
+    return contacts.map((c) => c.name);
+  }
+
+  async unshareWith(c: Contact): Promise<boolean> {
+    let had = false;
+    const ep = await updateEndpoint(this.session, (e) => {
+      had = e.shares.includes(c.code);
+      e.shares = e.shares.filter((x) => x !== c.code);
+    });
+    if (!ep) throw new UserError("This session is not a peerlink session.");
+    await this.sendControl(c, "unshare", { endpoint: ep.id }).catch((e) => this.log(`unshare notice to ${c.code} not sent: ${(e as Error).message}`));
+    return had;
+  }
+
+  /** Rename this session; contacts it is shared with learn the new name. */
+  async renameSession(name: string): Promise<string> {
+    const clean = cleanSessionName(name);
+    if (!clean) throw new UserError("Type a name after the command, for example: /peerlink name payments");
+    const ep = await updateEndpoint(this.session, (e) => {
+      e.name = clean;
+    });
+    if (!ep) throw new UserError("This session is not a peerlink session.");
+    this.sessionLabel = clean;
+    const contacts = (await loadContacts()).filter((c) => ep.shares.includes(c.code));
+    for (const c of contacts) await this.sendControl(c, "share", { endpoint: ep.id, name: clean }).catch(() => {});
+    return clean;
+  }
+
+  /**
+   * Which of the contact's shared sessions a message goes to. `want`: a session name or endpoint id the
+   * user typed. Returns the endpoint and its name, or the result to give back (nothing was sent).
+   */
+  protected async reachableTarget(c: Contact, want: string | null): Promise<{ endpoint: string; name: string } | { result: Record<string, unknown> }> {
+    const list = ((await loadState()).reachable ?? []).filter((r) => r.code === c.code);
+    const lower = (c.name.split(" ")[0] ?? c.name).toLowerCase();
+    if (want) {
+      const hit = list.find((r) => r.endpoint === want || r.name.toLowerCase() === want.toLowerCase());
+      if (hit) return { endpoint: hit.endpoint, name: hit.name };
+      return {
+        result: {
+          status: "not_shared",
+          say: list.length
+            ? `${c.name} has no session called "${want}" shared with you, so nothing was sent. Shared with you: ${list.map((r) => `${lower}/${r.name}`).join(", ")}`
+            : `${c.name} has not shared a session with you yet, so nothing was sent. To ask ${c.name} for access, type: /peerlink ask ${lower}`,
+        },
+      };
+    }
+    if (list.length === 1) return { endpoint: list[0]!.endpoint, name: list[0]!.name };
+    if (!list.length) {
+      return { result: { status: "not_shared", say: `${c.name} has not shared a session with you yet, so nothing was sent. To ask ${c.name} for access, type: /peerlink ask ${lower}` } };
+    }
+    return {
+      result: {
+        status: "needs_session_choice",
+        say: `${c.name} shared ${list.length} sessions with you. Which one should get it?`,
+        choose: { question: `Send it to which of ${c.name}'s sessions?`, options: list.map((r) => ({ label: `${lower}/${r.name}`, then: `${lower}/${r.name}` })) },
+      },
+    };
   }
 
   /** The contact (other than `code`) that already uses this name, compared without case, accents or spacing. */
@@ -966,6 +1148,7 @@ export class PeerApp {
       text: body.text,
       name: this.identity.displayName,
       from_session: this.session,
+      from_session_name: this.sessionLabel,
       ...(body.reply_to ? { reply_to: body.reply_to } : {}),
       ...(body.thread ? { thread: body.thread } : {}),
     };
@@ -1091,7 +1274,7 @@ export class PeerApp {
     userWords: string,
     text: string,
     session?: string | null,
-    extra: { reply_to?: string; thread?: string; hop?: number; about?: string } = {},
+    extra: { reply_to?: string; thread?: string; hop?: number; about?: string; session_name?: string } = {},
   ): Promise<Record<string, unknown>> {
     if (!text.trim()) throw new UserError("text is empty");
     if (text.length > MAX_TEXT_CHARS) throw new UserError(`text is longer than ${MAX_TEXT_CHARS} characters; send a shorter summary`);
@@ -1139,6 +1322,12 @@ export class PeerApp {
             ? `Nothing was sent. "${words}" matches more than one contact. Show the user each contact with its code and ask which one they mean. Call confirm_send with that contact's confirm_id only after the user answers in the chat.`
             : `Nothing was sent. No contact is named exactly "${words}". Show the user these candidates (if any) and ask; never pick one yourself.`,
       };
+    }
+    if (!this.openAccess) {
+      const t = await this.reachableTarget(c, session ?? null);
+      if ("result" in t) return t.result;
+      session = t.endpoint;
+      extra = { ...extra, session_name: t.name };
     }
     const reasons: string[] = [];
     if (guarded) reasons.push(guarded);
@@ -1386,6 +1575,7 @@ export class PeerApp {
     const body = { hop: extra.hop ?? 0, text, ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(extra.thread ? { thread: extra.thread } : {}) };
     const prefer = session ? null : (this.lastSession.get(t.code) ?? null);
     let env = this.buildPeer(t, body, session);
+    if (extra.session_name) this.targetNames.set(env.id, extra.session_name);
     let r: SendResult & { choices?: Array<Record<string, unknown>> };
     try {
       r = await this.sendEnvelope(env, t.relay, prefer);

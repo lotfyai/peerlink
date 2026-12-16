@@ -53,6 +53,11 @@ export function randomSessionName(): string {
 }
 
 export const SESSION_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+/**
+ * Reserved session name for control messages between two people's helpers (share, unshare, access
+ * requests): the relay gives a copy to every live session of the recipient, and helpers never show it.
+ */
+export const CONTROL_SESSION = "x-control";
 export const INSTANCE_RE = /^[a-z0-9]{6}$/;
 
 export function isSessionName(s: unknown): s is string {

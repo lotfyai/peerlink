@@ -181,7 +181,10 @@ describe("get_status", () => {
     bc.ws.send(JSON.stringify({ t: "status", status: "busy", since: Date.now() }));
     await sleep(50);
     let t0 = Date.now();
-    const live = (await ac.req("get_status", { code: b.code })).data as { sessions: Array<{ session: string; status: string; since: number }> };
+    // A contact may ask about one session it knows, never about all of them.
+    const all = (await ac.req("get_status", { code: b.code })).data as { sessions: Array<{ session: string; status: string }> };
+    expect(all.sessions).toEqual([expect.objectContaining({ session: "*", status: "unknown" })]);
+    const live = (await ac.req("get_status", { code: b.code, session: "worker" })).data as { sessions: Array<{ session: string; status: string; since: number }> };
     expect(Date.now() - t0).toBeLessThan(3000);
     expect(live.sessions).toEqual([expect.objectContaining({ session: "worker", status: "busy" })]);
     bc.frozen = true;

@@ -269,7 +269,7 @@ export const opencodeCommandPath = (): string =>
   path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "opencode", "commands", "peerlink.md");
 
 export const OPENCODE_COMMAND = `---
-description: "peerlink: /peerlink <name> invites or messages a contact; /peerlink <name> <message> sends; /peerlink status; /peerlink accept <link>"
+description: "peerlink: /peerlink <name> invites or messages a contact; /peerlink <name> <message> sends; /peerlink status; /peerlink share <name>; /peerlink accept <link>"
 ---
 Call the peerlink command tool with args set to exactly: $ARGUMENTS
 Show its "say" text to the user exactly as it is. If it returns "ask", ask the user that question. If it returns status "needs_confirmation", show the recipient and the first lines, ask "Send it?", and call confirm_send only after the user says yes.

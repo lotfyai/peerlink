@@ -80,21 +80,15 @@ describe("several contacts from one session", () => {
     expect(new Set(all.filter((x: { message_id: string }) => [toSara!.msg_id, toDan!.msg_id].includes(x.message_id)).map((x: { group?: string }) => x.group)).size).toBe(1);
   });
 
-  it("a contact with two open sessions shows both in list_contacts, by session name, with live status; a closed one shows last_seen", async () => {
+  it("sessions are private: list_contacts never shows a contact's sessions (not the names, not the count)", async () => {
     const bob = await person("bob", "Bob", "bob-api");
     const bob2 = await startPeer(bob.home, "bob-web");
     peers.push(bob2);
     await connect(me, bob, "Bob");
     const entry = (await me.p.call("list_contacts")).data.find((c: { contact_id: string }) => c.contact_id === bob.code);
-    const byName = Object.fromEntries(entry.sessions.map((s: { session: string; status: string }) => [s.session, s.status]));
-    expect(byName).toEqual({ "bob-api": "online", "bob-web": "online" });
+    expect(entry.sessions).toEqual([{ status: "hidden" }]);
+    expect(JSON.stringify(entry)).not.toMatch(/bob-api|bob-web/);
     await bob2.close();
-    await new Promise((r) => setTimeout(r, 1000));
-    const after = (await me.p.call("list_contacts")).data.find((c: { contact_id: string }) => c.contact_id === bob.code);
-    const web = after.sessions.find((s: { session: string }) => s.session === "bob-web");
-    expect(web.status).toBe("closed");
-    expect(Date.parse(web.last_seen)).toBeGreaterThan(Date.now() - 60_000);
-    expect(after.sessions.find((s: { session: string }) => s.session === "bob-api").status).toBe("online");
   });
 });
 
@@ -130,9 +124,7 @@ describe("presence privacy", () => {
     await me2.close();
     expect((await me.p.call("set_status_sharing", { mode: "contacts" })).data.share_status).toBe("contacts");
     const back = (await sara.p.call("list_contacts")).data.find((c: { contact_id: string }) => c.contact_id === me.code);
-    // Visible again (her live status: "working" here, since her last prompt started a turn).
-    const app = back.sessions.find((x: { session: string }) => x.session === "mona-app");
-    expect(["online", "working"]).toContain(app.status);
-    expect(back.sessions.find((x: { session: string }) => x.session === "mona-web").status).toBe("closed");
+    // Sessions stay private for contacts whatever the sharing mode.
+    expect(back.sessions).toEqual([{ status: "hidden" }]);
   });
 });

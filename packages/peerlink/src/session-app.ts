@@ -16,6 +16,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { MIN_CLAUDE, compareVersions, orgBlocksChannels } from "./setup.ts";
 import { addToTimeline, loadContacts, loadState, parseAddress, updateState, type OutgoingRecord } from "./store.ts";
+import { endpointById, isEndpointId } from "./endpoints.ts";
 
 /** Who sent a message we received, and from which of their sessions (for receipts). */
 interface Origin {
@@ -78,6 +79,13 @@ export class SessionApp extends PeerApp {
   private channelOn = false;
   /** Messages announced through the monitor and not read yet: where each came from (approval level). */
   private announced = new Map<string, Source>();
+  /**
+   * A shared project session that was opened again: messages from its contacts wait until the owner
+   * confirms once (/peerlink share) that it stays shared. `pausedFor`: the names, for the notice.
+   */
+  accessPaused = false;
+  private pausedFor: string[] = [];
+  private pauseAsked = false;
   clientVersion: () => string | null = () => null;
   /** The agent that started this helper; known after the MCP handshake (adapters.ts). */
   agentKind: Promise<AgentKind> = Promise.resolve("claude-code");
@@ -186,10 +194,35 @@ export class SessionApp extends PeerApp {
     };
   }
 
+  /** A message for a session that is not shared with its sender: nothing entered; the sender sees "refused". */
+  protected override async onNotShared(env: Envelope, c: { code: string }, plain: { from_session?: string }): Promise<void> {
+    this.log(`message ${env.id} from ${c.code} dropped: this session is not shared with them`);
+    this.sendReceipt(env.id, { from: c.code, session: plain.from_session && isSessionTarget(plain.from_session) ? plain.from_session : null }, "not_shared");
+  }
+
   /** The one line peerlink's monitor prints for a kept peer or webhook message (no message text). */
   private monitorLine(id: string, meta: Record<string, string>): string {
     if (meta.kind === "hook") return `peerlink: new webhook event "${meta.hook_name ?? "event"}" (id ${id})`;
-    return `peerlink: new message from ${oneLine(meta.from_name ?? meta.from_code ?? "a contact").replace(/[()"]/g, "").slice(0, 60)} (id ${id})`;
+    const who = oneLine(meta.from_name ?? meta.from_code ?? "a contact").replace(/[()"]/g, "").slice(0, 40);
+    const where = meta.session_name ? ` · ${oneLine(meta.session_name).replace(/[()"]/g, "").slice(0, 40)}` : "";
+    return `peerlink: new message from ${who}${where} (id ${id})`;
+  }
+
+  /** Before connecting: a shared project session opened again holds its contacts' messages until confirmed. */
+  protected override async beforeConnect(): Promise<void> {
+    const ep = isEndpointId(this.session) && !this.openAccess ? await endpointById(this.session) : null;
+    if (!ep?.shares.length) return;
+    const contacts = await loadContacts();
+    this.pausedFor = ep.shares.map((code) => contacts.find((c) => c.code === code)?.name ?? code);
+    this.accessPaused = true;
+  }
+
+  /** The owner confirmed that this reopened session stays shared: announce what waited. */
+  async resumeSharing(): Promise<void> {
+    if (!this.accessPaused) return;
+    this.accessPaused = false;
+    if (this.channelOn) await this.flushHeld();
+    else await this.announceHeld();
   }
 
   /** Monitor mode: announce one kept message. It stays kept until read_held takes it. */
@@ -199,11 +232,22 @@ export class SessionApp extends PeerApp {
       this.pendingStart.set(id, who);
       if (this.status === "busy" || this.status === "waiting_permission") this.sendReceipt(id, who, "queued");
     }
-    if (this.bridge?.isAttached) await this.bridge.inject(this.monitorLine(id, meta), {});
+    if (this.bridge?.isAttached && !this.accessPaused) await this.bridge.inject(this.monitorLine(id, meta), {});
   }
 
   /** The monitor attached (session start, or it restarted): announce what waits for this session. */
   async announceHeld(): Promise<void> {
+    if (this.accessPaused) {
+      if (!this.pauseAsked && this.bridge?.isAttached) {
+        this.pauseAsked = true;
+        const names = this.pausedFor.join(", ");
+        await this.bridge.inject(
+          `peerlink: this session is "${this.sessionLabel}" again, and ${names} could reach it before. Their messages wait until you choose: type /peerlink share to keep sharing it, or /peerlink unshare <name>.`,
+          {},
+        );
+      }
+      return;
+    }
     const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session);
     for (const h of waiting) {
       if (h.meta.kind === "system") {
@@ -221,7 +265,8 @@ export class SessionApp extends PeerApp {
   /** A plugin attached: give it the events that waited, oldest first. */
   private flushing = false;
   async flushHeld(): Promise<void> {
-    if (this.flushing) return;
+    // A reopened shared session waits for the owner's yes (resumeSharing) before anything goes in.
+    if (this.flushing || this.accessPaused) return;
     this.flushing = true;
     try {
       const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session);
@@ -267,6 +312,14 @@ export class SessionApp extends PeerApp {
       await this.push(notice.join(" "), { kind: "system", event: "self_check" }).catch(() => false);
     }
     this.invisible = (await loadState()).share_status === "invisible";
+    // A shared project session opened again: ask once (channel mode: now; monitor mode: when it attaches).
+    if (this.accessPaused && this.channelOn && !this.pauseAsked) {
+      this.pauseAsked = true;
+      await this.push(
+        `this session is "${this.sessionLabel}" again, and ${this.pausedFor.join(", ")} could reach it before. Their messages wait until you choose: type /peerlink share to keep sharing it, or /peerlink unshare <name>.`,
+        { kind: "system", event: "share_paused" },
+      ).catch(() => false);
+    }
     this.conn?.on("ready", (info) => {
       // After a reconnect the relay forgets the status: send it again.
       this.sentStatus = null;
@@ -519,6 +572,12 @@ export class SessionApp extends PeerApp {
       const name = out.meta.from_name ?? env.from;
       if (await this.overBudget(key, env, out, name)) return;
     }
+    // A reopened shared session that the owner has not confirmed yet: peer messages wait here.
+    if (this.accessPaused && env.kind === "peer" && out.inbox) {
+      await this.keep(env.id, env.from, out.meta.from_name ?? env.from, out);
+      if (who) this.pendingStart.set(env.id, who);
+      return;
+    }
     if (!(await this.push(out.content, out.meta))) {
       await this.keep(env.id, env.kind === "system" ? "system" : env.from, out.meta.from_name ?? env.from, out);
       // Claude Code without the channel flag: peerlink's monitor announces it in one line.
@@ -671,12 +730,12 @@ export class SessionApp extends PeerApp {
         : r.status === "request_sent"
           ? "they have not accepted you yet: it waits as a contact request"
           : undefined;
-    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: r.session, sent_at: env.ts, ...(group ? { group } : {}), timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : {}) }] });
+    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: r.session, from: this.session, ...(this.targetNames.get(env.id) ? { session_name: this.targetNames.get(env.id) } : {}), sent_at: env.ts, ...(group ? { group } : {}), timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : {}) }] });
   }
 
   protected override afterRefused(t: { code: string; name: string; relay: string }, env: Envelope, why: string, group?: string): void {
     const note = ({ rate_limited: "the relay's rate limit", too_large: "the message is too large" } as Record<string, string>)[why] ?? "the relay refused it";
-    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: env.session, sent_at: env.ts, ...(group ? { group } : {}), timeline: [{ state: "sent", at: env.ts }, { state: "refused", at: Date.now(), note }] });
+    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: env.session, from: this.session, sent_at: env.ts, ...(group ? { group } : {}), timeline: [{ state: "sent", at: env.ts }, { state: "refused", at: Date.now(), note }] });
   }
 
   private record(o: OutgoingRecord): void {
@@ -685,7 +744,9 @@ export class SessionApp extends PeerApp {
         s.outgoing ??= [];
         const early = this.earlyReceipts.get(`${o.to}|${o.id}`);
         this.earlyReceipts.delete(`${o.to}|${o.id}`);
-        for (const e of early ?? []) addToTimeline(o, e.state, Math.max(e.at, o.sent_at));
+        for (const e of early ?? [])
+          if (e.state === "not_shared") addToTimeline(o, "refused", Math.max(e.at, o.sent_at), "that session is not shared with you");
+          else addToTimeline(o, e.state, Math.max(e.at, o.sent_at));
         s.outgoing.push(o);
         if (s.outgoing.length > 200) s.outgoing = s.outgoing.slice(-200);
       }).then(
