@@ -7,13 +7,16 @@ import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
+import { identityPath, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
+import { KEYCHAIN_SERVICE, keychainAccount, removeKeychainItem } from "./keystore.ts";
 import { RelayHttp } from "./relay-client.ts";
 import { updateState } from "./store.ts";
-import { peerlinkHome } from "./fsutil.ts";
+import { isHomeEntry, peerlinkHome, readJson, writeFileAtomic } from "./fsutil.ts";
 import {
-  OPENCODE_COMMAND,
+  CODEX_PROFILE_HEADER,
+  InstallError,
   appDir,
+  checkLauncherSlot,
   claudeBin,
   geminiBin,
   codexBin,
@@ -21,19 +24,26 @@ import {
   codexProfile,
   codexProfilePath,
   codexHooksTrusted,
+  geminiExtensionInstalled,
+  hookShimPath,
+  isOwnOpencodeCommand,
   keepCodexState,
   CODEX_TRUST_FIX,
   installApp,
   installLauncher,
-  launcherDir,
+  launcherFile,
   launcherOnPath,
   opencodeBin,
   opencodeCommandPath,
+  opencodeGlobalPlugin,
   readRecord,
+  removeLauncher,
   removeOldClaudePlugin,
-  writeRecord,
+  updateRecord,
+  type InstallRecord,
+  type LaunchAgent,
 } from "./install.ts";
-import { step, type Step } from "./ui.ts";
+import { interactive, step, type Step } from "./ui.ts";
 
 const run = promisify(execFile);
 
@@ -146,6 +156,32 @@ export interface SetupResult {
   /** The failure line is already on the screen (a step showed it). */
   shown?: boolean;
   next?: Next;
+  /** Every agent this setup connected (the chosen ones, plus OpenCode or Gemini CLI from an earlier setup). */
+  agents?: SetupAgent[];
+  /** How to type the peerlink command: "peerlink", or its full path when the terminal does not find it. */
+  start?: string;
+  /** An agent from an earlier setup could not be connected again: one sentence with the fix each. */
+  warnings?: string[];
+}
+
+/** The agent that a bare `peerlink` starts: Claude Code first, then Codex, OpenCode, Gemini CLI. */
+export function firstAgent(agents: readonly string[]): LaunchAgent {
+  for (const a of ["claude-code", "codex", "opencode", "gemini"] as const) if (agents.includes(a)) return a;
+  return "claude-code";
+}
+
+/** The word after `peerlink` that starts each agent. */
+export const AGENT_WORD: Record<SetupAgent, string> = { "claude-code": "claude", codex: "codex", opencode: "opencode", gemini: "gemini" };
+
+/** Run an agent's own command; a failure that only says "it is not there" counts as done. */
+async function runQuiet(bin: string, args: string[], timeout: number): Promise<{ ok: boolean; out: string }> {
+  try {
+    const r = await runAnswering(bin, args, "", timeout);
+    return { ok: true, out: `${r.stdout} ${r.stderr}` };
+  } catch (e) {
+    const out = `${(e as { stderr?: string }).stderr ?? ""} ${(e as { stdout?: string }).stdout ?? ""} ${(e as Error).message}`;
+    return { ok: /not (found|installed)|no such|does not exist|is not installed/i.test(out), out };
+  }
 }
 
 /**
@@ -190,7 +226,8 @@ class SetupError extends Error {
 /**
  * The agents setup connects without a question (owner decision, 2026-12-16): Claude Code and Codex,
  * when installed and new enough. Both change nothing unless the user starts them with peerlink.
- * OpenCode and Gemini CLI connect globally (every session), so only with --agent.
+ * OpenCode and Gemini CLI only with --agent (they also load peerlink only when started with
+ * `peerlink opencode` or `peerlink gemini`, but Gemini CLI gets a turned-off extension).
  */
 export async function autoAgents(): Promise<{ agents: SetupAgent[]; old: string[] }> {
   const ids: SetupAgent[] = ["claude-code", "codex"];
@@ -210,7 +247,11 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
   compactStep = opts.compact ?? null;
   try {
     // 1. Agent versions first (all at the same time): nothing is created for an agent that cannot work.
-    const versions = await Promise.all(opts.agents.map((a) => AGENT_VERSION[a]()));
+    // OpenCode or Gemini CLI from an earlier setup is connected again too (when still installed and new
+    // enough): its old connection would point to a deleted peerlink copy, or load peerlink in every session.
+    const before = await readRecord();
+    const again = (before?.agents ?? []).filter((a): a is SetupAgent => (a === "opencode" || a === "gemini") && !opts.agents.includes(a));
+    const [versions, againVersions] = await Promise.all([Promise.all(opts.agents.map((a) => AGENT_VERSION[a]())), Promise.all(again.map((a) => AGENT_VERSION[a]()))]);
     for (const [i, a] of opts.agents.entries()) {
       const v = versions[i];
       const min = AGENT_MIN[a];
@@ -219,6 +260,7 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
       if (!v) throw new SetupError(`${AGENT_NAMES[a]} is not installed.`, `Install it from ${install}, then run setup again.`);
       if (compareVersions(v, min) < 0) throw new SetupError(`${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${min} or newer).`, `Run: ${update}`);
     }
+    const agents: SetupAgent[] = [...opts.agents, ...again.filter((a, i) => againVersions[i] && compareVersions(againVersions[i]!, AGENT_MIN[a]) >= 0)];
     // 2. Keys.
     const relayArg = opts.relay ?? process.env.PEERLINK_RELAY ?? DEFAULT_RELAY;
     const { identity, created } = await withStep(
@@ -237,6 +279,8 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
             : "Your private keys are saved in an encrypted file."
           : "Using your existing peerlink keys.",
     );
+    // Uninstall deletes the keychain item by this name, also when it cannot read the keys.
+    await updateRecord({ keychain: identity.store.kind === "os" ? { service: KEYCHAIN_SERVICE, account: keychainAccount(identity.code) } : null });
     if (relayArg && identity.relay !== normalizeRelay(relayArg)) {
       identity.file.relay = normalizeRelay(relayArg);
       await saveIdentity(identity, { keysToo: false });
@@ -275,83 +319,134 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
       },
       () => (created ? `Signed up as ${identity.displayName}. Your contacts see this name.` : `Your peerlink account is active (your name: ${identity.displayName}).`),
     );
-    // 4. The app copy (everything runs from it).
+    // 4. The app copy (everything runs from it) and the hook shim.
+    await updateRecord({ version: VERSION, app: appDir(VERSION), shim: hookShimPath() });
     const app = await withStep("Installing peerlink…", () => installApp(VERSION), () => `Installed peerlink ${VERSION}.`);
-    // 5. The agents.
-    let opencodeCommand: string | null = null;
+    // 5. The agents. Each one is recorded in install.json BEFORE its files change, so a setup that stops
+    // halfway still leaves uninstall a complete list.
     const connectOne = async (a: SetupAgent) =>
       withStep(
         `Connecting ${AGENT_NAMES[a]}…`,
         async () => {
+          await updateRecord({ agents: [a] });
           if (a === "claude-code") {
             await removeOldClaudePlugin();
           } else if (a === "opencode") {
-            try {
-              // PEERLINK_OPENCODE_PLUGIN: tests install an unpublished build (file:<tarball>).
-              await run(opencodeBin(), ["plugin", "add", process.env.PEERLINK_OPENCODE_PLUGIN || `${PKG_NAME}@${VERSION}`], { timeout: 180000 });
-            } catch (e) {
-              const m = `${(e as { stderr?: string }).stderr ?? ""} ${(e as Error).message}`;
-              if (!/already/i.test(m)) throw new SetupError("OpenCode did not accept the peerlink plugin.", `Run: opencode plugin add ${PKG_NAME}@${VERSION}`);
-            }
-            opencodeCommand = opencodeCommandPath();
-            await fs.mkdir(path.dirname(opencodeCommand), { recursive: true });
-            await fs.writeFile(opencodeCommand, OPENCODE_COMMAND);
+            await connectOpenCode(before);
           } else if (a === "codex") {
+            const file = codexProfilePath();
+            await updateRecord({ codex_profile: file });
             await fs.mkdir(codexHome(), { recursive: true });
-            const before = await fs.readFile(codexProfilePath(), "utf8").catch(() => null);
-            await fs.writeFile(codexProfilePath(), keepCodexState(before, codexProfile(app)));
+            const old = await fs.readFile(file, "utf8").catch(() => null);
+            await writeFileAtomic(file, keepCodexState(old, codexProfile(app)));
           } else {
-            try {
-              const r = await runAnswering(geminiBin(), ["extensions", "install", app, "--consent"], "y\n", 30000);
-              if (/aborted|not trusted/i.test(`${r.stdout} ${r.stderr}`)) throw Object.assign(new Error("not trusted"), r);
-            } catch (e) {
-              const m = `${(e as { stderr?: string; stdout?: string }).stderr ?? ""} ${(e as { stdout?: string }).stdout ?? ""} ${(e as Error).message}`;
-              if (!/already installed/i.test(m)) throw new SetupError("Gemini CLI did not accept the peerlink extension.", `Run: gemini extensions install ${app}`);
-            }
+            await connectGemini(app);
           }
         },
         () => READY[a],
       );
+    // An agent from an earlier setup that fails now does not stop this setup: its fix is shown at the end.
+    const warnings: string[] = [];
+    const connect = (a: SetupAgent) =>
+      opts.agents.includes(a)
+        ? connectOne(a)
+        : connectOne(a).catch((e: Error) => {
+            warnings.push(e instanceof SetupError ? `${e.message} ${e.fix}` : `${AGENT_NAMES[a]}: ${e.message}`);
+          });
     if (compactStep) {
       // One loading line: all agents at the same time.
-      compactStep.label(`Connecting ${opts.agents.map((a) => AGENT_NAMES[a]).join(" and ")}…`);
-      await Promise.all(opts.agents.map((a) => connectOne(a)));
-    } else for (const a of opts.agents) await connectOne(a);
-    // 6. The `peerlink` command.
-    let launcher: string | null = null;
-    const startAgent: "claude-code" | "codex" = opts.agents.includes("claude-code") || !opts.agents.includes("codex") ? "claude-code" : "codex";
-    if (opts.agents.includes("claude-code") || opts.agents.includes("codex") || !opts.agents.length) {
-      launcher = await withStep(
-        "Adding the peerlink command…",
-        () => installLauncher(app, startAgent),
-        (f) => (launcherOnPath(f) ? "The peerlink command is ready." : `The peerlink command is ready: ${f}`),
-      );
-    }
-    await writeRecord({ v: 1, version: VERSION, app, launcher, agents: opts.agents, opencode_command: opencodeCommand });
+      compactStep.label(`Connecting ${agents.map((a) => AGENT_NAMES[a]).join(" and ")}…`);
+      await Promise.all(agents.map((a) => connect(a)));
+    } else for (const a of agents) await connect(a);
+    // 6. The `peerlink` command (every agent starts with it). A bare `peerlink` starts the first agent of
+    // every setup so far, so a later `setup --agent gemini` does not change what `peerlink` starts.
+    const startAgent = firstAgent([...(before?.agents ?? []), ...agents]);
+    const launcher = await withStep(
+      "Adding the peerlink command…",
+      async () => {
+        const file = await launcherFile();
+        try {
+          await checkLauncherSlot(file);
+          await updateRecord({ launcher: file });
+          return await installLauncher(app, startAgent, file);
+        } catch (e) {
+          if (e instanceof InstallError) throw new SetupError(e.message, e.fix);
+          throw e;
+        }
+      },
+      (f) => (launcherOnPath(f) ? "The peerlink command is ready." : `The peerlink command is ready: ${f}`),
+    );
     // 7. The last screen.
     const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : (opts.agents[0] ?? "claude-code");
-    const cmd = launcher && launcherOnPath(launcher) ? "peerlink" : (launcher ?? "peerlink");
+    const cmd = launcherOnPath(launcher) ? "peerlink" : launcher;
     const add = "Then type: add <name> to invite someone, or accept <link> if you got an invite link.";
     const next: Next =
       first === "claude-code"
         ? { command: cmd, sentence: add }
         : first === "codex"
-          ? { command: "codex --no-daemon --profile peerlink", sentence: `Once: choose "Trust all and continue" for peerlink's hooks, then type /exit. After that, always start Codex with: ${launcher && launcherOnPath(launcher) ? "peerlink codex" : `${cmd} codex`} (a plain codex session has no peerlink). ${add}` }
-          : { command: first === "opencode" ? "opencode" : "gemini", sentence: add };
-    const codexToo = first === "claude-code" && opts.agents.includes("codex") ? ` Codex, one time only: codex --no-daemon --profile peerlink, choose "Trust all and continue", then /exit; from then on: peerlink codex` : "";
+          ? { command: "codex --no-daemon --profile peerlink", sentence: `Once: choose "Trust all and continue" for peerlink's hooks, then type /exit. After that, always start Codex with: ${cmd} codex (a plain codex session has no peerlink). ${add}` }
+          : { command: `${cmd} ${AGENT_WORD[first]}`, sentence: add };
+    const codexToo = first === "claude-code" && opts.agents.includes("codex") ? ` Codex, one time only: codex --no-daemon --profile peerlink, choose "Trust all and continue", then /exit; from then on: ${cmd} codex` : "";
     const line =
       first === "claude-code"
         ? `Ready. Start Claude Code with: ${next.command}.${codexToo}`.replace(/\.$/, "")
         : first === "codex"
-          ? `Ready. Once, let Codex trust peerlink's hooks: ${next.command} (choose "Trust all and continue", then /exit). Then always start Codex with: peerlink codex (a plain codex session has no peerlink)`
-          : first === "opencode"
-            ? "Ready. Start OpenCode in your project folder: opencode"
-            : "Ready. Start Gemini CLI in your project folder: gemini";
-    return { ok: true, line, next };
+          ? `Ready. Once, let Codex trust peerlink's hooks: ${next.command} (choose "Trust all and continue", then /exit). Then always start Codex with: ${cmd} codex (a plain codex session has no peerlink)`
+          : `Ready. Start ${AGENT_NAMES[first]} with: ${next.command} (a plain ${AGENT_WORD[first]} session has no peerlink)`;
+    return { ok: true, line, next, agents, start: cmd, ...(warnings.length ? { warnings } : {}) };
   } catch (e) {
     if (e instanceof SetupError) return { ok: false, line: `${e.message} ${e.fix}`, fix: e.fix, shown: e.shown };
     return { ok: false, line: `Setup stopped: ${(e as Error).message}`, fix: "Run setup again. If it fails again, run: peerlink doctor" };
   }
+}
+
+/**
+ * OpenCode: nothing global any more. `peerlink opencode` gives one run peerlink's plugin and /peerlink
+ * command (OPENCODE_CONFIG_CONTENT), so other OpenCode sessions load nothing. What peerlink 0.2.6 and
+ * older installed globally is removed here: the plugin (it started a helper in every session) and the
+ * command file.
+ */
+async function connectOpenCode(before: InstallRecord | null): Promise<void> {
+  // A record of 0.2.6 or older lists opencode without opencode_plugin: that setup installed the global plugin.
+  const legacy =
+    before?.opencode_plugin === true || (before !== null && before.agents.includes("opencode") && before.opencode_plugin === undefined) || (await opencodeGlobalPlugin());
+  if (legacy) {
+    const r = await runQuiet(opencodeBin(), ["plugin", "remove", PKG_NAME], 120000);
+    if (!r.ok && (await opencodeGlobalPlugin()))
+      throw new SetupError("OpenCode still loads the old peerlink plugin in every session, so setup stopped.", `Run: opencode plugin remove ${PKG_NAME}. Then run setup again: npx -y peerlink-cli setup --agent opencode`);
+  }
+  for (const file of new Set([before?.opencode_command, opencodeCommandPath()].filter((f): f is string => Boolean(f)))) {
+    const text = await fs.readFile(file, "utf8").catch(() => null);
+    if (text !== null && isOwnOpencodeCommand(text)) await fs.rm(file, { force: true });
+  }
+  await updateRecord({ opencode_plugin: false, opencode_command: null });
+}
+
+/**
+ * Gemini CLI: install this app copy as the peerlink extension, then turn it off for normal sessions
+ * ("gemini extensions disable peerlink": "disabled everywhere", https://geminicli.com/docs/extensions/).
+ * `peerlink gemini` turns it on for one run (--extensions). An older copy is replaced: its MCP server
+ * would point to a deleted peerlink copy.
+ */
+async function connectGemini(app: string): Promise<void> {
+  await updateRecord({ gemini_extension: "peerlink" });
+  const install = async (): Promise<string> => {
+    try {
+      const r = await runAnswering(geminiBin(), ["extensions", "install", app, "--consent"], "y\n", 30000);
+      if (/aborted|not trusted/i.test(`${r.stdout} ${r.stderr}`)) throw Object.assign(new Error("not trusted"), r);
+      return "";
+    } catch (e) {
+      const m = `${(e as { stderr?: string; stdout?: string }).stderr ?? ""} ${(e as { stdout?: string }).stdout ?? ""} ${(e as Error).message}`;
+      if (/already installed/i.test(m)) return "already";
+      throw new SetupError("Gemini CLI did not accept the peerlink extension.", `Run: gemini extensions install ${app}`);
+    }
+  };
+  if ((await install()) === "already") {
+    await runQuiet(geminiBin(), ["extensions", "uninstall", "peerlink"], 30000);
+    if ((await install()) === "already") throw new SetupError("Gemini CLI kept an old copy of the peerlink extension.", "Run: gemini extensions uninstall peerlink. Then run setup again: npx -y peerlink-cli setup --agent gemini");
+  }
+  const off = await runQuiet(geminiBin(), ["extensions", "disable", "peerlink"], 30000);
+  if (!off.ok) throw new SetupError("Gemini CLI did not turn off the peerlink extension for normal sessions, so it would load in every Gemini CLI session.", "Run: gemini extensions disable peerlink");
 }
 
 /** Every check, each with a one-sentence fix. */
@@ -376,8 +471,9 @@ export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]
   checks.push(...(await identityChecks()));
   const app = rec?.app ?? appDir(VERSION);
   checks.push({ name: "peerlink installed", ok: existsSync(path.join(app, "dist", "cli.js")), fix: `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });
-  if (agents.includes("claude-code") || agents.includes("codex")) {
-    const launcher = rec?.launcher ?? path.join(await launcherDir(), process.platform === "win32" ? "peerlink.cmd" : "peerlink");
+  // Every agent starts with the peerlink command (peerlink, peerlink codex, peerlink opencode, peerlink gemini).
+  if (agents.length) {
+    const launcher = rec?.launcher ?? (await launcherFile());
     const exists = existsSync(launcher);
     checks.push({
       name: "The peerlink command",
@@ -412,52 +508,182 @@ async function identityChecks(): Promise<Check[]> {
   return checks;
 }
 
-/** Remove peerlink: the identity at the server, the keys, the agent configs, the command and ~/.peerlink. */
-export async function uninstall(opts: { localOnly?: boolean } = {}): Promise<{ ok: boolean; lines: string[] }> {
+export interface UninstallResult {
+  ok: boolean;
+  /** Problems, one sentence each with the fix. */
+  lines: string[];
+  /** Facts that need no action (for example a folder that stays because it holds other files). */
+  notes: string[];
+  /** Uninstall stopped before it removed anything (or anything more): the lines say why. */
+  stopped?: boolean;
+  /** The fix of a stop, alone (the lines hold the reason and the fix). */
+  fix?: string;
+  /** A step line already showed the reason of the stop. */
+  shown?: boolean;
+}
+
+const SERVER_FIX =
+  "Check the internet connection, then run: peerlink uninstall. To remove only this computer's part (your account stays on the server), run: peerlink uninstall --yes --local";
+
+const NETWORK_ERROR = /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|timed? ?out|aborted|socket/i;
+
+/**
+ * Remove peerlink: the account at the server, the keys, the agent configs, the command and peerlink's files.
+ * Order matters: when the server account cannot be deleted, uninstall stops BEFORE it deletes the keys
+ * (without them the account could never be deleted later). `--local` removes only this computer's part and
+ * never talks to the server. Without install.json, peerlink's entries are found by their markers.
+ */
+export async function uninstall(opts: { localOnly?: boolean } = {}): Promise<UninstallResult> {
   const lines: string[] = [];
+  const notes: string[] = [];
   const rec = await readRecord();
-  let id = null;
-  try {
-    id = await loadIdentity();
-  } catch (e) {
-    // The identity exists but its keys cannot be read (a sandbox, a locked keychain, a wrong passphrase):
-    // then the server account cannot be deleted. Say so and remove nothing, so a later run can finish it,
-    // unless the keys are really gone (then there is nothing to delete on the server either).
-    if (!opts.localOnly) {
+  // identity.json holds only public data: it names the keychain item even when the keys cannot be read.
+  const raw = await readJson<{ code?: unknown; keystore?: unknown }>(identityPath()).catch(() => null);
+  let serverDeleted = false;
+  // 1. The account at the server.
+  if (!opts.localOnly) {
+    let id = null;
+    try {
+      id = await loadIdentity();
+    } catch (e) {
+      // The identity exists but its keys cannot be read (a sandbox, a locked keychain, a wrong passphrase):
+      // then the server account cannot be deleted. Say so and remove nothing, so a later run can finish it.
       return {
         ok: false,
+        stopped: true,
+        notes,
         lines: [
           `peerlink could not read its keys, so it cannot delete your account from the server. Nothing was removed. Run peerlink uninstall again in a normal terminal. If your keys are really gone, run: peerlink uninstall --yes --local (removes only this computer's part; the server account stays). (${(e as Error).message.split(".")[0]}.)`,
         ],
       };
     }
+    if (id?.relay) {
+      const ident = id;
+      const relay = id.relay;
+      const host = new URL(relay).host;
+      const failed = await withStep(
+        "Deleting your account from the peerlink server…",
+        async () => {
+          try {
+            // A server that takes the connection but never answers must not hang uninstall.
+            let timer: NodeJS.Timeout | undefined;
+            await Promise.race([
+              new RelayHttp(relay, ident).op("unregister", {}),
+              new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("timed out")), 30_000))),
+            ]).finally(() => clearTimeout(timer));
+          } catch (e) {
+            const m = (e as Error).message;
+            if ((e as { code?: unknown }).code === "unknown_code" || /unknown_code|not registered|register first/i.test(m)) return; // already gone
+            throw new Error(
+              NETWORK_ERROR.test(m)
+                ? `The peerlink server (${host}) cannot be reached, so your account could not be deleted. Nothing was removed.`
+                : `The peerlink server (${host}) did not delete your account (${m.split("\n")[0]}). Nothing was removed.`,
+            );
+          }
+        },
+        () => "Your peerlink account is deleted from the server.",
+      ).then(
+        () => null,
+        (e: Error) => e.message,
+      );
+      if (failed)
+        return {
+          ok: false,
+          stopped: true,
+          // In a terminal the step line already shows the reason; the screen then adds only the fix.
+          shown: interactive(),
+          fix: SERVER_FIX,
+          notes,
+          lines: [`${failed} ${SERVER_FIX}`],
+        };
+      serverDeleted = true;
+    }
   }
-  if (id?.relay) {
-    const host = new URL(id.relay).host;
-    await withStep(
-      "Deleting your address from the peerlink server…",
+  // 2. The keys. The keychain item is deleted by its name (install.json, or the code in identity.json), so
+  // this works without reading the keys. A failure is reported, and nothing more is removed: a later run
+  // can then try again (KEY-021: errors are never hidden). The encrypted key file goes with the files below.
+  const accounts = new Set<string>();
+  if (rec?.keychain?.account) accounts.add(rec.keychain.account);
+  if (raw && typeof raw.code === "string" && raw.keystore === "os") accounts.add(keychainAccount(raw.code));
+  if (accounts.size) {
+    const failed = await withStep(
+      "Removing your private keys…",
       async () => {
-        try {
-          await new RelayHttp(id!.relay!, id!).op("unregister", {});
-        } catch (e) {
-          if (!/unknown_code|not registered/i.test((e as Error).message)) throw new Error(`The peerlink server (${host}) did not answer, so your account stays there. Run peerlink uninstall again later.`);
-        }
+        for (const a of accounts) await removeKeychainItem(a);
       },
-      () => "Your peerlink account is deleted from the server.",
-    ).catch((e: Error) => lines.push(e.message));
+      () => "Your private keys are removed.",
+    ).then(
+      () => null,
+      (e: Error) => e.message,
+    );
+    if (failed)
+      return {
+        ok: false,
+        stopped: true,
+        notes,
+        lines: [
+          `${serverDeleted ? "Your account is deleted from the server, but peerlink" : "peerlink"} could not remove your private keys from the system password store (${failed}). Nothing else was removed. Unlock the password store, then run: peerlink uninstall --yes --local`,
+        ],
+      };
   }
-  if (id) await withStep("Removing your private keys…", () => id!.store.remove(), () => "Your private keys are removed.").catch((e: Error) => lines.push(e.message));
-  const agents = rec?.agents ?? [];
-  if (agents.includes("opencode")) {
-    await run(opencodeBin(), ["plugin", "remove", PKG_NAME], { timeout: 60000 }).catch(() => {});
-    if (rec?.opencode_command) await fs.rm(rec.opencode_command, { force: true });
+  // 3. The coding agents.
+  const removedFrom: string[] = [];
+  // Codex: the profile, only when its first line is peerlink's header (else someone else wrote it).
+  for (const file of new Set([rec?.codex_profile, codexProfilePath()].filter((f): f is string => Boolean(f)))) {
+    const text = await fs.readFile(file, "utf8").catch(() => null);
+    if (text === null) continue;
+    if (text.startsWith(CODEX_PROFILE_HEADER)) {
+      await fs.rm(file, { force: true });
+      removedFrom.push("Codex");
+    } else if (file === rec?.codex_profile) notes.push(`${file} is no longer peerlink's Codex profile, so peerlink did not delete it.`);
   }
-  if (agents.includes("gemini")) await run(geminiBin(), ["extensions", "uninstall", "peerlink"], { timeout: 60000 }).catch(() => {});
-  if (agents.includes("codex")) await fs.rm(codexProfilePath(), { force: true });
+  // OpenCode: peerlink 0.2.6 and older installed a global plugin and a /peerlink command file.
+  const ocPlugin = rec?.opencode_plugin === true || (rec !== null && rec.agents.includes("opencode") && rec.opencode_plugin === undefined) || (await opencodeGlobalPlugin());
+  if (ocPlugin) {
+    const r = await runQuiet(opencodeBin(), ["plugin", "remove", PKG_NAME], 120000);
+    if (!r.ok && (await opencodeGlobalPlugin())) lines.push(`OpenCode still has the old peerlink plugin. Run: opencode plugin remove ${PKG_NAME}`);
+  }
+  for (const file of new Set([rec?.opencode_command, opencodeCommandPath()].filter((f): f is string => Boolean(f)))) {
+    const text = await fs.readFile(file, "utf8").catch(() => null);
+    if (text !== null && isOwnOpencodeCommand(text)) await fs.rm(file, { force: true });
+  }
+  if (ocPlugin || rec?.agents.includes("opencode")) removedFrom.push("OpenCode");
+  // Gemini CLI: the extension, removed with Gemini CLI's own command.
+  if (rec?.gemini_extension || rec?.agents.includes("gemini") || (await geminiExtensionInstalled())) {
+    const r = await runQuiet(geminiBin(), ["extensions", "uninstall", rec?.gemini_extension ?? "peerlink"], 60000);
+    if (!r.ok && (await geminiExtensionInstalled())) lines.push("Gemini CLI still has the peerlink extension. Run: gemini extensions uninstall peerlink");
+    else removedFrom.push("Gemini CLI");
+  }
+  // Claude Code: only what peerlink 0.1.0 put there (the launcher sessions need nothing in Claude Code).
   await removeOldClaudePlugin();
-  const launcher = rec?.launcher ?? path.join(await launcherDir(), process.platform === "win32" ? "peerlink.cmd" : "peerlink");
-  await withStep("Removing the peerlink command…", () => fs.rm(launcher, { force: true }), () => "The peerlink command is removed.");
-  if (agents.length) step("").done(`peerlink is removed from ${agents.map((a) => AGENT_NAMES[a as SetupAgent] ?? a).join(", ")}.`);
-  await withStep("Removing peerlink's files…", () => fs.rm(peerlinkHome(), { recursive: true, force: true }), () => "peerlink's files are removed.");
-  return { ok: lines.length === 0, lines };
+  if (rec?.agents.includes("claude-code")) removedFrom.unshift("Claude Code");
+  // 4. The peerlink command: only a file with peerlink's marker (never another program's `peerlink`).
+  await withStep(
+    "Removing the peerlink command…",
+    async () => {
+      for (const file of new Set([rec?.launcher, await launcherFile()].filter((f): f is string => Boolean(f)))) {
+        if ((await removeLauncher(file)) === "foreign" && file === rec?.launcher) notes.push(`${file} is not peerlink's launcher any more, so peerlink did not delete it.`);
+      }
+    },
+    () => "The peerlink command is removed.",
+  );
+  if (removedFrom.length) step("").done(`peerlink is removed from ${[...new Set(removedFrom)].join(", ")}.`);
+  // 5. peerlink's own files: only the entries peerlink makes; the folder itself only when it is empty then.
+  const home = peerlinkHome();
+  let left = false;
+  await withStep(
+    "Removing peerlink's files…",
+    async () => {
+      for (const name of await fs.readdir(home).catch(() => [] as string[])) {
+        if (isHomeEntry(name)) await fs.rm(path.join(home, name), { recursive: true, force: true });
+      }
+      await fs.rmdir(home).catch((e: NodeJS.ErrnoException) => {
+        if (e.code === "ENOTEMPTY" || e.code === "EEXIST") left = true;
+        else if (e.code !== "ENOENT") throw e;
+      });
+    },
+    () => "peerlink's files are removed.",
+  ).catch((e: Error) => lines.push(`peerlink could not remove all of its files in ${home} (${e.message}). Delete that folder yourself.`));
+  if (left) notes.push(`${home} stays, because it also holds files that peerlink did not make.`);
+  return { ok: lines.length === 0, lines, notes };
 }

@@ -5,7 +5,7 @@ import path from "node:path";
 import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgents } from "./install.ts";
-import { AGENT_NAMES, autoAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
+import { AGENT_NAMES, AGENT_WORD, autoAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { wrap, bold, cmd, confirm, dim, green, header, interactive, line, multiSelect, red, step, stepTitle } from "./ui.ts";
 import { LEVELS, writeApproval, readApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import { SessionApp } from "./session-app.ts";
@@ -101,30 +101,39 @@ export async function runSetup(args: string[]): Promise<void> {
   }
   if (!tty) {
     process.stdout.write(`${r.line}\n`);
+    for (const w of r.warnings ?? []) process.stdout.write(`${w}\n`);
     return;
   }
-  if (compact) compact.done(`peerlink is ready for ${agents.map((a) => AGENT_NAMES[a]).join(" and ")}.`);
+  // Also OpenCode or Gemini CLI from an earlier setup, connected again.
+  const all = r.agents ?? agents;
+  const start = r.start ?? "peerlink";
+  if (compact) compact.done(`peerlink is ready for ${all.map((a) => AGENT_NAMES[a]).join(" and ")}.`);
   else stepTitle(3, 3, "Done. peerlink is ready.");
+  for (const w of r.warnings ?? []) wrap(w, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
   line();
   const add = "Then type: add <name> to invite someone, or accept <link> if you got an invite link.";
-  if (agents.includes("claude-code")) {
+  if (all.includes("claude-code")) {
     line("Start Claude Code with peerlink:");
     line();
-    line(`  ${cmd(r.next!.command.startsWith("codex") ? "peerlink" : r.next!.command)}`);
+    line(`  ${cmd(start)}`);
     line();
   }
-  if (agents.includes("codex")) {
+  if (all.includes("codex")) {
     // Codex trusts a hook only after the user says so once; until then peerlink cannot guard Codex.
-    line(agents.includes("claude-code") ? "Codex, one time only:" : "Start Codex with peerlink (one time only, first):");
+    line(all.includes("claude-code") ? "Codex, one time only:" : "Start Codex with peerlink (one time only, first):");
     line(`  1. Run: ${cmd("codex --no-daemon --profile peerlink")}`);
     line(`  2. Choose "Trust all and continue", then type /exit.`);
-    line(`  3. From then on, start Codex with: ${cmd("peerlink codex")}`);
+    line(`  3. From then on, start Codex with: ${cmd(`${start} codex`)}`);
     line();
   }
-  if (!agents.includes("claude-code") && !agents.includes("codex")) {
-    line(`Start ${AGENT_NAMES[agents[0]!]} as usual:`);
+  // OpenCode and Gemini CLI load peerlink only in a session started with the peerlink command.
+  for (const a of ["opencode", "gemini"] as const) {
+    if (!all.includes(a)) continue;
+    line(`Start ${AGENT_NAMES[a]} with peerlink, in your project folder:`);
     line();
-    line(`  ${cmd(r.next!.command)}`);
+    line(`  ${cmd(`${start} ${AGENT_WORD[a]}`)}`);
+    line();
+    for (const l of wrap(`A plain ${AGENT_WORD[a]} session has no peerlink, so it starts no peerlink helper.`)) line(dim(l));
     line();
   }
   for (const l of wrap(add)) line(l);
@@ -173,7 +182,11 @@ export async function runUninstall(args: string[]): Promise<void> {
     header();
     line();
     for (const l of wrap(
-      `This removes peerlink from this computer: your keys, contacts and messages, the files you received (in ${path.join(peerlinkHome(), "inbox")}: copy the ones you want to keep first), the peerlink command, and peerlink in your coding agents. Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.`,
+      `This removes peerlink from this computer: your keys, contacts and messages, the files you received (in ${path.join(peerlinkHome(), "inbox")}: copy the ones you want to keep first), the peerlink command, and peerlink in your coding agents. ${
+        args.includes("--local")
+          ? "Your peerlink account stays on the server (--local): peerlink does not contact the server."
+          : "Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working."
+      }`,
     ))
       line(l);
     line();
@@ -187,12 +200,24 @@ export async function runUninstall(args: string[]): Promise<void> {
   await sodiumReady();
   const r = await uninstall({ localOnly: args.includes("--local") });
   if (tty) {
-    for (const l of r.lines) line(`${red("✗")} ${l}`);
+    if (r.stopped && r.shown && r.fix) {
+      // The step line showed what happened; nothing was removed. Only the fix is left to say.
+      line();
+      for (const w of wrap(r.fix)) line(w);
+    } else for (const l of r.lines) wrap(l, 74).forEach((w, i) => line(i ? `  ${w}` : `${red("✗")} ${w}`));
+    for (const n of r.notes) for (const w of wrap(n)) line(dim(w));
     line();
-    line(r.ok ? bold("peerlink is removed from this computer.") : "peerlink is removed from this computer, except what is listed above.");
-    line("Close your open Claude Code and Codex sessions that were started with peerlink.");
-    line();
-  } else process.stdout.write(r.ok ? "peerlink is removed from this computer.\n" : `peerlink is removed, except: ${r.lines.join(" ")}\n`);
+    // Stopped: the lines say what happened and the fix; nothing (more) was removed.
+    if (!r.stopped) {
+      line(r.ok ? bold("peerlink is removed from this computer.") : "peerlink is removed from this computer, except what is listed above.");
+      line("Close your open sessions that were started with peerlink.");
+      line();
+    }
+  } else {
+    const notes = r.notes.length ? ` ${r.notes.join(" ")}` : "";
+    process.stdout.write(r.stopped ? `${r.lines.join(" ")}\n` : r.ok ? `peerlink is removed from this computer.${notes}\n` : `peerlink is removed, except: ${r.lines.join(" ")}${notes}\n`);
+  }
+  if (!r.ok) process.exitCode = 1;
 }
 
 /** A one-shot connection from the terminal (no coding agent): `peerlink invite <name>`, `peerlink status`. */

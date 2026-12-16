@@ -9,7 +9,7 @@ npx -y peerlink-cli setup        # once: keys in your keychain, registration, pl
 peerlink                      # start Claude Code with peerlink
 ```
 
-For OpenCode 2: `npx -y peerlink-cli setup --agent opencode`, then start `opencode` as usual.
+For OpenCode 2: `npx -y peerlink-cli setup --agent opencode`, then start it with `peerlink opencode`. Gemini CLI: `--agent gemini`, then `peerlink gemini`.
 
 - Messages between sessions are end-to-end encrypted. The relay cannot read them.
 - Pushed, not polled: one outbound WebSocket per session.

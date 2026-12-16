@@ -23,10 +23,32 @@ export interface KeyStore {
 }
 
 const SERVICE = "peerlink";
+/** The service name of peerlink's item in the OS credential store. */
+export const KEYCHAIN_SERVICE = SERVICE;
 
 /** One credential per code and data folder (several PEERLINK_HOME folders can coexist). */
 function account(code: string): string {
   return `${code}:${createHash("sha256").update(peerlinkHome()).digest("hex").slice(0, 12)}`;
+}
+
+/** The account name of the OS credential store item for this code (in this PEERLINK_HOME). */
+export const keychainAccount = (code: string): string => account(code);
+
+/** The credential store says there was no item (not an error for a delete). */
+const noEntry = (e: unknown): boolean => /no (matching )?(entry|item|credential)|not found|could not be found|does not exist/i.test(String((e as Error)?.message ?? e));
+
+/**
+ * Delete one item from the OS credential store by its account name, without reading it first (uninstall
+ * works even when the keys cannot be read). An item that is already gone is fine; any other error is thrown.
+ */
+export async function removeKeychainItem(acct: string): Promise<void> {
+  const mod = await keyring();
+  if (!mod) throw new Error("peerlink cannot open the system password store from here");
+  try {
+    new mod.Entry(SERVICE, acct).deletePassword();
+  } catch (e) {
+    if (!noEntry(e)) throw new Error((e as Error).message || String(e));
+  }
 }
 
 type KeyringModule = { Entry: new (service: string, account: string) => { getPassword(): string | null; setPassword(p: string): void; deletePassword(): boolean } };
@@ -55,11 +77,12 @@ export class OsKeyStore implements KeyStore {
   async save(s: Secrets): Promise<void> {
     this.entry().setPassword(JSON.stringify(s));
   }
+  /** An item that is already gone is fine; any other error is thrown (it must not be hidden: KEY-021). */
   async remove(): Promise<void> {
     try {
       this.entry().deletePassword();
-    } catch {
-      /* none */
+    } catch (e) {
+      if (!noEntry(e)) throw new Error(`The system password store refused to delete peerlink's keys: ${(e as Error).message}`);
     }
   }
 }
@@ -101,7 +124,9 @@ export class FileKeyStore implements KeyStore {
     await writeFileAtomic(this.path, JSON.stringify(f));
   }
   async remove(): Promise<void> {
-    await fs.unlink(this.path).catch(() => {});
+    await fs.unlink(this.path).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== "ENOENT") throw e;
+    });
   }
 }
 
