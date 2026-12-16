@@ -109,6 +109,8 @@ describe("contacts vs session access", () => {
   it("share: one step, no link; with two shared sessions the sender chooses; a name picks one; rename reaches the sender", async () => {
     const sh = await cmd(frontend, "share with ali");
     expect(sh.data.say).toBe('Ali can now send to this session ("frontend"). To stop it, type: unshare ali');
+    // At the next start (or resume) the session says who can reach it: a shared session is never forgotten.
+    expect(await frontend.signal({ event: "SessionStart", source: "resume" })).toEqual({ shared_with: ["Ali"], linked_with: [] });
     await until(() => statusOf(aliApp), (s) => s.includes("sara/frontend"));
     const choose = await cmd(aliApp, "message sara: which session gets this?");
     expect(choose.data.status).toBe("needs_session_choice");

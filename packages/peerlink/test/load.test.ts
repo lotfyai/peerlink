@@ -90,13 +90,23 @@ describe("the status line is a small script", () => {
     await fs.mkdir(cfg, { recursive: true });
     await fs.writeFile(path.join(cfg, "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo my-own-line" } }));
     const out = await new Promise<string>((resolve) => {
-      const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: cfg } });
+      const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: cfg, NO_COLOR: "1" } });
       let o = "";
       c.stdout.on("data", (d) => (o += d));
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
     });
-    expect(out.trim()).toBe("my-own-line · peerlink: shared with Ali");
+    expect(out.trim()).toBe("my-own-line · peerlink ● shared with Ali");
+    // Not shared: one dim word (no color here).
+    await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", shares: [] } } }));
+    const none = await new Promise<string>((resolve) => {
+      const c = spawn(process.execPath, [path.join(HOOKS, "status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_CONFIG_DIR: path.join(tmp, "none"), NO_COLOR: "1" } });
+      let o = "";
+      c.stdout.on("data", (d) => (o += d));
+      c.on("close", () => resolve(o));
+      c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
+    });
+    expect(none.trim()).toBe("peerlink · not shared");
   });
 });
 
@@ -125,6 +135,9 @@ describe("the helper writes the guard's taint file before peer text reaches the 
       await ali.call("confirm_send", { confirm_id: r.data.confirm_id });
     }
     await sara.waitEvent((e) => e.content === "hello");
+    // Session start tells who can reach the session (the hook shows it: a shared session is never forgotten).
+    const reach = await sara.signal({ event: "SessionStart", source: "resume", claude_pid: 777001 });
+    expect(reach).toEqual({ shared_with: [], linked_with: [] }); // this test session uses a fixed name, not a shared folder session
     const f = path.join(b, "run", "taint-777001.json");
     for (let i = 0; i < 40 && !existsSync(f); i++) await new Promise((r2) => setTimeout(r2, 50));
     expect(JSON.parse(readFileSync(f, "utf8"))).toMatchObject({ tainted: true, from: "Ali" });

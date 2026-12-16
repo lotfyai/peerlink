@@ -817,7 +817,15 @@ export class SessionApp extends PeerApp {
         this.setStatus("idle");
         const cp = Number((s as { claude_pid?: unknown }).claude_pid);
         if (Number.isInteger(cp) && cp > 1) this.claudePid = cp;
-        break;
+        // Who can reach this session: the hook shows it, so a shared session is never forgotten.
+        return (async () => {
+          const ep = await endpointById(this.session);
+          const contacts = await loadContacts();
+          return {
+            shared_with: (ep?.shares ?? []).map((code) => contacts.find((c) => c.code === code)?.name ?? code),
+            linked_with: (await this.localLinks()).map((l) => l.name),
+          };
+        })();
       }
       case "Busy":
         // Work goes on after a permission answer (OpenCode plugin).

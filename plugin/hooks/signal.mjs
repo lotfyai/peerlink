@@ -15,8 +15,17 @@ async function main() {
   const base = { event, session_id: input.session_id };
   switch (event) {
     case "SessionStart": {
-      // The helper writes the guard's taint file under Claude Code's process id: tell it the id.
-      await signal(helper, { ...base, source: input.source, claude_pid: claudePid() });
+      // The helper writes the guard's taint file under Claude Code's process id: tell it the id. It answers
+      // with who can reach this session, so a shared session is never forgotten.
+      const reach = helper ? await request(helper, { ...base, source: input.source, claude_pid: claudePid() }, 1500, null) : null;
+      const shared = Array.isArray(reach?.shared_with) ? reach.shared_with.filter((x) => typeof x === "string").map((x) => x.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40)) : [];
+      const linked = Array.isArray(reach?.linked_with) ? reach.linked_with.filter((x) => typeof x === "string").map((x) => x.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40)) : [];
+      const and = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0]);
+      const sharedLine = shared.length
+        ? `peerlink: this session is shared with ${and(shared)}${linked.length ? ` and linked with your session ${and(linked)}` : ""}. They can send messages to it. To stop: unshare <name>.`
+        : linked.length
+          ? `peerlink: this session is linked with your session ${and(linked)}.`
+          : null;
       // Shown to the user once, at the start of a session started with peerlink.
       // The model gets a short note (the user does not see it): plain peerlink phrases go to the command tool.
       const forms =
@@ -24,9 +33,9 @@ async function main() {
       const ctx = isCodexHook()
         ? `${forms} A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (read_held with the id after #).`
         : forms;
-      if (input.source === "startup" || input.source === undefined)
-        out({ systemMessage: "peerlink is on. Type: add <name> to invite someone, or accept <link> if you got an invite link.", hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
-      else out({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
+      const first = input.source === "startup" || input.source === undefined;
+      const message = sharedLine ?? (first ? "peerlink is on. Type: add <name> to invite someone, or accept <link> if you got an invite link." : null);
+      out({ ...(message ? { systemMessage: message } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       return;
     }
     case "UserPromptSubmit": {

@@ -46,21 +46,28 @@ export async function main() {
   } catch {
     /* their command failed: peerlink's part only */
   }
-  // 2. Who can reach this session (its project folder's shares).
-  let part = "not shared";
+  // 2. Who can reach this session: the people it is shared with, and my own linked sessions. A shared
+  // session must never be forgotten: a green dot and the names. Not shared: one dim word.
+  const color = !process.env.NO_COLOR && process.env.TERM !== "dumb";
+  const green = (t) => (color ? `\x1b[32m${t}\x1b[39m` : t);
+  const dim = (t) => (color ? `\x1b[2m${t}\x1b[22m` : t);
+  const list = (xs) => `${xs.slice(0, 3).join(", ")}${xs.length > 3 ? ` +${xs.length - 3}` : ""}`;
   const dir = info.workspace?.project_dir || info.workspace?.current_dir || info.cwd || process.cwd();
   const ep = readJson(path.join(home(), "endpoints.json"))?.byDir?.[path.resolve(dir)];
   const contacts = readJson(path.join(home(), "contacts.json"))?.contacts ?? [];
+  const state = readJson(path.join(home(), "state.json"));
   const names = (ep?.shares ?? []).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code));
-  if (names.length) part = `shared with ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` +${names.length - 3}` : ""}`;
+  const linked = (state?.links ?? []).filter((l) => ep?.id && l.from === ep.id).map((l) => clean(l.name));
+  const reach = [names.length ? `shared with ${list(names)}` : "", linked.length ? `linked with ${list(linked)}` : ""].filter(Boolean);
+  let part = reach.length ? `${green("●")} ${reach.join(" · ")}` : dim("· not shared");
   // 3. The last message from this computer and its state, while it is recent (one hour).
-  const o = readJson(path.join(home(), "state.json"))?.outgoing?.at(-1);
+  const o = state?.outgoing?.at(-1);
   const e = o ? (o.timeline ?? [{ state: "sent", at: o.sent_at }]).at(-1) : null;
   if (o && e && Date.now() - e.at < 3_600_000) {
     const mins = Math.max(0, Math.round((Date.now() - e.at) / 60_000));
     part += ` · ${clean(o.name)} ${WORDS[e.state] ?? e.state} ${mins < 1 ? "now" : `${mins}m ago`}`;
   }
-  process.stdout.write(`${own ? `${own} · ` : ""}peerlink: ${part}\n`);
+  process.stdout.write(`${own ? `${own} · ` : ""}peerlink ${part}\n`);
 }
 
 // Run directly (Claude Code's statusLine command), not when imported by the peerlink command line.

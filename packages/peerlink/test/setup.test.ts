@@ -362,13 +362,13 @@ describe("broken setups print exactly one sentence with the real cause and the f
     await fs.mkdir(cfg, { recursive: true });
     await fs.writeFile(path.join(cfg, "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo my-own-line" } }));
     const out = await new Promise<string>((resolve) => {
-      const c = spawn(process.execPath, [CLI, "status-line"], { env: { ...process.env, ...env, CLAUDE_CONFIG_DIR: cfg } });
+      const c = spawn(process.execPath, [CLI, "status-line"], { env: { ...process.env, ...env, CLAUDE_CONFIG_DIR: cfg, NO_COLOR: "1" } });
       let o = "";
       c.stdout.on("data", (d) => (o += d));
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
     });
-    expect(out.trim()).toBe("my-own-line · peerlink: shared with Ali");
+    expect(out.trim()).toBe("my-own-line · peerlink ● shared with Ali");
   });
 
   it("uninstall when the keys cannot be read: removes nothing and says why; --local removes this computer's part", async () => {
