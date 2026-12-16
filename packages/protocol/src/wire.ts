@@ -28,6 +28,8 @@ export const CLOSE = {
   LOST: 4008,
   /** Too many frames after login (one code must not use up the relay's daily quota). */
   RATE_LIMITED: 4029,
+  /** The owner deleted this identity (`peerlink uninstall`): do not reconnect, do not sign up again. */
+  DELETED: 4011,
 } as const;
 
 export type SendStatus = "delivered" | "queued" | "needs_session_choice" | "request_sent";

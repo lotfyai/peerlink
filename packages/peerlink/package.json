@@ -1,6 +1,6 @@
 {
   "name": "peerlink-cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.",
   "type": "module",
   "license": "MIT",
@@ -19,7 +19,9 @@
     "LICENSE",
     "gemini-extension.json",
     "GEMINI.md",
-    "hooks"
+    "hooks",
+    "claude-plugin",
+    "commands"
   ],
   "engines": {
     "node": ">=20"
@@ -40,7 +42,7 @@
     "cloudflare"
   ],
   "scripts": {
-    "build": "tsup && node scripts/third-party-licenses.mjs",
+    "build": "tsup && node scripts/third-party-licenses.mjs && node scripts/copy-plugin.mjs",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },

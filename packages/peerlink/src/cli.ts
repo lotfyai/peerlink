@@ -3,12 +3,11 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgent, type AgentKind } from "./adapters.ts";
-import { azure, statusWord } from "./style.ts";
 import { SessionApp } from "./session-app.ts";
 import { createServer, pushChannel, VERSION } from "./server.ts";
 import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
 import { backup, restore } from "./backup.ts";
-import { doctor, setup } from "./setup.ts";
+import { runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
 import { RelayHttp } from "./relay-client.ts";
 import { loadContacts, loadState, parseAddress, updateState } from "./store.ts";
 import { normalizeName } from "./names.ts";
@@ -27,26 +26,29 @@ function usage(): void {
   process.stdout.write(`peerlink ${VERSION}: ${TAGLINE}
 ${DESCRIPTION}
 
-Usage:
-  peerlink setup [--relay <url>] [--name <you>] [--agent claude-code|opencode|gemini]
-                                                        one-time setup: keys, relay, plugin (and launcher for Claude Code)
-  peerlink doctor [--agent claude-code|opencode|gemini]        check everything and print the fix for each problem
-  peerlink init --relay <url> [--name <display name>]   create your identity and register at a relay (no plugin)
-  peerlink whoami                                       show your code and safety fingerprint
-  peerlink serve                                        run the MCP channel server on stdio (Claude Code does this)
-  peerlink stats                                        relay usage today (relay operator only)
-  peerlink status-line                                  one line: your last sent message and its state (for Claude Code's statusLine)
-  peerlink level [ask|trusted|auto] [--contact <name|code>|--hook <name>] [--clear] [--allow-ci|--block-ci]
-                                                        show or set how much peerlink asks in turns that handle a peer
-                                                        or webhook message (setup asks once; --level on setup sets it)
-  peerlink backup [file]                                export your keys, encrypted with a passphrase
-  peerlink restore <file> [--force]                     restore keys from a backup
-  peerlink version
+Start:
+  npx peerlink-cli setup       set up peerlink on this computer (once)
+  peerlink                     start Claude Code with peerlink (other agents: start them as usual)
 
-Environment:
-  PEERLINK_NAME      session name for this Claude Code session (default: random, e.g. blue-otter)
-  PEERLINK_RELAY     relay URL used when creating the identity
-  PEERLINK_HOME      data folder (default ~/.peerlink)
+In your coding session:
+  /peerlink <name>             invite a person, or message a contact
+  /peerlink <name> <message>   send a message
+  /peerlink status             your contacts and your last messages
+  /peerlink accept <link>      accept an invite link
+
+In the terminal:
+  peerlink invite <name>       make an invite link
+  peerlink status              your contacts and your last messages
+  peerlink doctor              check everything; each problem comes with its fix
+  peerlink level [ask|trusted|auto]   how much peerlink asks before it acts on someone else's message
+  peerlink backup [file] / peerlink restore <file>   save or restore your keys
+  peerlink uninstall           remove peerlink from this computer
+  peerlink whoami              your peerlink address and safety fingerprint
+
+Advanced:
+  peerlink setup --agent claude-code,opencode,gemini [--relay <url>] [--name <you>] [--level ask|trusted|auto]
+  peerlink serve               the MCP server (your coding agent starts it)
+  peerlink status-line         one line about your last message (for Claude Code's statusLine)
 `);
 }
 
@@ -209,15 +211,6 @@ async function stats(): Promise<void> {
   process.stdout.write(`${JSON.stringify(j, null, 2)}\n`);
 }
 
-/** --agent claude-code | opencode (default claude-code). false = bad value (message printed). */
-function agentFlag(args: string[]): "claude-code" | "opencode" | "gemini" | false {
-  const a = flag(args, "agent") ?? "claude-code";
-  if (a === "claude-code" || a === "opencode" || a === "gemini") return a;
-  process.stdout.write(`Unknown agent "${a}". Use --agent claude-code, opencode or gemini. Other agents can use peerlink as a plain MCP server (tier 3): see the README.\n`);
-  process.exitCode = 1;
-  return false;
-}
-
 /**
  * One short line for Claude Code's status line: the last message you sent and what happened to it.
  * Reads only ~/.peerlink/state.json (no network, no relay request, no model turn).
@@ -230,38 +223,6 @@ async function statusLine(): Promise<void> {
   const ago = mins < 1 ? "now" : mins < 60 ? `${mins}m ago` : `${Math.round(mins / 60)}h ago`;
   const name = o.name.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 30);
   process.stdout.write(`peerlink → ${name}: ${e.state.replace("_", " ")} ${ago}\n`);
-}
-
-const LEVEL_LINES = [
-  "  1  ask      every reply waits for your yes, and commands are blocked until you ask for them (recommended)",
-  "  2  trusted  no questions for contacts whose safety number is verified; webhooks and other contacts: ask",
-  "  3  auto     no questions at all, for peers and webhooks (secret files stay blocked)",
-];
-
-/** One question during setup: how much peerlink asks in turns that handle a peer or webhook message. */
-async function chooseLevel(given: string | undefined): Promise<boolean> {
-  const cur = readApproval();
-  const save = (lvl: Level) => {
-    writeApproval({ ...cur, level: lvl });
-    process.stdout.write(`Approval level: ${lvl}. Change it later with: peerlink level <ask|trusted|auto>\n`);
-  };
-  if (given !== undefined) {
-    if (!LEVELS.includes(given as Level)) {
-      process.stderr.write(`--level must be one of: ${LEVELS.join(", ")}\n`);
-      process.exitCode = 1;
-      return false;
-    }
-    save(given as Level);
-    return true;
-  }
-  // Not a terminal (scripts, CI), or already chosen: keep the setting ("ask" when there is none).
-  if (!process.stdin.isTTY || nodeFs.existsSync(path.join(peerlinkHome(), "approval.json"))) return true;
-  process.stdout.write(`\nWhen a message from another person's session or a webhook arrives, how much should peerlink ask you?\n${LEVEL_LINES.join("\n")}\n`);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const answer = (await rl.question("Choose 1, 2 or 3 [1]: ")).trim().toLowerCase();
-  rl.close();
-  save(({ "": "ask", "1": "ask", "2": "trusted", "3": "auto", ask: "ask", trusted: "trusted", auto: "auto" } as Record<string, Level>)[answer] ?? "ask");
-  return true;
 }
 
 /** peerlink level [ask|trusted|auto] [--contact X | --hook Y] [--clear] */
@@ -312,25 +273,16 @@ async function main(): Promise<void> {
       return serve();
     case "init":
       return init(rest);
-    case "setup": {
-      const agent = agentFlag(rest);
-      if (agent === false) return;
-      // A banner only on a terminal: scripts still get exactly one line.
-      if (process.stdout.isTTY) process.stdout.write(`peerlink: ${TAGLINE}\n`);
-      if (!(await chooseLevel(flag(rest, "level")))) return;
-      const r = await setup({ relay: flag(rest, "relay"), marketplace: flag(rest, "marketplace"), name: flag(rest, "name"), skipPlugin: rest.includes("--skip-plugin"), noAllowRules: rest.includes("--no-allow-rules"), agent });
-      process.stdout.write(`${r.ok ? r.line.replace(/: (\S+)$/, (_m, cmd: string) => `: ${azure(cmd)}`) : r.line}\n`);
-      if (!r.ok) process.exitCode = 1;
-      return;
-    }
-    case "doctor": {
-      const agent = agentFlag(rest);
-      if (agent === false) return;
-      const checks = await doctor({ skipPlugin: rest.includes("--skip-plugin"), agent });
-      for (const c of checks) process.stdout.write(c.ok ? `${statusWord("ok")}  ${c.name}\n` : `${statusWord("fix")}  ${c.name}: ${c.fix}\n`);
-      if (checks.some((c) => !c.ok)) process.exitCode = 1;
-      return;
-    }
+    case "setup":
+      return runSetup(rest);
+    case "doctor":
+      return runDoctor(rest);
+    case "uninstall":
+      return runUninstall(rest);
+    case "invite":
+      return runTerminalCommand("invite", rest.join(" ").trim() || undefined);
+    case "status":
+      return runTerminalCommand("status");
     case "whoami":
       return whoami();
     case "stats":

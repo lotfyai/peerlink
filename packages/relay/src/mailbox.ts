@@ -107,6 +107,7 @@ const MAX_INVITE_HOURS = 24 * 7;
 /** Ops a client may run through POST /op with a signed request (no WebSocket needed). */
 export const HTTP_OPS = new Set([
   "send",
+  "unregister",
   "list_sessions",
   "allow",
   "block",
@@ -663,6 +664,8 @@ export class MailboxBase extends DurableObject<Env> {
         return this.createInvite(args);
       case "accept_invite":
         return this.acceptInviteOut(args);
+      case "unregister":
+        return this.unregister();
       case "stats": {
         const me = this.requireKeys();
         if (!this.env.OPERATOR_CODE || me.code !== this.env.OPERATOR_CODE) throw new RelayError(403, "forbidden", "only the relay operator can read /stats");
@@ -671,6 +674,34 @@ export class MailboxBase extends DurableObject<Env> {
       default:
         return this.extraOp(op, args, att);
     }
+  }
+
+  /**
+   * The owner deletes this identity (`peerlink uninstall`): webhooks and invites leave the directory,
+   * open sessions close, and every row of this mailbox is deleted. Afterwards the code is unknown.
+   */
+  private async unregister(): Promise<{ deleted: true }> {
+    const me = this.requireKeys();
+    const dir = this.env.DIRECTORY.getByName("global");
+    for (const h of this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks").toArray()) {
+      await dir.deleteHook(h.hash);
+      if (h.prev_hash) await dir.deleteHook(h.prev_hash);
+    }
+    await dir.deleteInvitesOf(me.code);
+    for (const s of this.sockets()) {
+      try {
+        s.ws.close(CLOSE.DELETED, "identity deleted");
+      } catch {
+        /* already closed */
+      }
+    }
+    const tables = this.sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")
+      .toArray()
+      .map((t) => t.name);
+    for (const t of tables) this.sql.exec(`DELETE FROM "${t.replace(/"/g, "")}"`);
+    await this.ctx.storage.deleteAlarm();
+    return { deleted: true };
   }
 
   /** Ops added by later phases. */

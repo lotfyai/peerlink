@@ -2,7 +2,7 @@
 // Plugin hook: tell this session's peerlink helper what Claude is doing.
 // Usage (from hooks.json): node signal.mjs <SessionStart|UserPromptSubmit|Stop|Notification|SessionEnd>
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { channelTags, clearTaint, findHelper, fromPeerOrHook, launchedWithChannel, out, readInput, readTaint, request, signal, userTyped, writeTaint } from "./lib.mjs";
+import { channelTags, clearTaint, findHelper, fromPeerOrHook, monitorTags, readInput, readTaint, request, signal, userTyped, writeTaint } from "./lib.mjs";
 
 const event = process.argv[2];
 
@@ -13,13 +13,12 @@ async function main() {
   switch (event) {
     case "SessionStart": {
       await signal(helper, { ...base, source: input.source });
-      if (launchedWithChannel() === false) {
-        out({ systemMessage: "peerlink can send but not receive in this session. Start with: peerlink" });
-      }
       return;
     }
     case "UserPromptSubmit": {
-      const tags = channelTags(input.prompt);
+      // Channel tags (advanced mode) and lines from peerlink's monitor (the default) carry the same facts.
+      const mon = monitorTags(input.prompt);
+      const tags = [...channelTags(input.prompt), ...mon];
       const fromPeer = tags.filter(fromPeerOrHook);
       const recentPush = helper?.last_push_at && Date.now() - helper.last_push_at < 5000 && (helper.last_push_kind === "peer" || helper.last_push_kind === "hook");
       const typed = userTyped(input.prompt);
@@ -35,7 +34,7 @@ async function main() {
       const before = readTaint();
       // The helper keeps the turn state (it also knows about pushes the prompt does not show).
       const sources = sourcesOfTags(fromPeer);
-      const r = await request(helper, { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, tainted, from, sources, ...(fromPeer.length ? { hook: oneHook } : {}) }, 1500);
+      const r = await request(helper, { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}) }, 1500);
       const state =
         r && typeof r === "object" && typeof r.tainted === "boolean"
           ? r

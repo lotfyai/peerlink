@@ -1,0 +1,5 @@
+description = "peerlink: /peerlink <name> invites or messages a contact; /peerlink <name> <message> sends; /peerlink status; /peerlink accept <link>"
+prompt = """
+Call the peerlink command tool with args set to exactly: {{args}}
+Show its "say" text to the user exactly as it is, with nothing before or after. If it returns "ask", ask the user that question. If it returns status "needs_confirmation", show the recipient and the first lines of the message, ask "Send it?", and call confirm_send only after the user says yes.
+"""

@@ -71,6 +71,13 @@ export class SessionApp extends PeerApp {
   ended = false;
   /** Problems found at startup; each is shown once in a tool result (and on stderr). */
   private selfIssues: string[] = [];
+  /**
+   * Claude Code started with peerlink as a development channel (advanced mode): events go in as
+   * channel tags. Otherwise (the default) peerlink's plugin monitor announces each event in one line.
+   */
+  private channelOn = false;
+  /** Messages announced through the monitor and not read yet: where each came from (approval level). */
+  private announced = new Map<string, Source>();
   clientVersion: () => string | null = () => null;
   /** The agent that started this helper; known after the MCP handshake (adapters.ts). */
   agentKind: Promise<AgentKind> = Promise.resolve("claude-code");
@@ -83,7 +90,7 @@ export class SessionApp extends PeerApp {
         (s) => (s.event === "Pull" ? this.pull(s) : this.onHookSignal(s)),
         ({ agent }) => {
           this.log(`plugin attached (${agent})`);
-          void this.flushHeld();
+          void (agent === "claude-monitor" ? this.announceHeld() : this.flushHeld());
         },
       );
   }
@@ -95,10 +102,22 @@ export class SessionApp extends PeerApp {
   async push(content: string, meta: Meta): Promise<boolean> {
     const agent = await this.agentKind;
     if (agent === "claude-code") {
-      const m: Meta = {};
-      for (const [k, v] of Object.entries(meta)) m[k] = neutralize(v);
-      await this.opts.notify(neutralize(content), m);
-      return true;
+      if (this.channelOn) {
+        const m: Meta = {};
+        for (const [k, v] of Object.entries(meta)) m[k] = neutralize(v);
+        await this.opts.notify(neutralize(content), m);
+        return true;
+      }
+      // Monitor mode: a system notice is fixed text, so it goes out as the line itself. A peer or
+      // webhook message stays here (the caller keeps it) and only a short notice goes out.
+      if (meta.kind === "system" && this.bridge?.isAttached) {
+        const text = content.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+        // No codes on the main path: "Sara (pl-XXXX-XXXX) accepted" -> "Sara accepted".
+        const plain = text.replace(/ \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\)/g, "");
+        const line = (plain.startsWith("peerlink") ? plain : `peerlink: ${plain}`).slice(0, 300);
+        return (await this.bridge.inject(line, {})).ok;
+      }
+      return false;
     }
     if (agent === "opencode" && this.bridge) return (await this.bridge.inject(wrapForAgent(content, meta), meta)).ok;
     return false;
@@ -167,6 +186,38 @@ export class SessionApp extends PeerApp {
     };
   }
 
+  /** The one line peerlink's monitor prints for a kept peer or webhook message (no message text). */
+  private monitorLine(id: string, meta: Record<string, string>): string {
+    if (meta.kind === "hook") return `peerlink: new webhook event "${meta.hook_name ?? "event"}" (id ${id})`;
+    return `peerlink: new message from ${oneLine(meta.from_name ?? meta.from_code ?? "a contact").replace(/[()"]/g, "").slice(0, 60)} (id ${id})`;
+  }
+
+  /** Monitor mode: announce one kept message. It stays kept until read_held takes it. */
+  private async announce(id: string, meta: Record<string, string>, who: Origin | null): Promise<void> {
+    this.announced.set(id, sourceOfMeta(meta));
+    if (who) {
+      this.pendingStart.set(id, who);
+      if (this.status === "busy" || this.status === "waiting_permission") this.sendReceipt(id, who, "queued");
+    }
+    if (this.bridge?.isAttached) await this.bridge.inject(this.monitorLine(id, meta), {});
+  }
+
+  /** The monitor attached (session start, or it restarted): announce what waits for this session. */
+  async announceHeld(): Promise<void> {
+    const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session);
+    for (const h of waiting) {
+      if (h.meta.kind === "system") {
+        if (await this.push(h.content, h.meta)) {
+          await updateState((s) => {
+            s.held = (s.held ?? []).filter((x) => x.id !== h.id);
+          });
+        }
+        continue;
+      }
+      await this.announce(h.id, h.meta, h.meta.kind === "peer" ? { from: h.key, session: h.meta.session ?? null } : null);
+    }
+  }
+
   /** A plugin attached: give it the events that waited, oldest first. */
   private flushing = false;
   async flushHeld(): Promise<void> {
@@ -199,11 +250,12 @@ export class SessionApp extends PeerApp {
       return null;
     });
     this.ancestors = reg?.ancestors ?? [process.ppid];
+    this.channelOn = (await claudeArgs(this.ancestors))?.match(CHANNEL_FLAG) != null;
     this.selfIssues = await selfCheck(this.ancestors, this.clientVersion());
     for (const i of this.selfIssues) this.log(`self-check: ${i}`);
     // Also as a system notice. "Cannot receive" means the channel is not registered, so Claude Code
     // would drop that notice: the SessionStart hook and the next tool result tell the user instead.
-    const notice = this.selfIssues.filter((i) => !i.startsWith("peerlink can send but not receive"));
+    const notice = this.selfIssues;
     if (notice.length) {
       await this.push(notice.join(" "), { kind: "system", event: "self_check" }).catch(() => false);
     }
@@ -227,6 +279,18 @@ export class SessionApp extends PeerApp {
     const base = super.takeHint();
     if (base) lines.push(base);
     return lines.length ? lines.join("\n") : null;
+  }
+
+  /** Wait until connected (the terminal commands); throws the cause after `ms`. */
+  async waitConnected(ms: number): Promise<void> {
+    if (this.conn) await this.conn.waitOnline(ms);
+  }
+
+  /** Is this session connected to the peerlink server, and if not, why (one plain sentence). */
+  connectionInfo(): { connected: boolean; session: string; cause: string } {
+    const c = this.conn;
+    if (!c) return { connected: false, session: this.session, cause: "peerlink is not set up on this computer. In a terminal, run: npx peerlink-cli setup" };
+    return { connected: c.state === "online", session: this.session, cause: c.lastError ?? "It is still connecting to the peerlink server; try again in a few seconds." };
   }
 
   /** `doctor` tool: checks from inside the session, and a test event Claude should confirm. */
@@ -341,6 +405,11 @@ export class SessionApp extends PeerApp {
         // Exact: the prompt names the msg_ids it carries. Fallback: every message pushed but not started.
         const ids =
           s.exact || s.msg_ids?.length ? (s.msg_ids ?? []).filter((id) => this.pendingStart.has(id)) : [...this.pendingStart.keys()];
+        // A turn that a monitor line started: the hook knows only names, this helper knows the senders.
+        if (s.monitor === true && s.tainted === true) {
+          const known = (s.msg_ids ?? []).map((id) => this.announced.get(id)).filter((x): x is Source => Boolean(x));
+          if (known.length) s = { ...s, sources: known };
+        }
         for (const id of ids) {
           const m = this.pendingStart.get(id)!;
           this.pendingStart.delete(id);
@@ -445,6 +514,8 @@ export class SessionApp extends PeerApp {
     }
     if (!(await this.push(out.content, out.meta))) {
       await this.keep(env.id, env.kind === "system" ? "system" : env.from, out.meta.from_name ?? env.from, out);
+      // Claude Code without the channel flag: peerlink's monitor announces it in one line.
+      if ((await this.agentKind) === "claude-code" && !this.channelOn && env.kind !== "system") await this.announce(env.id, out.meta, who);
       return;
     }
     if (who) {
@@ -485,21 +556,23 @@ export class SessionApp extends PeerApp {
     return held;
   }
 
-  async readHeld(query?: string): Promise<Array<Record<string, unknown>>> {
+  async readHeld(query?: string, id?: string): Promise<Array<Record<string, unknown>>> {
     let key: string | null = null;
     if (query) {
       const t = await this.resolveTarget(query).catch(() => null);
       key = t ? t.code : `hook:${query}`;
     }
-    let taken: Array<{ name: string; content: string; at: number; meta: Record<string, string> }> = [];
+    let taken: Array<{ id: string; name: string; content: string; at: number; meta: Record<string, string> }> = [];
     // Only this session's messages; another session's messages stay for that session.
-    const mine = (h: { key: string; session?: string }) => (key === null || h.key === key) && (!h.session || h.session === this.session);
+    const mine = (h: { id: string; key: string; session?: string }) =>
+      (key === null || h.key === key) && (!id || h.id === id) && (!h.session || h.session === this.session);
     await updateState((s) => {
       const all = s.held ?? [];
       taken = all.filter(mine);
       s.held = all.filter((h) => !mine(h));
     });
     const peerish = taken.filter((h) => h.meta.kind === "peer" || h.meta.kind === "hook");
+    for (const h of taken as Array<{ id?: string }>) if (h.id) this.announced.delete(h.id);
     if (peerish.length) {
       // Peer text enters this turn now: guard the rest of it (it may have read files already).
       this.taintTurn(peerish[0]!.name, oneHookOf(peerish), sourceOfMeta(peerish[0]!.meta));
@@ -688,28 +761,29 @@ export class SessionApp extends PeerApp {
 
 const run = promisify(execFile);
 
-/** Startup self-check: Claude Code version, launch flags, interactive mode, organization policy. */
+/** peerlink loaded as a development channel (advanced mode) on Claude Code's command line. */
+const CHANNEL_FLAG = /--(dangerously-load-development-)?channels[= ][^\n]*peerlink/;
+
+/** The command line of the Claude Code process among the ancestors, or null. */
+async function claudeArgs(ancestors: number[]): Promise<string | null> {
+  if (process.platform === "win32") return null;
+  for (const pid of ancestors.slice(0, 6)) {
+    try {
+      const { stdout } = await run("ps", ["-o", "args=", "-p", String(pid)], { timeout: 2000 });
+      if (/(^|\/)claude(\s|$)|claude-code|@anthropic-ai/.test(stdout)) return stdout.trim();
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+/** Startup self-check: Claude Code version, non-interactive mode, and (channel mode only) organization policy. */
 export async function selfCheck(ancestors: number[], clientVersion: string | null): Promise<string[]> {
   const issues: string[] = [];
   if (clientVersion && compareVersions(clientVersion, MIN_CLAUDE) < 0) issues.push(`Claude Code ${clientVersion} is too old for peerlink. Run: claude update`);
-  let args: string | null = null;
-  if (process.platform !== "win32") {
-    for (const pid of ancestors.slice(0, 6)) {
-      try {
-        const { stdout } = await run("ps", ["-o", "args=", "-p", String(pid)], { timeout: 2000 });
-        if (/(^|\/)claude(\s|$)|claude-code|@anthropic-ai/.test(stdout)) {
-          args = stdout.trim();
-          break;
-        }
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-  if (args !== null) {
-    if (!/--(dangerously-load-development-)?channels[= ][^\n]*peerlink/.test(args)) issues.push("peerlink can send but not receive in this session. Start with: peerlink");
-    if (/\s(-p|--print)(\s|$)/.test(args)) issues.push("This Claude Code session is non-interactive (-p): channels do not deliver events here. Start an interactive session with: peerlink");
-  }
-  if (await orgBlocksChannels()) issues.push("Your organization's managed settings turn channels off. Ask an admin to enable channels (channelsEnabled: true).");
+  const args = await claudeArgs(ancestors);
+  if (args !== null && /\s(-p|--print)(\s|$)/.test(args)) issues.push("This session is non-interactive (-p), so peerlink cannot bring messages into it. Start an interactive session with: peerlink");
+  if (args !== null && CHANNEL_FLAG.test(args) && (await orgBlocksChannels())) issues.push("Your organization turns Claude Code channels off. Start peerlink without the channel option: peerlink");
   return issues;
 }

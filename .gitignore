@@ -44,3 +44,6 @@ NOTES*.md
 *.local.md
 private/
 peerlink-private/
+
+# Build output: the plugin copied into the npm package
+packages/peerlink/claude-plugin/

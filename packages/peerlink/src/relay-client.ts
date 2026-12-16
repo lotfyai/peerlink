@@ -264,12 +264,17 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
       let delay = this.backoff;
       if (code === CLOSE.SESSION_TAKEN) {
         delay = 30_000;
-        this.setState("offline", `session name "${this.session}" is in use by another live session (${reason}); retrying in 30 s. Set PEERLINK_NAME to a different name.`);
+        // The only SESSION_TAKEN today: this identity already has the most open sessions the relay allows.
+        this.setState("offline", "you already have 10 peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again in 30 seconds.");
+      } else if (code === CLOSE.DELETED) {
+        this.stopped = true;
+        this.setState("stopped", "this peerlink identity was deleted from this computer (peerlink uninstall). To use peerlink again, run: npx peerlink-cli setup");
+        return;
       } else if (code === CLOSE.AUTH_FAILED) {
-        this.setState("offline", "relay refused the login; registering again");
+        this.setState("offline", "the peerlink server did not accept this device's login, so peerlink is signing up again.");
         void this.opts.onAuthFailed?.().catch(() => {});
       } else {
-        this.setState("offline", `disconnected (${code}${reason ? ` ${reason}` : ""}); reconnecting`);
+        this.setState("offline", `the connection to the peerlink server dropped (${code}${reason ? ` ${reason}` : ""}); peerlink reconnects by itself.`);
       }
       // Exponential backoff 1 s, 2 s, 4 s ... 30 s, plus jitter.
       this.backoff = Math.min(this.backoff * 2, 30_000);
@@ -277,7 +282,9 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     });
 
     ws.on("error", (err) => {
-      this.lastError = err.message;
+      this.lastError = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|fetch failed/i.test(err.message)
+        ? `the peerlink server cannot be reached (${new URL(this.base).host}). Check the internet connection; peerlink keeps trying.`
+        : `the connection to the peerlink server failed (${err.message}); peerlink keeps trying.`;
     });
   }
 
@@ -313,7 +320,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     await new Promise<void>((resolve, reject) => {
       const t = setTimeout(() => {
         this.off("state", on);
-        reject(new RelayCallError(0, "offline", `not connected to the relay${this.lastError ? `: ${this.lastError}` : ""}`));
+        reject(new RelayCallError(0, "offline", this.lastError ?? "it is still connecting to the peerlink server. Try again in a few seconds."));
       }, timeoutMs);
       const on = (s: ConnState) => {
         if (s === "online") {

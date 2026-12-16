@@ -34,6 +34,8 @@ export interface HookSignal {
   then?: string;
   /** UserPromptSubmit / Turn: the hook found a peer or webhook message in this turn. */
   tainted?: boolean;
+  /** UserPromptSubmit: the prompt carries lines from peerlink's monitor. */
+  monitor?: boolean;
   /** Who that message came from. */
   from?: string;
   /** Who the messages of this turn came from (contact codes, hook names), for the approval level. */

@@ -1,0 +1,276 @@
+// Where peerlink lives on this computer, and how it gets in and out of the coding agents.
+//
+// `setup` copies this package to ~/.peerlink/app/<version>/ and runs everything from there (no npx at
+// each session start). For Claude Code it does NOT install a plugin into Claude Code's settings: the
+// `peerlink` command starts `claude --plugin-dir <app>/claude-plugin --settings <app>/claude-settings.json`,
+// so only sessions started with `peerlink` load it. Other sessions get no helper, no hooks and no
+// connection. `uninstall` removes every file, the keychain item and the identity at the server.
+import { execFile } from "node:child_process";
+import { existsSync, promises as fs } from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { ensureHome, peerlinkHome, writeFileAtomic } from "./fsutil.ts";
+
+const run = promisify(execFile);
+
+export interface AgentInfo {
+  id: "claude-code" | "opencode" | "gemini" | "codex";
+  name: string;
+  version: string | null;
+  /** peerlink can connect it. */
+  supported: boolean;
+  /** One plain line: what works there. */
+  works: string;
+}
+
+export const AGENT_LINES: Record<AgentInfo["id"], string> = {
+  "claude-code": "a new message wakes your session",
+  opencode: "a new message wakes your session",
+  gemini: "a new message waits for your next prompt",
+  codex: "not supported yet",
+};
+
+const bin = (envName: string, fallback: string) => process.env[envName] || fallback;
+export const claudeBin = () => bin("PEERLINK_CLAUDE_BIN", "claude");
+export const opencodeBin = () => bin("PEERLINK_OPENCODE_BIN", "opencode");
+export const geminiBin = () => bin("PEERLINK_GEMINI_BIN", "gemini");
+export const codexBin = () => bin("PEERLINK_CODEX_BIN", "codex");
+
+async function versionOf(cmd: string): Promise<string | null> {
+  try {
+    const { stdout } = await run(cmd, ["--version"], { timeout: 20000 });
+    return /(\d+\.\d+\.\d+)/.exec(stdout)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Which coding agents are installed (in parallel). */
+export async function detectAgents(): Promise<AgentInfo[]> {
+  const [c, o, g, x] = await Promise.all([versionOf(claudeBin()), versionOf(opencodeBin()), versionOf(geminiBin()), versionOf(codexBin())]);
+  return [
+    { id: "claude-code", name: "Claude Code", version: c, supported: true, works: AGENT_LINES["claude-code"] },
+    { id: "opencode", name: "OpenCode", version: o, supported: true, works: AGENT_LINES.opencode },
+    { id: "gemini", name: "Gemini CLI", version: g, supported: true, works: AGENT_LINES.gemini },
+    { id: "codex", name: "Codex", version: x, supported: false, works: AGENT_LINES.codex },
+  ];
+}
+
+/** The npm package folder (dist/, claude-plugin/, gemini files). */
+export function packageRoot(): string {
+  // dist/cli.js -> the package; src/*.ts (tests) -> the package too.
+  const here = path.dirname(new URL(import.meta.url).pathname);
+  return path.resolve(here, "..");
+}
+
+export const appsDir = (): string => path.join(peerlinkHome(), "app");
+export const appDir = (version: string): string => path.join(appsDir(), version);
+const recordPath = (): string => path.join(peerlinkHome(), "install.json");
+
+export interface InstallRecord {
+  v: 1;
+  version: string;
+  app: string;
+  launcher: string | null;
+  agents: string[];
+  opencode_command?: string | null;
+}
+
+export async function readRecord(): Promise<InstallRecord | null> {
+  try {
+    return JSON.parse(await fs.readFile(recordPath(), "utf8")) as InstallRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeRecord(r: InstallRecord): Promise<void> {
+  await writeFileAtomic(recordPath(), `${JSON.stringify(r, null, 2)}\n`);
+}
+
+/** Low-risk peerlink tools that sessions started with `peerlink` may use without a permission question. */
+export const SAFE_TOOLS = [
+  "command", "my_code", "list_contacts", "find_contact", "rename_contact", "list_sessions", "create_invite", "accept_invite", "send_message",
+  "reply", "confirm_send", "get_status", "message_status", "list_hooks", "list_requests", "read_held", "doctor", "check_github",
+];
+export const allowRules = (prefix = "mcp__plugin_peerlink_peerlink__") => SAFE_TOOLS.map((t) => `${prefix}${t}`);
+
+/** Copy one installed npm dependency (and its platform package) into the app's node_modules. */
+async function copyDependency(name: string, from: string, toNodeModules: string): Promise<void> {
+  const req = createRequire(path.join(from, "package.json"));
+  let pkgJson: string;
+  try {
+    pkgJson = req.resolve(`${name}/package.json`);
+  } catch {
+    return; // optional: not installed here (the encrypted key file still works)
+  }
+  const dir = path.dirname(pkgJson);
+  await fs.cp(dir, path.join(toNodeModules, name), { recursive: true, dereference: true, force: true });
+  const meta = JSON.parse(await fs.readFile(pkgJson, "utf8")) as { optionalDependencies?: Record<string, string> };
+  for (const dep of Object.keys(meta.optionalDependencies ?? {})) {
+    try {
+      const p = createRequire(pkgJson).resolve(`${dep}/package.json`);
+      await fs.cp(path.dirname(p), path.join(toNodeModules, dep), { recursive: true, dereference: true, force: true });
+    } catch {
+      /* another platform */
+    }
+  }
+}
+
+/**
+ * Copy this package into ~/.peerlink/app/<version>/ and write the files that need absolute paths:
+ * the Claude Code plugin's MCP server, hooks and monitor (this Node.js), and the session settings.
+ */
+export async function installApp(version: string): Promise<string> {
+  await ensureHome();
+  const src = packageRoot();
+  const dst = appDir(version);
+  const tmp = `${dst}.tmp-${process.pid}`;
+  await fs.rm(tmp, { recursive: true, force: true });
+  await fs.mkdir(tmp, { recursive: true });
+  for (const p of ["dist", "claude-plugin", "hooks", "commands", "package.json", "gemini-extension.json", "GEMINI.md", "LICENSE"]) {
+    if (existsSync(path.join(src, p))) await fs.cp(path.join(src, p), path.join(tmp, p), { recursive: true, dereference: true });
+  }
+  await copyDependency("@napi-rs/keyring", src, path.join(tmp, "node_modules"));
+  const node = process.execPath;
+  const cli = path.join(dst, "dist", "cli.js");
+  const plugin = path.join(tmp, "claude-plugin");
+  if (existsSync(plugin)) {
+    await fs.writeFile(path.join(plugin, ".mcp.json"), `${JSON.stringify({ mcpServers: { peerlink: { command: node, args: [cli, "serve"] } } }, null, 2)}\n`);
+    // Hooks and the monitor run with this Node.js, not whatever `node` a session's PATH has.
+    const hooksFile = path.join(plugin, "hooks", "hooks.json");
+    const hooks = JSON.parse(await fs.readFile(hooksFile, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
+    for (const list of Object.values(hooks.hooks)) for (const m of list) for (const h of m.hooks) if (h.command === "node") h.command = node;
+    await fs.writeFile(hooksFile, `${JSON.stringify(hooks, null, 2)}\n`);
+    const manifestFile = path.join(plugin, ".claude-plugin", "plugin.json");
+    const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as { experimental?: { monitors?: Array<{ command: string }> } };
+    const sh = (v: string) => `'${v.replace(/'/g, "'\\''")}'`;
+    for (const m of manifest.experimental?.monitors ?? []) m.command = m.command.replace(/^node /, `${sh(node)} `);
+    await fs.writeFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+    await fs.writeFile(path.join(tmp, "claude-settings.json"), `${JSON.stringify({ permissions: { allow: allowRules() } }, null, 2)}\n`);
+  }
+  // The Gemini CLI extension (this folder) runs this copy too.
+  const gx = path.join(tmp, "gemini-extension.json");
+  if (existsSync(gx)) {
+    const g = JSON.parse(await fs.readFile(gx, "utf8")) as { mcpServers?: Record<string, { command: string; args: string[] }> };
+    if (g.mcpServers?.peerlink) g.mcpServers.peerlink = { ...g.mcpServers.peerlink, command: node, args: [cli, "serve"] };
+    await fs.writeFile(gx, `${JSON.stringify(g, null, 2)}\n`);
+  }
+  await fs.rm(dst, { recursive: true, force: true });
+  await fs.rename(tmp, dst);
+  // Older versions are no longer used.
+  for (const d of await fs.readdir(appsDir()).catch(() => [] as string[])) {
+    if (d !== version) await fs.rm(path.join(appsDir(), d), { recursive: true, force: true });
+  }
+  return dst;
+}
+
+const onPath = (dir: string): boolean => (process.env.PATH ?? "").split(path.delimiter).some((p) => p && path.resolve(p) === path.resolve(dir));
+
+async function writable(dir: string): Promise<boolean> {
+  try {
+    await fs.access(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Where the `peerlink` command goes: PEERLINK_BIN_DIR; else ~/.local/bin when it is on PATH; else the
+ * folder of this Node.js when it is on PATH and writable (nvm, Homebrew: `peerlink` works at once);
+ * else ~/.local/bin (the last screen then shows the full path).
+ */
+export async function launcherDir(): Promise<string> {
+  if (process.env.PEERLINK_BIN_DIR) return process.env.PEERLINK_BIN_DIR;
+  const local = path.join(os.homedir(), ".local", "bin");
+  if (onPath(local)) return local;
+  const nodeDir = path.dirname(process.execPath);
+  if (onPath(nodeDir) && (await writable(nodeDir))) return nodeDir;
+  return local;
+}
+
+export const launcherOnPath = (file: string): boolean => onPath(path.dirname(file));
+
+const CLI_COMMANDS = ["setup", "doctor", "status", "invite", "level", "uninstall", "backup", "restore", "whoami", "stats", "version", "help", "--help", "-h", "init", "serve", "status-line"];
+
+export function launcherScript(app: string): string {
+  const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+  const home = process.env.PEERLINK_HOME ? `export PEERLINK_HOME=${q(process.env.PEERLINK_HOME)}\n` : "";
+  return `#!/bin/sh
+# peerlink: start Claude Code with peerlink (installed by "peerlink setup").
+# "peerlink" starts Claude Code with peerlink loaded for that session only; extra arguments go to claude.
+# "peerlink <${CLI_COMMANDS.slice(0, 6).join("|")}|...>" runs the peerlink command line.
+${home}export PEERLINK_LAUNCHER=1
+APP=${q(app)}
+case "$1" in
+  ${CLI_COMMANDS.join("|")}) exec ${q(process.execPath)} "$APP/dist/cli.js" "$@" ;;
+esac
+exec ${q(claudeBin())} --plugin-dir "$APP/claude-plugin" --settings "$APP/claude-settings.json" "$@"
+`;
+}
+
+export async function installLauncher(app: string): Promise<string> {
+  const dir = await launcherDir();
+  await fs.mkdir(dir, { recursive: true });
+  if (process.platform === "win32") {
+    const file = path.join(dir, "peerlink.cmd");
+    await fs.writeFile(
+      file,
+      `@echo off\r\nset PEERLINK_LAUNCHER=1\r\nfor %%c in (${CLI_COMMANDS.filter((c) => !c.startsWith("-")).join(" ")}) do if /I "%1"=="%%c" ("${process.execPath}" "${app}\\dist\\cli.js" %* & exit /b)\r\n${claudeBin()} --plugin-dir "${app}\\claude-plugin" --settings "${app}\\claude-settings.json" %*\r\n`,
+    );
+    return file;
+  }
+  const file = path.join(dir, "peerlink");
+  await fs.writeFile(file, launcherScript(app), { mode: 0o755 });
+  await fs.chmod(file, 0o755);
+  return file;
+}
+
+/** Claude Code's settings file (CLAUDE_CONFIG_DIR when set). */
+export const claudeSettingsPath = (): string =>
+  process.env.PEERLINK_CLAUDE_SETTINGS || path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "settings.json");
+
+/**
+ * peerlink 0.1.0 installed a plugin into Claude Code and allow rules into its settings. Remove both
+ * (only peerlink's own entries; inside CLAUDE_CONFIG_DIR when set). Best effort.
+ */
+export async function removeOldClaudePlugin(): Promise<boolean> {
+  let changed = false;
+  try {
+    const { stdout } = await run(claudeBin(), ["plugin", "list"], { timeout: 30000 });
+    if (/peerlink@peerlink/.test(stdout)) {
+      await run(claudeBin(), ["plugin", "uninstall", "peerlink@peerlink"], { timeout: 60000 }).catch(() => {});
+      await run(claudeBin(), ["plugin", "marketplace", "remove", "peerlink"], { timeout: 60000 }).catch(() => {});
+      changed = true;
+    }
+  } catch {
+    /* no claude, or no plugin list: nothing to remove */
+  }
+  const file = claudeSettingsPath();
+  try {
+    const settings = JSON.parse(await fs.readFile(file, "utf8")) as { permissions?: { allow?: string[] } };
+    const allow = settings.permissions?.allow;
+    if (Array.isArray(allow) && allow.some((r) => r.startsWith("mcp__plugin_peerlink_peerlink__"))) {
+      settings.permissions!.allow = allow.filter((r) => !r.startsWith("mcp__plugin_peerlink_peerlink__"));
+      await writeFileAtomic(file, `${JSON.stringify(settings, null, 2)}\n`);
+      changed = true;
+    }
+  } catch {
+    /* no settings file */
+  }
+  return changed;
+}
+
+/** OpenCode: the peerlink plugin, plus a /peerlink command file in OpenCode's user commands. */
+export const opencodeCommandPath = (): string =>
+  path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "opencode", "commands", "peerlink.md");
+
+export const OPENCODE_COMMAND = `---
+description: "peerlink: /peerlink <name> invites or messages a contact; /peerlink <name> <message> sends; /peerlink status; /peerlink accept <link>"
+---
+Call the peerlink command tool with args set to exactly: $ARGUMENTS
+Show its "say" text to the user exactly as it is. If it returns "ask", ask the user that question. If it returns status "needs_confirmation", show the recipient and the first lines, ask "Send it?", and call confirm_send only after the user says yes.
+`;

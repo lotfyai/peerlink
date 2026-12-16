@@ -61,6 +61,10 @@ export class Directory extends DurableObject<Env> {
     return r;
   }
 
+  deleteInvitesOf(code: string): void {
+    this.sql.exec("DELETE FROM invites WHERE code = ?", code);
+  }
+
   deleteInvite(hash: string): void {
     this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
   }

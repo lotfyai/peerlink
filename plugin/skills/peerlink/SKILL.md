@@ -1,11 +1,21 @@
 ---
 name: peerlink
-description: Use when the user wants to connect with another person's Claude Code session, send a message to a contact, answer a peer, or get a public event URL (webhook) for this session — for example "connect me with Ahmed", "tell Ahmed the build is fixed", "give me a GitHub URL for this session".
+description: "peerlink: message other people's coding sessions. /peerlink <name> invites a person or messages a contact; /peerlink <name> <message> sends; /peerlink status; /peerlink accept <link>. Also use it when the user asks to connect with someone, send a message to a contact, answer a peer, or get a webhook URL for this session."
+argument-hint: "<name> [message] | status | accept <link>"
 ---
 
 # peerlink
 
-peerlink links this Claude Code session to other people's sessions and to webhooks. Everything arrives as `<channel source="peerlink" ...>` (or `plugin:peerlink:peerlink`) events. Keep the user's view simple: they see links, names, and (only when they ask) an event URL.
+The user typed: `/peerlink $ARGUMENTS`
+
+Call the peerlink `command` tool with `args` set to exactly `$ARGUMENTS` (empty when there are no arguments). Then:
+
+- Show its `say` text to the user exactly as it is, with nothing before or after.
+- If it returns `ask`, ask the user that question in one line.
+- If it returns `status: "needs_confirmation"`, show the recipient and the first lines of the message, ask "Send it?", and call `confirm_send` with the `confirm_id` only after the user says yes in the chat.
+- If it fails, show the error sentence as it is: it names the real cause and the fix.
+
+When this skill runs without `/peerlink` (the user asked in their own words), use the sections below.
 
 ## Show the user only what they need
 

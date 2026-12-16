@@ -191,10 +191,49 @@ export function fromPeerOrHook(tag) {
   return !(kinds.length === 1 && kinds[0] === "system");
 }
 
-/** The prompt has text besides channel tags: the user typed something (or a scheduled task fired). */
+/** The description of peerlink's plugin monitor (plugin.json); Claude Code puts it in the turn's prompt. */
+export const MONITOR_SUMMARY = 'Monitor event: "peerlink messages"';
+const MONITOR_LINE = {
+  peer: /^peerlink: new message from (.{1,80}) \(id ([0-9A-Za-z]{10,40})\)$/,
+  hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})" \(id ([0-9A-Za-z]{10,40})\)$/,
+};
+
+/**
+ * Lines from peerlink's monitor in a prompt that Claude Code started for a monitor event
+ * (`<task-notification>` with our monitor's summary). Same shape as channelTags. A line that is
+ * not one of the known forms counts as a peer message from an unknown sender (guarded).
+ */
+export function monitorTags(prompt) {
+  const out = [];
+  if (typeof prompt !== "string") return out;
+  for (const m of prompt.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+    const body = m[1];
+    if (!body.includes(`<summary>${MONITOR_SUMMARY}</summary>`)) continue;
+    for (const e of body.matchAll(/<event>([\s\S]*?)<\/event>/g)) {
+      for (const raw of e[1].split("\n")) {
+        const line = raw.trim();
+        if (!line) continue;
+        let x;
+        if ((x = MONITOR_LINE.peer.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
+        else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
+        else if (line.startsWith("peerlink: ")) out.push({ kind: "system", kinds: ["system"], monitor: true });
+        else out.push({ kind: "peer", kinds: ["peer"], monitor: true });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The prompt has text besides channel tags and task notifications: the user typed something (or a
+ * scheduled task fired). A turn that Claude Code started for a monitor or background task is not typed.
+ */
 export function userTyped(prompt) {
   if (typeof prompt !== "string") return false;
-  return prompt.replace(/<channel\b[^>]*>[\s\S]*?<\/channel>/g, "").trim().length > 0;
+  return prompt
+    .replace(/<channel\b[^>]*>[\s\S]*?<\/channel>/g, "")
+    .replace(/<task-notification>[\s\S]*?<\/task-notification>/g, "")
+    .trim().length > 0;
 }
 
 /** Was Claude Code started with peerlink enabled as a channel? (reads its own command line) */
