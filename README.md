@@ -55,6 +55,16 @@ You need Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (s
 
 `/peerlink status` shows this session, who can reach it, the sessions shared with you, and your last messages with their state. Natural language works too ("tell Sara the tests pass").
 
+5. Wake a session from any API:
+
+   ```
+   /peerlink webhook deploy
+   ```
+
+   You get a URL, a signing secret, and a test command that sends one signed event. When an event arrives, the session wakes up and tells you what happened. In a turn that a webhook event starts, the agent cannot run shell commands unless you allowed exact commands for that webhook.
+
+`/peerlink` alone shows every command. To remove peerlink, run `peerlink uninstall` in a terminal.
+
 ### Sessions are private
 
 A contact is trust between two people. It gives **no** access to any session. Each session is private until its owner shares it:
