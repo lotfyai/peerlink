@@ -47,7 +47,7 @@ describe("invite links", () => {
 
     // The inviter learns in one sentence, and saves the contact under the name it chose ("Ahmed").
     const note = await mo.p.waitEvent((e) => e.meta.event === "invite_accepted");
-    expect(note.content).toBe(`Ahmed (${ahmed.code}) accepted your invite. To send a message, type: message ahmed: <text>`);
+    expect(note.content).toBe(`Ahmed (${ahmed.code}) accepted your invite. To send Ahmed a message, type: message ahmed: <text>`);
 
     const c1 = (await mo.p.call("list_contacts")).data;
     const c2 = (await ahmed.p.call("list_contacts")).data;

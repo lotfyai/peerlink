@@ -45,6 +45,8 @@ const run = promisify(execFile);
 function runAnswering(bin: string, args: string[], answer: string, timeout: number): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const c = execFile(bin, args, { timeout }, (err, stdout, stderr) => (err ? reject(Object.assign(err, { stdout, stderr })) : resolve({ stdout, stderr })));
+    // A program that exits before it reads the answer closes the pipe: that is not an error here.
+    c.stdin?.on("error", () => {});
     c.stdin?.end(answer);
   });
 }
