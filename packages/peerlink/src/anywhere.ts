@@ -148,9 +148,9 @@ async function typedByPerson(input: Record<string, unknown>): Promise<boolean> {
 async function seenRecently(session: string, words: string): Promise<boolean> {
   // Only a hash and a time: never the words (an invite link must not land in a file).
   const key = sha(`${session}\0${words}`);
-  let prev: { key?: unknown; at?: unknown } | null = null;
+  let prev = null as { key?: unknown; at?: unknown } | null;
   try {
-    prev = JSON.parse(await fs.readFile(lastFile(), "utf8")) as typeof prev;
+    prev = JSON.parse(await fs.readFile(lastFile(), "utf8")) as { key?: unknown; at?: unknown };
   } catch {
     /* first run */
   }
@@ -626,7 +626,7 @@ export async function anywhereForSetup(agents: string[], opts: { tty: boolean; f
     }
   } else if (!opts.flag) {
     if (!before) return { installed: false, line: null };
-    want = [...(before.claude ? ["claude-code"] : []), ...(before.codex ? ["codex"] : [])];
+    want = [...(before.claude ? (["claude-code"] as const) : []), ...(before.codex ? (["codex"] as const) : [])];
   }
   const app = (await readRecord())?.app;
   if (!app) return { installed: false, line: null };
