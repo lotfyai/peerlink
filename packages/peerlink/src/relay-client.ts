@@ -265,7 +265,8 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
       if (code === CLOSE.SESSION_TAKEN) {
         delay = 30_000;
         // The only SESSION_TAKEN today: this identity already has the most open sessions the relay allows.
-        this.setState("offline", "you already have 10 peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again in 30 seconds.");
+        const max = /\((\d+)\)/.exec(reason)?.[1] ?? "10";
+        this.setState("offline", `you already have ${max} peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again in 30 seconds.`);
       } else if (code === CLOSE.DELETED) {
         this.stopped = true;
         this.setState("stopped", "this peerlink identity was deleted from this computer (peerlink uninstall). To use peerlink again, run: npx peerlink-cli setup");

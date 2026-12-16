@@ -11,6 +11,8 @@ export interface Limits {
   hookSummaryBytes: number;
   /** Proof-of-work bits for a NEW code (about 1 s on a laptop at 20). */
   powBits: number;
+  /** Open sessions (WebSocket logins) of one person at the same time. */
+  maxSessions: number;
   newCodesPerIpDay: number;
   requestsPerRecipientDay: number;
   requestsPerSenderDay: number;
@@ -46,6 +48,7 @@ export const DEFAULT_LIMITS: Limits = {
   maxHookBodyBytes: 1024 * 1024,
   hookSummaryBytes: 8 * 1024,
   powBits: 20,
+  maxSessions: 10,
   newCodesPerIpDay: 5,
   requestsPerRecipientDay: 20,
   requestsPerSenderDay: 5,

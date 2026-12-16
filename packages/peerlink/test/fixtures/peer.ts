@@ -130,7 +130,7 @@ export class Peer {
   }
 }
 
-export async function startPeer(home: string, session: string, extraEnv: Record<string, string> = {}): Promise<Peer> {
+export async function startPeer(home: string, session: string, extraEnv: Record<string, string> = {}, opts: { waitOnline?: boolean } = {}): Promise<Peer> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [CLI, "serve"],
@@ -147,6 +147,6 @@ export async function startPeer(home: string, session: string, extraEnv: Record<
     peer.events.push({ content: n.params.content, meta: n.params.meta ?? {} });
   });
   await client.connect(transport);
-  await peer.waitOnline();
+  if (opts.waitOnline !== false) await peer.waitOnline();
   return peer;
 }

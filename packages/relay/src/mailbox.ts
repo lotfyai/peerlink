@@ -102,7 +102,6 @@ export interface DeliverOpts {
   fromSession?: string | null;
 }
 
-const MAX_SESSIONS = 10;
 const MAX_INVITE_HOURS = 24 * 7;
 
 /** Ops a client may run through POST /op with a signed request (no WebSocket needed). */
@@ -345,7 +344,7 @@ export class MailboxBase extends DurableObject<Env> {
   /**
    * Sockets that never log in must not lock the owner out (anyone can open them: the code is
    * public). Close those past the login deadline, and keep at most maxPendingLogins waiting: the
-   * oldest goes first. Logged-in sessions are limited separately (MAX_SESSIONS, at login).
+   * oldest goes first. Logged-in sessions are limited separately (limits.maxSessions, at login).
    */
   private dropStaleLogins(): void {
     const now = Date.now();
@@ -501,7 +500,7 @@ export class MailboxBase extends DurableObject<Env> {
         /* already closed */
       }
     }
-    if (this.sockets().length >= MAX_SESSIONS) return ws.close(CLOSE.SESSION_TAKEN, "too many sessions");
+    if (this.sockets().length >= this.limits.maxSessions) return ws.close(CLOSE.SESSION_TAKEN, `too many sessions (${this.limits.maxSessions})`);
     att.state = "ok";
     att.at = Date.now();
     att.nonce = "";
