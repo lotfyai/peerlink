@@ -82,7 +82,7 @@ export class FileKeyStore implements KeyStore {
   }
   private params(): { ops?: number; mem?: number } {
     // Tests only: a cheap KDF so many short-lived helpers start fast.
-    return process.env.PEERLINK_TEST_FAST_KDF === "1" ? { ops: 1, mem: 8 * 1024 * 1024 } : {};
+    return process.env.VITEST && process.env.PEERLINK_TEST_FAST_KDF === "1" ? { ops: 1, mem: 8 * 1024 * 1024 } : {};
   }
   async load(): Promise<Secrets | null> {
     await sodiumReady();

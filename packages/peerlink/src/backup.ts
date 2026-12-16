@@ -28,7 +28,7 @@ export async function backup(file: string, passphrase: string): Promise<string> 
   const id = await loadIdentity();
   if (!id) throw new Error("No identity to back up yet.");
   const body: BackupBody = { identity: id.file, secrets: id.secrets, contacts: await readJson(homeFile("contacts.json")) };
-  const fast = process.env.PEERLINK_TEST_FAST_KDF === "1" ? { ops: 1, mem: 8 * 1024 * 1024 } : {};
+  const fast = process.env.VITEST && process.env.PEERLINK_TEST_FAST_KDF === "1" ? { ops: 1, mem: 8 * 1024 * 1024 } : {};
   const { key, params } = pwhashKey(passphrase, fast);
   const out: BackupFile = {
     kind: "peerlink-backup",

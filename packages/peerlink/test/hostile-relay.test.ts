@@ -167,4 +167,27 @@ describe("a relay that lies", () => {
     for (const bad of ["@evil.example/f/x/y", "//evil.example/f/x/y", "/f/x/../../steal", "https://evil.example/f/x/y", "/f/x/y?x=1", 42])
       expect(() => sameOrigin("https://relay.peerlink-cli.com", bad), String(bad)).toThrow();
   });
+
+  it("saving a contact again keeps a key-change block; only an invite (link checked) clears it", async () => {
+    const { updateContacts, loadContacts } = await import("../src/store.ts");
+    const c = { name: "Kay", code: "pl-KAYK-AYKA", relay: "https://relay.test", sign_pk: "c2lnbg==", box_pk: "Ym94", added_at: 1, key_confirm: { since: Date.now(), kind: "rotated" } };
+    await updateContacts((list) => void list.push(c as never));
+    await app.storeContact({ name: "Kay", code: c.code, relay: c.relay, sign_pk: c.sign_pk, box_pk: c.box_pk, verified: "invite" });
+    expect((await loadContacts()).find((x) => x.code === c.code)?.key_confirm).toBeTruthy();
+    await app.storeContact({ name: "Kay", code: c.code, relay: c.relay, sign_pk: c.sign_pk, box_pk: c.box_pk, verified: "invite" }, { linkChecked: true });
+    expect((await loadContacts()).find((x) => x.code === c.code)?.key_confirm).toBeFalsy();
+  });
+
+  it("a reply reaches a session that is not shared only for 24 hours after my message", async () => {
+    const { updateState } = await import("../src/store.ts");
+    const c = { name: "Rae", code: "pl-RAER-AERA" };
+    const recent = ulid();
+    const old = ulid();
+    await updateState((s) => {
+      s.outgoing = [...(s.outgoing ?? []), { id: recent, to: c.code, name: "Rae", relay: "https://relay.test", from: "main", sent_at: Date.now() - 3_600_000 } as never, { id: old, to: c.code, name: "Rae", relay: "https://relay.test", from: "main", sent_at: Date.now() - 25 * 3_600_000 } as never];
+    });
+    const env = { session: "main" } as never;
+    expect(await app.mayReachThisSession(c, env, { reply_to: recent })).toBe(true);
+    expect(await app.mayReachThisSession(c, env, { reply_to: old })).toBe(false);
+  });
 });

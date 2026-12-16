@@ -366,4 +366,16 @@ describe("broken setups print exactly one sentence with the real cause and the f
     });
     expect(out.trim()).toBe("my-own-line · peerlink: shared with Ali");
   });
+
+  it("uninstall when the keys cannot be read: removes nothing and says why; --local removes this computer's part", async () => {
+    const env = envFor("unk", { PEERLINK_KEYSTORE: "file", PEERLINK_PASSPHRASE: "right-passphrase-123" });
+    await cli(["setup", "--agent", "claude", "--relay", relay.url, "--name", "Unk"], env);
+    const wrong = { ...env, PEERLINK_PASSPHRASE: "wrong-passphrase-456" };
+    const r = await cli(["uninstall", "--yes"], wrong);
+    expect(r.out).toContain("cannot delete your account from the server. Nothing was removed.");
+    expect(existsSync(path.join(env.PEERLINK_HOME, "identity.json"))).toBe(true);
+    const local = await cli(["uninstall", "--yes", "--local"], wrong);
+    expect(local.code).toBe(0);
+    expect(existsSync(path.join(env.PEERLINK_HOME, "identity.json"))).toBe(false);
+  });
 });

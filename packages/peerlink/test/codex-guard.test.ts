@@ -35,4 +35,12 @@ describe("the Codex guard fails closed", () => {
     expect(r.status).toBe(0);
     expect(r.stdout.trim()).toBe("");
   });
+
+  it("test switches work only inside the test runner (a user's environment cannot weaken the guard)", () => {
+    const ok = JSON.stringify({ session_id: "s", tool_name: "Bash", tool_input: { command: "ls" }, cwd: os.tmpdir() });
+    const inTests = run(ok, { PEERLINK_TEST_GUARD_THROW: "1" });
+    expect(inTests.stdout).toContain('"permissionDecision":"deny"');
+    const outside = run(ok, { PEERLINK_TEST_GUARD_THROW: "1", VITEST: "" });
+    expect(outside.stdout).toBe("");
+  });
 });

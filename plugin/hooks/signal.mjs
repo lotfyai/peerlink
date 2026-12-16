@@ -33,6 +33,7 @@ async function main() {
       // no model turn; its answer is shown to the user and the prompt goes no further. The helper
       // checks the form first and answers handled:false when it is not exact (then the model handles it).
       if (!isCodexHook() && helper && typeof input.prompt === "string" && FAST.test(input.prompt.trim()) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
+        // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         const r = await request(helper, { event: "RunCommand", args: input.prompt.trim() }, 20000, "timeout");
         if (r === "timeout") {
           out({ decision: "block", reason: "peerlink is still working on this. In a moment, type: peerlink status" });

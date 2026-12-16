@@ -561,8 +561,9 @@ export function decidePatch(input, from, cwd, turn) {
 
 async function main() {
   // Tests only: make the guard slow or make it fail, to prove the fail-closed paths.
-  if (process.env.PEERLINK_TEST_GUARD_SLOW_MS) await new Promise((r) => setTimeout(r, Number(process.env.PEERLINK_TEST_GUARD_SLOW_MS)));
-  if (process.env.PEERLINK_TEST_GUARD_THROW === "1") throw new Error("test failure");
+  // Only inside the test runner (VITEST): a user's environment must never weaken the guard.
+  if (process.env.VITEST && process.env.PEERLINK_TEST_GUARD_SLOW_MS) await new Promise((r) => setTimeout(r, Number(process.env.PEERLINK_TEST_GUARD_SLOW_MS)));
+  if (process.env.VITEST && process.env.PEERLINK_TEST_GUARD_THROW === "1") throw new Error("test failure");
   let taint = readTaint();
   let input;
   if (!taint) {

@@ -166,7 +166,7 @@ export async function runUninstall(args: string[]): Promise<void> {
     line();
   }
   await sodiumReady();
-  const r = await uninstall();
+  const r = await uninstall({ localOnly: args.includes("--local") });
   if (tty) {
     for (const l of r.lines) line(`${red("✗")} ${l}`);
     line();

@@ -332,6 +332,11 @@ export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]
     else checks.push({ name: `${AGENT_NAMES[a]} ${v}`, ok: compareVersions(v, min) >= 0, fix: `${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${min} or newer). Update it, then run peerlink again.` });
   }
   if (agents.includes("codex")) checks.push({ name: "Codex trusts peerlink's hooks", ok: codexHooksTrusted(), fix: CODEX_TRUST_FIX });
+  if (agents.includes("claude-code")) {
+    // The old marketplace plugin next to the launcher: two peerlink copies (two helpers, double hooks) in one session.
+    const listed = await run(claudeBin(), ["plugin", "list"], { timeout: 15000 }).then((r) => r.stdout, () => "");
+    checks.push({ name: "Only one peerlink copy in Claude Code", ok: !/peerlink@peerlink/.test(listed), fix: "Remove the old peerlink plugin: claude plugin uninstall peerlink@peerlink" });
+  }
   checks.push(...(await identityChecks()));
   const app = rec?.app ?? appDir(VERSION);
   checks.push({ name: "peerlink installed", ok: existsSync(path.join(app, "dist", "cli.js")), fix: `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });
@@ -372,14 +377,24 @@ async function identityChecks(): Promise<Check[]> {
 }
 
 /** Remove peerlink: the identity at the server, the keys, the agent configs, the command and ~/.peerlink. */
-export async function uninstall(): Promise<{ ok: boolean; lines: string[] }> {
+export async function uninstall(opts: { localOnly?: boolean } = {}): Promise<{ ok: boolean; lines: string[] }> {
   const lines: string[] = [];
   const rec = await readRecord();
   let id = null;
   try {
     id = await loadIdentity();
-  } catch {
-    /* keys already gone: remove the rest */
+  } catch (e) {
+    // The identity exists but its keys cannot be read (a sandbox, a locked keychain, a wrong passphrase):
+    // then the server account cannot be deleted. Say so and remove nothing, so a later run can finish it,
+    // unless the keys are really gone (then there is nothing to delete on the server either).
+    if (!opts.localOnly) {
+      return {
+        ok: false,
+        lines: [
+          `peerlink could not read its keys, so it cannot delete your account from the server. Nothing was removed. Run peerlink uninstall again in a normal terminal. If your keys are really gone, run: peerlink uninstall --yes --local (removes only this computer's part; the server account stays). (${(e as Error).message.split(".")[0]}.)`,
+        ],
+      };
+    }
   }
   if (id?.relay) {
     const host = new URL(id.relay).host;

@@ -859,7 +859,7 @@ export class PeerApp {
       throw new UserError(
         `This link names the code of your contact ${label(had)}, but with different keys, so peerlink did not connect and changed nothing. If ${had.name} made new keys, compare the safety number with ${had.name} by phone or in person.`,
       );
-    await this.storeContact({ name: contactName, code: r.code, relay, ...keys, verified: "invite", display_name: peerName(info.name, r.code) });
+    await this.storeContact({ name: contactName, code: r.code, relay, ...keys, verified: "invite", display_name: peerName(info.name, r.code) }, { linkChecked: true });
     await updateState((s) => {
       s.accepted_invites = [...(s.accepted_invites ?? []).filter((a) => a.h !== sha256hex(token)), { h: sha256hex(token), code: r.code }].slice(-50);
     });
@@ -917,7 +917,7 @@ export class PeerApp {
     } catch {
       return "Someone used your invite link, but the peerlink server address they gave is not valid, so peerlink did not connect them.";
     }
-    await this.storeContact({ name, code: String(d.code), relay: theirRelay, ...keys, verified: "invite", display_name: peerName(info.name, String(d.code)) });
+    await this.storeContact({ name, code: String(d.code), relay: theirRelay, ...keys, verified: "invite", display_name: peerName(info.name, String(d.code)) }, { linkChecked: true });
     // The session the invite was made in is shared with the new contact (both sides acted in it).
     let sharedHere = false;
     if (inv.endpoint && !this.openAccess) {
@@ -1288,7 +1288,8 @@ export class PeerApp {
 
   /** Tests that are about other features: every contact reaches every session (PEERLINK_TEST_OPEN_ACCESS=1). */
   protected get openAccess(): boolean {
-    return process.env.PEERLINK_TEST_OPEN_ACCESS === "1";
+    // Only inside the test runner: a user's environment (or a project's .envrc) must never open every session.
+    return Boolean(process.env.VITEST) && process.env.PEERLINK_TEST_OPEN_ACCESS === "1";
   }
 
   /** May this contact's message enter this session? Shared with them, or a reply to what this session sent them. */
@@ -1313,7 +1314,9 @@ export class PeerApp {
     if (ep?.shares.includes(c.code)) return true;
     if (typeof plain.reply_to === "string" && ULID_RE.test(plain.reply_to)) {
       const st = await loadState();
-      if ((st.outgoing ?? []).some((o) => o.id === plain.reply_to && o.to === c.code && o.from === this.session)) return true;
+      // A reply to a message this session sent them: only for 24 hours (not a lasting way into a session
+      // that is not shared with them).
+      if ((st.outgoing ?? []).some((o) => o.id === plain.reply_to && o.to === c.code && o.from === this.session && Date.now() - o.sent_at < 24 * 3_600_000)) return true;
     }
     return false;
   }
@@ -1466,15 +1469,19 @@ export class PeerApp {
     return { renamed: label({ name: clean, code: c.code }) };
   }
 
-  private async storeContact(c: Omit<Contact, "added_at">): Promise<Contact> {
+  private async storeContact(c: Omit<Contact, "added_at">, opts: { linkChecked?: boolean } = {}): Promise<Contact> {
     let saved!: Contact;
     await updateContacts((list) => {
       const existing = list.find((x) => x.code === c.code);
       if (existing) {
+        // A key-change block ends only when a new invite checked the keys through the link. Saving the
+        // contact again by code (or accepting their request) keeps it: the user must compare the safety number.
+        const keepBlock = !opts.linkChecked ? { key_mismatch: existing.key_mismatch, key_confirm: existing.key_confirm } : null;
         Object.assign(existing, c, { blocked: false });
-        // A new invite checked the keys through the link: any key-change block ends here.
         delete existing.key_mismatch;
         delete existing.key_confirm;
+        if (keepBlock?.key_mismatch) existing.key_mismatch = keepBlock.key_mismatch;
+        if (keepBlock?.key_confirm) existing.key_confirm = keepBlock.key_confirm;
         saved = existing;
       } else {
         saved = { ...c, added_at: Date.now() };
@@ -1960,7 +1967,19 @@ export class PeerApp {
         try {
           if (!x) throw new UserError(`${code} is no longer a contact`);
           await this.assertKeysConfirmed(x);
-          results.push(await this.deliver(x, p.text, null, { ...p.extra, group: p.group }));
+          // Each person's own shared session, as for a single send. None known: no session (the receiver
+          // still checks access, rule 3). Several: that person needs their own send.
+          const known = ((await loadState()).reachable ?? []).filter((r) => r.code === x.code);
+          if (known.length > 1) {
+            results.push({ status: "not_sent", to: label(x), reason: `${x.name} shared ${known.length} sessions with you; send to them on their own: message ${(x.name.split(" ")[0] ?? x.name).toLowerCase()}/<session>: <text>` });
+            continue;
+          }
+          const t = known.length === 1 ? await this.reachableTarget(x, null) : null;
+          if (t && "result" in t) {
+            results.push({ status: "not_sent", to: label(x), reason: String((t.result as { say?: string }).say ?? "no shared session to send to") });
+            continue;
+          }
+          results.push(await this.deliver(x, p.text, t ? t.endpoint : null, { ...p.extra, group: p.group, ...(t ? { session_name: t.name } : {}) }));
         } catch (e) {
           results.push({ status: "not_sent", to: x ? label(x) : code, reason: (e as Error).message });
         }
@@ -2273,34 +2292,53 @@ export class PeerApp {
     const contacts = (await loadContacts()).filter((c) => !c.blocked);
     const notified: string[] = [];
     const failed: string[] = [];
-    // 1. Tell contacts, encrypted to them with the old keys they trust.
-    for (const c of contacts) {
+    // 1. Prepare the notices now, encrypted with the old keys the contacts trust (nothing is sent yet).
+    const outbox = contacts.map((c) => {
+      const key = this.sharedKey(c);
+      const id = ulid();
+      const created_at = Date.now();
+      const plain: KeyChangePlain = {
+        t: "key_change",
+        id,
+        from: this.identity.code,
+        to: c.code,
+        to_session: null,
+        created_at,
+        hop: 0,
+        relay_origin: originOf(c.relay),
+        ts,
+        sign_pk,
+        box_pk,
+        sig: sig_old,
+      };
+      const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), key);
+      const env: Envelope = { v: 1, id, kind: "peer", from: this.identity.code, to: c.code, session: null, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
+      return { c, key, plain, env };
+    });
+    // 2. Switch keys on the home relay first: if that fails, nothing has changed anywhere.
+    const args = { sign_pk, box_pk, ts, sig_old, sig_new };
+    await conn.request("rotate_keys", args);
+    // 3. Save at once (old keys stay 7 days to open messages already in flight), so the new keys are
+    //    never lost after the relay knows them.
+    applyRotation(this.identity, next);
+    await saveIdentity(this.identity);
+    this.shared.clear();
+    // 4. Other relays where this code is registered.
+    const st = await loadState();
+    for (const r of Object.keys(st.relays)) {
+      if (r === this.identity.relay) continue;
+      await this.relayFor(r).op("rotate_keys", args).catch((e) => failed.push(`relay ${r}: ${(e as Error).message}`));
+    }
+    // 5. Last, tell the contacts (the notices were encrypted with the old keys above).
+    for (const { c, key, plain, env } of outbox) {
       try {
-        const id = ulid();
-        const created_at = Date.now();
-        const plain: KeyChangePlain = {
-          t: "key_change",
-          id,
-          from: this.identity.code,
-          to: c.code,
-          to_session: null,
-          created_at,
-          hop: 0,
-          relay_origin: originOf(c.relay),
-          ts,
-          sign_pk,
-          box_pk,
-          sig: sig_old,
-        };
-        const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), this.sharedKey(c));
-        const env: Envelope = { v: 1, id, kind: "peer", from: this.identity.code, to: c.code, session: null, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
         const r = await this.sendEnvelope(env, c.relay);
         if (r.status === "needs_session_choice") {
           // Pick any one session; the contact's helper updates the shared contacts file for all sessions.
           const target = (r.sessions ?? [])[0]!;
           const env2 = { ...env, id: ulid() };
           const p2 = { ...plain, id: env2.id, to_session: target };
-          const enc = boxEncryptAfterNm(utf8(JSON.stringify(p2)), this.sharedKey(c));
+          const enc = boxEncryptAfterNm(utf8(JSON.stringify(p2)), key);
           await this.sendEnvelope({ ...env2, session: target, nonce: toB64(enc.nonce), ciphertext: toB64(enc.ciphertext) }, c.relay);
         }
         notified.push(c.name);
@@ -2308,18 +2346,6 @@ export class PeerApp {
         failed.push(`${c.name}: ${(e as Error).message}`);
       }
     }
-    // 2. Switch keys on every relay where this code is registered.
-    const st = await loadState();
-    const relays = new Set([this.identity.relay!, ...Object.keys(st.relays)]);
-    for (const r of relays) {
-      const args = { sign_pk, box_pk, ts, sig_old, sig_new };
-      if (r === this.identity.relay) await conn.request("rotate_keys", args);
-      else await this.relayFor(r).op("rotate_keys", args).catch((e) => failed.push(`relay ${r}: ${(e as Error).message}`));
-    }
-    // 3. Save. Old keys stay 7 days to open messages already in flight.
-    applyRotation(this.identity, next);
-    await saveIdentity(this.identity);
-    this.shared.clear();
     return { rotated: true, notified, failed };
   }
 }

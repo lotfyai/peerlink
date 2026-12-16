@@ -20,7 +20,8 @@ const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Tests can make one part or one download fail once (a dropped connection). */
-let dropOnce = { part: Number(process.env.PEERLINK_TEST_DROP_PART ?? 0), download: process.env.PEERLINK_TEST_DROP_DOWNLOAD === "1" };
+const TESTS = Boolean(process.env.VITEST); // test switches work only inside the test runner
+let dropOnce = { part: TESTS ? Number(process.env.PEERLINK_TEST_DROP_PART ?? 0) : 0, download: TESTS && process.env.PEERLINK_TEST_DROP_DOWNLOAD === "1" };
 
 /** Upload one checked file. Returns its manifest (without the signature) and the key. */
 export async function uploadFile(
@@ -126,7 +127,7 @@ export async function downloadFile(
     cipher.set(p, w);
     w += p.length;
   }
-  if (process.env.PEERLINK_TEST_FLIP_BYTE === "1" && cipher.length > 0) {
+  if (TESTS && process.env.PEERLINK_TEST_FLIP_BYTE === "1" && cipher.length > 0) {
     const at = Math.min(100, cipher.length - 1);
     cipher[at] = (cipher[at] ?? 0) ^ 1; // tests: a changed byte
   }
