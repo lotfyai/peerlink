@@ -208,7 +208,7 @@ async function invite(app: SessionApp, name: string): Promise<Record<string, unk
       `Invite link for ${shown}${copied ? " (copied to your clipboard)" : ""}. Send it only to ${shown}, in a private chat. It works one time, for 24 hours:`,
       String(inv.link),
       `${shown} needs peerlink too: npx -y peerlink-cli setup, then peerlink, then: accept <link>`,
-      `When ${shown} accepts, you see it here.`,
+      `When ${shown} accepts, you see it here. Then ${shown} can send messages to this session ("${app.sessionLabel}").`,
     ].join("\n"),
     link: inv.link,
     ...(inv.note ? { note: inv.note } : {}),

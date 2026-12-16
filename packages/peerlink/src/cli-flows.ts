@@ -104,7 +104,8 @@ export async function runSetup(args: string[]): Promise<void> {
   }
   stepTitle(3, 3, "Done. peerlink is ready.");
   line();
-  line(agents[0] === "claude-code" ? "Start Claude Code with peerlink:" : `Start ${AGENT_NAMES[agents[0]!]} as usual:`);
+  const firstAgent = agents.includes("claude-code") ? "claude-code" : agents.includes("codex") ? "codex" : agents[0]!;
+  line(firstAgent === "claude-code" || firstAgent === "codex" ? `Start ${AGENT_NAMES[firstAgent]} with peerlink:` : `Start ${AGENT_NAMES[firstAgent]} as usual:`);
   line();
   line(`  ${cmd(r.next!.command)}`);
   line();
@@ -167,6 +168,7 @@ export async function runUninstall(args: string[]): Promise<void> {
     for (const l of r.lines) line(`${red("✗")} ${l}`);
     line();
     line(r.ok ? bold("peerlink is removed from this computer.") : "peerlink is removed from this computer, except what is listed above.");
+    line("Close your open Claude Code and Codex sessions that were started with peerlink.");
     line();
   } else process.stdout.write(r.ok ? "peerlink is removed from this computer.\n" : `peerlink is removed, except: ${r.lines.join(" ")}\n`);
 }

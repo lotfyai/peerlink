@@ -276,12 +276,12 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
     // 7. The last screen.
     const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : (opts.agents[0] ?? "claude-code");
     const cmd = launcher && launcherOnPath(launcher) ? "peerlink" : (launcher ?? "peerlink");
-    const add = "Then type: add sara to invite someone, or accept <link> if you got an invite link.";
+    const add = "Then type: add <name> to invite someone, or accept <link> if you got an invite link.";
     const next: Next =
       first === "claude-code"
         ? { command: cmd, sentence: add }
         : first === "codex"
-          ? { command: cmd, sentence: "Codex asks once to review peerlink's hooks: choose Trust all and continue. " + add }
+          ? { command: launcher && launcherOnPath(launcher) ? "peerlink codex" : `${cmd} codex`, sentence: "Codex asks once to review peerlink's hooks: choose Trust all and continue. " + add }
           : { command: first === "opencode" ? "opencode" : "gemini", sentence: add };
     const line =
       first === "claude-code"
@@ -314,7 +314,7 @@ export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]
   checks.push(...(await identityChecks()));
   const app = rec?.app ?? appDir(VERSION);
   checks.push({ name: "peerlink installed", ok: existsSync(path.join(app, "dist", "cli.js")), fix: `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });
-  if (agents.includes("claude-code")) {
+  if (agents.includes("claude-code") || agents.includes("codex")) {
     const launcher = rec?.launcher ?? path.join(await launcherDir(), process.platform === "win32" ? "peerlink.cmd" : "peerlink");
     const exists = existsSync(launcher);
     checks.push({

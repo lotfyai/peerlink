@@ -117,7 +117,7 @@ export async function multiSelect(choices: Choice[]): Promise<string[]> {
       const name = c.disabled ? dim(c.label.padEnd(width)) : c.label.padEnd(width);
       process.stdout.write(`\r\x1b[2K  ${pointer} ${box} ${name}   ${dim(c.hint)}\n`);
     }
-    process.stdout.write(`\r\x1b[2K\n\r\x1b[2K  ${dim("↑/↓ move · space on/off · enter confirm")}\n`);
+    process.stdout.write(`\r\x1b[2K\n\r\x1b[2K  ${dim("● on · ○ off · ↑/↓ move · space on/off · enter confirm")}\n`);
   };
   render(true);
   readline.emitKeypressEvents(process.stdin);
