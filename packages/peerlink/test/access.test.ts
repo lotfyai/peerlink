@@ -164,6 +164,8 @@ describe("contacts vs session access", () => {
     const inv = await cmd(private_, "omar");
     await cmd(omarApp, `accept ${String(inv.data.link)}`);
     await until(() => statusOf(omarApp), (s) => s.includes("sara/secret-project"));
+    // Sara's side handles the acceptance too (it shares this session with Omar) before she unshares it.
+    await until(() => statusOf(private_), (s) => /Who can send to this session: .*Omar/.test(s));
     await cmd(private_, "unshare omar");
     await until(() => statusOf(omarApp), (s) => !s.includes("sara/secret-project"));
     const none = await cmd(omarApp, "sara hello?");

@@ -78,6 +78,15 @@ describe("invite links", () => {
     const again = await eve.p.call("accept_invite", { link: inv.data.link });
     expect(again.isError).toBe(true);
     expect(again.text).toContain("already used, or it expired");
+    // The same person pastes the link again: they are told they are already connected.
+    const twice = await ahmed.p.call("accept_invite", { link: inv.data.link });
+    expect(twice.isError).toBe(false);
+    expect(twice.data.say).toBe("You already accepted this link: you and Mohamed are connected. To send a message, type: /peerlink mohamed <message>");
+    // A broken link from the same person (wrong token) is not "already accepted".
+    const broken = String(inv.data.link).replace(/\/i\/[A-Za-z0-9_-]{6}/, "/i/AAAAAA");
+    const bad = await ahmed.p.call("accept_invite", { link: broken });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toContain("already used, or it expired");
   });
 
   it("refuses a link whose fingerprint does not match the inviter's keys", async () => {

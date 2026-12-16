@@ -68,6 +68,7 @@ import {
   updateContacts,
   updateState,
   type Contact,
+  type StateFile,
 } from "./store.ts";
 
 export type Meta = Record<string, string>;
@@ -734,7 +735,8 @@ export class PeerApp {
       const m = (e as Error).message;
       if (/used, expired or unknown|not_found|gone|expired/i.test(m)) {
         // The same link again, after it worked here: say so instead of "ask for a new link".
-        const known = (await loadContacts()).find((x) => keyFingerprint(keysFromB64({ sign_pk: x.sign_pk, box_pk: x.box_pk })) === fp && x.verified !== "unverified");
+        const mine = ((await loadState()).accepted_invites ?? []).includes(sha256hex(token));
+        const known = mine ? (await loadContacts()).find((x) => keyFingerprint(keysFromB64({ sign_pk: x.sign_pk, box_pk: x.box_pk })) === fp) : undefined;
         if (known) {
           const sh = (known.name.split(" ")[0] ?? known.name).toLowerCase();
           return { say: `You already accepted this link: you and ${known.name} are connected. To send a message, type: /peerlink ${sh} <message>` };
@@ -755,6 +757,9 @@ export class PeerApp {
     const taken = await this.nameOwner(wanted, r.code);
     const contactName = taken ? `${wanted} (${r.code})` : wanted;
     await this.storeContact({ name: contactName, code: r.code, relay, ...keys, verified: "invite", display_name: info.name });
+    await updateState((s) => {
+      s.accepted_invites = [...(s.accepted_invites ?? []).filter((h) => h !== sha256hex(token)), sha256hex(token)].slice(-50);
+    });
     if (originOf(this.identity.relay!) !== relay) await this.allowAtHome(r.code);
     // The session where the link was accepted is shared with the inviter (and theirs with us).
     let shared = false;
@@ -773,8 +778,13 @@ export class PeerApp {
 
   private async onInviteAccepted(s: SystemPlain): Promise<string | false> {
     const d = s.data ?? {};
-    const st = await loadState();
-    const inv = st.invites[String(d.token_hash)];
+    // Every open session of this person gets the notice: the first helper claims the invite (one
+    // locked step), so the contact is saved and the session is shared exactly once.
+    let inv: StateFile["invites"][string] | undefined;
+    await updateState((x) => {
+      inv = x.invites[String(d.token_hash)];
+      if (inv?.secret) delete x.invites[String(d.token_hash)];
+    });
     if (!inv?.secret) return false;
     const key = deriveKey(fromB64(inv.secret), "invite");
     const keys = { sign_pk: String(d.sign_pk), box_pk: String(d.box_pk) };
@@ -788,9 +798,6 @@ export class PeerApp {
     const taken = await this.nameOwner(wanted, String(d.code));
     const name = taken ? `${wanted} (${String(d.code)})` : wanted;
     await this.storeContact({ name, code: String(d.code), relay: String(d.relay), ...keys, verified: "invite", display_name: info.name });
-    await updateState((x) => {
-      delete x.invites[String(d.token_hash)];
-    });
     // The session the invite was made in is shared with the new contact (both sides acted in it).
     if (inv.endpoint && !this.openAccess) {
       const nc = (await loadContacts()).find((x) => x.code === String(d.code));

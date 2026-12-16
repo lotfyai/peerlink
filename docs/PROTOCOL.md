@@ -40,12 +40,20 @@
   "nonce": "<base64, 24 bytes, peer only>", "ciphertext": "<base64>" }
 ```
 
-- **peer**: `crypto_box_easy(JSON, nonce, recipient box_pk, sender box_sk)`. Inner fields: `t:"msg"`, `id`, `from`, `to`, `to_session`, `created_at`, `hop`, `relay_origin`, `text`, `name` (sender's display name, untrusted), `from_session`, `reply_to`, `thread`. Key rotation notices use `t:"key_change"` with the new keys and a signature by the old key.
+- **peer**: `crypto_box_easy(JSON, nonce, recipient box_pk, sender box_sk)`. Inner fields: `t:"msg"`, `id`, `from`, `to`, `to_session`, `created_at`, `hop`, `relay_origin`, `text`, `name` (sender's display name, untrusted), `from_session`, `from_session_name`, `reply_to`, `thread`. Key rotation notices use `t:"key_change"` with the new keys and a signature by the old key. Session access uses `t:"control"` (below).
 - **hook** and **system**: `crypto_box_seal(JSON, owner box_pk)`, created by the relay.
 - The helper rejects a peer envelope when an outer field differs from the inner one, when `relay_origin` is not its home relay, when it is older than 7 days or more than 5 minutes in the future, and drops ids it saw in the last 30 days.
 - Maximum size 64 KB.
 
-## WebSocket (`GET /ws?code&session&instance&machine&folder`)
+## Session access (control messages)
+
+- A **session** at the relay is an endpoint id: `e` and 19 random characters, one per project folder, kept in `~/.peerlink/endpoints.json` with the session's name and its share list. The relay never sees the name or the folder; the helper sends no machine or folder name.
+- Share, unshare, rename, access requests and their answers are peer envelopes with inner `t:"control"` and `op` = `share` | `unshare` | `access_request` | `access_answer`, sent with `session` = `x-control`. The relay copies an `x-control` envelope to every live session of the recipient (or keeps one copy for the next login); the helper handles it and never shows it to the agent.
+- A peer message enters a session only when that session is shared with the sender, or replies to a message that session sent. Otherwise the helper drops it and answers with the receipt state `not_shared`; the sender's timeline shows `refused` ("that session is not shared with you").
+- An access request shows only an operating system notification on the owner's computer, with the requester's name. It never enters or wakes a session.
+- A project opened again keeps its endpoint, name and share list. Until the owner confirms (`/peerlink share`), the helper holds messages for it.
+
+## WebSocket (`GET /ws?code&session&instance`)
 
 Server → client: `challenge {nonce}`, `ready {online, requests}`, `env {seq, env}`, `res {rid, ok, data|error}`, `probe {n}`, `requests {n, from}`.
 
@@ -57,8 +65,9 @@ Delivery is at-least-once: the Mailbox keeps each envelope until it is acked; on
 
 ## Routing
 
-- `session` = `name~instance`: that instance. `name`: the single live instance with that name (several → `needs_session_choice` with machine and folder of each), else queued for that name.
-- `session` = null: the sender's preferred session (the last one used in this conversation) when it is live, else the single live session, else `needs_session_choice`, else queued for the most recently active session.
+- `session` = `name~instance`: that instance. `name` (an endpoint id): the newest live instance with that id, else queued for that id.
+- `session` = `x-control`: every live session of the recipient (see Session access).
+- `session` = null from another person: the recipient's most recently active live session; the helper there checks access. The relay never returns a list of another person's sessions (`list_sessions` answers an empty list), and `get_status` without a session answers `unknown`.
 - Unknown sender: stored in `requests`; the recipient's helper mentions it in one line of its next tool result. Blocked sender: dropped, and the sender is told "queued".
 
 ## Invites
@@ -76,7 +85,7 @@ Link: `https://peerlink-cli.com/i/<token>#k=<inviter fingerprint>.<secret>&r=<re
 
 ## Presence and receipts
 
-- **Receipts are envelopes of kind `receipt`**, end-to-end encrypted with `crypto_box` from the recipient's helper to the sender's helper, like messages. The relay sees only that a receipt exists (its size and time), never its state. Body: `{t:"receipt", for:<msg id>, state, at}` plus the bound fields; no message text, tool or file names. States, detected on the recipient's machine: `delivered` (the helper got and decrypted the message), `queued` (pushed while that session is in another turn), `started` (a `UserPromptSubmit` prompt carries the message's `msg_id`; Claude Code injects a message into a running turn between tool calls and fires `UserPromptSubmit` then, checked with a real session on Claude Code 2.1.348), `waiting_approval` (that turn shows a permission prompt), `done` (the `Stop` of that turn: the turn ended, not "the task worked"). One prompt with several `msg_id`s marks all of them. An invisible recipient sends only `delivered`. Receipts have their own limit (600 a minute per code), are never contact requests, and are accepted only from a code the mailbox wrote to.
+- **Receipts are envelopes of kind `receipt`**, end-to-end encrypted with `crypto_box` from the recipient's helper to the sender's helper, like messages. The relay sees only that a receipt exists (its size and time), never its state. Body: `{t:"receipt", for:<msg id>, state, at}` plus the bound fields; no message text, tool or file names. States, detected on the recipient's machine: `delivered` (the helper got and decrypted the message), `queued` (pushed while that session is in another turn), `started` (a `UserPromptSubmit` prompt carries the message's `msg_id`; Claude Code injects a message into a running turn between tool calls and fires `UserPromptSubmit` then, checked with a real session on Claude Code 2.1.348), `waiting_approval` (that turn shows a permission prompt), `done` (the `Stop` of that turn: the turn ended, not "the task worked"), `not_shared` (the target session is not shared with the sender; nothing entered it). One prompt with several `msg_id`s marks all of them. An invisible recipient sends only `delivered`. Receipts have their own limit (600 a minute per code), are never contact requests, and are accepted only from a code the mailbox wrote to.
 - The sender's helper keeps a timeline per message in `~/.peerlink/state.json` (last 200): `sent` (with a note when it waits at the relay), the receipt states, `replied` (a reply with `reply_to` arrived), `closed`/`lost` (relay notice naming the message ids, only for messages that were not done or replied), `refused` (the relay refused the send), `expired`. A later receipt implies `delivered`. `message_status` and `peerlink status-line` read it; neither sends a request.
 - The recipient's Mailbox keeps only transport facts per message: `accepted` (stored), `delivered` (the helper acked it), `failed` (its delivery check failed).
 - Status (`busy`, `idle`, `waiting_permission`) comes from the plugin hooks, is sent only on change after 2 s of stability, and is kept in the WebSocket attachment (no rows written). `closed` (the helper sent `bye`) and `lost` (closed without `bye`, or a probe failed) are kept per session name.
@@ -88,13 +97,15 @@ Link: `https://peerlink-cli.com/i/<token>#k=<inviter fingerprint>.<secret>&r=<re
 
 The helper writes `~/.peerlink/run/h-<pid>.json` with its ancestor process ids and the path of a local socket (Unix socket; named pipe on Windows). A plugin hook gets `CLAUDE_PID` from Claude Code, finds the entry whose ancestors contain it (fallback: the Claude session id), sends one JSON line, and exits. The helper never trusts its own `CLAUDE_PID` variable: it is inherited from whatever started Claude Code. Tested on macOS; on Windows only the direct parent is known (a helper started through `npx` may not be found); not tested on Linux or in containers.
 
-## Turn tracking
+## Turn tracking and monitor delivery
+
+Default delivery for Claude Code is a plugin monitor (`experimental.monitors` in `plugin.json`): `hooks/monitor.mjs` connects to the session's helper and prints one line per held message, for example `peerlink: new message from Sara · payments (#AB12CD34)`. Claude Code wakes the idle session with a `<task-notification>` prompt that carries the line; the model reads the text with `read_held` (the `#` reference is the last 8 characters of the message id), which guards the rest of the turn. Checked live on Claude Code 2.1.348: the line wakes an idle plain `claude` session, and `UserPromptSubmit` and `Stop` fire as for a typed prompt. Channel delivery (below) is the advanced mode.
 
 Checked live with Claude Code 2.1.347: a channel event that wakes an idle session fires `UserPromptSubmit`, and its `prompt` is the `<channel …>` tag itself; `Stop` fires at the end of that turn. peerlink uses the `msg_id` attributes in the prompt to mark `started` exactly, and falls back to "every pushed message" when the prompt has none.
 
 ## Limits (defaults)
 
-64 KB envelope · 30 messages/min per sender · 300/day per pair · 7-day expiry · 60 hook events/min per hook, off after 10 minutes above · 100 pending requests per recipient, 10 per sender · 5 new requests/day per sender, 20 per recipient · proof of work 20 bits · 5 new codes per IP per day · helper budgets 20/hour and 100/day per contact and per hook · 6 automatic replies per thread.
+64 KB envelope · 30 messages/min per sender · 300/day per pair · 7-day expiry · 60 hook events/min per hook, off after 10 minutes above · 100 pending requests per recipient, 10 per sender · 5 new requests/day per sender, 20 per recipient · proof of work 20 bits · 5 new codes per IP per day · 10 open sessions per code · helper budgets 20/hour and 100/day per contact and per hook · 6 automatic replies per thread.
 
 ## Not used: Claude Code's inbox socket
 
