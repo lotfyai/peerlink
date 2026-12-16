@@ -444,6 +444,8 @@ export class SessionApp extends PeerApp {
     this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
     // Channel mode found late: messages that arrived while connecting go in now.
     if (this.channelOn) void this.flushHeld();
+    // Messages from my other sessions that waited on this computer while this session was closed.
+    if (this.bridge) void this.drainLocalQueue();
     this.selfIssues = await selfCheck(this.ancestors, this.clientVersion());
     for (const i of this.selfIssues) this.log(`self-check: ${i}`);
     // Also as a system notice. "Cannot receive" means the channel is not registered, so Claude Code
@@ -731,6 +733,9 @@ export class SessionApp extends PeerApp {
 
   /** Hook signals. A return value other than undefined goes back to the hook as one JSON line. */
   onHookSignal(s: HookSignal): unknown {
+    // Another helper of this person (a linked session), not a hook of this session: hookSeen stays as it is.
+    if (s.event === "LocalMessage") return this.onLocalMessage(s);
+    if (s.event === "LocalQueue") return this.drainLocalQueue();
     this.hookSeen = true;
     // Codex: the hooks name this session's thread; once it is known, waiting messages are announced.
     if (this.agentNow === "codex" && typeof s.session_id === "string" && s.session_id && s.session_id !== this.codexThread) {
@@ -846,6 +851,13 @@ export class SessionApp extends PeerApp {
    * receipt exists. Invisible: only "delivered". Sent in order, best effort.
    */
   private sendReceipt(id: string, to: Origin, state: ReceiptState): void {
+    // A message from my other session (a local link): the receipt goes into its record on this computer.
+    if (to.from === this.identity?.code) {
+      this.receiptChain = this.receiptChain
+        .then(() => this.localReceipt(id, to.session, state))
+        .catch((e) => this.log(`receipt "${state}" for ${id} not saved: ${(e as Error).message}`));
+      return;
+    }
     if (this.invisible && state !== "delivered") return;
     this.receiptChain = this.receiptChain
       .then(async () => {
