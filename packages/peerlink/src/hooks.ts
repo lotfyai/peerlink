@@ -41,7 +41,9 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
       return [
         `POST JSON to ${url}`,
         `Header X-Timestamp: the current Unix time in seconds. Header X-Signature: hex HMAC-SHA256 of "<timestamp>.<raw body>" with the secret ${secret}`,
-        "The relay refuses a timestamp more than 5 minutes from its clock, and the same timestamp and body a second time.",
+        "The peerlink server refuses a timestamp more than 5 minutes from its clock, and the same timestamp and body a second time.",
+        "Keep this URL and the secret private: anyone who has both can send events.",
+        `Test it now: BODY='{"event":"test"}'; TS=$(date +%s); SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac '${secret}' | sed 's/^.*= //'); curl -sS -X POST '${url}' -H 'content-type: application/json' -H "X-Timestamp: $TS" -H "X-Signature: $SIG" --data "$BODY"`,
       ];
     default:
       return [`POST to ${url}`, "Anyone who knows this URL can send events: keep it private.", "Use a signed provider when the sender supports it."];
@@ -108,7 +110,9 @@ export async function createHook(
     url,
     session: r.session,
     instruction,
-    allowed_commands: allowed.length ? allowed : "none: in this hook's turns every shell command asks the user first",
+    allowed_commands: allowed.length
+      ? allowed
+      : "none: in a turn this webhook starts, shell commands are blocked (in every permission mode, also auto); the user can allow exact commands for this hook",
     ...(r.warning ? { warning: r.warning } : {}),
   };
   if (provider === "github" && a.github_setup) {

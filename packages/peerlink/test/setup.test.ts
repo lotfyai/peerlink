@@ -107,7 +107,7 @@ describe("one-command setup (Claude Code)", () => {
     expect((await cli(["setup", "--relay", relay.url], env)).out).toBe("Ready. Start Claude Code with: peerlink\n");
     expect(JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "identity.json"), "utf8")).code).toBe(id.code);
     const d = await cli(["doctor"], env);
-    expect(d.out).toContain("ok    The peerlink command is on your PATH");
+    expect(d.out).toContain("ok    The peerlink command\n");
     expect(d.code).toBe(0);
   }, 120_000);
 
@@ -228,7 +228,7 @@ describe("broken setups print exactly one sentence with the real cause and the f
   it("the peerlink server cannot be reached", async () => {
     const r = await cli(["setup", "--relay", "http://127.0.0.1:9"], envFor("u3"));
     expect(r.code).toBe(1);
-    expect(r.out).toBe("The peerlink server (127.0.0.1:9) cannot be reached. Check the internet connection, then run setup again.\n");
+    expect(r.out).toBe("The peerlink server (127.0.0.1:9) cannot be reached. This address comes from --relay: check it, or run setup without it: npx peerlink-cli setup\n");
   });
 
   it("the default relay is the public one; with no default and no --relay, setup says what to do", async () => {

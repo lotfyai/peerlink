@@ -732,8 +732,15 @@ export class PeerApp {
       r = (await this.relayFor(relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay!), payload: myPayload })) as typeof r;
     } catch (e) {
       const m = (e as Error).message;
-      if (/used, expired or unknown|not_found|gone|expired/i.test(m))
+      if (/used, expired or unknown|not_found|gone|expired/i.test(m)) {
+        // The same link again, after it worked here: say so instead of "ask for a new link".
+        const known = (await loadContacts()).find((x) => keyFingerprint(keysFromB64({ sign_pk: x.sign_pk, box_pk: x.box_pk })) === fp && x.verified !== "unverified");
+        if (known) {
+          const sh = (known.name.split(" ")[0] ?? known.name).toLowerCase();
+          return { say: `You already accepted this link: you and ${known.name} are connected. To send a message, type: /peerlink ${sh} <message>` };
+        }
         throw new UserError("This invite link was already used, or it expired (a link works one time, for 24 hours). Ask the person for a new link.");
+      }
       if (/fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN/i.test(m))
         throw new UserError(`The peerlink server of this link (${new URL(relay).host}) cannot be reached. Check the internet connection, then accept the link again.`);
       throw e;
@@ -756,7 +763,7 @@ export class PeerApp {
       if (nc) shared = (await this.shareWith([nc]).catch(() => [])).length > 0;
     }
     return {
-      say: `Connected with ${contactName}.${shared ? ` ${contactName} can reach this session ("${this.sessionLabel}"), and you can reach theirs.` : ""}`,
+      say: `Connected with ${contactName}.${shared ? ` ${contactName} can send to this session ("${this.sessionLabel}"), and you can send to theirs.` : ""} To send a message, type: /peerlink ${(contactName.split(" ")[0] ?? contactName).toLowerCase()} <message>`,
       connected: taken ? contactName : label({ name: contactName, code: r.code }),
       ...(taken
         ? { ask_user: `You already have a contact named "${wanted}" (${taken.code}). Ask the user for a different name for this new contact, then call rename_contact with contact_id ${r.code}.` }
@@ -1628,9 +1635,9 @@ export class PeerApp {
     const warn = !t.contact || t.contact.verified === "unverified" ? { warning: `${who} is not verified (added by code). Suggest an invite link to verify.` } : {};
     switch (r.status) {
       case "delivered":
-        return { status: "delivered", to: who, session: r.session, msg_id: r.id, ...(auto ? { note: `sent to ${auto}` } : {}), ...warn };
+        return { status: "delivered", say: `Sent. ${t.name}'s session got it. You will see the reply here.`, to: who, session: r.session, msg_id: r.id, ...(auto ? { note: `sent to ${auto}` } : {}), ...warn };
       case "queued":
-        return { status: "queued", to: who, session: r.session, msg_id: r.id, note: `queued, will arrive when ${t.name} opens ${r.session ?? "a session"}`, ...warn };
+        return { status: "queued", say: `${t.name}'s session is closed, so the message waits. It arrives when ${t.name} opens it again.`, to: who, session: r.session, msg_id: r.id, ...warn };
       case "request_sent":
         return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet; they see a contact request.`, ...warn };
       default:
@@ -1659,7 +1666,7 @@ export class PeerApp {
     const guarded = this.guardedSendReason(text);
     const reasons: string[] = [];
     if (guarded) reasons.push(guarded);
-    if (!c.first_sent_at) reasons.push("it is the first message to this contact");
+    // A reply goes to the person who wrote first: no "first message" question.
     reasons.push(...this.contentQuestion(text, c.code));
     if (reasons.length) {
       const p = this.addPending(c.code, text, entry.from_session, extra, randomToken(48));

@@ -17,6 +17,7 @@
 import type { SessionApp } from "./session-app.ts";
 import { UserError } from "./app.ts";
 import { endpointById } from "./endpoints.ts";
+import { copyToClipboard } from "./clipboard.ts";
 import { loadContacts, loadState, updateState, type Contact } from "./store.ts";
 
 export const COMMAND_HELP = [
@@ -31,6 +32,7 @@ export const COMMAND_HELP = [
   "  /peerlink ask <name>             ask a contact to share a session with you",
   "  /peerlink requests               answer access requests",
   "  /peerlink accept <link>          accept an invite link",
+  "Webhooks: ask in your own words, for example: give me a webhook URL for deploy events.",
 ].join("\n");
 
 /** Plain words for a message timeline state. */
@@ -138,8 +140,14 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const shown = capital(name);
     if (rest) return { say: `${shown} is not a contact yet, so nothing was sent. To invite ${shown}, type: /peerlink ${name}` };
     const inv = await app.createInvite(shown);
+    const copied = await copyToClipboard(String(inv.link));
     return {
-      say: `Send this link to ${shown}. It works one time, for 24 hours:\n${String(inv.link)}\nWhen ${shown} accepts it, you will see it here, and you can reach each other's sessions where the link was made and accepted.`,
+      say: [
+        `${copied ? "The invite link is copied." : "Here is the invite link."} Send it only to ${shown}, in a private chat. It works one time, for 24 hours:`,
+        String(inv.link),
+        `${shown} needs peerlink too: npx peerlink-cli setup, then peerlink, then /peerlink accept <link>.`,
+        `When ${shown} accepts, you see it here. Then this session and ${shown}'s session can send messages to each other.`,
+      ].join("\n"),
       link: inv.link,
       ...(inv.note ? { note: inv.note } : {}),
     };
@@ -228,14 +236,14 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   );
   if (ep) {
     const who = ep.shares.map(nameOf);
-    lines.push(who.length ? `Can reach this session: ${who.join(", ")}.${app.accessPaused ? " (waiting for you: type /peerlink share to keep it shared)" : ""}` : "Can reach this session: nobody yet. To share it, type: /peerlink share <name>");
+    lines.push(who.length ? `Who can send to this session: ${who.join(", ")}.${app.accessPaused ? " (waiting for you: type /peerlink share to keep it shared)" : ""}` : "Who can send to this session: nobody yet. To share it, type: /peerlink share <name>");
   }
   const reach = st.reachable ?? [];
   lines.push(
     reach.length
-      ? `Shared with you: ${reach.map((r) => `${short({ name: nameOf(r.code) })}/${r.name}`).join(", ")}`
+      ? `You can send to: ${reach.map((r) => `${short({ name: nameOf(r.code) })}/${r.name}`).join(", ")}`
       : contacts.length
-        ? "Shared with you: no sessions yet. To ask a contact, type: /peerlink ask <name>"
+        ? "You can send to: no sessions yet. To ask a contact, type: /peerlink ask <name>"
         : "Contacts: none yet. To invite someone, type: /peerlink <name>",
   );
   const pending = (st.requests_in ?? []).filter((r) => r.state === "pending");
@@ -253,8 +261,9 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
     for (const o of out) {
       const tl = o.timeline ?? [{ state: "sent" as const, at: o.sent_at }];
       const last = tl.at(-1)!;
-      const where = o.session_name ? ` · ${o.session_name}` : "";
-      lines.push(`  to ${o.name}${where}, ${ago(o.sent_at)}: ${last.state === "refused" && last.note ? `refused: ${last.note}` : (STATE_WORDS[last.state] ?? last.state)}`);
+      const where = o.session_name ? `${short({ name: o.name })}/${o.session_name}` : o.name;
+      const state = last.state === "refused" && last.note ? `refused: ${last.note}` : last.state === "replied" ? `${o.name} replied` : (STATE_WORDS[last.state] ?? last.state);
+      lines.push(`  to ${where}, ${ago(o.sent_at)}: ${state}`);
     }
   }
   return { say: lines.join("\n") };

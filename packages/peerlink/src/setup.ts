@@ -194,15 +194,22 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
           await new RelayHttp(identity.relay!, identity).register();
         } catch (e) {
           const m = (e as Error).message;
-          if (/fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENETUNREACH/i.test(m))
-            throw new SetupError(`The peerlink server (${host}) cannot be reached.`, "Check the internet connection, then run setup again.");
+          if (/fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENETUNREACH/i.test(m)) {
+            const custom = Boolean(opts.relay ?? process.env.PEERLINK_RELAY);
+            throw new SetupError(
+              `The peerlink server (${host}) cannot be reached.`,
+              custom
+                ? `This address comes from ${opts.relay ? "--relay" : "PEERLINK_RELAY"}: check it, or run setup without it: npx peerlink-cli setup`
+                : "Check the internet connection, then run: npx peerlink-cli setup",
+            );
+          }
           throw new SetupError(`The peerlink server (${host}) refused the sign-up: ${m}`, "Wait a minute, then run setup again.");
         }
         await updateState((s) => {
           s.relays[identity.relay!] = { registered_at: Date.now() };
         });
       },
-      () => (created ? "Signed up with the peerlink server." : "Your peerlink address is active."),
+      () => (created ? `Signed up as ${identity.displayName}. Your contacts see this name.` : `Your peerlink address is active (your name: ${identity.displayName}).`),
     );
     // 4. The app copy (everything runs from it).
     const app = await withStep("Installing peerlink…", () => installApp(VERSION), () => `Installed peerlink ${VERSION}.`);
@@ -269,7 +276,7 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
 export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]> {
   const checks: Check[] = [];
   const node = Number(process.versions.node.split(".")[0]);
-  checks.push({ name: "Node.js 20 or newer", ok: node >= 20, fix: `Node.js ${process.versions.node} is too old. Install Node.js 20 or newer from https://nodejs.org.` });
+  checks.push({ name: `Node.js ${process.versions.node}`, ok: node >= 20, fix: `Node.js ${process.versions.node} is too old. Install Node.js 20 or newer from https://nodejs.org.` });
   const rec = await readRecord();
   const agents: SetupAgent[] = opts.agent ? [opts.agent] : ((rec?.agents as SetupAgent[] | undefined) ?? ["claude-code"]);
   for (const a of agents) {
@@ -283,11 +290,11 @@ export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]
   checks.push({ name: "peerlink installed", ok: existsSync(path.join(app, "dist", "cli.js")), fix: `peerlink is not installed on this computer. Run: npx ${PKG_NAME} setup` });
   if (agents.includes("claude-code")) {
     const launcher = rec?.launcher ?? path.join(await launcherDir(), process.platform === "win32" ? "peerlink.cmd" : "peerlink");
-    checks.push({ name: "The peerlink command", ok: existsSync(launcher), fix: `The peerlink command is missing. Run: npx ${PKG_NAME} setup` });
+    const exists = existsSync(launcher);
     checks.push({
-      name: "The peerlink command is on your PATH",
-      ok: launcherOnPath(launcher),
-      fix: `Your terminal does not find ${path.dirname(launcher)}. Start peerlink with the full path: ${launcher}`,
+      name: "The peerlink command",
+      ok: exists && launcherOnPath(launcher),
+      fix: exists ? `Your terminal does not find ${path.dirname(launcher)}. Start peerlink with the full path: ${launcher}` : `The peerlink command is missing. Run: npx ${PKG_NAME} setup`,
     });
   }
   return checks;
@@ -350,7 +357,8 @@ export async function uninstall(): Promise<{ ok: boolean; lines: string[] }> {
   if (agents.includes("gemini")) await run(geminiBin(), ["extensions", "uninstall", "peerlink"], { timeout: 60000 }).catch(() => {});
   await removeOldClaudePlugin();
   const launcher = rec?.launcher ?? path.join(await launcherDir(), process.platform === "win32" ? "peerlink.cmd" : "peerlink");
-  await fs.rm(launcher, { force: true });
-  await withStep("Removing peerlink's files…", () => fs.rm(peerlinkHome(), { recursive: true, force: true }), () => "peerlink's files are removed.");
+  await withStep("Removing the peerlink command…", () => fs.rm(launcher, { force: true }), () => "The peerlink command is removed.");
+  if (agents.length) step("").done(`peerlink is removed from ${agents.map((a) => AGENT_NAMES[a as SetupAgent] ?? a).join(", ")}.`);
+  await withStep("Removing peerlink's files…", () => fs.rm(peerlinkHome(), { recursive: true, force: true }), () => "peerlink's files are removed. Your webhook URLs stop working.");
   return { ok: lines.length === 0, lines };
 }

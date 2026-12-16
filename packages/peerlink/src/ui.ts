@@ -96,7 +96,7 @@ export async function multiSelect(choices: Choice[]): Promise<string[]> {
       const name = c.disabled ? dim(c.label.padEnd(width)) : c.label.padEnd(width);
       process.stdout.write(`\r\x1b[2K  ${pointer} ${box} ${name}   ${dim(c.hint)}\n`);
     }
-    process.stdout.write(`\r\x1b[2K\n\r\x1b[2K  ${dim("↑/↓ move · space select · enter confirm")}\n`);
+    process.stdout.write(`\r\x1b[2K\n\r\x1b[2K  ${dim("↑/↓ move · space on/off · enter confirm")}\n`);
   };
   render(true);
   readline.emitKeypressEvents(process.stdin);
@@ -127,6 +127,11 @@ export async function multiSelect(choices: Choice[]): Promise<string[]> {
         process.stdin.off("keypress", onKey);
         process.stdin.setRawMode(raw);
         process.stdin.pause();
+        // Replace the list with the answer.
+        process.stdout.write(`\x1b[${items.length + 2}A`);
+        for (let k = 0; k < items.length + 2; k++) process.stdout.write("\r\x1b[2K\n");
+        process.stdout.write(`\x1b[${items.length + 2}A`);
+        process.stdout.write(`\r\x1b[2K  ${green("✓")} Connect: ${items.filter((c) => chosen.includes(c.id)).map((c) => c.label).join(", ")}\n`);
         resolve(chosen);
         return;
       }

@@ -202,10 +202,11 @@ export class SessionApp extends PeerApp {
 
   /** The one line peerlink's monitor prints for a kept peer or webhook message (no message text). */
   private monitorLine(id: string, meta: Record<string, string>): string {
-    if (meta.kind === "hook") return `peerlink: new webhook event "${meta.hook_name ?? "event"}" (id ${id})`;
+    const ref = id.slice(-8);
+    if (meta.kind === "hook") return `peerlink: new webhook event "${meta.hook_name ?? "event"}" (#${ref})`;
     const who = oneLine(meta.from_name ?? meta.from_code ?? "a contact").replace(/[()"]/g, "").slice(0, 40);
     const where = meta.session_name ? ` · ${oneLine(meta.session_name).replace(/[()"]/g, "").slice(0, 40)}` : "";
-    return `peerlink: new message from ${who}${where} (id ${id})`;
+    return `peerlink: new message from ${who}${where} (#${ref})`;
   }
 
   /** Before connecting: a shared project session opened again holds its contacts' messages until confirmed. */
@@ -463,6 +464,9 @@ export class SessionApp extends PeerApp {
         this.setStatus("busy");
         if (s.user_typed) this.lastUserPromptAt = Date.now();
         // Exact: the prompt names the msg_ids it carries. Fallback: every message pushed but not started.
+        // Monitor lines carry the last 8 characters of the id ("#AB12CD34").
+        const full = (x: string) => [...this.pendingStart.keys()].filter((id) => id === x || (x.length >= 6 && id.endsWith(x)));
+        if (s.msg_ids?.length) s = { ...s, msg_ids: s.msg_ids.flatMap((x) => (this.pendingStart.has(x) ? [x] : full(x))) };
         const ids =
           s.exact || s.msg_ids?.length ? (s.msg_ids ?? []).filter((id) => this.pendingStart.has(id)) : [...this.pendingStart.keys()];
         // A turn that a monitor line started: the hook knows only names, this helper knows the senders.
@@ -630,8 +634,9 @@ export class SessionApp extends PeerApp {
     }
     let taken: Array<{ id: string; name: string; content: string; at: number; meta: Record<string, string> }> = [];
     // Only this session's messages; another session's messages stay for that session.
+    const ref = id?.replace(/^#/, "");
     const mine = (h: { id: string; key: string; session?: string }) =>
-      (key === null || h.key === key) && (!id || h.id === id) && (!h.session || h.session === this.session);
+      (key === null || h.key === key) && (!ref || h.id === ref || (ref.length >= 6 && h.id.endsWith(ref))) && (!h.session || h.session === this.session);
     await updateState((s) => {
       const all = s.held ?? [];
       taken = all.filter(mine);

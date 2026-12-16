@@ -115,21 +115,21 @@ export async function runDoctor(args: string[]): Promise<void> {
   const tty = interactive();
   if (tty) {
     header();
-    stepTitle(1, 1, "Checking peerlink");
+    line();
   }
-  const s = step("Checking…");
+  const s = step("Checking peerlink…");
   const checks = await doctor(agents ? { agent: agents[0]! } : {});
   const bad = checks.filter((c) => !c.ok);
   if (!tty) {
     for (const c of checks) process.stdout.write(c.ok ? `ok    ${c.name}\n` : `FIX   ${c.name}: ${c.fix}\n`);
   } else {
-    s.done(bad.length ? `${bad.length} problem${bad.length === 1 ? "" : "s"} found.` : "Everything works.");
+    s.done("Checked.");
     for (const c of checks) line(`${c.ok ? green("✓") : red("✗")} ${c.name}`);
+    line();
     if (bad.length) {
-      line();
-      line(`Fix: ${bad[0]!.fix}`);
+      line(`${bad.length} problem${bad.length === 1 ? "" : "s"}. Fix: ${bad[0]!.fix}`);
       line(dim("Then run: peerlink doctor"));
-    }
+    } else line(bold("Everything works."));
     line();
   }
   if (bad.length) process.exitCode = 1;

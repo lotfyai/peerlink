@@ -192,10 +192,10 @@ export function fromPeerOrHook(tag) {
 }
 
 /** The description of peerlink's plugin monitor (plugin.json); Claude Code puts it in the turn's prompt. */
-export const MONITOR_SUMMARY = 'Monitor event: "peerlink messages"';
+export const MONITOR_SUMMARY = 'Monitor event: "peerlink inbox"';
 const MONITOR_LINE = {
-  peer: /^peerlink: new message from (.{1,80}) \(id ([0-9A-Za-z]{10,40})\)$/,
-  hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})" \(id ([0-9A-Za-z]{10,40})\)$/,
+  peer: /^peerlink: new message from (.{1,80}) \(#([0-9A-Za-z]{6,40})\)$/,
+  hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})" \(#([0-9A-Za-z]{6,40})\)$/,
 };
 
 /**

@@ -27,7 +27,7 @@
       {
         "name": "peerlink",
         "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/monitor.mjs\"",
-        "description": "peerlink messages"
+        "description": "peerlink inbox"
       }
     ]
   }

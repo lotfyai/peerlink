@@ -83,22 +83,23 @@ describe("monitor delivery", () => {
     for (let i = 0; i < 100 && !mon.lines.length; i++) await new Promise((x) => setTimeout(x, 50));
     expect(mon.lines).toHaveLength(1);
     const line = mon.lines[0]!;
-    expect(line).toMatch(/^peerlink: new message from Ali · ali-app \(id [0-9A-Z]{26}\)$/);
+    expect(line).toMatch(/^peerlink: new message from Ali · ali-app \(#[0-9A-Z]{8}\)$/);
     expect(line).not.toContain("deploy");
     // No channel event: the text enters only through read_held.
     expect(sara.events).toEqual([]);
-    const id = /\(id ([0-9A-Z]{26})\)/.exec(line)![1]!;
+    const id = /\(#([0-9A-Z]{8})\)/.exec(line)![1]!;
     const read = await sara.call("read_held", { id });
-    expect(read.data).toEqual([expect.objectContaining({ from: "Ali", kind: "peer", msg_id: id, text: "secret plan: deploy at 5" })]);
+    expect(read.data).toEqual([expect.objectContaining({ from: "Ali", kind: "peer", text: "secret plan: deploy at 5" })]);
+    expect(String(read.data[0].msg_id).endsWith(id)).toBe(true);
     expect(await sara.call("read_held", { id })).toMatchObject({ data: [] });
     mon.close();
   }, 60_000);
 
   it("the hooks read monitor lines from a task notification like channel tags; such a prompt is not typed by the user", () => {
-    const prompt = `<task-notification>\n<task-id>b1</task-id>\n<summary>${MONITOR_SUMMARY}</summary>\n<event>peerlink: new message from Sara · payments (id 01M9YAE2V4QQZEQJRD758E7JST)\npeerlink: new webhook event "deploy" (id 01M9YAE2V4QQZEQJRD758E7JSV)</event>\n</task-notification>`;
+    const prompt = `<task-notification>\n<task-id>b1</task-id>\n<summary>${MONITOR_SUMMARY}</summary>\n<event>peerlink: new message from Sara · payments (#7JST01AB)\npeerlink: new webhook event "deploy" (#7JSV01AB)</event>\n</task-notification>`;
     expect(monitorTags(prompt)).toEqual([
-      { kind: "peer", kinds: ["peer"], from_name: "Sara · payments", msg_id: "01M9YAE2V4QQZEQJRD758E7JST", monitor: true },
-      { kind: "hook", kinds: ["hook"], hook_name: "deploy", msg_id: "01M9YAE2V4QQZEQJRD758E7JSV", monitor: true },
+      { kind: "peer", kinds: ["peer"], from_name: "Sara · payments", msg_id: "7JST01AB", monitor: true },
+      { kind: "hook", kinds: ["hook"], hook_name: "deploy", msg_id: "7JSV01AB", monitor: true },
     ]);
     expect(userTyped(prompt)).toBe(false);
     expect(userTyped(`${prompt}\nyes, send it`)).toBe(true);

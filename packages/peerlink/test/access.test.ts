@@ -79,10 +79,10 @@ describe("contacts vs session access", () => {
   it("an invite shares only the two sessions where it was made and accepted; other sessions stay private and untouched", async () => {
     const inv = await cmd(aliApp, "sara");
     const link = String(inv.data.link);
-    expect(inv.data.say).toContain("Send this link to Sara");
+    expect(inv.data.say).toContain("Send it only to Sara, in a private chat.");
     const acc = await cmd(payments, `accept ${link}`);
-    expect(acc.data.say).toBe('Connected with Ali. Ali can reach this session ("payments"), and you can reach theirs.');
-    await until(() => statusOf(aliApp), (s) => s.includes("Shared with you: sara/payments"));
+    expect(acc.data.say).toBe('Connected with Ali. Ali can send to this session ("payments"), and you can send to theirs. To send a message, type: /peerlink ali <message>');
+    await until(() => statusOf(aliApp), (s) => s.includes("You can send to: sara/payments"));
     // Ali sees only what was shared: not the count of Sara's sessions, not their names.
     const st = await statusOf(aliApp);
     expect(st).not.toMatch(/frontend|secret-project/);
@@ -113,7 +113,8 @@ describe("contacts vs session access", () => {
     expect(peerEvents(payments)).toEqual([]);
     const ren = await cmd(frontend, "name web-ui");
     expect(ren.data.say).toBe('This session is now called "web-ui".');
-    await until(() => statusOf(aliApp), (s) => s.includes("sara/web-ui") && !s.includes("sara/frontend"));
+    // The list of sessions changes; the timeline keeps the name the message was sent to.
+    await until(() => statusOf(aliApp), (s) => /You can send to: .*sara\/web-ui/.test(s) && !/You can send to: .*sara\/frontend/.test(s));
     expect(peerEvents(private_)).toEqual([]);
   }, 60_000);
 
@@ -181,7 +182,7 @@ describe("contacts vs session access", () => {
     ]);
     const allow = await cmd(frontend, "allow omar");
     expect(allow.data.say).toBe('Omar can now reach this session ("web-ui").');
-    await until(() => statusOf(omarApp), (s) => s.includes("Your request to Sara: allowed: sara/web-ui") && s.includes("Shared with you: sara/web-ui"));
+    await until(() => statusOf(omarApp), (s) => s.includes("Your request to Sara: allowed: sara/web-ui") && s.includes("You can send to: sara/web-ui"));
     // A second request, denied.
     await cmd(omarApp, "ask sara");
     await until(() => fs.readFile(sara.notifyLog, "utf8"), (s) => s.split("\n").filter((l) => l.includes("Omar asks")).length === 2);

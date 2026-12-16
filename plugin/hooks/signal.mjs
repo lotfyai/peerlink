@@ -2,7 +2,7 @@
 // Plugin hook: tell this session's peerlink helper what Claude is doing.
 // Usage (from hooks.json): node signal.mjs <SessionStart|UserPromptSubmit|Stop|Notification|SessionEnd>
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { channelTags, clearTaint, findHelper, fromPeerOrHook, monitorTags, readInput, readTaint, request, signal, userTyped, writeTaint } from "./lib.mjs";
+import { channelTags, clearTaint, findHelper, fromPeerOrHook, monitorTags, out, readInput, readTaint, request, signal, userTyped, writeTaint } from "./lib.mjs";
 
 const event = process.argv[2];
 
@@ -13,6 +13,8 @@ async function main() {
   switch (event) {
     case "SessionStart": {
       await signal(helper, { ...base, source: input.source });
+      // Shown to the user once, at the start of a session started with peerlink.
+      if (input.source === "startup" || input.source === undefined) out({ systemMessage: "peerlink is on. Type /peerlink <name> to invite someone, or /peerlink status." });
       return;
     }
     case "UserPromptSubmit": {
