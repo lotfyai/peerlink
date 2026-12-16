@@ -91,8 +91,8 @@ describe("message timeline", () => {
     expect(states(tl)).toEqual(["sent", "delivered", "started", "done", "replied"]);
     expect(inOrder(tl)).toBe(true);
     // The status line shows the last message and its state, from this machine only.
-    const line = execFileSync(process.execPath, [CLI, "status-line"], { env: { ...process.env, PEERLINK_HOME: me.home, CLAUDE_CONFIG_DIR: path.join(me.home, "no-claude") }, encoding: "utf8", input: "" });
-    expect(line).toMatch(/^peerlink: (not shared|shared with [^·]+) · Bob replied (now|\d+m ago)\n$/);
+    const line = execFileSync(process.execPath, [CLI, "status-line"], { env: { ...process.env, PEERLINK_HOME: me.home, CLAUDE_CONFIG_DIR: path.join(me.home, "no-claude"), NO_COLOR: "1" }, encoding: "utf8", input: "" });
+    expect(line).toMatch(/^peer>●<link  (● [a-z]+ · )?(not shared|shared with [^·]+) · Bob replied (now|\d+m ago)\n$/);
   });
 
   it("busy receiver: delivered, then queued while its session is in another turn, then started when that turn takes it", async () => {

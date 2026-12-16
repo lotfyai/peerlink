@@ -19,18 +19,65 @@ export function homeFile(name: string): string {
   return path.join(peerlinkHome(), name);
 }
 
-/** Write a file with mode 600 through a temp file and rename (atomic on POSIX). */
-export async function writeFileAtomic(file: string, data: string): Promise<void> {
-  const tmp = `${file}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
-  const fh = await fs.open(tmp, "w", 0o600);
-  try {
-    await fh.writeFile(data);
-    await fh.sync();
-  } finally {
-    await fh.close();
+/** The file a path really names: a symlink is followed (also a dangling one), so a write keeps the link. */
+async function realTarget(file: string): Promise<string> {
+  let cur = path.resolve(file);
+  for (let i = 0; i < 40; i++) {
+    const st = await fs.lstat(cur).catch(() => null);
+    if (!st?.isSymbolicLink()) return cur;
+    cur = path.resolve(path.dirname(cur), await fs.readlink(cur));
   }
-  await fs.rename(tmp, file);
-  await fs.chmod(file, 0o600).catch(() => {});
+  throw new Error(`${file}: too many symbolic links`);
+}
+
+const insideHome = (file: string): boolean => {
+  const rel = path.relative(path.resolve(peerlinkHome()), file);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+};
+
+/**
+ * Write a file through a temp file and rename (atomic on POSIX).
+ * - A symlink stays a symlink: the file it points to gets the new content.
+ * - Mode: `mode` when given; else peerlink's own files (in PEERLINK_HOME) are always 600; else an existing
+ *   file keeps its mode, and a new file gets 600.
+ * - On any error the temp file is removed.
+ */
+export async function writeFileAtomic(file: string, data: string, opts: { mode?: number } = {}): Promise<void> {
+  const target = await realTarget(file);
+  const old = await fs.stat(target).catch(() => null);
+  const mode = opts.mode ?? (insideHome(target) || !old ? 0o600 : old.mode & 0o7777);
+  const tmp = `${target}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    const fh = await fs.open(tmp, "wx", mode);
+    try {
+      await fh.writeFile(data);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    // open() applies the umask: set the exact mode before the file appears under its name.
+    await fs.chmod(tmp, mode).catch(() => {});
+    await fs.rename(tmp, target);
+  } catch (e) {
+    await fs.unlink(tmp).catch(() => {});
+    throw e;
+  }
+}
+
+/**
+ * What peerlink itself keeps in PEERLINK_HOME. Uninstall deletes only these (never the whole folder), so a
+ * PEERLINK_HOME that points at a folder with other files never loses them.
+ */
+export const HOME_ENTRIES = [
+  "identity.json", "contacts.json", "state.json", "endpoints.json", "approval.json", "hooks.json", "guard.json", "install.json",
+  "secrets.enc", "current.env", "app", "run", "inbox", "bin",
+  // Commands anywhere (anywhere.ts).
+  "anywhere.env", "anywhere.json", "anywhere-codex-hooks.backup", "anywhere-marketplace", "anywhere-last.json",
+];
+
+/** A name in PEERLINK_HOME that peerlink made: a known entry, a lock, or a temp file of writeFileAtomic. */
+export function isHomeEntry(name: string): boolean {
+  return HOME_ENTRIES.includes(name) || /^[a-z][a-z0-9-]*\.lock$/.test(name) || /^[a-z][a-z0-9-]*\.(json|enc|env)\.\d+\.[0-9a-f]{16}\.tmp$/.test(name);
 }
 
 export async function readJson<T>(file: string): Promise<T | null> {

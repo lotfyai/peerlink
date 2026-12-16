@@ -151,17 +151,17 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
     expect(got.content).toBe(text);
   });
 
-  it("a message pushed while no prompt shows it still guards the turn (the guard asks the helper)", async () => {
+  it("a message pushed while no prompt shows it still guards the turn (the helper writes the guard file)", async () => {
     const me = peers[0]!;
     const alice = peers[1]!;
     const home = homes[0]!;
     const s = await alice.send("Me", "one more thing");
     expect(s.data.status, s.text).toBe("delivered");
     await me.waitEvent((e) => e.meta.kind === "peer" && e.content === "one more thing");
-    // No UserPromptSubmit ran: there is no guard file, but the helper knows.
-    expect(existsSync(taintFile(home))).toBe(false);
-    expect(guard(home, "Bash", { command: "npm test" })?.permissionDecision).toBe("deny");
+    // No UserPromptSubmit ran: the helper wrote the guard file itself when it pushed the message, so
+    // the guard's first (shell) step already finds it.
     expect(existsSync(taintFile(home))).toBe(true);
+    expect(guard(home, "Bash", { command: "npm test" })?.permissionDecision).toBe("deny");
     prompt(home, "ok");
   });
 });

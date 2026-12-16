@@ -378,7 +378,9 @@ export class PeerApp {
     if (!isSessionName(this.session)) throw new Error(`session name "${this.session}" is not valid`);
     const { identity } = await loadOrCreateIdentity({ relay: this.opts.relay ?? null });
     this.identity = identity;
-    if (identity.relay) await this.connectHome();
+    // One connection attempt at a time: a tool call that comes while the session still connects waits for
+    // this one (ensureConnected), it never opens a second connection (the two would replace each other).
+    if (identity.relay) await (this.connecting ??= this.connectHome().finally(() => (this.connecting = null)));
     else this.log("no relay configured: run `peerlink setup` or accept an invite link");
   }
 

@@ -3,9 +3,10 @@
 import { promises as fs } from "node:fs";
 import { fromB64, fromUtf8, toB64, utf8 } from "@peerlink/protocol";
 import { pwhashKey, secretOpen, secretSeal, sodiumReady } from "@peerlink/protocol/sodium";
-import { Identity, loadIdentity, saveIdentity, type IdentityFile } from "./identity.ts";
-import { openKeyStore, type Secrets } from "./keystore.ts";
+import { Identity, identityPath, loadIdentity, saveIdentity, type IdentityFile } from "./identity.ts";
+import { KEYCHAIN_SERVICE, keychainAccount, openKeyStore, removeKeychainItem, type Secrets } from "./keystore.ts";
 import { homeFile, readJson, writeFileAtomic } from "./fsutil.ts";
+import { recordKeychain } from "./install.ts";
 
 interface BackupFile {
   kind: "peerlink-backup";
@@ -50,13 +51,25 @@ export async function restore(file: string, passphrase: string, opts: { force?: 
   const pt = secretOpen(fromB64(raw.ct), key);
   if (!pt) throw new Error("Wrong passphrase, or the backup file is damaged.");
   const body = JSON.parse(fromUtf8(pt)) as BackupBody;
-  const current = await loadIdentity().catch(() => null);
-  if (current && current.code !== body.identity.code && !opts.force) {
-    throw new Error(`This device already has identity ${current.code}. Run restore with --force to replace it.`);
+  // identity.json (public data) names the current identity even when its keys cannot be read.
+  const current = await readJson<{ code?: unknown; keystore?: unknown }>(identityPath()).catch(() => null);
+  const currentCode = typeof current?.code === "string" ? current.code : null;
+  if (currentCode && currentCode !== body.identity.code && !opts.force) {
+    throw new Error(`This device already has identity ${currentCode}. Run restore with --force to replace it.`);
   }
   const { store } = await openKeyStore(body.identity.code);
   const fileData: IdentityFile = { ...body.identity, keystore: store.kind };
   await saveIdentity(new Identity(fileData, body.secrets, store));
+  // The replaced identity's keys must not stay behind: its keychain item (another account name), or its
+  // key file when the new keys went to the keychain. (A key file of the new identity was just overwritten.)
+  if (currentCode && currentCode !== body.identity.code) {
+    if (current?.keystore === "os")
+      await removeKeychainItem(keychainAccount(currentCode)).catch((e: Error) => {
+        throw new Error(`Restored identity ${body.identity.code}, but the keys of the replaced identity ${currentCode} stay in the system password store (${e.message}).`);
+      });
+    else if (current?.keystore === "file" && store.kind === "os") await fs.unlink(homeFile("secrets.enc")).catch(() => {});
+  }
+  await recordKeychain(store.kind === "os" ? { service: KEYCHAIN_SERVICE, account: keychainAccount(body.identity.code) } : null);
   if (body.contacts && !(await readJson(homeFile("contacts.json")))) await writeFileAtomic(homeFile("contacts.json"), JSON.stringify(body.contacts, null, 2));
   return body.identity.code;
 }

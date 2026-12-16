@@ -31,7 +31,8 @@ ${DESCRIPTION}
 
 Start:
   npx -y peerlink-cli setup       set up peerlink on this computer (once)
-  peerlink                     start Claude Code with peerlink (other agents: start them as usual)
+  peerlink                     start Claude Code with peerlink
+  peerlink codex | opencode | gemini   start that agent with peerlink
 
 In your coding session, type in plain words (any language works):
   add sara                     invite Sara (you get a link to send her)

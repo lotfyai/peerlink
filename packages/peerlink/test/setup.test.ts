@@ -10,6 +10,10 @@ import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI } from "./fixtures/peer.ts";
 import { selfCheck } from "../src/session-app.ts";
 import { DEFAULT_MARKETPLACE, DEFAULT_RELAY, MIN_CLAUDE, VERSION } from "../src/setup.ts";
+import { LAUNCHER_MARKER, OPENCODE_COMMAND, opencodeRunConfig } from "../src/install.ts";
+
+/** Preload for a CLI process: one line per outgoing fetch() in $PEERLINK_FETCH_LOG. */
+const COUNT_FETCH = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/count-fetch.mjs");
 
 const run = promisify(execFile);
 
@@ -75,6 +79,12 @@ const envFor = (name: string, extra: Record<string, string> = {}) => ({
   // Setup finds Codex by itself now: tests never see the machine's real Codex or ~/.codex.
   PEERLINK_CODEX_BIN: path.join(tmp, name, "no-codex"),
   CODEX_HOME: path.join(tmp, name, "codex-home"),
+  // Uninstall looks for peerlink's entries in OpenCode's and Gemini CLI's folders: tests never see the
+  // machine's real ones, and never run the real opencode or gemini.
+  XDG_CONFIG_HOME: path.join(tmp, name, "xdg"),
+  GEMINI_CLI_HOME: path.join(tmp, name, "gemini-home"),
+  PEERLINK_OPENCODE_BIN: path.join(tmp, name, "no-opencode"),
+  PEERLINK_GEMINI_BIN: path.join(tmp, name, "no-gemini"),
   PATH: `${path.join(tmp, name, "bin")}:${fakeBin}:${process.env.PATH}`,
   ...extra,
 });
@@ -143,20 +153,16 @@ describe("one-command setup (Claude Code)", () => {
 });
 
 describe("one-command setup for OpenCode", () => {
-  /** A fake `opencode`: version from FAKE_OC_VERSION; `plugin add` records the package. */
-  async function fakeOpenCode(dir: string, state: string): Promise<string> {
+  /** A fake `opencode`: version from FAKE_OC_VERSION; every call is written to a log. */
+  async function fakeOpenCode(dir: string, log: string): Promise<string> {
     const f = path.join(dir, "opencode");
     await fs.writeFile(
       f,
       `#!/bin/sh
+echo "$*" >> "${log}"
 case "$1" in
   --version) echo "opencode v\${FAKE_OC_VERSION:-2.5.1}"; exit 0 ;;
-  plugin)
-    case "$2" in
-      add) echo "$3" > "${state}"; echo "Added $3"; exit 0 ;;
-      remove) rm -f "${state}"; exit 0 ;;
-      list) if [ -f "${state}" ]; then echo "$(cat "${state}") npm"; else echo "No plugins found"; fi; exit 0 ;;
-    esac ;;
+  plugin) exit 0 ;;
 esac
 exit 1
 `,
@@ -165,18 +171,40 @@ exit 1
     return f;
   }
 
-  it("adds the pinned OpenCode plugin and a /peerlink command file, and prints one line", async () => {
+  it("installs nothing global: `peerlink opencode` loads the plugin for that run; an old global plugin and command file are removed", async () => {
     const dir = path.join(tmp, "oc1");
     await fs.mkdir(dir, { recursive: true });
-    const state = path.join(dir, "oc-plugin");
-    const env = envFor("oc1", { PEERLINK_OPENCODE_BIN: await fakeOpenCode(dir, state), XDG_CONFIG_HOME: path.join(dir, "xdg") });
+    const log = path.join(dir, "oc-log");
+    const xdg = path.join(dir, "xdg");
+    const env = envFor("oc1", { PEERLINK_OPENCODE_BIN: await fakeOpenCode(dir, log), XDG_CONFIG_HOME: xdg });
+    // What peerlink 0.2.6 left: the plugin in OpenCode's global config, a /peerlink command file, and a user's own command.
+    await fs.mkdir(path.join(xdg, "opencode", "commands"), { recursive: true });
+    await fs.writeFile(path.join(xdg, "opencode", "opencode.jsonc"), '{\n  // global\n  "plugins": ["other-plugin", "peerlink-cli@0.2.6"]\n}\n');
+    await fs.writeFile(path.join(xdg, "opencode", "commands", "peerlink.md"), OPENCODE_COMMAND);
+    await fs.writeFile(path.join(xdg, "opencode", "commands", "review.md"), "---\ndescription: mine\n---\nReview it\n");
     const r = await cli(["setup", "--agent", "opencode", "--relay", relay.url, "--name", "Oc"], env);
-    expect(r.out).toBe("Ready. Start OpenCode in your project folder: opencode\n");
+    expect(r.out).toBe("Ready. Start OpenCode with: peerlink opencode (a plain opencode session has no peerlink)\n");
     expect(r.code).toBe(0);
-    expect((await fs.readFile(state, "utf8")).trim()).toBe(`peerlink-cli@${VERSION}`);
-    expect(await fs.readFile(path.join(dir, "xdg", "opencode", "commands", "peerlink.md"), "utf8")).toContain("$ARGUMENTS");
-    // No `peerlink` command for an OpenCode-only setup.
-    await expect(fs.stat(path.join(env.PEERLINK_BIN_DIR, "peerlink"))).rejects.toThrow();
+    const calls = (await fs.readFile(log, "utf8")).trim().split("\n");
+    expect(calls).toContain("plugin remove peerlink-cli");
+    expect(calls.some((c) => c.startsWith("plugin add"))).toBe(false);
+    expect(existsSync(path.join(xdg, "opencode", "commands", "peerlink.md"))).toBe(false);
+    expect(existsSync(path.join(xdg, "opencode", "commands", "review.md"))).toBe(true);
+    // The launcher starts OpenCode with a private server and peerlink's plugin (this app copy) for that run.
+    const app = path.join(env.PEERLINK_HOME, "app", VERSION);
+    const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
+    expect(launcher).toContain(`opencode) shift; tty_or_stop "$@";`);
+    expect(launcher).toContain(`'${JSON.stringify(opencodeRunConfig(app))}'`);
+    expect(launcher.trim().split("\n").at(-1)).toContain(`exec '${env.PEERLINK_OPENCODE_BIN}' --standalone "$@"`);
+    expect(existsSync(path.join(app, "agent-config.mjs"))).toBe(true);
+    const rec = JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "install.json"), "utf8"));
+    expect(rec.agents).toEqual(["opencode"]);
+    expect(rec.opencode_plugin).toBe(false);
+    // A second setup has nothing old to remove: no OpenCode command runs except --version.
+    await fs.writeFile(path.join(xdg, "opencode", "opencode.jsonc"), '{ "plugins": ["other-plugin"] }\n');
+    await fs.rm(log);
+    expect((await cli(["setup", "--agent", "opencode", "--relay", relay.url], env)).code).toBe(0);
+    expect((await fs.readFile(log, "utf8")).trim().split("\n")).toEqual(["--version"]);
     const old = await cli(["setup", "--agent", "opencode", "--relay", relay.url], { ...env, FAKE_OC_VERSION: "2.4.0" });
     expect(old.out).toBe("OpenCode 2.4.0 is too old for peerlink (it needs 2.5.1 or newer). Run: opencode upgrade\n");
     const bad = await cli(["setup", "--agent", "vim"], env);
@@ -186,19 +214,23 @@ exit 1
 });
 
 describe("one-command setup for Gemini CLI", () => {
-  it("installs the app copy as a Gemini CLI extension (with consent): the copy runs this CLI and has /peerlink", async () => {
+  it("installs the extension (with consent) turned off for normal sessions; `peerlink gemini` turns it on for that run", async () => {
     const dir = path.join(tmp, "gem1");
     await fs.mkdir(dir, { recursive: true });
     const state = path.join(dir, "gem-ext");
+    const log = path.join(dir, "gem-log");
     const bin = path.join(dir, "gemini");
     await fs.writeFile(
       bin,
       `#!/bin/sh
+echo "$*" >> "${log}"
 case "$1" in
   --version) echo "\${FAKE_GEM_VERSION:-0.73.0}"; exit 0 ;;
   extensions)
     case "$2" in
-      install) echo "$3 $4" > "${state}"; echo 'Extension "peerlink" installed successfully and enabled.'; exit 0 ;;
+      install) if [ -f "${state}" ]; then echo 'Extension "peerlink" is already installed. Please uninstall it first.' >&2; exit 1; fi; echo "$3 $4" > "${state}"; echo 'Extension "peerlink" installed successfully and enabled.'; exit 0 ;;
+      uninstall) rm -f "${state}"; exit 0 ;;
+      disable) exit 0 ;;
       list) if [ -f "${state}" ]; then echo "✓ peerlink (${VERSION})"; else echo "No extensions installed."; fi; exit 0 ;;
     esac ;;
 esac
@@ -208,15 +240,29 @@ exit 1
     );
     const env = envFor("gem1", { PEERLINK_GEMINI_BIN: bin });
     const r = await cli(["setup", "--agent", "gemini", "--relay", relay.url, "--name", "Gem"], env);
-    expect(r.out).toBe("Ready. Start Gemini CLI in your project folder: gemini\n");
+    expect(r.out).toBe("Ready. Start Gemini CLI with: peerlink gemini (a plain gemini session has no peerlink)\n");
     const [src, consent] = (await fs.readFile(state, "utf8")).trim().split(" ");
     expect(consent).toBe("--consent");
     expect(src).toBe(path.join(env.PEERLINK_HOME, "app", VERSION));
+    expect((await fs.readFile(log, "utf8")).trim().split("\n")).toContain("extensions disable peerlink");
     const manifest = JSON.parse(await fs.readFile(path.join(src!, "gemini-extension.json"), "utf8"));
     expect(manifest.mcpServers.peerlink.command).toBe(process.execPath);
     expect(manifest.mcpServers.peerlink.args).toEqual([path.join(src!, "dist", "cli.js"), "serve"]);
     expect(manifest.mcpServers.peerlink.env.PEERLINK_AGENT).toBe("gemini");
     expect(await fs.readFile(path.join(src!, "commands", "peerlink.toml"), "utf8")).toContain("{{args}}");
+    const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
+    expect(launcher).toContain(`gemini) shift; tty_or_stop "$@"; ext=$('${process.execPath}' "$APP/agent-config.mjs" gemini)`);
+    expect(launcher.trim().split("\n").at(-1)).toContain(`exec '${bin}' --extensions "$ext" "$@"`);
+    // Setup again: the old copy is replaced (its MCP server would point to a deleted peerlink copy).
+    await fs.rm(log);
+    expect((await cli(["setup", "--agent", "gemini", "--relay", relay.url], env)).code).toBe(0);
+    const calls = (await fs.readFile(log, "utf8")).trim().split("\n");
+    expect(calls.filter((c) => c.startsWith("extensions install"))).toHaveLength(2);
+    expect(calls).toContain("extensions uninstall peerlink");
+    expect(calls.at(-1)).toBe("extensions disable peerlink");
+    // Uninstall removes it with Gemini CLI's own command.
+    expect((await cli(["uninstall", "--yes"], env)).code).toBe(0);
+    expect(existsSync(state)).toBe(false);
   }, 120_000);
 });
 
@@ -239,6 +285,17 @@ describe("setup for Codex", () => {
     for (const ev of ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SessionEnd"]) expect(profile).toContain(`[[hooks.${ev}]]`);
     expect(profile).toContain("guard.mjs");
     expect(profile).toContain("--codex");
+    // The hooks name only the hook shim (a path that stays the same across updates), never the version or Node.js.
+    const shim = path.join(env.PEERLINK_HOME, "bin", "peerlink-hook");
+    const hookLines = profile.split("\n").filter((l) => l.startsWith("command = ") && l.includes("--codex"));
+    expect(hookLines).toHaveLength(5);
+    for (const l of hookLines) {
+      expect(l).toContain(`'${shim}' `);
+      expect(l).not.toContain(process.execPath);
+      expect(l).not.toContain(VERSION);
+    }
+    expect((await fs.stat(shim)).mode & 0o777).toBe(0o755);
+    expect(await fs.readFile(path.join(env.PEERLINK_HOME, "current.env"), "utf8")).toBe(`node=${process.execPath}\napp=${app}\n`);
     // The profile never sets a model: the user's own choice stays.
     expect(profile).not.toMatch(/^model\s*=/m);
     const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
@@ -264,6 +321,106 @@ describe("setup for Codex", () => {
     const un = await cli(["uninstall", "--yes"], env);
     expect(un.code).toBe(0);
     expect(existsSync(path.join(codexHome, "peerlink.config.toml"))).toBe(false);
+  }, 120_000);
+});
+
+describe("install and uninstall safety", () => {
+  const fakeCodex = async (name: string) => {
+    const bin = path.join(tmp, name, "codex");
+    await fs.mkdir(path.dirname(bin), { recursive: true });
+    await fs.writeFile(bin, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "codex-cli 0.178.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
+    return bin;
+  };
+  const record = async (home: string) => JSON.parse(await fs.readFile(path.join(home, "install.json"), "utf8"));
+
+  it("two setups merge install.json, and a bare peerlink keeps starting Claude Code", async () => {
+    const env = envFor("mg", { PEERLINK_CODEX_BIN: await fakeCodex("mg") });
+    expect((await cli(["setup", "--agent", "claude", "--relay", relay.url], env)).code).toBe(0);
+    expect((await record(env.PEERLINK_HOME)).agents).toEqual(["claude-code"]);
+    expect((await cli(["setup", "--agent", "codex", "--relay", relay.url], env)).code).toBe(0);
+    const rec = await record(env.PEERLINK_HOME);
+    expect(rec.agents).toEqual(["claude-code", "codex"]);
+    expect(rec.launcher).toBe(path.join(env.PEERLINK_BIN_DIR, "peerlink"));
+    expect(rec.codex_profile).toBe(path.join(env.CODEX_HOME, "peerlink.config.toml"));
+    expect(rec.shim).toBe(path.join(env.PEERLINK_HOME, "bin", "peerlink-hook"));
+    expect(rec.keychain).toBeNull(); // tests keep the keys in the encrypted file
+    const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
+    expect(launcher.split("\n")[1]).toBe(`# ${LAUNCHER_MARKER}`);
+    expect(launcher.trim().split("\n").at(-1)).toBe(`tty_or_stop "$@"; exec '${env.PEERLINK_CLAUDE_BIN}' --plugin-dir "$APP/claude-plugin" --settings "$APP/claude-settings.json" "$@"`);
+  }, 120_000);
+
+  it("setup refuses another program's `peerlink` file and leaves it as it was", async () => {
+    const env = envFor("foreign");
+    await fs.mkdir(env.PEERLINK_BIN_DIR, { recursive: true });
+    const file = path.join(env.PEERLINK_BIN_DIR, "peerlink");
+    await fs.writeFile(file, "#!/bin/sh\necho another tool\n", { mode: 0o755 });
+    const r = await cli(["setup", "--agent", "claude", "--relay", relay.url], env);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`${file} already exists and is not peerlink's own launcher, so setup did not change it.`);
+    expect(r.out).toContain("PEERLINK_BIN_DIR=<folder>");
+    expect(await fs.readFile(file, "utf8")).toBe("#!/bin/sh\necho another tool\n");
+    expect((await record(env.PEERLINK_HOME)).launcher).toBeNull();
+    // Uninstall does not delete it either (no marker).
+    expect((await cli(["uninstall", "--yes"], env)).code).toBe(0);
+    expect(await fs.readFile(file, "utf8")).toBe("#!/bin/sh\necho another tool\n");
+  }, 120_000);
+
+  it("uninstall stops before it deletes the keys when the server cannot be reached; --local never calls the server", async () => {
+    const own = await startRelay();
+    const env = envFor("down");
+    expect((await cli(["setup", "--agent", "claude", "--relay", own.url], env)).code).toBe(0);
+    await own.dispose();
+    const r = await cli(["uninstall", "--yes"], env);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`The peerlink server (${new URL(own.url).host}) cannot be reached, so your account could not be deleted. Nothing was removed.`);
+    expect(r.out).toContain("peerlink uninstall --yes --local");
+    expect(r.out).not.toContain("peerlink is removed");
+    for (const f of ["identity.json", "secrets.enc", "install.json", path.join("app", VERSION)]) expect(existsSync(path.join(env.PEERLINK_HOME, f)), f).toBe(true);
+    expect(existsSync(path.join(env.PEERLINK_BIN_DIR, "peerlink"))).toBe(true);
+    // --local: this computer's part only, and not one request to the server.
+    const fetchLog = path.join(tmp, "down", "fetch.log");
+    const local = await cli(["uninstall", "--yes", "--local"], { ...env, NODE_OPTIONS: `--import=${COUNT_FETCH}`, PEERLINK_FETCH_LOG: fetchLog });
+    expect(local.code).toBe(0);
+    expect(local.out).toBe("peerlink is removed from this computer.\n");
+    expect(existsSync(fetchLog) ? (await fs.readFile(fetchLog, "utf8")).trim() : "").toBe("");
+    expect(existsSync(env.PEERLINK_HOME)).toBe(false);
+    expect(existsSync(path.join(env.PEERLINK_BIN_DIR, "peerlink"))).toBe(false);
+  }, 120_000);
+
+  it("uninstall without install.json finds peerlink's entries by their markers, and keeps everything else", async () => {
+    const dir = path.join(tmp, "norec");
+    const xdg = path.join(dir, "xdg");
+    const ocLog = path.join(dir, "oc-log");
+    await fs.mkdir(path.join(xdg, "opencode", "commands"), { recursive: true });
+    const oc = path.join(dir, "opencode");
+    await fs.writeFile(oc, `#!/bin/sh\necho "$*" >> "${ocLog}"\nexit 0\n`, { mode: 0o755 });
+    const env = envFor("norec", { PEERLINK_CODEX_BIN: await fakeCodex("norec"), PEERLINK_OPENCODE_BIN: oc, XDG_CONFIG_HOME: xdg });
+    expect((await cli(["setup", "--agent", "codex", "--relay", relay.url], env)).code).toBe(0);
+    // What peerlink 0.2.6 left in OpenCode, a user's own command, a user's file in PEERLINK_HOME; no record.
+    await fs.writeFile(path.join(xdg, "opencode", "opencode.json"), JSON.stringify({ plugins: ["peerlink-cli@0.2.6"] }));
+    await fs.writeFile(path.join(xdg, "opencode", "commands", "peerlink.md"), OPENCODE_COMMAND);
+    await fs.writeFile(path.join(xdg, "opencode", "commands", "mine.md"), "---\ndescription: mine\n---\nHi\n");
+    await fs.writeFile(path.join(env.PEERLINK_HOME, "notes.txt"), "my notes");
+    await fs.rm(path.join(env.PEERLINK_HOME, "install.json"));
+    const r = await cli(["uninstall", "--yes", "--local"], env);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("peerlink is removed from this computer.");
+    expect(r.out).toContain(`${env.PEERLINK_HOME} stays, because it also holds files that peerlink did not make.`);
+    expect(existsSync(path.join(env.CODEX_HOME, "peerlink.config.toml"))).toBe(false);
+    expect(existsSync(path.join(env.PEERLINK_BIN_DIR, "peerlink"))).toBe(false);
+    expect((await fs.readFile(ocLog, "utf8")).trim().split("\n")).toContain("plugin remove peerlink-cli");
+    expect(existsSync(path.join(xdg, "opencode", "commands", "peerlink.md"))).toBe(false);
+    expect(existsSync(path.join(xdg, "opencode", "commands", "mine.md"))).toBe(true);
+    expect(await fs.readdir(env.PEERLINK_HOME)).toEqual(["notes.txt"]);
+    // Files with peerlink's names but without its markers are someone else's: they stay.
+    const env2 = envFor("norec2");
+    await fs.mkdir(env2.CODEX_HOME, { recursive: true });
+    await fs.mkdir(env2.PEERLINK_BIN_DIR, { recursive: true });
+    await fs.writeFile(path.join(env2.CODEX_HOME, "peerlink.config.toml"), "# my own profile\nmodel = \"x\"\n");
+    await fs.writeFile(path.join(env2.PEERLINK_BIN_DIR, "peerlink"), "#!/bin/sh\necho mine\n");
+    expect((await cli(["uninstall", "--yes", "--local"], env2)).code).toBe(0);
+    expect(existsSync(path.join(env2.CODEX_HOME, "peerlink.config.toml"))).toBe(true);
+    expect(existsSync(path.join(env2.PEERLINK_BIN_DIR, "peerlink"))).toBe(true);
   }, 120_000);
 });
 
