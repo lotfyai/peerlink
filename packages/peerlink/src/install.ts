@@ -303,7 +303,7 @@ export function launcherScript(app: string, first: "claude-code" | "codex" = "cl
   // Codex: first check that Codex trusts peerlink's hooks (an untrusted hook is skipped silently).
   const codex = `${q(process.execPath)} "$APP/dist/cli.js" codex-check || exit 1; exec ${q(whichBin(codexBin()))} --no-daemon --profile peerlink "$@"`;
   // The trust check first (its fix is the useful answer), then the terminal check, then Codex.
-  const codexStart = codex.replace(" || exit 1; exec ", " || exit 1; tty_or_stop; exec ");
+  const codexStart = codex.replace(" || exit 1; exec ", ' || exit 1; tty_or_stop "$@"; exec ');
   return `#!/bin/sh
 # peerlink: start your coding agent with peerlink (installed by "peerlink setup"), for that session only.
 #   peerlink           ${first === "codex" ? "Codex" : "Claude Code"}; extra arguments go to it
@@ -313,6 +313,8 @@ ${home}export PEERLINK_LAUNCHER=1
 APP=${q(app)}
 # A coding session needs a terminal: another program (for example an agent's shell) gets a short answer.
 tty_or_stop() {
+  # Scripts may run the agent without a session screen: claude -p/--print, codex exec.
+  for a in "$@"; do case "$a" in -p|--print|exec|e) return 0 ;; esac; done
   if [ ! -t 0 ] || [ ! -t 1 ]; then
     echo "peerlink starts a coding session, so it needs a terminal. In a session, ask in plain words (add <name>, message <name>: <text>). Terminal commands: peerlink help" >&2
     exit 2
@@ -320,10 +322,10 @@ tty_or_stop() {
 }
 case "$1" in
   ${CLI_COMMANDS.join("|")}) exec ${q(process.execPath)} "$APP/dist/cli.js" "$@" ;;
-  claude) shift; tty_or_stop; ${claude} ;;
+  claude) shift; tty_or_stop "$@"; ${claude} ;;
   codex) shift; ${codexStart} ;;
 esac
-${first === "codex" ? codexStart : `tty_or_stop; ${claude}`}
+${first === "codex" ? codexStart : `tty_or_stop "$@"; ${claude}`}
 `;
 }
 

@@ -577,6 +577,7 @@ export class PeerApp {
         session: plain.from_session && isSessionTarget(plain.from_session) ? plain.from_session : null,
         ...(typeof plain.from_session_name === "string" ? { session_name: cleanSessionName(plain.from_session_name) } : {}),
         msg_id: env.id,
+        ...(fileLines.length ? { files: String(fileLines.length) } : {}),
         reply_to: plain.reply_to,
         hop: plain.hop,
         ...(c.verified === "unverified" ? { unverified: "true" } : {}),

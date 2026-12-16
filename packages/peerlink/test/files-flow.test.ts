@@ -167,15 +167,10 @@ describe("files between contacts", () => {
     await yes(aliApp, "file sara/later: notes.md");
     await new Promise((r) => setTimeout(r, 1500));
     const back = await session(sara, "later");
-    // The reopened shared session waits for the owner's "share" (said once, after it connected).
-    await until(
-      async () => {
-        if (!peerText(back).includes("Ali sent notes.md")) await cmd(back, "share");
-        return peerText(back);
-      },
-      (t) => t.includes("Ali sent notes.md"),
-      30_000,
-    );
+    // The reopened shared session asks once ("type share again"); the owner answers once; then the file line comes.
+    await until(async () => back.events.map((e) => e.content).join("\n"), (t) => /share again/.test(t), 30_000);
+    await cmd(back, "share");
+    await until(async () => peerText(back), (t) => t.includes("Ali sent notes.md"), 30_000);
     const got = await yes(back, "get notes.md");
     expect(got.data.say).toContain("Saved notes.md");
   }, 60_000);

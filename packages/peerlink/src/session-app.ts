@@ -290,7 +290,10 @@ export class SessionApp extends PeerApp {
     if (meta.kind === "hook") return `peerlink: new webhook event "${meta.hook_name ?? "event"}" (#${ref})`;
     const who = oneLine(meta.from_name ?? meta.from_code ?? "a contact").replace(/[()"]/g, "").slice(0, 40);
     const where = meta.session_name ? ` · ${oneLine(meta.session_name).replace(/[()"]/g, "").slice(0, 40)}` : "";
-    return `peerlink: new message from ${who}${where} (#${ref})`;
+    // A message that carries files says so in its one line (the files never enter the session).
+    const n = Number(meta.files ?? 0);
+    const files = n > 0 ? ` · ${n} file${n === 1 ? "" : "s"}` : "";
+    return `peerlink: new message from ${who}${where}${files} (#${ref})`;
   }
 
   /** Before connecting: a shared project session opened again holds its contacts' messages until confirmed. */

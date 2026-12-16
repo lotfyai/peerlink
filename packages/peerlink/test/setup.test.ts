@@ -238,7 +238,7 @@ describe("setup for Codex", () => {
     // The profile never sets a model: the user's own choice stays.
     expect(profile).not.toMatch(/^model\s*=/m);
     const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
-    expect(launcher.trim().split("\n").at(-1)).toBe(`'${process.execPath}' "$APP/dist/cli.js" codex-check || exit 1; tty_or_stop; exec '${bin}' --no-daemon --profile peerlink "$@"`);
+    expect(launcher.trim().split("\n").at(-1)).toBe(`'${process.execPath}' "$APP/dist/cli.js" codex-check || exit 1; tty_or_stop "$@"; exec '${bin}' --no-daemon --profile peerlink "$@"`);
     // Codex has not trusted the hooks yet: "peerlink codex" stops with the fix and starts nothing.
     const stop = await new Promise<{ code: number | null; err: string }>((resolve) => {
       const c = spawn(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["codex"], { env: { ...process.env, ...env } });
@@ -326,5 +326,23 @@ describe("broken setups print exactly one sentence with the real cause and the f
     }
     expect(existsSync(path.join(env.PEERLINK_HOME, "install.json"))).toBe(false);
     expect(existsSync(path.join(env.PEERLINK_HOME, "identity.json"))).toBe(false);
+  });
+
+  it("the launcher: a session needs a terminal, but claude -p (scripts) runs without one", async () => {
+    const env = envFor("tty");
+    await cli(["setup", "--agent", "claude", "--relay", relay.url, "--name", "Tty"], env);
+    const launch = (args: string[]) =>
+      new Promise<{ code: number | null; err: string }>((resolve) => {
+        const c = spawn(path.join(env.PEERLINK_BIN_DIR, "peerlink"), args, { env: { ...process.env, ...env } });
+        let err = "";
+        c.stderr.on("data", (d) => (err += d));
+        c.on("close", (code) => resolve({ code, err }));
+        c.stdin.end();
+      });
+    const session = await launch(["invite", "Sara", "now"].slice(1));
+    expect(session.code).toBe(2);
+    expect(session.err).toContain("needs a terminal");
+    const print = await launch(["-p", "hi"]);
+    expect(print.err).not.toContain("needs a terminal");
   });
 });
