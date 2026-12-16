@@ -153,18 +153,14 @@ describe("contacts vs session access", () => {
     expect(ms.data.messages[0].timeline.at(-1).note).toBe("that session is not shared with you");
   }, 60_000);
 
-  it("a closed shared session, reopened: messages wait; one question; after share they come in", async () => {
+  it("a closed shared session, reopened: it stays shared, says so at start, and the message that waited comes in", async () => {
     await payments.close();
     const r = await send(aliApp, "sara/payments one more thing");
     expect(r.data.status, r.text).toBe("queued");
     payments = await session(sara, "payments");
-    const q = await payments.waitEvent((x) => x.meta.event === "share_paused");
-    expect(q.content).toContain('this session is "payments" again, and Ali could reach it before');
-    await new Promise((r2) => setTimeout(r2, 800));
-    expect(peerEvents(payments)).toEqual([]);
-    const ok = await cmd(payments, "share");
-    expect(ok.data.say).toBe('This session ("payments") stays shared with Ali. Messages that waited come in now.');
+    // No pause and no question: the sharing bar and the start line say who can reach it.
     await payments.waitEvent((x) => x.content === "one more thing");
+    expect(await payments.signal({ event: "SessionStart", source: "resume" })).toMatchObject({ shared_with: ["Ali"] });
   }, 60_000);
 
   it("access requests: a notification only (never a session); allowed shares one session; denied says only denied", async () => {

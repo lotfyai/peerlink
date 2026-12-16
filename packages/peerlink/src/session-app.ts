@@ -432,14 +432,13 @@ export class SessionApp extends PeerApp {
     return neutralize(content).replace(/\s+/g, " ").trim().length <= 200;
   }
 
-  /** Before connecting: a shared project session opened again holds its contacts' messages until confirmed. */
-  protected override async beforeConnect(): Promise<void> {
-    const ep = isEndpointId(this.session) && !this.openAccess ? await endpointById(this.session) : null;
-    if (!ep?.shares.length) return;
-    const contacts = await loadContacts();
-    this.pausedFor = ep.shares.map((code) => contacts.find((c) => c.code === code)?.name ?? code);
-    this.accessPaused = true;
-  }
+  /**
+   * Before connecting. A shared project session opened again stays shared (owner decision 2026-12-16):
+   * the sharing bar and the start line say who can reach it, so it is never forgotten, and a pause
+   * would cost a model turn after every restart. accessPaused stays false (the paths for it remain
+   * for a later "pause on reopen" setting).
+   */
+  protected override async beforeConnect(): Promise<void> {}
 
   /** The owner confirmed that this reopened session stays shared: announce what waited. */
   async resumeSharing(): Promise<void> {
