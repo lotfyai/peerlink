@@ -27,14 +27,15 @@ function usage(): void {
 ${DESCRIPTION}
 
 Start:
-  npx peerlink-cli setup       set up peerlink on this computer (once)
+  npx -y peerlink-cli setup       set up peerlink on this computer (once)
   peerlink                     start Claude Code with peerlink (other agents: start them as usual)
 
-In your coding session:
-  /peerlink <name>             invite a person, or message a contact
-  /peerlink <name> <message>   send a message
-  /peerlink status             your contacts and your last messages
-  /peerlink accept <link>      accept an invite link
+In your coding session, type in plain words (any language works):
+  add sara                     invite Sara (you get a link to send her)
+  accept <link>                accept an invite link
+  message sara: <text>         send Sara a message
+  share with sara              let Sara send to this session (unshare sara: stop)
+  peerlink status              this session and your last messages
 
 In the terminal:
   peerlink invite <name>       make an invite link

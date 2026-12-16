@@ -98,7 +98,7 @@ export async function createHook(
   a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[] },
 ): Promise<Record<string, unknown>> {
   const conn = app.conn;
-  if (!conn || !app.identity.relay) throw new UserError("peerlink is not set up yet. Run `npx peerlink-cli setup`.");
+  if (!conn || !app.identity.relay) throw new UserError("peerlink is not set up yet. Run `npx -y peerlink-cli setup`.");
   const provider: Provider = a.provider ?? "github";
   const name = a.name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+/, "").slice(0, 40) || "events";
   // Signed providers always get a secret: the URL is only a routing id.

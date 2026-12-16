@@ -86,6 +86,18 @@ export class SessionApp extends PeerApp {
   accessPaused = false;
   private pausedFor: string[] = [];
   private pauseAsked = false;
+  /** The "peerlink inbox" monitor connected once in this session (Claude Code, monitor mode). */
+  private monitorSeen = false;
+  private monitorNoticeShown = false;
+
+  /** The monitor connected before and is gone now: new messages cannot wake this session. */
+  get monitorStopped(): boolean {
+    return this.monitorSeen && !this.channelOn && !(this.bridge?.isAttached ?? false);
+  }
+
+  /** The words for a stopped monitor (shown only then). */
+  static readonly MONITOR_STOPPED =
+    'New messages cannot wake this session: its "peerlink inbox" monitor stopped. To turn it on again, restart the session (type /exit, then start peerlink again).';
   clientVersion: () => string | null = () => null;
   /** The agent that started this helper; known after the MCP handshake (adapters.ts). */
   agentKind: Promise<AgentKind> = Promise.resolve("claude-code");
@@ -98,6 +110,10 @@ export class SessionApp extends PeerApp {
         (s) => (s.event === "Pull" ? this.pull(s) : this.onHookSignal(s)),
         ({ agent }) => {
           this.log(`plugin attached (${agent})`);
+          if (agent === "claude-monitor") {
+            this.monitorSeen = true;
+            this.monitorNoticeShown = false;
+          }
           void (agent === "claude-monitor" ? this.announceHeld() : this.flushHeld());
         },
       );
@@ -243,7 +259,7 @@ export class SessionApp extends PeerApp {
         this.pauseAsked = true;
         const names = this.pausedFor.join(", ");
         await this.bridge.inject(
-          `peerlink: this session is "${this.sessionLabel}" again, and ${names} could reach it before. Their messages wait until you choose: type /peerlink share to keep sharing it, or /peerlink unshare <name>.`,
+          `peerlink: this session is "${this.sessionLabel}" again, and ${names} could reach it before. Their messages wait until you choose: type share again to keep sharing it, or unshare <name>.`,
           {},
         );
       }
@@ -317,7 +333,7 @@ export class SessionApp extends PeerApp {
     if (this.accessPaused && this.channelOn && !this.pauseAsked) {
       this.pauseAsked = true;
       await this.push(
-        `this session is "${this.sessionLabel}" again, and ${this.pausedFor.join(", ")} could reach it before. Their messages wait until you choose: type /peerlink share to keep sharing it, or /peerlink unshare <name>.`,
+        `this session is "${this.sessionLabel}" again, and ${this.pausedFor.join(", ")} could reach it before. Their messages wait until you choose: type share again to keep sharing it, or unshare <name>.`,
         { kind: "system", event: "share_paused" },
       ).catch(() => false);
     }
@@ -350,7 +366,7 @@ export class SessionApp extends PeerApp {
   /** Is this session connected to the peerlink server, and if not, why (one plain sentence). */
   connectionInfo(): { connected: boolean; session: string; cause: string } {
     const c = this.conn;
-    if (!c) return { connected: false, session: this.session, cause: "peerlink is not set up on this computer. In a terminal, run: npx peerlink-cli setup" };
+    if (!c) return { connected: false, session: this.session, cause: "peerlink is not set up on this computer. In a terminal, run: npx -y peerlink-cli setup" };
     return { connected: c.state === "online", session: this.session, cause: c.lastError ?? "It is still connecting to the peerlink server; try again in a few seconds." };
   }
 
@@ -480,7 +496,13 @@ export class SessionApp extends PeerApp {
           this.startedThisTurn.set(id, m);
           this.sendReceipt(id, m, "started");
         }
-        return this.updateTurn(s, midTurn);
+        const turn = this.updateTurn(s, midTurn);
+        // Once per stop: tell the user, at their next prompt, that messages cannot wake this session.
+        if (this.monitorStopped && !this.monitorNoticeShown) {
+          this.monitorNoticeShown = true;
+          return { ...(turn as object), notice: `peerlink: ${SessionApp.MONITOR_STOPPED}` };
+        }
+        return turn;
       }
       case "Turn":
         // Adapter plugins (OpenCode): a peer message was added, or the user typed a prompt.

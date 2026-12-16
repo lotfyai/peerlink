@@ -69,6 +69,11 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
   }
 
+  /** New codes from this IP (hash) today. */
+  codesToday(ipHash: string): number {
+    return this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${utcDay()}:${ipHash}`).toArray()[0]?.n ?? 0;
+  }
+
   /** Count a NEW code for this IP (hash) today. Returns false above the daily limit. */
   allowNewCode(ipHash: string): boolean {
     const day = utcDay();

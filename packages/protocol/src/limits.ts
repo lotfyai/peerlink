@@ -13,7 +13,15 @@ export interface Limits {
   powBits: number;
   /** Open sessions (WebSocket logins) of one person at the same time. */
   maxSessions: number;
+  /**
+   * New codes per network (IP) per day. The first `freeCodesPerIpDay` cost the normal proof of work;
+   * each further `codesPerExtraPowBit` add 1 bit (double the work), at most `maxExtraPowBits`.
+   * `newCodesPerIpDay` is the hard stop.
+   */
   newCodesPerIpDay: number;
+  freeCodesPerIpDay: number;
+  codesPerExtraPowBit: number;
+  maxExtraPowBits: number;
   requestsPerRecipientDay: number;
   requestsPerSenderDay: number;
   /** WebSocket frames per minute from all sessions of one code, after login. */
@@ -49,7 +57,10 @@ export const DEFAULT_LIMITS: Limits = {
   hookSummaryBytes: 8 * 1024,
   powBits: 20,
   maxSessions: 10,
-  newCodesPerIpDay: 5,
+  newCodesPerIpDay: 100,
+  freeCodesPerIpDay: 20,
+  codesPerExtraPowBit: 20,
+  maxExtraPowBits: 4,
   requestsPerRecipientDay: 20,
   requestsPerSenderDay: 5,
   framesPerMinute: 600,

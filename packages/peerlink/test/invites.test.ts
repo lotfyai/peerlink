@@ -33,8 +33,9 @@ describe("invite links", () => {
     const ahmed = await person("ahmed", "أحمد", "api");
     const inv = await mo.p.call("create_invite", { name: "Ahmed" });
     expect(inv.data.say).toBe("Send this link to Ahmed:");
-    // The link opens a static page on peerlink-cli.com, never a relay page; the key and the relay stay after "#".
-    expect(inv.data.link).toMatch(new RegExp(`^https://peerlink-cli\\.com/i/[A-Za-z0-9_-]{22}#k=[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{22}&r=${encodeURIComponent(relay.url).replace(/[.]/g, "\\.")}$`));
+    // Short link: a static page on peerlink-cli.com; only the secret (and a relay that is not the
+    // public one) after "#". No token in the path, so the website never sees anything of it.
+    expect(inv.data.link).toMatch(new RegExp(`^https://peerlink-cli\\.com/i/#[A-Za-z0-9_-]{22}&r=${encodeURIComponent(relay.url).replace(/[.]/g, "\\.")}$`));
     // The link shows no code or key to the user.
     expect(inv.text).not.toContain(mo.code);
 
@@ -46,7 +47,7 @@ describe("invite links", () => {
 
     // The inviter learns in one sentence, and saves the contact under the name it chose ("Ahmed").
     const note = await mo.p.waitEvent((e) => e.meta.event === "invite_accepted");
-    expect(note.content).toBe(`Ahmed (${ahmed.code}) accepted your invite and is now a contact. To send a message, type: /peerlink ahmed <message>`);
+    expect(note.content).toBe(`Ahmed (${ahmed.code}) accepted your invite. To send a message, type: message ahmed: <text>`);
 
     const c1 = (await mo.p.call("list_contacts")).data;
     const c2 = (await ahmed.p.call("list_contacts")).data;
@@ -81,23 +82,23 @@ describe("invite links", () => {
     // The same person pastes the link again: they are told they are already connected.
     const twice = await ahmed.p.call("accept_invite", { link: inv.data.link });
     expect(twice.isError).toBe(false);
-    expect(twice.data.say).toBe("You already accepted this link: you and Mohamed are connected. To send a message, type: /peerlink mohamed <message>");
+    expect(twice.data.say).toBe("You already accepted this link: you and Mohamed are connected. To send a message, type: message mohamed: <text>");
     // A broken link from the same person (wrong token) is not "already accepted".
-    const broken = String(inv.data.link).replace(/\/i\/[A-Za-z0-9_-]{6}/, "/i/AAAAAA");
+    const broken = String(inv.data.link).replace(/#[A-Za-z0-9_-]{6}/, "#AAAAAA");
     const bad = await ahmed.p.call("accept_invite", { link: broken });
     expect(bad.isError).toBe(true);
     expect(bad.text).toContain("already used, or it expired");
   });
 
-  it("refuses a link whose fingerprint does not match the inviter's keys", async () => {
+  it("refuses a link with a changed secret, and saves nothing", async () => {
     const a = await person("fa", "Faris", "one");
     const b = await person("fb", "Bilal", "two");
     const inv = await a.p.call("create_invite", { name: "Bilal" });
     const link = String(inv.data.link);
-    const tampered = link.replace(/#k=([A-Za-z0-9_-])/, (_m, ch: string) => `#k=${ch === "A" ? "B" : "A"}`);
+    const tampered = link.replace(/#([A-Za-z0-9_-])/, (_m, ch: string) => `#${ch === "A" ? "B" : "A"}`);
     const r = await b.p.call("accept_invite", { link: tampered });
     expect(r.isError).toBe(true);
-    expect(r.text).toContain("does not match");
+    expect(r.text).toContain("does not work");
     expect((await b.p.call("list_contacts")).data).toEqual([]);
   });
 

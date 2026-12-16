@@ -114,7 +114,7 @@ export interface StateFile {
   /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */
   share_status?: "contacts" | "invisible";
   /** sha256 of invite tokens this identity accepted (last 50), to say "you already accepted this link". */
-  accepted_invites?: string[];
+  accepted_invites?: Array<{ h: string; code: string }>;
   /** Invites this identity created: token hash -> name for the person who accepts, the link secret, and the
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
   invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string }>;

@@ -228,7 +228,7 @@ describe("broken setups print exactly one sentence with the real cause and the f
   it("the peerlink server cannot be reached", async () => {
     const r = await cli(["setup", "--relay", "http://127.0.0.1:9"], envFor("u3"));
     expect(r.code).toBe(1);
-    expect(r.out).toBe("The peerlink server (127.0.0.1:9) cannot be reached. This address comes from --relay: check it, or run setup without it: npx peerlink-cli setup\n");
+    expect(r.out).toBe("The peerlink server (127.0.0.1:9) cannot be reached. This address comes from --relay: check it, or run setup without it: npx -y peerlink-cli setup\n");
   });
 
   it("too many sign-ups from one network today: the real cause and a fix that works (not 'wait a minute')", async () => {
@@ -248,7 +248,7 @@ describe("broken setups print exactly one sentence with the real cause and the f
   it("the default relay is the public one; with no default and no --relay, setup says what to do", async () => {
     expect(DEFAULT_RELAY).toBe("https://relay.peerlink-cli.com");
     const r = await cli(["setup"], envFor("u4", { PEERLINK_DEFAULT_RELAY: "" }));
-    expect(r.out).toBe("No peerlink server is set. Run: npx peerlink-cli setup --relay https://<server>\n");
+    expect(r.out).toBe("No peerlink server is set. Run: npx -y peerlink-cli setup --relay https://<server>\n");
   });
 
   it("advanced channel mode: the plugin's marketplace entry is pinned to this version's release tag", async () => {

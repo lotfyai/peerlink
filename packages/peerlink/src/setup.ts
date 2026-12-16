@@ -184,7 +184,7 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
       identity.file.relay = normalizeRelay(relayArg);
       await saveIdentity(identity, { keysToo: false });
     }
-    if (!identity.relay) throw new SetupError("No peerlink server is set.", `Run: npx ${PKG_NAME} setup --relay https://<server>`);
+    if (!identity.relay) throw new SetupError("No peerlink server is set.", `Run: npx -y ${PKG_NAME} setup --relay https://<server>`);
     // 3. Sign-up (proof of work, about a second).
     const host = new URL(identity.relay).host;
     await withStep(
@@ -199,8 +199,8 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
             throw new SetupError(
               `The peerlink server (${host}) cannot be reached.`,
               custom
-                ? `This address comes from ${opts.relay ? "--relay" : "PEERLINK_RELAY"}: check it, or run setup without it: npx peerlink-cli setup`
-                : "Check the internet connection, then run: npx peerlink-cli setup",
+                ? `This address comes from ${opts.relay ? "--relay" : "PEERLINK_RELAY"}: check it, or run setup without it: npx -y peerlink-cli setup`
+                : "Check the internet connection, then run: npx -y peerlink-cli setup",
             );
           }
           const perDay = /max (\d+) new codes per network per day/i.exec(m);
@@ -209,8 +209,8 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
               `The peerlink server (${host}) refused the sign-up: ${perDay[1]} people already signed up from this network today, the most for one day.`,
               "Run setup again tomorrow, or from another network (for example a phone hotspot).",
             );
-          if (/proof of work|pow/i.test(m)) throw new SetupError(`The peerlink server (${host}) refused the sign-up check.`, "Run setup again: npx peerlink-cli setup");
-          throw new SetupError(`The peerlink server (${host}) refused the sign-up: ${m}`, "Wait a minute, then run setup again: npx peerlink-cli setup");
+          if (/proof of work|pow/i.test(m)) throw new SetupError(`The peerlink server (${host}) refused the sign-up check.`, "Run setup again: npx -y peerlink-cli setup");
+          throw new SetupError(`The peerlink server (${host}) refused the sign-up: ${m}`, "Wait a minute, then run setup again: npx -y peerlink-cli setup");
         }
         await updateState((s) => {
           s.relays[identity.relay!] = { registered_at: Date.now() };
@@ -264,8 +264,8 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
     const first = opts.agents[0] ?? "claude-code";
     const next: Next =
       first === "claude-code"
-        ? { command: launcher && launcherOnPath(launcher) ? "peerlink" : (launcher ?? "peerlink"), sentence: "Then type /peerlink sara to invite someone, or /peerlink accept <link> if you got an invite link." }
-        : { command: first === "opencode" ? "opencode" : "gemini", sentence: "Then type /peerlink sara to invite someone, or /peerlink accept <link> if you got an invite link." };
+        ? { command: launcher && launcherOnPath(launcher) ? "peerlink" : (launcher ?? "peerlink"), sentence: "Then type: add sara to invite someone, or accept <link> if you got an invite link." }
+        : { command: first === "opencode" ? "opencode" : "gemini", sentence: "Then type: add sara to invite someone, or accept <link> if you got an invite link." };
     const line =
       first === "claude-code"
         ? `Ready. Start Claude Code with: ${next.command}`
@@ -289,19 +289,19 @@ export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]
   for (const a of agents) {
     const v = a === "claude-code" ? await claudeVersion() : a === "opencode" ? await opencodeVersion() : await geminiVersion();
     const min = a === "claude-code" ? MIN_CLAUDE : a === "opencode" ? MIN_OPENCODE : MIN_GEMINI;
-    if (!v) checks.push({ name: `${AGENT_NAMES[a]} installed`, ok: false, fix: `${AGENT_NAMES[a]} is not installed. Install it, then run: npx ${PKG_NAME} setup` });
+    if (!v) checks.push({ name: `${AGENT_NAMES[a]} installed`, ok: false, fix: `${AGENT_NAMES[a]} is not installed. Install it, then run: npx -y ${PKG_NAME} setup` });
     else checks.push({ name: `${AGENT_NAMES[a]} ${v}`, ok: compareVersions(v, min) >= 0, fix: `${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${min} or newer). Update it, then run peerlink again.` });
   }
   checks.push(...(await identityChecks()));
   const app = rec?.app ?? appDir(VERSION);
-  checks.push({ name: "peerlink installed", ok: existsSync(path.join(app, "dist", "cli.js")), fix: `peerlink is not installed on this computer. Run: npx ${PKG_NAME} setup` });
+  checks.push({ name: "peerlink installed", ok: existsSync(path.join(app, "dist", "cli.js")), fix: `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });
   if (agents.includes("claude-code")) {
     const launcher = rec?.launcher ?? path.join(await launcherDir(), process.platform === "win32" ? "peerlink.cmd" : "peerlink");
     const exists = existsSync(launcher);
     checks.push({
       name: "The peerlink command",
       ok: exists && launcherOnPath(launcher),
-      fix: exists ? `Your terminal does not find ${path.dirname(launcher)}. Start peerlink with the full path: ${launcher}` : `The peerlink command is missing. Run: npx ${PKG_NAME} setup`,
+      fix: exists ? `Your terminal does not find ${path.dirname(launcher)}. Start peerlink with the full path: ${launcher}` : `The peerlink command is missing. Run: npx -y ${PKG_NAME} setup`,
     });
   }
   return checks;
@@ -312,7 +312,7 @@ async function identityChecks(): Promise<Check[]> {
   let id = null;
   try {
     id = await loadIdentity();
-    checks.push({ name: "Your peerlink keys", ok: Boolean(id), fix: `peerlink is not set up yet. Run: npx ${PKG_NAME} setup` });
+    checks.push({ name: "Your peerlink keys", ok: Boolean(id), fix: `peerlink is not set up yet. Run: npx -y ${PKG_NAME} setup` });
   } catch (e) {
     checks.push({ name: "Your peerlink keys", ok: false, fix: (e as Error).message });
   }
@@ -325,7 +325,7 @@ async function identityChecks(): Promise<Check[]> {
       fix:
         keys === undefined
           ? `The peerlink server (${host}) cannot be reached. Check the internet connection, then run: peerlink doctor`
-          : `This computer is not signed up with ${host}. Run: npx ${PKG_NAME} setup`,
+          : `This computer is not signed up with ${host}. Run: npx -y ${PKG_NAME} setup`,
     });
   }
   return checks;

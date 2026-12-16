@@ -45,6 +45,6 @@ describe("invite page", () => {
     const style = /<style>([\s\S]*?)<\/style>/.exec(page)![1]!;
     expect(/(^|\n)code\{[^}]*text-transform:none/.test(style)).toBe(true);
     for (const label of page.match(/<p class="label">[\s\S]*?<\/p>/g) ?? []) expect(label, label).not.toContain("<code>");
-    expect(page).toContain("<code>npx peerlink-cli setup</code>");
+    expect(page).toContain("<code>npx -y peerlink-cli setup</code>");
   });
 });

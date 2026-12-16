@@ -58,7 +58,7 @@ export async function runSetup(args: string[]): Promise<void> {
     const usable = found.filter((a) => a.supported && a.version);
     if (!usable.length) {
       const msg = "No supported coding agent was found on this computer.";
-      const fix = "Install Claude Code, OpenCode or Gemini CLI, then run: npx peerlink-cli setup";
+      const fix = "Install Claude Code, OpenCode or Gemini CLI, then run: npx -y peerlink-cli setup";
       if (tty) {
         s.fail(msg);
         for (const l of wrap(fix)) line(l);
@@ -174,7 +174,7 @@ export async function runUninstall(args: string[]): Promise<void> {
 /** A one-shot connection from the terminal (no coding agent): `peerlink invite <name>`, `peerlink status`. */
 async function terminalApp(): Promise<SessionApp> {
   await sodiumReady();
-  if (!(await loadIdentity())) throw new Error("peerlink is not set up on this computer yet. Run: npx peerlink-cli setup");
+  if (!(await loadIdentity())) throw new Error("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup");
   process.env.PEERLINK_NAME ??= "terminal";
   const app = new SessionApp({ notify: async () => {}, bridge: false });
   await app.start();

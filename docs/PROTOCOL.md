@@ -30,7 +30,7 @@
 ## Registration
 
 1. `POST /register {sign_pk, box_pk}` → `{code, challenge, pow}`. `pow` is 0 when the code already exists with these keys, else the proof-of-work bits (default 20).
-2. `POST /register/verify {code, challenge, sig, nonce}`; SHA-256(`<challenge>:<nonce>`) must start with `pow` zero bits. At most 5 new codes per IP (hash) per day.
+2. `POST /register/verify {code, challenge, sig, nonce}`; SHA-256(`<challenge>:<nonce>`) must start with `pow` zero bits. A new code costs `pow` bits: 20, plus 1 for every 20 new codes from the same IP (hash) that day after the first 20, at most 24; at most 100 new codes per IP (hash) per day. The challenge lives 60 s, doubled for each extra bit.
 
 ## Envelope
 
@@ -72,12 +72,14 @@ Delivery is at-least-once: the Mailbox keeps each envelope until it is acked; on
 
 ## Invites
 
-Link: `https://peerlink-cli.com/i/<token>#k=<inviter fingerprint>.<secret>&r=<relay host>` (`r` is the full origin for a relay on `http://127.0.0.1` in tests). The page is a static file on the website (`site/i/index.html`); the relay serves no page.
+Link: `https://peerlink-cli.com/i/#<secret>` for the public relay (50 characters), and `https://peerlink-cli.com/i/#<secret>&r=<relay>` for another relay (`r` is the host, or the full origin for a relay on `http://127.0.0.1` in tests). `<secret>` is 16 random bytes in base64url (22 characters). The page is a static file on the website (`site/i/index.html`); the relay serves no page, and the website never sees the secret (it stays after `#`).
 
-1. The inviter's helper creates a 128-bit `secret`, encrypts `{name, fingerprint}` with a key derived from it, and asks the relay for a token (`create_invite`).
+1. The inviter's helper makes the 128-bit `secret`, seals `{name, fingerprint}` with a key derived from it (`invite`), derives the relay token from it with a one-way function (`token = first 16 bytes of KDF(secret, "invite-token")`, base64url), and stores the sealed payload under that token at the relay (`create_invite`). The relay sees the token, never the secret.
 2. Opening the link in a browser shows that static page; it reads the part after `#` in the browser only (to check and copy the link) and sends nothing. The helper parses the link itself and never fetches it.
-3. The accepter's helper sends a signed `POST /invite/accept {token, relay, payload}` (its own `{name, fingerprint}` encrypted with the same key). In one round trip the relay deletes the token, allows both codes, notifies the inviter (sealed `invite_accepted`), and returns the inviter's keys and payload.
-4. Each side checks the other's keys against the fingerprint inside the encrypted payload, and saves the contact by name, verified.
+3. The accepter's helper derives the same token and sends a signed `POST /invite/accept {token, relay, payload}` (its own `{name, fingerprint}` sealed with the same key). In one round trip the relay deletes the token, allows both codes, notifies the inviter (sealed `invite_accepted`), and returns the inviter's keys and payload.
+4. Each side opens the other's payload (only the secret opens it) and checks that the keys the relay returned match the fingerprint inside. A relay that swaps keys cannot make a payload that opens. The contact is saved by name, verified.
+
+The older long form `https://peerlink-cli.com/i/<token>#k=<fingerprint>.<secret>&r=<relay>` (0.1.0) is still accepted.
 
 ## Hooks
 
@@ -105,7 +107,7 @@ Checked live with Claude Code 2.1.347: a channel event that wakes an idle sessio
 
 ## Limits (defaults)
 
-64 KB envelope · 30 messages/min per sender · 300/day per pair · 7-day expiry · 60 hook events/min per hook, off after 10 minutes above · 100 pending requests per recipient, 10 per sender · 5 new requests/day per sender, 20 per recipient · proof of work 20 bits · 5 new codes per IP per day · 10 open sessions per code · helper budgets 20/hour and 100/day per contact and per hook · 6 automatic replies per thread.
+64 KB envelope · 30 messages/min per sender · 300/day per pair · 7-day expiry · 60 hook events/min per hook, off after 10 minutes above · 100 pending requests per recipient, 10 per sender · 5 new requests/day per sender, 20 per recipient · proof of work 20 bits for a new code, +1 bit for every 20 new codes from one network on one day after the first 20 (at most +4), and at most 100 new codes per network per day · 10 open sessions per code · helper budgets 20/hour and 100/day per contact and per hook · 6 automatic replies per thread.
 
 ## Not used: Claude Code's inbox socket
 

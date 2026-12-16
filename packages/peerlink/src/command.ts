@@ -1,20 +1,23 @@
-// `/peerlink ...`: the short command. The coding agent passes the user's arguments here unchanged, and
-// this code decides what happens (not the model), so every agent behaves the same way.
+// The peerlink command tool. The user types plain words ("add sara", "message sara: hi", or the same
+// in their own language); the coding agent's peerlink skills turn them into one of the forms below,
+// and this code decides what happens (not the model), so every agent behaves the same way.
 //
 // Contacts and session access are two layers: a contact is trust between two people; a session is
-// private until its owner shares it with a contact (/peerlink share).
-//   /peerlink                      the list of commands
-//   /peerlink status               this session, who can reach it, sessions shared with you, last messages
-//   /peerlink accept <link>        accept an invite link
-//   /peerlink <name>               not a contact: an invite link; a contact: ask what to send
-//   /peerlink <name> <message>     send to the session they shared (one: there; several: choose)
-//   /peerlink <name>/<session> <message>   send to that shared session
-//   /peerlink share [name, ...]    share this session (no name: choose contacts)
-//   /peerlink unshare <name>       stop sharing this session with a contact
-//   /peerlink name <new name>      rename this session
-//   /peerlink ask <name>           ask a contact for access to one of their sessions
-//   /peerlink requests             answer access requests (allow / deny)
-import type { SessionApp } from "./session-app.ts";
+// private until its owner shares it with a contact.
+//   help                              the list of commands
+//   status                            this session, who can send to it, sessions shared with you, last messages
+//   add <name>                        an invite link for a person (a contact: says so)
+//   accept <link>                     accept an invite link
+//   message <name>: <text>            send to the session they shared (one: there; several: choose)
+//   message <name>/<session>: <text>  send to that shared session
+//   share [with] [name, ...]          share this session (no name: choose contacts)
+//   unshare <name>                    stop sharing this session with a contact
+//   rename <new name>                 rename this session
+//   ask <name> [for access]           ask a contact for access to one of their sessions
+//   requests | allow <name> | deny <name>   answer access requests
+//   webhook <name>                    a signed URL that wakes this session
+// Older short forms stay for the hidden /peerlink fallback: "<name>" and "<name> <message>".
+import { SessionApp as SessionAppClass, type SessionApp } from "./session-app.ts";
 import { UserError } from "./app.ts";
 import { endpointById } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
@@ -22,18 +25,17 @@ import { createHook, hmacTestCommand } from "./hooks.ts";
 import { loadContacts, loadState, updateState, type Contact } from "./store.ts";
 
 export const COMMAND_HELP = [
-  "peerlink commands:",
-  "  /peerlink <name>                 invite a person, or message a contact",
-  "  /peerlink <name> <message>       send a message to the session they shared with you",
-  "  /peerlink <name>/<session> <message>   send to one of their shared sessions",
-  "  /peerlink status                 this session, who can reach it, your last messages",
-  "  /peerlink share <name>           let a contact reach this session",
-  "  /peerlink unshare <name>         stop that",
-  "  /peerlink name <new name>        rename this session",
-  "  /peerlink ask <name>             ask a contact to share a session with you",
-  "  /peerlink requests               answer access requests",
-  "  /peerlink accept <link>          accept an invite link",
-  "  /peerlink webhook <name>         a URL that wakes this session (CI, deploys, any API)",
+  "peerlink: type what you want in plain words (any language works). For example:",
+  "  add sara                    invite Sara (you get a link to send her)",
+  "  accept <link>               accept an invite link",
+  "  message sara: <text>        send Sara a message",
+  "  share with sara             let Sara send to this session",
+  "  unshare sara                stop that",
+  "  rename this session to api  give this session a new name",
+  "  ask sara for access         ask Sara to share a session with you",
+  "  allow omar / deny omar      answer a request for access",
+  "  peerlink status             this session and your last messages",
+  "  webhook deploy              a URL that wakes this session (CI, deploys, any API)",
   "To remove peerlink, run in a terminal: peerlink uninstall",
 ].join("\n");
 
@@ -82,31 +84,60 @@ async function oneContact(app: SessionApp, words: string): Promise<Contact> {
   const r = (await app.findContact(words)) as { exact: Array<{ contact_id: string }>; similar: Array<{ contact: string }> };
   const list = await loadContacts();
   if (r.exact.length === 1) return list.find((c) => c.code === r.exact[0]!.contact_id)!;
-  if (r.exact.length > 1 || r.similar.length) throw new UserError(`"${words}" could mean more than one contact (${r.similar.map((x) => x.contact).join(", ")}). Type the full name.`);
-  throw new UserError(`${capital(words)} is not a contact yet. To invite ${capital(words)}, type: /peerlink ${words}`);
+  if (r.exact.length > 1 || r.similar.length) throw new UserError(`"${words}" could mean more than one contact (${r.similar.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`);
+  throw new UserError(`${capital(words)} is not a contact yet. To invite ${capital(words)}, type: add ${words}`);
 }
 
 export async function runCommand(app: SessionApp, input: string): Promise<Record<string, unknown>> {
   const args = input.trim();
   const words = args.split(/\s+/).filter(Boolean);
   if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) return { say: COMMAND_HELP };
-  const first = words[0]!.toLowerCase();
-  const rest1 = words.slice(1).join(" ");
+  let first = words[0]!.toLowerCase();
+  let rest1 = words.slice(1).join(" ");
+  // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
+  if (first === "peerlink" && words.length >= 2) return runCommand(app, rest1);
+  if (first === "share" && /^with\s+/i.test(rest1)) rest1 = rest1.replace(/^with\s+/i, "");
+  if (first === "rename" || first === "name") {
+    first = "name";
+    rest1 = rest1.replace(/^(this\s+)?session\s+(to\s+)?/i, "").replace(/^to\s+/i, "");
+  }
+  if (first === "ask") rest1 = rest1.replace(/\s+for\s+access$/i, "");
+  if (first === "add" || first === "invite" || first === "connect") {
+    if (!rest1) return { say: "Type the person's name: add <name>" };
+    const r = (await app.findContact(rest1)) as { exact: Array<{ contact_id: string }> };
+    const known = r.exact.length === 1 ? (await loadContacts()).find((c) => c.code === r.exact[0]!.contact_id) : undefined;
+    if (known) return { say: `${known.name} is already a contact. To send a message, type: message ${short(known)}: <text>` };
+    return invite(app, rest1);
+  }
+  if (first === "message" || first === "send" || first === "tell") {
+    // "message sara: hello", "message sara/payments: hello". The colon ends the name.
+    const m = /^([^:]+?)\s*:\s*([\s\S]*)$/.exec(rest1);
+    if (!m) return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
+    const [, who, text] = m as unknown as [string, string, string];
+    const slashed = /^([^/\s]+)\/(.+)$/.exec(who.trim());
+    const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
+    if (!text.trim()) return { ask: `What should I send to ${c.name}?`, next: `Then call the command tool with: message ${short(c)}: <text>` };
+    return app.sendMessage(c.code, c.name, text.trim(), slashed ? slashed[2]! : null, {});
+  }
 
   if (first === "status" && words.length === 1) return statusReport(app);
   if (first === "accept") {
-    if (!rest1) return { say: "Paste the invite link after the command: /peerlink accept <link>" };
+    if (!rest1) return { say: "Paste the invite link after the word accept: accept <link>" };
     return app.acceptInvite(rest1);
   }
   if (first === "share") return share(app, rest1);
   if (first === "unshare") {
-    if (!rest1) return { say: "Type the contact's name: /peerlink unshare <name>" };
+    if (!rest1) return { say: "Type the contact's name: unshare <name>" };
     const c = await oneContact(app, rest1);
     const had = await app.unshareWith(c);
-    return { say: had ? `${c.name} can no longer reach this session ("${app.sessionLabel}").` : `${c.name} could not reach this session anyway.` };
+    return {
+      say: had
+        ? `${c.name} can no longer send to this session ("${app.sessionLabel}"). To share it again, type: share with ${short(c)}`
+        : `${c.name} could not send to this session anyway.`,
+    };
   }
   if (first === "name") {
-    if (!rest1) return { say: `This session is called "${app.sessionLabel}". To change it, type: /peerlink name <new name>` };
+    if (!rest1) return { say: `This session is called "${app.sessionLabel}". To change it, type: rename this session to <new name>` };
     const n = await app.renameSession(rest1);
     return { say: `This session is now called "${n}".` };
   }
@@ -118,11 +149,11 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
       s.requests_out.push({ to: c.code, name: c.name, at: Date.now(), state: "sent" });
       s.requests_out = s.requests_out.slice(-50);
     });
-    return { say: `Request sent. ${c.name} sees only your name, and chooses which session to share. You see the answer in /peerlink status.` };
+    return { say: `Request sent. ${c.name} sees only your name and chooses which session to share. To see the answer, type: peerlink status` };
   }
   if (first === "requests" && words.length === 1) return requests();
   if (first === "webhook") {
-    if (!rest1) return { say: "Give the webhook a name, for example: /peerlink webhook deploy" };
+    if (!rest1) return { say: "Give the webhook a name, for example: webhook deploy" };
     app.markExposed();
     const h = await createHook(app, { name: rest1, provider: "hmac-sha256" });
     const url = String(h.url);
@@ -155,30 +186,36 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   const { name, contactId, rest, candidates } = await splitName(app, words);
   if (candidates.length) {
     return {
-      say: `"${name}" could mean more than one contact: ${candidates.join(", ")}. Type the full name, for example: /peerlink ${candidates[0]!.replace(/ \(.*$/, "")} ${rest || "<message>"}`,
+      say: `"${name}" could mean more than one contact: ${candidates.join(", ")}. Nothing was sent. Type the full name, for example: message ${candidates[0]!.replace(/ \(.*$/, "").toLowerCase()}: ${rest || "<text>"}`,
     };
   }
   if (!contactId) {
     const shown = capital(name);
-    if (rest) return { say: `${shown} is not a contact yet, so nothing was sent. To invite ${shown}, type: /peerlink ${name}` };
-    const inv = await app.createInvite(shown);
-    const copied = await copyToClipboard(String(inv.link));
-    return {
-      say: [
-        `${copied ? "The invite link is copied." : "Here is the invite link."} Send it only to ${shown}, in a private chat. It works one time, for 24 hours:`,
-        String(inv.link),
-        `${shown} needs peerlink too: npx peerlink-cli setup, then peerlink, then /peerlink accept <link>.`,
-        `When ${shown} accepts, you see it here. Then this session and ${shown}'s session can send messages to each other.`,
-      ].join("\n"),
-      link: inv.link,
-      ...(inv.note ? { note: inv.note } : {}),
-    };
+    if (rest) return { say: `${shown} is not a contact yet, so nothing was sent. To invite ${shown}, type: add ${name}` };
+    return invite(app, name);
   }
   if (!rest) return { ask: `What should I send to ${name}?`, contact_id: contactId, next: `Then call the command tool with: ${name} <message>` };
   return app.sendMessage(contactId, name, rest, null, {});
 }
 
-/** /peerlink share [names]: no names -> choose contacts; after a reopen with no names -> keep sharing. */
+/** add <name>: an invite link, copied to the clipboard when possible. */
+async function invite(app: SessionApp, name: string): Promise<Record<string, unknown>> {
+  const shown = capital(name);
+  const inv = await app.createInvite(shown);
+  const copied = await copyToClipboard(String(inv.link));
+  return {
+    say: [
+      `Invite link for ${shown}${copied ? " (copied to your clipboard)" : ""}. Send it only to ${shown}, in a private chat. It works one time, for 24 hours:`,
+      String(inv.link),
+      `${shown} needs peerlink too: npx -y peerlink-cli setup, then peerlink, then: accept <link>`,
+      `When ${shown} accepts, you see it here.`,
+    ].join("\n"),
+    link: inv.link,
+    ...(inv.note ? { note: inv.note } : {}),
+  };
+}
+
+/** share [names]: no names -> choose contacts; after a reopen with no names -> keep sharing. */
 async function share(app: SessionApp, names: string): Promise<Record<string, unknown>> {
   const ep = await endpointById(app.session);
   if (!ep) throw new UserError("This session cannot be shared: start your coding agent with peerlink first.");
@@ -190,7 +227,7 @@ async function share(app: SessionApp, names: string): Promise<Record<string, unk
       return { say: `This session ("${ep.name}") stays shared with ${who.join(", ")}. Messages that waited come in now.` };
     }
     const open = contacts.filter((c) => !ep.shares.includes(c.code));
-    if (!contacts.length) return { say: "You have no contacts yet. To invite someone, type: /peerlink <name>" };
+    if (!contacts.length) return { say: "You have no contacts yet. To invite someone, type: add <name>" };
     if (!open.length) return { say: `This session is already shared with all your contacts: ${contacts.map((c) => c.name).join(", ")}.` };
     return {
       say: `Share this session ("${ep.name}") with whom?`,
@@ -201,7 +238,7 @@ async function share(app: SessionApp, names: string): Promise<Record<string, unk
   for (const part of names.split(/\s*,\s*|\s+and\s+/i).filter(Boolean)) picked.push(await oneContact(app, part));
   const shared = await app.shareWith(picked);
   if (app.accessPaused) await app.resumeSharing();
-  return { say: `${shared.join(", ")} can now reach this session ("${ep.name}"). To stop, type: /peerlink unshare ${short(picked[0]!)}` };
+  return { say: `${shared.join(", ")} can now send to this session ("${ep.name}"). To stop it, type: unshare ${short(picked[0]!)}` };
 }
 
 async function requests(): Promise<Record<string, unknown>> {
@@ -213,9 +250,9 @@ async function requests(): Promise<Record<string, unknown>> {
   const name = c?.name ?? r.name;
   const more = pending.length > 1 ? ` (${pending.length - 1} more after this one)` : "";
   return {
-    say: `${name} asks to reach one of your sessions${more}. Allow ${name} to reach this session?`,
+    say: `${name} asks for access to one of your sessions${more}. Allow ${name} to send to this session?`,
     choose: {
-      question: `Allow ${name} to reach this session?`,
+      question: `Allow ${name} to send to this session?`,
       multi: false,
       options: [
         { label: "Allow", then: `allow ${c ? short(c) : name}` },
@@ -241,7 +278,7 @@ async function answer(app: SessionApp, allow: boolean, who: string): Promise<Rec
       if (allow) x.session_name = app.sessionLabel;
     }
   });
-  return { say: allow ? `${c.name} can now reach this session ("${app.sessionLabel}").` : `Denied. ${c.name} sees only that the request was denied.` };
+  return { say: allow ? `${c.name} can now send to this session ("${app.sessionLabel}").` : `Denied. ${c.name} sees only that the request was denied.` };
 }
 
 async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
@@ -253,23 +290,23 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   const ep = await endpointById(app.session);
   lines.push(
     conn.connected
-      ? `This session${ep ? ` ("${ep.name}")` : ""}: connected. New messages wake it.`
+      ? `This session${ep ? ` ("${ep.name}")` : ""}: connected.${app.monitorStopped ? ` ${SessionAppClass.MONITOR_STOPPED}` : ""}`
       : `This session${ep ? ` ("${ep.name}")` : ""}: not connected. ${conn.cause}`,
   );
   if (ep) {
     const who = ep.shares.map(nameOf);
-    lines.push(who.length ? `Who can send to this session: ${who.join(", ")}.${app.accessPaused ? " (waiting for you: type /peerlink share to keep it shared)" : ""}` : "Who can send to this session: nobody yet. To share it, type: /peerlink share <name>");
+    lines.push(who.length ? `Who can send to this session: ${who.join(", ")}.${app.accessPaused ? " (waiting for you: type share again to keep it shared)" : ""}` : "Who can send to this session: nobody yet. To share it, type: share with <name>");
   }
   const reach = st.reachable ?? [];
   lines.push(
     reach.length
       ? `You can send to: ${reach.map((r) => `${short({ name: nameOf(r.code) })}/${r.name}`).join(", ")}`
       : contacts.length
-        ? "You can send to: no sessions yet. To ask a contact, type: /peerlink ask <name>"
-        : "Contacts: none yet. To invite someone, type: /peerlink <name>",
+        ? "You can send to: no sessions yet. To ask a contact, type: ask <name> for access"
+        : "Contacts: none yet. To invite someone, type: add <name>",
   );
   const pending = (st.requests_in ?? []).filter((r) => r.state === "pending");
-  if (pending.length) lines.push(`Access requests: ${pending.map((r) => nameOf(r.from)).join(", ")}. To answer, type: /peerlink requests`);
+  if (pending.length) lines.push(`Access requests: ${pending.map((r) => nameOf(r.from)).join(", ")}. To answer, type: allow <name> or deny <name>`);
   const outReq = (st.requests_out ?? []).slice(-3);
   for (const r of outReq) {
     const n = nameOf(r.to);

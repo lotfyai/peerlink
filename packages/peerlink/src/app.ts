@@ -93,6 +93,18 @@ export class UserError extends Error {}
 export const INVITE_BASE = (process.env.PEERLINK_INVITE_BASE || "https://peerlink-cli.com").replace(/\/+$/, "");
 
 /** The relay in an invite link: a host (https), or a full origin for a local relay (http on this machine only). */
+/** The public relay: an invite link for it carries no relay part (shorter link). */
+export const PUBLIC_RELAY = "https://relay.peerlink-cli.com";
+
+/**
+ * The relay token of a short invite link, derived from the link's secret with a one-way function,
+ * so the link carries only the secret. 16 bytes = 22 base64url characters. The relay sees only this
+ * token and cannot learn the secret from it.
+ */
+export function inviteTokenFor(secret: Uint8Array): string {
+  return toB64url(deriveKey(secret, "invite-token").slice(0, 16));
+}
+
 export function inviteRelayParam(relay: string): string {
   const u = new URL(relay);
   return u.protocol === "https:" && !u.port ? u.host : u.origin;
@@ -353,7 +365,7 @@ export class PeerApp {
   }
 
   protected requireConn(): RelayConnection {
-    if (!this.conn || !this.identity.relay) throw new UserError("peerlink is not set up yet. Run `npx peerlink-cli setup` in a terminal, or accept an invite link.");
+    if (!this.conn || !this.identity.relay) throw new UserError("peerlink is not set up yet. Run `npx -y peerlink-cli setup` in a terminal, or accept an invite link.");
     return this.conn;
   }
 
@@ -681,9 +693,16 @@ export class PeerApp {
     const key = deriveKey(secret, "invite");
     const fp = this.identity.fingerprint();
     const payload = toB64(secretSeal(utf8(JSON.stringify({ name: this.identity.displayName, fp })), key));
-    const r = (await conn.request("create_invite", { payload, expires_in_hours: hours })) as { token: string; expires: number };
-    const relayParam = encodeURIComponent(inviteRelayParam(originOf(this.identity.relay!)));
-    const link = `${INVITE_BASE}/i/${r.token}#k=${fp}.${toB64url(secret)}&r=${relayParam}`;
+    const wanted = inviteTokenFor(secret);
+    const r = (await conn.request("create_invite", { payload, expires_in_hours: hours, token: wanted })) as { token: string; expires: number };
+    const home = originOf(this.identity.relay!);
+    const relayParam = encodeURIComponent(inviteRelayParam(home));
+    // Short link: only the secret (the token derives from it, and the sealed payload carries the
+    // inviter's key fingerprint). An older relay that picks its own token gets the long form.
+    const link =
+      r.token === wanted
+        ? `${INVITE_BASE}/i/#${toB64url(secret)}${home === PUBLIC_RELAY ? "" : `&r=${relayParam}`}`
+        : `${INVITE_BASE}/i/${r.token}#k=${fp}.${toB64url(secret)}&r=${relayParam}`;
     const name = forName ? oneLine(forName, 40) : null;
     // The name is checked when the contact is saved: the same person (same code) keeps it; another
     // person gets "name (code)" and the user is asked for a different name.
@@ -709,14 +728,29 @@ export class PeerApp {
     } catch {
       throw new UserError("That is not an invite link. Ask the person to send the whole link again (it starts with https://peerlink-cli.com/i/).");
     }
-    const m = /^\/i\/([A-Za-z0-9_-]{16,64})\/?$/.exec(url.pathname);
-    const params = new URLSearchParams(url.hash.replace(/^#/, ""));
-    const frag = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{22})$/.exec(params.get("k") ?? "");
-    const relayOrigin = relayFromInviteParam(params.get("r") ?? "");
-    if (!m || !frag || !relayOrigin) throw new UserError("That invite link is incomplete. Ask for the whole link (it ends with a part after #).");
-    const token = m[1]!;
-    const fp = frag[1]!;
-    const secret = fromB64url(frag[2]!);
+    const incomplete = "That invite link is not complete. Ask the person to send the whole link again (it ends with a long part after #).";
+    let token: string;
+    let fp: string | null; // the long form carries the inviter's fingerprint; the short form gets it from the sealed payload
+    let secret: Uint8Array;
+    let relayOrigin: string | null;
+    const hash = url.hash.replace(/^#/, "");
+    const short = /^([A-Za-z0-9_-]{22})(?:&r=([^&]+))?$/.exec(hash);
+    if (/^\/i\/?$/.test(url.pathname) && short) {
+      secret = fromB64url(short[1]!);
+      token = inviteTokenFor(secret);
+      fp = null;
+      relayOrigin = short[2] ? relayFromInviteParam(decodeURIComponent(short[2])) : PUBLIC_RELAY;
+      if (!relayOrigin) throw new UserError(incomplete);
+    } else {
+      const m = /^\/i\/([A-Za-z0-9_-]{16,64})\/?$/.exec(url.pathname);
+      const params = new URLSearchParams(hash);
+      const frag = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{22})$/.exec(params.get("k") ?? "");
+      relayOrigin = relayFromInviteParam(params.get("r") ?? "");
+      if (!m || !frag || !relayOrigin) throw new UserError(incomplete);
+      token = m[1]!;
+      fp = frag[1]!;
+      secret = fromB64url(frag[2]!);
+    }
     const relay = normalizeRelay(relayOrigin);
     if (!this.identity.relay) {
       // First contact on a new install: use the inviter's relay as home.
@@ -735,11 +769,11 @@ export class PeerApp {
       const m = (e as Error).message;
       if (/used, expired or unknown|not_found|gone|expired/i.test(m)) {
         // The same link again, after it worked here: say so instead of "ask for a new link".
-        const mine = ((await loadState()).accepted_invites ?? []).includes(sha256hex(token));
-        const known = mine ? (await loadContacts()).find((x) => keyFingerprint(keysFromB64({ sign_pk: x.sign_pk, box_pk: x.box_pk })) === fp) : undefined;
+        const mine = ((await loadState()).accepted_invites ?? []).find((a) => a.h === sha256hex(token));
+        const known = mine ? (await loadContacts()).find((x) => x.code === mine.code) : undefined;
         if (known) {
           const sh = (known.name.split(" ")[0] ?? known.name).toLowerCase();
-          return { say: `You already accepted this link: you and ${known.name} are connected. To send a message, type: /peerlink ${sh} <message>` };
+          return { say: `You already accepted this link: you and ${known.name} are connected. To send a message, type: message ${sh}: <text>` };
         }
         throw new UserError("This invite link does not work: it was already used, or it expired (a link works one time, for 24 hours), or it is not complete. Ask the person to send the whole link again, or a new link.");
       }
@@ -750,7 +784,9 @@ export class PeerApp {
     const keys = { sign_pk: r.sign_pk, box_pk: r.box_pk };
     const inner = secretOpen(fromB64(r.payload), key);
     const info = inner ? (JSON.parse(fromUtf8(inner)) as { name?: string; fp?: string }) : null;
-    if (keyFingerprint(keysFromB64(keys)) !== fp || !info || info.fp !== fp) {
+    // The sealed payload (only the link's secret opens it) names the inviter's key fingerprint; the
+    // keys the relay returned must match it (and the link's own fingerprint, in the long form).
+    if (!info?.fp || keyFingerprint(keysFromB64(keys)) !== info.fp || (fp !== null && info.fp !== fp)) {
       throw new UserError("This invite link does not match the keys of the person who made it, so peerlink did not connect. Ask the person for a new link.");
     }
     const wanted = name ? oneLine(name, 40) : oneLine(info.name ?? r.code, 40);
@@ -758,7 +794,7 @@ export class PeerApp {
     const contactName = taken ? `${wanted} (${r.code})` : wanted;
     await this.storeContact({ name: contactName, code: r.code, relay, ...keys, verified: "invite", display_name: info.name });
     await updateState((s) => {
-      s.accepted_invites = [...(s.accepted_invites ?? []).filter((h) => h !== sha256hex(token)), sha256hex(token)].slice(-50);
+      s.accepted_invites = [...(s.accepted_invites ?? []).filter((a) => a.h !== sha256hex(token)), { h: sha256hex(token), code: r.code }].slice(-50);
     });
     if (originOf(this.identity.relay!) !== relay) await this.allowAtHome(r.code);
     // The session where the link was accepted is shared with the inviter (and theirs with us).
@@ -768,7 +804,9 @@ export class PeerApp {
       if (nc) shared = (await this.shareWith([nc]).catch(() => [])).length > 0;
     }
     return {
-      say: `Connected with ${contactName}.${shared ? ` ${contactName} can send to this session ("${this.sessionLabel}"), and you can send to theirs.` : ""} To send a message, type: /peerlink ${(contactName.split(" ")[0] ?? contactName).toLowerCase()} <message>`,
+      say: shared
+        ? `Connected with ${contactName}. This session ("${this.sessionLabel}") is now shared with ${contactName}: ${contactName} can send messages to it. To undo that, type: unshare ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}. To send ${contactName} a message, type: message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>`
+        : `Connected with ${contactName}. To send ${contactName} a message, type: message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>`,
       connected: taken ? contactName : label({ name: contactName, code: r.code }),
       ...(taken
         ? { ask_user: `You already have a contact named "${wanted}" (${taken.code}). Ask the user for a different name for this new contact, then call rename_contact with contact_id ${r.code}.` }
@@ -799,13 +837,15 @@ export class PeerApp {
     const name = taken ? `${wanted} (${String(d.code)})` : wanted;
     await this.storeContact({ name, code: String(d.code), relay: String(d.relay), ...keys, verified: "invite", display_name: info.name });
     // The session the invite was made in is shared with the new contact (both sides acted in it).
+    let sharedHere = false;
     if (inv.endpoint && !this.openAccess) {
       const nc = (await loadContacts()).find((x) => x.code === String(d.code));
-      if (nc) await this.shareWith([nc], inv.endpoint).catch((e) => this.log(`invite share failed: ${(e as Error).message}`));
+      if (nc) sharedHere = (await this.shareWith([nc], inv.endpoint).catch((e) => (this.log(`invite share failed: ${(e as Error).message}`), []))).length > 0;
     }
+    const low = (name.split(" ")[0] ?? name).toLowerCase();
     return taken
       ? `${label({ name, code: String(d.code) })} accepted your invite. You already have a contact named "${wanted}", so ask the user for a different name for this one (rename_contact).`
-      : `${label({ name, code: String(d.code) })} accepted your invite and is now a contact. To send a message, type: /peerlink ${(name.split(" ")[0] ?? name).toLowerCase()} <message>`;
+      : `${label({ name, code: String(d.code) })} accepted your invite.${sharedHere ? ` The session where you made the link is now shared with ${name}: ${name} can send messages to it. To undo that, type: unshare ${low}.` : ""} To send a message, type: message ${low}: <text>`;
   }
 
   // ---------------------------------------------------------------- session access (contacts vs sessions)
@@ -874,7 +914,7 @@ export class PeerApp {
         s.requests_in = s.requests_in.slice(-50);
         isNew = true;
       });
-      if (isNew) notifyOs(`${c.name} asks to reach one of your sessions. In the session you want to share, type: /peerlink requests`);
+      if (isNew) notifyOs(`${c.name} asks for access to one of your sessions. In the session you want to share, type: allow ${(c.name.split(" ")[0] ?? c.name).toLowerCase()}`);
     } else if (p.op === "access_answer") {
       const name = typeof p.name === "string" ? cleanSessionName(p.name) : undefined;
       await updateState((s) => {
@@ -915,7 +955,7 @@ export class PeerApp {
   /** Rename this session; contacts it is shared with learn the new name. */
   async renameSession(name: string): Promise<string> {
     const clean = cleanSessionName(name);
-    if (!clean) throw new UserError("Type a name after the command, for example: /peerlink name payments");
+    if (!clean) throw new UserError("Type the new name, for example: rename this session to payments");
     const ep = await updateEndpoint(this.session, (e) => {
       e.name = clean;
     });
@@ -941,13 +981,13 @@ export class PeerApp {
           status: "not_shared",
           say: list.length
             ? `${c.name} has no session called "${want}" shared with you, so nothing was sent. Shared with you: ${list.map((r) => `${lower}/${r.name}`).join(", ")}`
-            : `${c.name} has not shared a session with you yet, so nothing was sent. To ask ${c.name} for access, type: /peerlink ask ${lower}`,
+            : `${c.name} has not shared a session with you yet, so nothing was sent. To ask ${c.name} for access, type: ask ${lower} for access`,
         },
       };
     }
     if (list.length === 1) return { endpoint: list[0]!.endpoint, name: list[0]!.name };
     if (!list.length) {
-      return { result: { status: "not_shared", say: `${c.name} has not shared a session with you yet, so nothing was sent. To ask ${c.name} for access, type: /peerlink ask ${lower}` } };
+      return { result: { status: "not_shared", say: `${c.name} has not shared a session with you yet, so nothing was sent. To ask ${c.name} for access, type: ask ${lower} for access` } };
     }
     return {
       result: {
@@ -1012,7 +1052,7 @@ export class PeerApp {
       session: this.session,
       instance: this.instance,
       display_name: this.identity.displayName,
-      relay: this.identity.relay ?? "(none: run `npx peerlink-cli setup` or accept an invite link)",
+      relay: this.identity.relay ?? "(none: run `npx -y peerlink-cli setup` or accept an invite link)",
       connection: this.conn ? this.conn.state : "no relay",
       connection_detail: this.conn?.lastError ?? undefined,
     };

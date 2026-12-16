@@ -33,7 +33,7 @@ async function session(who: Person, project: string): Promise<Peer> {
 
 const cmd = async (p: Peer, args: string) => p.call("command", { args });
 
-/** Send with /peerlink and say yes when the first message waits for it. */
+/** Send with the command tool and say yes when the first message waits for it. */
 async function send(p: Peer, args: string): Promise<{ data: any; isError: boolean; text: string }> {
   const r = await cmd(p, args);
   if (r.data?.status !== "needs_confirmation") return r;
@@ -77,16 +77,21 @@ afterAll(async () => {
 
 describe("contacts vs session access", () => {
   it("an invite shares only the two sessions where it was made and accepted; other sessions stay private and untouched", async () => {
-    const inv = await cmd(aliApp, "sara");
+    const inv = await cmd(aliApp, "add sara");
     const link = String(inv.data.link);
     expect(inv.data.say).toContain("Send it only to Sara, in a private chat.");
     const acc = await cmd(payments, `accept ${link}`);
-    expect(acc.data.say).toBe('Connected with Ali. Ali can send to this session ("payments"), and you can send to theirs. To send a message, type: /peerlink ali <message>');
+    expect(acc.data.say).toBe('Connected with Ali. This session ("payments") is now shared with Ali: Ali can send messages to it. To undo that, type: unshare ali. To send Ali a message, type: message ali: <text>');
     await until(() => statusOf(aliApp), (s) => s.includes("You can send to: sara/payments"));
+    // The plain words: a second "add" names the contact; "peerlink status" is the status.
+    expect((await cmd(aliApp, "add sara")).data.say).toBe("Sara is already a contact. To send a message, type: message sara: <text>");
+    expect(String((await cmd(aliApp, "peerlink status")).data.say)).toContain("You can send to: sara/payments");
+    // A message with no text asks, and sends nothing.
+    expect((await cmd(aliApp, "message sara")).data.ask).toBe("What should I send to sara?");
     // Ali sees only what was shared: not the count of Sara's sessions, not their names.
     const st = await statusOf(aliApp);
     expect(st).not.toMatch(/frontend|secret-project/);
-    const r = await send(aliApp, "sara are the payment tests green?");
+    const r = await send(aliApp, "message sara: are the payment tests green?");
     expect(r.data.status, r.text).toBe("delivered");
     const e = await payments.waitEvent((x) => x.content === "are the payment tests green?");
     expect(e.meta.from_name).toBe("Ali");
@@ -101,17 +106,17 @@ describe("contacts vs session access", () => {
   }, 60_000);
 
   it("share: one step, no link; with two shared sessions the sender chooses; a name picks one; rename reaches the sender", async () => {
-    const sh = await cmd(frontend, "share ali");
-    expect(sh.data.say).toBe('Ali can now reach this session ("frontend"). To stop, type: /peerlink unshare ali');
+    const sh = await cmd(frontend, "share with ali");
+    expect(sh.data.say).toBe('Ali can now send to this session ("frontend"). To stop it, type: unshare ali');
     await until(() => statusOf(aliApp), (s) => s.includes("sara/frontend"));
-    const choose = await cmd(aliApp, "sara which session gets this?");
+    const choose = await cmd(aliApp, "message sara: which session gets this?");
     expect(choose.data.status).toBe("needs_session_choice");
     expect(choose.data.choose.options.map((o: { label: string }) => o.label).sort()).toEqual(["sara/frontend", "sara/payments"]);
-    const r = await send(aliApp, "sara/frontend the button is blue now");
+    const r = await send(aliApp, "message sara/frontend: the button is blue now");
     expect(r.data.status, r.text).toBe("delivered");
     await frontend.waitEvent((x) => x.content === "the button is blue now");
     expect(peerEvents(payments)).toEqual([]);
-    const ren = await cmd(frontend, "name web-ui");
+    const ren = await cmd(frontend, "rename this session to web-ui");
     expect(ren.data.say).toBe('This session is now called "web-ui".');
     // The list of sessions changes; the timeline keeps the name the message was sent to.
     await until(() => statusOf(aliApp), (s) => /You can send to: .*sara\/web-ui/.test(s) && !/You can send to: .*sara\/frontend/.test(s));
@@ -126,7 +131,7 @@ describe("contacts vs session access", () => {
     const r = await send(aliApp, "sara/web-ui are you still there?");
     expect(r.data.status, r.text).toBe("queued");
     const un = await cmd(payments, "share ali");
-    expect(un.data.say).toContain("Ali can now reach");
+    expect(un.data.say).toContain("Ali can now send to this session");
     // Unshare from the same project folder, then open it again.
     const { updateEndpoint, endpointForDir } = await import("../src/endpoints.ts");
     process.env.PEERLINK_HOME = sara.home;
@@ -145,7 +150,7 @@ describe("contacts vs session access", () => {
     expect(ms.data.messages[0].timeline.at(-1).note).toBe("that session is not shared with you");
   }, 60_000);
 
-  it("a closed shared session, reopened: messages wait; one question; after /peerlink share they come in", async () => {
+  it("a closed shared session, reopened: messages wait; one question; after share they come in", async () => {
     await payments.close();
     const r = await send(aliApp, "sara/payments one more thing");
     expect(r.data.status, r.text).toBe("queued");
@@ -161,17 +166,17 @@ describe("contacts vs session access", () => {
 
   it("access requests: a notification only (never a session); allowed shares one session; denied says only denied", async () => {
     // Omar becomes a contact from an invite made in Sara's private project, then Sara unshares it.
-    const inv = await cmd(private_, "omar");
+    const inv = await cmd(private_, "add omar");
     await cmd(omarApp, `accept ${String(inv.data.link)}`);
     await until(() => statusOf(omarApp), (s) => s.includes("sara/secret-project"));
     // Sara's side handles the acceptance too (it shares this session with Omar) before she unshares it.
     await until(() => statusOf(private_), (s) => /Who can send to this session: .*Omar/.test(s));
     await cmd(private_, "unshare omar");
     await until(() => statusOf(omarApp), (s) => !s.includes("sara/secret-project"));
-    const none = await cmd(omarApp, "sara hello?");
+    const none = await cmd(omarApp, "message sara: hello?");
     expect(none.data.status).toBe("not_shared");
-    expect(none.data.say).toBe("Sara has not shared a session with you yet, so nothing was sent. To ask Sara for access, type: /peerlink ask sara");
-    const ask = await cmd(omarApp, "ask sara");
+    expect(none.data.say).toBe("Sara has not shared a session with you yet, so nothing was sent. To ask Sara for access, type: ask sara for access");
+    const ask = await cmd(omarApp, "ask sara for access");
     expect(ask.data.say).toContain("Request sent");
     const note = await until(() => fs.readFile(sara.notifyLog, "utf8").catch(() => ""), (s) => s.includes("Omar asks"));
     expect(note.trim().split("\n").filter((l) => l.includes("Omar asks"))).toHaveLength(1);
@@ -183,7 +188,7 @@ describe("contacts vs session access", () => {
       ["Deny", "deny omar"],
     ]);
     const allow = await cmd(frontend, "allow omar");
-    expect(allow.data.say).toBe('Omar can now reach this session ("web-ui").');
+    expect(allow.data.say).toBe('Omar can now send to this session ("web-ui").');
     await until(() => statusOf(omarApp), (s) => s.includes("Your request to Sara: allowed: sara/web-ui") && s.includes("You can send to: sara/web-ui"));
     // A second request, denied.
     await cmd(omarApp, "ask sara");

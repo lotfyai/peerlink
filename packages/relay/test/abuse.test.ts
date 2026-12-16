@@ -4,7 +4,7 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { fromB64, fromUtf8, openSealBox, registerMessage, toB64, utcDayForTest, type SystemPlain } from "./abuse-helpers.ts";
 import type { Mailbox } from "../src/presence.ts";
-import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, sig, signedGet } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, sig, signedGet, solvePow } from "./helpers.ts";
 import { OP_BOX_SK, OP_CODE, OP_SIGN_SK } from "./operator.ts";
 import { ipHash } from "../src/util.ts";
 
@@ -48,12 +48,30 @@ describe("registration abuse", () => {
     expect(refused).toBeGreaterThanOrEqual(3);
   });
 
-  it("at most 5 new codes per network per day", async () => {
+  it("a busy network pays more work per new code instead of being blocked; a hard stop remains", async () => {
+    // Test limits: base 8 bits, 2 free codes, +1 bit every 2 codes, at most +2 bits, stop at 6.
     const ip = "203.0.113.77";
+    const pows: number[] = [];
     const statuses: number[] = [];
-    for (let i = 0; i < 6; i++) statuses.push((await register(newClient(), { ip })).status);
-    expect(statuses.slice(0, 5)).toEqual([200, 200, 200, 200, 200]);
-    expect(statuses[5]).toBe(429);
+    for (let i = 0; i < 7; i++) {
+      const c = newClient();
+      const r1 = await postJson("/register", { sign_pk: toB64(c.signPk), box_pk: toB64(c.boxPk) }, { "cf-connecting-ip": ip });
+      const j1 = (await r1.json()) as { challenge: string; pow: number };
+      pows.push(j1.pow);
+      const r2 = await postJson(
+        "/register/verify",
+        { code: c.code, challenge: j1.challenge, nonce: solvePow(j1.challenge, j1.pow), sig: sig(c, registerMessage(ORIGIN, c.code, j1.challenge)) },
+        { "cf-connecting-ip": ip },
+      );
+      statuses.push(r2.status);
+    }
+    expect(pows).toEqual([8, 8, 9, 9, 10, 10, 10]);
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 429]);
+    // Work below what the challenge asked for is refused.
+    const c = newClient();
+    const r1 = await postJson("/register", { sign_pk: toB64(c.signPk), box_pk: toB64(c.boxPk) }, { "cf-connecting-ip": "203.0.113.78" });
+    const j1 = (await r1.json()) as { challenge: string; pow: number };
+    expect(j1.pow).toBe(8);
   });
 });
 

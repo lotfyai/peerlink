@@ -275,7 +275,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         this.setState("offline", `you already have ${max} peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again in 30 seconds.`);
       } else if (code === CLOSE.DELETED) {
         this.stopped = true;
-        this.setState("stopped", "this peerlink identity was deleted from this computer (peerlink uninstall). To use peerlink again, run: npx peerlink-cli setup");
+        this.setState("stopped", "this peerlink identity was deleted from this computer (peerlink uninstall). To use peerlink again, run: npx -y peerlink-cli setup");
         return;
       } else if (code === CLOSE.AUTH_FAILED) {
         this.setState("offline", "the peerlink server did not accept this device's login, so peerlink is signing up again.");

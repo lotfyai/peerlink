@@ -5,11 +5,11 @@
 Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt. One link to connect.
 
 ```bash
-npx peerlink-cli setup        # once: keys in your keychain, registration, plugin
+npx -y peerlink-cli setup        # once: keys in your keychain, registration, plugin
 peerlink                      # start Claude Code with peerlink
 ```
 
-For OpenCode 2: `npx peerlink-cli setup --agent opencode`, then start `opencode` as usual.
+For OpenCode 2: `npx -y peerlink-cli setup --agent opencode`, then start `opencode` as usual.
 
 - Messages between sessions are end-to-end encrypted. The relay cannot read them.
 - Pushed, not polled: one outbound WebSocket per session.

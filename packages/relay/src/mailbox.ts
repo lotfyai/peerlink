@@ -143,11 +143,17 @@ function label(v: string | null, max = 64): string {
   return (v ?? "").replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, max);
 }
 
+/** Extra proof-of-work bits for the next new code from a network that made `today` codes today. */
+export function powExtraBits(today: number, l: { freeCodesPerIpDay: number; codesPerExtraPowBit: number; maxExtraPowBits: number }): number {
+  if (today < l.freeCodesPerIpDay) return 0;
+  return Math.min(l.maxExtraPowBits, 1 + Math.floor((today - l.freeCodesPerIpDay) / Math.max(1, l.codesPerExtraPowBit)));
+}
+
 export class MailboxBase extends DurableObject<Env> {
   protected sql: SqlStorage;
   protected limits: Limits;
   private keyCache: Keys | null | undefined;
-  private challenges = new Map<string, { keys: Keys; exp: number }>();
+  private challenges = new Map<string, { keys: Keys; exp: number; pow?: number }>();
   /** Send times of this sender in the last minute (in memory; resets on eviction). */
   private sendTimes: number[] = [];
   /** Cached alarm time: undefined = not loaded. */
@@ -265,8 +271,12 @@ export class MailboxBase extends DurableObject<Env> {
     return this.keys();
   }
 
-  /** Step 1 of registration: return a random single-use challenge (60 s). */
-  registerStart(code: string, sign_pk: string, box_pk: string): { challenge: string; pow: number } {
+  /**
+   * Step 1 of registration: a random single-use challenge and the proof of work for it. A NEW code
+   * costs about 1 s of work; on a network with many sign-ups today the work doubles every
+   * `codesPerExtraPowBit` codes (an office team still signs up; a script pays more and more).
+   */
+  async registerStart(code: string, sign_pk: string, box_pk: string, ipHash = ""): Promise<{ challenge: string; pow: number }> {
     this.req();
     const keys = keysFromB64({ sign_pk, box_pk });
     if (deriveCode(keys) !== code) throw new RelayError(400, "bad_request", "code does not match keys");
@@ -275,9 +285,13 @@ export class MailboxBase extends DurableObject<Env> {
     const now = Date.now();
     for (const [c, v] of this.challenges) if (v.exp < now) this.challenges.delete(c);
     const challenge = randomToken(256);
-    this.challenges.set(challenge, { keys: { code, sign_pk, box_pk }, exp: now + CHALLENGE_TTL_MS });
-    // A NEW code costs a small proof of work (about 1 s on a laptop); re-registration is free.
-    return { challenge, pow: cur ? 0 : this.limits.powBits };
+    // Re-registration is free. A new code: the base work, plus extra bits on a busy network.
+    const today = cur ? 0 : await this.env.DIRECTORY.getByName("global").codesToday(ipHash || "unknown");
+    const extra = cur ? 0 : powExtraBits(today, this.limits);
+    const pow = cur ? 0 : this.limits.powBits + extra;
+    // More work needs more time: the challenge lives 60 s, doubled for each extra bit.
+    this.challenges.set(challenge, { keys: { code, sign_pk, box_pk }, exp: now + CHALLENGE_TTL_MS * 2 ** extra, pow });
+    return { challenge, pow };
   }
 
   /** Step 2: verify the signature over the challenge (bound to this relay's origin) and store code -> keys. */
@@ -293,7 +307,7 @@ export class MailboxBase extends DurableObject<Env> {
       return { code, created: false };
     }
     const work = new Uint8Array(await crypto.subtle.digest("SHA-256", powInput(challenge, nonce)));
-    if (leadingZeroBits(work) < this.limits.powBits) throw new RelayError(401, "unauthorized", "proof of work missing or too weak");
+    if (leadingZeroBits(work) < (c.pow ?? this.limits.powBits)) throw new RelayError(401, "unauthorized", "proof of work missing or too weak");
     if (!(await this.env.DIRECTORY.getByName("global").allowNewCode(ipHash || "unknown"))) {
       throw new RelayError(429, "rate_limited", `max ${this.limits.newCodesPerIpDay} new codes per network per day`);
     }
@@ -1004,7 +1018,14 @@ export class MailboxBase extends DurableObject<Env> {
     const today = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", dayKey).toArray()[0]?.n ?? 0;
     if (today >= this.limits.invitesPerDay) throw new RelayError(429, "rate_limited", `max ${this.limits.invitesPerDay} new invites per code per day`);
     this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", dayKey, Date.now() + 2 * 24 * 3600 * 1000);
-    const token = randomToken(128);
+    // The client may choose the token (derived from the link's secret, so the link needs only the
+    // secret). 22 base64url characters = 132 bits; a token in use is refused.
+    let token: string;
+    if (args.token !== undefined) {
+      token = str(args.token, "token", 22);
+      if (!/^[A-Za-z0-9_-]{22}$/.test(token)) throw new RelayError(400, "bad_request", "token must be 22 base64url characters");
+      if (await this.env.DIRECTORY.getByName("global").getInvite(await sha256Hex(token))) throw new RelayError(409, "conflict", "this invite token is in use");
+    } else token = randomToken(128);
     const hash = await sha256Hex(token);
     const expires = Date.now() + hours * 3600 * 1000;
     this.sql.exec("INSERT INTO invites (hash, expires, payload) VALUES (?, ?, ?)", hash, expires, payload);

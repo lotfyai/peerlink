@@ -69,6 +69,25 @@ describe("invites", () => {
     bc.close();
   });
 
+  it("takes a token the client chose (derived from the link secret), refuses a bad or used one", async () => {
+    const a = newClient();
+    const b = newClient();
+    await register(a);
+    await register(b);
+    const ac = await connect(a, "main");
+    const token = "AbCdEfGhIjKlMnOpQrStUv";
+    const r = await ac.req("create_invite", { payload: "p", expires_in_hours: 24, token });
+    expect(r.ok).toBe(true);
+    expect((r.data as { token: string }).token).toBe(token);
+    const again = await ac.req("create_invite", { payload: "p", token });
+    expect(again.ok).toBe(false);
+    expect(JSON.stringify(again)).toContain("in use");
+    const bad = await ac.req("create_invite", { payload: "p", token: "short" });
+    expect(bad.ok).toBe(false);
+    const acc = await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "x" });
+    expect(acc.status).toBe(200);
+  });
+
   it("refuses an expired invite, an unsigned accept, and your own invite", async () => {
     const { a, b, ac, token } = await setup();
     const unsigned = await call("/invite/accept", { method: "POST", body: JSON.stringify({ token, relay: ORIGIN, payload: "p" }) });

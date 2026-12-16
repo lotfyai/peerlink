@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uLE18QLvw7trB5EdDtvrekpAp0iNlbsvIPPHfhvHD1c='; style-src 'sha256-qqBru2lczrmwmJyJKUszjtubdx5vZuifiADOC2vSMJw='; img-src 'none'; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GJkbHhWHR1lHvvjaBIVN3BCD5oMJG4IeUcfdcy1BSj4='; style-src 'sha256-qqBru2lczrmwmJyJKUszjtubdx5vZuifiADOC2vSMJw='; img-src 'none'; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>peerlink invite</title>
@@ -35,26 +35,28 @@ button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 <h1>Someone wants to connect their coding session with yours.</h1>
 <ol>
 <li>Copy this whole link, with the part after <code>#</code>.</li>
-<li>In your coding session (started with <code>peerlink</code>), type <code>/peerlink accept</code> and paste the link after it.</li>
+<li>In your coding session (started with <code>peerlink</code>), type <code>accept</code>, a space, and paste the link.</li>
 </ol>
 <button type="button" id="copy">Copy the link</button>
 <p id="status" role="status" aria-live="polite"></p>
 <p>The link works one time. Do not share it with anyone else.</p>
-<p class="small">No peerlink yet? First run <code>npx peerlink-cli setup</code> in a terminal.</p>
+<p class="small">No peerlink yet? First run <code>npx -y peerlink-cli setup</code> in a terminal, then start your session with <code>peerlink</code>.</p>
 </div>
 <div class="card" id="bad" hidden>
 <p class="label">Invite link</p>
 <h1 class="warn">This link is not complete.</h1>
 <p>An invite link ends with a long part after <code>#</code>. Ask the person for the whole link again.</p>
 </div>
-<noscript><div class="card"><p>Copy the whole address from the address bar, with the part after <code>#</code>. In your coding session, type <code>/peerlink accept</code> and paste it after it.</p></div></noscript>
+<noscript><div class="card"><p>Copy the whole address from the address bar, with the part after <code>#</code>. In your coding session, type <code>accept</code>, a space, and paste it.</p></div></noscript>
 </main>
 <script>(function () {
   "use strict";
   // The key is in the part after "#". Browsers never send it to any server; this script
   // reads it only to check the link and to copy it. It sends nothing and stores nothing.
-  var params = new URLSearchParams(location.hash.slice(1));
-  var ok = /^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{22}$/.test(params.get("k") || "") && !!params.get("r");
+  var hash = location.hash.slice(1);
+  var params = new URLSearchParams(hash);
+  var ok = /^[A-Za-z0-9_-]{22}(&r=[^&\s]+)?$/.test(hash) ||
+    (/^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{22}$/.test(params.get("k") || "") && !!params.get("r"));
   var good = document.getElementById("good");
   var bad = document.getElementById("bad");
   if (!ok) {

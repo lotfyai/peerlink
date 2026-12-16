@@ -14,7 +14,12 @@ async function main() {
     case "SessionStart": {
       await signal(helper, { ...base, source: input.source });
       // Shown to the user once, at the start of a session started with peerlink.
-      if (input.source === "startup" || input.source === undefined) out({ systemMessage: 'peerlink is on. Messages arrive through the "peerlink inbox" monitor: keep it running. Type /peerlink <name> to invite someone, or /peerlink for help.' });
+      // The model gets a short note (the user does not see it): plain peerlink phrases go to the skills.
+      const context =
+        'peerlink is on in this session. Short requests such as "add <name>", "connect <name>", "invite <name>", "accept <link>", "message <name>: <text>", "tell <name> <text>", "share this session with <name>", "unshare <name>", "peerlink status", "what happened to my message to <name>", and the same in other languages (for example Arabic "ضيف سارة", "ابعت لسارة ..."), are peerlink requests about people, not about files or code: run the matching peerlink skill first (peerlink:add, peerlink:accept, peerlink:message, peerlink:share, peerlink:status, peerlink:access, peerlink:webhook), before any other tool.';
+      if (input.source === "startup" || input.source === undefined)
+        out({ systemMessage: "peerlink is on. Type: add <name> to invite someone.", hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } });
+      else out({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } });
       return;
     }
     case "UserPromptSubmit": {
@@ -66,6 +71,8 @@ async function main() {
         });
       }
       else clearTaint();
+      // A notice from the helper for the user (for example: the inbox monitor stopped).
+      if (r && typeof r === "object" && typeof r.notice === "string" && r.notice) out({ systemMessage: r.notice.slice(0, 300) });
       return;
     }
     case "Stop":

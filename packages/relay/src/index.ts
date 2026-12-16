@@ -118,7 +118,7 @@ export default {
         } catch {
           throw new RelayError(400, "bad_request", "sign_pk and box_pk must be base64 32-byte keys");
         }
-        const { challenge, pow } = await mailbox(env, code).registerStart(code, sign_pk, box_pk);
+        const { challenge, pow } = await mailbox(env, code).registerStart(code, sign_pk, box_pk, await ipHash(env, ip));
         return json({ ok: true, code, challenge, pow });
       }
 
