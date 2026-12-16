@@ -238,7 +238,7 @@ async function invite(app: SessionApp, name: string): Promise<Record<string, unk
     say: [
       `Invite link for ${shown}${copied ? " (copied to your clipboard)" : ""}. Send it only to ${shown}, in a private chat. It works one time, for 24 hours:`,
       String(inv.link),
-      `${shown} needs peerlink too: npx -y peerlink-cli setup, then peerlink, then: accept <link>`,
+      `${shown} needs peerlink too: npx -y peerlink-cli setup, then start peerlink (Codex: peerlink codex), then: accept <link>`,
       `When ${shown} accepts, you see it here. Then ${shown} can send messages to this session ("${app.sessionLabel}").`,
     ].join("\n"),
     link: inv.link,
@@ -355,6 +355,11 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
       const state = last.state === "refused" && last.note ? `refused: ${last.note}` : last.state === "replied" ? `${o.name} replied` : (STATE_WORDS[last.state] ?? last.state);
       lines.push(`  To ${where}, ${ago(o.sent_at)}. ${state.charAt(0).toUpperCase()}${state.slice(1)}.`);
     }
+  }
+  const sentFiles = (st.files_sent ?? []).slice(-3).reverse();
+  if (sentFiles.length) {
+    lines.push("Last files:");
+    for (const f of sentFiles) lines.push(`  ${f.name} to ${f.to_name}, ${ago(f.at)}. ${f.state === "uploaded" ? "Waiting to be downloaded." : `${f.state.charAt(0).toUpperCase()}${f.state.slice(1)}${f.note ? `: ${f.note}` : ""}.`}`);
   }
   return { say: lines.join("\n") };
 }

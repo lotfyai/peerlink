@@ -52,7 +52,7 @@ describe.skipIf(!big)("the daily maximum", () => {
     await ali.peer.userSays();
     const sent = await ali.peer.call("confirm_send", { confirm_id: ask.data.confirm_id });
     const secs = (Date.now() - t0) / 1000;
-    expect(sent.data.say, sent.text).toContain("Sent 50 files to Sara (500 MB)");
+    expect(sent.data.say, sent.text).toContain("Uploaded 50 files for Sara (500 MB)");
     const progress = ali.peer.stderr.split("\n").filter((l) => l.startsWith("progress: Uploading"));
     for (let i = 1; i <= 50; i++) expect(progress.some((l) => l.includes(`Uploading ${i} of 50:`))).toBe(true);
     // At least one progress line per second of upload.
@@ -62,7 +62,7 @@ describe.skipIf(!big)("the daily maximum", () => {
     expect(r.text).toMatch(/part-51\.txt was not sent: you already sent 50 files today, the most for one day; the limit resets at \d{4}-\d\d-\d\dT00:00:00\.000Z/);
     // Sara got one line per file and can download one; the relay deletes it.
     for (let i = 0; i < 40 && !sara.peer.events.some((e) => e.content.includes("Ali sent part-50.txt")); i++) await new Promise((res) => setTimeout(res, 250));
-    const lines = sara.peer.events.flatMap((e) => e.content.split("\n")).filter((l) => l.startsWith("Ali sent part-"));
+    const lines = sara.peer.events.flatMap((e) => e.content.split("\n")).filter((l) => l.startsWith("peerlink: Ali sent part-"));
     expect(lines).toHaveLength(50);
     const g = await sara.peer.call("command", { args: "get part-07.txt" });
     await sara.peer.userSays();

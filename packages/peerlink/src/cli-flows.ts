@@ -1,6 +1,8 @@
 // The terminal screens of `peerlink setup`, `doctor`, `uninstall`, `invite` and `status`.
 // In a terminal: header, step counter, one question per screen, spinners, one next command at the end.
 // In scripts (stdout or stdin not a terminal): one plain line, as before.
+import path from "node:path";
+import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgents } from "./install.ts";
 import { AGENT_NAMES, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
@@ -151,7 +153,7 @@ export async function runUninstall(args: string[]): Promise<void> {
     header();
     line();
     for (const l of wrap(
-      "This removes peerlink from this computer: your keys, contacts and messages, the peerlink command, and peerlink in your coding agents. Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.",
+      `This removes peerlink from this computer: your keys, contacts and messages, the files you received (in ${path.join(peerlinkHome(), "inbox")}: copy the ones you want to keep first), the peerlink command, and peerlink in your coding agents. Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.`,
     ))
       line(l);
     line();

@@ -88,12 +88,12 @@ describe("files between contacts", () => {
     const again = await cmd(aliApp, "file sara: notes.md");
     expect(again.data.confirm_id).toBe(first.data.confirm_id);
     const sent = await aliApp.call("confirm_send", { confirm_id: again.data.confirm_id });
-    expect(sent.data.say, sent.text).toContain("Sent 1 file to Sara");
+    expect(sent.data.say, sent.text).toContain("Uploaded 1 file for Sara");
     expect(aliApp.stderr).toContain("file upload: part 1 failed");
     expect(aliApp.stderr).toMatch(/progress: Uploading 1 of 1: notes\.md/);
     // Sara's shared session gets ONE line; the file is not downloaded.
     await until(async () => peerText(payments), (t) => t.includes("Ali sent notes.md ("));
-    expect(peerText(payments)).toMatch(/Ali sent notes\.md \(\d+ bytes, text\)\. To get it, type: get notes\.md/);
+    expect(peerText(payments)).toMatch(/peerlink: Ali sent notes\.md \(\d+ bytes, text\)\. To get it, type: get notes\.md/);
     expect(existsSync(path.join(sara.home, "inbox"))).toBe(false);
     // The first file from Ali in this session waits for Sara's OK.
     const ask = await cmd(payments, "get notes.md");
@@ -120,7 +120,7 @@ describe("files between contacts", () => {
 
   it("a photo with GPS data: removed before upload, and the sender is told", async () => {
     const r = await yes(aliApp, "file sara: photo.jpg");
-    expect(r.data.say).toContain("Note: location and camera data were removed from photo.jpg.");
+    expect(r.data.say).toContain("Note: location and camera data were removed from photo.jpg (from the copy sent; your own file is not changed).");
     await until(async () => peerText(payments), (t) => t.includes("Ali sent photo.jpg"));
     const got = await yes(payments, "get photo.jpg");
     const bytes = await fs.readFile(String(got.data.path));
@@ -147,7 +147,7 @@ describe("files between contacts", () => {
     expect(stranger.text).toContain("Sara is not a contact yet");
     expect((await cmd(payments, "files off ali")).data.say).toContain("Files from Ali are turned off in all your sessions");
     await yes(aliApp, "file sara/payments: notes.md");
-    await until(async () => peerText(payments), (t) => t.includes("Ali tried to send notes.md, but files are turned off for Ali"));
+    await until(async () => peerText(payments), (t) => t.includes("Ali tried to send notes.md; it was refused, because files are turned off for Ali"));
     await until(async () => sysText(aliApp), (t) => t.includes("refused notes.md: files are turned off there"));
     expect((await cmd(payments, "files on ali")).data.say).toBe("Files from Ali are allowed again.");
     expect(private_.events.filter((e) => e.meta.kind === "peer")).toEqual([]);
