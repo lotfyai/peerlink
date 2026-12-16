@@ -72,14 +72,15 @@ export async function runSetup(args: string[]): Promise<void> {
     s.done(`Found ${usable.map((a) => `${a.name} ${a.version}`).join(", ")}.`);
     if (tty && usable.length > 1) {
       line();
-      line("Which coding agents should peerlink connect?");
+      line("Which coding agent do you use?");
       line();
       agents = (await multiSelect(
         found.map((a) => ({
           id: a.id,
           label: a.name,
           hint: !a.supported ? a.works : !a.version ? "not installed" : a.works,
-          checked: Boolean(a.supported && a.version),
+          // Nothing is on at the start: peerlink connects only what the user chooses.
+          checked: false,
           disabled: !a.supported || !a.version,
         })),
       )) as SetupAgent[];

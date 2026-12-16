@@ -104,7 +104,10 @@ export interface Choice {
   disabled?: boolean;
 }
 
-/** Arrow keys move, space selects, enter confirms. Returns the chosen ids (at least one). */
+/**
+ * Arrow keys move; enter chooses the item under the cursor (or, after space was used, the items
+ * that are on); space turns more items on. Returns the chosen ids (at least one).
+ */
 export async function multiSelect(choices: Choice[]): Promise<string[]> {
   const items = choices.map((c) => ({ ...c }));
   let cur = Math.max(0, items.findIndex((c) => !c.disabled));
@@ -117,7 +120,7 @@ export async function multiSelect(choices: Choice[]): Promise<string[]> {
       const name = c.disabled ? dim(c.label.padEnd(width)) : c.label.padEnd(width);
       process.stdout.write(`\r\x1b[2K  ${pointer} ${box} ${name}   ${dim(c.hint)}\n`);
     }
-    process.stdout.write(`\r\x1b[2K\n\r\x1b[2K  ${dim("● on · ○ off · ↑/↓ move · space on/off · enter confirm")}\n`);
+    process.stdout.write(`\r\x1b[2K\n\r\x1b[2K  ${dim("↑/↓ move · enter choose · space to choose more than one")}\n`);
   };
   render(true);
   readline.emitKeypressEvents(process.stdin);
@@ -143,8 +146,10 @@ export async function multiSelect(choices: Choice[]): Promise<string[]> {
       else if (key.name === "down" || key.name === "j") move(1);
       else if (key.name === "space" && !items[cur]!.disabled) items[cur]!.checked = !items[cur]!.checked;
       else if (key.name === "return" || key.name === "enter") {
-        const chosen = items.filter((c) => c.checked && !c.disabled).map((c) => c.id);
-        if (!chosen.length) return; // nothing chosen yet: stay on the screen
+        let chosen = items.filter((c) => c.checked && !c.disabled).map((c) => c.id);
+        // Nothing turned on with space: enter chooses the item under the cursor.
+        if (!chosen.length && !items[cur]!.disabled) chosen = [items[cur]!.id];
+        if (!chosen.length) return;
         process.stdin.off("keypress", onKey);
         process.stdin.setRawMode(raw);
         process.stdin.pause();

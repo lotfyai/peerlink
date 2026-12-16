@@ -37,7 +37,19 @@ import { step, type Step } from "./ui.ts";
 
 const run = promisify(execFile);
 
-export const VERSION = "0.2.1";
+/**
+ * Run a command and give it one answer on stdin. Gemini CLI 0.73 asks "trust this folder and continue
+ * with the installation? [y/N]" even with --consent; the user chose Gemini, so setup answers "y".
+ * stdin is closed after the answer, so a second question can never wait for a hidden prompt.
+ */
+function runAnswering(bin: string, args: string[], answer: string, timeout: number): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const c = execFile(bin, args, { timeout }, (err, stdout, stderr) => (err ? reject(Object.assign(err, { stdout, stderr })) : resolve({ stdout, stderr })));
+    c.stdin?.end(answer);
+  });
+}
+
+export const VERSION = "0.2.2";
 const PKG_NAME = "peerlink-cli";
 /**
  * Oldest Claude Code with everything peerlink relies on: plugin monitors (they wake an idle session),
@@ -257,7 +269,8 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
             await fs.writeFile(codexProfilePath(), keepCodexState(before, codexProfile(app)));
           } else {
             try {
-              await run(geminiBin(), ["extensions", "install", app, "--consent"], { timeout: 180000 });
+              const r = await runAnswering(geminiBin(), ["extensions", "install", app, "--consent"], "y\n", 30000);
+              if (/aborted|not trusted/i.test(`${r.stdout} ${r.stderr}`)) throw Object.assign(new Error("not trusted"), r);
             } catch (e) {
               const m = `${(e as { stderr?: string; stdout?: string }).stderr ?? ""} ${(e as { stdout?: string }).stdout ?? ""} ${(e as Error).message}`;
               if (!/already installed/i.test(m)) throw new SetupError("Gemini CLI did not accept the peerlink extension.", `Run: gemini extensions install ${app}`);
