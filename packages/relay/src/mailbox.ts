@@ -869,7 +869,8 @@ export class MailboxBase extends DurableObject<Env> {
     this.requireKeys();
     if (this.contactState(from) !== "allowed") throw new RelayError(403, "forbidden", "you can send files only to your contacts");
     const waiting = this.sql.exec<{ n: number | null }>("SELECT SUM(size) AS n FROM files_in WHERE session = ?", session).one().n ?? 0;
-    if (waiting + size > this.limits.waitingBytesPerSession)
+    // The relay counts encrypted bytes (about 0.03% more than the files): 1% margin for that.
+    if (waiting + size > this.limits.waitingBytesPerSession * 1.01)
       throw new RelayError(429, "session_full", `that session already has ${Math.round(waiting / 1_000_000)} MB of files waiting, the most is ${Math.round(this.limits.waitingBytesPerSession / 1_000_000)} MB; try again when they are downloaded or expire`);
     if (!(await this.env.DIRECTORY.getByName("global").bytesReserve(size)))
       throw new RelayError(507, "bucket_full", "the peerlink server's file storage is full right now; try again later");

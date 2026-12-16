@@ -77,7 +77,8 @@ export class Directory extends DurableObject<Env> {
   /** Reserve bytes in the file bucket (the bucket has no size API, so the relay counts). */
   bytesReserve(n: number): boolean {
     const used = this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = 'bucket:bytes'").toArray()[0]?.n ?? 0;
-    if (used + n > limitsFromEnv(this.env).bucketBytes) return false;
+    // Encrypted bytes are a little more than the files: 1% margin.
+    if (used + n > limitsFromEnv(this.env).bucketBytes * 1.01) return false;
     this.sql.exec("INSERT INTO ip_codes (k, n, day) VALUES ('bucket:bytes', ?, '9999-12-31') ON CONFLICT(k) DO UPDATE SET n = n + ?", n, n);
     return true;
   }

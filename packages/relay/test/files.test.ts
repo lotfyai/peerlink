@@ -109,7 +109,7 @@ describe("files (relay)", () => {
 
   it("the bucket limit (counted by the relay) refuses new uploads with a clear error", async () => {
     const used = await env.DIRECTORY.getByName("global").bytesUsed();
-    const fill = 40_000_000 - used;
+    const fill = 40_000_000 * 1.01 - used;
     const ok = await env.DIRECTORY.getByName("global").bytesReserve(fill);
     expect(ok).toBe(true);
     const { b, ac } = await pair();

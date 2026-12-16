@@ -34,7 +34,7 @@ import { step, type Step } from "./ui.ts";
 
 const run = promisify(execFile);
 
-export const VERSION = "0.1.1";
+export const VERSION = "0.2.0";
 const PKG_NAME = "peerlink-cli";
 /**
  * Oldest Claude Code with everything peerlink relies on: plugin monitors (they wake an idle session),

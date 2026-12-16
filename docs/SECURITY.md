@@ -95,6 +95,15 @@ curl -sS -X POST "$URL" -H 'content-type: application/json' -H 'X-Event-Type: de
 - The relay never returns a list of someone's sessions, never reveals whether a person is online in other sessions, and stores no machine or folder names.
 - Claude Code delivery uses a plugin monitor: one line per message with the sender's name and an id, never the message text; the session reads the text with `read_held`, which guards the rest of the turn. Turns that a monitor line starts are never counted as typed by the user.
 
+## Files (0.2.0)
+
+- Store and forward, like Signal attachments: the sender's helper encrypts each file with a fresh 32-byte key (XChaCha20-Poly1305 secretstream, 64 KiB chunks) and uploads only ciphertext to the relay's R2 bucket. The key travels only inside the end-to-end encrypted message to one session. The relay and R2 see encrypted bytes, sizes and times.
+- The sender signs each file description; the signature binds sender, recipient, recipient session, message id, file name, size, type, plaintext hash, ciphertext hash and expiry. The receiver rejects any change or mismatch, checks the full hash and the decrypted hash, and checks the type again (a changed sender cannot get a program through).
+- Only an accepted contact can upload to a person, only to a session shared with them (checked end to end by the receiver's helper). Upload links and download links are random, short-lived tokens; a download token works once, for 2 minutes, for the recipient only. Object names are random.
+- The relay deletes the object when the receiver confirms the download, and expires it after 24 hours; an R2 lifecycle rule deletes every object after 1 day and aborts unfinished uploads after 1 day, as a backstop.
+- A received file never enters the session's context by itself: the session gets one line. Reading happens only when the receiver asks, wrapped as untrusted data; a text over 64 KB first goes through a summary made by code (no model, no tools, so a file cannot talk it into anything) that flags lines that look like instructions to an agent. PDFs are never rendered: only their text is taken. Files are saved without the executable bit, in `~/.peerlink/inbox/<message id>/` (500 MB, 24 hours, oldest first).
+- The hard blocks are code, not words: blocked file types and secret files, the guard's blocked paths, approval levels, and the agent's own permissions always decide. Text inside a file can never grant a permission (Claude Code: "Permission rules are enforced by Claude Code, not by the model"; Codex: instructions in documents "can't expand the authorized scope or override access controls").
+
 ## Codex
 
 - `peerlink codex` starts Codex with one profile (`$CODEX_HOME/peerlink.config.toml`): the peerlink MCP server and the same guard hooks as Claude Code. Other Codex sessions never load it, and peerlink never changes the user's own Codex config or model.

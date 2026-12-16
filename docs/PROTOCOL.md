@@ -81,6 +81,13 @@ Link: `https://peerlink-cli.com/i/#<secret>` for the public relay (50 characters
 
 The older long form `https://peerlink-cli.com/i/<token>#k=<fingerprint>.<secret>&r=<relay>` (0.1.0) is still accepted.
 
+## Files
+
+1. `file_put_start {to, to_session, size}` (signed, sender): the relay checks the sender's daily count (`filesPerPersonDay`, UTC day), the recipient's contact list, the waiting bytes of that session (`waitingBytesPerSession`) and the bucket total (`bucketBytes`, counted by the relay), creates an R2 multipart upload under a random name, and returns `{id, upload: "/f/<code>/<token>", part_bytes}`.
+2. `PUT /f/<code>/<token>?part=N` with `Content-Length` (5 MiB parts, the last one shorter): the Worker streams the part into R2. `file_put_status {id}` lists stored parts, so a dropped upload resumes. `file_put_done {id}` completes the object.
+3. The sender's helper sends a normal peer envelope (`t: "msg"`) with `files: FileManifest[]` (`id, name, size, type, sha256, csize, csha256, key, expires, sig`); `sig` is Ed25519 over `fileSignMessage()`.
+4. The receiver: `file_get {id}` returns a single-use download link (2 minutes); `GET /f/<code>/<token>` (with `Range: bytes=N-` to resume); then `file_done {id}`: the relay deletes the object and sends the sender a sealed `file_downloaded` notice. `file_reject {id, reason}` deletes it with `file_refused`; the relay's alarm deletes waiting files after `fileTtlMs` with `file_expired`.
+
 ## Hooks
 
 `POST /h/<secret>` → Directory (hash → code) → owner's Mailbox: signature check first (GitHub `X-Hub-Signature-256`; Stripe `Stripe-Signature` with a 5-minute window; `hmac-sha256`: hex or base64 HMAC of `"<timestamp>.<raw body>"`, timestamp required in `X-Timestamp` (or the hook's header) within 5 minutes), then dedupe before any limit counts (GitHub: delivery id and body hash, 30 days; Stripe: event id, 30 days; `hmac-sha256`: hash of the signed timestamp and body, 15 minutes; `none`: body hash, 24 h; a repeat answers `{"ok":true,"duplicate":true}` and is not delivered), rate limits (60/min per hook, turned off after 10 minutes above; 120/min and 2000/day per code), allowlist summary, seal to the owner's key, queue for the bound session. The relay sees the body in plain text during the request: webhook delivery is not end-to-end encrypted. The owner's instruction and allowed commands stay on the owner's machine (`~/.peerlink/hooks.json`); `instruction_sealed` in the event is always null.

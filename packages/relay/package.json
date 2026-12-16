@@ -1,7 +1,7 @@
 {
   "name": "@peerlink/relay",
   "description": "peerlink relay: a Cloudflare Worker (private workspace package). Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "MIT",

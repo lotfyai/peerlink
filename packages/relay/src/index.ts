@@ -45,7 +45,7 @@ const hookCache = new Map<string, { code: string; t: number }>();
 
 export { Mailbox, Directory };
 
-const VERSION = "0.1.1";
+const VERSION = "0.2.0";
 
 async function readJsonBody(req: Request, max = 128 * 1024): Promise<{ raw: Uint8Array; data: Record<string, unknown> }> {
   const raw = await readBodyLimited(req, max);
