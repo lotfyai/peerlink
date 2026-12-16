@@ -84,7 +84,10 @@ describe("files between contacts", () => {
     expect(first.data.status).toBe("needs_confirmation");
     expect(first.data.say).toContain("This is your first file to Sara, so it waits for your OK: notes.md");
     await aliApp.userSays();
-    const sent = await aliApp.call("confirm_send", { confirm_id: first.data.confirm_id });
+    // An agent may repeat the request after the yes: the same question comes back, and the yes counts.
+    const again = await cmd(aliApp, "file sara: notes.md");
+    expect(again.data.confirm_id).toBe(first.data.confirm_id);
+    const sent = await aliApp.call("confirm_send", { confirm_id: again.data.confirm_id });
     expect(sent.data.say, sent.text).toContain("Sent 1 file to Sara");
     expect(aliApp.stderr).toContain("file upload: part 1 failed");
     expect(aliApp.stderr).toMatch(/progress: Uploading 1 of 1: notes\.md/);

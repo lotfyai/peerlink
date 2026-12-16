@@ -876,7 +876,23 @@ export class PeerApp {
   // only when asking; the first file from each contact in each session waits for the receiver's OK.
 
   /** File questions waiting for the user's yes (first file to a contact; first download from one). */
-  protected pendingFiles = new Map<string, { created_at: number; run: () => Promise<Record<string, unknown>> }>();
+  protected pendingFiles = new Map<string, { created_at: number; key: string; run: () => Promise<Record<string, unknown>> }>();
+
+  /**
+   * One open question per file request: the same request again (an agent can repeat it after the
+   * user's yes) returns the same question, so the yes still counts.
+   */
+  private fileQuestion(key: string, run: () => Promise<Record<string, unknown>>): string {
+    for (const [id, p] of this.pendingFiles) {
+      if (p.key === key && Date.now() - p.created_at < CONFIRM_TTL_MS) {
+        p.run = run;
+        return id;
+      }
+    }
+    const id = randomToken(64);
+    this.pendingFiles.set(id, { created_at: Date.now(), key, run });
+    return id;
+  }
   /** Progress for the current tool call (set by the server: MCP progress notifications). */
   progress: ((text: string, done: number, total: number) => void) | null = null;
 
@@ -909,8 +925,7 @@ export class PeerApp {
     if (!ok.length) throw new UserError(`Nothing was sent: ${refused.join("; ")}.`);
     const run = () => this.uploadAndSend(c, t, ok, refused, text);
     if (!c.first_file_at) {
-      const id = randomToken(64);
-      this.pendingFiles.set(id, { created_at: Date.now(), run });
+      const id = this.fileQuestion(`send|${c.code}|${t.endpoint}|${ok.map((f) => f.name).join("|")}`, run);
       const list = ok.map((f) => `${f.name} (${sizeText(f.bytes.length)}, ${f.kind})`).join(", ");
       return {
         status: "needs_confirmation",
@@ -1051,8 +1066,7 @@ export class PeerApp {
     const key = `${f.from}|${this.session}`;
     const run = () => this.downloadOne(f);
     if (!((await loadState()).files_ok ?? []).includes(key)) {
-      const id = randomToken(64);
-      this.pendingFiles.set(id, { created_at: Date.now(), run });
+      const id = this.fileQuestion(`get|${f.id}`, run);
       return {
         status: "needs_confirmation",
         confirm_id: id,
