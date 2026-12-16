@@ -6,6 +6,9 @@ import { channelTags, clearTaint, findHelper, fromPeerOrHook, isCodexHook, monit
 
 const event = process.argv[2];
 
+/** Forms the fast path may try (the helper checks each one again before it does anything). */
+const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help))$/i;
+
 async function main() {
   const input = (await readInput(1000)) ?? {};
   const helper = findHelper(input.session_id);
@@ -26,6 +29,20 @@ async function main() {
       return;
     }
     case "UserPromptSubmit": {
+      // Fast path (Claude Code): an exact peerlink command that the user typed runs in the helper, with
+      // no model turn; its answer is shown to the user and the prompt goes no further. The helper
+      // checks the form first and answers handled:false when it is not exact (then the model handles it).
+      if (!isCodexHook() && helper && typeof input.prompt === "string" && FAST.test(input.prompt.trim()) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
+        const r = await request(helper, { event: "RunCommand", args: input.prompt.trim() }, 20000, "timeout");
+        if (r === "timeout") {
+          out({ decision: "block", reason: "peerlink is still working on this. In a moment, type: peerlink status" });
+          return;
+        }
+        if (r && typeof r === "object" && r.handled === true && typeof r.say === "string") {
+          out({ decision: "block", reason: r.say, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+          return;
+        }
+      }
       // Channel tags (advanced mode) and lines from peerlink's monitor (the default) carry the same facts.
       const mon = monitorTags(input.prompt);
       const tags = [...channelTags(input.prompt), ...mon];

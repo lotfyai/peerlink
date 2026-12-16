@@ -21,6 +21,8 @@ const run = promisify(execFile);
 export interface HookSignal {
   event: "SessionStart" | "UserPromptSubmit" | "Stop" | "Notification" | "SessionEnd" | string;
   session_id?: string;
+  /** RunCommand: the exact words the user typed (the hook fast path). */
+  args?: string;
   /** msg_id attributes of peerlink channel tags found in the prompt. */
   msg_ids?: string[];
   /** The prompt had text besides channel tags: the user typed it. */

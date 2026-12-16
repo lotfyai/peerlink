@@ -248,7 +248,10 @@ export async function installApp(version: string): Promise<string> {
     const sh = (v: string) => `'${v.replace(/'/g, "'\\''")}'`;
     for (const m of manifest.experimental?.monitors ?? []) m.command = m.command.replace(/^node /, `${sh(node)} `);
     await fs.writeFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
-    await fs.writeFile(path.join(tmp, "claude-settings.json"), `${JSON.stringify({ permissions: { allow: allowRules() } }, null, 2)}\n`);
+    // The status line of sessions started with peerlink: the user's own status line, then who can reach
+    // this session ("status-line" runs the user's own command first and adds peerlink's part).
+    const statusLine = { type: "command", command: `${sh(node)} ${sh(cli)} status-line`, padding: 0 };
+    await fs.writeFile(path.join(tmp, "claude-settings.json"), `${JSON.stringify({ permissions: { allow: allowRules() }, statusLine }, null, 2)}\n`);
   }
   // The Gemini CLI extension (this folder) runs this copy too.
   const gx = path.join(tmp, "gemini-extension.json");

@@ -345,4 +345,25 @@ describe("broken setups print exactly one sentence with the real cause and the f
     const print = await launch(["-p", "hi"]);
     expect(print.err).not.toContain("needs a terminal");
   });
+
+  it("status line: the user's own status line, then who can reach this session", async () => {
+    const env = envFor("sl");
+    const home = env.PEERLINK_HOME;
+    const proj = path.join(tmp, "sl-proj");
+    await fs.mkdir(proj, { recursive: true });
+    await fs.mkdir(home, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(home, "contacts.json"), JSON.stringify({ v: 1, contacts: [{ name: "Ali", code: "pl-AAAA-AAAA", relay: "https://r", sign_pk: "x", box_pk: "y", added_at: 1 }] }));
+    await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [proj]: { id: "e1", name: "p", dir: proj, shares: ["pl-AAAA-AAAA"], created_at: 1 } } }));
+    const cfg = path.join(tmp, "sl-claude");
+    await fs.mkdir(cfg, { recursive: true });
+    await fs.writeFile(path.join(cfg, "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo my-own-line" } }));
+    const out = await new Promise<string>((resolve) => {
+      const c = spawn(process.execPath, [CLI, "status-line"], { env: { ...process.env, ...env, CLAUDE_CONFIG_DIR: cfg } });
+      let o = "";
+      c.stdout.on("data", (d) => (o += d));
+      c.on("close", () => resolve(o));
+      c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
+    });
+    expect(out.trim()).toBe("my-own-line · peerlink: shared with Ali");
+  });
 });

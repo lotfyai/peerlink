@@ -515,6 +515,9 @@ export class SessionApp extends PeerApp {
 
   /** A new prompt: a peer or webhook message guards the turn; the user's own prompt ends the guard. */
   private updateTurn(s: HookSignal, midTurn: boolean): ReturnType<SessionApp["turnInfo"]> {
+    // A prompt that goes to the model means the user moved on: a later "yes" must not answer an old
+    // fast-path question (it may answer the model's own question).
+    if (s.user_typed) this.hookQuestion = null;
     if (s.tainted === true) {
       // undefined: the hook could not tell (a push it did not see); keep what we know.
       const hook = s.hook === undefined ? undefined : typeof s.hook === "string" && HOOK_NAME.test(s.hook) ? s.hook : null;
@@ -539,6 +542,56 @@ export class SessionApp extends PeerApp {
     } else if (s.user_typed) this.turn = cleanTurn();
     return this.turnInfo();
   }
+
+  /** A question that the hook fast path showed ("Send it?"): only it may be answered there with yes/no. */
+  private hookQuestion: { id: string; at: number } | null = null;
+
+  /**
+   * Exact peerlink commands that the user typed, run by the UserPromptSubmit hook (the model never sees
+   * them). Only forms that cannot mean anything else: accept <peerlink link>, message <saved contact>:
+   * <text>, share with / unshare <saved contact>, peerlink status, peerlink help, and yes/no to a
+   * question this path asked. "add <name>" is not here: "add logging" is a coding request.
+   * Checks first, then runs: { handled: false } means nothing was done.
+   */
+  async runFromHook(raw: string): Promise<{ handled: boolean; say?: string }> {
+    const a = raw.trim();
+    if (!a || a.includes("\n") || a.length > 4000) return { handled: false };
+    let args: string | null = null;
+    const contact = async (words: string) => {
+      const r = (await this.findContact(words)) as { exact?: Array<{ contact_id: string }>; similar?: unknown[] };
+      return (r.exact?.length ?? 0) === 1 && !(r.similar as unknown[] | undefined)?.length;
+    };
+    let m: RegExpExecArray | null;
+    if (/^(yes|no)$/i.test(a)) {
+      if (!this.hookQuestion || Date.now() - this.hookQuestion.at > 10 * 60_000) return { handled: false };
+      args = a.toLowerCase();
+    } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+$/i.test(a)) args = a;
+    else if ((m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && (await contact(m[1]!.trim()))) args = a;
+    else if ((m = /^(?:share with|unshare)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
+    else if (/^peerlink (status|help)$/i.test(a)) args = a.slice("peerlink ".length);
+    if (!args) return { handled: false };
+    // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
+    const again = this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^peerlink (status|help)$/i.test(a);
+    if (again) return { handled: true, say: `Already done a moment ago, so nothing was done again:\n${this.lastHookRun!.say}` };
+    // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows).
+    this.turn = cleanTurn();
+    this.lastUserPromptAt = Date.now();
+    const { runCommand } = await import("./command.ts");
+    let r: Record<string, unknown>;
+    try {
+      r = await runCommand(this, args);
+    } catch (e) {
+      return { handled: true, say: (e as Error).message };
+    }
+    if (/^(yes|no)$/.test(args)) this.hookQuestion = null;
+    if (r.status === "needs_confirmation" && typeof r.confirm_id === "string") this.hookQuestion = { id: r.confirm_id, at: Date.now() };
+    const say = typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r);
+    this.lastHookRun = { args: a, at: Date.now(), say };
+    return { handled: true, say };
+  }
+
+  /** The last command the hook fast path ran (to refuse an accidental second Enter). */
+  private lastHookRun: { args: string; at: number; say: string } | null = null;
 
   /** A hook of this session has reached the helper at least once. */
   private hookSeen = false;
@@ -601,6 +654,10 @@ export class SessionApp extends PeerApp {
         return this.updateTurn(s, this.status === "busy");
       case "TurnState":
         return this.turnInfo();
+      case "RunCommand":
+        // The UserPromptSubmit hook found an exact peerlink command that the user typed: run it
+        // without the model (under 1 second). Anything not exact goes to the model as usual.
+        return this.runFromHook(typeof s.args === "string" ? s.args : "");
       case "UntrustedRead":
         // The agent's guard saw a read of a received file: the rest of the turn is guarded.
         this.taintTurn(typeof s.from === "string" && s.from ? s.from : "a received file", null, { kind: "unknown" });

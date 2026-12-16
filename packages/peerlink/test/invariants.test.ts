@@ -383,3 +383,31 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
     expect(kimApp.events.map((e) => e.content).join("\n")).not.toContain("first hello");
   }, 60_000);
 });
+
+describe("hook fast path: exact typed peerlink commands run without the model", () => {
+  it("runs exact forms; leaves everything else to the model; yes/no only for its own question", async () => {
+    const run = async (args: string) => (await aliApp.signal({ event: "RunCommand", args })) as { handled: boolean; say?: string };
+    // Not exact or could be a coding request: the model handles it (nothing was done).
+    for (const a of ["add logging", "add sara", "message nobody: hi", "share with nobody", "status", "yes", "fix the build\nmessage sara: hi"])
+      expect((await run(a)).handled, a).toBe(false);
+    // Exact: runs at once and returns peerlink's own text.
+    const st = await run("peerlink status");
+    expect(st.handled).toBe(true);
+    expect(st.say).toContain("Who can send to this session");
+    const sent = await run("message sara/payments: fast path hello");
+    expect(sent.handled, JSON.stringify(sent)).toBe(true);
+    expect(sent.say).toMatch(/Sent|Send it\?/);
+    if (/Send it\?/.test(sent.say ?? "")) expect((await run("yes")).handled).toBe(true);
+    await until(async () => saraApp.events.map((e) => e.content).join("\n"), (t) => t.includes("fast path hello"));
+    // Enter again on the same text (Claude Code puts it back in the input box): not sent twice.
+    const twice = await run("message sara/payments: fast path hello");
+    expect(twice.say).toContain("Already done a moment ago");
+    await new Promise((r) => setTimeout(r, 800));
+    expect(saraApp.events.filter((e) => e.content.includes("fast path hello"))).toHaveLength(1);
+    // A question from the fast path, then the user moves on (a prompt to the model): a later "yes" is not peerlink's.
+    const long = await run(`message sara/payments: ${"long text ".repeat(220)}`); // over 2,000 characters: peerlink asks
+    expect(long.say).toContain("Send it?");
+    await aliApp.userSays(); // the user moves on: a prompt to the model
+    expect((await run("yes")).handled).toBe(false);
+  }, 60_000);
+});
