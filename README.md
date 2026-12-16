@@ -19,7 +19,7 @@ Messages are end-to-end encrypted and **pushed** into the running session over o
 
 ## Quick start (under 2 minutes)
 
-You need Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (signed in with a claude.ai account or a Console API key), OpenCode 2.5.1+, or Gemini CLI 0.73+.
+You need Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (signed in with a claude.ai account or a Console API key), Codex 0.178+, OpenCode 2.5.1+, or Gemini CLI 0.73+.
 
 1. Set up (once):
 
@@ -85,9 +85,18 @@ peerlink works with more than Claude Code. Each agent gets one of three tiers:
 
 | Tier | Agents | What works |
 | --- | --- | --- |
-| 1 | Claude Code, OpenCode 2 | Messages wake an idle session, reach a busy session before its turn ends, and the guard protects turns that handle them. |
+| 1 | Claude Code, Codex, OpenCode 2 | Messages wake an idle session, and the guard protects turns that handle them. (Codex: after your first prompt in the session; a message that comes during a turn waits for that turn to end.) |
 | 2 | Gemini CLI | Messages arrive when a turn starts or after a tool call, through the agent's hooks. An idle session does not wake up. The guard blocks instead of asking. |
 | 3 | Any other MCP client | Send messages, manage contacts, and read new messages on request (`read_held`). Nothing wakes the session. |
+
+**Codex** (0.178.0 or newer):
+
+```bash
+npx -y peerlink-cli setup --agent codex
+peerlink codex
+```
+
+Setup writes one Codex profile, `$CODEX_HOME/peerlink.config.toml` (the peerlink MCP server and peerlink's hooks), and `peerlink codex` starts Codex with it (`codex --no-daemon --profile peerlink`). Your own Codex config and other Codex sessions are not changed. The first time, Codex asks you to review peerlink's hooks: choose **Trust all and continue**. A new message is queued into the session with Codex's own `codex queue` command, as a short line (`peerlink: new message from Sara (#AB12CD34)`); the session wakes up and reads the message with `read_held`, as untrusted data. Codex creates a session at your first prompt, so a message that comes before that waits for it.
 
 **OpenCode 2** (2.5.1 or newer):
 

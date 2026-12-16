@@ -1,7 +1,7 @@
 // Setup, launcher, doctor, broken setups and the self-check.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -213,6 +213,36 @@ exit 1
     expect(manifest.mcpServers.peerlink.args).toEqual([path.join(src!, "dist", "cli.js"), "serve"]);
     expect(manifest.mcpServers.peerlink.env.PEERLINK_AGENT).toBe("gemini");
     expect(await fs.readFile(path.join(src!, "commands", "peerlink.toml"), "utf8")).toContain("{{args}}");
+  }, 120_000);
+});
+
+describe("setup for Codex", () => {
+  it("writes a peerlink profile in the Codex home, a launcher that starts Codex with it, and uninstall removes the profile", async () => {
+    const bin = path.join(tmp, "fakecodex");
+    await fs.writeFile(bin, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "codex-cli 0.178.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
+    const codexHome = path.join(tmp, "cx1", "codex-home");
+    const env = envFor("cx1", { PEERLINK_CODEX_BIN: bin, CODEX_HOME: codexHome });
+    const r = await cli(["setup", "--agent", "codex", "--relay", relay.url, "--name", "Cody"], env);
+    expect(r.out).toMatch(/^Ready\. Start Codex with: /);
+    const profile = await fs.readFile(path.join(codexHome, "peerlink.config.toml"), "utf8");
+    const app = path.join(env.PEERLINK_HOME, "app", VERSION);
+    expect(profile).toContain("[mcp_servers.peerlink]");
+    expect(profile).toContain(`args = [${JSON.stringify(path.join(app, "dist", "cli.js"))}, "serve"]`);
+    expect(profile).toContain('PEERLINK_AGENT = "codex"');
+    expect(profile).toContain('default_tools_approval_mode = "prompt"');
+    expect(profile).toContain('[mcp_servers.peerlink.tools.command]\napproval_mode = "approve"');
+    expect(profile).not.toContain("[mcp_servers.peerlink.tools.approval_level]");
+    for (const ev of ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SessionEnd"]) expect(profile).toContain(`[[hooks.${ev}]]`);
+    expect(profile).toContain("guard.mjs");
+    expect(profile).toContain("--codex");
+    // The profile never sets a model: the user's own choice stays.
+    expect(profile).not.toMatch(/^model\s*=/m);
+    const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
+    expect(launcher.trim().split("\n").at(-1)).toBe(`exec '${bin}' --no-daemon --profile peerlink "$@"`);
+    expect(launcher).toContain("claude) shift;");
+    const un = await cli(["uninstall", "--yes"], env);
+    expect(un.code).toBe(0);
+    expect(existsSync(path.join(codexHome, "peerlink.config.toml"))).toBe(false);
   }, 120_000);
 });
 

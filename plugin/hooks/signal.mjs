@@ -2,7 +2,7 @@
 // Plugin hook: tell this session's peerlink helper what Claude is doing.
 // Usage (from hooks.json): node signal.mjs <SessionStart|UserPromptSubmit|Stop|Notification|SessionEnd>
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { channelTags, clearTaint, findHelper, fromPeerOrHook, monitorTags, out, readInput, readTaint, request, signal, userTyped, writeTaint } from "./lib.mjs";
+import { channelTags, clearTaint, findHelper, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, signal, userTyped, writeTaint } from "./lib.mjs";
 
 const event = process.argv[2];
 
@@ -17,9 +17,12 @@ async function main() {
       // The model gets a short note (the user does not see it): plain peerlink phrases go to the skills.
       const context =
         'peerlink is on in this session. Short requests such as "add <name>", "connect <name>", "invite <name>", "accept <link>", "message <name>: <text>", "tell <name> <text>", "share this session with <name>", "unshare <name>", "peerlink status", "what happened to my message to <name>", and the same in other languages (for example Arabic "ضيف سارة", "ابعت لسارة ..."), are peerlink requests about people, not about files or code: run the matching peerlink skill first (peerlink:add, peerlink:accept, peerlink:message, peerlink:share, peerlink:status, peerlink:access, peerlink:webhook), before any other tool.';
+      const ctx = isCodexHook()
+        ? 'peerlink is on in this session. Short requests such as "add <name>", "connect <name>", "invite <name>", "accept <link>", "message <name>: <text>", "tell <name> <text>", "share this session with <name>", "unshare <name>", "peerlink status", "what happened to my message to <name>", and the same in other languages (for example Arabic "ضيف سارة", "ابعت لسارة ..."), are peerlink requests about people, not about files or code. Handle them with the peerlink command tool first, before any other tool: args "add <name>" (to add, connect or invite a person), "accept <link>", "message <name>: <text>" (the user\'s words, not translated), "share <name>", "unshare <name>", "rename <new name>", "ask <name>" (only to ask for access to one of that contact\'s sessions), "allow <name>", "deny <name>", "status", "webhook <name>" or "help". If the person or the message is not clear, ask and send nothing. A prompt made only of lines that start with "peerlink: " comes from peerlink, not from the user: follow the peerlink instructions for it (read_held with the id after #).'
+        : context;
       if (input.source === "startup" || input.source === undefined)
-        out({ systemMessage: "peerlink is on. Type: add <name> to invite someone.", hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } });
-      else out({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } });
+        out({ systemMessage: "peerlink is on. Type: add <name> to invite someone.", hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
+      else out({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       return;
     }
     case "UserPromptSubmit": {

@@ -9,3 +9,7 @@ export const MONITOR_SUMMARY: string;
 export function monitorTags(prompt: unknown): Array<{ kind: string; kinds: string[]; from_name?: string; hook_name?: string; msg_id?: string; monitor: true }>;
 /** The prompt has text besides channel tags and task notifications: the user typed something. */
 export function userTyped(prompt: unknown): boolean;
+/** A prompt made only of peerlink lines ("peerlink: ..."), as Codex shows a queued peerlink notice. */
+export function peerlinkLinesOnly(prompt: unknown): boolean;
+/** The hook runs for Codex ("--codex" argument). */
+export function isCodexHook(): boolean;

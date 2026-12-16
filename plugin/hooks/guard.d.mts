@@ -20,3 +20,7 @@ export function decide(
   cwd: string,
   turn?: { exposed?: boolean; allowed?: string[]; level?: "ask" | "auto"; ci?: boolean },
 ): GuardDecision | null;
+/** The files a Codex apply_patch names. */
+export function patchPaths(input: unknown): string[];
+/** A Codex patch in a guarded turn: the strictest answer for any of its files. */
+export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; level?: string; ci?: boolean }): { permissionDecision: string; permissionDecisionReason: string } | null;

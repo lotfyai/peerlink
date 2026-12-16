@@ -10,9 +10,13 @@ import path from "node:path";
 
 export const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
 export const runDir = () => path.join(home(), "run");
+/** Codex runs these hooks with "--codex": the hook's parent process is the Codex session. */
+export const isCodexHook = () => process.argv.includes("--codex");
+/** The coding agent's process: Claude Code's CLAUDE_PID, or Codex (the hook's parent). */
 export const claudePid = () => {
   const n = Number(process.env.CLAUDE_PID);
-  return Number.isInteger(n) && n > 1 ? n : null;
+  if (Number.isInteger(n) && n > 1) return n;
+  return isCodexHook() && process.ppid > 1 ? process.ppid : null;
 };
 
 /** Read the hook's JSON input from stdin (bounded in time and size). null when it is missing or not JSON. */
@@ -193,6 +197,12 @@ export function fromPeerOrHook(tag) {
 
 /** The description of peerlink's plugin monitor (plugin.json); Claude Code puts it in the turn's prompt. */
 export const MONITOR_SUMMARY = 'Monitor event: "peerlink inbox"';
+
+/** A prompt made only of peerlink lines ("peerlink: ..."), as Codex shows a queued peerlink notice. */
+export function peerlinkLinesOnly(prompt) {
+  const lines = String(prompt).split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && lines.length <= 20 && lines.every((l) => l.startsWith("peerlink: "));
+}
 const MONITOR_LINE = {
   peer: /^peerlink: new message from (.{1,80}) \(#([0-9A-Za-z]{6,40})\)$/,
   hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})" \(#([0-9A-Za-z]{6,40})\)$/,
@@ -206,6 +216,18 @@ const MONITOR_LINE = {
 export function monitorTags(prompt) {
   const out = [];
   if (typeof prompt !== "string") return out;
+  // Codex: peerlink queues its lines into the session as a prompt of only those lines.
+  if (isCodexHook() && peerlinkLinesOnly(prompt)) {
+    for (const raw of prompt.split("\n")) {
+      const line = raw.trim();
+      if (!line) continue;
+      let x;
+      if ((x = MONITOR_LINE.peer.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
+      else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
+      else out.push({ kind: "system", kinds: ["system"], monitor: true });
+    }
+    return out;
+  }
   for (const m of prompt.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
     const body = m[1];
     if (!body.includes(`<summary>${MONITOR_SUMMARY}</summary>`)) continue;
@@ -230,6 +252,7 @@ export function monitorTags(prompt) {
  */
 export function userTyped(prompt) {
   if (typeof prompt !== "string") return false;
+  if (isCodexHook() && peerlinkLinesOnly(prompt)) return false;
   return prompt
     .replace(/<channel\b[^>]*>[\s\S]*?<\/channel>/g, "")
     .replace(/<task-notification>[\s\S]*?<\/task-notification>/g, "")

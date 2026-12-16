@@ -29,7 +29,7 @@ export const AGENT_LINES: Record<AgentInfo["id"], string> = {
   "claude-code": "a new message wakes your session",
   opencode: "a new message wakes your session",
   gemini: "a new message waits for your next prompt",
-  codex: "not supported yet",
+  codex: "a new message wakes your session (after your first prompt in it)",
 };
 
 const bin = (envName: string, fallback: string) => process.env[envName] || fallback;
@@ -54,7 +54,7 @@ export async function detectAgents(): Promise<AgentInfo[]> {
     { id: "claude-code", name: "Claude Code", version: c, supported: true, works: AGENT_LINES["claude-code"] },
     { id: "opencode", name: "OpenCode", version: o, supported: true, works: AGENT_LINES.opencode },
     { id: "gemini", name: "Gemini CLI", version: g, supported: true, works: AGENT_LINES.gemini },
-    { id: "codex", name: "Codex", version: x, supported: false, works: AGENT_LINES.codex },
+    { id: "codex", name: "Codex", version: x, supported: true, works: AGENT_LINES.codex },
   ];
 }
 
@@ -88,6 +88,55 @@ export async function readRecord(): Promise<InstallRecord | null> {
 
 export async function writeRecord(r: InstallRecord): Promise<void> {
   await writeFileAtomic(recordPath(), `${JSON.stringify(r, null, 2)}\n`);
+}
+
+/** Codex's home folder (CODEX_HOME, or ~/.codex). */
+export const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+/** The Codex profile that `peerlink codex` loads (codex --profile peerlink). Other Codex sessions never load it. */
+export const codexProfilePath = () => path.join(codexHome(), "peerlink.config.toml");
+
+/** A command found on PATH, as an absolute path (or the name itself). */
+export function whichBin(name: string): string {
+  if (path.isAbsolute(name)) return name;
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    const f = path.join(dir, name);
+    if (dir && existsSync(f)) return f;
+  }
+  return name;
+}
+
+/**
+ * The Codex profile: the peerlink MCP server and peerlink's hooks, for sessions started with
+ * `peerlink codex` only. Codex passes MCP servers and hooks a filtered environment, so the values
+ * they need are written in.
+ */
+export function codexProfile(app: string): string {
+  const t = (s: string) => JSON.stringify(s); // a TOML basic string
+  const node = process.execPath;
+  const env: Record<string, string> = { PEERLINK_AGENT: "codex", PEERLINK_CODEX_BIN: whichBin(codexBin()), CODEX_HOME: codexHome() };
+  if (process.env.PEERLINK_HOME) env.PEERLINK_HOME = process.env.PEERLINK_HOME;
+  const envToml = Object.entries(env).map(([k, v]) => `${k} = ${t(v)}`).join(", ");
+  const sh = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+  const hookEnv = process.env.PEERLINK_HOME ? `/usr/bin/env PEERLINK_HOME=${sh(process.env.PEERLINK_HOME)} ` : "";
+  const hook = (event: string, script = "signal.mjs", arg = event) =>
+    `[[hooks.${event}]]\n[[hooks.${event}.hooks]]\ntype = "command"\ncommand = ${t(`${hookEnv}${sh(node)} ${sh(path.join(app, "claude-plugin", "hooks", script))}${arg ? ` ${arg}` : ""} --codex`)}\n`;
+  return [
+    "# peerlink for Codex (written by \"peerlink setup\"). Only sessions started with \"peerlink codex\" load it.",
+    "",
+    "[mcp_servers.peerlink]",
+    `command = ${t(node)}`,
+    `args = [${t(path.join(app, "dist", "cli.js"))}, "serve"]`,
+    `env = { ${envToml} }`,
+    'env_vars = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "PEERLINK_NO_CLIPBOARD", "PEERLINK_NOTIFY_LOG", "PEERLINK_RELAY"]',
+    'default_tools_approval_mode = "prompt"',
+    "",
+    ...SAFE_TOOLS.map((tool) => `[mcp_servers.peerlink.tools.${tool}]\napproval_mode = "approve"\n`),
+    hook("SessionStart"),
+    hook("UserPromptSubmit"),
+    hook("PreToolUse", "guard.mjs", ""),
+    hook("Stop"),
+    hook("SessionEnd"),
+  ].join("\n");
 }
 
 /** Low-risk peerlink tools that sessions started with `peerlink` may use without a permission question. */
@@ -196,23 +245,29 @@ export const launcherOnPath = (file: string): boolean => onPath(path.dirname(fil
 
 const CLI_COMMANDS = ["setup", "doctor", "status", "invite", "level", "uninstall", "backup", "restore", "whoami", "stats", "version", "help", "--help", "-h", "init", "serve", "status-line"];
 
-export function launcherScript(app: string): string {
+export function launcherScript(app: string, first: "claude-code" | "codex" = "claude-code"): string {
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
   const home = process.env.PEERLINK_HOME ? `export PEERLINK_HOME=${q(process.env.PEERLINK_HOME)}\n` : "";
+  const claude = `exec ${q(whichBin(claudeBin()))} --plugin-dir "$APP/claude-plugin" --settings "$APP/claude-settings.json" "$@"`;
+  // --no-daemon: a profile needs Codex's embedded mode; saying so avoids Codex's warning about it.
+  const codex = `exec ${q(whichBin(codexBin()))} --no-daemon --profile peerlink "$@"`;
   return `#!/bin/sh
-# peerlink: start Claude Code with peerlink (installed by "peerlink setup").
-# "peerlink" starts Claude Code with peerlink loaded for that session only; extra arguments go to claude.
-# "peerlink <${CLI_COMMANDS.slice(0, 6).join("|")}|...>" runs the peerlink command line.
+# peerlink: start your coding agent with peerlink (installed by "peerlink setup"), for that session only.
+#   peerlink           ${first === "codex" ? "Codex" : "Claude Code"}; extra arguments go to it
+#   peerlink claude    Claude Code       peerlink codex    Codex
+#   peerlink <${CLI_COMMANDS.slice(0, 6).join("|")}|...>   the peerlink command line
 ${home}export PEERLINK_LAUNCHER=1
 APP=${q(app)}
 case "$1" in
   ${CLI_COMMANDS.join("|")}) exec ${q(process.execPath)} "$APP/dist/cli.js" "$@" ;;
+  claude) shift; ${claude} ;;
+  codex) shift; ${codex} ;;
 esac
-exec ${q(claudeBin())} --plugin-dir "$APP/claude-plugin" --settings "$APP/claude-settings.json" "$@"
+${first === "codex" ? codex : claude}
 `;
 }
 
-export async function installLauncher(app: string): Promise<string> {
+export async function installLauncher(app: string, first: "claude-code" | "codex" = "claude-code"): Promise<string> {
   const dir = await launcherDir();
   await fs.mkdir(dir, { recursive: true });
   if (process.platform === "win32") {
@@ -224,7 +279,7 @@ export async function installLauncher(app: string): Promise<string> {
     return file;
   }
   const file = path.join(dir, "peerlink");
-  await fs.writeFile(file, launcherScript(app), { mode: 0o755 });
+  await fs.writeFile(file, launcherScript(app, first), { mode: 0o755 });
   await fs.chmod(file, 0o755);
   return file;
 }

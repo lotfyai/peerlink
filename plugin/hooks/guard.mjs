@@ -406,6 +406,25 @@ export function decide(tool, input, from, cwd, turn = {}) {
   return auto ? null : needsUser;
 }
 
+/** The files a Codex apply_patch names ("*** Add File: x", "*** Update File: x", "*** Delete File: x", "*** Move to: x"). */
+export function patchPaths(input) {
+  const text = typeof input?.command === "string" ? input.command : typeof input?.patch === "string" ? input.patch : typeof input?.input === "string" ? input.input : "";
+  const out = [];
+  for (const m of text.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm)) out.push((m[1] ?? m[2]).trim());
+  return out;
+}
+
+/** A Codex patch in a guarded turn: the strictest answer for any of its files (no file named: ask). */
+export function decidePatch(input, from, cwd, turn) {
+  const paths = patchPaths(input);
+  if (!paths.length) return decide("Write", {}, from, cwd, turn);
+  for (const p of paths) {
+    const d = decide("Write", { file_path: p }, from, cwd, turn);
+    if (d) return d;
+  }
+  return null;
+}
+
 async function main() {
   let taint = readTaint();
   let input;
@@ -437,9 +456,11 @@ async function main() {
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     const allowed = typeof taint.hook === "string" ? hookCommands(taint.hook) : [];
     // Anything but a clear "auto" from the helper (or the guard file) counts as "ask".
-    const d = decide(tool, input.tool_input, from, cwd, { exposed: taint.exposed === true, allowed, level: taint.level === "auto" ? "auto" : "ask", ci: taint.ci === true });
+    const turn = { exposed: taint.exposed === true, allowed, level: taint.level === "auto" ? "auto" : "ask", ci: taint.ci === true };
+    // Codex edits files with apply_patch: each file it names is checked like a write.
+    const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
     const helper = d?.permissionDecision === "deny" ? null : findHelper(input.session_id);
-    if (d?.permissionDecision !== "deny" && exposes(tool) && taint.exposed !== true) {
+    if (d?.permissionDecision !== "deny" && exposes(tool === "apply_patch" ? "Write" : tool) && taint.exposed !== true) {
       writeTaint({ ...taint, exposed: true });
       await request(helper, { event: "Exposed" }, 500);
     }

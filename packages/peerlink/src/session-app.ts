@@ -15,6 +15,7 @@ import { neutralize } from "./safety.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { MIN_CLAUDE, compareVersions, orgBlocksChannels } from "./setup.ts";
+import { codexBin } from "./install.ts";
 import { addToTimeline, loadContacts, loadState, parseAddress, updateState, type OutgoingRecord } from "./store.ts";
 import { endpointById, isEndpointId } from "./endpoints.ts";
 
@@ -86,6 +87,30 @@ export class SessionApp extends PeerApp {
   accessPaused = false;
   private pausedFor: string[] = [];
   private pauseAsked = false;
+  /** Codex: this session's thread id (from its hooks); a line queued there wakes the session. */
+  codexThread: string | null = null;
+
+  /** One short line into the session: Claude Code through the monitor, Codex through `codex queue`. */
+  private async sendLine(line: string): Promise<boolean> {
+    const agent = await this.agentKind;
+    if (agent === "codex") {
+      if (!this.codexThread) return false;
+      const thread = this.codexThread;
+      return await new Promise<boolean>((resolve) => {
+        execFile(codexBin(), ["queue", "--thread", thread, "--message", line], { timeout: 20_000, env: process.env }, (err) => {
+          if (err) this.log(`codex queue failed: ${err.message.split("\n")[0]}`);
+          resolve(!err);
+        });
+      });
+    }
+    return this.bridge?.isAttached ? (await this.bridge.inject(line, {})).ok : false;
+  }
+
+  /** A short line can reach the session now. */
+  private async canAnnounce(): Promise<boolean> {
+    return (await this.agentKind) === "codex" ? this.codexThread !== null : (this.bridge?.isAttached ?? false);
+  }
+
   /** The "peerlink inbox" monitor connected once in this session (Claude Code, monitor mode). */
   private monitorSeen = false;
   private monitorNoticeShown = false;
@@ -134,17 +159,26 @@ export class SessionApp extends PeerApp {
       }
       // Monitor mode: a system notice is fixed text, so it goes out as the line itself. A peer or
       // webhook message stays here (the caller keeps it) and only a short notice goes out.
-      if (meta.kind === "system" && this.bridge?.isAttached) {
-        const text = content.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
-        // No codes on the main path: "Sara (pl-XXXX-XXXX) accepted" -> "Sara accepted".
-        const plain = text.replace(/ \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\)/g, "");
-        const line = (plain.startsWith("peerlink") ? plain : `peerlink: ${plain}`).slice(0, 300);
-        return (await this.bridge.inject(line, {})).ok;
-      }
-      return false;
+      return this.pushLine(content, meta);
     }
+    // Codex: the same short lines as Claude Code's monitor, queued into this session's thread.
+    if (agent === "codex") return this.pushLine(content, meta);
     if (agent === "opencode" && this.bridge) return (await this.bridge.inject(wrapForAgent(content, meta), meta)).ok;
     return false;
+  }
+
+  /**
+   * Monitor-style delivery (Claude Code monitor, Codex queue): a system notice is fixed text, so it
+   * goes out as the line itself. A peer or webhook message stays here (the caller keeps it) and only
+   * a short notice goes out.
+   */
+  private async pushLine(content: string, meta: Meta): Promise<boolean> {
+    if (meta.kind !== "system" || !(await this.canAnnounce())) return false;
+    const text = content.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+    // No codes on the main path: "Sara (pl-XXXX-XXXX) accepted" -> "Sara accepted".
+    const plain = text.replace(/ \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\)/g, "");
+    const line = (plain.startsWith("peerlink") ? plain : `peerlink: ${plain}`).slice(0, 300);
+    return this.sendLine(line);
   }
 
   /** Keep an event that could not be pushed; read_held returns it, and a plugin that attaches later gets it. */
@@ -249,18 +283,17 @@ export class SessionApp extends PeerApp {
       this.pendingStart.set(id, who);
       if (this.status === "busy" || this.status === "waiting_permission") this.sendReceipt(id, who, "queued");
     }
-    if (this.bridge?.isAttached && !this.accessPaused) await this.bridge.inject(this.monitorLine(id, meta), {});
+    if (!this.accessPaused && (await this.canAnnounce())) await this.sendLine(this.monitorLine(id, meta));
   }
 
   /** The monitor attached (session start, or it restarted): announce what waits for this session. */
   async announceHeld(): Promise<void> {
     if (this.accessPaused) {
-      if (!this.pauseAsked && this.bridge?.isAttached) {
+      if (!this.pauseAsked && (await this.canAnnounce())) {
         this.pauseAsked = true;
         const names = this.pausedFor.join(", ");
-        await this.bridge.inject(
+        await this.sendLine(
           `peerlink: this session is "${this.sessionLabel}" again, and ${names} could reach it before. Their messages wait until you choose: type share again to keep sharing it, or unshare <name>.`,
-          {},
         );
       }
       return;
@@ -467,6 +500,12 @@ export class SessionApp extends PeerApp {
 
   /** Hook signals. A return value other than undefined goes back to the hook as one JSON line. */
   onHookSignal(s: HookSignal): unknown {
+    // Codex: the hooks name this session's thread; once it is known, waiting messages are announced.
+    if (this.agentNow === "codex" && typeof s.session_id === "string" && s.session_id && s.session_id !== this.codexThread) {
+      this.codexThread = s.session_id;
+      this.log(`codex thread ${s.session_id}`);
+      void this.announceHeld();
+    }
     switch (s.event) {
       case "SessionStart":
         this.setStatus("idle");
@@ -607,7 +646,9 @@ export class SessionApp extends PeerApp {
     if (!(await this.push(out.content, out.meta))) {
       await this.keep(env.id, env.kind === "system" ? "system" : env.from, out.meta.from_name ?? env.from, out);
       // Claude Code without the channel flag: peerlink's monitor announces it in one line.
-      if ((await this.agentKind) === "claude-code" && !this.channelOn && env.kind !== "system") await this.announce(env.id, out.meta, who);
+      if (((await this.agentKind) === "claude-code" && !this.channelOn) || (await this.agentKind) === "codex") {
+        if (env.kind !== "system") await this.announce(env.id, out.meta, who);
+      }
       return;
     }
     if (who) {

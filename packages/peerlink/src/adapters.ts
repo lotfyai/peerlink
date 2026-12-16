@@ -55,10 +55,13 @@ export const ADAPTERS: Record<AgentKind, AdapterInfo> = {
   },
   codex: {
     agent: "codex",
-    label: "Codex CLI",
-    tier: 3,
-    capabilities: NONE,
-    limits: ["The Codex adapter is not built yet: nothing is pushed. Ask for read_held to see new messages."],
+    label: "Codex",
+    tier: 1,
+    capabilities: { officialInject: true, wakesIdle: true, midTurn: false, hasGuard: true, statusHooks: true },
+    limits: [
+      "A Codex session can be woken only after your first prompt in it (Codex creates the session then); a message that comes before waits for that prompt.",
+      "A message that arrives while Codex works is handled after that turn ends.",
+    ],
   },
   gemini: {
     agent: "gemini",

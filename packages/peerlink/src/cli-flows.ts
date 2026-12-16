@@ -10,7 +10,7 @@ import { SessionApp } from "./session-app.ts";
 import { runCommand } from "./command.ts";
 import { loadIdentity } from "./identity.ts";
 
-const AGENT_IDS: SetupAgent[] = ["claude-code", "opencode", "gemini"];
+const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "opencode", "gemini"];
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
@@ -27,7 +27,7 @@ function agentsFlag(args: string[]): SetupAgent[] | null | false {
   if (!vals.length) return null;
   for (const v of vals) {
     if (!AGENT_IDS.includes(v as SetupAgent)) {
-      process.stdout.write(`Unknown agent "${v}". Use --agent claude-code, opencode or gemini.\n`);
+      process.stdout.write(`Unknown agent "${v}". Use --agent claude-code, codex, opencode or gemini.\n`);
       process.exitCode = 1;
       return false;
     }
@@ -58,7 +58,7 @@ export async function runSetup(args: string[]): Promise<void> {
     const usable = found.filter((a) => a.supported && a.version);
     if (!usable.length) {
       const msg = "No supported coding agent was found on this computer.";
-      const fix = "Install Claude Code, OpenCode or Gemini CLI, then run: npx -y peerlink-cli setup";
+      const fix = "Install Claude Code, Codex, OpenCode or Gemini CLI, then run: npx -y peerlink-cli setup";
       if (tty) {
         s.fail(msg);
         for (const l of wrap(fix)) line(l);
