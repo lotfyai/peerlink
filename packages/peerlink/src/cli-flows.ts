@@ -11,6 +11,7 @@ import { LEVELS, writeApproval, readApproval, type Level } from "../../../plugin
 import { SessionApp } from "./session-app.ts";
 import { runCommand } from "./command.ts";
 import { loadIdentity } from "./identity.ts";
+import { anywhereForSetup } from "./anywhere.ts"; // [commands anywhere]
 
 const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "opencode", "gemini"];
 
@@ -100,11 +101,15 @@ export async function runSetup(args: string[]): Promise<void> {
     return;
   }
   if (!tty) {
-    process.stdout.write(`${r.line}\n`);
+    // [commands anywhere] Off a terminal: only with --anywhere (an earlier install is kept up to date).
+    const anywhere = await anywhereForSetup(agents, { tty: false, flag: args.includes("--anywhere") });
+    process.stdout.write(`${r.line}\n${anywhere.line ? `${anywhere.line}\n` : ""}`);
     return;
   }
   if (compact) compact.done(`peerlink is ready for ${agents.map((a) => AGENT_NAMES[a]).join(" and ")}.`);
   else stepTitle(3, 3, "Done. peerlink is ready.");
+  // [commands anywhere] One yes/no question, then the prompt filter for sessions not started with peerlink.
+  const anywhere = await anywhereForSetup(agents, { tty: true, flag: args.includes("--anywhere") });
   line();
   const add = "Then type: add <name> to invite someone, or accept <link> if you got an invite link.";
   if (agents.includes("claude-code")) {
@@ -128,6 +133,8 @@ export async function runSetup(args: string[]): Promise<void> {
     line();
   }
   for (const l of wrap(add)) line(l);
+  // [commands anywhere]
+  if (anywhere.installed) for (const l of wrap("In any other session, type: peerlink invite <name>, peerlink accept <link>, peerlink status.")) line(l);
   if (compact) {
     line();
     for (const l of wrap("Using OpenCode or Gemini CLI? Run: npx -y peerlink-cli setup --agent opencode (or --agent gemini)")) line(dim(l));
@@ -195,8 +202,9 @@ export async function runUninstall(args: string[]): Promise<void> {
   } else process.stdout.write(r.ok ? "peerlink is removed from this computer.\n" : `peerlink is removed, except: ${r.lines.join(" ")}\n`);
 }
 
+// [commands anywhere] Exported: anywhere.ts runs the commands typed in plain sessions with it.
 /** A one-shot connection from the terminal (no coding agent): `peerlink invite <name>`, `peerlink status`. */
-async function terminalApp(): Promise<SessionApp> {
+export async function terminalApp(): Promise<SessionApp> {
   await sodiumReady();
   if (!(await loadIdentity())) throw new Error("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup");
   process.env.PEERLINK_NAME ??= "terminal";

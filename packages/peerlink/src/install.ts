@@ -229,7 +229,8 @@ export async function installApp(version: string): Promise<string> {
   const tmp = `${dst}.tmp-${process.pid}`;
   await fs.rm(tmp, { recursive: true, force: true });
   await fs.mkdir(tmp, { recursive: true });
-  for (const p of ["dist", "claude-plugin", "hooks", "commands", "package.json", "gemini-extension.json", "GEMINI.md", "LICENSE"]) {
+  // plugin-anywhere: [commands anywhere] the prompt filter, so `peerlink setup` run from this copy can install it.
+  for (const p of ["dist", "claude-plugin", "plugin-anywhere", "hooks", "commands", "package.json", "gemini-extension.json", "GEMINI.md", "LICENSE"]) {
     if (existsSync(path.join(src, p))) await fs.cp(path.join(src, p), path.join(tmp, p), { recursive: true, dereference: true });
   }
   await copyDependency("@napi-rs/keyring", src, path.join(tmp, "node_modules"));
