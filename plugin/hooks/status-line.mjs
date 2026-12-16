@@ -23,9 +23,14 @@ async function readStdin() {
   if (process.stdin.isTTY) return "";
   return new Promise((resolve) => {
     let buf = "";
+    // At most half a second of waiting; the timer must not keep the process alive after the input ends.
+    const timer = setTimeout(() => resolve(buf), 500);
+    timer.unref();
     process.stdin.on("data", (d) => (buf += d));
-    process.stdin.on("end", () => resolve(buf));
-    setTimeout(() => resolve(buf), 500);
+    process.stdin.on("end", () => {
+      clearTimeout(timer);
+      resolve(buf);
+    });
   });
 }
 
