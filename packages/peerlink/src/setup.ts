@@ -366,6 +366,6 @@ export async function uninstall(): Promise<{ ok: boolean; lines: string[] }> {
   const launcher = rec?.launcher ?? path.join(await launcherDir(), process.platform === "win32" ? "peerlink.cmd" : "peerlink");
   await withStep("Removing the peerlink command…", () => fs.rm(launcher, { force: true }), () => "The peerlink command is removed.");
   if (agents.length) step("").done(`peerlink is removed from ${agents.map((a) => AGENT_NAMES[a as SetupAgent] ?? a).join(", ")}.`);
-  await withStep("Removing peerlink's files…", () => fs.rm(peerlinkHome(), { recursive: true, force: true }), () => "peerlink's files are removed. Your webhook URLs stop working.");
+  await withStep("Removing peerlink's files…", () => fs.rm(peerlinkHome(), { recursive: true, force: true }), () => "peerlink's files are removed.");
   return { ok: lines.length === 0, lines };
 }

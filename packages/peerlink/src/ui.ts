@@ -36,9 +36,25 @@ export function line(s = ""): void {
   out(s ? `  ${s}` : "");
 }
 
+/** Words of a sentence in lines of at most `width` characters (screens stay within 80 columns). */
+export function wrap(s: string, width = 76): string[] {
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of s.split(/\s+/).filter(Boolean)) {
+    if (cur && cur.length + 1 + w.length > width) {
+      lines.push(cur);
+      cur = w;
+    } else cur = cur ? `${cur} ${w}` : w;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
 export interface Step {
   /** The step worked: "✓ text". */
   done(text?: string): void;
+  /** Remove the spinner line and write nothing (the caller prints the result). */
+  clear(): void;
   /** The step failed: "✗ text" (the reason; the fix comes on the next line from the caller). */
   fail(text?: string): void;
   /** Change the live label. */
@@ -49,7 +65,7 @@ const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "
 
 /** A step with a spinner and a live label. Off a terminal it does nothing. */
 export function step(label: string): Step {
-  if (!interactive()) return { done() {}, fail() {}, label() {} };
+  if (!interactive()) return { done() {}, fail() {}, label() {}, clear() {} };
   let text = label;
   let i = 0;
   const started = Date.now();
@@ -62,9 +78,14 @@ export function step(label: string): Step {
   const timer = setInterval(draw, 80);
   const end = (mark: string, t?: string) => {
     clearInterval(timer);
-    process.stdout.write(`\r\x1b[2K  ${mark} ${t ?? text}\n`);
+    const [first = "", ...more] = wrap(t ?? text, 74);
+    process.stdout.write(`\r\x1b[2K  ${mark} ${first}\n${more.map((l) => `    ${l}\n`).join("")}`);
   };
   return {
+    clear: () => {
+      clearInterval(timer);
+      process.stdout.write("\r\x1b[2K");
+    },
     done: (t) => end(green("✓"), t),
     fail: (t) => end(red("✗"), t),
     label: (t) => {

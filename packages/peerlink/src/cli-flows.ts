@@ -4,7 +4,7 @@
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgents } from "./install.ts";
 import { AGENT_NAMES, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
-import { bold, cmd, confirm, dim, green, header, interactive, line, multiSelect, red, step, stepTitle } from "./ui.ts";
+import { wrap, bold, cmd, confirm, dim, green, header, interactive, line, multiSelect, red, step, stepTitle } from "./ui.ts";
 import { LEVELS, writeApproval, readApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import { SessionApp } from "./session-app.ts";
 import { runCommand } from "./command.ts";
@@ -20,7 +20,10 @@ function flag(args: string[], name: string): string | undefined {
 /** --agent claude-code,opencode (or repeated). null: not given. false: a bad value (message printed). */
 function agentsFlag(args: string[]): SetupAgent[] | null | false {
   const vals: string[] = [];
-  for (let i = 0; i < args.length; i++) if (args[i] === "--agent" && args[i + 1]) vals.push(...args[i + 1]!.split(","));
+  // Names people type for the same agent.
+  const ALIAS: Record<string, string> = { claude: "claude-code", claudecode: "claude-code", "gemini-cli": "gemini", geminicli: "gemini" };
+  for (let i = 0; i < args.length; i++)
+    if (args[i] === "--agent" && args[i + 1]) vals.push(...args[i + 1]!.split(",").map((v) => ALIAS[v.trim().toLowerCase()] ?? v.trim().toLowerCase()));
   if (!vals.length) return null;
   for (const v of vals) {
     if (!AGENT_IDS.includes(v as SetupAgent)) {
@@ -58,7 +61,7 @@ export async function runSetup(args: string[]): Promise<void> {
       const fix = "Install Claude Code, OpenCode or Gemini CLI, then run: npx peerlink-cli setup";
       if (tty) {
         s.fail(msg);
-        line(fix);
+        for (const l of wrap(fix)) line(l);
         line();
       } else process.stdout.write(`${msg} ${fix}\n`);
       process.exitCode = 1;
@@ -87,9 +90,9 @@ export async function runSetup(args: string[]): Promise<void> {
   const r = await setup({ relay: flag(args, "relay"), name: flag(args, "name"), agents });
   if (!r.ok) {
     if (tty) {
-      if (!r.shown) line(`${red("✗")} ${r.line.replace(` ${r.fix ?? ""}`, "")}`);
+      if (!r.shown) wrap(r.line.replace(` ${r.fix ?? ""}`, ""), 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
       line();
-      line(r.fix ?? "");
+      for (const l of wrap(r.fix ?? "")) line(l);
       line();
     } else process.stdout.write(`${r.line}\n`);
     process.exitCode = 1;
@@ -105,7 +108,7 @@ export async function runSetup(args: string[]): Promise<void> {
   line();
   line(`  ${cmd(r.next!.command)}`);
   line();
-  line(r.next!.sentence);
+  for (const l of wrap(r.next!.sentence)) line(l);
   line();
 }
 
@@ -123,11 +126,11 @@ export async function runDoctor(args: string[]): Promise<void> {
   if (!tty) {
     for (const c of checks) process.stdout.write(c.ok ? `ok    ${c.name}\n` : `FIX   ${c.name}: ${c.fix}\n`);
   } else {
-    s.done(`${checks.length} checks:`);
+    s.clear();
     for (const c of checks) line(`${c.ok ? green("✓") : red("✗")} ${c.name}`);
     line();
     if (bad.length) {
-      line(`${bad.length} problem${bad.length === 1 ? "" : "s"}. Fix: ${bad[0]!.fix}`);
+      for (const l of wrap(`${bad.length} problem${bad.length === 1 ? "" : "s"}. Fix: ${bad[0]!.fix}`)) line(l);
       line(dim("Then run: peerlink doctor"));
     } else line(bold("Everything works."));
     line();
@@ -146,10 +149,10 @@ export async function runUninstall(args: string[]): Promise<void> {
     }
     header();
     line();
-    line("This removes peerlink from this computer: your keys, contacts and messages,");
-    line("the peerlink command, and peerlink in your coding agents. Your peerlink account");
-    line("is deleted from the server: your contacts can no longer reach you, and your");
-    line("webhook URLs stop working.");
+    for (const l of wrap(
+      "This removes peerlink from this computer: your keys, contacts and messages, the peerlink command, and peerlink in your coding agents. Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.",
+    ))
+      line(l);
     line();
     if (!(await confirm("Remove peerlink?"))) {
       line("Nothing was removed.");
