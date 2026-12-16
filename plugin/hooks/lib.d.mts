@@ -3,3 +3,9 @@ export function home(): string;
 export function runDir(): string;
 export function readInput(timeoutMs?: number): Promise<Record<string, unknown> | null>;
 export function out(obj: unknown): void;
+/** The summary Claude Code writes for peerlink's monitor events. */
+export const MONITOR_SUMMARY: string;
+/** Lines from peerlink's monitor in a task-notification prompt, shaped like channelTags. */
+export function monitorTags(prompt: unknown): Array<{ kind: string; kinds: string[]; from_name?: string; hook_name?: string; msg_id?: string; monitor: true }>;
+/** The prompt has text besides channel tags and task notifications: the user typed something. */
+export function userTyped(prompt: unknown): boolean;
