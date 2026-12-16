@@ -244,13 +244,20 @@ export class SessionApp extends PeerApp {
 
   override async start(): Promise<void> {
     void this.agentKind.then((a) => (this.agentNow = a));
+    // Known before the first message can arrive (it may come while super.start() connects).
+    if (process.env.PEERLINK_DELIVERY === "channel") this.channelOn = true;
     await super.start();
     const reg = await this.bridge?.start({ session: this.session, instance: this.instance }).catch((e) => {
       this.log(`hook bridge failed: ${(e as Error).message}`);
       return null;
     });
     this.ancestors = reg?.ancestors ?? [process.ppid];
-    this.channelOn = (await claudeArgs(this.ancestors))?.match(CHANNEL_FLAG) != null;
+    // PEERLINK_DELIVERY=channel: channel tags even without the flag on the command line (tests, MCP clients
+    // that read channel notifications); =monitor: the monitor line even with the flag.
+    const forced = process.env.PEERLINK_DELIVERY;
+    this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : (await claudeArgs(this.ancestors))?.match(CHANNEL_FLAG) != null;
+    // Channel mode found late: messages that arrived while connecting go in now.
+    if (this.channelOn) void this.flushHeld();
     this.selfIssues = await selfCheck(this.ancestors, this.clientVersion());
     for (const i of this.selfIssues) this.log(`self-check: ${i}`);
     // Also as a system notice. "Cannot receive" means the channel is not registered, so Claude Code

@@ -23,7 +23,7 @@ export async function startPeer(home, session, env = {}) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [CLI, "serve"],
-    env: { ...process.env, PEERLINK_HOME: home, PEERLINK_NAME: session, PEERLINK_AGENT: "claude-code", ...env },
+    env: { ...process.env, PEERLINK_HOME: home, PEERLINK_NAME: session, PEERLINK_AGENT: "claude-code", PEERLINK_DELIVERY: "channel", ...env },
     stderr: "pipe",
   });
   const client = new Client({ name: "e2e-driver", version: "1" }, { capabilities: {} });

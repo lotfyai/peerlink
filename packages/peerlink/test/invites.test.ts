@@ -77,7 +77,7 @@ describe("invite links", () => {
     const eve = await person("eve", "Eve", "x");
     const again = await eve.p.call("accept_invite", { link: inv.data.link });
     expect(again.isError).toBe(true);
-    expect(again.text).toContain("used, expired or unknown");
+    expect(again.text).toContain("already used, or it expired");
   });
 
   it("refuses a link whose fingerprint does not match the inviter's keys", async () => {

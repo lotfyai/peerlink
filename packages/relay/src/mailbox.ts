@@ -700,6 +700,7 @@ export class MailboxBase extends DurableObject<Env> {
       .toArray()
       .map((t) => t.name);
     for (const t of tables) this.sql.exec(`DELETE FROM "${t.replace(/"/g, "")}"`);
+    this.keyCache = undefined;
     await this.ctx.storage.deleteAlarm();
     return { deleted: true };
   }

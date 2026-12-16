@@ -134,7 +134,7 @@ export async function startPeer(home: string, session: string, extraEnv: Record<
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [CLI, "serve"],
-    env: { ...(process.env as Record<string, string>), PEERLINK_HOME: home, PEERLINK_NAME: session, PEERLINK_AGENT: "claude-code", ...extraEnv },
+    env: { ...(process.env as Record<string, string>), PEERLINK_HOME: home, PEERLINK_NAME: session, PEERLINK_AGENT: "claude-code", PEERLINK_DELIVERY: "channel", ...extraEnv },
     stderr: "pipe",
   });
   const client = new Client({ name: "fake-claude-code", version: "1.0.0" }, { capabilities: {} });

@@ -9,29 +9,29 @@ import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI } from "./fixtures/peer.ts";
 import { selfCheck } from "../src/session-app.ts";
-import { DEFAULT_MARKETPLACE, DEFAULT_RELAY, VERSION } from "../src/setup.ts";
+import { DEFAULT_MARKETPLACE, DEFAULT_RELAY, MIN_CLAUDE, VERSION } from "../src/setup.ts";
 
 const run = promisify(execFile);
-const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 
 let relay: LocalRelay;
 let tmp: string;
 let fakeBin: string;
-let pluginState: string;
 const kids: ChildProcess[] = [];
 
 /** A fake `claude`: version from FAKE_CLAUDE_VERSION; plugin commands write to a state file. */
 async function makeFakeClaude(dir: string): Promise<string> {
   const f = path.join(dir, "claude");
+  const log = path.join(path.dirname(dir), "plugin-log");
   await fs.writeFile(
     f,
     `#!/bin/sh
 case "$1" in
-  --version) echo "\${FAKE_CLAUDE_VERSION:-2.1.347} (Claude Code)"; exit 0 ;;
+  --version) echo "\${FAKE_CLAUDE_VERSION:-${MIN_CLAUDE}} (Claude Code)"; exit 0 ;;
   plugin)
     case "$2" in
-      list) if [ -f "${pluginState}" ]; then echo '[{"id":"peerlink@peerlink","enabled":true}]'; else echo '[]'; fi; exit 0 ;;
-      install) touch "${pluginState}"; echo "Installed"; exit 0 ;;
+      list) if [ -n "$FAKE_OLD_PLUGIN" ]; then echo "  peerlink@peerlink"; else echo "No plugins installed"; fi; exit 0 ;;
+      uninstall) echo "uninstall $3" >> "${log}"; exit 0 ;;
+      marketplace) echo "marketplace $3 $4" >> "${log}"; exit 0 ;;
       *) exit 0 ;;
     esac ;;
   *) sleep 30 ;;
@@ -56,7 +56,6 @@ beforeAll(async () => {
   relay = await startRelay();
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), "pl-setup-"));
   fakeBin = path.join(tmp, "fakebin");
-  pluginState = path.join(tmp, "plugin-installed");
   await fs.mkdir(fakeBin);
   await makeFakeClaude(fakeBin);
 });
@@ -77,38 +76,69 @@ const envFor = (name: string, extra: Record<string, string> = {}) => ({
   ...extra,
 });
 
-describe("one-command setup", () => {
-  it("does everything with no questions and prints exactly one line; running it again is safe and repairs", async () => {
-    const env = envFor("u1");
+describe("one-command setup (Claude Code)", () => {
+  it("copies peerlink to ~/.peerlink/app, adds the launcher, never writes Claude Code's settings, prints one line", async () => {
+    const env = envFor("u1", { CLAUDE_CONFIG_DIR: path.join(tmp, "u1", "claude-config") });
     await fs.mkdir(path.join(tmp, "u1"), { recursive: true });
-    await fs.writeFile(env.PEERLINK_CLAUDE_SETTINGS, JSON.stringify({ theme: "dark", permissions: { allow: ["Bash(npm test)"] } }));
     const r = await cli(["setup", "--relay", relay.url, "--name", "Mo"], env);
-    expect(r.code).toBe(0);
     expect(r.out).toBe("Ready. Start Claude Code with: peerlink\n");
-    const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
-    expect(launcher).toContain("--dangerously-load-development-channels plugin:peerlink@peerlink \"$@\"");
-    expect(launcher).toContain("npx -y peerlink-cli@0.1.0");
-    // Low-risk peerlink tools are allowed; the user's other settings stay.
-    const cs = JSON.parse(await fs.readFile(env.PEERLINK_CLAUDE_SETTINGS, "utf8"));
-    expect(cs.theme).toBe("dark");
-    expect(cs.permissions.allow).toContain("Bash(npm test)");
-    expect(cs.permissions.allow).toContain("mcp__plugin_peerlink_peerlink__send_message");
-    expect(cs.permissions.allow).not.toContain("mcp__plugin_peerlink_peerlink__create_hook");
-    // Keys are registered at the relay.
+    expect(r.code).toBe(0);
     const id = JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "identity.json"), "utf8"));
-    expect((await fetch(`${relay.url}/keys/${id.code}`)).status).toBe(200);
-    // Again: same identity, same one line.
-    const again = await cli(["setup", "--relay", relay.url], env);
-    expect(again.out).toBe("Ready. Start Claude Code with: peerlink\n");
-    expect(JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "identity.json"), "utf8")).code).toBe(id.code);
-    // Broken install (launcher deleted): setup repairs it.
+    expect(id.display_name).toBe("Mo");
+    const app = path.join(env.PEERLINK_HOME, "app", VERSION);
+    // The plugin runs this Node.js and this copy of the CLI; its monitor announces messages.
+    const mcp = JSON.parse(await fs.readFile(path.join(app, "claude-plugin", ".mcp.json"), "utf8"));
+    expect(mcp.mcpServers.peerlink).toEqual({ command: process.execPath, args: [path.join(app, "dist", "cli.js"), "serve"] });
+    const manifest = JSON.parse(await fs.readFile(path.join(app, "claude-plugin", ".claude-plugin", "plugin.json"), "utf8"));
+    expect(manifest.experimental.monitors).toEqual([{ name: "peerlink", command: `'${process.execPath}' "\${CLAUDE_PLUGIN_ROOT}/hooks/monitor.mjs"`, description: "peerlink messages" }]);
+    const hooks = await fs.readFile(path.join(app, "claude-plugin", "hooks", "hooks.json"), "utf8");
+    expect(hooks).not.toContain('"command": "node"');
+    expect(JSON.parse(await fs.readFile(path.join(app, "claude-settings.json"), "utf8")).permissions.allow).toContain("mcp__plugin_peerlink_peerlink__command");
+    // The launcher: plain claude with peerlink loaded for that session only; no development flag.
+    const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
+    expect(launcher).toContain(`--plugin-dir "$APP/claude-plugin" --settings "$APP/claude-settings.json" "$@"`);
+    expect(launcher).not.toContain("dangerously");
+    expect(launcher).toContain(`APP='${app}'`);
+    // Nothing in Claude Code's own config.
+    await expect(fs.stat(path.join(tmp, "u1", "claude-config", "settings.json"))).rejects.toThrow();
+    await expect(fs.stat(env.PEERLINK_CLAUDE_SETTINGS)).rejects.toThrow();
+    // Again: same identity, same line. A deleted launcher comes back.
     await fs.rm(path.join(env.PEERLINK_BIN_DIR, "peerlink"));
     expect((await cli(["setup", "--relay", relay.url], env)).out).toBe("Ready. Start Claude Code with: peerlink\n");
-    expect((await cli(["doctor"], env)).code).toBe(0);
+    expect(JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "identity.json"), "utf8")).code).toBe(id.code);
+    const d = await cli(["doctor"], env);
+    expect(d.out).toContain("ok    The peerlink command is on your PATH");
+    expect(d.code).toBe(0);
+  }, 120_000);
+
+  it("removes what peerlink 0.1.0 put into Claude Code (plugin and allow rules), inside CLAUDE_CONFIG_DIR", async () => {
+    const cfg = path.join(tmp, "u5", "claude-config");
+    const env = envFor("u5", { CLAUDE_CONFIG_DIR: cfg, PEERLINK_CLAUDE_SETTINGS: "", FAKE_OLD_PLUGIN: "1" });
+    await fs.mkdir(cfg, { recursive: true });
+    await fs.writeFile(path.join(cfg, "settings.json"), JSON.stringify({ permissions: { allow: ["Bash(ls:*)", "mcp__plugin_peerlink_peerlink__send_message"] }, theme: "dark" }));
+    const r = await cli(["setup", "--relay", relay.url], env);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(await fs.readFile(path.join(cfg, "settings.json"), "utf8"))).toEqual({ permissions: { allow: ["Bash(ls:*)"] }, theme: "dark" });
+    expect((await fs.readFile(path.join(tmp, "plugin-log"), "utf8")).trim().split("\n")).toEqual(expect.arrayContaining(["uninstall peerlink@peerlink", "marketplace remove peerlink"]));
+  }, 120_000);
+
+  it("uninstall --yes deletes the identity at the server, the keys, the launcher and ~/.peerlink", async () => {
+    const env = envFor("u6");
+    expect((await cli(["setup", "--relay", relay.url], env)).code).toBe(0);
+    const id = JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "identity.json"), "utf8"));
+    expect((await fetch(`${relay.url}/keys/${id.code}`)).status).toBe(200);
+    const noYes = await cli(["uninstall"], env);
+    expect(noYes.code).toBe(1);
+    expect(noYes.out).toContain("--yes");
+    const u = await cli(["uninstall", "--yes"], env);
+    expect(u.out).toBe("peerlink is removed from this computer.\n");
+    expect((await fetch(`${relay.url}/keys/${id.code}`)).status).toBe(404);
+    await expect(fs.stat(env.PEERLINK_HOME)).rejects.toThrow();
+    await expect(fs.stat(path.join(env.PEERLINK_BIN_DIR, "peerlink"))).rejects.toThrow();
   }, 120_000);
 });
 
-describe("one-command setup for OpenCode (G2)", () => {
+describe("one-command setup for OpenCode", () => {
   /** A fake `opencode`: version from FAKE_OC_VERSION; `plugin add` records the package. */
   async function fakeOpenCode(dir: string, state: string): Promise<string> {
     const f = path.join(dir, "opencode");
@@ -120,6 +150,7 @@ case "$1" in
   plugin)
     case "$2" in
       add) echo "$3" > "${state}"; echo "Added $3"; exit 0 ;;
+      remove) rm -f "${state}"; exit 0 ;;
       list) if [ -f "${state}" ]; then echo "$(cat "${state}") npm"; else echo "No plugins found"; fi; exit 0 ;;
     esac ;;
 esac
@@ -130,30 +161,28 @@ exit 1
     return f;
   }
 
-  it("installs keys, registers, adds the pinned OpenCode plugin and prints one line; doctor shows tier 1", async () => {
+  it("adds the pinned OpenCode plugin and a /peerlink command file, and prints one line", async () => {
     const dir = path.join(tmp, "oc1");
     await fs.mkdir(dir, { recursive: true });
     const state = path.join(dir, "oc-plugin");
-    const env = envFor("oc1", { PEERLINK_OPENCODE_BIN: await fakeOpenCode(dir, state) });
+    const env = envFor("oc1", { PEERLINK_OPENCODE_BIN: await fakeOpenCode(dir, state), XDG_CONFIG_HOME: path.join(dir, "xdg") });
     const r = await cli(["setup", "--agent", "opencode", "--relay", relay.url, "--name", "Oc"], env);
     expect(r.out).toBe("Ready. Start OpenCode in your project folder: opencode\n");
     expect(r.code).toBe(0);
-    expect((await fs.readFile(state, "utf8")).trim()).toBe("peerlink-cli@0.1.0");
-    // No Claude Code changes for an OpenCode setup.
+    expect((await fs.readFile(state, "utf8")).trim()).toBe(`peerlink-cli@${VERSION}`);
+    expect(await fs.readFile(path.join(dir, "xdg", "opencode", "commands", "peerlink.md"), "utf8")).toContain("$ARGUMENTS");
+    // No `peerlink` command for an OpenCode-only setup.
     await expect(fs.stat(path.join(env.PEERLINK_BIN_DIR, "peerlink"))).rejects.toThrow();
-    const d = await cli(["doctor", "--agent", "opencode"], env);
-    expect(d.code).toBe(0);
-    expect(d.out).toContain("OpenCode 2.5.1 (tier 1");
     const old = await cli(["setup", "--agent", "opencode", "--relay", relay.url], { ...env, FAKE_OC_VERSION: "2.4.0" });
-    expect(old.out).toBe("OpenCode 2.4.0 is too old for peerlink. Run: opencode upgrade\n");
+    expect(old.out).toBe("OpenCode 2.4.0 is too old for peerlink (it needs 2.5.1 or newer). Run: opencode upgrade\n");
     const bad = await cli(["setup", "--agent", "vim"], env);
     expect(bad.code).toBe(1);
     expect(bad.out.trim().split("\n")).toHaveLength(1);
   }, 120_000);
 });
 
-describe("one-command setup for Gemini CLI (G3)", () => {
-  it("installs the package as a Gemini CLI extension (with consent) and prints one line; doctor shows tier 2", async () => {
+describe("one-command setup for Gemini CLI", () => {
+  it("installs the app copy as a Gemini CLI extension (with consent): the copy runs this CLI and has /peerlink", async () => {
     const dir = path.join(tmp, "gem1");
     await fs.mkdir(dir, { recursive: true });
     const state = path.join(dir, "gem-ext");
@@ -166,7 +195,7 @@ case "$1" in
   extensions)
     case "$2" in
       install) echo "$3 $4" > "${state}"; echo 'Extension "peerlink" installed successfully and enabled.'; exit 0 ;;
-      list) if [ -f "${state}" ]; then echo "✓ peerlink (0.1.0)"; else echo "No extensions installed."; fi; exit 0 ;;
+      list) if [ -f "${state}" ]; then echo "✓ peerlink (${VERSION})"; else echo "No extensions installed."; fi; exit 0 ;;
     esac ;;
 esac
 exit 1
@@ -178,35 +207,37 @@ exit 1
     expect(r.out).toBe("Ready. Start Gemini CLI in your project folder: gemini\n");
     const [src, consent] = (await fs.readFile(state, "utf8")).trim().split(" ");
     expect(consent).toBe("--consent");
-    // The extension is the package folder: manifest, hooks and the bundled hook script.
+    expect(src).toBe(path.join(env.PEERLINK_HOME, "app", VERSION));
     const manifest = JSON.parse(await fs.readFile(path.join(src!, "gemini-extension.json"), "utf8"));
-    expect(manifest.mcpServers.peerlink.args).toContain("peerlink-cli@0.1.0");
+    expect(manifest.mcpServers.peerlink.command).toBe(process.execPath);
+    expect(manifest.mcpServers.peerlink.args).toEqual([path.join(src!, "dist", "cli.js"), "serve"]);
     expect(manifest.mcpServers.peerlink.env.PEERLINK_AGENT).toBe("gemini");
-    expect(await fs.readFile(path.join(src!, "hooks", "hooks.json"), "utf8")).toContain("gemini-hook.js");
-    const d = await cli(["doctor", "--agent", "gemini"], env);
-    expect(d.code).toBe(0);
-    expect(d.out).toContain("Gemini CLI 0.73.0 (tier 2");
+    expect(await fs.readFile(path.join(src!, "commands", "peerlink.toml"), "utf8")).toContain("{{args}}");
   }, 120_000);
 });
 
-describe("broken setups print exactly one sentence with the fix", () => {
-  it("Claude Code too old", async () => {
-    const r = await cli(["setup", "--relay", relay.url], envFor("u2", { FAKE_CLAUDE_VERSION: "2.0.1" }));
-    expect(r.code).toBe(1);
-    expect(r.out).toBe("Claude Code 2.0.1 is too old for peerlink. Run: claude update\n");
+describe("broken setups print exactly one sentence with the real cause and the fix", () => {
+  it("Claude Code too old, or missing", async () => {
+    const old = await cli(["setup", "--relay", relay.url], envFor("u2", { FAKE_CLAUDE_VERSION: "2.0.1" }));
+    expect(old.code).toBe(1);
+    expect(old.out).toBe(`Claude Code 2.0.1 is too old for peerlink (it needs ${MIN_CLAUDE} or newer). Run: claude update\n`);
+    const none = await cli(["setup", "--relay", relay.url, "--agent", "claude-code"], envFor("u2", { PEERLINK_CLAUDE_BIN: "/nonexistent/claude" }));
+    expect(none.out).toBe("Claude Code is not installed. Install it from https://claude.com/claude-code, then run setup again.\n");
   });
 
-  it("organization policy blocks channels", async () => {
-    const env = envFor("u3");
-    await fs.mkdir(path.dirname(env.PEERLINK_MANAGED_SETTINGS), { recursive: true });
-    await fs.writeFile(env.PEERLINK_MANAGED_SETTINGS, JSON.stringify({ channelsEnabled: false }));
-    const r = await cli(["setup", "--relay", relay.url], env);
+  it("the peerlink server cannot be reached", async () => {
+    const r = await cli(["setup", "--relay", "http://127.0.0.1:9"], envFor("u3"));
     expect(r.code).toBe(1);
-    expect(r.out.trim().split("\n")).toHaveLength(1);
-    expect(r.out).toContain("Your organization's managed settings turn channels off.");
+    expect(r.out).toBe("The peerlink server (127.0.0.1:9) cannot be reached. Check the internet connection, then run setup again.\n");
   });
 
-  it("the plugin comes from this version's release tag, never from the newest commit on main", async () => {
+  it("the default relay is the public one; with no default and no --relay, setup says what to do", async () => {
+    expect(DEFAULT_RELAY).toBe("https://relay.peerlink-cli.com");
+    const r = await cli(["setup"], envFor("u4", { PEERLINK_DEFAULT_RELAY: "" }));
+    expect(r.out).toBe("No peerlink server is set. Run: npx peerlink-cli setup --relay https://<server>\n");
+  });
+
+  it("advanced channel mode: the plugin's marketplace entry is pinned to this version's release tag", async () => {
     expect(DEFAULT_MARKETPLACE).toBe(`lotfyai/peerlink#v${VERSION}`);
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
     const market = JSON.parse(await fs.readFile(path.join(root, ".claude-plugin/marketplace.json"), "utf8"));
@@ -215,35 +246,14 @@ describe("broken setups print exactly one sentence with the fix", () => {
     expect(plugin.version).toBe(VERSION);
   });
 
-  it("the default relay is the public one; with no default and no --relay, setup says what to do", async () => {
-    expect(DEFAULT_RELAY).toBe("https://relay.peerlink-cli.com");
-    const r = await cli(["setup"], envFor("u4", { PEERLINK_DEFAULT_RELAY: "" }));
-    expect(r.out).toBe("No relay is set. Run: npx peerlink-cli@0.1.0 setup --relay https://<your relay>\n");
-  });
-
-  it("plain `claude` launch: the SessionStart hook prints one line; the peerlink launcher does not", async () => {
+  it("the helper's self-check: too old, non-interactive (-p)", async () => {
     const fake = path.join(fakeBin, "claude");
+    const print = spawn(fake, ["-p", "hi"], { stdio: "ignore" });
     const plain = spawn(fake, ["--model", "x"], { stdio: "ignore" });
-    const launched = spawn(fake, ["--dangerously-load-development-channels", "plugin:peerlink@peerlink"], { stdio: "ignore" });
-    kids.push(plain, launched);
+    kids.push(print, plain);
     await new Promise((r) => setTimeout(r, 300));
-    const hook = async (pid: number) => {
-      const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), "SessionStart"], { env: { ...process.env, CLAUDE_PID: String(pid), PEERLINK_HOME: path.join(tmp, "hookhome") } });
-      let out = "";
-      child.stdout.on("data", (d) => (out += d));
-      child.stdin.end("{}");
-      await new Promise((r) => child.on("exit", r));
-      return out;
-    };
-    expect(JSON.parse(await hook(plain.pid!))).toEqual({ systemMessage: "peerlink can send but not receive in this session. Start with: peerlink" });
-    expect(await hook(launched.pid!)).toBe("");
-    // The helper's own self-check finds the same problems.
-    expect(await selfCheck([plain.pid!], "2.1.347")).toEqual(["peerlink can send but not receive in this session. Start with: peerlink"]);
-    expect(await selfCheck([launched.pid!], "2.1.347")).toEqual([]);
-    expect(await selfCheck([launched.pid!], "2.0.1")).toEqual(["Claude Code 2.0.1 is too old for peerlink. Run: claude update"]);
-    const print = spawn(fake, ["-p", "hi", "--dangerously-load-development-channels", "server:peerlink"], { stdio: "ignore" });
-    kids.push(print);
-    await new Promise((r) => setTimeout(r, 200));
-    expect((await selfCheck([print.pid!], "2.1.347"))[0]).toContain("non-interactive (-p)");
+    expect(await selfCheck([plain.pid!], MIN_CLAUDE)).toEqual([]);
+    expect(await selfCheck([plain.pid!], "2.0.1")).toEqual([`Claude Code 2.0.1 is too old for peerlink. Run: claude update`]);
+    expect((await selfCheck([print.pid!], MIN_CLAUDE))[0]).toContain("non-interactive (-p)");
   });
 });
