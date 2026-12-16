@@ -163,6 +163,8 @@ export interface SetupResult {
   start?: string;
   /** An agent from an earlier setup could not be connected again: one sentence with the fix each. */
   warnings?: string[];
+  /** This person's peerlink code (pl-XXXX-XXXX), shown on the last screen. */
+  code?: string;
 }
 
 /** The agent that a bare `peerlink` starts: Claude Code first, then Codex, OpenCode, Gemini CLI. */
@@ -394,7 +396,7 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
         : first === "codex"
           ? `Ready. Once, let Codex trust peerlink's hooks: ${next.command} (choose "Trust all and continue", then /exit). Then always start Codex with: ${cmd} codex (a plain codex session has no peerlink)`
           : `Ready. Start ${AGENT_NAMES[first]} with: ${next.command} (a plain ${AGENT_WORD[first]} session has no peerlink)`;
-    return { ok: true, line, next, agents, start: cmd, ...(warnings.length ? { warnings } : {}) };
+    return { ok: true, line, next, agents, start: cmd, code: identity.code, ...(warnings.length ? { warnings } : {}) };
   } catch (e) {
     if (e instanceof SetupError) return { ok: false, line: `${e.message} ${e.fix}`, fix: e.fix, shown: e.shown };
     return { ok: false, line: `Setup stopped: ${(e as Error).message}`, fix: "Run setup again. If it fails again, run: peerlink doctor" };

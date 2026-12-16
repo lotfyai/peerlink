@@ -57,8 +57,7 @@
               "${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs",
               "Stop"
             ],
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }

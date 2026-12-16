@@ -207,7 +207,8 @@ export function peerlinkLinesOnly(prompt) {
   return lines.length > 0 && lines.length <= 20 && lines.every((l) => l.startsWith("peerlink: "));
 }
 const MONITOR_LINE = {
-  peer: /^peerlink: new message from (.{1,80}) \(#([0-9A-Za-z]{6,40})\)$/,
+  // The line may end with the message itself: ...(#id): "text" (the helper cleans it; one line).
+  peer: /^peerlink: new message from (.{1,80}?) \(#([0-9A-Za-z]{6,40})\)(?:: ".*")?$/,
   hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})" \(#([0-9A-Za-z]{6,40})\)$/,
 };
 

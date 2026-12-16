@@ -60,7 +60,7 @@ export async function runSetup(args: string[]): Promise<void> {
   // nothing unless the user starts them with peerlink. OpenCode and Gemini CLI only with --agent.
   let compact: ReturnType<typeof step> | undefined;
   if (!agents) {
-    compact = tty ? step("Getting peerlink ready…") : undefined;
+    compact = tty ? step("Getting peerlink ready…", { logo: true }) : undefined;
     const auto = await autoAgents();
     if (!auto.agents.length) {
       const msg = auto.old.length ? auto.old.join(". ") : "peerlink found neither Claude Code nor Codex on this computer.";
@@ -113,6 +113,11 @@ export async function runSetup(args: string[]): Promise<void> {
   if (compact) compact.done(`peerlink is ready for ${all.map((a) => AGENT_NAMES[a]).join(" and ")}.`);
   else stepTitle(3, 3, "Done. peerlink is ready.");
   for (const w of r.warnings ?? []) wrap(w, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
+  // The code: the one thing this person gives to others (it is also inside every invite link).
+  if (r.code) {
+    line();
+    line(`Your peerlink code   ${bold(r.code)}`);
+  }
   // [commands anywhere] One yes/no question, then the prompt filter for sessions not started with peerlink.
   const anywhere = await anywhereForSetup(agents, { tty: true, flag: args.includes("--anywhere") });
   line();
@@ -233,7 +238,8 @@ export async function terminalApp(): Promise<SessionApp> {
   await sodiumReady();
   if (!(await loadIdentity())) throw new Error("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup");
   process.env.PEERLINK_NAME ??= "terminal";
-  const app = new SessionApp({ notify: async () => {}, bridge: false });
+  // A terminal command prints only its answer: helper log lines only with PEERLINK_DEBUG.
+  const app = new SessionApp({ notify: async () => {}, bridge: false, ...(process.env.PEERLINK_DEBUG ? {} : { log: () => {} }) });
   await app.start();
   await app.waitConnected(10_000);
   return app;
@@ -253,7 +259,8 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
       // A session command typed in the terminal: the same words, the same checks.
       let r = await runCommand(app, name ?? "help");
       if (r.status === "needs_confirmation" && interactive()) {
-        process.stdout.write(`${String(r.say ?? "")}\n`);
+        // The question itself comes once, as the terminal prompt below.
+        process.stdout.write(`${String(r.say ?? "").replace(/\n*(Send it\?|Change it\?) \(yes or no\)\s*$/, "")}\n`);
         const yes = await confirm(r.change ? "Change it?" : "Send it?");
         // The person typed the answer here, after the question.
         app.lastUserPromptAt = Date.now();

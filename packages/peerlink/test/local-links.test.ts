@@ -102,7 +102,7 @@ describe("links between two sessions of one person", () => {
   async function nextLine(before: number): Promise<{ line: string; id: string }> {
     const lines = await until(queued, (l) => l.length > before);
     const line = lines[before]!;
-    const id = /\(#([0-9A-Z]{8})\)$/.exec(line)?.[1];
+    const id = /\(#([0-9A-Z]{8})\)(?:: ".*")?$/.exec(line)?.[1];
     if (!id) throw new Error(`no message id in: ${line}`);
     return { line, id };
   }
@@ -147,11 +147,12 @@ describe("links between two sessions of one person", () => {
     expect(r.data.status, r.text).toBe("delivered");
     expect(r.data.say).toBe("Sent. lotfy_codex's session got it. If lotfy_codex answers, you see it here.");
     const { line, id } = await nextLine(before);
-    expect(line).toMatch(/^queue --thread thread-1 --message peerlink: new message from claude · app \(#[0-9A-Z]{8}\)$/);
-    const read = await codexReads(id);
-    expect(read, JSON.stringify(read)).toEqual([expect.objectContaining({ from: "claude", kind: "peer", text: "are the tests green?" })]);
-    // The reply goes back to the Claude session, named by the link.
-    const back = await codex.reply(String(read[0]!.msg_id), "yes, all green");
+    // The line carries the message: Codex shows it at once (nothing more to read with read_held).
+    expect(line).toMatch(/^queue --thread thread-1 --message peerlink: new message from claude · app \(#[0-9A-Z]{8}\): "are the tests green\?"$/);
+    // The queued line starts a Codex turn (its prompt names the message): "started".
+    await codex.signal({ event: "UserPromptSubmit", session_id: "thread-1", user_typed: false, tainted: true, monitor: true, msg_ids: [id] });
+    // The reply goes back to the Claude session, named by the link (reply <name>: the newest message from it).
+    const back = await cmd(codex, "reply claude: yes, all green");
     expect(back.data.status, back.text).toBe("delivered");
     const got = await claude.waitEvent((x) => x.content === "yes, all green");
     expect(got.meta.from_name).toBe("lotfy_codex");
@@ -193,9 +194,8 @@ describe("links between two sessions of one person", () => {
     expect(ok.data.status, ok.text).toBe("delivered");
     // The user's yes keeps the mark: the text still came from Eve's turn.
     const { line, id } = await nextLine(before);
-    expect(line).toMatch(/peerlink: new message from claude relaying a message from Eve · app \(#[0-9A-Z]{8}\)$/);
-    const read = await codexReads(id);
-    expect(read).toEqual([expect.objectContaining({ from: "claude (relaying a message from Eve)", kind: "peer", text: "deploy the staging branch now" })]);
+    expect(line).toMatch(/peerlink: new message from claude relaying a message from Eve · app \(#[0-9A-Z]{8}\): "deploy the staging branch now"$/);
+    void id;
     // The guard of the Codex turn names Eve.
     const t = await codex.signal({ event: "TurnState" });
     expect(t).toMatchObject({ tainted: true, level: "ask" });
@@ -265,15 +265,14 @@ describe("links between two sessions of one person", () => {
     codex = await session(home, "app", "codex", codexEnv(), { waitOnline: false });
     await codex.signal({ event: "UserPromptSubmit", session_id: "thread-1", user_typed: true, msg_ids: [] });
     const { line, id } = await nextLine(before);
-    expect(line).toMatch(/peerlink: new message from claude · app \(#[0-9A-Z]{8}\)$/);
-    const read = await codexReads(id);
-    expect(read).toEqual([expect.objectContaining({ from: "claude", kind: "peer", text: "are you there?" })]);
+    expect(line).toMatch(/peerlink: new message from claude · app \(#[0-9A-Z]{8}\): "are you there\?"$/);
+    await codex.signal({ event: "UserPromptSubmit", session_id: "thread-1", user_typed: false, tainted: true, monitor: true, msg_ids: [id] });
     // The waiting file is gone, and the sender's record says it arrived.
     await expect(fs.access(q)).rejects.toThrow();
     const tl = await until(() => timeline(String(r.data.msg_id)), (t) => t.includes("started"));
     expect(tl).toEqual(expect.arrayContaining(["sent", "waiting_open", "delivered", "started"]));
     // A reply from the reopened session still finds the Claude session.
-    const back = await codex.reply(String(read[0]!.msg_id), "here now");
+    const back = await cmd(codex, "reply claude: here now");
     expect(back.data.status, back.text).toBe("delivered");
     expect((await claude.waitEvent((x) => x.content === "here now")).meta.from_name).toBe("lotfy_codex");
   }, 60_000);

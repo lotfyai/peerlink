@@ -896,7 +896,10 @@ export class PeerApp {
     const secret = randomBuf(16);
     const key = deriveKey(secret, "invite");
     const fp = this.identity.fingerprint();
-    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: this.identity.displayName, fp, code: this.identity.code })), key));
+    // The session it was made in travels inside the sealed link: whoever accepts can send to it at once
+    // (no share notice to wait for, which a terminal command that ends at once would never see).
+    const here = isEndpointId(this.session) ? { endpoint: this.session, session_name: this.sessionLabel } : {};
+    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: this.identity.displayName, fp, code: this.identity.code, ...here })), key));
     const wanted = inviteTokenFor(secret);
     const r = (await conn.request("create_invite", { payload, expires_in_hours: hours, token: wanted })) as { token: string; expires: number };
     const home = originOf(this.identity.relay!);
@@ -996,7 +999,7 @@ export class PeerApp {
     }
     const keys = { sign_pk: r.sign_pk, box_pk: r.box_pk };
     const inner = secretOpen(fromB64(r.payload), key);
-    const info = inner ? (JSON.parse(fromUtf8(inner)) as { name?: string; fp?: string; code?: string }) : null;
+    const info = inner ? (JSON.parse(fromUtf8(inner)) as { name?: string; fp?: string; code?: string; endpoint?: string; session_name?: string }) : null;
     // The sealed payload (only the link's secret opens it) names the inviter's key fingerprint and
     // code; the keys and code the relay returned must match them (and the link's own fingerprint).
     if (!info?.fp || keyFingerprint(keysFromB64(keys)) !== info.fp || (fp !== null && info.fp !== fp) || (info.code !== undefined && info.code !== r.code)) {
@@ -1015,6 +1018,11 @@ export class PeerApp {
     await this.storeContact({ name: contactName, code: r.code, relay, ...keys, verified: "invite", display_name: peerName(info.name, r.code) }, { linkChecked: true });
     await updateState((s) => {
       s.accepted_invites = [...(s.accepted_invites ?? []).filter((a) => a.h !== sha256hex(token)), { h: sha256hex(token), code: r.code }].slice(-50);
+      // The inviter's session (named inside the sealed link, so only the inviter could name it).
+      if (isEndpointId(info.endpoint)) {
+        const ep = info.endpoint;
+        s.reachable = [...(s.reachable ?? []).filter((x) => !(x.code === r.code && x.endpoint === ep)), { code: r.code, endpoint: ep, name: cleanSessionName(String(info.session_name ?? "")) || "session", at: Date.now() }];
+      }
     });
     if (originOf(this.identity.relay!) !== relay) await this.allowAtHome(r.code);
     // The session where the link was accepted is shared with the inviter (and theirs with us).

@@ -22,9 +22,12 @@ const out = (s = ""): void => {
   process.stdout.write(`${s}\n`);
 };
 
+/** peerlink's mark: two prompts face each other, the dot (Azure, the only colored part) between them. */
+export const mark = (): string => `${bold("peer>")}${color() ? azure("●") : "●"}${bold("<link")}`;
+
 export function header(): void {
   out();
-  out(`  ${bold("peerlink")}  ${dim("·")}  Sessions that talk. And listen.`);
+  out(`  ${mark()}  ${dim("·")}  Sessions that talk. And listen.`);
 }
 
 export function stepTitle(n: number, total: number, title: string): void {
@@ -63,8 +66,22 @@ export interface Step {
 
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/** A step with a spinner and a live label. Off a terminal it does nothing. */
-export function step(label: string): Step {
+/** Where the dot is in the logo loader: it goes from one prompt to the other and back. */
+const LOGO_GAP = 5;
+const LOGO_PATH = [0, 1, 2, 3, 4, 3, 2, 1];
+
+/** The logo loader frame n: "peer>  ●  <link", the Azure dot passing between the two prompts. */
+export function logoFrame(n: number): string {
+  const at = LOGO_PATH[n % LOGO_PATH.length]!;
+  const dot = color() ? azure("●") : "●";
+  return `${bold("peer>")}${" ".repeat(at)}${dot}${" ".repeat(LOGO_GAP - 1 - at)}${bold("<link")}`;
+}
+
+/**
+ * A step with a spinner and a live label. Off a terminal it does nothing. `logo`: the loader is
+ * peerlink's mark with the dot passing between the prompts (the one long wait of setup).
+ */
+export function step(label: string, opts: { logo?: boolean } = {}): Step {
   if (!interactive()) return { done() {}, fail() {}, label() {}, clear() {} };
   let text = label;
   let i = 0;
@@ -72,10 +89,11 @@ export function step(label: string): Step {
   const draw = () => {
     const secs = Math.floor((Date.now() - started) / 1000);
     const t = secs >= 3 ? `${text} ${dim(`${secs}s`)}` : text;
-    process.stdout.write(`\r\x1b[2K  ${paint("36", FRAMES[i++ % FRAMES.length]!)} ${t}`);
+    const spin = opts.logo ? `${logoFrame(i++)}  ` : `${paint("36", FRAMES[i++ % FRAMES.length]!)} `;
+    process.stdout.write(`\r\x1b[2K  ${spin}${t}`);
   };
   draw();
-  const timer = setInterval(draw, 80);
+  const timer = setInterval(draw, opts.logo ? 110 : 80);
   const end = (mark: string, t?: string) => {
     clearInterval(timer);
     const [first = "", ...more] = wrap(t ?? text, 74);

@@ -107,7 +107,7 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
     // The user's first prompt in that Codex session: its hooks name the thread; now the line is queued there.
     await codexSession.signal({ event: "UserPromptSubmit", session_id: "thread-123", user_typed: true, msg_ids: [] });
     const log = await until(() => fs.readFile(fakeCodexLog, "utf8").catch(() => ""), (s) => s.includes("queue"));
-    expect(log.trim()).toMatch(/^queue --thread thread-123 --message peerlink: new message from Ali · ali-app \(#[0-9A-Z]{8}\)$/);
+    expect(log.trim()).toMatch(/^queue --thread thread-123 --message peerlink: new message from Ali · ali-app \(#[0-9A-Z]{8}\): "hello codex"$/);
     expect(log).not.toContain("--resume");
   }, 60_000);
 });

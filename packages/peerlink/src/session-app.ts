@@ -409,7 +409,7 @@ export class SessionApp extends PeerApp {
   }
 
   /** The one line peerlink's monitor prints for a kept peer or webhook message (no message text). */
-  private monitorLine(id: string, meta: Record<string, string>): string {
+  private monitorLine(id: string, meta: Record<string, string>, content?: string): string {
     const ref = id.slice(-8);
     if (meta.kind === "hook") return `peerlink: new webhook event "${meta.hook_name ?? "event"}" (#${ref})`;
     const who = oneLine(meta.from_name ?? meta.from_code ?? "a contact").replace(/[()"]/g, "").slice(0, 40);
@@ -417,7 +417,19 @@ export class SessionApp extends PeerApp {
     // A message that carries files says so in its one line (the files never enter the session).
     const n = Number(meta.files ?? 0);
     const files = n > 0 ? ` · ${n} file${n === 1 ? "" : "s"}` : "";
-    return `peerlink: new message from ${who}${where}${files} (#${ref})`;
+    const base = `peerlink: new message from ${who}${where}${files} (#${ref})`;
+    // The message itself, so the person reads it at once (the model's turn comes after and must not
+    // repeat it). Cleaned like every peer text (no tags, one line), at most 200 characters; a longer
+    // message or one with files ends with "…" and is read with read_held.
+    if (meta.kind !== "peer" || typeof content !== "string" || !content.trim()) return base;
+    const text = neutralize(content).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").replace(/"/g, "'").trim();
+    return `${base}: "${text.length > 200 || n > 0 ? `${text.slice(0, 199)}…` : text}"`;
+  }
+
+  /** The line shows the whole message: nothing more to read with read_held. */
+  private static wholeInLine(meta: Record<string, string>, content?: string): boolean {
+    if (meta.kind !== "peer" || typeof content !== "string" || !content.trim() || Number(meta.files ?? 0) > 0) return false;
+    return neutralize(content).replace(/\s+/g, " ").trim().length <= 200;
   }
 
   /** Before connecting: a shared project session opened again holds its contacts' messages until confirmed. */
@@ -438,7 +450,7 @@ export class SessionApp extends PeerApp {
   }
 
   /** Monitor mode: announce one kept message. It stays kept until read_held takes it. */
-  private async announce(id: string, meta: Record<string, string>, who: Origin | null): Promise<void> {
+  private async announce(id: string, meta: Record<string, string>, who: Origin | null, content?: string): Promise<void> {
     this.announced.set(id, sourceOfMeta(meta));
     if (who) {
       this.pendingStart.set(id, who);
@@ -446,7 +458,17 @@ export class SessionApp extends PeerApp {
       // Codex: a session that has had no prompt yet has no thread to wake (rule 2): it waits.
       else if ((await this.agentKind) === "codex" && !this.codexThread) this.sendReceipt(id, who, "waiting_open");
     }
-    if (!this.accessPaused && (await this.canAnnounce())) await this.sendLine(this.monitorLine(id, meta));
+    if (this.accessPaused || !(await this.canAnnounce())) return;
+    const withText = meta.kind === "peer" && typeof content === "string" && content.trim() !== "";
+    // The text enters the session with this line: guard the turn first (the taint file before the line).
+    if (withText) this.taintTurn(meta.from_name ?? "a peer", null, sourceOfMeta(meta));
+    const shown = await this.sendLine(this.monitorLine(id, meta, content));
+    // The whole message is on the screen: it no longer waits for read_held (no second announcement).
+    if (shown && withText && SessionApp.wholeInLine(meta, content)) {
+      await updateState((s) => {
+        s.held = (s.held ?? []).filter((h) => h.id !== id);
+      });
+    }
   }
 
   /** The monitor attached (session start, or it restarted): announce what waits for this session. */
@@ -471,7 +493,7 @@ export class SessionApp extends PeerApp {
         }
         continue;
       }
-      await this.announce(h.id, h.meta, h.meta.kind === "peer" ? { from: h.key, session: h.meta.session ?? null } : null);
+      await this.announce(h.id, h.meta, h.meta.kind === "peer" ? { from: h.key, session: h.meta.session ?? null } : null, h.content);
     }
   }
 
@@ -1014,7 +1036,7 @@ export class SessionApp extends PeerApp {
       await this.keep(env.id, env.kind === "system" ? "system" : env.from, out.meta.from_name ?? env.from, out);
       // Claude Code without the channel flag: peerlink's monitor announces it in one line.
       if (((await this.agentKind) === "claude-code" && !this.channelOn) || (await this.agentKind) === "codex") {
-        if (env.kind !== "system") await this.announce(env.id, out.meta, who);
+        if (env.kind !== "system") await this.announce(env.id, out.meta, who, out.content);
       }
       return;
     }

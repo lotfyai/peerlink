@@ -61,7 +61,7 @@ async function fakeMonitor(home: string): Promise<{ lines: string[]; close: () =
 }
 
 describe("monitor delivery", () => {
-  it("announces a message in one line without its text; read_held(id) returns it and guards the turn", async () => {
+  it("announces a message in one line with its text (cleaned); the turn is guarded first; read_held has nothing more", async () => {
     const ha = await newHome("mon-a");
     const hb = await newHome("mon-b");
     homes.push(ha, hb);
@@ -83,14 +83,13 @@ describe("monitor delivery", () => {
     for (let i = 0; i < 100 && !mon.lines.length; i++) await new Promise((x) => setTimeout(x, 50));
     expect(mon.lines).toHaveLength(1);
     const line = mon.lines[0]!;
-    expect(line).toMatch(/^peerlink: new message from Ali · ali-app \(#[0-9A-Z]{8}\)$/);
-    expect(line).not.toContain("deploy");
-    // No channel event: the text enters only through read_held.
+    // The line carries the message (cleaned, one line), so the person reads it at once.
+    expect(line).toMatch(/^peerlink: new message from Ali · ali-app \(#[0-9A-Z]{8}\): "secret plan: deploy at 5"$/);
+    // No channel event, and the turn is guarded before the line was written.
     expect(sara.events).toEqual([]);
+    expect(await sara.signal({ event: "TurnState" })).toMatchObject({ tainted: true });
+    // The whole text was on the screen: read_held has nothing more for it.
     const id = /\(#([0-9A-Z]{8})\)/.exec(line)![1]!;
-    const read = await sara.call("read_held", { id });
-    expect(read.data).toEqual([expect.objectContaining({ from: "Ali", kind: "peer", text: "secret plan: deploy at 5" })]);
-    expect(String(read.data[0].msg_id).endsWith(id)).toBe(true);
     expect(await sara.call("read_held", { id })).toMatchObject({ data: [] });
     mon.close();
   }, 60_000);
