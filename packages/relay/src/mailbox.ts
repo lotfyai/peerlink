@@ -1301,7 +1301,13 @@ export class MailboxBase extends DurableObject<Env> {
     const hash = await sha256Hex(token);
     const inv = await this.env.DIRECTORY.getByName("global").getInvite(hash);
     if (!inv) throw new RelayError(410, "gone", "this invite link is used, expired or unknown");
-    if (inv.code === me.code) throw new RelayError(400, "bad_request", "this is your own invite link");
+    if (inv.code === me.code) {
+      // My own link, accepted in another of my sessions (the helper links the two sessions itself):
+      // it is used up here too, so nobody else can accept it later. The answer stays the same.
+      this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
+      await this.env.DIRECTORY.getByName("global").deleteInvite(hash);
+      throw new RelayError(400, "bad_request", "this is your own invite link");
+    }
     const owner = (await this.env.MAILBOX.getByName(inv.code).acceptInvite(hash, me, relay, payload)) as { code: string; sign_pk: string; box_pk: string; payload: string };
     // Messages from the inviter must not land in "requests".
     this.setContact(owner.code, "allowed");

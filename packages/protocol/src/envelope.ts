@@ -190,8 +190,9 @@ export interface ReceiptPlain extends BoundFields {
  */
 export interface ControlPlain extends BoundFields {
   t: "control";
-  op: "share" | "unshare" | "access_request" | "access_answer";
-  /** share, unshare, access_answer (allowed): the sender's endpoint id. */
+  op: "share" | "unshare" | "access_request" | "access_answer" | "linked";
+  /** share, unshare, access_answer (allowed): the sender's endpoint id. linked (between two sessions
+   * of one person): the session that made the invite link. */
   endpoint?: string;
   /** share, access_answer (allowed): that session's name. */
   name?: string;

@@ -1,6 +1,7 @@
 ---
 name: sessions
 description: "peerlink: share, unshare or rename this session; ask for, allow or deny access."
+disable-model-invocation: true
 user-invocable: false
 ---
 

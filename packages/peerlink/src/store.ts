@@ -109,6 +109,16 @@ export interface FileIn {
   note?: string;
 }
 
+/** A link between two sessions of the same person (see StateFile.links). */
+export interface LocalLink {
+  from: string;
+  to: string;
+  name: string;
+  /** The agent that runs `to` (claude, codex, opencode, gemini), when known. */
+  agent?: string;
+  at: number;
+}
+
 export interface StateFile {
   v: 1;
   /** Relays where this identity is registered. */
@@ -144,7 +154,10 @@ export interface StateFile {
   files_ok?: string[];
   /** Invites this identity created: token hash -> name for the person who accepts, the link secret, and the
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
-  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string }>;
+  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean }>;
+  /** Links between two sessions of this person (an own invite link accepted in another session):
+   * `from` calls `to` by `name`. Each link is saved in both directions. */
+  links?: LocalLink[];
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
   reachable?: Array<{ code: string; endpoint: string; name: string; at: number }>;
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */

@@ -1,6 +1,7 @@
 ---
 name: connect
 description: "peerlink: invite a person (add, connect, invite <name>) or accept a peerlink invite link."
+disable-model-invocation: true
 user-invocable: false
 ---
 

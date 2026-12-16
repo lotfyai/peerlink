@@ -1,6 +1,7 @@
 ---
 name: message
 description: "peerlink: send a message to a contact's session, or reply (message, tell, send, ask <name> ...)."
+disable-model-invocation: true
 user-invocable: false
 ---
 

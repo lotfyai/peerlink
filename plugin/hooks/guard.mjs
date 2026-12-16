@@ -418,6 +418,15 @@ const OWN_SEND = new Set(["reply", "send_message"]);
 const OWN_USER_ONLY = new Set(["confirm_send", "confirm_safety_number", "approval_level", "confirm_approval_level"]);
 /** Built-in tools with no effect outside the conversation. */
 const PLAIN = new Set(["TodoWrite", "TodoRead", "AskUserQuestion", "ToolSearch", "EnterPlanMode", "ExitPlanMode"]);
+/** Tools that make a prompt or a task for later: a later prompt could look typed by the user. */
+const SCHEDULES = new Set(["CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger"]);
+/** Programs that start a coding agent or run peerlink: their prompts and commands could look typed by the user. */
+const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|\/)(claude|codex|opencode|gemini|peerlink|peerlink-cli)(?=$|[\s;&|)`'"])/i;
+
+/** Does this shell command start a coding agent or peerlink (claude -p, codex exec, npx peerlink-cli, ...)? */
+export function startsAgent(command) {
+  return typeof command === "string" && AGENT_PROGRAMS.test(command);
+}
 const READS = new Set(["Read", "Grep", "Glob", "NotebookRead", "LS"]);
 const WRITES = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
@@ -503,6 +512,11 @@ export function decide(tool, input, from, cwd, turn = {}) {
     return auto ? null : needsUser; // invites, contacts, hooks, keys, status sharing
   }
   if (PLAIN.has(tool)) return null;
+  // In every approval level: no prompt for later, and no other agent (or peerlink) started from this turn.
+  // Their prompts would look typed by the user (an accept, a yes) although this message led to them.
+  if (SCHEDULES.has(tool)) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule prompts or tasks (in every approval level). If the user wants this, they must ask for it in their own turn.`);
+  if ((tool === "Bash" || tool === "PowerShell") && startsAgent(i.command))
+    return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink (in every approval level). If the user wants this, they must ask for it in their own turn.`);
   if (READS.has(tool)) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
     // Received files (quarantine folder) are data the user asked for: they can be read.
@@ -536,7 +550,7 @@ export function decide(tool, input, from, cwd, turn = {}) {
     if (pk === "ci" && !turn.ci) return ci;
     return null;
   }
-  // WebFetch, WebSearch, other MCP servers, Agent/Task, Skill, Monitor, schedules, and every tool not listed above.
+  // WebFetch, WebSearch, other MCP servers, Agent/Task, Skill, Monitor, and every tool not listed above.
   return auto ? null : needsUser;
 }
 

@@ -244,7 +244,8 @@ export async function installApp(version: string): Promise<string> {
     for (const list of Object.values(hooks.hooks)) for (const m of list) for (const h of m.hooks) if (h.command === "node") h.command = node;
     await fs.writeFile(hooksFile, `${JSON.stringify(hooks, null, 2)}\n`);
     const manifestFile = path.join(plugin, ".claude-plugin", "plugin.json");
-    const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as { experimental?: { monitors?: Array<{ command: string }> } };
+    const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as { version?: string; experimental?: { monitors?: Array<{ command: string }> } };
+    manifest.version = version;
     const sh = (v: string) => `'${v.replace(/'/g, "'\\''")}'`;
     for (const m of manifest.experimental?.monitors ?? []) m.command = m.command.replace(/^node /, `${sh(node)} `);
     await fs.writeFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
@@ -296,7 +297,11 @@ export async function launcherDir(): Promise<string> {
 
 export const launcherOnPath = (file: string): boolean => onPath(path.dirname(file));
 
-const CLI_COMMANDS = ["setup", "doctor", "codex-check", "status", "invite", "level", "uninstall", "backup", "restore", "whoami", "stats", "version", "help", "--help", "-h", "init", "serve", "status-line"];
+const CLI_COMMANDS = [
+  "setup", "doctor", "codex-check", "status", "invite", "level", "uninstall", "backup", "restore", "whoami", "stats", "version", "help", "--help", "-h", "init", "serve", "status-line",
+  // The session words also work in the terminal (peerlink message sara: hi).
+  "add", "accept", "message", "tell", "send", "reply", "share", "unshare", "ask", "allow", "deny", "requests", "file", "get", "read", "files", "rename", "yes", "no",
+];
 
 export function launcherScript(app: string, first: "claude-code" | "codex" = "claude-code"): string {
   const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;

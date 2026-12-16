@@ -44,15 +44,27 @@ export function cleanSessionName(s: string): string {
     .slice(0, 40);
 }
 
-export async function endpointForDir(dir: string): Promise<Endpoint> {
+/** The agent of this helper when it is not Claude Code (set by peerlink's own install for Codex and OpenCode). */
+function otherAgent(): string | null {
+  const a = process.env.PEERLINK_AGENT?.trim().toLowerCase();
+  return a && a !== "claude-code" && a !== "claude" && /^[a-z]{2,20}$/.test(a) ? a : null;
+}
+
+/**
+ * The session of a project folder. Claude Code keeps the folder's own entry; another agent in the same
+ * folder (Codex, OpenCode) gets its own session, so the two can link and talk to each other.
+ */
+export async function endpointForDir(dir: string, agent = otherAgent()): Promise<Endpoint> {
   const abs = path.resolve(dir);
+  const key = agent ? `${abs}#${agent}` : abs;
   const now = await readJson<EndpointsFile>(homeFile("endpoints.json"));
-  const hit = now?.byDir[abs];
+  const hit = now?.byDir[key];
   if (hit) return hit;
   let out: Endpoint | null = null;
   await updateJson<EndpointsFile>("endpoints", empty, (f) => {
-    f.byDir[abs] ??= { id: newEndpointId(), name: sessionNameFromFolder(path.basename(abs)) || "session", dir: abs, shares: [], created_at: Date.now() };
-    out = f.byDir[abs]!;
+    const base = sessionNameFromFolder(path.basename(abs)) || "session";
+    f.byDir[key] ??= { id: newEndpointId(), name: cleanSessionName(agent ? `${base}-${agent}` : base) || "session", dir: abs, shares: [], created_at: Date.now() };
+    out = f.byDir[key]!;
   });
   return out!;
 }

@@ -1,6 +1,7 @@
 ---
 name: files
 description: "peerlink: send, get or read files with a contact; stop or allow files (files off/on)."
+disable-model-invocation: true
 user-invocable: false
 ---
 

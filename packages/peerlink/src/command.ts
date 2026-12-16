@@ -18,7 +18,7 @@
 //   webhook <name>                    a signed URL that wakes this session
 // Older short forms stay for the hidden /peerlink fallback: "<name>" and "<name> <message>".
 import { SessionApp as SessionAppClass, type SessionApp } from "./session-app.ts";
-import { UserError } from "./app.ts";
+import { UserError, agentWord } from "./app.ts";
 import { endpointById } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { createHook, hmacTestCommand } from "./hooks.ts";
@@ -28,6 +28,9 @@ export const COMMAND_HELP = [
   "peerlink: type what you want in plain words (any language works). For example:",
   "  add sara                    invite Sara (you get a link to send her)",
   "  accept <link>               accept an invite link",
+  "  reply sara: thanks          answer the last message from Sara",
+  "  level / level auto          show or change the approval level",
+  "  doctor                      check peerlink in this session",
   "  message sara: <text>        send Sara a message",
   "  share with sara             let Sara send to this session",
   "  unshare sara                stop that",
@@ -98,6 +101,13 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) return { say: COMMAND_HELP };
   let first = words[0]!.toLowerCase();
   let rest1 = words.slice(1).join(" ");
+  // Plain file forms (the help teaches them): "send sara the file a.png", "send the files a.png, b.md to
+  // sara", "stop files from sara", "allow files from sara".
+  let fm: RegExpExecArray | null;
+  if (first === "send" && (fm = /^(\S+)\s+the\s+files?\s+(.+)$/i.exec(rest1)) && !rest1.includes(":")) [first, rest1] = ["file", `${fm[1]}: ${fm[2]}`];
+  else if (first === "send" && (fm = /^the\s+files?\s+(.+?)\s+to\s+(\S+)$/i.exec(rest1)) && !rest1.includes(":")) [first, rest1] = ["file", `${fm[2]}: ${fm[1]}`];
+  else if (first === "stop" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `off ${fm[1]}`];
+  else if (first === "allow" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `on ${fm[1]}`];
   // Rule 14: actions that change who can reach the user, or what leaves this computer, run only in a
   // turn the user typed, never in a turn that a message, a file or a webhook started.
   const gated: Record<string, string> = { add: "add", invite: "add", connect: "add", accept: "accept", share: "share", allow: "allow", deny: "deny", rename: "rename", name: "rename", ask: "ask", webhook: "webhook" };
@@ -118,6 +128,8 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   if (first === "ask") rest1 = rest1.replace(/\s+for\s+access$/i, "");
   if (first === "add" || first === "invite" || first === "connect") {
     if (!rest1) return { say: "Type the person's name: add <name>" };
+    const link = await app.localLink(rest1);
+    if (link) return { say: `${link.name} is your other session, connected already. To send it a message, type: message ${link.name}: <text>` };
     const r = (await app.findContact(rest1)) as { exact: Array<{ contact_id: string }> };
     const known = r.exact.length === 1 ? (await loadContacts()).find((c) => c.code === r.exact[0]!.contact_id) : undefined;
     if (known) return { say: `${known.name} is already a contact. To send a message, type: message ${short(known)}: <text>` };
@@ -157,12 +169,43 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     if (!m) return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
     const [, who, text] = m as unknown as [string, string, string];
     const slashed = /^([^/\s]+)\/(.+)$/.exec(who.trim());
+    const link = slashed ? null : await app.localLink(who.trim());
+    if (link) {
+      if (!text.trim()) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
+      return app.sendLocal(link, text.trim());
+    }
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     if (!text.trim()) return { ask: `What should I send to ${c.name}?`, next: `Then call the command tool with: message ${short(c)}: <text>` };
     return app.sendMessage(c.code, c.name, text.trim(), slashed ? slashed[2]! : null, {});
   }
 
+  if (first === "reply") {
+    // "reply sara: thanks" (the newest message from Sara), "reply: thanks" (the newest message).
+    const m = /^([^:]*?)\s*:\s*([\s\S]*)$/.exec(rest1);
+    if (!m || !m[2]!.trim()) return { ask: `What should I reply${m?.[1] ? ` to ${m[1]}` : ""}?`, next: "Then call the command tool with: reply <name>: <text>" };
+    return app.replyByName(m[1]!, m[2]!.trim());
+  }
   if (first === "status" && words.length === 1) return statusReport(app);
+  if (first === "doctor" && words.length === 1) {
+    const r = (await app.doctorTool()) as { agent: string; relay: string; problems: string[]; test_event: string };
+    const none = r.problems.length === 1 && r.problems[0] === "none found";
+    return {
+      say: [`peerlink in ${r.agent}: connection ${r.relay}.`, none ? "No problems found." : `Problems:\n${r.problems.map((x) => `  ${x}`).join("\n")}`, `Test event: ${r.test_event}.`].join("\n"),
+    };
+  }
+  if (first === "level") {
+    // "level" shows the levels; "level auto", "level ask for sara" change one (a less strict one asks first).
+    const lm = /^(ask|trusted|auto)(?:\s+for\s+(.+))?$/i.exec(rest1);
+    if (!rest1) {
+      const r = (await app.approvalLevel({})) as { level: string; contacts: Array<{ contact: string; level: string }>; hooks: Array<{ hook: string; level: string }> };
+      const extra = [...r.contacts.map((c) => `${c.contact}: ${c.level}`), ...r.hooks.map((h) => `hook ${h.hook}: ${h.level}`)];
+      return { say: `Approval level: ${r.level}.${extra.length ? ` Overrides: ${extra.join(", ")}.` : ""}\nTo change it, type: level ask, level trusted or level auto (add "for <name>" for one contact).` };
+    }
+    if (!lm) return { say: "Type: level ask, level trusted or level auto (add \"for <name>\" for one contact)." };
+    const r = await app.approvalLevel({ level: lm[1]!.toLowerCase(), ...(lm[2] ? { contact: lm[2].trim() } : {}) });
+    if (r.status === "needs_confirmation") return { ...r, say: `${String(r.change)}. ${String(r.means ?? "")}\n\nChange it? (yes or no)` };
+    return { ...r, say: `Done: ${String(r.changed)}` };
+  }
   if (first === "accept") {
     if (!rest1) return { say: "Paste the invite link after the word accept: accept <link>" };
     return app.acceptInvite(rest1);
@@ -232,6 +275,11 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     };
   }
   if (!contactId) {
+    const link = await app.localLink(name);
+    if (link) {
+      if (!rest) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
+      return app.sendLocal(link, rest);
+    }
     // Never an invite from a single unknown word: an invite needs the words "add", "invite" or "connect".
     const shown = capital(name);
     if (rest) return { say: `${shown} is not a contact yet, so nothing was sent. To invite ${shown}, type: add ${name}` };
@@ -249,8 +297,8 @@ async function invite(app: SessionApp, name: string): Promise<Record<string, unk
   return {
     // Short: the link and one line. The join steps are in the copied text, which the other person gets.
     say: copied
-      ? `Invite for ${shown} copied (with join steps). Send it only to ${shown}; it works once, for 24 hours:\n${String(inv.link)}`
-      : `Invite for ${shown}. Send it only to ${shown}; it works once, for 24 hours:\n${String(inv.link)}\n${shown} joins with: npx -y peerlink-cli setup, then types: accept <link>`,
+      ? `Invite for ${shown} copied (with join steps). Send it only to ${shown}, or accept it in another session of yours. It works once, for 24 hours:\n${String(inv.link)}`
+      : `Invite for ${shown}. Send it only to ${shown}, or accept it in another session of yours. It works once, for 24 hours:\n${String(inv.link)}\n${shown} joins with: npx -y peerlink-cli setup, then types: accept <link>`,
     link: inv.link,
     ...(inv.note ? { note: inv.note } : {}),
   };
@@ -346,6 +394,8 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
         ? "You can send to: no sessions yet. To ask a contact, type: ask <name> for access"
         : "Contacts: none yet. To invite someone, type: add <name>",
   );
+  const links = await app.localLinks();
+  if (links.length) lines.push(`Your other sessions: ${links.map((l) => (l.agent ? `${l.name} (${agentWord(l.agent)})` : l.name)).join(", ")}. To send one a message, type: message <name>: <text>`);
   const pending = (st.requests_in ?? []).filter((r) => r.state === "pending");
   if (pending.length) lines.push(`Access requests: ${pending.map((r) => nameOf(r.from)).join(", ")}. To answer, type: allow <name> or deny <name>`);
   const outReq = (st.requests_out ?? []).slice(-3);
@@ -355,13 +405,14 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
       r.state === "sent" ? `Your request to ${n}: sent, no answer yet.` : r.state === "allowed" ? `Your request to ${n}: allowed: ${short({ name: n })}/${r.session_name ?? "session"}` : `Your request to ${n}: denied.`,
     );
   }
-  const out = [...(st.outgoing ?? [])].reverse().slice(0, 5);
+  // This session's own sends (another session of mine has its own list).
+  const out = [...(st.outgoing ?? [])].filter((o) => !o.from || o.from === app.session).reverse().slice(0, 5);
   if (out.length) {
     lines.push("Last messages:");
     for (const o of out) {
       const tl = o.timeline ?? [{ state: "sent" as const, at: o.sent_at }];
       const last = tl.at(-1)!;
-      const where = o.session_name ? `${short({ name: o.name })}/${o.session_name}` : o.name;
+      const where = o.session_name && o.session_name !== o.name ? `${short({ name: o.name })}/${o.session_name}` : o.name;
       const state = last.state === "refused" && last.note ? `refused: ${last.note}` : last.state === "replied" ? `${o.name} replied` : (STATE_WORDS[last.state] ?? last.state);
       lines.push(`  To ${where}, ${ago(o.sent_at)}. ${state.charAt(0).toUpperCase()}${state.slice(1)}.`);
     }

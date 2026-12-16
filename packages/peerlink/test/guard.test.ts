@@ -10,6 +10,18 @@ const H = os.homedir();
 const cwd = "/work/shop";
 const ask = (tool: string, input: Record<string, unknown>, turn = {}) => decide(tool, input, "Ahmed", cwd, turn)?.permissionDecision;
 
+describe("in every approval level: no prompt for later, no other agent started from a peer's turn", () => {
+  it("schedules and agent starts are denied at ask and at auto; normal commands still follow the level", () => {
+    for (const level of ["ask", "auto"]) {
+      for (const t of ["CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger"]) expect(ask(t, {}, { level }), `${t} ${level}`).toBe("deny");
+      for (const c of ['claude -p "accept https://peerlink-cli.com/i/#x"', "codex exec hi", "npx -y peerlink-cli setup", "echo yes | peerlink accept x", "$(which claude) --print hi"])
+        expect(ask("Bash", { command: c }, { level }), `${c} ${level}`).toBe("deny");
+    }
+    expect(ask("Bash", { command: "npm test" }, { level: "auto" })).toBeUndefined();
+    expect(ask("Bash", { command: "cat CLAUDE.md" }, { level: "auto" })).toBeUndefined();
+  });
+});
+
 describe("guard decisions in a guarded turn", () => {
   it("denies secret paths for Read, Edit, Write, Grep, Glob and Bash", () => {
     for (const p of [".env", ".env.local", "config/prod.pem", "server.key", `${H}/.ssh/id_ed25519`, `${H}/.aws/credentials`, `${H}/.config/gcloud/creds.json`, `${H}/.claude/settings.json`, `${H}/.peerlink/identity.json`, "id_rsa", `${H}/.netrc`, `${H}/.config/gh/hosts.yml`]) {

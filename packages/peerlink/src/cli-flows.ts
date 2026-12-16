@@ -86,6 +86,11 @@ export async function runSetup(args: string[]): Promise<void> {
   const r = await setup({ relay: flag(args, "relay"), name: flag(args, "name"), agents, compact });
   if (!r.ok) {
     if (tty) {
+      // The one-line screen: stop its spinner with the failure (else the process never ends).
+      if (compact) {
+        compact.fail(r.line.replace(` ${r.fix ?? ""}`, ""));
+        r.shown = true;
+      }
       if (!r.shown) wrap(r.line.replace(` ${r.fix ?? ""}`, ""), 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
       line();
       for (const l of wrap(r.fix ?? "")) line(l);
@@ -202,7 +207,7 @@ async function terminalApp(): Promise<SessionApp> {
 }
 
 /** `peerlink invite <name>` (always a new invite link) and `peerlink status`. */
-export async function runTerminalCommand(kind: "invite" | "status", name?: string): Promise<void> {
+export async function runTerminalCommand(kind: "invite" | "status" | "do", name?: string): Promise<void> {
   if (kind === "invite" && !name) {
     process.stdout.write("Type the person's name: peerlink invite <name>\n");
     process.exitCode = 2;
@@ -211,7 +216,19 @@ export async function runTerminalCommand(kind: "invite" | "status", name?: strin
   const app = await terminalApp();
   try {
     let text: string;
-    if (kind === "status") text = String((await runCommand(app, "status")).say);
+    if (kind === "do") {
+      // A session command typed in the terminal: the same words, the same checks.
+      let r = await runCommand(app, name ?? "help");
+      if (r.status === "needs_confirmation" && interactive()) {
+        process.stdout.write(`${String(r.say ?? "")}\n`);
+        const yes = await confirm(r.change ? "Change it?" : "Send it?");
+        // The person typed the answer here, after the question.
+        app.lastUserPromptAt = Date.now();
+        r = await app.answerOpenQuestion(yes);
+      }
+      const options = ((r.choose as { options?: Array<{ then?: unknown }> } | undefined)?.options ?? []).map((o) => o.then).filter((t): t is string => typeof t === "string");
+      text = [typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r), ...(options.length ? ["Type one of:", ...options.map((t) => `  peerlink ${t}`)] : [])].join("\n");
+    } else if (kind === "status") text = String((await runCommand(app, "status")).say);
     else {
       const inv = await app.createInvite(name!);
       text = `Send this link to ${name}. It works one time, for 24 hours:\n${String(inv.link)}\nWhen ${name} accepts it, ${name} is in your contacts.`;

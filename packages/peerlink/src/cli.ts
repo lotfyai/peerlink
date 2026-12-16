@@ -42,6 +42,8 @@ In your coding session, type in plain words (any language works):
 
 In the terminal:
   peerlink invite <name>       make an invite link
+  peerlink message sara: hi    the session words work here too (accept, reply, share, files, ...);
+                               put text with ? or * in quotes
   peerlink status              your contacts and your last messages
   peerlink doctor              check everything; each problem comes with its fix
   peerlink level [ask|trusted|auto]   how much peerlink asks before it acts on someone else's message
@@ -275,6 +277,21 @@ async function statusLine(): Promise<void> {
 }
 
 /** peerlink level [ask|trusted|auto] [--contact X | --hook Y] [--clear] */
+/**
+ * Commands that change who can reach the user, or that send something, need a person at a terminal:
+ * an agent's shell (no terminal) must not run them (a peer's message could ask it to). Says why, once.
+ */
+function needsPerson(what: string): boolean {
+  const tty = (process.stdin.isTTY && process.stdout.isTTY) || (process.env.VITEST !== undefined && process.env.PEERLINK_TEST_TTY === "1");
+  if (tty) return false;
+  process.stderr.write(`peerlink: "${what}" changes who can reach you or sends something, so a person must type it: run it in your own terminal, or type it in a session started with peerlink.\n`);
+  process.exitCode = 2;
+  return true;
+}
+
+/** The session command words that also work in the terminal (peerlink message sara: hi). */
+const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "share", "unshare", "ask", "allow", "deny", "requests", "file", "get", "read", "files", "rename", "yes", "no"]);
+
 async function level(args: string[]): Promise<void> {
   const a = readApproval();
   const lvl = args.find((x) => LEVELS.includes(x as Level)) as Level | undefined;
@@ -282,6 +299,7 @@ async function level(args: string[]): Promise<void> {
   const hookArg = flag(args, "hook");
   const clear = args.includes("--clear");
   const ci = args.includes("--allow-ci") ? true : args.includes("--block-ci") ? false : undefined;
+  if ((lvl || clear || ci !== undefined) && needsPerson("peerlink level")) return;
   if (!lvl && !clear && ci === undefined) {
     process.stdout.write(`General level: ${a.level}\n`);
     const contacts = await loadContacts();
@@ -340,6 +358,7 @@ async function main(): Promise<void> {
     case "uninstall":
       return runUninstall(rest);
     case "invite":
+      if (needsPerson("peerlink invite")) return;
       return runTerminalCommand("invite", rest.join(" ").trim() || undefined);
     case "status":
       return runTerminalCommand("status");
@@ -364,6 +383,12 @@ async function main(): Promise<void> {
     case "-h":
       return usage();
     default:
+      if (SESSION_WORDS.has(cmd.toLowerCase())) {
+        // The same words as in a session. Reading (requests, files) is fine from a script; the rest needs a person.
+        const readOnly = cmd === "requests" || (cmd === "files" && !rest.length);
+        if (!readOnly && needsPerson(`peerlink ${cmd}`)) return;
+        return runTerminalCommand("do", [cmd, ...rest].join(" "));
+      }
       usage();
       process.exitCode = 2;
   }

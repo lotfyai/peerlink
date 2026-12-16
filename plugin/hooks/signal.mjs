@@ -7,7 +7,7 @@ import { channelTags, clearTaint, findHelper, fromPeerOrHook, isCodexHook, monit
 const event = process.argv[2];
 
 /** Forms the fast path may try (the helper checks each one again before it does anything). */
-const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help))$/i;
+const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119}|level\s+(?:ask|trusted|auto)(?:\s+for\s+\S{1,40})?)$/iu;
 
 async function main() {
   const input = (await readInput(1000)) ?? {};
@@ -17,12 +17,12 @@ async function main() {
     case "SessionStart": {
       await signal(helper, { ...base, source: input.source });
       // Shown to the user once, at the start of a session started with peerlink.
-      // The model gets a short note (the user does not see it): plain peerlink phrases go to the skills.
-      const context =
-        'peerlink is on. Short requests like "add <name>", "accept <link>", "message <name>: <text>", "send <name> the file <file>", "stop files from <name>", "share with <name>", "peerlink status" are peerlink requests about people, not about project files: use the matching peerlink skill (connect, message, files, sessions, status, webhook) before any other tool.';
+      // The model gets a short note (the user does not see it): plain peerlink phrases go to the command tool.
+      const forms =
+        'peerlink is on. Short requests like "add <name>", "accept <link>", "message <name>: <text>", "reply <name>: <text>", "send <name> the file <file>", "stop files from <name>", "share with <name>", "peerlink status" are peerlink requests about people, not about project files: call the peerlink command tool directly with that form, in one step (no skill and no tool search first). If the person or message is unclear, ask and send nothing.';
       const ctx = isCodexHook()
-        ? 'peerlink is on. Short requests like "add <name>", "accept <link>", "message <name>: <text>", "send <name> the file <file>", "stop files from <name>", "share with <name>", "peerlink status" are peerlink requests about people, not about project files: call the peerlink command tool first (see its description). If the person or message is unclear, ask and send nothing. A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (read_held with the id after #).'
-        : context;
+        ? `${forms} A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (read_held with the id after #).`
+        : forms;
       if (input.source === "startup" || input.source === undefined)
         out({ systemMessage: "peerlink is on. Type: add <name> to invite someone, or accept <link> if you got an invite link.", hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       else out({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });

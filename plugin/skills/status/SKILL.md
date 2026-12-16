@@ -1,6 +1,7 @@
 ---
 name: status
 description: "peerlink: status, help, or what happened to a message."
+disable-model-invocation: true
 user-invocable: false
 ---
 

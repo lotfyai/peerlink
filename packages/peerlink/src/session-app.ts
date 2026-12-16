@@ -13,6 +13,9 @@ function sourceOfMeta(meta: Record<string, string>): Source {
 import { HookBridge, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { projectDir } from "./session-name.ts";
 import { promisify } from "node:util";
 import { MIN_CLAUDE, compareVersions, orgBlocksChannels } from "./setup.ts";
 import { codexBin } from "./install.ts";
@@ -49,6 +52,49 @@ function oneHookOf(items: Array<{ meta: Record<string, string> }>): string | nul
 }
 
 const oneLine = (v: string): string => v.replace(/[\u0000-\u001f\u007f"<>]/g, " ").trim().slice(0, 60) || "a peer";
+
+// Words that "add" takes in coding requests ("add tests", "add logging"): those prompts go to the model.
+const CODING_WORDS = new Set(
+  (
+    "a an the it this that them these those more some all everything something one another new again here there me us " +
+    "test tests testing unit e2e integration spec specs snapshot snapshots coverage fixture fixtures mock mocks stub stubs benchmark benchmarks assert assertions check checks " +
+    "log logs logging logger debug debugging trace tracing telemetry metrics monitoring analytics tracking " +
+    "doc docs documentation readme changelog license comment comments note notes todo todos example examples sample samples story stories storybook " +
+    "type types typing typings interface interfaces enum enums schema schemas model models field fields column columns table tables index indexes migration migrations seed seeds " +
+    "validation validations auth authentication authorization login logout signup oauth session sessions token tokens permission permissions role roles user users admin admins " +
+    "error errors handling retry retries timeout timeouts cache caching fallback guard guards middleware limit limits throttle throttling " +
+    "endpoint endpoints route routes routing api apis cli ui ux page pages screen screens view views component components hook hooks function functions method methods class classes " +
+    "button buttons icon icons image images style styles css theme themes color colors font fonts layout spacing padding margin animation animations tooltip tooltips " +
+    "modal modals dialog dialogs form forms input inputs header headers footer sidebar navbar menu menus tab tabs link links card cards chart charts graph graphs dashboard " +
+    "search filter filters sort sorting pagination i18n translation translations localization accessibility a11y dark light mode support feature features option options flag flags " +
+    "config configs configuration settings env environment secret secrets variable variables constant constants script scripts command commands " +
+    "dependency dependencies deps package packages lint linting linter eslint prettier format formatting ci cd pipeline pipelines workflow workflows action actions " +
+    "docker dockerfile makefile build builds release releases version versions tag tags deploy deployment " +
+    "event events listener listeners handler handlers queue queues worker workers job jobs cron scheduler webhook webhooks websocket websockets socket sockets stream streams " +
+    "file files folder folders directory directories path paths module modules library libraries plugin plugins extension extensions util utils helper helpers " +
+    "typescript javascript python rust go java kotlin swift ruby php react vue svelte angular next nuxt tailwind redis postgres mysql sqlite mongo prisma graphql rest grpc " +
+    "json yaml toml csv xml markdown html sql regex emoji emojis"
+  ).split(" "),
+);
+
+/** Every file in "a.png, notes.md" exists in this project (so "send sara the file" is a real file send). */
+function filesHere(list: string, dir = projectDir()): boolean {
+  const files = list.split(/\s*,\s*/).map((p) => p.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+  return files.length > 0 && files.every((f) => existsSync(path.resolve(dir, f)));
+}
+
+/** "add <word>" is an invite only when the word reads as a person's name: not a coding word, no dot, not a file or folder here. */
+export function addLooksLikeName(word: string, dir = projectDir()): boolean {
+  const w = word.toLowerCase();
+  if (w.includes(".") || CODING_WORDS.has(w) || CODING_WORDS.has(w.replace(/s$/, ""))) return false;
+  try {
+    const here = readdirSync(dir).map((n) => n.toLowerCase().replace(/\.[^.]*$/, ""));
+    if (here.includes(w) || here.includes(w.replace(/s$/, "")) || here.includes(`${w}s`)) return false;
+  } catch {
+    /* no folder: the word list decides */
+  }
+  return true;
+}
 
 const STATUS_DEBOUNCE_MS = 2000;
 /** Receiver-side budgets per contact and per hook, independent of the relay and of hop. */
@@ -162,6 +208,9 @@ export class SessionApp extends PeerApp {
    * the user's last prompt, is not the user's own turn.
    */
   override assertUserTurn(what: string): void {
+    // Access-changing actions need a person: never in a session without a screen (claude -p).
+    if (this.printMode)
+      throw new UserError(`This session runs without a screen (claude -p), so nobody typed this request. ${what} works only in an interactive session. Nothing was changed.`);
     super.assertUserTurn(what);
     // confirm_* have their own, stricter check (a prompt typed after the question was asked).
     if (what.startsWith("confirm_")) return;
@@ -389,7 +438,10 @@ export class SessionApp extends PeerApp {
     // PEERLINK_DELIVERY=channel: channel tags even without the flag on the command line (tests, MCP clients
     // that read channel notifications); =monitor: the monitor line even with the flag.
     const forced = process.env.PEERLINK_DELIVERY;
-    this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : (await claudeArgs(this.ancestors))?.match(CHANNEL_FLAG) != null;
+    // PEERLINK_TEST_CLAUDE_ARGS: tests only (the test runner is not Claude Code).
+    const args = process.env.VITEST && process.env.PEERLINK_TEST_CLAUDE_ARGS !== undefined ? process.env.PEERLINK_TEST_CLAUDE_ARGS : await claudeArgs(this.ancestors);
+    this.printMode = args !== null && PRINT_FLAG.test(` ${args}`);
+    this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
     // Channel mode found late: messages that arrived while connecting go in now.
     if (this.channelOn) void this.flushHeld();
     this.selfIssues = await selfCheck(this.ancestors, this.clientVersion());
@@ -476,6 +528,13 @@ export class SessionApp extends PeerApp {
   /** The agent, once the MCP handshake told it. */
   private agentNow: AgentKind | null = null;
 
+  protected override agentLabel(): string | null {
+    const a = this.agentNow;
+    if (a === "claude-code") return "claude";
+    if (a === "codex" || a === "opencode" || a === "gemini") return a;
+    return super.agentLabel();
+  }
+
   /**
    * Agents with hooks (Claude Code, OpenCode, Gemini CLI) report the user's prompts: a confirmation
    * needs one. Only agents without hooks (tier 3) cannot be checked (null).
@@ -543,19 +602,34 @@ export class SessionApp extends PeerApp {
     return this.turnInfo();
   }
 
-  /** A question that the hook fast path showed ("Send it?"): only it may be answered there with yes/no. */
+  /** A question the user saw ("Send it?", "Invite Sara?"): a typed yes/no answers it on the fast path. */
   private hookQuestion: { id: string; at: number } | null = null;
+
+  /** Claude Code runs this session without a screen (claude -p): its prompts are not typed by a person. */
+  private printMode = false;
+
+  /** A tool result that asks the user (model path): a typed yes/no may answer it on the fast path. */
+  noteQuestion(v: unknown): void {
+    const r = v as { status?: unknown; confirm_id?: unknown } | null;
+    if (r && r.status === "needs_confirmation" && typeof r.confirm_id === "string") this.hookQuestion = { id: r.confirm_id, at: Date.now() };
+  }
 
   /**
    * Exact peerlink commands that the user typed, run by the UserPromptSubmit hook (the model never sees
    * them). Only forms that cannot mean anything else: accept <peerlink link>, message <saved contact>:
    * <text>, share with / unshare <saved contact>, peerlink status, peerlink help, and yes/no to a
-   * question this path asked. "add <name>" is not here: "add logging" is a coding request.
+   * question the user saw. "add <name>" asks first ("add stripe" may be a coding task); "invite <name>" runs.
    * Checks first, then runs: { handled: false } means nothing was done.
    */
   async runFromHook(raw: string): Promise<{ handled: boolean; say?: string }> {
     const a = raw.trim();
     if (!a || a.includes("\n") || a.length > 4000) return { handled: false };
+    // Never inside a running turn: a peer's message may be in it, and this prompt must not end its guard.
+    // Never in a session without a screen (claude -p): nobody typed it. The model handles both.
+    if (this.status === "busy" || this.printMode) return { handled: false };
+    if (this.lastHookRun && Date.now() - this.lastHookRun.at > 30_000) this.lastHookRun = null;
+    // A question that came after the last fast command: a yes/no to it is new, not a second Enter.
+    const freshQuestion = /^(yes|no)$/i.test(a) && this.hookQuestion !== null && (!this.lastHookRun || this.hookQuestion.at > this.lastHookRun.at);
     let args: string | null = null;
     const contact = async (words: string) => {
       const r = (await this.findContact(words)) as { exact?: Array<{ contact_id: string }>; similar?: unknown[] };
@@ -563,15 +637,49 @@ export class SessionApp extends PeerApp {
     };
     let m: RegExpExecArray | null;
     if (/^(yes|no)$/i.test(a)) {
-      if (!this.hookQuestion || Date.now() - this.hookQuestion.at > 10 * 60_000) return { handled: false };
-      args = a.toLowerCase();
+      const q = this.hookQuestion;
+      if (!q || Date.now() - q.at > 10 * 60_000) return { handled: false };
+      if (q.id.startsWith("add:")) {
+        this.hookQuestion = null;
+        if (/^no$/i.test(a)) return { handled: true, say: "No invite was made." };
+        args = `invite ${q.id.slice("add:".length)}`;
+      } else args = a.toLowerCase();
     } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+$/i.test(a)) args = a;
-    else if ((m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && (await contact(m[1]!.trim()))) args = a;
+    else if ((m = /^reply(?:\s+([^:]{1,40}?))?\s*:\s*\S/is.exec(a)) && (await this.replyTarget(m[1] ?? ""))) args = a;
+    else if ((m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && ((await contact(m[1]!.trim())) || (!m[2] && (await this.localLink(m[1]!.trim()))))) args = a;
+    // "invite sara" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
+    else if ((m = /^(add|invite)\s+([\p{L}\p{N}][\p{L}\p{N}_.-]{0,39})$/iu.exec(a)) && (m[1]!.toLowerCase() === "invite" || addLooksLikeName(m[2]!))) {
+      const word = m[2]!;
+      if (m[1]!.toLowerCase() === "add" && !(await contact(word)) && !(await this.localLink(word))) {
+        // "add <word>" may be a coding task ("add stripe"): ask before an invite link exists.
+        const key = `add:${word}`;
+        if (this.hookQuestion?.id === key && Date.now() - this.hookQuestion.at < 10 * 60_000) {
+          // The same words again (Enter on the prompt Claude Code put back): it is a coding task.
+          this.hookQuestion = null;
+          return { handled: false };
+        }
+        this.hookQuestion = { id: key, at: Date.now() };
+        const shown = word.charAt(0).toUpperCase() + word.slice(1);
+        return { handled: true, say: `Invite ${shown}? Type yes to make an invite link for ${shown}, or no.\nIf you meant a coding task, press Enter again.` };
+      }
+      args = a;
+    }
     else if ((m = /^(?:share with|unshare)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
-    else if (/^peerlink (status|help)$/i.test(a)) args = a.slice("peerlink ".length);
+    else if (/^peerlink (status|help|doctor)$/i.test(a)) args = a.slice("peerlink ".length);
+    // Files: a saved contact and files that exist here; "stop files from sara"; "files on/off sara"; "files".
+    else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && filesHere(m[2]!)) args = a;
+    else if ((m = /^(?:stop|allow)\s+files\s+from\s+(\S{1,40})$/i.exec(a) ?? /^files\s+(?:on|off)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
+    else if (/^files(\s+(on|off))?$/i.test(a)) args = a;
+    // Access: "ask sara for access"; "allow sara" / "deny sara" only when Sara asked and waits.
+    else if ((m = /^ask\s+(\S{1,40})\s+for\s+access$/i.exec(a)) && (await contact(m[1]!))) args = a;
+    else if ((m = /^(?:allow|deny)\s+(\S{1,40})$/i.exec(a)) && (await this.waitingRequestFrom(m[1]!))) args = a;
+    // "get <file>": only a file that someone sent to this session and that waits here.
+    else if ((m = /^get\s+(.{1,120})$/i.exec(a)) && (await this.waitingFile(m[1]!.replace(/^the\s+file\s+/i, "")))) args = a;
+    // "level auto", "level ask for sara" (a less strict level asks first).
+    else if ((m = /^level\s+(?:ask|trusted|auto)(?:\s+for\s+(\S{1,40}))?$/i.exec(a)) && (!m[1] || (await contact(m[1])))) args = a;
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
-    const again = this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^peerlink (status|help)$/i.test(a);
+    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^peerlink (status|help)$/i.test(a);
     if (again) return { handled: true, say: `Already done a moment ago, so nothing was done again:\n${this.lastHookRun!.say}` };
     // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows).
     this.turn = cleanTurn();
@@ -579,15 +687,33 @@ export class SessionApp extends PeerApp {
     const { runCommand } = await import("./command.ts");
     let r: Record<string, unknown>;
     try {
+      await this.ensureConnected();
       r = await runCommand(this, args);
     } catch (e) {
       return { handled: true, say: (e as Error).message };
     }
     if (/^(yes|no)$/.test(args)) this.hookQuestion = null;
     if (r.status === "needs_confirmation" && typeof r.confirm_id === "string") this.hookQuestion = { id: r.confirm_id, at: Date.now() };
-    const say = typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r);
+    let say = typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r);
+    // A choice (which of Sara's sessions): one line to type for each option.
+    const options = (r.choose as { options?: Array<{ then?: unknown }> } | undefined)?.options ?? [];
+    const lines = options.map((o) => o.then).filter((t): t is string => typeof t === "string" && !t.includes("\n"));
+    if (lines.length) say = `${say}\nType one of:\n${lines.map((t) => `  ${t}`).join("\n")}`;
     this.lastHookRun = { args: a, at: Date.now(), say };
     return { handled: true, say };
+  }
+
+  /** Sara asked for access and waits for an answer (so "allow sara" is not a coding request). */
+  private async waitingRequestFrom(words: string): Promise<boolean> {
+    const r = (await this.findContact(words)) as { exact: Array<{ contact_id: string }>; similar: unknown[] };
+    if (r.exact.length !== 1 || r.similar.length) return false;
+    return ((await loadState()).requests_in ?? []).some((x) => x.from === r.exact[0]!.contact_id && x.state === "pending");
+  }
+
+  /** A file someone sent to this session waits here under that name. */
+  private async waitingFile(name: string): Promise<boolean> {
+    const n = name.trim().toLowerCase();
+    return ((await loadState()).files_in ?? []).some((f) => f.session === this.session && f.state === "waiting" && f.name.toLowerCase() === n);
   }
 
   /** The last command the hook fast path ran (to refuse an accidental second Enter). */
@@ -723,8 +849,8 @@ export class SessionApp extends PeerApp {
     if (this.invisible && state !== "delivered") return;
     this.receiptChain = this.receiptChain
       .then(async () => {
-        const c = (await loadContacts()).find((x) => x.code === to.from && !x.blocked);
-        if (!c || c.key_mismatch || c.key_confirm) return;
+        const c = await this.contactOf(to.from, to.session);
+        if (!c || c.blocked || c.key_mismatch || c.key_confirm) return;
         const session = to.session && isSessionTarget(to.session) ? to.session : null;
         const env = this.buildReceipt(c, id, state, session);
         // Right after a reconnect the relay connection may not be online yet: wait and try again.
@@ -837,7 +963,7 @@ export class SessionApp extends PeerApp {
       ...(h.meta.msg_id ? { msg_id: h.meta.msg_id } : {}),
       text: neutralize(h.content),
       // The one next step, so that no agent invents its own question.
-      ...(h.meta.kind === "peer" ? { next: `Show the text. To answer, the user types: message ${(h.name.split(" ")[0] ?? h.name).toLowerCase().replace(/[^\p{L}\p{N}._-]/gu, "")}: <text>` } : {}),
+      ...(h.meta.kind === "peer" ? { next: `Show the text. To answer, the user types: reply ${(h.name.split(" ")[0] ?? h.name).toLowerCase().replace(/[^\p{L}\p{N}._-]/gu, "")}: <text>` } : {}),
     }));
   }
 
@@ -864,7 +990,7 @@ export class SessionApp extends PeerApp {
     if (!["peer_lost", "peer_closed", "peer_back", "peer_waiting_permission", "message_expired"].includes(s.event)) return;
     if (s.event === "peer_back" || s.event === "peer_waiting_permission") return false;
     const code = String(d.code ?? "");
-    const c = (await loadContacts()).find((x) => x.code === code);
+    const c = await this.contactOf(code, String(d.session ?? "") || null);
     const name = c?.name ?? "A contact";
     const session = String(d.session ?? "").replace(/[^\w.~-]/g, "").slice(0, 47);
     if (s.event === "message_expired") {
@@ -1018,6 +1144,9 @@ export class SessionApp extends PeerApp {
 
 const run = promisify(execFile);
 
+/** Claude Code without a screen (scripts, or a model's Bash): nobody types its prompts. */
+const PRINT_FLAG = /\s(-p|--print)(\s|=|$)/;
+
 /** peerlink loaded as a development channel (advanced mode) on Claude Code's command line. */
 const CHANNEL_FLAG = /--(dangerously-load-development-)?channels[= ][^\n]*peerlink/;
 
@@ -1040,7 +1169,7 @@ export async function selfCheck(ancestors: number[], clientVersion: string | nul
   const issues: string[] = [];
   if (clientVersion && compareVersions(clientVersion, MIN_CLAUDE) < 0) issues.push(`Claude Code ${clientVersion} is too old for peerlink. Run: claude update`);
   const args = await claudeArgs(ancestors);
-  if (args !== null && /\s(-p|--print)(\s|$)/.test(args)) issues.push("This session is non-interactive (-p), so peerlink cannot bring messages into it. Start an interactive session with: peerlink");
+  if (args !== null && PRINT_FLAG.test(` ${args}`)) issues.push("This session is non-interactive (-p), so peerlink cannot bring messages into it. Start an interactive session with: peerlink");
   if (args !== null && CHANNEL_FLAG.test(args) && (await orgBlocksChannels())) issues.push("Your organization turns Claude Code channels off. Start peerlink without the channel option: peerlink");
   return issues;
 }

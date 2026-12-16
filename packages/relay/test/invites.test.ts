@@ -92,13 +92,20 @@ describe("invites", () => {
     const { a, b, ac, token } = await setup();
     const unsigned = await call("/invite/accept", { method: "POST", body: JSON.stringify({ token, relay: ORIGIN, payload: "p" }) });
     expect(unsigned.status).toBe(401);
-    const own = await signedPost(a, "/invite/accept", { token, relay: ORIGIN, payload: "p" });
-    expect(own.status).toBe(400);
     await runInDurableObject(env.DIRECTORY.getByName("global"), async (_i: Directory, state) => {
       state.storage.sql.exec("UPDATE invites SET expires = ?", Date.now() - 1000);
     });
     const expired = await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "p" });
     expect(expired.status).toBe(410);
+    ac.close();
+  });
+
+  it("your own invite, accepted in another of your sessions: refused as before, and used up (nobody else can accept it)", async () => {
+    const { a, b, ac, token } = await setup();
+    const own = await signedPost(a, "/invite/accept", { token, relay: ORIGIN, payload: "p" });
+    expect(own.status).toBe(400);
+    const later = await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "p" });
+    expect(later.status).toBe(410);
     ac.close();
   });
 });

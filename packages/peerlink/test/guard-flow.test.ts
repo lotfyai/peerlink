@@ -33,7 +33,7 @@ async function person(label: string, display: string, session: string): Promise<
 
 /** Set an approval level the way the user does in a terminal: `peerlink level ...`. */
 function setLevel(home: string, ...args: string[]): void {
-  execFileSync(process.execPath, [CLI, "level", ...args], { env: { ...process.env, PEERLINK_HOME: home }, encoding: "utf8" });
+  execFileSync(process.execPath, [CLI, "level", ...args], { env: { ...process.env, PEERLINK_HOME: home, PEERLINK_TEST_TTY: "1" }, encoding: "utf8" });
 }
 
 /** Connect two people and let both write once (no first-message question later). */

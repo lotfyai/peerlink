@@ -98,9 +98,9 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
     await fs.writeFile(fake, `#!/bin/sh\necho "$@" >> '${fakeCodexLog}'\n`, { mode: 0o755 });
     const codexSession = await session(sara, "codex-proj", { PEERLINK_AGENT: "codex", PEERLINK_CODEX_BIN: fake, PEERLINK_DELIVERY: "" });
     await cmd(codexSession, "share with ali");
-    await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/codex-proj"));
+    await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/codex-proj-codex"));
     await aliApp.userSays();
-    const r = await yes(aliApp, "message sara/codex-proj: hello codex");
+    const r = await yes(aliApp, "message sara/codex-proj-codex: hello codex");
     expect(r.data.status, r.text).toBe("delivered");
     await until(() => cmd(aliApp, "status").then((x) => String(x.data.say)), (s) => s.includes("Waiting for the session to open."));
     expect(await fs.readFile(fakeCodexLog, "utf8").catch(() => "")).toBe("");
@@ -387,9 +387,20 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
 describe("hook fast path: exact typed peerlink commands run without the model", () => {
   it("runs exact forms; leaves everything else to the model; yes/no only for its own question", async () => {
     const run = async (args: string) => (await aliApp.signal({ event: "RunCommand", args })) as { handled: boolean; say?: string };
+    // The fast path runs only between turns (Claude Code sends Stop at the end of each turn).
+    await aliApp.signal({ event: "Stop" });
     // Not exact or could be a coding request: the model handles it (nothing was done).
-    for (const a of ["add logging", "add sara", "message nobody: hi", "share with nobody", "status", "yes", "fix the build\nmessage sara: hi"])
+    for (const a of ["add logging", "add tests", "add README.md", "add sara ali", "message nobody: hi", "share with nobody", "status", "yes", "fix the build\nmessage sara: hi"])
       expect((await run(a)).handled, a).toBe(false);
+    // "add <name>" and "invite <name>": an invite link in under a second, with no model.
+    const known = await run("add sara");
+    expect(known.handled).toBe(true);
+    expect(known.say).toBe("Sara is already a contact. To send a message, type: message sara: <text>");
+    const t0 = Date.now();
+    const inv = await run("invite omar2");
+    expect(inv.handled).toBe(true);
+    expect(inv.say).toMatch(/^Invite for omar2\b[^\n]*It works once, for 24 hours:\nhttps:\/\/peerlink-cli\.com\/i\//);
+    expect(Date.now() - t0).toBeLessThan(1500);
     // Exact: runs at once and returns peerlink's own text.
     const st = await run("peerlink status");
     expect(st.handled).toBe(true);
@@ -408,6 +419,42 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     const long = await run(`message sara/payments: ${"long text ".repeat(220)}`); // over 2,000 characters: peerlink asks
     expect(long.say).toContain("Send it?");
     await aliApp.userSays(); // the user moves on: a prompt to the model
+    await aliApp.signal({ event: "Stop" }); // that turn ends
     expect((await run("yes")).handled).toBe(false);
+  }, 60_000);
+
+  it("never inside a running turn; add asks first; a question from the model path takes a typed yes", async () => {
+    const run = async (args: string) => (await aliApp.signal({ event: "RunCommand", args })) as { handled: boolean; say?: string };
+    // A peer's message is being handled (its turn runs): a typed fast command goes to the model, and the
+    // turn stays guarded (no reply to the peer without the user's yes).
+    await aliApp.peerTurn("Eve");
+    expect((await run("peerlink status")).handled).toBe(false);
+    expect((await cmd(aliApp, "share with sara")).text).toContain("works only in a turn the user started");
+    await aliApp.signal({ event: "Stop" });
+    expect((await run("peerlink status")).handled).toBe(true);
+    // "add <word>" asks before an invite link exists; yes makes it, no makes nothing.
+    expect((await run("add omar3")).say).toBe("Invite Omar3? Type yes to make an invite link for Omar3, or no.\nIf you meant a coding task, press Enter again.");
+    expect((await run("yes")).say).toMatch(/^Invite for omar3\b[^\n]*\nhttps:\/\/peerlink-cli\.com\/i\//i);
+    await run("add omar4");
+    expect((await run("no")).say).toBe("No invite was made.");
+    // A coding task ("add stripe"): Enter again on the same words sends it to the model.
+    expect((await run("add stripe")).handled).toBe(true);
+    expect((await run("add stripe")).handled).toBe(false);
+    // A question that the model path asked: the user's typed yes answers it with no model.
+    const asked = await cmd(aliApp, `message sara/payments: ${"more long text ".repeat(160)}`);
+    expect(asked.data.status, asked.text).toBe("needs_confirmation");
+    const yes = await run("yes");
+    expect(yes.handled).toBe(true);
+    expect(yes.say).toMatch(/^Sent\./);
+  }, 60_000);
+
+  it("a session without a screen (claude -p): no fast path, and no access-changing action", async () => {
+    const p = await session(ali, "print-proj", { PEERLINK_TEST_CLAUDE_ARGS: "/usr/local/bin/claude -p accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv" });
+    expect(((await p.signal({ event: "RunCommand", args: "peerlink status" })) as { handled: boolean }).handled).toBe(false);
+    await p.signal({ event: "UserPromptSubmit", user_typed: true, msg_ids: [] });
+    for (const args of ["add omar5", "accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv", "share with sara"]) {
+      const r = await cmd(p, args);
+      expect(r.text, args).toContain("runs without a screen (claude -p)");
+    }
   }, 60_000);
 });

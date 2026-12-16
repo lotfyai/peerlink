@@ -27,3 +27,4 @@ export function decidePatch(input: unknown, from: string, cwd: string, turn: { e
 export function folderHoldsSecret(dir: string, cwd?: string): boolean;
 export function shellTouchesSecret(cmd: string, cwd?: string): boolean;
 export function isInboxPath(p: string, cwd?: string): boolean;
+export function startsAgent(command: unknown): boolean;

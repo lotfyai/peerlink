@@ -23,7 +23,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { hookCommands, isSafeCommand, isSecretPath, mentionsPersistent, mentionsSecret, persistentKind } from "../../../plugin/hooks/guard.mjs";
+import { hookCommands, isSafeCommand, isSecretPath, mentionsPersistent, mentionsSecret, persistentKind, startsAgent } from "../../../plugin/hooks/guard.mjs";
 import { readApproval, readContactList, turnCiAllowed, turnLevel, type Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
@@ -127,6 +127,9 @@ export function guardDecision(
       return res.some((r) => mentionsSecret(r) || isSecretPath(r, cwd)) ? secret : null;
     case "shell":
       if (res.some((r) => mentionsSecret(r))) return secret;
+      // In every approval level: no other coding agent (or peerlink) started from this turn.
+      if (res.some((r) => startsAgent(r)))
+        return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink (in every approval level). If the user wants this, they must ask for it in their own turn.`);
       if (auto) {
         const pk = res.map((r) => mentionsPersistent(r));
         if (pk.includes("always")) return always;

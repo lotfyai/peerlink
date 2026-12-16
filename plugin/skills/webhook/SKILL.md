@@ -1,6 +1,7 @@
 ---
 name: webhook
 description: "peerlink: a webhook URL that wakes this session (CI, deploys, GitHub, Stripe, any API)."
+disable-model-invocation: true
 user-invocable: false
 ---
 
