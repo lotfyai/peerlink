@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { channelTags, claudePid, clearTaint, findHelper, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, runDir, signal, userTyped, writeTaint } from "./lib.mjs";
+import { channelTags, claudePid, clearTaint, finishedAgentIds, findHelper, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, runDir, signal, userTyped, writeTaint } from "./lib.mjs";
 
 /** Block the prompt with peerlink's answer. Claude Code would otherwise print the whole prompt again (a big paste). */
 const block = (reason) =>
@@ -132,7 +132,9 @@ async function main() {
       const before = readTaint();
       // The helper keeps the turn state (it also knows about pushes the prompt does not show).
       const sources = sourcesOfTags(fromPeer);
-      const r = await request(helper, { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}) }, 1500);
+      // Background agents that finished (their result is in this prompt): the helper knows which ran a peer's task.
+      const agentIds = finishedAgentIds(input.prompt);
+      const r = await request(helper, { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) }, 1500);
       const state =
         r && typeof r === "object" && typeof r.tainted === "boolean"
           ? r
@@ -176,6 +178,10 @@ async function main() {
       if (lines.length) out({ systemMessage: lines.join("\n") });
       return;
     }
+    case "SubagentStop":
+      // A subagent ended: if it ran a peer's task, the helper closes that task (receipt, next task).
+      if (typeof input.agent_id === "string") await request(helper, { ...base, agent_id: input.agent_id, agent_type: typeof input.agent_type === "string" ? input.agent_type : null }, 1500);
+      return;
     case "Notification":
       await signal(helper, { ...base, notification_type: input.notification_type });
       return;

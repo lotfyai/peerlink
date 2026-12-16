@@ -253,7 +253,12 @@ const MONITOR_LINE = {
   // The line may end with the message itself: ...(#id): "text" (the helper cleans it; one line).
   peer: /^peerlink: new message from (.{1,80}?) \(#([0-9A-Za-z]{6,40})\)(?:: ".*")?$/,
   hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})" \(#([0-9A-Za-z]{6,40})\)$/,
+  // A task (tasks are on for that person): no text in the line; a peer-task subagent reads it.
+  task: /^peerlink: task from (.{1,80}?) \(#([0-9A-Za-z]{6,40})\)$/,
 };
+
+/** A task line is not peer text: the main thread only hands the id to a peer-task subagent. */
+const taskTag = (x) => ({ kind: "system", kinds: ["task"], from_name: x[1], msg_id: x[2], monitor: true, task: true });
 
 /**
  * Lines from peerlink's monitor in a prompt that Claude Code started for a monitor event
@@ -271,6 +276,7 @@ export function monitorTags(prompt) {
       let x;
       if ((x = MONITOR_LINE.peer.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
       else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
+      else if ((x = MONITOR_LINE.task.exec(line))) out.push(taskTag(x));
       else out.push({ kind: "system", kinds: ["system"], monitor: true });
     }
     return out;
@@ -285,6 +291,7 @@ export function monitorTags(prompt) {
         let x;
         if ((x = MONITOR_LINE.peer.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
         else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
+        else if ((x = MONITOR_LINE.task.exec(line))) out.push(taskTag(x));
         else if (line.startsWith("peerlink: ")) out.push({ kind: "system", kinds: ["system"], monitor: true });
         else out.push({ kind: "peer", kinds: ["peer"], monitor: true });
       }
@@ -322,4 +329,27 @@ export function launchedWithChannel() {
 
 export function out(obj) {
   process.stdout.write(JSON.stringify(obj));
+}
+
+/**
+ * Task subagents of this Claude Code process: a marker file run/task-<pid>-<msg id>.json exists while a
+ * task waits for its subagent or runs in one (the helper writes and deletes it). The guard then asks
+ * the helper about every subagent tool call.
+ */
+export function taskMarkers() {
+  const pid = claudePid();
+  if (!pid) return false;
+  try {
+    return readdirSync(runDir()).some((f) => f.startsWith(`task-${pid}-`) && f.endsWith(".json"));
+  } catch {
+    return false;
+  }
+}
+
+/** The subagent ids in the "<task-id>" of Claude Code's background-task notifications in a prompt. */
+export function finishedAgentIds(prompt) {
+  const out = [];
+  if (typeof prompt !== "string") return out;
+  for (const m of prompt.matchAll(/<task-notification>\s*<task-id>([A-Za-z0-9_-]{6,64})<\/task-id>/g)) out.push(m[1]);
+  return out;
 }

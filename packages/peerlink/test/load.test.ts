@@ -52,6 +52,19 @@ describe("the guard's first step is plain shell", () => {
     expect(guarded.code).toBe(0);
     expect(JSON.parse(guarded.out).hookSpecificOutput.permissionDecision).toBe("deny");
   });
+
+  it("a peer task waits or runs (its marker file): the full guard decides; a peer-task agent with no helper is blocked; other calls pass", async () => {
+    const home = path.join(tmp, "gt", ".peerlink");
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
+    await fs.writeFile(path.join(home, "run", `task-424243-AB12CD34EF.json`), JSON.stringify({ msg_id: "AB12CD34EF", at: Date.now() }));
+    const env = { PEERLINK_HOME: home, CLAUDE_PID: "424243" };
+    const call = (extra: Record<string, unknown>) => JSON.stringify({ session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" }, cwd: tmp, ...extra });
+    const blocked = await sh(path.join(HOOKS, "guard.sh"), [], env, call({ agent_id: "a1b2c3d4", agent_type: "peerlink:peer-task" }), 10_000);
+    expect(JSON.parse(blocked.out).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("helper did not answer") });
+    // Another subagent, or the main thread: the normal guard (no peer turn here): allowed.
+    expect((await sh(path.join(HOOKS, "guard.sh"), [], env, call({ agent_id: "a1b2c3d4", agent_type: "general-purpose" }), 10_000)).out).toBe("");
+    expect((await sh(path.join(HOOKS, "guard.sh"), [], env, call({}), 10_000)).out).toBe("");
+  });
 });
 
 describe("the monitor is a tail of one file", () => {

@@ -30,6 +30,24 @@ describe("Codex: the hook finds the Codex process above the shell that runs it",
   });
 });
 
+describe("a peer's task in its own subagent", () => {
+  it("only read_held and reply of peerlink's tools; no other agents; no publishing in any level; allowed commands at ask", () => {
+    for (const level of ["ask", "auto"] as const) {
+      const t = { task: true, level, allowed: ["npm test"], exposed: false, ci: false };
+      const d = (tool: string, input: Record<string, unknown>) => decide(tool, input, "Ali", cwd, t)?.permissionDecision;
+      expect(d("mcp__plugin_peerlink_peerlink__read_held", { id: "#AB12CD34" }), level).toBeUndefined();
+      expect(d("mcp__plugin_peerlink_peerlink__reply", { msg_id: "m1", text: "done" }), level).toBeUndefined();
+      for (const own of ["command", "send_message", "create_invite", "confirm_send", "list_contacts"]) expect(d(`mcp__plugin_peerlink_peerlink__${own}`, {}), `${level} ${own}`).toBe("deny");
+      expect(d("Agent", { prompt: "x", subagent_type: "general-purpose" }), level).toBe("deny");
+      for (const cmd of ["git push", "git -C x push origin main", "npm publish", "pnpm publish --access public", "gh release create v1", "gh pr create", "wrangler deploy", "docker push img", "ls && git push"]) expect(d("Bash", { command: cmd }), `${level} ${cmd}`).toBe("deny");
+      expect(d("Bash", { command: "git status" }), level).toBeUndefined();
+    }
+    const ask = (cmd: string) => decide("Bash", { command: cmd }, "Ali", cwd, { task: true, level: "ask", allowed: ["npm test"], exposed: false, ci: false })?.permissionDecision;
+    expect(ask("npm test")).toBeUndefined();
+    expect(ask("npm run build")).toBe("deny");
+  });
+});
+
 describe("in every approval level: no prompt for later, no other agent started from a peer's turn", () => {
   it("schedules and agent starts are denied at ask and at auto; normal commands still follow the level", () => {
     for (const level of ["ask", "auto"]) {

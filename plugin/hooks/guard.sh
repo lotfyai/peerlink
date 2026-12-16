@@ -11,8 +11,15 @@ node_bin() {
 }
 # No Claude Code process id: the taint file cannot be named, so the full guard decides (as before).
 if [ -z "${CLAUDE_PID:-}" ]; then exec "$(node_bin)" "$here/guard.mjs" "$@"; fi
-if [ -e "${PEERLINK_HOME:-$HOME/.peerlink}/run/taint-$CLAUDE_PID.json" ]; then exec "$(node_bin)" "$here/guard.mjs" "$@"; fi
-input=$(head -c 65536)
+run=${PEERLINK_HOME:-$HOME/.peerlink}/run
+if [ -e "$run/taint-$CLAUDE_PID.json" ]; then exec "$(node_bin)" "$here/guard.mjs" "$@"; fi
+# A peer task waits for its subagent or runs in one: the full guard decides (each task has its own state).
+for f in "$run"/task-"$CLAUDE_PID"-*.json; do
+  if [ -e "$f" ]; then exec "$(node_bin)" "$here/guard.mjs" "$@"; fi
+  break
+done
+# All of the input: `head -c` on a pipe can read past its count and drop the rest.
+input=$(cat)
 case "$input" in
   *inbox*) printf '%s' "$input" | exec "$(node_bin)" "$here/guard.mjs" "$@" ;;
 esac

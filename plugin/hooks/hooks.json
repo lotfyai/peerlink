@@ -93,6 +93,21 @@
           }
         ]
       }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs",
+              "SubagentStop"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

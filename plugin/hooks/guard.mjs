@@ -31,7 +31,7 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { findHelper, home, isCodexHook, out, readInput, readTaint, request, writeTaint } from "./lib.mjs";
+import { findHelper, home, isCodexHook, out, readInput, readTaint, request, taskMarkers, writeTaint } from "./lib.mjs";
 
 const HOME = os.homedir();
 /** File systems that ignore case by default. */
@@ -445,6 +445,11 @@ export function hookCommands(name, homeDir = home()) {
   }
 }
 
+/** Shell commands that publish (push, release, deploy): never from a peer's task, in every level. */
+const PUBLISH =
+  /(^|[;&|(`\s])(git\s+(?:(?:-[Cc]\s+\S+|--?[A-Za-z][\w-]*(?:=\S*)?)\s+)*push|(?:npm|pnpm|bun)\s+publish|yarn\s+(?:npm\s+)?publish|gh\s+(?:release|pr\s+create|pr\s+merge|repo\s+create)|wrangler\s+(?:deploy|publish|pages\s+deploy)|docker\s+push|cargo\s+publish|twine\s+upload|vercel\s+(?:deploy|--prod)|fly(?:ctl)?\s+deploy|firebase\s+deploy|netlify\s+deploy)\b/;
+export const publishes = (cmd) => typeof cmd === "string" && PUBLISH.test(cmd);
+
 /** The peerlink tool name ("reply"), or null for other tools. */
 export function ownTool(tool) {
   const m = typeof tool === "string" ? OWN.exec(tool) : null;
@@ -501,6 +506,15 @@ export function decide(tool, input, from, cwd, turn = {}) {
   );
   const i = input ?? {};
   if (typeof tool !== "string" || !tool) return needsUser;
+  // A peer's task in its own subagent: it reads its task, sends its one result, and does the work;
+  // nothing else of peerlink's, no other agents, and no publishing, in every level.
+  if (turn.task) {
+    const t = ownTool(tool);
+    if (t && t !== "read_held" && t !== "reply") return reason(`peerlink guard: a task from ${from} can only read its task (read_held) and send its one result (reply).`);
+    if (tool === "Agent" || tool === "Task") return reason(`peerlink guard: a task from ${from} cannot start other agents (in every approval level).`);
+    if ((tool === "Bash" || tool === "PowerShell") && publishes(i.command))
+      return reason(`peerlink guard: a task from ${from} cannot publish (git push, npm publish, releases, deploys), in every approval level. Say so in the result; the user can do it.`);
+  }
   const own = ownTool(tool);
   if (own) {
     if (OWN_PLAIN.has(own)) return null;
@@ -583,12 +597,18 @@ async function main() {
   // Only inside the test runner (VITEST): a user's environment must never weaken the guard.
   if (process.env.VITEST && process.env.PEERLINK_TEST_GUARD_SLOW_MS) await new Promise((r) => setTimeout(r, Number(process.env.PEERLINK_TEST_GUARD_SLOW_MS)));
   if (process.env.VITEST && process.env.PEERLINK_TEST_GUARD_THROW === "1") throw new Error("test failure");
-  let taint = readTaint();
   let input;
+  // A peer's task runs in its own subagent with its own guard state (the helper keeps it). Only while
+  // a task waits for its subagent or runs in one; other subagents and the main thread go on below.
+  if (taskMarkers()) {
+    input = await readInput();
+    if (input && typeof input.agent_id === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(input.agent_id) && (await taskSubagentCall(input))) return;
+  }
+  let taint = readTaint();
   if (!taint) {
     // No guard file. The helper may still know of a peer message in this turn (pushed into a
     // running turn, or read with read_held); without a helper no message can arrive.
-    input = await readInput();
+    input ??= await readInput();
     // Codex: input that cannot be read is answered with a deny (Codex would let the tool run).
     if (!input && isCodexHook()) throw new Error("unreadable hook input");
     const helper = findHelper(input?.session_id);
@@ -661,6 +681,34 @@ async function main() {
       },
     });
   }
+}
+
+/**
+ * One tool call of a subagent while peer tasks exist. The helper answers whether this subagent runs a
+ * task (binding it on its first call: read_held with the task's id, only for the peer-task agent),
+ * with that task's sender, level, allowed commands and limits. true: answered here; false: not a task
+ * subagent, the normal guard decides. A peer-task agent never runs without a task (fail closed).
+ */
+async function taskSubagentCall(input) {
+  const peerTask = input.agent_type === "peerlink:peer-task";
+  const deny = (r) => {
+    out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: r } });
+    return true;
+  };
+  const tool = typeof input.tool_name === "string" ? input.tool_name : "";
+  const helper = findHelper(input.session_id);
+  const r = helper ? await request(helper, { event: "TaskTurn", agent_id: input.agent_id, agent_type: input.agent_type ?? null, tool, tool_input: input.tool_input ?? {} }, 1500, "timeout") : null;
+  if (r === "timeout" || !r || typeof r !== "object") return peerTask ? deny("peerlink guard: this task's helper did not answer, so the tool call is blocked.") : false;
+  if (r.task !== true) return peerTask ? deny(typeof r.reason === "string" ? r.reason : "peerlink guard: this peer-task agent has no task. Start it only with the id from a \"peerlink: task from\" line.") : false;
+  if (typeof r.deny === "string") return deny(r.deny);
+  const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
+  const from = typeof r.from === "string" && r.from ? r.from : "a peer";
+  const turn = { exposed: r.exposed === true, allowed: Array.isArray(r.allow) ? r.allow.filter((c) => typeof c === "string") : [], level: r.level === "auto" ? "auto" : "ask", ci: false, task: true };
+  const d = decide(tool, input.tool_input, from, cwd, turn);
+  if (d?.permissionDecision !== "deny" && (exposes(tool) || WRITES.has(tool)))
+    await request(helper, { event: "TaskUsed", agent_id: input.agent_id, exposed: exposes(tool), wrote: WRITES.has(tool) }, 500);
+  if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
+  return true;
 }
 
 /** True when this file is the script node was started with (any OS, spaces in the path, symlinks). */
