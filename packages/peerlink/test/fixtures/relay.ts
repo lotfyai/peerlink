@@ -19,7 +19,9 @@ export async function startRelay(opts: { limits?: Record<string, number>; operat
     port: 0,
     inspectorPort: 0,
     persist: false,
-    logLevel: "warn",
+    // The test relay refuses things on purpose (limits, bad signatures); its "Uncaught Error" lines are noise.
+    // PEERLINK_RELAY_LOG=warn shows them when a test needs debugging.
+    logLevel: (process.env.PEERLINK_RELAY_LOG as "warn" | "none" | undefined) ?? "none",
     // Tests create many identities from 127.0.0.1: lift the per-network limit, keep a small proof of work.
     vars: { IP_HASH_KEY: `local-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`, OPERATOR_CODE: opts.operator ?? "", LIMITS: JSON.stringify({ newCodesPerIpDay: 1000, powBits: 12, ...(opts.limits ?? {}) }) },
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true },
