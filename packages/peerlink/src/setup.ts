@@ -116,6 +116,8 @@ export interface SetupResult {
   line: string;
   /** The fix for a failure: one exact command or action. */
   fix?: string;
+  /** The failure line is already on the screen (a step showed it). */
+  shown?: boolean;
   next?: Next;
 }
 
@@ -128,11 +130,14 @@ async function withStep<T>(label: string, work: (s: Step) => Promise<T>, done: (
     return v;
   } catch (e) {
     s.fail((e as Error).message.split("\n")[0]);
+    if (e instanceof SetupError) e.shown = true;
     throw e;
   }
 }
 
 class SetupError extends Error {
+  /** A step line already showed "✗ <message>" in the terminal. */
+  shown = false;
   constructor(
     message: string,
     readonly fix: string,
@@ -255,7 +260,7 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
           : "Ready. Start Gemini CLI in your project folder: gemini";
     return { ok: true, line, next };
   } catch (e) {
-    if (e instanceof SetupError) return { ok: false, line: `${e.message} ${e.fix}`, fix: e.fix };
+    if (e instanceof SetupError) return { ok: false, line: `${e.message} ${e.fix}`, fix: e.fix, shown: e.shown };
     return { ok: false, line: `Setup stopped: ${(e as Error).message}`, fix: "Run setup again. If it fails again, run: peerlink doctor" };
   }
 }

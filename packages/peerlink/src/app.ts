@@ -1663,17 +1663,19 @@ export class PeerApp {
     reasons.push(...this.contentQuestion(text, c.code));
     if (reasons.length) {
       const p = this.addPending(c.code, text, entry.from_session, extra, randomToken(48));
+      const why = !c.first_sent_at && reasons.length === 1 ? `This is your first message to ${c.name}, so this reply waits for your OK:` : `This reply to ${c.name} waits for your OK (${reasons.join("; ")}):`;
+      const shown = (guarded ? text : previewOf(text)).split("\n").map((l) => `> ${l}`).join("\n");
       return {
         status: "needs_confirmation",
+        say: `${why}\n${shown}\nSend it?`,
         to: label(c),
-        session: entry.from_session ?? "(peerlink picks the session)",
         preview: previewOf(text),
         ...(guarded ? { full_text: text } : {}),
         reasons,
         confirm_id: p.id,
         note: guarded
-          ? `Nothing was sent yet (${reasons.join("; ")}). Show the user the recipient, code, session and the FULL text from full_text (all of it, not a summary), and ask: send it? Call confirm_send only after the user says yes in the chat.`
-          : `Nothing was sent yet (${reasons.join("; ")}). Show the user the recipient, code, session and these first lines, and ask: send it? Call confirm_send only after the user says yes in the chat.`,
+          ? `Nothing was sent yet. Show the user the "say" text exactly (it has the FULL text). Call confirm_send only after the user says yes in a new message.`
+          : `Nothing was sent yet. Show the user the "say" text exactly. Call confirm_send only after the user says yes in the chat.`,
       };
     }
     return this.deliver(c, text, entry.from_session, extra);

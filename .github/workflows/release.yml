@@ -1,7 +1,7 @@
-# Publish only from CI, from a tag on the protected main branch, after a
-# required review (GitHub environment "npm-release" with required reviewers),
-# through npm trusted publishing (OIDC, provenance; no npm token stored), and
-# add SHA-256 checksums to the GitHub release notes.
+# Publish only from CI, from a version tag (v*) on the protected main branch, after every test, through
+# npm trusted publishing (OIDC, provenance; no npm token stored) as a STAGED publish: npm holds the
+# version until the owner approves it on npmjs.com with two-factor authentication. Then a GitHub
+# release with the SHA-256 checksum. The "npm-release" environment can add a required reviewer.
 #
 # Three jobs. Only "build" installs dependencies and runs their
 # code (tests, tsup), and it has no secret, no OIDC token and read-only access.
@@ -9,8 +9,8 @@
 # tarball as an artifact, check its SHA-256, and publish or attach it.
 name: release
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
 permissions: {}
 jobs:
   build:
@@ -66,10 +66,10 @@ jobs:
           test "$(cut -d' ' -f1 SHA256SUMS.txt)" = "$WANT"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22, registry-url: "https://registry.npmjs.org" }
-      # Trusted publishing needs npm 11.5.1 or later; Node 22 ships npm 10.
-      - run: npm install -g npm@11 --ignore-scripts && npm --version
-      - name: publish with provenance (trusted publishing)
-        run: npm publish ./peerlink-*.tgz --provenance --access public --ignore-scripts
+      # Trusted publishing and `npm stage` need npm 11 (pinned); Node 22 ships npm 10.
+      - run: npm install -g npm@11.21.3 --ignore-scripts && npm --version
+      - name: staged publish with provenance (trusted publishing; the owner approves on npmjs.com)
+        run: npm stage publish ./peerlink-*.tgz --provenance --access public --ignore-scripts
 
   notes:
     needs: [build, publish]
@@ -87,7 +87,6 @@ jobs:
         run: |
           sha256sum -c SHA256SUMS.txt
           test "$(cut -d' ' -f1 SHA256SUMS.txt)" = "$WANT"
-          gh release view "$GITHUB_REF_NAME" --json body -q .body > notes.md
-          printf '\n\n### SHA-256\n```\n%s\n```\n' "$(cat SHA256SUMS.txt)" >> notes.md
-          gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
-          gh release upload "$GITHUB_REF_NAME" peerlink-*.tgz SHA256SUMS.txt
+          printf 'npm: staged for approval on npmjs.com (peerlink-cli %s).\n\n### SHA-256\n```\n%s\n```\n' "${GITHUB_REF_NAME#v}" "$(cat SHA256SUMS.txt)" > notes.md
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "peerlink $GITHUB_REF_NAME" --notes-file notes.md
+          gh release upload "$GITHUB_REF_NAME" peerlink-*.tgz SHA256SUMS.txt --clobber

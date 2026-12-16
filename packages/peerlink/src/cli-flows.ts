@@ -82,12 +82,13 @@ export async function runSetup(args: string[]): Promise<void> {
   }
   // Claude Code first: its `peerlink` command is the next step on the last screen.
   agents.sort((a, b) => AGENT_IDS.indexOf(a) - AGENT_IDS.indexOf(b));
+  if (tty && agentsFlag(args)) line(`${green("✓")} Using ${agents.map((a) => AGENT_NAMES[a]).join(", ")}.`);
   if (tty) stepTitle(2, 3, "Setting up");
   const r = await setup({ relay: flag(args, "relay"), name: flag(args, "name"), agents });
   if (!r.ok) {
     if (tty) {
+      if (!r.shown) line(`${red("✗")} ${r.line.replace(` ${r.fix ?? ""}`, "")}`);
       line();
-      line(`${red("✗")} ${r.line.replace(` ${r.fix ?? ""}`, "")}`);
       line(r.fix ?? "");
       line();
     } else process.stdout.write(`${r.line}\n`);

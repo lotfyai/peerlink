@@ -4,9 +4,12 @@ The npm package is `peerlink-cli`; its command is `peerlink`. Releases are publi
 
 ## Steps
 
-1. Change the version in every place that carries it: `packages/peerlink/package.json`, `VERSION` in `packages/peerlink/src/setup.ts` and in `src/server.ts`, `plugin/.mcp.json` (`npx -y peerlink-cli@<version> serve`), `plugin/.claude-plugin/plugin.json`, the plugin's `ref` (`v<version>`) in `.claude-plugin/marketplace.json`, the version in `README.md` and `docs/SECURITY.md`, and `test/setup.test.ts`. (`git grep -n "0\.1\.0"` finds them.)
-2. Commit on `main`, tag that commit `v<version>`, push the tag, and publish a GitHub release for it. The plugin hooks are installed from this tag: `setup` adds the marketplace as `lotfyai/peerlink#v<version>`, and `marketplace.json` names the same tag, so a later push to `main` never changes what a release installs. Release tags are protected (no update, no deletion).
-3. The `release` workflow waits for approval (environment `npm-release`), runs every test, packs with pnpm, publishes through trusted publishing with provenance (npm 11.5.1 or later), and adds the SHA-256 of the tarball to the release notes.
+1. Change the version in every place that carries it: `packages/peerlink/package.json`, `VERSION` in `packages/peerlink/src/setup.ts` and in `src/server.ts`, `plugin/.mcp.json` (`npx -y peerlink-cli@<version> serve`), `plugin/.claude-plugin/plugin.json`, the plugin's `ref` (`v<version>`) in `.claude-plugin/marketplace.json`, the version in `README.md`, and `packages/peerlink/gemini-extension.json`. (`git grep -n "<old version>"` finds them.)
+2. Commit on `main`, then tag that commit `v<version>` and push the tag. Release tags are protected (no update, no deletion).
+3. The `release` workflow (`.github/workflows/release.yml`) runs every test, packs with pnpm, and stages the package on npm through trusted publishing with provenance (`npm stage publish`). Nothing is public yet.
+4. The owner approves the staged version on npmjs.com (Staged Packages) with two-factor authentication. Then the GitHub release shows the SHA-256 of the tarball.
+
+npm trusted publisher settings (npmjs.com > peerlink-cli > Settings > Trusted Publisher > GitHub Actions): organization or user `lotfyai`, repository `peerlink`, workflow filename `release.yml`, environment `npm-release`.
 
 ## What the package contains
 
