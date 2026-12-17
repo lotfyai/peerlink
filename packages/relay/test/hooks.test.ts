@@ -447,3 +447,51 @@ describe("public hooks", () => {
     conn.close();
   });
 });
+
+describe("which events arrive, and where", () => {
+  it("GitHub: the ping and a check or workflow that only starts are answered, not delivered", async () => {
+    const { conn } = await owner();
+    const path = await createHook(conn, {});
+    const run = (action: string, conclusion: string | null) => JSON.stringify({ action, repository: { full_name: "acme/shop" }, workflow_run: { name: "tests", head_branch: "main", conclusion } });
+    for (const [event, body] of [["ping", '{"zen":"x"}'], ["workflow_run", run("requested", null)], ["workflow_run", run("in_progress", null)], ["check_run", '{"action":"created"}'], ["workflow_job", '{"action":"queued"}']] as const) {
+      const r = await ghPost(path, body, { event });
+      expect(r.status).toBe(200);
+      expect(await r.json()).toMatchObject({ ok: true, ignored: true });
+    }
+    await ghPost(path, run("completed", "failure"), { event: "workflow_run" });
+    await conn.next(isKind("hook"));
+    expect(conn.frames.filter(isKind("hook"))).toHaveLength(0);
+    conn.close();
+  });
+
+  it("one project open in two windows: the newest window gets the event and the notice", async () => {
+    const { c, conn } = await owner();
+    const path = await createHook(conn, {});
+    await sleep(5);
+    const second = await connect(c, "ci");
+    await ghPost(path, prPayload("NONE"));
+    await second.next(isKind("hook"));
+    await ghPost(path, "{}", { sig: `sha256=${"0".repeat(64)}` });
+    expect(open<SystemPlain>(await second.next(isKind("system")), c).event).toBe("hook_refused");
+    for (const x of [conn, second]) x.close();
+  });
+
+  it("a generic webhook used in GitHub: the notice says that the kind is wrong, not the secret", async () => {
+    const { c, conn } = await owner();
+    const path = await createHook(conn, { name: "deploy", signing: "hmac-sha256", header: "X-Signature" });
+    expect((await ghPost(path, "{}")).status).toBe(401);
+    expect(open<SystemPlain>(await conn.next(isKind("system")), c).data).toMatchObject({ hook_name: "deploy", reason: "other_github" });
+    conn.close();
+  });
+
+  it("the signature covers the exact bytes, also with a byte order mark", async () => {
+    const { conn } = await owner();
+    const path = await createHook(conn, { name: "bom", signing: "hmac-sha256", header: "X-Signature" });
+    const body = new Uint8Array([0xef, 0xbb, 0xbf, ...utf8('{"event":"x"}')]);
+    const ts = String(Math.floor(Date.now() / 1000));
+    const k = await crypto.subtle.importKey("raw", ab(utf8(SECRET)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = toHex(new Uint8Array(await crypto.subtle.sign("HMAC", k, ab(new Uint8Array([...utf8(`${ts}.`), ...body])))));
+    expect((await call(path, { method: "POST", body, headers: { "x-timestamp": ts, "x-signature": sig } })).status).toBe(200);
+    conn.close();
+  });
+});

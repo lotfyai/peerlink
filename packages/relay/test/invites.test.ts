@@ -46,6 +46,24 @@ describe("invites", () => {
     ac.close();
   });
 
+  it("the same person accepts again (the first answer was lost): the same answer and one notice; nobody else can", async () => {
+    const { a, b, ac, token } = await setup();
+    const body = { token, relay: ORIGIN, payload: "accepter-payload" };
+    const first = (await (await signedPost(b, "/invite/accept", body)).json()) as { code: string };
+    const again = await signedPost(b, "/invite/accept", body, Date.now() + 1);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual(first);
+    const other = newClient();
+    await register(other);
+    expect((await signedPost(other, "/invite/accept", body)).status).toBe(410);
+    expect(openSystem(await ac.next((f) => f.t === "env"), a).data).toMatchObject({ code: b.code });
+    expect(ac.frames.filter((f) => f.t === "env")).toHaveLength(0);
+    // Removed since then: the old link does not bring the person back.
+    await ac.req("block", { code: b.code });
+    expect((await signedPost(b, "/invite/accept", body, Date.now() + 2)).status).toBe(410);
+    ac.close();
+  });
+
   it("accepts in one signed request, adds both contacts, tells the inviter, and is single-use", async () => {
     const { a, b, ac, token } = await setup();
     const acc = await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "accepter-payload" });

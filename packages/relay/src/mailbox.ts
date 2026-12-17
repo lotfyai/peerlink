@@ -43,6 +43,7 @@ import {
   visibleDeliveryId,
   eventType,
   parseHookBody,
+  githubNoise,
   refusalKind,
   summarizePayload,
   urlChallenge,
@@ -93,7 +94,7 @@ export type DeliverResult = SendResult & { choices?: SessionInfo[] };
 
 export interface HookResult {
   status: number;
-  body: { ok: boolean; error?: string; message?: string; duplicate?: boolean; challenge?: string };
+  body: { ok: boolean; error?: string; message?: string; duplicate?: boolean; ignored?: boolean; challenge?: string };
 }
 
 export interface DeliverOpts {
@@ -148,6 +149,13 @@ function closeQuietly(ws: WebSocket, code: number, reason: string): void {
 function label(v: string | null, max = 64): string {
   return (v ?? "").replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, max);
 }
+
+/** The sender's note of a file stays a little longer than the file: the receiver's side reports "expired" to it. */
+const FILE_OUT_GRACE_MS = 3600 * 1000;
+
+/** One session open in two windows: the newest connection. */
+const newestOf = <T extends { a: Attachment }>(m: T[]): T | null => [...m].sort((x, y) => y.a.at - x.a.at)[0] ?? null;
+
 
 /** Extra proof-of-work bits for the next new code from a network that made `today` codes today. */
 export function powExtraBits(today: number, l: { freeCodesPerIpDay: number; codesPerExtraPowBit: number; maxExtraPowBits: number }): number {
@@ -208,6 +216,7 @@ export class MailboxBase extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS seen_sigs (h TEXT PRIMARY KEY, exp INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (name TEXT PRIMARY KEY, instance TEXT, machine TEXT, folder TEXT, last_seen INTEGER NOT NULL, state TEXT, since INTEGER, wip_next INTEGER, wip_step INTEGER);
       CREATE TABLE IF NOT EXISTS invites (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS invites_used (hash TEXT PRIMARY KEY, code TEXT NOT NULL, payload TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS hooks (
         name TEXT PRIMARY KEY, hash TEXT NOT NULL, prev_hash TEXT, prev_until INTEGER, session TEXT NOT NULL,
         signing TEXT NOT NULL, signing_secret TEXT, header TEXT, ts_header TEXT, instruction_sealed TEXT,
@@ -542,9 +551,6 @@ export class MailboxBase extends DurableObject<Env> {
     // data (a reset relay, a restored client), and a message below it may still wait in the helper. An
     // envelope whose ack was lost comes again, and the helper drops it by its id.
     this.purgeExpired();
-    // Envelopes for "any session" (control messages, notices) go to the first session that logs in. They
-    // keep their seq, so an "accepted your invite" notice still comes before a message sent after it.
-    this.sql.exec("UPDATE envelopes SET session = ?, instance = NULL WHERE session IS NULL", att.session);
     this.sql.exec(
       "INSERT INTO sessions (name, instance, machine, folder, last_seen, state, since) VALUES (?, ?, ?, ?, ?, 'online', ?) ON CONFLICT(name) DO UPDATE SET instance = excluded.instance, machine = excluded.machine, folder = excluded.folder, last_seen = excluded.last_seen, state = 'online', since = excluded.since",
       att.session,
@@ -571,10 +577,15 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   /** Send every stored envelope meant for this socket. */
+  /**
+   * Envelopes for "any session" (control messages, notices) stay with no session: each session that logs in
+   * gets them, until one acks. So a session that ends before its ack takes nothing with it. They keep their
+   * seq, so an "accepted your invite" notice still comes before a message sent after it.
+   */
   protected pushPending(ws: WebSocket, att: Attachment): void {
     const liveInstances = new Set(this.sockets().filter((s) => s.a.session === att.session).map((s) => s.a.instance));
     const rows = this.sql
-      .exec<{ seq: number; body: string; instance: string | null }>("SELECT seq, body, instance FROM envelopes WHERE session = ? ORDER BY seq", att.session)
+      .exec<{ seq: number; body: string; instance: string | null }>("SELECT seq, body, instance FROM envelopes WHERE session = ? OR session IS NULL ORDER BY seq", att.session)
       .toArray()
       // Meant for another live instance with the same name: leave it for that one.
       .filter((r) => r.instance === null || r.instance === att.instance || !liveInstances.has(r.instance));
@@ -594,7 +605,7 @@ export class MailboxBase extends DurableObject<Env> {
     const ids = f.seqs.filter((s): s is number => typeof s === "number" && Number.isInteger(s)).slice(0, 500);
     if (ids.length === 0) return;
     this.onAcked(att, ids, f);
-    this.sql.exec(`DELETE FROM envelopes WHERE session = ? AND seq IN (${ids.map(() => "?").join(",")})`, att.session, ...ids);
+    this.sql.exec(`DELETE FROM envelopes WHERE (session = ? OR session IS NULL) AND seq IN (${ids.map(() => "?").join(",")})`, att.session, ...ids);
     this.scheduleAlarm().catch((e) => console.error("alarm", e));
   }
 
@@ -985,7 +996,7 @@ export class MailboxBase extends DurableObject<Env> {
   private async expireFiles(): Promise<void> {
     const now = Date.now();
     for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in WHERE expires < ?", now).toArray()) await this.fileFinish(f.id, "expired").catch(() => {});
-    for (const f of this.sql.exec<{ id: string; obj: string; upload_id: string; state: string }>("SELECT id, obj, upload_id, state FROM files_out WHERE expires < ?", now).toArray()) {
+    for (const f of this.sql.exec<{ id: string; obj: string; upload_id: string; state: string }>("SELECT id, obj, upload_id, state FROM files_out WHERE expires < ?", now - FILE_OUT_GRACE_MS).toArray()) {
       if (f.state === "uploading") await this.env.FILES?.resumeMultipartUpload(f.obj, f.upload_id).abort().catch(() => {});
       this.sql.exec("DELETE FROM files_out WHERE id = ?", f.id);
     }
@@ -1118,10 +1129,10 @@ export class MailboxBase extends DurableObject<Env> {
    * An event failed its signature check, almost always a wrong secret at the sender. The owner hears it
    * once, and again after a day or after a good event; more refused events write nothing.
    */
-  private async hookRefused(name: string, session: string, why: string, now: number): Promise<void> {
+  private async hookRefused(name: string, session: string, why: string, headers: HookHeaders, now: number): Promise<void> {
     const last = this.refusedInfo(name);
     if (last && now - last.refused_at < DAY_MS) return;
-    const kind = refusalKind(why);
+    const kind = refusalKind(why, headers);
     this.setMeta(`hook_refused:${name}`, JSON.stringify({ refused_at: now, refused_why: kind }));
     await this.notify("hook_refused", `The webhook "${name}" refused an event (${kind}). Check the signing secret at the sender.`, { hook_name: name, reason: kind }, session);
   }
@@ -1176,7 +1187,7 @@ export class MailboxBase extends DurableObject<Env> {
     const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
     const bad = await verifyHookSignature({ kind: row.signing as SigningKind, secret: row.signing_secret, header: row.header, tsHeader: row.ts_header }, headers, bytes, now);
     if (bad) {
-      if (row.enabled) await this.hookRefused(row.name, row.session, bad, now);
+      if (row.enabled) await this.hookRefused(row.name, row.session, bad, headers, now);
       return { status: 401, body: { ok: false, error: "unauthorized", message: bad } };
     }
     if (!row.enabled) return { status: 410, body: { ok: false, error: "gone", message: "hook disabled" } };
@@ -1187,6 +1198,7 @@ export class MailboxBase extends DurableObject<Env> {
     this.sql.exec("DELETE FROM meta WHERE k = ?", `hook_refused:${row.name}`);
     const challenge = urlChallenge(parsed);
     if (challenge !== null) return { status: 200, body: { ok: true, challenge } };
+    if (githubNoise(headers, parsed)) return { status: 200, body: { ok: true, ignored: true, message: "only finished checks and workflows are delivered" } };
     const keys = (await dedupeKeys(row.signing as SigningKind, headers, parsed, bytes, row.ts_header)).map((x) => ({ k: `${row.name}:${x.k}`, ttlMs: x.ttlMs }));
     this.sql.exec("DELETE FROM hook_dedupe WHERE exp < ?", now);
     for (const x of keys) {
@@ -1262,7 +1274,7 @@ export class MailboxBase extends DurableObject<Env> {
     const ct = await sealBox(utf8(JSON.stringify(plain)), fromB64(me.box_pk));
     const env: Envelope = { v: 1, id, kind: "hook", from: `hook:${row.name}`, to: me.code, session: row.session, hop: 0, ts: now, ciphertext: toB64(ct) };
     const m = this.sockets().filter((x) => x.a.session === row.session);
-    this.store(env, row.session, m.length === 1 ? m[0]! : null);
+    this.store(env, row.session, newestOf(m));
     this.sql.exec("UPDATE hooks SET last_event = ? WHERE name = ?", now, row.name);
     return { status: 200, body: { ok: true } };
   }
@@ -1369,6 +1381,7 @@ export class MailboxBase extends DurableObject<Env> {
     const relay = str(args.relay, "relay", 300);
     const payload = str(args.payload, "payload", 4096);
     const hash = await sha256Hex(token);
+    // (A used link stays known until it expires: the same person can ask again when the first answer was lost.)
     const inv = await this.env.DIRECTORY.getByName("global").getInvite(hash);
     if (!inv) throw new RelayError(410, "gone", "this invite link is used, expired or unknown");
     if (inv.code === me.code) {
@@ -1390,12 +1403,17 @@ export class MailboxBase extends DurableObject<Env> {
   async acceptInvite(hash: string, accepter: Keys, relay: string, payload: string): Promise<{ code: string; sign_pk: string; box_pk: string; payload: string }> {
     this.req();
     const me = this.requireKeys();
+    const now = Date.now();
+    this.sql.exec("DELETE FROM invites_used WHERE expires < ?", now);
+    const used = this.sql.exec<{ payload: string }>("SELECT payload FROM invites_used WHERE hash = ? AND code = ?", hash, accepter.code).toArray()[0];
+    if (used && this.contactState(accepter.code) === "allowed") return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: used.payload };
     const row = this.sql.exec<{ expires: number; payload: string }>("SELECT expires, payload FROM invites WHERE hash = ?", hash).toArray()[0];
     if (row && row.expires >= Date.now() && !this.hasRoomFor(accepter.code))
       throw new RelayError(429, "rate_limited", `the person who made this link has ${this.limits.maxContacts} contacts, the most for one person. The link still works after they remove one`);
+    // One step with no wait in it: two people with one link can never both get it.
     this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
-    await this.env.DIRECTORY.getByName("global").deleteInvite(hash);
-    if (!row || row.expires < Date.now()) throw new RelayError(410, "gone", "this invite link is used, expired or unknown");
+    if (!row || row.expires < now) throw new RelayError(410, "gone", "this invite link is used, expired or unknown");
+    this.sql.exec("INSERT OR REPLACE INTO invites_used (hash, code, payload, expires) VALUES (?, ?, ?, ?)", hash, accepter.code, row.payload, row.expires);
     this.setContact(accepter.code, "allowed");
     await this.notify(
       "invite_accepted",
@@ -1512,6 +1530,8 @@ export class MailboxBase extends DurableObject<Env> {
     const state = env.from === me.code ? "allowed" : this.contactState(env.from);
     // Do not tell a blocked sender that it is blocked.
     if (state === "blocked") return { status: "queued", id: env.id, session: env.session };
+    // A hidden notice (share, rename, access) from someone who is not a contact is no contact request.
+    if (state === null && env.session === CONTROL_SESSION) return { status: "request_sent", id: env.id, session: null };
     if (state === null) return this.storeRequest(env, opts);
     if (this.queuedCount() >= this.limits.maxQueued) throw new RelayError(429, "rate_limited", "the recipient's mailbox is full");
     const r = this.route(env, opts);
@@ -1547,18 +1567,14 @@ export class MailboxBase extends DurableObject<Env> {
     // A control message between the two people's helpers (never shown in a session): every live session
     // of this person gets a copy; with none live it waits for the first session that logs in.
     if (env.session === CONTROL_SESSION) {
-      if (!live.length) return this.store(env, null, null, null, opts.fromSession);
-      let last: DeliverResult | null = null;
-      for (const s of live) last = this.store(env, s.a.session, s, null, opts.fromSession);
-      return { ...last!, session: CONTROL_SESSION };
+      return { ...this.storeForAll(env, opts.fromSession), session: live.length ? CONTROL_SESSION : null };
     }
     if (env.session !== null) {
       const { name, instance } = splitTarget(env.session);
       const m = pick(env.session);
       // The same session open twice: the newest connection takes it (no list goes back to the sender).
       if (m.length > 1) {
-        const newest = [...m].sort((x, y) => y.a.at - x.a.at)[0]!;
-        return this.store(env, name, newest, null, opts.fromSession);
+        return this.store(env, name, newestOf(m), null, opts.fromSession);
       }
       if (m.length === 1) return this.store(env, name, m[0]!, null, opts.fromSession);
       return this.store(env, name, null, instance, opts.fromSession);
@@ -1576,9 +1592,28 @@ export class MailboxBase extends DurableObject<Env> {
     }
     if (live.length === 1) return this.store(env, live[0]!.a.session, live[0]!, null, opts.fromSession);
     if (live.length > 1) return choices();
+    // Nobody online, and another person named no session (their key change): the first session that logs in gets it.
+    if (env.from !== env.to) return this.store(env, null, null, null, opts.fromSession);
     // Nobody online: queue for the most recently active session.
     const recent = this.sql.exec<{ name: string }>("SELECT name FROM sessions ORDER BY last_seen DESC LIMIT 1").toArray()[0]?.name ?? null;
     return this.store(env, recent, null, null, opts.fromSession);
+  }
+
+  /** For whichever session of this person handles it: stored one time, pushed to every live session, gone with the first ack. */
+  protected storeForAll(env: Envelope, fromSession: string | null = null): DeliverResult {
+    const r = this.store(env, null, null, null, fromSession);
+    const row = this.sql.exec<{ seq: number }>("SELECT seq FROM envelopes WHERE id = ? AND session IS NULL", env.id).toArray()[0];
+    if (!row) return r;
+    let pushed = false;
+    for (const s of this.sockets()) {
+      try {
+        s.ws.send(`{"t":"env","seq":${row.seq},"env":${JSON.stringify(env)}}`);
+        pushed = true;
+      } catch {
+        /* closed under us: the next session gets it */
+      }
+    }
+    return pushed ? { ...r, status: "delivered" } : r;
   }
 
   /** Insert (once per id) and push if a live socket was chosen. */
@@ -1684,20 +1719,10 @@ export class MailboxBase extends DurableObject<Env> {
     const live = this.sockets();
     if (session !== null) {
       const m = live.filter((s) => s.a.session === session);
-      this.store(env, session, m.length === 1 ? m[0]! : null);
+      this.store(env, session, newestOf(m));
       return;
     }
-    if (live.length === 0) {
-      this.store(env, null, null);
-      return;
-    }
-    // One copy per live session name (the first instance of each).
-    const seen = new Set<string>();
-    for (const s of live) {
-      if (seen.has(s.a.session)) continue;
-      seen.add(s.a.session);
-      this.store(env, s.a.session, s);
-    }
+    this.storeForAll(env);
   }
 
   // ---------------------------------------------------------------- expiry and alarms
@@ -1724,7 +1749,7 @@ export class MailboxBase extends DurableObject<Env> {
       .exec<{ t: number | null }>("SELECT MIN(t) AS t FROM (SELECT MIN(ts) AS t FROM envelopes UNION ALL SELECT MIN(ts) AS t FROM requests)")
       .one();
     const envExpiry = r.t === null ? null : r.t + this.limits.envelopeTtlMs + 1000;
-    const fileT = this.sql.exec<{ t: number | null }>("SELECT MIN(t) AS t FROM (SELECT MIN(expires) AS t FROM files_in UNION ALL SELECT MIN(expires) AS t FROM files_out)").one().t;
+    const fileT = this.sql.exec<{ t: number | null }>(`SELECT MIN(t) AS t FROM (SELECT MIN(expires) AS t FROM files_in UNION ALL SELECT MIN(expires) + ${FILE_OUT_GRACE_MS} AS t FROM files_out)`).one().t;
     const fileExpiry = fileT === null ? null : fileT + 1000;
     const expiry = envExpiry === null ? fileExpiry : fileExpiry === null ? envExpiry : Math.min(envExpiry, fileExpiry);
     const extra = this.nextExtraDeadline();

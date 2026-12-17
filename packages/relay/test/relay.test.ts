@@ -234,7 +234,7 @@ describe("delivery", () => {
     for (const c of [b1, b2, ac]) c.close();
   });
 
-  it("queues 'any session' for the most recently active session when none is online", async () => {
+  it("keeps 'any session' for the first session that logs in when none is online", async () => {
     const { a, b } = await pair();
     const old = await connect(b, "old");
     await old.req("allow", { code: a.code });
@@ -247,14 +247,42 @@ describe("delivery", () => {
     const r = await ac.req("send", { env: peerEnvelope(a, b, "later") });
     // The answer never names a session that the sender did not name (sessions are private).
     expect(r.data).toMatchObject({ status: "queued", session: null });
-    expect(await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT session FROM envelopes").toArray())).toEqual([{ session: "recent" }]);
+    expect(await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT session FROM envelopes").toArray())).toEqual([{ session: null }]);
     // A control message with nobody online waits for the first session that logs in.
     const c2 = await ac.req("send", { env: peerEnvelope(a, b, "control later", "x-control") });
     expect(c2.data).toMatchObject({ status: "queued", session: null });
     const next = await connect(b, "next");
+    expect((await next.next((x) => x.t === "env")).env).toMatchObject({ session: null });
     const f = await next.next((x) => x.t === "env");
     expect((f.env as { session: string }).session).toBe("x-control");
     for (const c of [next, ac]) c.close();
+  });
+
+  it("a session that ends before its ack takes no 'any session' envelope with it; the first ack ends it for all", async () => {
+    const { a, b } = await pair();
+    const b1 = await connect(b, "terminal");
+    await b1.req("allow", { code: a.code });
+    const ac = await connect(a, "main");
+    await ac.req("send", { env: peerEnvelope(a, b, "control", "x-control") });
+    await b1.next((x) => x.t === "env");
+    b1.close(); // no ack
+    await sleep(30);
+    const b2 = await connect(b, "web");
+    const f = await b2.next((x) => x.t === "env");
+    expect((f.env as { session: string }).session).toBe("x-control");
+    b2.ws.send(JSON.stringify({ t: "ack", seqs: [f.seq] }));
+    await sleep(60);
+    expect(await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT id FROM envelopes").toArray())).toEqual([]);
+    for (const c of [b2, ac]) c.close();
+  });
+
+  it("a hidden notice from someone who is not a contact is no contact request", async () => {
+    const { a, b } = await pair();
+    const bc = await connect(b, "main");
+    const ac = await connect(a, "main");
+    expect((await ac.req("send", { env: peerEnvelope(a, b, "share", "x-control") })).data).toMatchObject({ status: "request_sent" });
+    expect(await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT from_code FROM requests").toArray())).toEqual([]);
+    for (const c of [bc, ac]) c.close();
   });
 
   it("asks the sender to choose when several sessions are online", async () => {

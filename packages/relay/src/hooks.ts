@@ -67,7 +67,7 @@ export async function verifyHookSignature(cfg: SigningConfig, headers: HookHeade
     }
     if (!t || !/^\d+$/.test(t) || v1.length === 0) return "malformed Stripe-Signature";
     if (Math.abs(nowMs / 1000 - Number(t)) > STRIPE_TOLERANCE_S) return "timestamp outside tolerance";
-    const expected = await hmacSha256(cfg.secret, utf8(`${t}.${fromUtf8Lenient(body)}`));
+    const expected = await hmacSha256(cfg.secret, withPrefix(`${t}.`, body));
     let ok = false;
     for (const s of v1) {
       if (!/^[0-9a-fA-F]{64}$/.test(s)) continue;
@@ -88,7 +88,7 @@ export async function verifyHookSignature(cfg: SigningConfig, headers: HookHeade
     const ts = Number(tsRaw.trim());
     const sec = ts > 1e12 ? ts / 1000 : ts;
     if (Math.abs(nowMs / 1000 - sec) > TIMESTAMP_TOLERANCE_S) return "timestamp outside tolerance";
-    const signed = utf8(`${tsRaw.trim()}.${fromUtf8Lenient(body)}`);
+    const signed = withPrefix(`${tsRaw.trim()}.`, body);
     const expected = await hmacSha256(cfg.secret, signed);
     let ok = false;
     for (const cand of decodeSig(h)) ok = timingSafeEqual(cand, expected) || ok;
@@ -100,7 +100,7 @@ export async function verifyHookSignature(cfg: SigningConfig, headers: HookHeade
     if (Math.abs(nowMs / 1000 - Number(ts)) > TIMESTAMP_TOLERANCE_S) return "timestamp outside tolerance";
     const h = (headers["x-slack-signature"] ?? "").trim();
     if (!/^v0=[0-9a-fA-F]{64}$/.test(h)) return "missing signature header x-slack-signature";
-    const expected = await hmacSha256(cfg.secret, utf8(`v0:${ts}:${fromUtf8Lenient(body)}`));
+    const expected = await hmacSha256(cfg.secret, withPrefix(`v0:${ts}:`, body));
     return timingSafeEqual(fromHex(h.slice(3)), expected) ? null : "bad signature";
   }
   if (cfg.kind === "linear") {
@@ -117,8 +117,28 @@ export async function verifyHookSignature(cfg: SigningConfig, headers: HookHeade
   return "unknown signing kind";
 }
 
+const PROVIDER_HEADERS: Array<[string, SigningKind]> = [
+  ["x-hub-signature-256", "github"],
+  ["stripe-signature", "stripe"],
+  ["x-slack-signature", "slack"],
+  ["linear-signature", "linear"],
+  ["x-gitlab-token", "gitlab"],
+];
+
+/** GitHub's events that say nothing yet: the first ping, and a check or workflow that only starts. */
+export function githubNoise(headers: HookHeaders, parsed: unknown): boolean {
+  const event = headers["x-github-event"];
+  if (event === "ping") return true;
+  if (!event || !["workflow_run", "workflow_job", "check_run", "check_suite"].includes(event)) return false;
+  const action = (parsed as { action?: unknown } | null)?.action;
+  return typeof action === "string" && action !== "completed";
+}
+
 /** Why a signature check failed, as one fixed word for the owner's notice. */
-export function refusalKind(why: string): "old_timestamp" | "no_timestamp" | "no_signature" | "bad_signature" {
+export function refusalKind(why: string, headers: HookHeaders = {}): "old_timestamp" | "no_timestamp" | "no_signature" | "bad_signature" | `other_${SigningKind}` {
+  // The sender did sign, in the way of another provider: the webhook has the wrong kind, the secret is not the problem.
+  if (why.startsWith("missing") || why.startsWith("malformed"))
+    for (const [header, kind] of PROVIDER_HEADERS) if (headers[header] && !why.includes(header) && !why.toLowerCase().includes(header)) return `other_${kind}`;
   if (why === "timestamp outside tolerance") return "old_timestamp";
   if (why.startsWith("missing or malformed timestamp")) return "no_timestamp";
   return /^(missing|malformed)/.test(why) ? "no_signature" : "bad_signature";
@@ -130,8 +150,13 @@ export function urlChallenge(parsed: unknown): string | null {
   return p && typeof p === "object" && p.type === "url_verification" && typeof p.challenge === "string" && /^[A-Za-z0-9._~+/=-]{1,200}$/.test(p.challenge) ? p.challenge : null;
 }
 
-function fromUtf8Lenient(b: Uint8Array): string {
-  return new TextDecoder("utf-8").decode(b);
+/** The signed bytes: a text, then the body exactly as it came (decoding it would drop a byte order mark). */
+function withPrefix(prefix: string, body: Uint8Array): Uint8Array {
+  const p = utf8(prefix);
+  const out = new Uint8Array(p.length + body.length);
+  out.set(p);
+  out.set(body, p.length);
+  return out;
 }
 
 export function eventType(headers: HookHeaders, parsed: unknown): string | null {
@@ -170,7 +195,7 @@ const DAY_MS = 24 * 3600 * 1000;
 export async function dedupeKeys(kind: SigningKind, headers: HookHeaders, parsed: unknown, body: Uint8Array, tsHeader: string | null): Promise<DedupeKey[]> {
   if (kind === "hmac-sha256") {
     const ts = (headers[hmacTimestampHeader(tsHeader)] ?? "").trim();
-    return [{ k: `hmac:${await sha256Hex(utf8(`${ts}.${fromUtf8Lenient(body)}`))}`, ttlMs: 15 * 60_000 }];
+    return [{ k: `hmac:${await sha256Hex(withPrefix(`${ts}.`, body))}`, ttlMs: 15 * 60_000 }];
   }
   const gh = headers["x-github-delivery"];
   if (kind === "github" || gh) {
@@ -450,16 +475,6 @@ export function parseHookBody(headers: HookHeaders, body: Uint8Array): unknown {
     return null;
   }
 }
-
-export const READ_HEADERS = [
-  "x-hub-signature-256",
-  "x-github-event",
-  "x-github-delivery",
-  "stripe-signature",
-  "x-gitlab-event",
-  "x-event-type",
-  "x-webhook-event",
-];
 
 /** All request headers, lower-cased and size-limited. Used only for the checks; none is stored or forwarded. */
 export function hookHeaders(req: Request): HookHeaders {
