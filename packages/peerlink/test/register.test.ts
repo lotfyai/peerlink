@@ -57,6 +57,30 @@ beforeEach(() => {
   type("");
 });
 
+describe("Esc stops the turn", () => {
+  it("the helper hears it when the window is idle after it, and only then; every other session event goes by", async () => {
+    const info = $.session.info;
+    const told = async (e: object, state?: { status: string }) => {
+      ran.length = 0;
+      $.session.info = async () => ({ isScreenReader: undefined, ...(state ? { state } : {}) }) as never;
+      expect(await hooks["session.*"]!($, e, same)).toBe(e);
+      await new Promise((r) => setTimeout(r, 30));
+      return ran.map((x) => x[0]);
+    };
+    try {
+      expect(await told({ isTurnRunning: true, source: "user" }, { status: "idle" })).toEqual(["peerlink-hook signal.mjs Notification"]);
+      expect(await told({ isTurnRunning: true, source: "user" })).toEqual(["peerlink-hook signal.mjs Notification"]);
+      // "Send now": the next turn runs already.
+      expect(await told({ isTurnRunning: true, source: "user" }, { status: "busy" })).toEqual([]);
+      expect(await told({ isTurnRunning: false, source: "user" }, { status: "idle" })).toEqual([]);
+      expect(await told({ status: "idle" }, { status: "idle" })).toEqual([]);
+    } finally {
+      $.session.info = info;
+      ran.length = 0;
+    }
+  });
+});
+
 describe("the list over the input box", () => {
   /** The person's text in the box, as Claude Code tells it. */
   const typed = async (text: string) => {

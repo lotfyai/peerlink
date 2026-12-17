@@ -129,6 +129,34 @@ describe("message timeline", () => {
     expect(inOrder(tl)).toBe(true);
   });
 
+  it("Esc stops the turn, and no Stop hook comes: the agent's own record tells it, in the bar and for the sender", async () => {
+    const me = await person("me-esc", "Me", "me-app");
+    const bob = await person("bob-esc", "Bob", "bob-api");
+    await connect(me, bob, "Bob");
+    const bar = async (): Promise<string[]> =>
+      Promise.all((await fs.readdir(path.join(bob.home, "run"))).filter((f) => f.startsWith("state-")).map(async (f) => String(JSON.parse(await fs.readFile(path.join(bob.home, "run", f), "utf8")).state)));
+    const becomes = async (want: string): Promise<void> => {
+      for (let i = 0; i < 60 && !(await bar()).includes(want); i++) await quiet(50);
+      expect(await bar()).toEqual([want]);
+    };
+    const claude = (at: number) => ({ type: "user", timestamp: new Date(at).toISOString(), message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } });
+    const codex = (at: number) => ({ timestamp: new Date(at).toISOString(), type: "event_msg", payload: { type: "turn_aborted", reason: "interrupted" } });
+    for (const stop of [claude, codex]) {
+      const record = path.join(bob.home, `${stop.name}.jsonl`);
+      // The stop of the turn before is still the last line when the next turn starts: it does not end this one.
+      await fs.writeFile(record, `${JSON.stringify(stop(Date.now() - 1000))}\n`);
+      const s = await me.p.send("Bob", `question for ${stop.name}`);
+      const e = await bob.p.waitEvent((x) => x.content === `question for ${stop.name}`);
+      await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!), transcript_path: record });
+      await becomes("working");
+      await quiet(500);
+      expect(await bar()).toEqual(["working"]);
+      await fs.appendFile(record, `${JSON.stringify(stop(Date.now()))}\n`);
+      await becomes("online");
+      await until(me.p, s.data.msg_id, "done");
+    }
+  });
+
   it("a message that was done stays quiet when the receiver closes later", async () => {
     const me = await person("me4", "Me", "me-app");
     const bob = await person("bob4", "Bob", "bob-api");

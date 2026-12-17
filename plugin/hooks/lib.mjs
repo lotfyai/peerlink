@@ -661,9 +661,10 @@ export function shellScreen(file, prompt = "") {
 /**
  * Did the user stop the last turn (Esc)? Then no Stop hook came, and the helper still thinks that the turn runs.
  * The agent's own record of the session says it: Claude Code writes "[Request interrupted by user]" as a whole
- * entry, Codex a turn_aborted event. Anything else, or a record that cannot be read: false.
+ * entry, Codex a turn_aborted event. Anything else, or a record that cannot be read: false. `since`: only a stop after
+ * this time counts (the record of a turn that starts now can still end with the stop of the turn before it).
  */
-export function lastTurnStopped(file) {
+export function lastTurnStopped(file, since = 0) {
   for (const line of lastLines(file)) {
     let j;
     try {
@@ -672,13 +673,14 @@ export function lastTurnStopped(file) {
       continue; // empty, or cut at the start
     }
     const codex = j?.payload?.type;
-    if (codex === "turn_aborted") return true;
+    const late = !since || Date.parse(j?.timestamp) >= since;
+    if (codex === "turn_aborted") return late;
     if (codex === "task_complete" || codex === "agent_message" || codex === "function_call" || (codex === "message" && j.payload.role === "assistant")) return false;
     if (j?.type === "assistant") return false;
     if (j?.type !== "user") continue;
     const c = j.message?.content;
     const said = typeof c === "string" ? c : Array.isArray(c) && c.length === 1 && c[0]?.type === "text" ? c[0].text : "";
-    return /^\[Request interrupted by user( for tool use)?\]$/.test(String(said).trim());
+    return late && /^\[Request interrupted by user( for tool use)?\]$/.test(String(said).trim());
   }
   return false;
 }

@@ -63,7 +63,7 @@ async function main() {
   // Normally one helper. When peerlink is loaded twice in this session, the first one answers and the
   // others get the same facts about the turn, so a message through any of them is guarded.
   const [helper = null, ...others] = findHelpers(input.session_id);
-  const base = { event, session_id: input.session_id };
+  const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}) };
   const tell = (msg, waitMs) => Promise.all(others.map((h) => request(h, msg, waitMs)));
   switch (event) {
     case "SessionStart": {

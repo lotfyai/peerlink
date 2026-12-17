@@ -422,7 +422,12 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     await w.hook("Stop");
     // Esc: no Stop hook. The last step of the conversation says it.
     await w.type("long work");
+    const state = async (): Promise<string[]> =>
+      Promise.all((await fs.readdir(path.join(home, "run"))).filter((f) => f.startsWith("state-")).map(async (f) => String(JSON.parse(await fs.readFile(path.join(home, "run", f), "utf8")).state)));
+    expect(await state()).toContain("working");
     await w.add(step("GENERIC", "MODEL", "", "CANCELED"));
+    for (let i = 0; i < 60 && (await state()).includes("working"); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(await state()).not.toContain("working");
     await write(alice, "three");
     await w.waitWoken(before + 2);
     await w.add(step("SYSTEM_MESSAGE", "SYSTEM"));

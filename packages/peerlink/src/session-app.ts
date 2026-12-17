@@ -1,5 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
-import { PREFIXED_COMMAND, PRIVATE_LINE, clearLines, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PREFIXED_COMMAND, PRIVATE_LINE, clearLines, lastTurnStopped, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
@@ -18,7 +18,7 @@ import { decide } from "../../../plugin/hooks/guard.mjs";
 import { HookBridge, askHelper, findHelperFor, helpersFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync, rmSync, statSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
 import { NUMBER, OPEN_QUESTION, withNumbers } from "./pick.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
@@ -158,6 +158,8 @@ export function addLooksLikeName(word: string, dir = projectDir()): boolean {
 
 const STATUS_DEBOUNCE_MS = 2000;
 const NEWS_WAIT_MS = 4000;
+/** How often a running turn is checked for a stop with Esc. */
+const STOP_LOOK_MS = process.env.VITEST ? 100 : 2000;
 /** Antigravity CLI: after this time with no hook, a running turn can be one that the person stopped. */
 const AGY_QUIET_MS = process.env.VITEST ? 2000 : 60_000;
 /** Receiver-side budgets per contact and per hook, independent of the relay and of hop. */
@@ -1882,6 +1884,8 @@ export class SessionApp extends PeerApp {
       this.claudeSessionIds = all.length > 5 ? [...all.slice(0, 4), all.at(-1)!] : all;
     }
     this.noteAgy(s);
+    const record = (s as { transcript?: unknown }).transcript;
+    if (typeof record === "string" && path.isAbsolute(record)) this.transcript = record;
     switch (s.event) {
       case "Conversation":
         // OpenCode's plugin: the person looks at a conversation (followConversation did the work).
@@ -2088,11 +2092,50 @@ export class SessionApp extends PeerApp {
     }
   }
 
+  /** The agent's own record of the conversation (its hooks name the file), and when this turn started. */
+  private transcript: string | null = null;
+  private turnAt = 0;
+  private stopWatch: NodeJS.Timeout | null = null;
+
+  /**
+   * Esc stops a turn, and no agent's Stop hook comes then (Claude Code has an Interrupt hook only since 2.1.335). So while
+   * a turn runs, the helper looks every 2 seconds at the end of the agent's own record. (OpenCode says it with an event.)
+   */
+  private watchForStop(): void {
+    if (this.status === "idle") {
+      if (this.stopWatch) clearInterval(this.stopWatch);
+      this.stopWatch = null;
+      return;
+    }
+    if (this.stopWatch) return;
+    let size = -1;
+    let seen = 0;
+    this.stopWatch = setInterval(() => {
+      const a = this.agy;
+      if (a) {
+        // (Two times in a row: a tool that the person refused can be the last step for a moment.)
+        seen = a.dataDir && a.conversation && stoppedTurn(a.dataDir, a.conversation) ? seen + 1 : 0;
+        if (seen < 2) return;
+      } else {
+        const now = this.transcript ? (statSync(this.transcript, { throwIfNoEntry: false })?.size ?? -1) : -1;
+        if (now === size) return;
+        size = now;
+        if (!lastTurnStopped(this.transcript, this.turnAt)) return;
+      }
+      this.log("the person stopped the turn");
+      this.endTurn();
+      if (a) void this.wakeAgy().catch((e) => this.log(`not woken: ${(e as Error).message}`));
+    }, STOP_LOOK_MS);
+    this.stopWatch.unref();
+  }
+
   private setStatus(st: Status): void {
     if (st === this.status && this.statusTimer === null) return;
     if (st !== this.status) {
+      if (this.status === "idle") this.turnAt = Date.now();
       this.status = st;
       this.statusSince = Date.now();
+      this.watchForStop();
       this.writeSessionState();
     }
     // Send only when stable for 2 s (busy/idle flips during a turn cost nothing).

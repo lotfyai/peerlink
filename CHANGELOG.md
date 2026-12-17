@@ -28,6 +28,7 @@
 **Fixed**
 
 - A window that closed while peerlink was still starting left a peerlink process behind.
+- After Esc stopped a turn, the bar and your contacts saw "working" until the next prompt. Now the session is online again after about 2 seconds, in Claude Code, Codex and Antigravity CLI.
 
 **Chat apps and webhooks**
 

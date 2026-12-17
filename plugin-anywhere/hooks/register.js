@@ -198,6 +198,17 @@ async function answer($, words) {
   return said(await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "UserPromptSubmit"], init));
 }
 
+async function stopped($) {
+  await $.clock.sleep(500);
+  const info = await $.session.info();
+  if (info.state && info.state.status !== "idle") return;
+  if (home === null) await load($);
+  if (!home) return;
+  const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
+  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "Notification", notification_type: "idle_prompt" });
+  await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "Notification"], { env, stdin: input, timeoutMs: 5000 });
+}
+
 /** For the model, beside the typed line: else it takes the line as a request that is still open and does it again. */
 const DONE = "peerlink handled the /peerlink command above by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it. The user can see the answer; you cannot.";
 
@@ -441,6 +452,14 @@ export const register = (on) => {
     const { sign, color, line } = markOf(head);
     const mark = [h(Text, { bold: true }, "peer>"), h(Text, { color }, sign), h(Text, { bold: true }, "<link")];
     return h(Box, { flexDirection: "column", paddingLeft: 2 }, h(Text, null, ...mark, "   ", ...draw(pieces(line, true))), ...lines.map((l) => h(Text, null, ...draw(pieces(l)))));
+  });
+
+  // Esc before the first word of an answer: Claude Code puts the prompt back into the box, runs no hook and writes nothing
+  // into its record. So the helper hears it here, as "the session waits for the person". (Every later stop is in the record.
+  // "session.*": a Claude Code that does not know session.stop stays quiet.)
+  on("session.*", async ($, e, next) => {
+    if (e.isTurnRunning === true) void stopped($).catch(() => {});
+    return next(e);
   });
 
   on("prompt.submit", async ($, e, next) => {
