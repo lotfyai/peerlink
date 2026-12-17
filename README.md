@@ -81,13 +81,7 @@ Type these lines in your coding session, or choose them from the list.
 | `peerlink message codex: <text>` | From your Claude Code to your own Codex, or the other way. No invite is needed. |
 | `peerlink reply sara: <text>` | Answers her last message. |
 
-### Send files
-
-| Type | What happens |
-| :-- | :-- |
-| `peerlink send sara the file design.png` | Text, code, images and PDF, up to 10 MB each. Programs and secret files are refused. |
-| `peerlink get design.png` | Saves a file that you got. `read notes.md` gives its text to your agent, as data. |
-| `peerlink files off sara` | Takes no files from Sara. `files on sara` undoes it. |
+Your agent can send files too. Ask it in your own words: "send design.png to Sara".
 
 ### Give work to another agent
 
