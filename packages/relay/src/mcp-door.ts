@@ -43,6 +43,8 @@ export interface ReadResult {
 export interface DoorHost {
   sql: SqlStorage;
   limits: Limits;
+  /** The address of the chat Worker; empty: off. */
+  chatUrl: string;
   code: () => string;
   boxPk: () => string;
   /** The live state of one of the owner's sessions, or null when it is closed. */
@@ -84,7 +86,7 @@ export class McpDoor {
   // ---------------------------------------------------------------- the owner's helper
 
   async op(op: string, args: Record<string, unknown>): Promise<unknown> {
-    if (!this.h.limits.mcpDoors) throw new RelayError(501, "mcp_off", "this peerlink server has no MCP for chat apps");
+    if (!this.h.limits.mcpDoors || !this.h.chatUrl) throw new RelayError(501, "mcp_off", "this peerlink server has no MCP for chat apps");
     this.purge();
     switch (op) {
       case "mcp_open":
@@ -113,14 +115,14 @@ export class McpDoor {
     }
   }
 
-  private async open(hash: string, session: string): Promise<{ ok: true }> {
+  private async open(hash: string, session: string): Promise<{ ok: true; chat: string }> {
     // Opening again ends the old address with everything in it.
     await this.close(session);
     const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_doors").one().n;
     if (n >= this.h.limits.mcpDoors) throw new RelayError(429, "rate_limited", `max ${this.h.limits.mcpDoors} sessions with an open MCP`);
     this.sql.exec("INSERT INTO mcp_doors (hash, session, created) VALUES (?, ?, ?)", hash, session, Date.now());
     await this.h.directory.put(hash);
-    return { ok: true };
+    return { ok: true, chat: this.h.chatUrl };
   }
 
   async close(session: string): Promise<{ ok: true; was_open: boolean }> {

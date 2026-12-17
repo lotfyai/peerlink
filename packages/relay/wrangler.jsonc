@@ -43,6 +43,8 @@
     "OPERATOR_CODE": "",
     // Your Cloudflare Workers plan, "paid" or "free": only for the numbers and sentences of /stats and the alerts.
     "PLAN": "paid",
+    // The chat Worker of this relay (packages/chat): the server of "peerlink mcp". Empty = off.
+    "CHAT_URL": "https://chat.peerlink-cli.com",
     // Optional JSON overrides of the limits in packages/protocol/src/limits.ts.
     "LIMITS": "",
     // The sender of the mails with a code (a domain of the mail company's account).

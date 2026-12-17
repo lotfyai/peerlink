@@ -1167,6 +1167,7 @@ export class MailboxBase extends DurableObject<Env> {
     return (this.mcpDoor ??= new McpDoor({
       sql: this.sql,
       limits: this.limits,
+      chatUrl: (this.env.CHAT_URL ?? "").replace(/\/+$/, ""),
       code: () => this.requireKeys().code,
       boxPk: () => this.requireKeys().box_pk,
       live: (session) => {

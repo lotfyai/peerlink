@@ -4,6 +4,7 @@ import { createExecutionContext, env as testEnv } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { fromB64, fromUtf8, openSealBox, randomBytes, sealBox, toB64, toB64url, toHex, ulid, utf8, type SystemPlain } from "@peerlink/protocol";
 import { xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
+import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { ChatApp, ISSUER } from "../../chat/test/client.ts";
 import type { Relay } from "../../chat/src/door.ts";
@@ -61,6 +62,8 @@ class Owner {
     const p = this.plain(f);
     expect(f.env.from).toBe(`mcp:${p.app}`);
     expect(f.env.session).toBe(this.session);
+    // Only the app's key makes this proof.
+    expect(p.proof).toBe(toHex(hmac(sha256, this.keys.get(p.app)!, utf8(`${p.id}\n${p.text}`))));
     return p;
   }
   box(app: string, text: string): string {
@@ -204,5 +207,38 @@ describe("a chat app and one session, through both Workers", () => {
     const app = (await x.op("mcp_list")).data.doors[0].apps[0].app;
     expect((await y.op("mcp_answer", { app, box: "AAAA" })).error).toBe("unauthorized");
     for (const [op, args] of [["mcp_open", { hash: "x", session: "xx" }], ["mcp_state", { id: ulid(), state: "boss" }], ["mcp_answer", { id: ulid(), box: "AAAA" }], ["mcp_pair_answer", { pair: "x", number: 1 }]] as const) expect((await x.op(op, args)).ok, op).toBe(false);
+  }, 30_000);
+
+  it("questions of chat apps use at most half of the owner's day, and an answer counts too", async () => {
+    const { runInDurableObject } = await import("cloudflare:test");
+    const x = await Owner.start("day");
+    await x.open();
+    const app = await connectApp(x);
+    const inside = <T>(f: (i: any) => T): Promise<T> => runInDurableObject(env.MAILBOX.getByName(x.c.code), (i) => f(i));
+    await inside((i) => (i.limits = { ...i.limits, messagesPerDay: 4 }));
+    const asked = app.tool("ask_coding_session", { message: "one" });
+    const m = await x.message();
+    await x.op("mcp_answer", { id: m.id, box: x.box(m.app, "first") });
+    expect((await asked).structuredContent.answer).toBe("first");
+    expect(await inside((i) => i.day.n.messages)).toBe(2);
+    expect((await app.tool("ask_coding_session", { message: "two" })).content[0].text).toContain("Too many messages");
+    // Nothing stays open for the refused one, and the owner still has the other half.
+    expect(await inside((i) => i.sql.exec("SELECT COUNT(*) AS n FROM mcp_msgs").one().n)).toBe(1);
+    expect((await x.op("mcp_answer", { app: m.app, box: x.box(m.app, "second") })).ok).toBe(true);
+  }, 30_000);
+
+  it("an address that nobody opened: no mailbox starts for it, whoever asks", async () => {
+    const { listDurableObjectIds } = await import("cloudflare:test");
+    const count = async () => (await listDurableObjectIds(env.MAILBOX)).length;
+    const before = await count();
+    for (let i = 0; i < 5; i++) {
+      const id = toB64url(randomBytes(16));
+      const auth = { app: ulid(), keyHash: "0".repeat(64) };
+      expect((await new ChatApp(`${ISSUER}/s/${id}`, door()).begin()).status).toBe(404);
+      expect(await door().exists(id)).toBe(false);
+      await expect(door().send(id, auth, { id: ulid(), dedupe: "0".repeat(64), ciphertext: "AAAA" })).rejects.toThrow("not_found");
+      await expect(door().pairStart(id, { name: "x", host: "x", known: false, pagePk: "AAAA" })).rejects.toThrow("not_found");
+    }
+    expect(await count()).toBe(before);
   }, 30_000);
 });

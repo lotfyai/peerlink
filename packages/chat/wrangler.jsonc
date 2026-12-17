@@ -19,6 +19,6 @@
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
   // The relay's entrypoint for this Worker. No public route leads there.
   "services": [{ "binding": "RELAY", "service": "peerlink-relay", "entrypoint": "ChatDoor" }],
-  "ratelimits": [{ "name": "RL", "namespace_id": "1003", "simple": { "limit": 120, "period": 60 } }],
+  "ratelimits": [{ "name": "RL", "namespace_id": "1005", "simple": { "limit": 120, "period": 60 } }],
   "vars": { "ISSUER": "https://chat.peerlink-cli.com" }
 }

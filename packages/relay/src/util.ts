@@ -6,6 +6,8 @@ export interface Env {
   /** R2 bucket for encrypted files (store and forward). Absent: files are off on this relay. */
   FILES?: R2Bucket;
   OPERATOR_CODE?: string;
+  /** The address of the chat Worker (packages/chat). Empty: this relay has no MCP for chat apps. */
+  CHAT_URL?: string;
   LIMITS?: string;
   /** "off" turns off the Durable Object usage counters for /stats. */
   STATS?: string;

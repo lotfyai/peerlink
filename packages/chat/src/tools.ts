@@ -1,7 +1,7 @@
 // The three tools of a session's MCP. Their names and texts are for the model of the chat app: fixed, short, and with
 // one rule in each ("do not send it again", "tell the user").
-import { ulid } from "@peerlink/protocol";
-import { authOf, fingerprint, openAnswer, sealFor, type Env, type Props, type ReadResult, type SessionState } from "./door.ts";
+import { ulid, type McpPlain } from "@peerlink/protocol";
+import { authOf, fingerprint, openAnswer, proofOf, sealFor, type Env, type Props, type ReadResult, type SessionState } from "./door.ts";
 
 /** Chat apps cut a call that takes too long (one measured 60 seconds): the answer comes before that. */
 export const WAIT_MS = 45_000;
@@ -129,7 +129,7 @@ export async function callTool(env: Env, p: Props, name: string, args: Record<st
     if (new TextEncoder().encode(text).length > MAX_TEXT) return failed("The message is over 64 KB. Nothing was sent. Make it shorter.");
     const auth = await authOf(p);
     const id = ulid();
-    const plain = { t: "mcp", id, app: p.app, text, at: Date.now() };
+    const plain: McpPlain = { t: "mcp", id, app: p.app, text, at: Date.now(), proof: await proofOf(p, id, text) };
     const sent = await env.RELAY.send(p.door, auth, { id, dedupe: await fingerprint(p, text), ciphertext: await sealFor(await env.RELAY.boxPk(p.door, auth), JSON.stringify(plain)) });
     const r = await waitFor(env, p, sent.id, gone, ms);
     return r ? shown(p, r) : failed("The message is not there any more.");

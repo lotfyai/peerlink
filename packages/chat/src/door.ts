@@ -59,11 +59,16 @@ const hash = async (data: Uint8Array): Promise<string> => toHex(new Uint8Array(a
 
 export const authOf = async (p: Props): Promise<AppAuth> => ({ app: p.app, keyHash: await hash(fromB64(p.key)) });
 
-/** The same text from the same app, as a value that tells the relay nothing about the text. */
-export async function fingerprint(p: Props, text: string): Promise<string> {
+async function hmac(p: Props, text: string): Promise<string> {
   const k = await crypto.subtle.importKey("raw", fromB64(p.key) as Uint8Array<ArrayBuffer>, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return toHex(new Uint8Array(await crypto.subtle.sign("HMAC", k, utf8(text) as Uint8Array<ArrayBuffer>)));
 }
+
+/** The same text from the same app, as a value that tells the relay nothing about the text. */
+export const fingerprint = (p: Props, text: string): Promise<string> => hmac(p, `same\n${text}`);
+
+/** This app wrote this message (McpPlain.proof): the owner's helper checks it. */
+export const proofOf = (p: Props, id: string, text: string): Promise<string> => hmac(p, `${id}\n${text}`);
 
 /** A key pair for one open sign-in page. */
 export function pageKeys(): { pk: string; sk: string } {

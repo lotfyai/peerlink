@@ -51,4 +51,6 @@ export interface McpPlain {
   app: string;
   text: string;
   at: number;
+  /** HMAC-SHA256 (hex) of "<id>\n<text>" with the app's key: the relay has only the key's hash, so it can make no message. */
+  proof: string;
 }
