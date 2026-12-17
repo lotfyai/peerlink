@@ -102,13 +102,15 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
     await earlier.signal({ event: "SessionStart", source: "startup", session_id: "thread-123" });
     await yes(earlier, "share with ali");
     await earlier.close();
-    const codexSession = await session(sara, "codex-proj", env);
+    // The message comes while Codex is closed, and waits at the server.
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/codex-proj-codex"));
     await aliApp.userSays();
     const r = await yes(aliApp, "message sara/codex-proj-codex: hello codex");
-    // Codex did not say yet which conversation this window has: nobody reaches it, and the message waits at the server.
     expect(r.data.status, r.text).toBe("queued");
     await until(() => cmd(aliApp, "status").then((x) => String(x.data.say)), (s) => s.includes("Waiting for the session to open."));
+    // A Codex window opens there. Codex did not say yet which conversation it has: the message does not go in.
+    const codexSession = await session(sara, "codex-proj", env);
+    await new Promise((done) => setTimeout(done, 1500));
     expect(await fs.readFile(fakeCodexLog, "utf8").catch(() => "")).toBe("");
     // The user's first prompt in that Codex session: its hooks name the thread; now the line is queued there.
     await codexSession.signal({ event: "UserPromptSubmit", session_id: "thread-123", user_typed: true, msg_ids: [] });
