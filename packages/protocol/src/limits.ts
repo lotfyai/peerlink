@@ -5,6 +5,8 @@ export interface Limits {
   hookPerMinute: number;
   hookDisableAfterMinutes: number;
   envelopeTtlMs: number;
+  /** An open session confirms a message in some hundredths of a second (its helper saved it). After this time the relay stores the message. */
+  confirmMs: number;
   maxPendingRequests: number;
   maxRequestsPerSender: number;
   maxHookBodyBytes: number;
@@ -109,6 +111,7 @@ export const DEFAULT_LIMITS: Limits = {
   hookPerMinute: 60,
   hookDisableAfterMinutes: 10,
   envelopeTtlMs: 7 * 24 * 3600 * 1000,
+  confirmMs: 3000,
   maxPendingRequests: 100,
   maxRequestsPerSender: 1,
   maxHookBodyBytes: 1024 * 1024,

@@ -1,3 +1,4 @@
+import type { Attachment } from "../src/mailbox.ts";
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
@@ -39,15 +40,22 @@ async function sendTo(ac: Conn, a: C, b: C, text: string, session: string | null
   return r.data as { status: string; id: string };
 }
 
+/** What the connections of this code remember. */
+const attached = (code: string) => runInDurableObject(env.MAILBOX.getByName(code), (_i, s) => s.getWebSockets().map((w) => w.deserializeAttachment() as Attachment).filter((x) => x.state === "ok"));
+const checkNow = (code: string) =>
+  runInDurableObject(env.MAILBOX.getByName(code), (_i, s) => {
+    for (const w of s.getWebSockets()) {
+      const x = w.deserializeAttachment() as Attachment;
+      if (x.check) w.serializeAttachment({ ...x, check: { ...x.check, at: Date.now() - 1 } });
+    }
+  });
+
 describe("receipts", () => {
   it("receipts go end to end, encrypted, to the sender's session; the relay keeps only transport facts and never wakes the sender", async () => {
     const { a, b, ac, bc } = await setup();
+    bc.auto = true;
     const r = await sendTo(ac, a, b, "do the thing", "worker");
     expect(r.status).toBe("delivered");
-    expect(await alarmAt(b.code)).not.toBeNull(); // 10 s delivery check pending
-    const f = await bc.next((x) => x.t === "env");
-    bc.ws.send(JSON.stringify({ t: "ack", seqs: [f.seq] }));
-    await sleep(50);
     // Delivered messages are watched while the session works; an idle session ends the watch.
     expect(await alarmAt(b.code)).not.toBeNull();
     for (const state of ["delivered", "started", "done"]) {
@@ -63,9 +71,8 @@ describe("receipts", () => {
       got.push(inner.state);
     }
     expect(got).toEqual(["delivered", "started", "done"]);
-    // The relay keeps no receipt state of its own beyond "delivered" (the helper's ack).
-    const [row] = await sql<{ state: string; started_at: number | null; done_at: number | null }>(b.code, "SELECT state, started_at, done_at FROM receipts WHERE id = ?", r.id);
-    expect(row).toMatchObject({ state: "delivered", started_at: null, done_at: null });
+    // The relay stored nothing of a message that an open session confirmed.
+    expect(await sql(b.code, "SELECT * FROM envelopes")).toEqual([]);
     expect(await ac.req("get_receipts", { code: b.code, ids: [r.id] })).toMatchObject({ ok: false, error: "bad_request" });
     expect(ac.frames.filter(isSys)).toHaveLength(0);
     // A code that is not a contact cannot send receipts to us.
@@ -75,13 +82,11 @@ describe("receipts", () => {
     await cc.req("send", { env: receiptEnvelope(c, a, r.id, "done") });
     await sleep(200);
     expect(ac.frames.filter((x) => x.t === "env")).toHaveLength(0);
-    // Idle: the work-in-progress watch ends at its next check.
+    // Idle: the work-in-progress watch ends at once, and no alarm waits.
     bc.ws.send(JSON.stringify({ t: "status", status: "idle", since: Date.now() }));
     await sleep(50);
-    await sql(b.code, "UPDATE sessions SET wip_next = ?", Date.now() - 1);
-    await runDurableObjectAlarm(env.MAILBOX.getByName(b.code));
-    const [w] = await sql<{ wip_next: number | null }>(b.code, "SELECT wip_next FROM sessions WHERE name = 'worker'");
-    expect(w!.wip_next).toBeNull();
+    expect((await attached(b.code))[0]!.check).toBeUndefined();
+    expect(await alarmAt(b.code)).toBeNull();
     for (const x of [ac, bc, cc]) x.close();
   });
 });
@@ -102,7 +107,6 @@ describe("on-demand liveness", () => {
     // The notice names the message, so the sender's helper can tell which ones were not finished.
     expect(notice.data).toMatchObject({ session: "worker", pending: 1, ids: r.id });
     expect((await sql<{ n: number }>(b.code, "SELECT COUNT(*) AS n FROM envelopes"))[0]!.n).toBe(1);
-    expect((await sql<{ state: string }>(b.code, "SELECT state FROM receipts WHERE id = ?", r.id))[0]!.state).toBe("failed");
     // The helper comes back under the same name.
     const back = await connect(b, "worker");
     await back.next((x) => x.t === "env");
@@ -113,23 +117,20 @@ describe("on-demand liveness", () => {
 
   it("work in progress: the backoff probe finds a dead helper and tells the sender", async () => {
     const { a, b, ac, bc } = await setup();
-    const r = await sendTo(ac, a, b, "long job");
-    const f = await bc.next((x) => x.t === "env");
-    void r;
-    bc.ws.send(JSON.stringify({ t: "ack", seqs: [f.seq] }));
+    bc.auto = true;
+    await sendTo(ac, a, b, "long job");
     bc.ws.send(JSON.stringify({ t: "status", status: "busy", since: Date.now() }));
     await sleep(50);
-    const [row] = await sql<{ wip_next: number; wip_step: number }>(b.code, "SELECT wip_next, wip_step FROM sessions WHERE name = 'worker'");
-    expect(row!.wip_next - Date.now()).toBeGreaterThan(110_000); // first probe at 2 minutes
+    expect((await attached(b.code))[0]!.check!.at - Date.now()).toBeGreaterThan(110_000); // first probe at 2 minutes
     // First probe while alive: next one at 4 minutes.
-    await sql(b.code, "UPDATE sessions SET wip_next = ?", Date.now() - 1);
+    await checkNow(b.code);
     await runDurableObjectAlarm(env.MAILBOX.getByName(b.code));
-    const [row2] = await sql<{ wip_next: number; wip_step: number }>(b.code, "SELECT wip_next, wip_step FROM sessions WHERE name = 'worker'");
-    expect(row2!.wip_step).toBe(1);
-    expect(row2!.wip_next - Date.now()).toBeGreaterThan(230_000);
+    const next = (await attached(b.code))[0]!.check!;
+    expect(next.step).toBe(1);
+    expect(next.at - Date.now()).toBeGreaterThan(230_000);
     // Then the machine dies (SIGSTOP): the next probe fails.
     bc.frozen = true;
-    await sql(b.code, "UPDATE sessions SET wip_next = ?", Date.now() - 1);
+    await checkNow(b.code);
     await runDurableObjectAlarm(env.MAILBOX.getByName(b.code));
     const notice = sys(await ac.next(isSys, 3000), a);
     expect(notice.event).toBe("peer_lost");

@@ -115,10 +115,13 @@ describe("H3: one signed-up code cannot use up the relay", () => {
     expect(String((await ac.req("block", { code: newClient().code })).message)).toContain("today");
     expect((await ac.req("whoami")).ok).toBe(true);
     // Over a signed request too, and also after the object left memory.
-    await sleep(5500);
-    expect(await inside(a.code, (_i, sql) => sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'day'").toArray()[0]?.v ?? "")).toContain('"ops"');
-    expect((await signedPost(a, "/op", { op: "allow", args: { code: b.code } })).status).toBe(429);
+    const asleep = () => inside(a.code, (i) => void ((i as unknown as { day: null }).day = null));
+    await asleep(); // (the connection remembers the counts)
+    expect((await ac.req("block", { code: newClient().code })).error).toBe("rate_limited");
     ac.close();
+    await sleep(100);
+    await asleep(); // (no connection: they are in a row)
+    expect((await signedPost(a, "/op", { op: "allow", args: { code: b.code } })).status).toBe(429);
     bc.close();
   });
 
@@ -349,6 +352,7 @@ describe("the state of a session that is not shared", () => {
     await oc.req("allow", { code: a.code });
     for (const [session, codes] of [["web", []], ["old", []], ["open", [a.code]]] as const) await oc.req("set_shares", { session, codes });
     const shared = await connect(owner, "open");
+    for (const x of [oc, shared]) x.auto = true;
     const ac = await connect(a, "x");
     const ask = async (session: string | null) => {
       const d = (await ac.req("send", { env: peerEnvelope(a, owner, "hi", session) })).data as { status: string; session: string | null; hidden?: boolean };

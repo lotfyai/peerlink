@@ -99,6 +99,8 @@ export class Conn {
   closed: { code: number; reason: string } | null = null;
   /** When true, the client ignores probes (simulates a frozen helper). */
   frozen = false;
+  /** Confirms each message at once, as the real helper does. */
+  auto = false;
   probesSeen = 0;
   private rid = 0;
   constructor(
@@ -116,6 +118,7 @@ export class Conn {
         return;
       }
       this.frames.push(f);
+      if (f.t === "env" && this.auto) this.ack([f.seq as number]);
     });
     ws.addEventListener("close", (ev) => {
       this.closed = { code: ev.code, reason: ev.reason };
@@ -164,7 +167,7 @@ export class Conn {
 export async function connect(
   c: Client,
   session: string,
-  opts: { lastSeq?: number; badSig?: boolean; instance?: string; origin?: string; folder?: string; machine?: string; ip?: string; pass?: string } = {},
+  opts: { lastSeq?: number; badSig?: boolean; instance?: string; origin?: string; folder?: string; machine?: string; ip?: string; pass?: string; auto?: boolean } = {},
 ): Promise<Conn> {
   const instance = opts.instance ?? newInstance();
   const q = new URLSearchParams({ code: c.code, session, instance, folder: opts.folder ?? session, machine: opts.machine ?? "test-mac" });
@@ -173,6 +176,7 @@ export async function connect(
   if (!ws) throw new Error(`no websocket: ${res.status} ${await res.text()}`);
   ws.accept();
   const conn = new Conn(ws, c, session, instance);
+  conn.auto = opts.auto ?? false;
   const ch = await conn.next((f) => f.t === "challenge");
   const msg = wsAuthMessage(opts.origin ?? ORIGIN, c.code, `${session}~${instance}`, ch.nonce as string);
   const s = opts.badSig ? toB64(randomBytes(64)) : sig(c, msg);

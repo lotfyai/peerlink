@@ -82,6 +82,12 @@ export interface Attachment {
   status_since?: number;
   /** The helper said goodbye before closing: a normal session end. */
   bye?: boolean;
+  /** Messages that this session confirmed in the last hour: when it closes, their senders hear it. Here, so it costs no row. */
+  got?: Array<{ id: string; from: string; session: string | null; at: number }>;
+  /** Today's counts of this code (dayChanged). */
+  day?: { day: string; n: Partial<Record<DayKind, number>> };
+  /** The next check if a session that works on a message is still there. */
+  check?: { at: number; step: number };
   /** A login with many waiting messages: the last one that was pushed, until all of them are. */
   pushed?: number;
 }
@@ -117,6 +123,8 @@ export interface DeliverOpts {
   prefer?: string | null;
   /** Sender's session (for notices back to it). */
   fromSession?: string | null;
+  /** How long an open session has to confirm, when the sender must not learn that it is open. */
+  waitMs?: number;
   /** The networks the sender writes from, as daily hashes (for contact requests). */
   net?: string;
 }
@@ -192,9 +200,9 @@ const newestOf = <T extends { a: Attachment }>(m: T[]): T | null => [...m].sort(
 
 
 /** What one code may do in one UTC day (limits.ts): one row in this mailbox. */
-type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames";
+type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames" | "hooks";
 const DAY_WORDS: Record<DayKind, string> = {
-  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests",
+  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests", hooks: "webhook events",
 };
 
 /** Operations that only read: they cost no row and do not count for opsPerDay. (Messages, receipts and changed share lists have their own counts.) */
@@ -202,6 +210,9 @@ const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stat
 
 /** Cloudflare takes at most 100 values in one statement: long lists go in parts. */
 export const parts = <T>(list: T[], n = 90): T[][] => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
+
+/** See inSameTime. */
+const QUIET_MS = 250;
 
 /** What a login gets at once from a full mailbox. The rest follows when the helper confirmed this part: 2,000 long messages do not fit in this object's memory. */
 const PUSH_BYTES = 4_000_000;
@@ -234,7 +245,6 @@ export class MailboxBase extends DurableObject<Env> {
             const c = t.exec(q, ...args);
             if (c.rowsWritten) {
               this.written += c.rowsWritten;
-              if (this.dayNew) this.saveDay();
               this.count("rows_written", c.rowsWritten);
             }
             return c;
@@ -250,37 +260,41 @@ export class MailboxBase extends DurableObject<Env> {
     // them without waking this object, so no auto-response string is needed.
   }
 
+  /**
+   * "WITHOUT ROWID": a table with a text key is then one tree and not two, so a row costs one written row and not two, and an
+   * empty mailbox is smaller. (A mailbox from before keeps its tables; the same statements work on both.)
+   */
   protected migrate(): void {
     this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS envelopes (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, session TEXT, instance TEXT,
         from_code TEXT, from_session TEXT, ts INTEGER NOT NULL, pushed_at INTEGER, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, from_code TEXT NOT NULL, ts INTEGER NOT NULL, body TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS contacts (code TEXT PRIMARY KEY, state TEXT NOT NULL, ts INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS seen_sigs (h TEXT PRIMARY KEY, exp INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS sessions (name TEXT PRIMARY KEY, instance TEXT, machine TEXT, folder TEXT, last_seen INTEGER NOT NULL, state TEXT, since INTEGER, wip_next INTEGER, wip_step INTEGER);
-      CREATE TABLE IF NOT EXISTS invites (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS invites_used (hash TEXT PRIMARY KEY, code TEXT NOT NULL, payload TEXT NOT NULL, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS contacts (code TEXT PRIMARY KEY, state TEXT NOT NULL, ts INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS seen_sigs (h TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS sessions (name TEXT PRIMARY KEY, instance TEXT, machine TEXT, folder TEXT, last_seen INTEGER NOT NULL, state TEXT, since INTEGER, wip_next INTEGER, wip_step INTEGER) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS invites (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, payload TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS invites_used (hash TEXT PRIMARY KEY, code TEXT NOT NULL, payload TEXT NOT NULL, expires INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS hooks (
         name TEXT PRIMARY KEY, hash TEXT NOT NULL, prev_hash TEXT, prev_until INTEGER, session TEXT NOT NULL,
         signing TEXT NOT NULL, signing_secret TEXT, header TEXT, ts_header TEXT, instruction_sealed TEXT,
         allow_text INTEGER NOT NULL DEFAULT 0, extra_fields TEXT, secret_sealed TEXT NOT NULL,
-        enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, last_event INTEGER);
-      CREATE TABLE IF NOT EXISTS hook_dedupe (k TEXT PRIMARY KEY, exp INTEGER NOT NULL);
+        enabled INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, last_event INTEGER) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS hook_dedupe (k TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS files_out (
         id TEXT PRIMARY KEY, to_code TEXT NOT NULL, to_session TEXT NOT NULL, obj TEXT NOT NULL, upload_id TEXT NOT NULL,
         size INTEGER NOT NULL, parts TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL, from_session TEXT,
-        created INTEGER NOT NULL, expires INTEGER NOT NULL);
+        created INTEGER NOT NULL, expires INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS files_in (
         id TEXT PRIMARY KEY, from_code TEXT NOT NULL, session TEXT NOT NULL, obj TEXT NOT NULL, size INTEGER NOT NULL,
-        state TEXT NOT NULL, expires INTEGER NOT NULL);
+        state TEXT NOT NULL, expires INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS mcp_links (
         hash TEXT PRIMARY KEY, id TEXT NOT NULL, door TEXT NOT NULL, app TEXT NOT NULL, msg TEXT NOT NULL, dir TEXT NOT NULL, env TEXT NOT NULL,
-        obj TEXT NOT NULL, size INTEGER NOT NULL, state TEXT NOT NULL, tries INTEGER NOT NULL, until INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS file_tokens (h TEXT PRIMARY KEY, id TEXT NOT NULL, kind TEXT NOT NULL, exp INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS strangers (code TEXT PRIMARY KEY, net TEXT NOT NULL, ts INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0);
+        obj TEXT NOT NULL, size INTEGER NOT NULL, state TEXT NOT NULL, tries INTEGER NOT NULL, until INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS file_tokens (h TEXT PRIMARY KEY, id TEXT NOT NULL, kind TEXT NOT NULL, exp INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS strangers (code TEXT PRIMARY KEY, net TEXT NOT NULL, ts INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS mail_code (
         id INTEGER PRIMARY KEY, exact TEXT NOT NULL, base TEXT NOT NULL, hash TEXT NOT NULL, tries INTEGER NOT NULL,
         until INTEGER NOT NULL, sent INTEGER NOT NULL, old_enc TEXT);
@@ -330,33 +344,54 @@ export class MailboxBase extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- one code, one day
 
-  private day: { day: string; n: Partial<Record<DayKind, number>> } | null = null;
+  /** `to`: messages to each person today. */
+  private day: { day: string; n: Partial<Record<DayKind, number>>; to?: Record<string, number> } | null = null;
 
   /** Count `n` for today. An error with one sentence when the day is used up (then nothing is counted). */
   protected spend(kind: DayKind, n: number, max: number): void {
+    const day = this.today();
+    const used = day.n[kind] ?? 0;
+    if (used + n > max) throw new RelayError(429, "rate_limited", `you reached the most ${DAY_WORDS[kind]} for today (${max.toLocaleString("en-US")}). It starts again at 00:00 UTC`);
+    day.n[kind] = Math.max(0, used + n);
+    this.dayChanged();
+  }
+
+  private today(): NonNullable<MailboxBase["day"]> {
     const today = utcDay();
     if (this.day?.day !== today) {
-      const saved = JSON.parse(this.getMeta("day") ?? "null") as { day: string; n: Partial<Record<DayKind, number>> } | null;
+      const saved = JSON.parse(this.getMeta("day") ?? "null") as MailboxBase["day"];
       this.day = saved?.day === today ? saved : { day: today, n: {} };
+      // A connection remembers the newest counts while this object sleeps.
+      for (const { a } of this.sockets())
+        if (a.day?.day === today)
+          for (const [k, n] of Object.entries(a.day.n) as Array<[DayKind, number]>)
+            if (n > (this.day.n[k] ?? 0)) [this.day.n[k], this.dayNew] = [n, Math.max(this.dayNew, 1)];
     }
-    const used = this.day.n[kind] ?? 0;
-    if (used + n > max) throw new RelayError(429, "rate_limited", `you reached the most ${DAY_WORDS[kind]} for today (${max.toLocaleString("en-US")}). It starts again at 00:00 UTC`);
-    this.day.n[kind] = Math.max(0, used + n);
-    // Saved together with the next row that this object writes anyway (the sql proxy), and after 30 counts with no such row. So
-    // a question costs no row, and at most 29 counts are forgotten when this object leaves memory.
+    return this.day;
+  }
+
+  /**
+   * The counts are in memory, and after each event in the newest connection (Cloudflare keeps that while this object sleeps): no
+   * row. A row is written after 30 counts, when a session ends, and for a request without a connection. So a counter is never
+   * forgotten by waiting, and a stop of this object forgets at most 29 counts.
+   */
+  private dayChanged(): void {
     this.dayNew += 1;
-    if (this.dayNew >= 30) this.saveDay();
+    if (this.dayWaits) return;
+    this.dayWaits = true;
+    this.soon(() => {
+      this.dayWaits = false;
+      const s = this.open && this.dayNew < 30 ? newestOf(this.sockets()) : null;
+      if (s && this.day) s.ws.serializeAttachment({ ...s.a, day: { day: this.day.day, n: this.day.n } });
+      else this.saveDay();
+    });
   }
   private dayNew = 0;
-  private daySaves = false;
+  private dayWaits = false;
   private saveDay(): void {
-    if (this.daySaves) return;
-    this.daySaves = true;
-    this.soon(() => {
-      this.dayNew = 0;
-      if (this.open && this.day) this.setMeta("day", JSON.stringify(this.day));
-      this.daySaves = false;
-    });
+    if (!this.open || !this.day || !this.dayNew) return;
+    this.dayNew = 0;
+    this.setMeta("day", JSON.stringify(this.day));
   }
 
   /** Operator usage alerts (from the Directory). */
@@ -717,9 +752,11 @@ export class MailboxBase extends DurableObject<Env> {
 
   private onAck(ws: WebSocket, att: Attachment, f: Record<string, unknown>): void {
     if (!Array.isArray(f.seqs)) return;
-    const ids = f.seqs.filter((s): s is number => typeof s === "number" && Number.isInteger(s)).slice(0, 500);
+    const all = f.seqs.filter((s): s is number => typeof s === "number" && Number.isInteger(s)).slice(0, 500);
+    for (const s of all) this.onWay.get(s)?.(true);
+    const ids = all.map((s) => (s < 0 ? (this.storedLate.get(s) ?? 0) : s)).filter((s) => s > 0);
     if (ids.length === 0) return;
-    this.onAcked(att, ids, f);
+    this.onAcked(ws, att, ids);
     for (const some of parts(ids)) this.sql.exec(`DELETE FROM envelopes WHERE (session = ? OR session IS NULL) AND seq IN (${some.map(() => "?").join(",")})`, att.session, ...some);
     // The first part of a long waiting list is confirmed: now the next one.
     if (att.pushed !== undefined && !this.sql.exec("SELECT 1 FROM envelopes WHERE (session = ? OR session IS NULL) AND seq <= ? AND pushed_at IS NOT NULL LIMIT 1", att.session, att.pushed).toArray().length) this.pushPending(ws, att);
@@ -727,7 +764,7 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   /** Extension point (receipts). Runs before the acked rows are deleted. */
-  protected onAcked(_att: Attachment, _seqs: number[], _frame: Record<string, unknown>): void {}
+  protected onAcked(_ws: WebSocket, _att: Attachment, _seqs: number[]): void {}
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string, _wasClean: boolean): Promise<void> {
     // Reply to the Close frame unless the connection died without one (1006).
@@ -751,10 +788,14 @@ export class MailboxBase extends DurableObject<Env> {
   /** A live socket ended. */
   protected async sessionGone(ws: WebSocket, att: Attachment, code: number): Promise<void> {
     ws.serializeAttachment({ ...att, state: "auth", at: 0 });
+    for (const done of [...(this.waitingOn.get(ws) ?? [])]) done(false);
+    if (this.open) {
+      if (!this.day && att.day) [this.day, this.dayNew] = [att.day, 1];
+      this.saveDay();
+    }
     // This person left peerlink: nothing is stored any more.
     if (!this.open) return;
     const stillLive = this.sockets().some((s) => s.a.session === att.session && s.ws !== ws);
-    if (!stillLive) this.sql.exec("UPDATE sessions SET last_seen = ? WHERE name = ?", Date.now(), att.session);
     await this.onSessionClosed(att, code, stillLive);
   }
 
@@ -1126,8 +1167,8 @@ export class MailboxBase extends DurableObject<Env> {
         await this.env.FILES?.delete(obj).catch(() => {});
         await this.freeBytes(size);
       },
-      deliver: (env, session) => {
-        this.store(env, session, newestOf(this.sockets().filter((x) => x.a.session === session)));
+      deliver: async (env, session) => {
+        await this.put(env, session, newestOf(this.sockets().filter((x) => x.a.session === session)));
       },
       directory: {
         put: async (hash) => again(async () => addresses(this.env, hash).putMcp(hash, this.requireKeys().code)),
@@ -1333,8 +1374,8 @@ export class MailboxBase extends DurableObject<Env> {
         this.spend("bytes", bytes, this.limits.envelopeBytesPerDay / part);
         this.spend("messages", 1, this.limits.messagesPerDay / part);
       },
-      deliver: (env, session) => {
-        this.store(env, session, newestOf(this.sockets().filter((x) => x.a.session === session)));
+      deliver: async (env, session) => {
+        await this.put(env, session, newestOf(this.sockets().filter((x) => x.a.session === session)));
       },
       notify: (event, text, data, session) => this.notify(event, text, data, session),
       links: () => this.links,
@@ -1363,7 +1404,7 @@ export class MailboxBase extends DurableObject<Env> {
   mcpBoxPk(hash: string, a: AppAuth): string {
     return this.mcpRpc().boxPk(hash, a);
   }
-  mcpSend(hash: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): { id: string; repeated: boolean } {
+  async mcpSend(hash: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): Promise<{ id: string; repeated: boolean }> {
     return this.mcpRpc().send(hash, a, m);
   }
   mcpRead(hash: string, a: AppAuth, id: string | null): ReadResult | null {
@@ -1385,7 +1426,7 @@ export class MailboxBase extends DurableObject<Env> {
   async mcpFileStart(hash: string, size: number): Promise<{ obj: string }> {
     return this.linkRpc().start(hash, size);
   }
-  mcpFileStored(hash: string): { closed: boolean } {
+  mcpFileStored(hash: string): Promise<{ closed: boolean }> {
     return this.linkRpc().stored(hash);
   }
   async mcpFileBack(hash: string): Promise<void> {
@@ -1537,7 +1578,7 @@ export class MailboxBase extends DurableObject<Env> {
     const row = this.sql
       .exec<{
         name: string; hash: string; prev_hash: string | null; prev_until: number | null; session: string; signing: string; signing_secret: string | null;
-        header: string | null; ts_header: string | null; instruction_sealed: string | null; allow_text: number; extra_fields: string | null; enabled: number;
+        header: string | null; ts_header: string | null; instruction_sealed: string | null; allow_text: number; extra_fields: string | null; enabled: number; last_event: number | null;
       }>("SELECT * FROM hooks WHERE hash = ? OR (prev_hash = ? AND prev_until > ?)", hash, hash, now)
       .toArray()[0];
     if (!row) {
@@ -1590,8 +1631,7 @@ export class MailboxBase extends DurableObject<Env> {
     // closed session's events never stop messages from people.
     const minute = Math.floor(now / 60_000);
     if (this.hookTotal.minute !== minute) this.hookTotal = { minute, n: 0 };
-    const dayKey = `hook_events:${utcDay(now)}`;
-    const today = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", dayKey).toArray()[0]?.n ?? 0;
+    const today = this.today().n.hooks ?? 0;
     if (this.hookTotal.n >= this.limits.hookEventsPerMinuteTotal || today >= this.limits.hookEventsPerDay) {
       return { status: 429, body: { ok: false, error: "rate_limited" } };
     }
@@ -1599,7 +1639,7 @@ export class MailboxBase extends DurableObject<Env> {
     const half = this.limits.maxQueued / 2;
     if (queued >= this.limits.maxQueued || (queued >= half && this.queuedHooks() >= half)) return { status: 429, body: { ok: false, error: "rate_limited", message: "mailbox full" } };
     this.hookTotal.n += 1;
-    this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", dayKey, now + 2 * DAY_MS);
+    this.spend("hooks", 1, Infinity);
 
     // 60 per minute; auto-disable after 10 minutes above the limit.
     const r = this.hookRate.get(row.name) ?? { bucket: 0, count: 0, overSince: null, lastBucketOver: false };
@@ -1669,8 +1709,9 @@ export class MailboxBase extends DurableObject<Env> {
     const ct = await sealBox(utf8(JSON.stringify(plain)), fromB64(me.box_pk));
     const env: Envelope = { v: 1, id, kind: "hook", from: `hook:${row.name}`, to: me.code, session: row.session, hop: 0, ts: now, ciphertext: toB64(ct) };
     const m = this.sockets().filter((x) => x.a.session === row.session);
-    this.store(env, row.session, newestOf(m));
-    this.sql.exec("UPDATE hooks SET last_event = ? WHERE name = ?", now, row.name);
+    await this.put(env, row.session, newestOf(m));
+    // (The list shows minutes.)
+    if (now - (row.last_event ?? 0) >= 60_000) this.sql.exec("UPDATE hooks SET last_event = ? WHERE name = ?", now, row.name);
     // The sender must know: an event waits longer than its file.
     if (fileId && !m.length) return { status: 200, body: { ok: true, message: "the session is closed: the file waits 24 hours for it and is then deleted. Send it again if the session opens later", file_until: new Date(now + this.limits.fileTtlMs).toISOString() } };
     return { status: 200, body: { ok: true } };
@@ -1937,9 +1978,11 @@ export class MailboxBase extends DurableObject<Env> {
     const now = Date.now();
     this.sendTimes = this.sendTimes.filter((t) => now - t < 60_000);
     if (this.sendTimes.length >= this.limits.peerPerMinute) throw new RelayError(429, "rate_limited", `max ${this.limits.peerPerMinute} messages per minute`);
-    const k = `pair:${env.to}:${utcDay(now)}`;
-    const n = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", k).toArray()[0]?.n ?? 0;
-    if (n >= this.limits.peerPerDayPair) throw new RelayError(429, "rate_limited", `max ${this.limits.peerPerDayPair} messages per day to one code`);
+    const sentTo = (n: number) => {
+      const to = (this.today().to ??= {});
+      to[env.to] = Math.max(0, (to[env.to] ?? 0) + n);
+    };
+    if ((this.today().to?.[env.to] ?? 0) >= this.limits.peerPerDayPair) throw new RelayError(429, "rate_limited", `max ${this.limits.peerPerDayPair} messages per day to one code`);
     const reqKey = `req_out:${utcDay(now)}`;
     const reqOut = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", reqKey).toArray()[0]?.n ?? 0;
     const bytes = envelopeBytes(env);
@@ -1948,7 +1991,7 @@ export class MailboxBase extends DurableObject<Env> {
     // Reserve before the await: sends that run at the same time must not all pass the same check.
     const slot = now + Math.random();
     this.sendTimes.push(slot);
-    this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, now + 2 * 24 * 3600 * 1000);
+    sentTo(1);
     // A place for a new contact request, before the answer: but to a contact it will almost never be one (no rows for nothing).
     const countRequest = () => void this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", reqKey, now + 2 * 24 * 3600 * 1000);
     const known = env.to === me.code || this.contactState(env.to) === "allowed";
@@ -1956,7 +1999,7 @@ export class MailboxBase extends DurableObject<Env> {
     if (reserved) countRequest();
     const release = (requestToo: boolean) => {
       this.sendTimes = this.sendTimes.filter((t) => t !== slot);
-      this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", k);
+      sentTo(-1);
       this.spend("messages", -1, this.limits.messagesPerDay);
       this.spend("bytes", -bytes, this.limits.envelopeBytesPerDay);
       if (requestToo && reserved) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
@@ -2020,8 +2063,10 @@ export class MailboxBase extends DurableObject<Env> {
     const live = this.sockets();
     const name = env.session ? splitTarget(env.session).name : null;
     const sock = (name ? live.find((s) => s.a.session === name) : undefined) ?? live[0] ?? null;
-    this.store(env, sock ? sock.a.session : name, sock);
-    return quiet;
+    return this.inSameTime(async () => {
+      await this.put(env, sock ? sock.a.session : name, sock, null, null, QUIET_MS);
+      return quiet;
+    });
   }
 
   /** Extension point (presence, receipts). */
@@ -2038,16 +2083,28 @@ export class MailboxBase extends DurableObject<Env> {
     if (state === "blocked") {
       if (this.sql.exec("SELECT 1 FROM strangers WHERE code = ? AND blocked = 1", env.from).toArray().length)
         return env.session === CONTROL_SESSION ? { status: "request_sent", id: env.id, session: null } : this.storeRequest(env, opts, true);
-      return MailboxBase.unseen(env);
+      return env.session === CONTROL_SESSION ? MailboxBase.unseen(env) : this.inSameTime(async () => MailboxBase.unseen(env));
     }
     // A hidden notice (share, rename, access) from someone who is not a contact is no contact request.
     if (state === null && env.session === CONTROL_SESSION) return { status: "request_sent", id: env.id, session: null };
     if (state === null) return this.storeRequest(env, opts);
     if (this.queuedCount() >= this.limits.maxQueued) throw new RelayError(429, "rate_limited", "the recipient's mailbox is full");
-    const r = this.route(env, opts);
     // Not shared with the sender (an answer, a hidden notice, no session named): open or closed, the answer is the same.
-    if (env.from !== me.code && this.hiddenFrom(env.from, env.session)) return { ...MailboxBase.unseen(env), accepted: true };
-    return { ...r, accepted: true };
+    if (env.from !== me.code && this.hiddenFrom(env.from, env.session)) {
+      if (env.session === CONTROL_SESSION) await this.route(env, opts);
+      else await this.inSameTime(() => this.route(env, { ...opts, waitMs: QUIET_MS }));
+      return { ...MailboxBase.unseen(env), accepted: true };
+    }
+    return { ...(await this.route(env, opts)), accepted: true };
+  }
+
+  /**
+   * An answer that must not say if the session is open, and not by its speed either: an open session confirms in some hundredths
+   * of a second, a closed one at once. So this answer always takes the same time.
+   */
+  private async inSameTime<T>(f: () => Promise<T>): Promise<T> {
+    const [r] = await Promise.all([f(), new Promise((done) => setTimeout(done, QUIET_MS))]);
+    return r;
   }
 
   /** "It waits or it arrived": the sender does not learn which. */
@@ -2061,7 +2118,7 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   /** Pick the target session and store + push. */
-  protected route(env: Envelope, opts: DeliverOpts): DeliverResult {
+  protected async route(env: Envelope, opts: DeliverOpts): Promise<DeliverResult> {
     const live = this.sockets();
     const invisible = this.getMeta("share_status") === "off";
     const choicesResult = (): DeliverResult => ({
@@ -2071,12 +2128,12 @@ export class MailboxBase extends DurableObject<Env> {
       sessions: [...new Set(live.map((s) => s.a.session))].sort(),
       choices: this.sessionInfos().filter((s) => s.online),
     });
-    const choices = (): DeliverResult => {
+    const choices = async (): Promise<DeliverResult> => {
       // Invisible: no list of sessions goes back to the sender; the most recently active one gets it.
       if (invisible) {
         const cand = env.session !== null ? pick(env.session) : live;
         const best = [...cand].sort((x, y) => (y.a.status_since ?? y.a.at) - (x.a.status_since ?? x.a.at))[0]!;
-        return this.store(env, best.a.session, best, null, opts.fromSession);
+        return this.put(env, best.a.session, best, null, opts.fromSession, opts.waitMs);
       }
       return choicesResult();
     };
@@ -2094,29 +2151,29 @@ export class MailboxBase extends DurableObject<Env> {
       const m = pick(env.session);
       // The same session open twice: the newest connection takes it (no list goes back to the sender).
       if (m.length > 1) {
-        return this.store(env, name, newestOf(m), null, opts.fromSession);
+        return this.put(env, name, newestOf(m), null, opts.fromSession, opts.waitMs);
       }
-      if (m.length === 1) return this.store(env, name, m[0]!, null, opts.fromSession);
-      return this.store(env, name, null, instance, opts.fromSession);
+      if (m.length === 1) return this.put(env, name, m[0]!, null, opts.fromSession, opts.waitMs);
+      return this.put(env, name, null, instance, opts.fromSession, opts.waitMs);
     }
     // No session from another person: never a list back. The most recently active live session gets it
     // (the recipient's helper drops it unless that session is shared with the sender).
     if (env.from !== env.to && live.length) {
       const newest = [...live].sort((x, y) => (y.a.status_since ?? y.a.at) - (x.a.status_since ?? x.a.at))[0]!;
-      return this.store(env, newest.a.session, newest, null, opts.fromSession);
+      return this.put(env, newest.a.session, newest, null, opts.fromSession, opts.waitMs);
     }
     // "Any session": the sender's preference, then the single live session.
     if (opts.prefer) {
       const m = pick(opts.prefer);
-      if (m.length === 1) return this.store(env, m[0]!.a.session, m[0]!, null, opts.fromSession);
+      if (m.length === 1) return this.put(env, m[0]!.a.session, m[0]!, null, opts.fromSession, opts.waitMs);
     }
-    if (live.length === 1) return this.store(env, live[0]!.a.session, live[0]!, null, opts.fromSession);
+    if (live.length === 1) return this.put(env, live[0]!.a.session, live[0]!, null, opts.fromSession, opts.waitMs);
     if (live.length > 1) return choices();
     // Nobody online, and another person named no session (their key change): the first session that logs in gets it.
-    if (env.from !== env.to) return this.store(env, null, null, null, opts.fromSession);
+    if (env.from !== env.to) return this.put(env, null, null, null, opts.fromSession, opts.waitMs);
     // Nobody online: queue for the most recently active session.
     const recent = this.sql.exec<{ name: string }>("SELECT name FROM sessions ORDER BY last_seen DESC LIMIT 1").toArray()[0]?.name ?? null;
-    return this.store(env, recent, null, null, opts.fromSession);
+    return this.put(env, recent, null, null, opts.fromSession, opts.waitMs);
   }
 
   /** For whichever session of this person handles it: stored one time, pushed to every live session, gone with the first ack. */
@@ -2136,8 +2193,71 @@ export class MailboxBase extends DurableObject<Env> {
     return pushed ? { ...r, status: "delivered" } : r;
   }
 
-  /** Insert (once per id) and push if a live socket was chosen. */
-  protected store(env: Envelope, session: string | null, sock: { ws: WebSocket; a: Attachment } | null, instance: string | null = null, fromSession: string | null = null): DeliverResult {
+  // ---------------------------------------------------------------- to a session that is open now: no row at all
+  //
+  // The message goes to the session, and the sender hears "delivered" only when the helper confirmed it (it saved the message on
+  // its computer before that). Nothing is stored here. No confirmation in 3 seconds, or the connection ends: then it is stored as
+  // before, and only then the sender gets an answer. So when this object stops in the middle, the sender has no answer, sends the
+  // same message again (the same id, so it arrives one time), and nothing is lost.
+
+  /** Messages on their way to a session, by a number that only they have (negative: no row). */
+  private onWay = new Map<number, (confirmed: boolean) => void>();
+  private storedLate = new Map<number, number>();
+  private sameId = new Map<string, Promise<boolean>>();
+
+  private hand(env: Envelope, ws: WebSocket, seq: number, waitMs: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const done = (confirmed: boolean) => {
+        if (!this.onWay.delete(seq)) return;
+        clearTimeout(late);
+        this.waitingOn.get(ws)?.delete(done);
+        resolve(confirmed);
+      };
+      const late = setTimeout(() => done(false), waitMs);
+      this.onWay.set(seq, done);
+      const list = this.waitingOn.get(ws) ?? new Set();
+      this.waitingOn.set(ws, list.add(done));
+      try {
+        ws.send(`{"t":"env","seq":${seq},"live":1,"env":${JSON.stringify(env)}}`);
+      } catch {
+        done(false);
+      }
+    });
+  }
+  /** When a connection ends, nobody waits for its confirmations. */
+  private waitingOn = new WeakMap<WebSocket, Set<(confirmed: boolean) => void>>();
+
+  /** For one session: handed over when it is open, stored when it is not (or does not confirm). */
+  protected async put(env: Envelope, session: string | null, sock: { ws: WebSocket; a: Attachment } | null, instance: string | null = null, fromSession: string | null = null, waitMs = this.limits.confirmMs): Promise<DeliverResult> {
+    if (!sock) return this.store(env, session, null, instance, fromSession);
+    const target = sock.a.session;
+    const seq = -(1 + Math.floor(Math.random() * 2 ** 46));
+    // (The sender asks again while the first one is on its way.)
+    const twin = this.sameId.get(`${target} ${env.id}`);
+    const on = twin ?? this.hand(env, sock.ws, seq, Math.min(waitMs, this.limits.confirmMs));
+    if (!twin) this.sameId.set(`${target} ${env.id}`, on);
+    const confirmed = await on;
+    this.sameId.delete(`${target} ${env.id}`);
+    if (confirmed) {
+      if (!twin) this.onTaken(sock.ws, env, fromSession);
+      return { status: "delivered", id: env.id, session: target };
+    }
+    if (twin) return { status: "queued", id: env.id, session: target };
+    // The same session can be back on a new connection already: then it goes there.
+    const now = newestOf(this.sockets().filter((x) => x.a.session === target));
+    if (now && now.ws !== sock.ws) return this.store(env, target, now, null, fromSession);
+    const r = this.store(env, target, null, sock.a.instance, fromSession, now !== null);
+    const row = this.sql.exec<{ seq: number }>("SELECT seq FROM envelopes WHERE id = ? AND session IS ?", env.id, target).toArray()[0];
+    if (this.storedLate.size > 500) this.storedLate.clear();
+    if (row) this.storedLate.set(seq, row.seq);
+    return r;
+  }
+
+  /** Extension point (presence): this session has the message now. */
+  protected onTaken(_ws: WebSocket, _env: Envelope, _fromSession: string | null): void {}
+
+  /** Insert (once per id) and push if a live socket was chosen. `pushed`: the session has it already, and did not confirm it. */
+  protected store(env: Envelope, session: string | null, sock: { ws: WebSocket; a: Attachment } | null, instance: string | null = null, fromSession: string | null = null, pushed = false): DeliverResult {
     const body = JSON.stringify(env);
     const target = sock ? sock.a.session : session;
     const inst = sock ? sock.a.instance : instance;
@@ -2154,12 +2274,11 @@ export class MailboxBase extends DurableObject<Env> {
           env.kind === "peer" ? env.from : null,
           fromSession,
           now,
-          sock ? now : null,
+          sock || pushed ? now : null,
           body,
         )
         .one().seq;
     if (!dup) {
-      this.onStored(env, seq, target, fromSession);
       this.scheduleAlarm().catch((e) => console.error("alarm", e));
     }
     if (sock) {
@@ -2172,9 +2291,6 @@ export class MailboxBase extends DurableObject<Env> {
     }
     return { status: "queued", id: env.id, session: target };
   }
-
-  /** Extension point (receipts). */
-  protected onStored(_env: Envelope, _seq: number, _session: string | null, _fromSession: string | null): void {}
 
   protected pendingRequestCount(): number {
     return this.sql.exec<{ n: number }>("SELECT COUNT(DISTINCT from_code) AS n FROM requests").one().n;
@@ -2310,13 +2426,20 @@ export class MailboxBase extends DurableObject<Env> {
   protected async scheduleAlarm(): Promise<void> {
     const want = this.nextAlarm();
     if (this.alarmAt === undefined) this.alarmAt = await this.ctx.storage.getAlarm();
-    // Each setAlarm() and deleteAlarm() is billed as one row written, and almost every message asks for a check 10 s later that
-    // nobody needs any more then. So an alarm that is set already stays, also when it is earlier than necessary or for nothing:
-    // when it fires, it looks at what is there, and sets the next one.
-    if (want === null || (this.alarmAt !== null && this.alarmAt <= want + 500 && this.alarmAt > Date.now() - 60_000)) return;
-    await this.ctx.storage.setAlarm(want);
+    // (Rows are cheap beside requests: what is included in a month is 50 rows for each request. So an alarm that nobody needs any
+    // more is deleted, one row, and does not fire, one request.)
+    // The end of a message after 7 days is far away: that alarm stays, and one alarm serves all messages of a week.
+    const far = this.alarmAt !== null && this.alarmAt > Date.now() + 3600_000;
+    if (want === null) {
+      if (this.alarmAt === null || far) return;
+      await this.ctx.storage.deleteAlarm();
+      this.alarmAt = null;
+    } else {
+      if (this.alarmAt !== null && (Math.abs(want - this.alarmAt) <= 500 || (far && want > this.alarmAt))) return;
+      await this.ctx.storage.setAlarm(want);
+      this.alarmAt = want;
+    }
     this.count("rows_written", 1);
-    this.alarmAt = want;
   }
 
   override async alarm(): Promise<void> {

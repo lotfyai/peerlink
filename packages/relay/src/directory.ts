@@ -98,31 +98,38 @@ export class Directory extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.shard = ctx.id.name ?? "";
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS hooks (hash TEXT PRIMARY KEY, code TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS invites (hash TEXT PRIMARY KEY, code TEXT NOT NULL, expires INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, data TEXT NOT NULL, alerted INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS ip_codes (k TEXT PRIMARY KEY, n INTEGER NOT NULL, day TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS usernames (
-        name TEXT PRIMARY KEY, skel TEXT NOT NULL UNIQUE, rule INTEGER NOT NULL, code TEXT NOT NULL, state TEXT NOT NULL,
-        since INTEGER NOT NULL, changed INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS mcp (hash TEXT PRIMARY KEY, code TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS usernames_code ON usernames (code);
-      CREATE TABLE IF NOT EXISTS left_codes (code TEXT PRIMARY KEY, keys TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS emails (
-        exact TEXT PRIMARY KEY, base TEXT NOT NULL, person TEXT NOT NULL, key_version INTEGER NOT NULL,
-        state TEXT NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 0, prev TEXT);
-      CREATE INDEX IF NOT EXISTS emails_base ON emails (base);
-      CREATE INDEX IF NOT EXISTS emails_person ON emails (person);
-      CREATE INDEX IF NOT EXISTS emails_until ON emails (until);
-      CREATE TABLE IF NOT EXISTS mails_to (base TEXT NOT NULL, at INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS mails_to_base ON mails_to (base);
-      CREATE TABLE IF NOT EXISTS email_key (id INTEGER PRIMARY KEY, check_hash TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS own_names (code TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (code, name));
-      CREATE INDEX IF NOT EXISTS ip_codes_day ON ip_codes (day);
-      CREATE INDEX IF NOT EXISTS invites_expires ON invites (expires);
-      CREATE TABLE IF NOT EXISTS moved (epoch TEXT PRIMARY KEY, until INTEGER NOT NULL);
-    `);
+    // Only what this object is for: an object with all tables is 120 KB, and there are many.
+    const kind = this.shard.slice(0, 2);
+    const of = (...k: string[]) => k.includes(kind) || this.shard === GLOBAL;
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS moved (epoch TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID;`);
+    if (of("k-"))
+      this.sql.exec(`
+        CREATE TABLE IF NOT EXISTS hooks (hash TEXT PRIMARY KEY, code TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS mcp (hash TEXT PRIMARY KEY, code TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS invites (hash TEXT PRIMARY KEY, code TEXT NOT NULL, expires INTEGER NOT NULL) WITHOUT ROWID;`);
+    if (of("n-"))
+      this.sql.exec(`
+        CREATE TABLE IF NOT EXISTS usernames (
+          name TEXT PRIMARY KEY, skel TEXT NOT NULL UNIQUE, rule INTEGER NOT NULL, code TEXT NOT NULL, state TEXT NOT NULL,
+          since INTEGER NOT NULL, changed INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;`);
+    if (of("c-"))
+      this.sql.exec(`
+        CREATE TABLE IF NOT EXISTS own_names (code TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (code, name)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS left_codes (code TEXT PRIMARY KEY, keys TEXT NOT NULL) WITHOUT ROWID;`);
+    // (A day's counts: the first count of a new day deletes the old ones.)
+    if (of("i-", "st")) this.sql.exec(`CREATE TABLE IF NOT EXISTS ip_codes (k TEXT PRIMARY KEY, n INTEGER NOT NULL, day TEXT NOT NULL) WITHOUT ROWID;`);
+    if (of("st")) this.sql.exec(`CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, data TEXT NOT NULL, alerted INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;`);
+    if (this.shard === GLOBAL)
+      this.sql.exec(`
+        CREATE INDEX IF NOT EXISTS usernames_code ON usernames (code);
+        CREATE TABLE IF NOT EXISTS emails (
+          exact TEXT PRIMARY KEY, base TEXT NOT NULL, person TEXT NOT NULL, key_version INTEGER NOT NULL,
+          state TEXT NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 0, prev TEXT);
+        CREATE INDEX IF NOT EXISTS emails_base ON emails (base);
+        CREATE INDEX IF NOT EXISTS emails_person ON emails (person);
+        CREATE TABLE IF NOT EXISTS mails_to (base TEXT NOT NULL, at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS mails_to_base ON mails_to (base);
+        CREATE TABLE IF NOT EXISTS email_key (id INTEGER PRIMARY KEY, check_hash TEXT NOT NULL);`);
   }
 
   // ---------------------------------------------------------------- from one object to many, and the way back

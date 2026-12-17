@@ -54,7 +54,7 @@ export interface DoorHost {
   /** Count one message (its bytes) or one state in the totals of this code for today. Throws when the day is used up. */
   spend: (kind: "question" | "answer" | "state", bytes: number) => void;
   /** Give a sealed envelope to one session (it waits when the session is closed). */
-  deliver: (env: Envelope, session: string) => void;
+  deliver: (env: Envelope, session: string) => Promise<void>;
   /** A notice of the relay to one session, sealed. */
   notify: (event: string, text: string, data: Record<string, string | number | boolean | null>, session: string) => Promise<void>;
   directory: { put: (hash: string) => Promise<void>; del: (hash: string) => Promise<void> };
@@ -281,18 +281,26 @@ export class McpDoor {
   }
 
   /** A message of a chat app, sealed to the owner. The same text again gives the first message back. */
-  send(hash: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): { id: string; repeated: boolean } {
+  async send(hash: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): Promise<{ id: string; repeated: boolean }> {
     const d = this.authed(hash, a);
     this.purge();
     const now = Date.now();
     const id = arg(m.id, "id", ID);
     const same = this.sql.exec<{ id: string }>("SELECT id FROM mcp_msgs WHERE app = ? AND dedupe = ? AND at > ?", a.app, arg(m.dedupe, "dedupe", HASH), now - REPEAT_MS).toArray()[0];
-    if (same) return { id: same.id, repeated: true };
+    const first = same?.id ?? this.going.get(`${a.app} ${m.dedupe}`);
+    if (first) return { id: first, repeated: true };
     this.checkNew(a.app, m.ciphertext, now);
-    this.sql.exec("INSERT INTO mcp_msgs (id, door, app, dedupe, state, at) VALUES (?, ?, ?, ?, 'sent', ?)", id, hash, a.app, m.dedupe, now);
-    this.h.deliver({ v: 1, id, kind: "mcp", from: `mcp:${a.app}`, to: this.h.code(), session: d.session, hop: 0, ts: now, ciphertext: m.ciphertext }, d.session);
+    // "dedupe" is written when the session has the message (or it is stored): when this object stops before that, the app's next
+    // try with the same text is a new message, and not "sent already".
+    this.sql.exec("INSERT INTO mcp_msgs (id, door, app, state, at) VALUES (?, ?, ?, 'sent', ?)", id, hash, a.app, now);
+    this.going.set(`${a.app} ${m.dedupe}`, id);
+    await this.h.deliver({ v: 1, id, kind: "mcp", from: `mcp:${a.app}`, to: this.h.code(), session: d.session, hop: 0, ts: now, ciphertext: m.ciphertext }, d.session);
+    this.sql.exec("UPDATE mcp_msgs SET dedupe = ? WHERE id = ?", m.dedupe, id);
+    this.going.delete(`${a.app} ${m.dedupe}`);
     return { id, repeated: false };
   }
+  /** Messages on their way to the session at this moment: app and text -> id. */
+  private going = new Map<string, string>();
 
   /** A message that waits for its file. It goes to the session when the file came (file-links.ts). */
   async openFile(hash: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed: boolean }> {

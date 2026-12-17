@@ -95,6 +95,7 @@ describe("websocket auth", () => {
     await register(b);
     const one = await connect(b, "main", { instance: "aaaaaa", machine: "laptop", folder: "api" });
     const two = await connect(b, "main", { instance: "bbbbbb", machine: "desktop", folder: "web" });
+    two.auto = true;
     await one.req("allow", { code: a.code });
     const ac = await connect(a, "x");
     const r = await ac.req("send", { env: peerEnvelope(a, b, "hi", "main") });
@@ -129,7 +130,8 @@ describe("delivery", () => {
     expect((await bc.req("allow", { code: a.code })).ok).toBe(true);
     const ac = await connect(a, "main");
     const res = await ac.req("send", { env: peerEnvelope(a, b, "hi", "work") });
-    expect((res.data as { status: string; session: string }).status).toBe("delivered");
+    // (This one does not confirm it: the relay stores it, and says "queued".)
+    expect((res.data as { status: string; session: string }).status).toBe("queued");
     expect((res.data as { session: string }).session).toBe("work");
     const f = await bc.next((x) => x.t === "env");
     expect((f.env as { from: string }).from).toBe(a.code);
@@ -173,13 +175,14 @@ describe("delivery", () => {
     await ac.req("send", { env: peerEnvelope(a, b, "two") });
     const f1 = await bc.next((x) => x.t === "env");
     const f2 = await bc.next((x) => x.t === "env");
+    const id1 = (f1.env as { id: string }).id;
     bc.ack([f2.seq as number]); // "one" still waits in the helper; its last_seq already names "two"
     await sleep(30);
     bc.close();
     await sleep(30);
     const again = await connect(b, "work", { lastSeq: f2.seq as number });
     const r = await again.next((x) => x.t === "env");
-    expect(r.seq).toBe(f1.seq);
+    expect((r.env as { id: string }).id).toBe(id1);
     await sleep(50);
     expect(again.frames.filter((x) => x.t === "env")).toHaveLength(0);
     again.close();
@@ -293,6 +296,7 @@ describe("delivery", () => {
     const { a, b } = await pair();
     const b1 = await connect(b, "api");
     const b2 = await connect(b, "web");
+    b2.auto = true;
     await b1.req("allow", { code: a.code });
     const ac = await connect(a, "main");
     const res2 = await ac.req("send", { env: peerEnvelope(a, b, "to web", "web") });
@@ -434,7 +438,7 @@ describe("limits and spoofing", () => {
     await register(b);
     const day = new Date().toISOString().slice(0, 10);
     await runInDurableObject(env.MAILBOX.getByName(a.code), async (_i: Mailbox, state) => {
-      state.storage.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 300, ?)", `pair:${b.code}:${day}`, Date.now() + 1e9);
+      state.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('day', ?)", JSON.stringify({ day, n: {}, to: { [b.code]: 300 } }));
     });
     const ac = await connect(a, "main");
     expect((await ac.req("send", { env: peerEnvelope(a, b, "one more") })).error).toBe("rate_limited");

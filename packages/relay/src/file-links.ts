@@ -51,7 +51,7 @@ export interface LinkHost {
   drop: (id: string) => Promise<void>;
   /** Delete a stored file of the session for a chat, and free its space. */
   free: (obj: string, size: number) => Promise<void>;
-  deliver: (env: Envelope, session: string) => void;
+  deliver: (env: Envelope, session: string) => Promise<void>;
   code: () => string;
   closed: (session: string) => boolean;
   directory: { put: (hash: string) => Promise<void>; del: (hash: string) => Promise<void> };
@@ -110,15 +110,16 @@ export class FileLinks {
   }
 
   /** It is stored: the message goes to the session, and the link is used. */
-  stored(hash: string): { closed: boolean } {
+  async stored(hash: string): Promise<{ closed: boolean }> {
     const r = this.row(hash);
     const session = r ? this.h.sessionOf(r.door) : null;
     if (!r || r.state !== "busy" || !session) throw gone();
     const now = Date.now();
     this.h.ready(r.id);
-    this.h.sql.exec("UPDATE mcp_links SET state = 'used', env = '', until = ? WHERE hash = ?", now + this.h.limits.fileTtlMs, hash);
     this.h.sql.exec("UPDATE mcp_msgs SET state = 'sent', at = ? WHERE id = ? AND state = 'upload'", now, r.msg);
-    this.h.deliver({ v: 1, id: r.msg, kind: "mcp", from: `mcp:${r.app}`, to: this.h.code(), session, hop: 0, ts: now, ciphertext: r.env }, session);
+    // First the message, then the link is over: when this object stops between the two, the same link works again (the message has one id).
+    await this.h.deliver({ v: 1, id: r.msg, kind: "mcp", from: `mcp:${r.app}`, to: this.h.code(), session, hop: 0, ts: now, ciphertext: r.env }, session);
+    this.h.sql.exec("UPDATE mcp_links SET state = 'used', env = '', until = ? WHERE hash = ?", now + this.h.limits.fileTtlMs, hash);
     return { closed: this.h.closed(session) };
   }
 

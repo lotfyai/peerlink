@@ -433,8 +433,9 @@ describe("public hooks", () => {
     const fc = await connect(friend, "main");
     expect((await fc.req("send", { env: peerEnvelope(friend, c, "hi", "ci") })).data).toMatchObject({ status: "queued" });
     await runInDurableObject(env.MAILBOX.getByName(c.code), async (inst: Mailbox, state) => {
-      const row = state.storage.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k LIKE 'hook_events:%'").one();
-      expect(row.n).toBe(3);
+      // (No session is open: saved at once.)
+      const saved = JSON.parse(state.storage.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'day'").one().v) as { n: { hooks: number } };
+      expect(saved.n.hooks).toBe(3);
       state.storage.sql.exec("DELETE FROM envelopes");
       const i = inst as unknown as { limits: Record<string, number> };
       i.limits = { ...i.limits, hookEventsPerDay: 3 };

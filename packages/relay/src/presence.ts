@@ -21,6 +21,8 @@ const STATUS_PER_MINUTE = 30;
 const RECENT_MS = 3600_000;
 /** Share lists kept for one person: more sessions than anybody has; the oldest go first. */
 const MAX_SHARE_LISTS = 500;
+/** Messages of the last hour that a connection remembers (its place for such data is small). */
+const MAX_GOT = 12;
 /** Work-in-progress probes: 2, 4, 8, 16 minutes, then every 30 minutes. */
 const WIP_BACKOFF_MIN = [2, 4, 8, 16, 30];
 
@@ -44,31 +46,14 @@ export class Mailbox extends MailboxBase {
 
   protected override migrate(): void {
     super.migrate();
+    // (Before, each message had a row in "receipts". A waiting message is a row in "envelopes"; what a session has is in its connection.)
     this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS receipts (
-        id TEXT PRIMARY KEY, from_code TEXT NOT NULL, from_session TEXT, session TEXT, state TEXT NOT NULL,
-        accepted_at INTEGER, delivered_at INTEGER, started_at INTEGER, done_at INTEGER, failed_at INTEGER,
-        sig_delivered TEXT, sig_started TEXT, sig_done TEXT, told TEXT, perm_told INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS shares (session TEXT PRIMARY KEY, codes TEXT NOT NULL, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS shares (session TEXT PRIMARY KEY, codes TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+      DROP TABLE IF EXISTS receipts;
     `);
   }
 
-
   // ---------------------------------------------------------------- receipts
-
-  /** A peer envelope from another code was stored: receipt "accepted". */
-  protected override onStored(env: Envelope, _seq: number, session: string | null, fromSession: string | null): void {
-    const me = this.keys();
-    if (env.kind !== "peer" || !me || env.from === me.code) return;
-    this.sql.exec(
-      "INSERT OR IGNORE INTO receipts (id, from_code, from_session, session, state, accepted_at) VALUES (?, ?, ?, ?, 'accepted', ?)",
-      env.id,
-      env.from,
-      fromSession,
-      session,
-      Date.now(),
-    );
-  }
 
   /** Envelopes pushed again on reconnect start a new 10 s delivery check. */
   protected override afterPush(seqs: number[], at: number): void {
@@ -82,41 +67,42 @@ export class Mailbox extends MailboxBase {
    * helper; this relay sees only that they exist. While a session is busy with delivered messages,
    * backoff probes watch it, so a machine that stops is noticed.
    */
-  protected override onAcked(att: Attachment, seqs: number[], _frame: Record<string, unknown>): void {
+  protected override onAcked(ws: WebSocket, att: Attachment, seqs: number[]): void {
     const rows = parts(seqs).flatMap((some) =>
-      this.sql.exec<{ id: string }>(`SELECT id FROM envelopes WHERE session = ? AND from_code IS NOT NULL AND seq IN (${some.map(() => "?").join(",")})`, att.session, ...some).toArray(),
+      this.sql.exec<{ id: string; from_code: string; from_session: string | null }>(`SELECT id, from_code, from_session FROM envelopes WHERE session = ? AND from_code IS NOT NULL AND seq IN (${some.map(() => "?").join(",")})`, att.session, ...some).toArray(),
     );
-    for (const { id } of rows) {
-      this.sql.exec(
-        "UPDATE receipts SET state = CASE WHEN state IN ('accepted','failed') THEN 'delivered' ELSE state END, delivered_at = COALESCE(delivered_at, ?), failed_at = NULL WHERE id = ?",
-        Date.now(),
-        id,
-      );
-    }
-    if (rows.length) this.sql.exec("UPDATE sessions SET wip_next = COALESCE(wip_next, ?), wip_step = COALESCE(wip_step, 0) WHERE name = ?", Date.now() + WIP_BACKOFF_MIN[0]! * 60_000, att.session);
+    this.has(ws, rows.map((r) => ({ id: r.id, from: r.from_code, session: r.from_session })));
+  }
+
+  protected override onTaken(ws: WebSocket, env: Envelope, fromSession: string | null): void {
+    if (env.kind === "peer") this.has(ws, [{ id: env.id, from: env.from, session: fromSession }]);
+  }
+
+  /** This session has these messages now. Kept in its connection (Cloudflare keeps that while this object sleeps), for one hour. */
+  private has(ws: WebSocket, list: Array<{ id: string; from: string; session: string | null }>): void {
+    const a = ws.deserializeAttachment() as Attachment | null;
+    const others = list.filter((x) => x.from !== this.keys()?.code);
+    if (!others.length || a?.state !== "ok") return;
+    const now = Date.now();
+    const got = [...(a.got ?? []).filter((x) => x.at > now - RECENT_MS), ...others.map((x) => ({ ...x, at: now }))].slice(-MAX_GOT);
+    ws.serializeAttachment({ ...a, got, check: a.check ?? { at: now + WIP_BACKOFF_MIN[0]! * 60_000, step: 0 } });
+    this.scheduleAlarm().catch((e) => console.error("alarm", e));
   }
 
   protected override async onFrame(ws: WebSocket, att: Attachment, f: Record<string, unknown>): Promise<void> {
     if (f.t === "status" && typeof f.status === "string" && STATUSES.has(f.status)) {
       const since = typeof f.since === "number" && Math.abs(Date.now() - f.since) < 3600_000 ? f.since : Date.now();
-      ws.serializeAttachment({ ...att, status: f.status, status_since: since });
+      const a = (ws.deserializeAttachment() as Attachment | null) ?? att;
+      // The turn is over: nobody has to look if this session is still there.
+      const over = f.status === "idle" && a.check !== undefined;
+      ws.serializeAttachment({ ...a, status: f.status, status_since: since, ...(over ? { check: undefined } : {}) });
+      if (over) await this.scheduleAlarm();
       return;
     }
     if (f.t === "bye") {
-      ws.serializeAttachment({ ...att, bye: true });
+      ws.serializeAttachment({ ...((ws.deserializeAttachment() as Attachment | null) ?? att), bye: true });
       return;
     }
-  }
-
-  /** Messages delivered to this session in the last hour (the relay cannot know whether they are done). */
-  private inProgress(session: string): Array<{ id: string; from_code: string; from_session: string | null }> {
-    return this.sql
-      .exec<{ id: string; from_code: string; from_session: string | null }>(
-        "SELECT id, from_code, from_session FROM receipts WHERE session = ? AND state = 'delivered' AND delivered_at > ?",
-        session,
-        Date.now() - RECENT_MS,
-      )
-      .toArray();
   }
 
   /** Shared with the sender: they see if it is open. Every other session: not. (No list from an older peerlink: as before.) */
@@ -154,19 +140,13 @@ export class Mailbox extends MailboxBase {
 
   // ---------------------------------------------------------------- sessions come and go
 
-  protected override async onSessionOnline(_ws: WebSocket, att: Attachment): Promise<void> {
-    // Back online: no notice (the sender sees "delivered" in the message's timeline, from the
-    // encrypted receipt). Messages told "closed" or "lost" may be told again if it happens again.
-    this.sql.exec("UPDATE receipts SET told = NULL WHERE session = ? AND told IS NOT NULL", att.session);
-  }
-
   protected override async onSessionClosed(att: Attachment, _code: number, stillLive: boolean): Promise<void> {
     if (stillLive) return;
     const state = att.bye ? "closed" : "lost";
-    this.sql.exec("UPDATE sessions SET state = ?, since = ?, wip_next = NULL, wip_step = NULL WHERE name = ?", state, Date.now(), att.session);
+    this.sql.exec("UPDATE sessions SET state = ?, since = ?, last_seen = ? WHERE name = ?", state, Date.now(), Date.now(), att.session);
     // Recently delivered messages count too: the relay cannot see whether they were done (that is
     // in the encrypted receipts); the sender's helper keeps quiet about the ones that were.
-    await this.tellSenders(att.session, state, true);
+    await this.tellSenders(att.session, state, (att.got ?? []).filter((x) => x.at > Date.now() - RECENT_MS));
   }
 
   /**
@@ -174,23 +154,16 @@ export class Mailbox extends MailboxBase {
    * message ids. The sender's helper knows from the encrypted receipts which ones were done; only
    * an unfinished one starts a turn on the sender's side.
    */
-  private async tellSenders(session: string, state: "closed" | "lost", withDelivered: boolean): Promise<void> {
+  private async tellSenders(session: string, state: "closed" | "lost", got: NonNullable<Attachment["got"]>): Promise<void> {
     if (this.invisible()) return;
-    const pending = `(state IN ('accepted','failed')${withDelivered ? " OR (state = 'delivered' AND delivered_at > ?)" : ""})`;
-    const args = withDelivered ? [Date.now() - RECENT_MS] : [];
     const shares = this.sharesOf(session);
-    const rows = this.sql
-      .exec<{ id: string; from_code: string; from_session: string | null }>(
-        `SELECT id, from_code, from_session FROM receipts WHERE session = ? AND ${pending} AND (told IS NULL OR told != ?) ORDER BY accepted_at`,
-        session,
-        ...args,
-        state,
-      )
-      .toArray()
+    const rows = [
+      ...got.map((x) => ({ id: x.id, from_code: x.from, from_session: x.session })),
+      ...this.sql.exec<{ id: string; from_code: string; from_session: string | null }>("SELECT id, from_code, from_session FROM envelopes WHERE session = ? AND from_code IS NOT NULL ORDER BY seq", session),
+    ]
       // Not shared with that person any more: they do not learn when the session closes.
       .filter((r) => r.from_code === this.keys()?.code || shares === null || shares.includes(r.from_code));
     if (!rows.length) return;
-    this.sql.exec(`UPDATE receipts SET told = ? WHERE session = ? AND ${pending}`, state, session, ...args);
     const groups = new Map<string, { from_code: string; from_session: string | null; ids: string[] }>();
     for (const r of rows) {
       const k = `${r.from_code}|${r.from_session ?? ""}`;
@@ -258,8 +231,7 @@ export class Mailbox extends MailboxBase {
     const times: number[] = [];
     const ack = this.sql.exec<{ t: number | null }>("SELECT MIN(pushed_at) AS t FROM envelopes WHERE pushed_at IS NOT NULL").one().t;
     if (ack !== null) times.push(ack + ACK_CHECK_MS);
-    const wip = this.sql.exec<{ t: number | null }>("SELECT MIN(wip_next) AS t FROM sessions WHERE wip_next IS NOT NULL").one().t;
-    if (wip !== null) times.push(wip);
+    for (const s of this.sockets()) if (s.a.check) times.push(s.a.check.at);
     return times.length ? Math.min(...times) : null;
   }
 
@@ -267,7 +239,6 @@ export class Mailbox extends MailboxBase {
     super.purgeExpired();
     // A session that the relay forgot (30 days without a login): its share list goes too. The helper says it again at a login.
     this.sql.exec("DELETE FROM shares WHERE at < ? AND session NOT IN (SELECT name FROM sessions)", Date.now() - 30 * 24 * 3600_000);
-    this.sql.exec("DELETE FROM receipts WHERE accepted_at < ?", Date.now() - this.limits.envelopeTtlMs);
   }
 
   /** An undelivered peer envelope expires: its sender learns it. */
@@ -279,7 +250,6 @@ export class Mailbox extends MailboxBase {
       )
       .toArray();
     for (const r of rows) {
-      this.sql.exec("UPDATE receipts SET state = 'failed', failed_at = ? WHERE id = ?", Date.now(), r.id);
       void this.notifySender(r.from_code!, r.from_session, "message_expired", `A message to session ${r.session ?? "(any)"} expired undelivered after 7 days.`, {
         session: r.session ?? "",
         msg_id: r.id,
@@ -317,29 +287,27 @@ export class Mailbox extends MailboxBase {
         const a = ws.deserializeAttachment() as Attachment | null;
         if (alive && a?.state === "ok" && a.pushed !== undefined) this.pushPending(ws, a);
         if (alive) return;
-        // Queued messages stay queued; their receipts say "failed" until the session comes back.
-        const ids = parts(g.seqs).flatMap((some) => this.sql.exec<{ id: string }>(`SELECT id FROM envelopes WHERE seq IN (${some.map(() => "?").join(",")})`, ...some).toArray());
-        for (const { id } of ids) this.sql.exec("UPDATE receipts SET state = 'failed', failed_at = ? WHERE id = ? AND state = 'accepted'", now, id);
-        await this.markLost(ws, g.att);
+        // Queued messages stay queued.
+        await this.markLost(ws, (ws.deserializeAttachment() as Attachment | null) ?? g.att);
       }),
     );
 
     // 2. Work in progress: backoff probes.
-    const due = this.sql.exec<{ name: string; wip_step: number | null }>("SELECT name, wip_step FROM sessions WHERE wip_next IS NOT NULL AND wip_next <= ?", now + 200).toArray();
-    for (const d of due) {
-      const socks = this.sockets().filter((s) => s.a.session === d.name);
-      // Nothing delivered lately, nobody connected, or every instance is idle: no work to watch.
-      if (!this.inProgress(d.name).length || !socks.length || socks.every((s) => (s.ws.deserializeAttachment() as Attachment | null)?.status === "idle")) {
-        this.sql.exec("UPDATE sessions SET wip_next = NULL, wip_step = NULL WHERE name = ?", d.name);
+    for (const { ws, a } of this.sockets()) {
+      if (!a.check || a.check.at > now + 200) continue;
+      const still = (a.got ?? []).some((x) => x.at > now - RECENT_MS);
+      // Nothing came lately, or the session does nothing: no work to watch.
+      if (!still || a.status === "idle") {
+        ws.serializeAttachment({ ...a, check: undefined });
         continue;
       }
-      const results = await Promise.all(socks.map(async (s) => ({ s, ok: await this.probe(s.ws, PROBE_TIMEOUT_MS) })));
-      const dead = results.filter((r) => !r.ok);
-      for (const r of dead) await this.markLost(r.s.ws, r.s.a);
-      if (dead.length < results.length) {
-        const step = Math.min((d.wip_step ?? 0) + 1, WIP_BACKOFF_MIN.length - 1);
-        this.sql.exec("UPDATE sessions SET wip_step = ?, wip_next = ? WHERE name = ?", step, Date.now() + WIP_BACKOFF_MIN[step]! * 60_000, d.name);
+      if (!(await this.probe(ws, PROBE_TIMEOUT_MS))) {
+        await this.markLost(ws, (ws.deserializeAttachment() as Attachment | null) ?? a);
+        continue;
       }
+      const step = Math.min(a.check.step + 1, WIP_BACKOFF_MIN.length - 1);
+      const b = ws.deserializeAttachment() as Attachment | null;
+      if (b?.state === "ok" && b.check) ws.serializeAttachment({ ...b, check: { at: Date.now() + WIP_BACKOFF_MIN[step]! * 60_000, step } });
     }
   }
 
