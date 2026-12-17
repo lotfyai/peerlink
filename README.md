@@ -420,7 +420,7 @@ MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels p
 
 - *Claude Code X is too old for peerlink. Run: claude update*
 - *Your organization turns Claude Code channels off.* (advanced mode only: use the normal plugin monitor, which needs no channels)
-- *No OS credential store was found. Set PEERLINK_PASSPHRASE …* (headless Linux, containers; Codex passes `PEERLINK_PASSPHRASE` on to peerlink when it is set where you start Codex)
+- *This computer has no password store … export PEERLINK_PASSPHRASE …* (headless Linux, containers; Codex passes `PEERLINK_PASSPHRASE` on to peerlink when it is set where you start Codex)
 - *The Node.js that setup used is gone …* (a Node.js update or a version switch, for example with nvm): run `npx -y peerlink-cli setup` again.
 - A screen reader, or a terminal where the spinner does not work: set `PEERLINK_PLAIN=1` for plain lines.
 

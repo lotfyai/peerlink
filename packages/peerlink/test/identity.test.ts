@@ -55,7 +55,7 @@ describe("identity", () => {
   it("without an OS store and without a passphrase it stops with one clear sentence", async () => {
     const saved = process.env.PEERLINK_PASSPHRASE;
     delete process.env.PEERLINK_PASSPHRASE;
-    await expect(loadOrCreateIdentity()).rejects.toThrow("Set PEERLINK_PASSPHRASE");
+    await expect(loadOrCreateIdentity()).rejects.toThrow("export PEERLINK_PASSPHRASE");
     process.env.PEERLINK_PASSPHRASE = saved;
   });
 

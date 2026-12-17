@@ -17,3 +17,7 @@ export function isCodexHook(): boolean;
 export function codexAmongParents(ps: string, pid: number): number | null;
 /** The helpers of this session (normally one), found by the agent's process id. */
 export function findHelpers(sessionId?: string): Array<{ pid: number; sock: string; session?: string }>;
+/** One process: its parent and its command line (Linux: from /proc, without ps). Throws when it cannot be read. */
+export function processInfo(pid: number): { ppid: number; args: string };
+/** Did the user stop the last turn (Esc)? Read from the agent's own record of the session (its transcript file). */
+export function lastTurnStopped(file: unknown): boolean;

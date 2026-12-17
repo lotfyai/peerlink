@@ -368,6 +368,9 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
         if (disk) throw new SetupError(disk.message, disk.fix);
         const m = (e as Error).message;
         // These messages name their own fix.
+        // No password store: the reason, and then the one command to run.
+        const cut = m.indexOf(" Choose a long passphrase");
+        if (cut > 0) throw new SetupError(m.slice(0, cut), m.slice(cut + 1));
         throw new SetupError(m, /peerlink restore|PEERLINK_PASSPHRASE|npx -y/.test(m) ? "Then run setup again." : "Run setup again. If it fails again, run: peerlink doctor");
       }
     },

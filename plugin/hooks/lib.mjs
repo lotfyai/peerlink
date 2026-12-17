@@ -3,7 +3,7 @@
 // error; guard.mjs fails closed in a guarded turn (see guard.mjs).
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -51,7 +51,7 @@ export const claudePid = () => {
     let found = null;
     if (process.platform !== "win32") {
       try {
-        found = codexAmongParents(execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8", timeout: 1500, maxBuffer: 8 << 20 }), process.ppid);
+        found = codexAmongParents(processList(), process.ppid);
       } catch {
         /* no ps: the parent below */
       }
@@ -347,12 +347,92 @@ export function userTyped(prompt) {
     .trim().length > 0;
 }
 
+/**
+ * One process: its parent and its command line. Linux: from /proc (small systems and containers have no ps).
+ * Throws when the process is gone or cannot be read.
+ */
+export function processInfo(pid) {
+  if (!Number.isInteger(pid) || pid < 1) throw new Error("no such process");
+  if (process.platform === "linux" && existsSync("/proc/self/stat")) {
+    const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0+$/, "").replace(/\0/g, " ");
+    return { ppid: statOf(pid).ppid, args };
+  }
+  const m = /^\s*(\d+)\s+([\s\S]*)$/.exec(execFileSync("ps", ["-ww", "-o", "ppid=,args=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 }));
+  if (!m) throw new Error("no such process");
+  return { ppid: Number(m[1]), args: m[2].trim() };
+}
+
+/** /proc/<pid>/stat: the name (it can hold spaces and brackets) and the parent. */
+function statOf(pid) {
+  const s = readFileSync(`/proc/${pid}/stat`, "utf8");
+  const end = s.lastIndexOf(")");
+  return { comm: s.slice(s.indexOf("(") + 1, end), ppid: Number(s.slice(end + 2).split(" ")[1]) };
+}
+
+/** All processes, one "pid ppid name" line each (as ps -A -o pid=,ppid=,comm=). */
+function processList() {
+  if (process.platform === "linux" && existsSync("/proc/self/stat")) {
+    const out = [];
+    for (const d of readdirSync("/proc")) {
+      if (!/^\d+$/.test(d)) continue;
+      try {
+        const { comm, ppid } = statOf(d);
+        out.push(`${d} ${ppid} ${comm}`);
+      } catch {
+        /* it ended */
+      }
+    }
+    return out.join("\n");
+  }
+  return execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8", timeout: 1500, maxBuffer: 8 << 20 });
+}
+
+/**
+ * Did the user stop the last turn (Esc)? Then no Stop hook came, and the helper still thinks that the turn runs.
+ * The agent's own record of the session says it: Claude Code writes "[Request interrupted by user]" as a whole
+ * entry, Codex a turn_aborted event. Anything else, or a record that cannot be read: false.
+ */
+export function lastTurnStopped(file) {
+  if (typeof file !== "string" || !file) return false;
+  let text = "";
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const size = fstatSync(fd).size;
+      const buf = Buffer.alloc(Math.min(size, 256 * 1024));
+      readSync(fd, buf, 0, buf.length, size - buf.length);
+      text = buf.toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+  for (const line of text.split("\n").reverse()) {
+    let j;
+    try {
+      j = JSON.parse(line);
+    } catch {
+      continue; // empty, or cut at the start
+    }
+    const codex = j?.payload?.type;
+    if (codex === "turn_aborted") return true;
+    if (codex === "task_complete" || codex === "agent_message" || codex === "function_call" || (codex === "message" && j.payload.role === "assistant")) return false;
+    if (j?.type === "assistant") return false;
+    if (j?.type !== "user") continue;
+    const c = j.message?.content;
+    const said = typeof c === "string" ? c : Array.isArray(c) && c.length === 1 && c[0]?.type === "text" ? c[0].text : "";
+    return /^\[Request interrupted by user( for tool use)?\]$/.test(String(said).trim());
+  }
+  return false;
+}
+
 /** Was Claude Code started with peerlink enabled as a channel? (reads its own command line) */
 export function launchedWithChannel() {
   const pid = claudePid();
   if (!pid || process.platform === "win32") return null;
   try {
-    const args = execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 500 });
+    const { args } = processInfo(pid);
     if (/--dangerously-load-development-channels\b[^-]*peerlink/.test(args)) return true;
     if (/--channels\b[^-]*peerlink/.test(args)) return true;
     return false;

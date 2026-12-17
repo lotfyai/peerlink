@@ -7,6 +7,7 @@
 // connection. The same holds for the other agents: `peerlink codex`, `peerlink opencode` and
 // `peerlink gemini` load peerlink for that run only. `uninstall` removes every file, the keychain item
 // and the identity at the server.
+import { processInfo } from "../../../plugin/hooks/lib.mjs";
 import { execFile } from "node:child_process";
 import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -521,8 +522,8 @@ export async function installApp(version: string): Promise<string> {
 async function appOfProcess(pid: number): Promise<string | "none" | null> {
   if (process.platform === "win32") return null;
   try {
-    const { stdout } = await run("ps", ["-ww", "-o", "args=", "-p", String(pid)], { timeout: 5000 });
-    if (!stdout.trim()) return null;
+    const stdout = processInfo(pid).args;
+    if (!stdout) return null;
     const base = `${appsDir()}${path.sep}`;
     const i = stdout.indexOf(base);
     if (i < 0) return "none";

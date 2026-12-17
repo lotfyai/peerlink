@@ -1,4 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
+import { processInfo } from "../../../plugin/hooks/lib.mjs";
 import { isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
@@ -1977,6 +1978,10 @@ export class SessionApp extends PeerApp {
 
   /** Outgoing records are written in order; receipt handling waits for them. */
   private outgoingWrites: Promise<void> = Promise.resolve();
+  /** The records of everything sent so far are saved (status reads them). */
+  sendsSaved(): Promise<void> {
+    return this.outgoingWrites.catch(() => {});
+  }
 
   override async handleEnvelope(seq: number, env: Envelope, last = false): Promise<number | null> {
     if (env.kind === "receipt") await this.outgoingWrites;
@@ -2098,10 +2103,10 @@ async function claudeArgs(ancestors: number[], found?: (pid: number) => void): P
   if (process.platform === "win32") return null;
   for (const pid of ancestors.slice(0, 6)) {
     try {
-      const { stdout } = await run("ps", ["-o", "args=", "-p", String(pid)], { timeout: 2000 });
-      if (/(^|\/)claude(\s|$)|claude-code|@anthropic-ai/.test(stdout)) {
+      const { args } = processInfo(pid);
+      if (/(^|\/)claude(\s|$)|claude-code|@anthropic-ai/.test(args)) {
         found?.(pid);
-        return stdout.trim();
+        return args;
       }
     } catch {
       /* ignore */

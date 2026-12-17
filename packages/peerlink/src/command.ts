@@ -595,6 +595,7 @@ const some = (names: string[]): string => `${names.slice(0, 20).join(", ")}${nam
 const inside = (dir: string, parent: string): boolean => dir.startsWith(`${parent.replace(/[\\/]+$/, "")}${path.sep}`);
 
 async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
+  await app.sendsSaved();
   const lines: string[] = [];
   const conn = app.connectionInfo();
   const st = await loadState();
@@ -659,6 +660,7 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
  * (from whom, state). Read-only: it reads only this computer's state file.
  */
 async function tasksReport(app: SessionApp): Promise<Record<string, unknown>> {
+  await app.sendsSaved();
   const st = await loadState();
   const contacts = await loadContacts();
   const nameOf = (code: string) => contacts.find((c) => c.code === code)?.name ?? code;

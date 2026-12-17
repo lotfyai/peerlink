@@ -9,6 +9,7 @@
 //
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
+import { processInfo } from "../../../plugin/hooks/lib.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
@@ -173,19 +174,17 @@ async function agentCommandLine(): Promise<string | null> {
   if (process.platform === "win32") return null;
   let pid = process.ppid;
   for (let i = 0; i < 6 && pid > 1; i++) {
-    let out: string;
+    let p: { ppid: number; args: string };
     try {
-      out = (await run("ps", ["-o", "ppid=,args=", "-p", String(pid)], { timeout: 2000 })).stdout.trim();
+      p = processInfo(pid);
     } catch {
       return null;
     }
-    const m = /^(\d+)\s+([\s\S]*)$/.exec(out);
-    if (!m) return null;
-    if (CLAUDE_PROC.test(m[2]!) || CODEX_PROC.test(m[2]!)) {
+    if (CLAUDE_PROC.test(p.args) || CODEX_PROC.test(p.args)) {
       agentPid = pid;
-      return m[2]!;
+      return p.args;
     }
-    pid = Number(m[1]);
+    pid = p.ppid;
   }
   return null;
 }

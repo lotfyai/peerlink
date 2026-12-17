@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 // Plugin hook: tell this session's peerlink helper what Claude is doing.
 // Usage (from hooks.json): node signal.mjs <SessionStart|UserPromptSubmit|Stop|Notification|SessionEnd>
-import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { channelTags, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, runDir, signal, userTyped, writeTaint } from "./lib.mjs";
+import { channelTags, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, writeTaint } from "./lib.mjs";
 
 /**
  * Stop the prompt with peerlink's answer. `done` (Claude Code): the input box is empty after it. Else the prompt is
@@ -42,7 +41,7 @@ function codexWithoutScreen() {
   const agent = claudePid();
   if (process.platform === "win32" || !agent || agent <= 1) return true;
   try {
-    const args = execFileSync("ps", ["-o", "args=", "-p", String(agent)], { encoding: "utf8", timeout: 2000 }).trim();
+    const { args } = processInfo(agent);
     return !args || /\s(exec|e)(\s|$)/.test(` ${args}`);
   } catch {
     return true;
@@ -92,6 +91,8 @@ async function main() {
       // "peerlink invite sara" works here too (the form for sessions where peerlink is not on yet):
       // the word peerlink makes it clear, so "peerlink add sara" is an invite with no question.
       // "/peerlink status" is the same command, typed as a slash command.
+      // The user stopped the last turn with Esc (no Stop hook comes then) and types: that turn is over.
+      if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
       const said = typeof input.prompt === "string" ? input.prompt.trim().replace(/^\/(?=peerlink\s)/i, "") : "";
       const prefixed = /^peerlink\s+(?=(?:invite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|level|yes|no)\b)/i;
       const typedPeerlink = prefixed.test(said);
