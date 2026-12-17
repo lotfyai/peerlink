@@ -197,6 +197,7 @@ describe("webhook turns: the owner's exact allowed commands", () => {
     prompt(ci.home, `<channel source="plugin:peerlink:peerlink" kind="hook" hook_name="ci" from_name="ci" msg_id="x1">a</channel><channel source="plugin:peerlink:peerlink" kind="peer" from_name="Eve" msg_id="x2">b</channel>`);
     expect(guard(ci.home, "Bash", { command: "npm test" })?.permissionDecision).toBe("deny");
     prompt(ci.home, "done");
+    hook(ci.home, "signal.mjs", { session_id: "s1" }, "Stop");
 
     // After a file edit in the event's turn, the allowed command stops: the edit could change what it runs.
     prompt(ci.home, `<channel source="plugin:peerlink:peerlink" kind="hook" hook_name="ci" from_name="ci" msg_id="x4">a</channel>`);
