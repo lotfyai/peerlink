@@ -254,7 +254,8 @@ describe("the server answers about a session only to the people it is shared wit
     // The next start of any session of this person tells the server.
     await session(ah, "shop", w1.pid);
     await until(raw, (s) => s === "unknown");
-    expect((JSON.parse(await fs.readFile(path.join(ah, "state.json"), "utf8")) as { shares_ended?: string[] }).shares_ended).toBeUndefined();
+    // (The server said yes; a moment later the session is off the list here too.)
+    await until(async () => (JSON.parse(await fs.readFile(path.join(ah, "state.json"), "utf8")) as { shares_ended?: string[] }).shares_ended, (x) => x === undefined);
   }, 60_000);
 
   it("an older server does not know share lists: nothing is shown, and it is asked one time for each login", async () => {
