@@ -269,10 +269,10 @@ async function main(): Promise<void> {
   if (!h) return;
 
   const pullInto = async (hookEventName: string, then: string, userTyped: boolean) => {
-    const r = await request(h, { event: "Pull", then, user_typed: userTyped, ...(typeof input.source === "string" ? { source: input.source } : {}) });
+    const r = await request(h, { event: "Pull", then, user_typed: userTyped, ...(userTyped ? { said: typeof input.prompt === "string" && input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true } : {}), ...(typeof input.source === "string" ? { source: input.source } : {}) });
     const events = (r?.events as Array<{ text: string; kind: string; from: string; code?: string | null; hook?: string | null; task?: boolean; allow?: string[] }>) ?? [];
     // Notices for the person ("Sara accepted your invite"): shown to the user, never to the model.
-    const notices = ((r?.notices as unknown[]) ?? []).filter((x): x is string => typeof x === "string").map((x) => `peerlink: ${x.slice(0, 200)}.`);
+    const notices = ((r?.notices as unknown[]) ?? []).filter((x): x is string => typeof x === "string").map((x) => (/^peerlink: /.test(x) ? x.slice(0, 600) : `peerlink: ${x.slice(0, 200)}.`));
     const peer = events.filter((e) => e.kind === "peer" || e.kind === "hook");
     if (peer.length) {
       // Only one webhook's events (and no earlier peer message in this turn): its allowed commands apply.
@@ -351,7 +351,7 @@ async function main(): Promise<void> {
       return;
     }
     case "AfterAgent":
-      await request(h, { event: "Stop" }, 500);
+      await request(h, { event: "Stop", last: typeof input.prompt_response === "string" ? input.prompt_response.slice(0, 100_000) : "" }, 500);
       return;
     case "Notification":
       if (input.notification_type === "ToolPermission") await request(h, { event: "Notification", notification_type: "permission_prompt" }, 500);

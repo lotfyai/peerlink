@@ -65,7 +65,11 @@ export class Peer {
       }
     }
     try {
-      return await this.callRaw(name, args);
+      const r = await this.callRaw(name, args);
+      // The agent called something that opens a session or changes rights: the user says yes.
+      if (!this.userTurns || r.data?.opens !== true) return r;
+      await this.userSays();
+      return await this.callRaw("confirm_send", { confirm_id: r.data.confirm_id });
     } finally {
       if (played) await this.signal({ event: "Stop" }).catch(() => null);
     }
@@ -110,8 +114,7 @@ export class Peer {
   }
 
   /** The signal a real prompt typed by the user produces (Claude Code's UserPromptSubmit hook). */
-  async userSays(): Promise<void> {
-    await new Promise((r) => setTimeout(r, 5));
+  async userSays(said = "yes"): Promise<void> {
     // The helper writes its registry file right after it starts: wait for it (at most 5 s).
     const file = path.join(this.home, "run", `h-${this.pid}.json`);
     for (let i = 0; i < 100; i++) {
@@ -121,7 +124,7 @@ export class Peer {
     const reg = JSON.parse(await fs.readFile(file, "utf8")) as { sock: string };
     await new Promise<void>((resolve, reject) => {
       const c = net.connect(reg.sock);
-      c.on("connect", () => c.write(`${JSON.stringify({ event: "UserPromptSubmit", user_typed: true, exact: true, msg_ids: [] })}\n`));
+      c.on("connect", () => c.write(`${JSON.stringify({ event: "UserPromptSubmit", user_typed: true, said, exact: true, msg_ids: [] })}\n`));
       c.on("data", () => {
         c.end();
         resolve();

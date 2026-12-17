@@ -285,10 +285,7 @@ export async function runForm(app: SessionApp, runCommand: RunCommand, form: { k
   if (r.status === "needs_confirmation" && typeof r.yes === "string") return `${String(r.change)}\nTo do it, type: peerlink ${r.yes}`;
   if (r.status === "needs_confirmation") {
     // The person typed the whole command with its text, so the command is the answer to the question.
-    // (A yes must come after the question: wait 2 ms so the times differ.)
-    await new Promise((res) => setTimeout(res, 2));
-    app.lastUserPromptAt = Date.now();
-    r = await app.answerOpenQuestion(true);
+    r = await app.answerOpenQuestion(true, true);
   }
   let say = typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : typeof r.note === "string" ? r.note : "Done.";
   // A choice (which of Sara's sessions): nothing was sent; a numbered list.

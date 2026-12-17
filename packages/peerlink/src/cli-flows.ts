@@ -409,8 +409,7 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
         process.stdout.write(`${String(r.say ?? "").replace(/\n*(Send it\?|Change it\?) \(yes or no\)\s*$/, "")}\n`);
         const yes = await confirm(r.change ? "Change it?" : "Send it?");
         // The person typed the answer here, after the question.
-        app.lastUserPromptAt = Date.now();
-        r = await app.answerOpenQuestion(yes);
+        r = await app.answerOpenQuestion(yes, true);
       }
       text = (await withNumbers(app, r, typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r))).say;
     } else if (kind === "status") text = String((await runCommand(app, "status")).say);

@@ -228,6 +228,14 @@ const later = (app: SessionApp, who: string): string => (app.noticeWaits ? `\npe
  * name is similar (Sara and Sarah). Words from the agent can hold its own spelling: then peerlink asks.
  */
 export async function runCommand(app: SessionApp, input: string, typed = false): Promise<Record<string, unknown>> {
+  const r = await run(app, input, typed, typed);
+  // The person typed it: they see this answer, so also the question in it.
+  if (typed) app.markShown(r.confirm_id);
+  return r;
+}
+
+/** `agreed`: the person typed it, or said yes to the question of rightsQuestion. */
+async function run(app: SessionApp, input: string, typed: boolean, agreed: boolean): Promise<Record<string, unknown>> {
   if (typed) input = await fromNumber(app, input);
   // "reply: yes" (the newest message, no name): the colon is no part of the word.
   const args = input.trim().replace(/^reply:/i, "reply :");
@@ -265,13 +273,13 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
   const sendsFile = first === "file" || first === "files-send" || (first === "send" && (/^(?:the\s+)?files?\s+to\s+\S/i.test(before) || /^\S+\s+(?:the\s+)?files?$/i.test(before)));
   if (sendsFile) app.assertUserTurn("sending a file");
   // The user's answer to peerlink's one open question ("Send it? (yes or no)"). confirm_send's checks apply.
-  if (/^(yes|y|ok|send it|yes please)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(true);
-  if (/^(no|n|cancel|don'?t)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(false);
+  if (/^(yes|y|ok|send it|yes please)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(true, typed);
+  if (/^(no|n|cancel|don'?t)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(false, typed);
   if (first === "confirm" && /^[A-Za-z0-9_-]{4,40}$/.test(rest1)) return app.confirmSend(rest1);
   // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
   // The raw rest: the text of a message or task keeps its line breaks, and a command keeps its spaces.
   // "peerlink add logging": the word peerlink makes it clear that this is an invite.
-  if (first === "peerlink" && words.length >= 2) return runCommand(app, rawRest.replace(/^add(?=\s+\S)/i, "invite"), typed);
+  if (first === "peerlink" && words.length >= 2) return run(app, rawRest.replace(/^add(?=\s+\S)/i, "invite"), typed, agreed);
   await app.freshLabel();
   if (first === "share" && /^with\s+/i.test(rest1)) rest1 = rest1.replace(/^with\s+/i, "");
   const person = first === "rename" ? /^(?:contact\s+)?(?!(?:this\s+)?session\b|this\b|to\b)(.+?)\s+to\s+(.+)$/i.exec(rest1) : null;
@@ -285,6 +293,12 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
     rest1 = rest1.replace(/^(this\s+)?session\s+(to\s+)?/i, "").replace(/^to\s+/i, "");
   }
   if (first === "ask") rest1 = rest1.replace(/\s+for\s+access$/i, "");
+  // The agent called this. What opens something, or changes who may do what, waits for the person: a web page or a
+  // README can steer an agent in the person's own turn too.
+  if (!agreed && !app.typedCommand(args)) {
+    const q = await rightsQuestion(app, first, rest1, rawRest);
+    if (q) return app.needsYes(q.what, q.shows, () => run(app, input, typed, true));
+  }
   if (first === "add" || first === "invite" || first === "connect") {
     if (!rest1) return invite(app);
     // "add logging" from the model is a coding task; "invite logging" is clear.
@@ -553,6 +567,71 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
   // "sara the build broke" can be a sentence to the agent: ask, and send nothing yet.
   return { ask: `Send "${rest}" to ${name}?`, contact_id: contactId, next: `If the user says yes, call the command tool with: message ${name}: <that text>` };
 }
+
+/**
+ * The question before the agent may do this, with exactly what opens for whom; null: it opens nothing (reading, sending
+ * in the person's words, everything that closes something), or the command itself asks (level, a new username).
+ */
+async function rightsQuestion(app: SessionApp, first: string, rest: string, rawRest: string): Promise<{ what: string; shows: string[] } | null> {
+  const here = `this session ("${app.sessionLabel}")`;
+  const known = async (words: string): Promise<Contact | null> => oneContact(app, words).catch(() => null);
+  const w = rest.split(/\s+/).filter(Boolean);
+  if (first === "accept" && rest) {
+    const as = /^([\s\S]+?)\s+as\s+(\S.{0,39})$/i.exec(rest);
+    const what = (as?.[1] ?? rest).trim();
+    if (parseAddress(what)) return as ? { what: `Make ${what} your contact with the name "${as[2]}", and take the messages that wait from this code?`, shows: [what] } : null;
+    return acceptQuestion(what);
+  }
+  if (first === "share" && rest && !/^again$/i.test(rest)) {
+    const ep = await endpointById(app.session);
+    const who = (await contactsIn(app, rest).catch(() => [])).filter((c) => !ep?.shares.includes(c.code));
+    const names = who.map((c) => c.name).join(", ");
+    return ep && who.length ? { what: `Open ${here} for ${names}? Then ${names} can send messages to it.`, shows: [app.sessionLabel, ...who.map((c) => c.name)] } : null;
+  }
+  if (first === "share" && /^again$/i.test(rest) && app.accessPaused) return { what: `Keep ${here} open for the people it was shared with?`, shows: [app.sessionLabel] };
+  if (first === "allow") {
+    const m = /^([^:\n]+?)\s+to\s+run\s*:\s*([\s\S]*)$/i.exec(rawRest);
+    const c = await known(m ? m[1]!.trim() : rest);
+    if (!c) return null;
+    if (m) return m[2]!.trim() ? { what: `Let tasks from ${c.name} run this exact command with no question?\n${m[2]!.trim()}`, shows: [c.name, m[2]!] } : null;
+    const asked = ((await loadState()).requests_in ?? []).some((r) => r.from === c.code && r.state === "pending");
+    return asked ? { what: `Open ${here} for ${c.name}, who asked for access? Then ${c.name} can send messages to it.`, shows: [app.sessionLabel, c.name] } : null;
+  }
+  if (first === "tasks" && /^on$/i.test(w[0] ?? "")) {
+    const c = await known(w.slice(1).join(" ").replace(/^(from|for)\s+/i, ""));
+    return c ? { what: `Let ${c.name} send tasks to the sessions that you share with ${c.name}? Your agent then works on them.`, shows: [c.name, "task"] } : null;
+  }
+  if (first === "files" && /^on$/i.test(w[0] ?? "")) {
+    const name = w.slice(1).join(" ").replace(/^(from|for)\s+/i, "");
+    const c = name ? await known(name) : null;
+    return name && !c ? null : { what: c ? `Take files from ${c.name} again?` : `Take files in ${here} again?`, shows: [c ? c.name : app.sessionLabel, "file"] };
+  }
+  if (first === "unblock" && rest) {
+    const c = await anyContact(rest).catch(() => null);
+    return c?.blocked ? { what: `Unblock ${c.name}? Then ${c.name} can write to you again (a session opens only when you share it).`, shows: ["block", c.name] } : null;
+  }
+  if (first === "username" && rest) return app.usernameQuestion(rest.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""));
+  if ((first === "webhook" || first === "webhooks") && rest && !/^(?:list|off|delete|remove|stop|rotate|new)$/i.test(rest)) {
+    if (/^(?:off|delete|remove|stop)\s/i.test(rest)) return null;
+    const rotate = /^(?:rotate|new)\s+(\S.*)$/i.exec(rest);
+    return webhookQuestion(app, rotate ? rotate[1]! : rest, rotate !== null);
+  }
+  return null;
+}
+
+/** Also for the accept_invite tool. The link itself is in the question: the person sees which one. */
+export const acceptQuestion = (link: string): { what: string; shows: string[] } => {
+  const l = link.replace(/\s+/g, "");
+  return { what: `Accept this invite link? The person who made it becomes your contact. No session opens.\n${l.length > 90 ? `${l.slice(0, 40)}…${l.slice(-40)}` : l}`, shows: [l.slice(-20)] };
+};
+
+/** Also for the create_hook and rotate_hook tools. */
+export const webhookQuestion = (app: SessionApp, name: string, rotate: boolean, commands: readonly string[] = []): { what: string; shows: string[] } => ({
+  what: rotate
+    ? `Make a new URL for the webhook "${name}"? The old URL works for 24 more hours.`
+    : `Make a URL for the webhook "${name}"? Every event that is sent to it wakes this session ("${app.sessionLabel}").${commands.length ? `\nIts events may run these exact commands with no question:\n${commands.map((c) => `  ${c}`).join("\n")}` : ""}`,
+  shows: ["webhook", name, ...commands],
+});
 
 /** An invite link, copied to the clipboard when possible. `known`: a contact with new keys connects again. */
 /** "uninvite": the one open link is taken back; with several, a list. */

@@ -165,7 +165,7 @@ async function main() {
       const sources = sourcesOfTags(fromPeer);
       // Background agents that finished (their result is in this prompt): the helper knows which ran a peer's task.
       const agentIds = finishedAgentIds(input.prompt);
-      const facts = { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
+      const facts = { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, ...(typed ? { said: input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true } : {}), tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
       const [r, more] = await Promise.all([request(helper, facts, 1500), tell(facts, 1500)]);
       const also = more.find((x) => x && typeof x === "object" && x.tainted === true);
       const state =
@@ -208,7 +208,9 @@ async function main() {
     case "Stop": {
       // Async hook: it may run after the next turn has started, so it does not touch
       // the taint flag. UserPromptSubmit sets or clears it at the start of every turn.
-      await Promise.all([signal(helper, base), tell(base, 60)]);
+      // With its last answer: peerlink sees whether the agent showed an open question to the person.
+      const end = { ...base, last: typeof input.last_assistant_message === "string" ? input.last_assistant_message.slice(0, 100_000) : "" };
+      await Promise.all([signal(helper, end), tell(end, 60)]);
       const lines = await personNotices(helper);
       if (lines.length) out({ systemMessage: lines.join("\n") });
       return;

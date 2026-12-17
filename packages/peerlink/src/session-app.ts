@@ -749,6 +749,8 @@ export class SessionApp extends PeerApp {
    */
   /** When peerlink last put something in front of the agent (any kind, notices too). */
   private noticeAt = 0;
+  /** It came after the user's last prompt (an order, not two times: both can be in one millisecond). */
+  private noticeIsNewer = false;
 
   /**
    * Rule 14 also after a notice: a turn that peerlink's notice started, or a notice that came after
@@ -766,7 +768,7 @@ export class SessionApp extends PeerApp {
     super.assertUserTurn(what);
     // confirm_* have their own, stricter check (a prompt typed after the question was asked).
     if (what.startsWith("confirm_")) return;
-    if (this.noticeAt && (this.lastUserPromptAt === null || this.noticeAt >= this.lastUserPromptAt))
+    if (this.noticeIsNewer)
       throw new UserError(
         `peerlink showed a notice after the user's last prompt. ${what} works only in a turn the user started: ask the user in the chat, and call it after they answer. Nothing was changed.`,
       );
@@ -774,7 +776,10 @@ export class SessionApp extends PeerApp {
 
   async push(content: string, meta: Meta): Promise<boolean> {
     const ok = await this.pushNow(content, meta);
-    if (ok) this.noticeAt = Date.now();
+    if (ok) {
+      this.noticeAt = Date.now();
+      this.noticeIsNewer = true;
+    }
     return ok;
   }
 
@@ -878,16 +883,20 @@ export class SessionApp extends PeerApp {
     }
     const peerish = taken.filter((h) => h.meta.kind === "peer" || h.meta.kind === "hook");
     if (s.then) {
-      this.onHookSignal({
+      const r = this.onHookSignal({
         event: s.then,
         ...(s.source ? { source: s.source } : {}),
         exact: true,
         msg_ids: ids,
         user_typed: s.user_typed,
+        ...(typeof s.said === "string" ? { said: s.said } : {}),
+        ...(s.tells_last === true ? { tells_last: true } : {}),
         tainted: peerish.length > 0,
         from: peerish.at(-1)?.name,
         ...(peerish.length ? { hook: oneHookOf(peerish), sources: peerish.map((h) => sourceOfMeta(h.meta)) } : {}),
       });
+      const line = (r as { notice?: unknown } | null | undefined)?.notice;
+      if (s.then === "UserPromptSubmit" && typeof line === "string") this.userNotices = [...this.userNotices, line].slice(-10);
     }
     // Gemini CLI does a task in its main thread: the turn carries its rules (TurnState answers with them).
     const geminiTask = taken.find((h) => h.meta.task === "true");
@@ -1283,13 +1292,9 @@ export class SessionApp extends PeerApp {
     return super.agentLabel();
   }
 
-  /**
-   * Agents with hooks (Claude Code, OpenCode, Gemini CLI) report the user's prompts: a confirmation
-   * needs one. Only agents without hooks (tier 3) cannot be checked (null).
-   */
-  override userSaidSince(t: number): boolean | null {
-    if (this.agentNow && !ADAPTERS[this.agentNow].capabilities.statusHooks) return null;
-    return super.userSaidSince(t);
+  /** Agents with hooks (Claude Code, Codex, OpenCode, Gemini CLI) tell what the person types. Others (tier 3) cannot. */
+  protected override reportsPrompts(): boolean {
+    return !this.agentNow || ADAPTERS[this.agentNow].capabilities.statusHooks;
   }
 
   /**
@@ -1321,7 +1326,7 @@ export class SessionApp extends PeerApp {
       hook: this.turn.tainted ? this.turn.hook : null,
       level: this.turnLevel(),
       ci: this.turn.tainted && turnCiAllowed(this.turn.sources),
-      notice: this.noticeAt > 0 && (this.lastUserPromptAt === null || this.noticeAt >= this.lastUserPromptAt),
+      notice: this.noticeIsNewer,
     };
   }
 
@@ -1451,8 +1456,11 @@ export class SessionApp extends PeerApp {
     let m: RegExpExecArray | null;
     if (/^(yes|no)$/i.test(a)) {
       const q = this.hookQuestion;
-      if (!q || Date.now() - q.at > 10 * 60_000) return { handled: false };
-      if (q.id.startsWith("add:")) {
+      // "peerlink yes" is for peerlink alone: its newest question, also one that the agent asked.
+      if (!q || Date.now() - q.at > 10 * 60_000) {
+        if (!opts.prefixed) return { handled: false };
+        args = a.toLowerCase();
+      } else if (q.id.startsWith("add:")) {
         this.hookQuestion = null;
         if (/^no$/i.test(a)) return { handled: true, say: "No invite was made." };
         args = "invite";
@@ -1513,6 +1521,8 @@ export class SessionApp extends PeerApp {
     // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows).
     this.turn = cleanTurn();
     this.lastUserPromptAt = Date.now();
+    this.noticeIsNewer = false;
+    this.lastSaid = args.slice(0, 200);
     const { runCommand } = await import("./command.ts");
     let r: Record<string, unknown>;
     try {
@@ -1634,7 +1644,15 @@ export class SessionApp extends PeerApp {
       case "UserPromptSubmit": {
         const midTurn = this.status === "busy";
         this.setStatus("busy");
-        if (s.user_typed) this.lastUserPromptAt = Date.now();
+        // Is it the answer to an open question? Before this turn's own messages count, and in the order of events.
+        let unanswered: string | null = null;
+        if (s.user_typed) {
+          this.lastUserPromptAt = Date.now();
+          this.noticeIsNewer = false;
+          if (s.tells_last === true) this.agentTellsAnswers();
+          unanswered = s.tainted === true ? null : this.notePrompt(typeof s.said === "string" ? s.said : undefined);
+        }
+        this.forgetAgentAnswer();
         // Exact: the prompt names the msg_ids it carries. Fallback: every message pushed but not started.
         // Monitor lines carry the last 8 characters of the id ("#AB12CD34").
         const full = (x: string) => [...this.pendingStart.keys()].filter((id) => id === x || (x.length >= 6 && id.endsWith(x)));
@@ -1669,9 +1687,9 @@ export class SessionApp extends PeerApp {
         const problem = this.monitorNoticeShown ? null : this.monitorProblem();
         if (problem) {
           this.monitorNoticeShown = true;
-          return { ...(turn as object), notice: `peerlink: ${problem}` };
+          return { ...(turn as object), notice: `peerlink: ${problem}${unanswered ? `\n${unanswered}` : ""}` };
         }
-        return turn;
+        return unanswered ? { ...(turn as object), notice: unanswered } : turn;
       }
       case "Turn":
         // Adapter plugins (OpenCode): a peer message was added, or the user typed a prompt.
@@ -1742,6 +1760,7 @@ export class SessionApp extends PeerApp {
         }
         break;
       case "Stop":
+        if (typeof s.last === "string") this.noteAgentAnswer(s.last);
         this.endTurn();
         break;
       case "Notification":

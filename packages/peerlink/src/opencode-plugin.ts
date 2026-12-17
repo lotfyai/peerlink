@@ -41,7 +41,7 @@ export interface OcContext {
       delivery?: "steer" | "queue";
     }): Promise<{ id: string }>;
     list(input?: { directory?: string; limit?: number; order?: "asc" | "desc" }): Promise<{ data: Array<{ id: string }> }>;
-    hook(name: "prompt", cb: (e: { sessionID: string; delivery: string }) => void | Promise<void>): Promise<{ dispose(): Promise<void> | void }>;
+    hook(name: "prompt", cb: (e: { sessionID: string; delivery: string; prompt?: { text?: string } }) => void | Promise<void>): Promise<{ dispose(): Promise<void> | void }>;
   };
   permission: {
     hook(
@@ -494,7 +494,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       taskOf.delete(e.sessionID);
     }
     const still = taint.get(e.sessionID);
-    send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, tainted: Boolean(still), ...(still ? { from: still } : {}) });
+    send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, said: (e.prompt?.text ?? "").trim().length <= 200 ? (e.prompt?.text ?? "").trim() : "", tainted: Boolean(still), ...(still ? { from: still } : {}) });
   });
 
   /** A file that another person sent (peerlink's inbox folder). */
