@@ -34,6 +34,7 @@ import {
   type SystemPlain,
 } from "@peerlink/protocol";
 import { RelayError, limitsFromEnv, parseRelayError, passFor, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
+import { EmailDesk, type EmailState } from "./email.ts";
 import {
   SIGNING_KINDS,
   dedupeKeys,
@@ -144,6 +145,10 @@ export const HTTP_OPS = new Set([
   "username_claim",
   "username_release",
   "username_get",
+  "email_start",
+  "email_code",
+  "email_get",
+  "email_off",
 ]);
 
 function str(v: unknown, name: string, max = 4096): string {
@@ -257,6 +262,9 @@ export class MailboxBase extends DurableObject<Env> {
         state TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS file_tokens (h TEXT PRIMARY KEY, id TEXT NOT NULL, kind TEXT NOT NULL, exp INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS strangers (code TEXT PRIMARY KEY, net TEXT NOT NULL, ts INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS mail_code (
+        id INTEGER PRIMARY KEY, exact TEXT NOT NULL, base TEXT NOT NULL, hash TEXT NOT NULL, tries INTEGER NOT NULL,
+        until INTEGER NOT NULL, sent INTEGER NOT NULL, old_enc TEXT);
     `);
   }
 
@@ -618,6 +626,8 @@ export class MailboxBase extends DurableObject<Env> {
         ...(this.usernamesOn() ? { username: this.myUsername() } : {}),
         // For the next connection (the Worker then knows that this code is registered). None without the relay's secret.
         ...(pass ? { pass } : {}),
+        // Absent: this relay sends no mail. Is the mail address of this person checked?
+        ...(this.desk.on() ? { email: this.emailKnown() } : {}),
         ts: Date.now(),
       }),
     );
@@ -727,6 +737,11 @@ export class MailboxBase extends DurableObject<Env> {
         if (!HTTP_OPS.has(inner)) throw new RelayError(400, "bad_request", `op ${inner} is not available over HTTP`);
         // Only here: the Worker knows the network of this request, for the limits per network.
         if (inner === "username_claim") return this.claimUsername((args.args as Record<string, unknown>) ?? {}, str(args.net, "net", 100));
+        if (inner === "email_start") {
+          const r = await this.desk.start(this.requireKeys().code, this.myUsername(), (args.args as Record<string, unknown>) ?? {}, str(args.net, "net", 100));
+          await this.scheduleAlarm();
+          return r;
+        }
         // `net` is the Worker's word, never the client's.
         return this.op(inner, { ...((args.args as Record<string, unknown>) ?? {}), net: args.net }, null);
       }
@@ -780,8 +795,14 @@ export class MailboxBase extends DurableObject<Env> {
         this.needUsernames();
         await this.env.DIRECTORY.getByName("global").releaseUsername(this.requireKeys().code);
         return this.syncUsername();
+      case "email_get":
+        return this.emailMeta(await this.desk.state(this.requireKeys().code));
+      case "email_code":
+        return this.emailMeta(await this.desk.code(this.requireKeys().code, args));
+      case "email_off":
+        return this.emailMeta(await this.desk.off(this.requireKeys().code, args));
       case "unregister":
-        return this.unregister();
+        return this.unregister(args.forget === true);
       case "stats": {
         const me = this.requireKeys();
         if (!this.env.OPERATOR_CODE || me.code !== this.env.OPERATOR_CODE) throw new RelayError(403, "forbidden", "only the relay operator can read /stats");
@@ -796,7 +817,7 @@ export class MailboxBase extends DurableObject<Env> {
    * The owner deletes this identity (`peerlink uninstall`): webhooks and invites leave the directory,
    * open sessions close, and every row of this mailbox is deleted. Afterwards the code is unknown.
    */
-  private async unregister(): Promise<{ deleted: true }> {
+  private async unregister(forget = false): Promise<{ deleted: true }> {
     const me = this.requireKeys();
     const dir = this.env.DIRECTORY.getByName("global");
     for (const h of this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks").toArray()) {
@@ -806,6 +827,7 @@ export class MailboxBase extends DurableObject<Env> {
     await dir.deleteInvitesOf(me.code);
     await dir.releaseUsername(me.code);
     await dir.codeLeft(me.code, await keysHash(me));
+    await dir.emailLeft(me.code, forget);
     // Files: waiting files to me are deleted (their senders learn it); my uploads are aborted.
     for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in").toArray()) await this.fileFinish(f.id, "refused", "the recipient left peerlink").catch(() => {});
     for (const f of this.sql.exec<{ id: string; to_code: string; obj: string; upload_id: string; state: string }>("SELECT id, to_code, obj, upload_id, state FROM files_out").toArray()) {
@@ -1475,6 +1497,25 @@ export class MailboxBase extends DurableObject<Env> {
     return this.syncUsername();
   }
 
+  // ---------------------------------------------------------------- email (email.ts)
+
+  private deskOnce: EmailDesk | undefined;
+  private get desk(): EmailDesk {
+    return (this.deskOnce ??= new EmailDesk(this.sql, this.env, this.limits));
+  }
+
+  /** The Directory's answer into this mailbox's copy: a login costs no extra request. */
+  private emailMeta<T extends EmailState>(s: T): T {
+    if (!s.email) this.sql.exec("DELETE FROM meta WHERE k = 'email'");
+    else if (this.getMeta("email") !== String(s.off_at ?? 0)) this.setMeta("email", String(s.off_at ?? 0));
+    return s;
+  }
+
+  private emailKnown(): boolean {
+    const v = this.getMeta("email");
+    return v !== null && (v === "0" || Number(v) > Date.now());
+  }
+
   // ---------------------------------------------------------------- invites
 
   /** Owner creates a single-use invite. The payload is encrypted by the owner with a key the relay never sees. */
@@ -1923,6 +1964,7 @@ export class MailboxBase extends DurableObject<Env> {
     this.sql.exec("DELETE FROM requests WHERE ts < ?", cutoff);
     this.sql.exec("DELETE FROM strangers WHERE ts < ? AND blocked = 0", cutoff);
     this.sql.exec("UPDATE strangers SET ts = 0 WHERE ts > 0 AND ts < ?", cutoff);
+    this.desk.purge();
     const now = Date.now();
     this.sql.exec("DELETE FROM counters WHERE exp < ?", now);
     const live = new Set(this.onlineNames());
@@ -1942,11 +1984,9 @@ export class MailboxBase extends DurableObject<Env> {
     const envExpiry = r.t === null ? null : r.t + this.limits.envelopeTtlMs + 1000;
     const fileT = this.sql.exec<{ t: number | null }>(`SELECT MIN(t) AS t FROM (SELECT MIN(expires) AS t FROM files_in UNION ALL SELECT MIN(expires) - ${this.limits.fileTtlMs - UPLOAD_MS} AS t FROM files_in WHERE state = 'uploading' UNION ALL SELECT MIN(expires) + ${FILE_OUT_GRACE_MS} AS t FROM files_out)`).one().t;
     const fileExpiry = fileT === null ? null : fileT + 1000;
-    const expiry = envExpiry === null ? fileExpiry : fileExpiry === null ? envExpiry : Math.min(envExpiry, fileExpiry);
-    const extra = this.nextExtraDeadline();
-    if (expiry === null) return extra;
-    if (extra === null) return expiry;
-    return Math.min(expiry, extra);
+    const codeT = this.desk.nextEnd();
+    const all = [envExpiry, fileExpiry, codeT === null ? null : codeT + 1000, this.nextExtraDeadline()].filter((t): t is number => t !== null);
+    return all.length ? Math.min(...all) : null;
   }
 
   /** Extension point: other deadlines (delivery checks, probes). */

@@ -17,6 +17,10 @@
   // Encrypted files (store and forward). Lifecycle backstop on the bucket: expire after 1 day,
   // abort unfinished multipart uploads after 1 day (wrangler r2 bucket lifecycle add).
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "peerlink-files" }],
+  // The verified email (src/email.ts). Off until all three are there: a mail company, MAIL_FROM below, and the
+  // secret EMAIL_KEY. Cloudflare sends to everybody only on the Workers Paid plan and from a domain that was added to
+  // Email Sending, so this line is a comment until then (docs/RELEASING.md, "Turn on mail").
+  // "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["login@peerlink-cli.com"] }],
   "durable_objects": {
     "bindings": [
       { "name": "MAILBOX", "class_name": "Mailbox" },
@@ -40,6 +44,8 @@
     // Your Cloudflare Workers plan, "paid" or "free": only for the numbers and sentences of /stats and the alerts.
     "PLAN": "paid",
     // Optional JSON overrides of the limits in packages/protocol/src/limits.ts.
-    "LIMITS": ""
+    "LIMITS": "",
+    // The sender of the mails with a code (a domain of the mail company's account).
+    "MAIL_FROM": "login@peerlink-cli.com"
   }
 }

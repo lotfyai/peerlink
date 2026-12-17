@@ -3,6 +3,7 @@
 //   invite token hash -> owner code, expiry
 //   new codes per IP hash per day (registration abuse)
 //   usernames         -> owner code (here, because a name is unique on the whole relay)
+//   keyed hashes of mail addresses -> owner code (email.ts; never an address)
 //   approximate daily usage counters for GET /stats (one row per day)
 // Secrets, tokens and IP addresses are stored only as SHA-256 hashes.
 import { DurableObject } from "cloudflare:workers";
@@ -10,6 +11,7 @@ import { FREE_PLAN, PAID_PLAN, SKELETON_RULE, normalizeCode, usernameSkeleton } 
 import type { Env } from "./util.ts";
 import { limitsFromEnv, netFactor, utcDay } from "./util.ts";
 import { reservedUsername } from "./usernames.ts";
+import type { EmailPlace, EmailState } from "./email.ts";
 
 export type Counters = Record<string, number>;
 
@@ -60,6 +62,16 @@ export type ClaimResult = ({ ok: true } & OwnUsername) | { ok: false; why: "unav
 type NameRow = { name: string; code: string; state: "active" | "retired"; since: number; changed: number; seen: number };
 const NAME_COLUMNS = "name, code, state, since, changed, seen";
 
+/** An address after a change, and after "remove it, I forgot the address": kept for this time. */
+const EMAIL_KEEP_MS = 7 * DAY_MS;
+/** Mails to one mailbox: nobody can fill a stranger's mailbox. */
+const MAILS_TO_HOUR = 3;
+const MAILS_TO_DAY = 5;
+/** The two halves of the daily budget. "login" comes with the second computer. */
+export type MailHalf = "new" | "login";
+/** "active": checked. "old": replaced, can come back until `until`. "left": the person left peerlink. `until` of an active one: it is removed then. */
+type EmailRow = { exact: string; base: string; person: string; state: "active" | "old" | "left"; at: number; until: number };
+
 export class Directory extends DurableObject<Env> {
   private sql: SqlStorage;
 
@@ -76,6 +88,15 @@ export class Directory extends DurableObject<Env> {
         since INTEGER NOT NULL, changed INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS usernames_code ON usernames (code);
       CREATE TABLE IF NOT EXISTS left_codes (code TEXT PRIMARY KEY, keys TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS emails (
+        exact TEXT PRIMARY KEY, base TEXT NOT NULL, person TEXT NOT NULL, key_version INTEGER NOT NULL,
+        state TEXT NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 0, prev TEXT);
+      CREATE INDEX IF NOT EXISTS emails_base ON emails (base);
+      CREATE INDEX IF NOT EXISTS emails_person ON emails (person);
+      CREATE INDEX IF NOT EXISTS emails_until ON emails (until);
+      CREATE TABLE IF NOT EXISTS mails_to (base TEXT NOT NULL, at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS mails_to_base ON mails_to (base);
+      CREATE TABLE IF NOT EXISTS email_key (id INTEGER PRIMARY KEY, check_hash TEXT NOT NULL);
     `);
   }
 
@@ -284,6 +305,142 @@ export class Directory extends DurableObject<Env> {
   private leave(r: NameRow): void {
     if (this.correctable(r)) this.sql.exec("DELETE FROM usernames WHERE name = ?", r.name);
     else this.sql.exec("UPDATE usernames SET state = 'retired' WHERE name = ?", r.name);
+  }
+
+  // ---------------------------------------------------------------- email (hashes only, see email.ts)
+
+  /** Is this the key that made the saved hashes? The first key is saved (as a hash) and stays. */
+  emailKey(check: string): boolean {
+    const have = this.sql.exec<{ check_hash: string }>("SELECT check_hash FROM email_key WHERE id = 1").toArray()[0];
+    if (have) return have.check_hash === check;
+    this.sql.exec("INSERT INTO email_key (id, check_hash) VALUES (1, ?)", check);
+    return true;
+  }
+
+  private emailsOf(person: string): EmailRow[] {
+    // Ended, of everybody: an old address after its 7 days, and an address that was removed 7 days ago.
+    this.sql.exec("DELETE FROM emails WHERE until > 0 AND until <= ?", Date.now());
+    return this.sql.exec<EmailRow>("SELECT exact, base, person, state, at, until FROM emails WHERE person = ?", person).toArray();
+  }
+
+  emailState(person: string): EmailState {
+    const r = this.emailsOf(person).find((x) => x.state === "active");
+    return r ? { email: true, at: r.at, ...(r.until ? { off_at: r.until } : {}) } : { email: false };
+  }
+
+  /** May this person use this address? `old`: the hash of the old address as typed (null: none typed). */
+  emailPlace(person: string, exact: string, base: string, old: string | null): EmailPlace {
+    const mine = this.emailsOf(person);
+    const active = mine.find((r) => r.state === "active");
+    if (active?.exact === exact) {
+      // Typed again while it waits to be removed: it stays.
+      if (active.until) this.sql.exec("UPDATE emails SET until = 0 WHERE exact = ?", exact);
+      return "same";
+    }
+    if (active && !mine.some((r) => r.state === "old" && r.exact === exact)) {
+      if (old === null) return "needs_old";
+      if (!this.rightOld(person, active, old)) return this.oldTries(person) ? "old_wrong" : "old_limit";
+    }
+    return this.emailTaken(person, exact, base) ? "taken" : mine.some((r) => r.exact === exact) ? "back" : "free";
+  }
+
+  private rightOld(person: string, active: EmailRow, old: string): boolean {
+    // (After 5 wrong ones the right one does not count either, today.)
+    return (this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${utcDay()}:email-old:${person}`).toArray()[0]?.n ?? 0) < 5 && active.exact === old;
+  }
+  private oldTries(person: string): boolean {
+    return this.countToday(`email-old:${person}`, 5);
+  }
+
+  /** One mailbox, one username: also "sara+x@" when "sara@" has one. A person who left peerlink gives the exact address free. */
+  private emailTaken(person: string, exact: string, base: string): boolean {
+    this.emailsOf(person);
+    return this.sql
+      .exec<EmailRow>("SELECT exact, base, person, state, at, until FROM emails WHERE base = ? AND person != ?", base, person)
+      .toArray()
+      .some((r) => !(r.state === "left" && r.exact === exact));
+  }
+
+  /** The code was right. The old address stays for 7 days: it can come back, and nobody else gets it. False: taken meanwhile. */
+  emailSet(person: string, exact: string, base: string, keyVersion: number): boolean {
+    if (this.emailTaken(person, exact, base)) return false;
+    const now = Date.now();
+    const left = this.sql.exec<{ person: string }>("SELECT person FROM emails WHERE exact = ? AND state = 'left'", exact).toArray()[0];
+    this.sql.exec("DELETE FROM emails WHERE exact = ?", exact);
+    this.sql.exec("UPDATE emails SET state = 'old', until = ? WHERE person = ? AND state = 'active'", now + EMAIL_KEEP_MS, person);
+    this.sql.exec("INSERT INTO emails (exact, base, person, key_version, state, at, until, prev) VALUES (?, ?, ?, ?, 'active', ?, 0, ?)", exact, base, person, keyVersion, now, left && left.person !== person ? left.person : null);
+    return true;
+  }
+
+  /** `exact`: the typed address, removed at once when it is right. null: no address typed, removed in 7 days. */
+  emailOff(person: string, exact: string | null): "ok" | "wrong" | "limit" {
+    const active = this.emailsOf(person).find((r) => r.state === "active");
+    if (!active) return "ok";
+    if (exact === null) this.sql.exec("UPDATE emails SET until = ? WHERE exact = ? AND until = 0", Date.now() + EMAIL_KEEP_MS, active.exact);
+    else if (this.rightOld(person, active, exact)) this.sql.exec("DELETE FROM emails WHERE exact = ?", active.exact);
+    else return this.oldTries(person) ? "wrong" : "limit";
+    return "ok";
+  }
+
+  /** This person left peerlink. The hash stays, so that the same address can prove later who they are; `forget` deletes it. */
+  emailLeft(person: string, forget: boolean): void {
+    if (forget) this.sql.exec("DELETE FROM emails WHERE person = ?", person);
+    else {
+      this.emailsOf(person);
+      this.sql.exec("UPDATE emails SET state = 'left' WHERE person = ? AND state = 'active'", person);
+    }
+  }
+
+  /** One mail more, when every limit allows it (counted in one step). "address": do not send, and do not say it. */
+  async mailReserve(half: MailHalf, person: string, base: string, ipHash: string): Promise<"ok" | "code" | "network" | "budget" | "address"> {
+    const l = limitsFromEnv(this.env);
+    const now = Date.now();
+    this.sql.exec("DELETE FROM mails_to WHERE at < ?", now - DAY_MS);
+    const n = (k: string) => this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${utcDay()}:${k}`).toArray()[0]?.n ?? 0;
+    if (n(`mail-code:${person}`) >= l.mailsPerCodeDay) return "code";
+    if (!this.countNets("mail-ip:", ipHash, l.mailsPerIpDay, false)) return "network";
+    // Two halves: an attack with new addresses leaves the logins open, and the other way round.
+    const half_ = Math.max(1, Math.floor(l.mailsPerDay / 2));
+    if (n(`mail:${half}`) >= half_) {
+      await this.mailAlert(half, 100);
+      return "budget";
+    }
+    this.countToday(`mail-code:${person}`, Infinity);
+    this.countNets("mail-ip:", ipHash, l.mailsPerIpDay);
+    // By "base": "sara+1@", "sara+2@" are one person's mailbox.
+    const to = this.sql.exec<{ at: number }>("SELECT at FROM mails_to WHERE base = ?", base).toArray();
+    if (to.length >= MAILS_TO_DAY || to.filter((r) => r.at > now - 3600_000).length >= MAILS_TO_HOUR) return "address";
+    this.sql.exec("INSERT INTO mails_to (base, at) VALUES (?, ?)", base, now);
+    await this.mailCount(half);
+    return "ok";
+  }
+
+  /** A mail of the relay's daily budget (the operator hears at 70%). */
+  async mailCount(half: MailHalf): Promise<void> {
+    this.countToday(`mail:${half}`, Infinity);
+    const n = this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${utcDay()}:mail:${half}`).toArray()[0]?.n ?? 0;
+    if (n >= 0.7 * Math.max(1, Math.floor(limitsFromEnv(this.env).mailsPerDay / 2))) await this.mailAlert(half, 70);
+  }
+
+  /** The mail did not go out: this try does not count. */
+  mailRefund(half: MailHalf, person: string, base: string, ipHash: string): void {
+    const day = utcDay();
+    for (const k of [`mail:${half}`, `mail-code:${person}`, ...ipHash.split(",").map((h) => `mail-ip:${h}`)]) this.sql.exec("UPDATE ip_codes SET n = MAX(0, n - 1) WHERE k = ?", `${day}:${k}`);
+    this.sql.exec("DELETE FROM mails_to WHERE rowid = (SELECT MAX(rowid) FROM mails_to WHERE base = ?)", base);
+  }
+
+  /** Once a day for each half and level. */
+  private async mailAlert(half: MailHalf, level: 70 | 100): Promise<void> {
+    if (!this.countToday(`mail-alert:${half}:${level}`, 1)) return;
+    const what = half === "new" ? "mails to new addresses" : "mails for logins";
+    const text = `The relay used ${level}% of today's ${what} (LIMITS mailsPerDay). ${level < 100 ? "At 100%, peerlink sends no more of them until 00:00 UTC." : "peerlink sends no more of them until 00:00 UTC."}`;
+    const operator = normalizeCode(this.env.OPERATOR_CODE ?? "");
+    const told =
+      operator !== null &&
+      (await this.env.MAILBOX.getByName(operator)
+        .operatorNotice("usage_alert", text, { percent: level, metric: half === "new" ? "mails_new" : "mails_login", level })
+        .catch(() => false));
+    if (!told) console.warn(`${text} No operator got this alert: set OPERATOR_CODE to the peerlink code of someone who is signed up on this relay.`);
   }
 
   /** Add batched counter deltas (one row per day, so one row written per flush). */

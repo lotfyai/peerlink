@@ -38,6 +38,21 @@ Check:
 11. Send one message each way between a session with the last release and one with the new version.
 12. Send one signed webhook event (`peerlink webhook <name>` prints a test command).
 
+### Turn on mail (the verified email)
+
+The relay sends mail only when a mail company, `MAIL_FROM` and the secret `EMAIL_KEY` are there. Without them everything else works, and `peerlink email` says that this server sends no mail. Only the owner of the Cloudflare account can do steps 1 to 4.
+
+1. Workers Paid plan: Cloudflare dashboard > Compute > Workers & Pages > Plans. On the Free plan, mail goes only to verified addresses of the own account.
+2. Sending domain: Compute > Email Service > Email Sending > Onboard Domain > `peerlink-cli.com`. Cloudflare adds its DNS records under `cf-bounce` itself and leaves the present SPF and DMARC records. Wait until the domain shows as ready. Leave "Email preview" off (it stores the text of mails) and "Drop suppressed recipients" off (with it, a mail to a blocked address looks sent).
+3. The key: `openssl rand -base64 33` prints it one time. Save it in a password manager first, then run `npx wrangler secret put EMAIL_KEY` in `packages/relay` and paste it. A lost or changed key makes every saved address unknown: the relay then turns the feature off and says so in its log.
+4. The privacy page must be public before the first mail to another person.
+5. In `packages/relay/wrangler.jsonc`, remove the `//` in front of `"send_email"`. Deploy as above.
+6. First real mail: in a test identity, `peerlink email <an own address at Gmail>`, then one at Outlook and one at a company. Check: it arrives in a minute, not in spam; "Show original" at Gmail says PASS for SPF, DKIM and DMARC; the code works. An error shows in `npx wrangler tail` as a Cloudflare error code without the address (`E_SENDER_DOMAIN_NOT_AVAILABLE`: step 2 is not ready; `E_RECIPIENT_PLAN_RESTRICTED`: step 1 is missing).
+
+Resend instead, or as the second company when Cloudflare cannot send: `npx wrangler secret put RESEND_API_KEY`, with the domain of `MAIL_FROM` verified at Resend.
+
+Switch it off, with no change of code: `"LIMITS": "{\"mailsPerDay\": 0}"` in `wrangler.jsonc` (with the other limits you set), then deploy. Checked addresses stay, and people can still remove theirs. New Cloudflare accounts have a small daily limit that Cloudflare does not publish; above it the relay says that the mail could not be sent.
+
 ### Roll back the relay
 
 1. Set `RELAY_DEPLOY` to `false` first. Otherwise the next push that changes the relay deploys it again.

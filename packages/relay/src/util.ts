@@ -18,6 +18,14 @@ export interface Env {
   RL_CODE?: RateLimit;
   /** Worker secret (wrangler secret put IP_HASH_KEY): key of the daily IP hash used for new-code limits. */
   IP_HASH_KEY?: string;
+  /** Cloudflare Email Sending (wrangler.jsonc, send_email). Absent: Resend, or no mail. */
+  EMAIL?: SendEmail;
+  /** Worker secret: the second mail company (resend.com). */
+  RESEND_API_KEY?: string;
+  /** Worker secret, 32 characters or more: key of the hashes of mail addresses. It must never change or get lost. */
+  EMAIL_KEY?: string;
+  /** The sender of peerlink's mails, for example login@peerlink-cli.com. */
+  MAIL_FROM?: string;
 }
 
 let parsedLimits: { raw: string; limits: Limits } | null = null;
@@ -87,6 +95,25 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     name_unavailable: 409,
     name_early: 409,
     usernames_off: 501,
+    // Email
+    email_off: 501,
+    need_username: 409,
+    bad_address: 400,
+    no_mail_there: 400,
+    public_mailbox: 400,
+    work_needed: 400,
+    same_email: 409,
+    old_needed: 409,
+    old_wrong: 409,
+    email_taken: 409,
+    code_wait: 429,
+    code_wrong: 409,
+    code_dead: 409,
+    code_old: 409,
+    no_code: 404,
+    mail_limit: 429,
+    mail_budget: 429,
+    mail_down: 502,
   };
   if (m && STATUS[m[1]!]) return { status: STATUS[m[1]!]!, code: m[1]!, message: m[2]! };
   return { status: 500, code: "internal", message: "internal error" };

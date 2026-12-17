@@ -7,3 +7,4 @@ export * from "./auth.ts";
 export * from "./wire.ts";
 export * from "./limits.ts";
 export * from "./usernames.ts";
+export * from "./email.ts";

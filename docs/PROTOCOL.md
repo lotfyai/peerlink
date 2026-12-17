@@ -99,6 +99,21 @@ One name for one person **for ever**, unique on a relay: 4 to 20 letters a-z, nu
 - Limits per day: 10 names tried per code, 60 per network, 20 new names per network. `newUsernamesPerIpDay: 0` turns usernames off: the relay then answers like a relay without them.
 - **Who learns a username:** only the person at the other end of an accepted invite. `POST /invite/accept` returns the inviter's `username`, and the `invite_accepted` notice has the accepter's (null: none), both from the relay's own list and never from what a client sends. There is no operation that looks a name up or lists names.
 
+## Verified email
+
+Optional: one mail address for one username, checked with a code. It opens nothing alone; it is there for using the username on a second computer later. A relay with no mail company, no `EMAIL_KEY` or `mailsPerDay: 0` works as before: `ready` has no `email`, and the operations answer `email_off` (only `email_get` and `email_off` still work).
+
+- `ready.email`: is an address checked? Absent: this relay sends no mail.
+- `email_get` → `{email, at?, off_at?, work, can}`. `at`: when it was checked. `off_at`: it is removed then. `work`: proof-of-work bits for one mail. `can`: this relay sends mail.
+- `email_start {address, ts, nonce, computer?, old?}` → `{ok, until, from}` (`from`: the sender of the mail), over signed `POST /op` only (the Worker adds the network for the limits). The work is the one of the sign-up, over `peerlink-email-v1\n<code>\n<clean address>\n<ts>`; `ts` is at most 10 minutes old. `computer`: a name for the mail (letters, digits, spaces, hyphens; 30 characters). `old`: the address until now, needed for a change.
+- `email_code {code}` → the state. The code has 8 digits, works for 15 minutes, 5 tries, and only for the code (person) that asked. A new code after 60 seconds ends the old one.
+- `email_off {address?}`: with the right address at once, without one in 7 days.
+- `unregister {forget: true}` deletes the hashes of the address too. Without it they stay, so that the same address can prove later who the person was.
+- **One answer:** `email_start` answers the same for a new address, for one that belongs to another username, and for a mailbox that got its 3 mails this hour. The difference is only in the mail. Errors that say something about the own computer, or about the typed word, are told: `need_username`, `bad_address`, `no_mail_there` (the domain gets no mail, or mail to this address came back), `public_mailbox`, `work_needed` (message: bits), `code_wait` (seconds), `old_needed`, `old_wrong`, `same_email`, `mail_limit`, `mail_budget`, `mail_down`; for the code `no_code`, `code_wrong` (tries left), `code_old`, `code_dead`, `email_taken`.
+- **Two hashes** (HMAC-SHA-256 with `EMAIL_KEY`): `exact`, the address in lower case with the domain in punycode, decides who a person is. `base` (no `+tag`, no dots at Gmail) only limits how many usernames and mails one mailbox gets. They are never mixed: on some servers `sara+x@` is another person.
+- After a change the old address gets a mail, stays reserved for 7 days, and can come back in this time with a code to it.
+- Limits: 5 mails a day for one code and 10 for one network; 3 an hour and 5 a day to one mailbox; `mailsPerDay` for the relay, in two halves (new addresses; logins). The operator gets `usage_alert` at 70% and at 100% of a half.
+
 ## Files
 
 1. `file_put_start {to, to_session, size}` (signed, sender): the relay checks the sender's daily count (`filesPerPersonDay`, UTC day), the recipient's contact list, the waiting bytes of that session (`waitingBytesPerSession`, at most 3/4 of it from one sender) and the bucket total (`bucketBytes`, counted by the relay), creates an R2 multipart upload under a random name, and returns `{id, upload: "/f/<code>/<token>", part_bytes}`.

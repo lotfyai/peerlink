@@ -82,6 +82,15 @@ export interface Limits {
   newUsernamesPerIpDay: number;
   /** One change of the username in this time. (A correction on the first day, before anybody saw the name, does not count.) */
   usernameChangeMs: number;
+  /**
+   * Mails of the verified email. `mailsPerDay`: the whole relay, in two halves (new addresses; logins), so that an attack
+   * on one half leaves the other open. 0: this relay sends no mail. Then per code and per network (IP), and the
+   * proof-of-work bits for each mail.
+   */
+  mailsPerDay: number;
+  mailsPerCodeDay: number;
+  mailsPerIpDay: number;
+  mailPowBits: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -134,6 +143,10 @@ export const DEFAULT_LIMITS: Limits = {
   usernameTriesPerIpDay: 60,
   newUsernamesPerIpDay: 20,
   usernameChangeMs: 365 * 24 * 3600 * 1000,
+  mailsPerDay: 400,
+  mailsPerCodeDay: 5,
+  mailsPerIpDay: 10,
+  mailPowBits: 20,
 };
 
 /** What Cloudflare includes for one day (for /stats and the alerts). Free: a hard end until 00:00 UTC. */
