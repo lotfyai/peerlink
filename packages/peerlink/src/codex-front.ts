@@ -12,7 +12,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { processInfo } from "../../../plugin/hooks/lib.mjs";
-import { WINDOWS, processesSoon } from "../../../plugin/hooks/windows.mjs";
+import { CODEX_ON_WINDOWS, WINDOWS, parentsIn, processesSoon } from "../../../plugin/hooks/windows.mjs";
 import { askHelper, type Registry } from "./bridge.ts";
 import { runFile } from "./codex-sleeper.ts";
 import { homeFile, pidAlive } from "./fsutil.ts";
@@ -141,6 +141,20 @@ export async function nowInFront(codex: number, dir: string, pids: number[]): Pr
 
 /** The prompt hook of a sleeping conversation: its server process is one of those in the same folder. */
 export async function sleepingInFront(codex: number, dir: string): Promise<void> {
+  if (codex === CODEX_ON_WINDOWS) {
+    // Windows: this number stands for every Codex. The real one, the parent of this window's server processes, is a parent
+    // of this hook too. (Listing the processes takes a moment: only when another conversation is awake.)
+    const awake = (await fs.readdir(homeFile("run")).catch(() => [] as string[])).filter((f) => /^h-\d+\.json$/.test(f));
+    const codexes = new Set<number>();
+    for (const f of awake) {
+      const r = JSON.parse(await fs.readFile(runFile(f), "utf8").catch(() => "{}")) as Partial<Registry>;
+      if (r.own === true && r.pid && pidAlive(r.pid) && r.ancestors?.[0]) codexes.add(r.ancestors[0]);
+    }
+    if (!codexes.size) return;
+    const up = parentsIn(await processesSoon(), process.pid).find((p) => codexes.has(p));
+    if (!up) return;
+    codex = up;
+  }
   const here = await real(dir);
   const { asleep } = await beside(codex, 0);
   await nowInFront(codex, here, asleep.filter((s) => s.dir === here).map((s) => s.pid));
