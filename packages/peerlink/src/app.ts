@@ -604,6 +604,19 @@ export class PeerApp {
     conn.start();
   }
 
+  /**
+   * Everything that waited at the server is handled (at most 3 s). The server pushes it right after the login, so
+   * the answer to one small request comes after it.
+   */
+  async caughtUp(): Promise<void> {
+    if (this.conn?.state !== "online") return;
+    const done = this.conn
+      .request("list_requests")
+      .then(() => this.queue)
+      .catch(() => {});
+    await Promise.race([done, new Promise((r) => setTimeout(r, 3000).unref())]);
+  }
+
   /** Extension point for relay frames (presence). */
   protected onFrame(_f: Record<string, unknown>): void {}
 

@@ -3,8 +3,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -202,4 +204,20 @@ describe("contacts vs session access", () => {
     await until(() => statusOf(omarApp), (s) => s.includes("Your request to Sara: denied."));
     expect(peerEvents(payments).filter((e) => /Omar/.test(e.meta.from_name ?? ""))).toEqual([]);
   }, 90_000);
+});
+
+describe("a person with only a terminal", () => {
+  it("the first command after a share knows it already (what waited at the server is read first)", async () => {
+    const nora = await person("nora", "Nora");
+    const env = { ...process.env, PEERLINK_HOME: nora.home, PEERLINK_TEST_TTY: "1", PEERLINK_NOTIFY_LOG: nora.notifyLog };
+    delete (env as Record<string, unknown>).PEERLINK_NAME;
+    const cli = async (...args: string[]) => (await promisify(execFile)(process.execPath, [CLI, ...args], { env, timeout: 30_000 })).stdout;
+    const link = String((await cmd(omarApp, "invite nora")).data.link);
+    expect(await cli("accept", link)).toContain("Connected with Omar");
+    await until(() => statusOf(omarApp), (s) => /Contacts: .*Nora/.test(s));
+    await cmd(omarApp, "unshare nora");
+    expect(await cli("status")).toContain("You can send to: no sessions yet");
+    await cmd(omarApp, "share with nora");
+    expect(await cli("status")).toContain("You can send to: omar/omar-app");
+  }, 60_000);
 });

@@ -6,6 +6,11 @@ Some of these fixes are in the relay (the peerlink server). They work after the 
 
 ### Fixed
 
+Codex
+
+- peerlink starts in every Codex window. Before, Codex often started it only at the first tool use, so messages could not arrive.
+- Codex windows are told apart: a command runs in its own project, and one message shows in one window only.
+
 Names and people
 
 - Two names that differ only in their vowel signs (Hindi, Thai and others), and names of emoji only, no longer count as one name. A message could go to the wrong person.

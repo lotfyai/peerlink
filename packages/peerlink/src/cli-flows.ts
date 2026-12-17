@@ -339,6 +339,8 @@ export async function terminalApp(opts: { offlineOk?: boolean } = {}): Promise<S
   await app.waitConnected(opts.offlineOk ? 5000 : 10_000).catch((e: Error) => {
     if (!opts.offlineOk) throw new Error(e.message.replace(/; peerlink keeps trying\.$/, ", then type the command again."));
   });
+  // What waited at the server counts for this command too (Sara shared a session a moment ago).
+  await app.caughtUp();
   return app;
 }
 
