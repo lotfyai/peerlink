@@ -6,7 +6,7 @@ import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { askLine, wrap, bold, cmd, confirm, dim, green, header, interactive, line, red, step, stepTitle } from "./ui.ts";
-import { withNumbers } from "./pick.ts";
+import { askMissing, withNumbers } from "./pick.ts";
 import { LEVELS, updateApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import { peerName } from "./app.ts";
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
@@ -402,7 +402,21 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
     let text: string;
     if (kind === "do") {
       // A session command typed in the terminal: the same words, the same checks.
-      let r = await runCommand(app, name ? `peerlink ${name}` : "help", true);
+      let words = name ?? "help";
+      let r = await runCommand(app, `peerlink ${words}`, true);
+      // A person at the terminal: peerlink asks for the row and the text here.
+      if (process.stdin.isTTY && process.stdout.isTTY)
+        for (let more = 0; more < 3; more++) {
+          const next = await askMissing(r, words, askLine, (t) => void process.stdout.write(`${t}\n`));
+          if (next === null) break;
+          if (!next) {
+            process.stdout.write("Nothing was sent.\n");
+            return;
+          }
+          app.lastUserPromptAt = Date.now();
+          words = next;
+          r = await runCommand(app, `peerlink ${words}`, true);
+        }
       if (r.status === "needs_confirmation" && process.stdin.isTTY && process.stdout.isTTY) {
         // (Also with PEERLINK_PLAIN=1 and TERM=dumb: a question needs a person, not colors.)
         // The question itself comes once, as the terminal prompt below.

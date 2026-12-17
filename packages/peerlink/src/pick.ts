@@ -36,6 +36,35 @@ export async function withNumbers(app: SessionApp, r: Record<string, unknown>, s
   return { say: `${say}\n${options.map((o, i) => `  ${i + 1}  ${o.label}`).join("\n")}\nType the number: peerlink 1${text}`, listed: true };
 }
 
+/**
+ * In a terminal, what is missing is asked here: the row of a list, then the text. A text typed at this question can have
+ * every sign; on the command line a shell takes "i'm" as an open quote and waits. Returns the complete words, "" when
+ * the person stopped, null when nothing is missing.
+ */
+export async function askMissing(r: Record<string, unknown>, words: string, ask: (question: string) => Promise<string | null>, show: (text: string) => void): Promise<string | null> {
+  const text = async (head: string): Promise<string> => {
+    const t = (await ask(/^task\b/i.test(head) ? "Task:" : "Message:"))?.trim();
+    return t ? `${head.replace(/\s*:?\s*$/, "")}: ${t}` : "";
+  };
+  const options = ((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string").slice(0, MAX);
+  if (options.length) {
+    show(`${String(r.say ?? "")}\n${options.map((o, i) => `  ${i + 1}  ${o.label}`).join("\n")}`);
+    for (let tries = 0; tries < 3; tries++) {
+      const n = (await ask("Number:"))?.trim();
+      if (!n) return "";
+      const row = options[Number(n) - 1];
+      if (row) return row.then.endsWith(":") ? text(row.then) : row.then;
+      show(`Type a number from 1 to ${options.length}, or press Enter to stop.`);
+    }
+    return "";
+  }
+  if (typeof r.ask === "string" && /^(?:message|tell|task)\s+\S/i.test(words) && /^What (?:should I send to|is the task for) /.test(r.ask)) {
+    show(r.ask);
+    return text(words);
+  }
+  return null;
+}
+
 export const NUMBER = /^(\d{1,2})\s*(?::\s*([\s\S]*))?$/;
 
 /** "2" or "2: hello" as the command of that row; any other words stay as they are. */

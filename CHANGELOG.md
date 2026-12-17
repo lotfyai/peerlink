@@ -14,6 +14,8 @@ Security (from an independent review)
 
 Other changes
 
+- In the terminal, `peerlink message` asks for the person (a number) and then for the text. A text typed there can have every sign; on the command line, a shell takes `i'm` as an open quote and waits.
+
 ## 0.3.0-rc.9
 
 - Windows: `peerlink` works in Git Bash, cmd and PowerShell, right after setup. Before, setup could put it in a folder that only Git Bash knows, and without a file that Git Bash starts.

@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { askMissing } from "../src/pick.ts";
 
 let relay: LocalRelay;
 let ali = "";
@@ -97,4 +98,28 @@ describe("a numbered list instead of names", () => {
     expect(await cli(`${n}:`, "from", "the", "terminal")).toContain("Sent.");
     expect((await web.waitEvent((x) => x.content === "from the terminal")).meta.from_name).toBe("Ali");
   }, 60_000);
+});
+
+describe("what is missing is asked in the terminal", () => {
+  const run = async (r: Record<string, unknown>, words: string, answers: Array<string | null>) => {
+    const asked: string[] = [];
+    const shown: string[] = [];
+    const next = await askMissing(r, words, async (q) => (asked.push(q), answers.shift() ?? null), (t) => void shown.push(t));
+    return { next, asked, shown };
+  };
+  const choose = { say: "Who gets the message?", choose: { options: [{ label: "sara/web", then: "message sara/web:" }, { label: "omar/api", then: "message omar/api:" }] } };
+
+  it("the row, then the text: an apostrophe and every other sign stay as they are", async () => {
+    const r = await run(choose, "message", ["2", `i'm fine & "you"? $5 100%`]);
+    expect(r).toEqual({ next: `message omar/api: i'm fine & "you"? $5 100%`, asked: ["Number:", "Message:"], shown: ["Who gets the message?\n  1  sara/web\n  2  omar/api"] });
+  });
+
+  it("a wrong number asks again; Enter alone or Ctrl+C stops; a name with no text asks only for the text", async () => {
+    expect((await run(choose, "message", ["7", "1", "hi"])).next).toBe("message sara/web: hi");
+    expect((await run(choose, "message", [""])).next).toBe("");
+    expect((await run(choose, "message", ["1", null])).next).toBe("");
+    expect(await run({ ask: "What should I send to Sara?" }, "message sara:", ["it's done"])).toMatchObject({ next: "message sara: it's done", asked: ["Message:"] });
+    expect((await run({ ask: "What is the task for Sara?" }, "task sara", ["run the tests"])).next).toBe("task sara: run the tests");
+    expect((await run({ say: "Sent." }, "message sara: hi", [])).next).toBeNull();
+  });
 });
