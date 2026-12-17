@@ -49,7 +49,7 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
 
    You get one line, `peerlink accept <link>`. Send it to Sara in a private chat. She pastes it in her session or in a terminal. The page behind the link shows the steps for a person who has no peerlink yet. Now you are contacts, and no session is open yet. To let Sara write to a session, type in that session: `peerlink share with sara`. Sara does the same for you in hers. Each side can undo it with `peerlink unshare <name>`.
 
-   **Your own agents need no invite.** After one `peerlink` command in each of them, type in Claude Code: `peerlink message codex: <text>`, and in Codex: `peerlink message claude: <text>`. With several sessions, type the name that `peerlink status` shows. Two windows of the same agent in the same folder are one session. A terminal can send, but it cannot receive answers.
+   **Your own agents need no invite.** After one `peerlink` command in each of them, type in Claude Code: `peerlink message codex: <text>`, and in Codex: `peerlink message claude: <text>`. With several sessions, type the name that `peerlink status` shows. Two windows in one folder are two sessions: see [A second window in the same folder](#a-second-window-in-the-same-folder). A terminal can send, but it cannot receive answers.
 
 4. Talk:
 
@@ -433,6 +433,16 @@ In `peerlink opencode`, the session sidebar has a "peerlink tasks" section with 
 ### Your own sessions talk to each other
 
 Your own sessions need no invite and no share, because they are all yours: type `peerlink message codex: <text>` in Claude Code, or `peerlink message claude: <text>` in Codex. With more than one open Codex session, nothing is sent, and peerlink lists them: type the name of the one that you mean. `peerlink status` shows the names. These messages stay on this computer (helper to helper, or a waiting file while the other session is closed); they never go through the peerlink server. When a message from another person started the turn, peerlink asks you before anything goes to another of your sessions, unless that session is shared with the same person.
+
+### A second window in the same folder
+
+The first window that you open in a folder has the folder's session: its name, and the people it is shared with, also after you close it and open it again. While it is open, each further window (Claude Code, OpenCode, Gemini CLI) is a session of its own, for example `shop-2`:
+
+- It is shared with nobody. A share in one window never opens another one.
+- The two windows can write to each other: `peerlink message shop-2: <text>`.
+- When you close it, its session ends, and the people it was shared with are told. A webhook stays, so make it in the first window.
+
+`claude -p` never takes the folder's session away from a window. **Codex:** two Codex windows in one folder are still one session, because all Codex windows run in one background process that does not say when a window closes. Use two folders there.
 
 ### Commands in any session ("Commands anywhere")
 

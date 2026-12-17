@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Claude Code, OpenCode and Gemini CLI: each open window is a session of its own. A second window in the same folder is called `<name>-2`, is shared with nobody, and can write to the first one. Before, a share in one window opened the other one too.
+- Claude Code in a terminal: the clean answer also shows in a window that opens in a project where peerlink is on. Before, "Operation stopped by hook" came back there.
+
 ## 0.3.0-rc.5
 
 - **Access is now one session, one direction, and only after you share it.** An invite and its accept make a contact and open no session, on neither side. Before, both sessions were opened by themselves.

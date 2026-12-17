@@ -3,14 +3,14 @@
 import path from "node:path";
 import { CONTROL_SESSION, isSessionName } from "@peerlink/protocol";
 import { endpointForDir } from "./endpoints.ts";
-
+import { thisWindow } from "./window.ts";
 
 export function projectDir(): string {
   return process.env.CLAUDE_PROJECT_DIR || process.cwd();
 }
 
 /**
- * The name this session uses at the relay: the project's endpoint id (random; the visible name stays on
+ * The name this session uses at the relay: the endpoint id of this window in the project (random; the visible name stays on
  * this computer, see endpoints.ts). PEERLINK_NAME sets a fixed name instead (tests, advanced use).
  */
 export async function stableSessionName(dir = projectDir()): Promise<string> {
@@ -20,5 +20,5 @@ export async function stableSessionName(dir = projectDir()): Promise<string> {
     if (!isSessionName(env) || env === CONTROL_SESSION) throw new Error(`PEERLINK_NAME "${env}" is not valid: use 1-40 lowercase letters, digits, "-" or "_"`);
     return env;
   }
-  return (await endpointForDir(dir)).id;
+  return (await endpointForDir(dir, undefined, thisWindow())).id;
 }

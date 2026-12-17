@@ -40,6 +40,13 @@ const TERMINAL = [
 const list = (x) => (Array.isArray(x) ? x : []);
 const low = (s) => String(s ?? "").toLowerCase();
 
+/** This window's session in a folder: the one that its Claude Code process has, else the folder's. */
+export function hereIn(endpoints, dir, pid) {
+  const folder = endpoints?.byDir?.[dir];
+  const own = Object.values(endpoints?.byDir ?? {}).find((e) => e?.window && folder && e.dir === folder.dir && e.holder?.pid === pid);
+  return (own ?? folder)?.id;
+}
+
 /**
  * The names that peerlink's own files hold. contacts: contacts.json; state: state.json; endpoints: endpoints.json.
  * `here`: the id of this session, when it is known.
@@ -47,7 +54,9 @@ const low = (s) => String(s ?? "").toLowerCase();
 export function namesFrom({ contacts, state, endpoints, here }) {
   const people = list(contacts?.contacts).filter((c) => c && typeof c.name === "string");
   // Each session of mine, with its agent (the part of the key after "#"; no such part: Claude Code). Not the terminal.
+  // (A further window's key ends with "#<agent>#<its id>".)
   const mine = Object.entries(endpoints?.byDir ?? {})
+    .map(([key, e]) => [e?.window ? key.slice(0, key.lastIndexOf("#")) : key, e])
     .filter(([key, e]) => e && typeof e.name === "string" && !key.endsWith("#terminal"))
     .map(([key, e]) => ({ ...e, agent: key.includes("#") ? key.slice(key.lastIndexOf("#") + 1) : "claude" }));
   const ends = mine;

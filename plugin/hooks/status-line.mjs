@@ -3,7 +3,7 @@
 // almost every update, so it is small: Node's own modules only (no peerlink program, no crypto). It runs
 // the user's own status line first, then adds who can reach this session and one recent item (a notice, the
 // last message, or this session's newest task).
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,6 +32,35 @@ const WORDS = { ...TASK_WORDS, started: "reading", done: "read" };
 /** A task in one of these states is over: it stays in the bar for 10 minutes (an open one for an hour). */
 const TASK_OVER = new Set(["done", "replied", "refused", "failed", "expired"]);
 const wordOf = (words, state) => (Object.hasOwn(words, state) ? words[state] : clean(state));
+
+const isOpen = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+};
+
+/**
+ * Several windows in one folder: each has its own session, named by its Claude Code process (holder). The folder's own
+ * entry when no window is known; nothing while another open window has it and this one has none yet.
+ */
+function ofThisWindow(byDir, folder) {
+  if (!folder?.holder) return folder;
+  const mine = (pid) => [folder, ...Object.values(byDir).filter((e) => e?.window && e.dir === folder.dir)].find((e) => e.holder?.pid === pid);
+  let pid = Number(process.env.CLAUDE_PID) || process.ppid;
+  for (let i = 0; i < 5 && pid > 1; i++) {
+    const hit = mine(pid);
+    if (hit) return hit;
+    try {
+      pid = Number(execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8", timeout: 1000 }));
+    } catch {
+      break;
+    }
+  }
+  return folder.holder.soft || !isOpen(folder.holder.pid) ? folder : undefined;
+}
 
 async function readStdin() {
   if (process.stdin.isTTY) return "";
@@ -89,6 +118,7 @@ export async function main() {
   } catch {
     /* the folder is gone */
   }
+  ep = ofThisWindow(byDir, ep);
   const contacts = readJson(path.join(home(), "contacts.json"))?.contacts ?? [];
   const state = readJson(path.join(home(), "state.json"));
   const names = (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code));

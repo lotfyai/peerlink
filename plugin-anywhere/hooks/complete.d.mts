@@ -18,3 +18,6 @@ export function commonStart(rows: Row[]): string;
 
 /** Is this line (after the word peerlink) one that peerlink answers by itself, with no model? */
 export function answers(words: string): boolean;
+
+/** The id of this window's session in a folder. */
+export function hereIn(endpoints: unknown, dir: string, pid: number): string | undefined;

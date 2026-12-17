@@ -29,7 +29,8 @@ import { codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
 import { typedName } from "./names.ts";
 import { REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
-import { endpointById, isEndpointId } from "./endpoints.ts";
+import { endWindow, endpointById, isEndpointId } from "./endpoints.ts";
+import { thisWindow } from "./window.ts";
 
 /** The outgoing record's fields from a send: its group, and whether it is a task or a task's result. */
 function sentFields(info: SentInfo): Pick<OutgoingRecord, "group" | "task" | "result_for"> {
@@ -1718,7 +1719,7 @@ export class SessionApp extends PeerApp {
         break;
       case "SessionEnd":
         // /clear and /resume end a conversation, not the session.
-        if (s.reason !== "clear" && s.reason !== "resume") void this.goodbye();
+        if (s.reason !== "clear" && s.reason !== "resume") void this.windowCloses();
         else this.dropQuestions();
         break;
     }
@@ -1998,6 +1999,16 @@ export class SessionApp extends PeerApp {
     } finally {
       this.turn = saved;
     }
+  }
+
+  /** The window closes: a further window's session ends with it, and the people who could reach it are told. */
+  private async windowCloses(): Promise<void> {
+    if (isEndpointId(this.session)) {
+      const further = (await endpointById(this.session))?.window === true;
+      await endWindow(this.session, thisWindow()).catch((e) => this.log(`window not ended: ${(e as Error).message}`));
+      if (further) await Promise.race([this.sendWaitingControls().catch(() => {}), new Promise((r) => setTimeout(r, 1200))]);
+    }
+    await this.goodbye();
   }
 
   /** Normal end: say goodbye so the relay marks the session "closed", not "lost". */

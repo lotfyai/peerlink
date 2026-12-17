@@ -3,7 +3,7 @@
 // the left). And "peerlink ..." + Enter runs as a command of Claude Code, so the answer looks like an answer (not like
 // "Operation stopped by hook"), and the model never reads it. Where this module does not run (VS Code, an older
 // Claude Code), the normal hooks of peerlink answer.
-import { answers, complete, namesFrom } from "./complete.mjs";
+import { answers, complete, hereIn, namesFrom } from "./complete.mjs";
 
 const MINE = /^\/?peerlink\s/i;
 
@@ -129,7 +129,8 @@ async function load($) {
   const state = await json($, "state.json");
   const endpoints = await json($, "endpoints.json");
   const dir = await $.env.get("CLAUDE_PROJECT_DIR");
-  names = namesFrom({ contacts, state, endpoints, here: endpoints?.byDir?.[dir ?? ""]?.id });
+  const pid = Number((await $.process.hookEnv()).CLAUDE_PID);
+  names = namesFrom({ contacts, state, endpoints, here: hereIn(endpoints, dir ?? "", pid) });
   stamp = now;
   return names;
 }

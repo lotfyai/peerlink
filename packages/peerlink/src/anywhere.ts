@@ -305,7 +305,7 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }, project
     process.env.PEERLINK_NO_CLIPBOARD = "1";
     held.app = await terminalApp({ offlineOk: form.kind === "status" });
     // The command belongs to this project's session: answers wait for it until peerlink loads there.
-    if (project) await held.app.actAs(project.dir, project.agent);
+    if (project) await held.app.actAs(project.dir, project.agent, agentPid);
     return runForm(held.app, runCommand, form);
   })().catch(async (e: unknown) => {
     await fs.rm(lastFile(), { force: true }).catch(() => {});

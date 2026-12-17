@@ -27,7 +27,7 @@
 import { addLooksLikeName, type SessionApp } from "./session-app.ts";
 import path from "node:path";
 import { UserError, agentNamed, agentWord, nameMatches, noAgentSession } from "./app.ts";
-import { allEndpoints, endpointById } from "./endpoints.ts";
+import { allEndpoints, endpointById, folderGone } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { commandsSentence, createHook, hmacTestCommand, listHooks, revokeHook, rotateHook } from "./hooks.ts";
 import { splitPaths } from "./files.ts";
@@ -713,13 +713,14 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
       ? `${me}${ep ? ` ("${ep.name}")` : ""}: connected.${app.monitorProblem() ? ` ${app.monitorProblem()}` : ""}`
       : `${me}${ep ? ` ("${ep.name}")` : ""}: not connected. ${conn.cause}`,
   );
+  if (ep?.window) lines.push("This is a further window in this folder: a session of its own, which ends when you close the window.");
   const clock = app.clockWarning();
   if (clock) lines.push(clock);
   if (ep) {
     const who = ep.shares.filter((code) => !blocked.some((c) => c.code === code)).map(nameOf);
     lines.push(who.length ? `Who can send to this session: ${who.join(", ")}.${app.accessPaused ? " (waiting for you: type: peerlink share again to keep it shared)" : ""}` : "Who can send to this session: nobody yet. To share it, type: peerlink share with <name>");
     // Started in a subfolder or a worktree: another session than the project's own one.
-    const near = who.length ? undefined : (await allEndpoints()).find((e) => e.id !== ep.id && e.shares.length && (inside(ep.dir, e.dir) || inside(e.dir, ep.dir)));
+    const near = who.length ? undefined : (await allEndpoints()).find((e) => e.id !== ep.id && e.dir !== ep.dir && e.shares.length && (inside(ep.dir, e.dir) || inside(e.dir, ep.dir)));
     if (near) lines.push(`Each folder is its own session: "${near.name}" (${near.dir}) is shared with ${some(near.shares.map(nameOf))}.`);
   }
   const reach = (st.reachable ?? []).filter((r) => contacts.some((c) => c.code === r.code && !c.blocked));
@@ -735,7 +736,7 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   const links = await app.otherSessions();
   if (links.length) lines.push(`Your other sessions: ${links.slice(0, 8).map((l) => (l.agent ? `${l.name} (${agentWord(l.agent)})` : l.name)).join(", ")}. To send one a message, type: peerlink message <name>: <text>`);
   if (app.session === "terminal")
-    for (const e of (await allEndpoints()).filter((x) => x.shares.length)) lines.push(`Your session "${e.name}" (${e.dir}) is shared with ${some(e.shares.map(nameOf))}.`);
+    for (const e of (await allEndpoints()).filter((x) => x.shares.length && !(x.window && folderGone(x)))) lines.push(`Your session "${e.name}" (${e.dir}) is shared with ${some(e.shares.map(nameOf))}.`);
   const invites = Object.values(st.invites).filter((i) => i.secret && !i.used_local && Date.now() - i.created < 48 * 3_600_000);
   const open = [...new Set(invites.filter((i) => i.expires > Date.now()).map((i) => i.name ?? "someone"))];
   if (open.length) lines.push(`Invites that nobody used yet: ${some(open)}.`);

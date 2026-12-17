@@ -12,7 +12,7 @@
 // One row per task, newest first, at most 8:   ● started · Sara · run the payment tests · 2m
 // A dot in one of the five session status colors and a word, never color alone (TASK_STATUS in
 // plugin/hooks/colors.mjs says which state gets which color).
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { STATUS_COLORS, TASK_STATUS, TASK_WORDS } from "../../../plugin/hooks/colors.mjs";
@@ -202,18 +202,35 @@ export function taskToasts(state: unknown): TaskToast[] {
 }
 
 /** The endpoint id of a project folder: OpenCode's own session there (`<dir>#opencode`), else the folder's. */
-export function endpointFor(endpoints: unknown, dir: string | null, real: (d: string) => string = (d) => d): string | null {
+export function endpointFor(endpoints: unknown, dir: string | null, real: (d: string) => string = (d) => d, pids = [process.pid, process.ppid]): string | null {
   if (!dir) return null;
   const by = (endpoints as { byDir?: unknown } | null | undefined)?.byDir;
   if (!by || typeof by !== "object") return null;
-  const map = by as Record<string, { id?: unknown } | undefined>;
+  const map = by as Record<string, { id?: unknown; dir?: unknown; window?: unknown; holder?: { pid?: unknown } } | undefined>;
   for (const d of new Set([path.resolve(dir), real(path.resolve(dir))])) {
+    // A further window in this folder has its own session.
+    const own = Object.entries(map).find(([k, e]) => e?.window === true && k.startsWith(`${d}#opencode#`) && pids.includes(e.holder?.pid as number))?.[1]?.id;
+    if (typeof own === "string" && own) return own;
     for (const k of [`${d}#opencode`, d]) {
       const id = Object.hasOwn(map, k) ? map[k]?.id : undefined;
       if (typeof id === "string" && id) return id;
     }
   }
   return null;
+}
+
+/** The processes of this OpenCode window: this one, and those between it and peerlink's helpers (its private server). */
+export function windowPids(home: string, pid = process.pid): number[] {
+  const out = [pid, process.ppid];
+  try {
+    for (const f of readdirSync(path.join(home, "run")).filter((x) => /^h-\d+\.json$/.test(x))) {
+      const up = (JSON.parse(readFileSync(path.join(home, "run", f), "utf8")) as { ancestors?: unknown }).ancestors;
+      if (Array.isArray(up) && up.includes(pid)) out.push(...up.slice(0, up.indexOf(pid)));
+    }
+  } catch {
+    /* no helper, or its file is being written: the next tick */
+  }
+  return out;
 }
 
 /** A JSON file, read again only when its size or time changed. null when it is missing, unreadable or huge. */
@@ -381,11 +398,11 @@ export async function setup(ctx: TuiContext): Promise<() => void> {
       status: (s) => STATUS_COLORS[ctx.themeMode === "light" ? "light" : "dark"][s],
     };
 
-    const read = () => ({ state: readState(), endpoints: readEndpoints(), now: Date.now() });
+    const read = () => ({ state: readState(), endpoints: readEndpoints(), pids: windowPids(home), now: Date.now() });
     const [snap, setSnap] = solid.createSignal(read(), { equals: false });
     /** Sessions (endpoint ids) shown in a sidebar here, and the folder OpenCode opened: their tasks get toasts. */
     const watched = new Set<string>();
-    const home0 = endpointFor(snap().endpoints, dirOf(null), real);
+    const home0 = endpointFor(snap().endpoints, dirOf(null), real, snap().pids);
     if (home0) watched.add(home0);
     let shown = new Set<string>();
     let seeded = false;
@@ -426,7 +443,7 @@ export async function setup(ctx: TuiContext): Promise<() => void> {
               (prev) => {
                 try {
                   const s = snap();
-                  const session = endpointFor(s.endpoints, dirOf(input.sessionID), real);
+                  const session = endpointFor(s.endpoints, dirOf(input.sessionID), real, s.pids);
                   if (session) watched.add(session);
                   return taskRows(s.state, s.now, session);
                 } catch {

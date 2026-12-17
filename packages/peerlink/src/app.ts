@@ -65,6 +65,7 @@ import { DEFAULT_LIMITS, type FileManifest } from "@peerlink/protocol";
 /** Largest file (plaintext): the relay's setting; PEERLINK_MAX_FILE_BYTES for tests. */
 const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAULT_LIMITS.maxFileBytes;
 import { projectDir, stableSessionName } from "./session-name.ts";
+import { windowOf } from "./window.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { homeFile, isLocalProblem, peerlinkHome, readJson, withLock } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
@@ -209,6 +210,8 @@ export function noAgentSession(agent: string): string {
   if (agent === "opencode" || agent === "gemini") return `${why}\n1. In a terminal, in your project folder, run: peerlink ${agent}\n2. Then type this again here.`;
   return `${why}\n1. Open ${name} in your project folder.\n2. Type there: peerlink status\n3. ${agent === "codex" ? "Start Codex again in that folder." : "Type there: /reload-plugins"}\n4. Then type this again here.`;
 }
+
+const CLOSED_WINDOW = (name: string): string => `The window of "${name}" is closed, and its session ended with it, so nothing was sent.\nTo see your sessions, type: peerlink status`;
 
 /** The agent's name as people say it. */
 export function agentWord(a: string): string {
@@ -1248,7 +1251,8 @@ export class PeerApp {
   /** My other sessions on this computer: this one (or the terminal) can send to each of them by name, with no invite. */
   async otherSessions(): Promise<LocalLink[]> {
     const links: LocalLink[] = [];
-    for (const l of await this.localLinks()) if (!(await this.isTerminalEndpoint(l.to))) links.push(l);
+    const closed = new Set((await allEndpoints()).filter((e) => e.window && folderGone(e)).map((e) => e.id));
+    for (const l of await this.localLinks()) if (!closed.has(l.to) && !(await this.isTerminalEndpoint(l.to))) links.push(l);
     for (const e of await this.ownEndpoints())
       if (e.id !== this.session && !links.some((l) => l.to === e.id)) links.push({ from: this.session, to: e.id, name: e.name, agent: e.agent ?? "claude", at: e.named ?? e.created_at, ...(e.named ? {} : { implicit: true as const }) });
     // The open ones first, then the ones that the person named or linked.
@@ -1275,6 +1279,8 @@ export class PeerApp {
     const agent = agentNamed(words);
     const hits = byName.length ? byName : agent ? mine.filter((e) => (e.agent ?? "claude") === agent) : [];
     const one = await this.pickOwn(hits, words);
+    const shut = one ? undefined : (await allEndpoints()).find((e) => e.window && folderGone(e) && normalizeName(e.name) === n);
+    if (shut && !(await this.nameOwner(words))) throw new UserError(CLOSED_WINDOW(shut.name));
     return one ? { from: await from(), to: one.id, name: one.name, agent: one.agent ?? "claude", at: one.created_at, implicit: true } : null;
   }
 
@@ -1303,8 +1309,9 @@ export class PeerApp {
    * project's session. Invites, accepts, messages and tasks then belong to it, and their answers wait for
    * it at the relay. The relay connection stays the terminal's (it takes nothing that waits for the project).
    */
-  async actAs(dir: string, agent: string | null): Promise<void> {
-    const ep = await endpointForDir(dir, agent);
+  async actAs(dir: string, agent: string | null, pid: number | null = null): Promise<void> {
+    // The same session that this window gets when peerlink loads in it.
+    const ep = await endpointForDir(dir, agent, pid && !agent ? windowOf(pid) : null, true);
     this.session = ep.id;
     this.sessionLabel = ep.name;
     this.actingAgent = agent ?? "claude";
@@ -1431,8 +1438,9 @@ export class PeerApp {
     if (!self)
       throw new UserError("This is your own invite link, made in another session. To connect the two sessions, paste this line inside the other Claude Code or Codex session (not in a terminal): peerlink accept <link>");
     if (inv.endpoint === self)
-      throw new UserError("This invite link was made in this same session, so nothing was done. (All windows of one agent in one folder are one session.)\nTo connect a person, send the line to that person.\nYour own sessions need no invite. To see them, type: peerlink status");
+      throw new UserError("This invite link was made in this same session, so nothing was done.\nTo connect a person, send the line to that person.\nYour own sessions need no invite. To see them, type: peerlink status");
     const there = await endpointById(inv.endpoint);
+    if (!there) throw new UserError("The window where you made this link is closed, so nothing was done.\nYour own sessions need no invite. To see them, type: peerlink status");
     const here = await endpointById(self);
     const mine = this.agentLabel();
     const links = (await loadState()).links ?? [];
@@ -1674,7 +1682,7 @@ export class PeerApp {
       : {
           text: `${label({ name, code: String(d.code) })} accepted your invite${other}. No session is shared yet.\nTo let ${name} send to this session, type: peerlink share with ${low}\nTo ask for one of ${name}'s sessions, type: peerlink ask ${low} for access`,
           // The notice belongs to the session where the invite was made.
-          meta: (inv.endpoint ? { for_session: inv.endpoint } : {}) as Record<string, string>,
+          meta: (inv.endpoint && (await endpointById(inv.endpoint)) ? { for_session: inv.endpoint } : {}) as Record<string, string>,
         };
   }
 
@@ -3067,6 +3075,8 @@ export class PeerApp {
       throw new UserError(`This text is ${textSize(text)}. Between your own sessions one message holds at most 64 KB. Save the text to a file that both sessions can read, and send its path. Nothing was sent.`);
     this.checkOutgoing(text);
     const there = await endpointById(link.to);
+    if (there?.window && folderGone(there))
+      throw new UserError(CLOSED_WINDOW(link.name));
     if (there && folderGone(there))
       throw new UserError(`The folder of ${link.name}'s session is gone (${there.dir}), so nothing was sent. If you moved the folder, open a session in its new place first. To give another session this name, type: peerlink invite ${link.name}`);
     if (extra.hop === undefined) extra = { ...extra, hop: await this.nextHop() };

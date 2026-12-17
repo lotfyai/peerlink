@@ -174,6 +174,12 @@ export async function createHook(
   const instruction = (a.instruction?.trim() || (provider === "github" ? DEFAULT_GITHUB_INSTRUCTION : "Tell me in one sentence what happened.")).slice(0, 2000);
   const allowed = checkAllowedCommands(a.allowed_commands);
   const session = a.session ? await ownSessionId(a.session, app.session) : app.session;
+  // Its session ends with its window; a webhook stays.
+  const ends = (await allEndpoints()).find((e) => e.id === session && e.window);
+  if (ends) {
+    const first = (await allEndpoints()).find((e) => !e.window && e.dir === ends.dir && e.agent === ends.agent);
+    throw new UserError(`This is a further window in this folder, and its session "${ends.name}" ends when you close it, so a webhook cannot stay here. Nothing was made.\nMake the webhook in the first window of this folder${first ? ` (session "${first.name}")` : ""}.`);
+  }
   // The default GitHub instruction is about failures only: a run that passed wakes nobody.
   const local: LocalHook = { signing_secret: secret, provider, instruction, allowed_commands: allowed, ...(provider === "github" && !a.instruction?.trim() ? { only_failures: true } : {}) };
   // The same name again would stop the old URL at once and replace its instruction. Only a webhook that
