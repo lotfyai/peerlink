@@ -49,6 +49,14 @@ export class Peer {
   ) {}
 
   get pid(): number | null {
+    // (Behind the keeper, the helper is its child.)
+    if (process.env.PEERLINK_TEST_KEEPER && this.transport.pid) {
+      try {
+        return Number(execFileSync("pgrep", ["-P", String(this.transport.pid)], { encoding: "utf8" }).trim().split("\n")[0]);
+      } catch {
+        return null;
+      }
+    }
     return this.transport.pid;
   }
 
