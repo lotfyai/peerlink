@@ -59,6 +59,8 @@ const HOOK_CACHE_MS = 60_000;
 const CHALLENGE = /^[A-Za-z0-9._~+/=-]{1,200}$/;
 
 export { Mailbox, Directory };
+// For the chat Worker (packages/chat), through a service binding only.
+export { ChatDoor } from "./chat-entry.ts";
 
 const VERSION = "0.3.0";
 

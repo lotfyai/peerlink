@@ -50,6 +50,7 @@ import {
   type HookHeaders,
   type SigningKind,
 } from "./hooks.ts";
+import { McpDoor, type AppAuth, type ReadResult } from "./mcp-door.ts";
 import type { HookPlain } from "@peerlink/protocol";
 
 export interface Attachment {
@@ -187,7 +188,7 @@ const DAY_WORDS: Record<DayKind, string> = {
 };
 
 /** Operations that only read: they cost no row and do not count for opsPerDay. (Messages and receipts have their own counts.) */
-const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stats", "get_status", "list_hooks", "file_put_status", "unregister", "_http"]);
+const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stats", "get_status", "list_hooks", "file_put_status", "unregister", "_http", "mcp_list", "mcp_state", "mcp_answer"]);
 
 export class MailboxBase extends DurableObject<Env> {
   protected sql: SqlStorage;
@@ -828,6 +829,7 @@ export class MailboxBase extends DurableObject<Env> {
     await dir.releaseUsername(me.code);
     await dir.codeLeft(me.code, await keysHash(me));
     await dir.emailLeft(me.code, forget);
+    await this.mcp.closeAll();
     // Files: waiting files to me are deleted (their senders learn it); my uploads are aborted.
     for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in").toArray()) await this.fileFinish(f.id, "refused", "the recipient left peerlink").catch(() => {});
     for (const f of this.sql.exec<{ id: string; to_code: string; obj: string; upload_id: string; state: string }>("SELECT id, to_code, obj, upload_id, state FROM files_out").toArray()) {
@@ -1140,6 +1142,14 @@ export class MailboxBase extends DurableObject<Env> {
         return this.revokeHook(str(args.name, "name", 40));
       case "rotate_hook":
         return this.rotateHook(str(args.name, "name", 40));
+      case "mcp_open":
+      case "mcp_close":
+      case "mcp_list":
+      case "mcp_pair_answer":
+      case "mcp_app_off":
+      case "mcp_state":
+      case "mcp_answer":
+        return this.mcp.op(op, args);
       default:
         return this.moreOp(op, args, att);
     }
@@ -1148,6 +1158,65 @@ export class MailboxBase extends DurableObject<Env> {
   /** Ops of the presence layer (subclass). */
   protected async moreOp(op: string, _args: Record<string, unknown>, _att: Attachment | null): Promise<unknown> {
     throw new RelayError(400, "bad_request", `unknown op ${op}`);
+  }
+
+  // ---------------------------------------------------------------- MCP for chat apps (mcp-door.ts)
+
+  private mcpDoor: McpDoor | undefined;
+  private get mcp(): McpDoor {
+    return (this.mcpDoor ??= new McpDoor({
+      sql: this.sql,
+      limits: this.limits,
+      code: () => this.requireKeys().code,
+      boxPk: () => this.requireKeys().box_pk,
+      live: (session) => {
+        const m = newestOf(this.sockets().filter((x) => x.a.session === session));
+        return m ? (m.a.status === "busy" || m.a.status === "waiting_permission" ? m.a.status : "idle") : null;
+      },
+      // Questions from chat apps take at most half of the day and half of the mailbox: people can always write.
+      spend: (kind, bytes) => {
+        const part = kind === "question" ? 2 : 1;
+        if (kind === "state") return this.spend("receipts", 1, this.limits.receiptsPerDay);
+        if (kind === "question" && this.queuedCount() >= this.limits.maxQueued / part) throw new RelayError(429, "rate_limited", "too many messages wait for this person");
+        this.spend("bytes", bytes, this.limits.envelopeBytesPerDay / part);
+        this.spend("messages", 1, this.limits.messagesPerDay / part);
+      },
+      deliver: (env, session) => {
+        this.store(env, session, newestOf(this.sockets().filter((x) => x.a.session === session)));
+      },
+      notify: (event, text, data, session) => this.notify(event, text, data, session),
+      directory: {
+        put: async (hash) => this.env.DIRECTORY.getByName("global").putMcp(hash, this.requireKeys().code),
+        del: async (hash) => this.env.DIRECTORY.getByName("global").deleteMcp(hash),
+      },
+    }));
+  }
+  // (RPC from ChatDoor only. An address of a person who left is not open.)
+  private mcpRpc(): McpDoor {
+    this.req();
+    if (!this.keys()) throw new RelayError(404, "not_found", "this MCP address is not open");
+    return this.mcp;
+  }
+  mcpExists(hash: string): boolean {
+    return this.mcpRpc().exists(hash);
+  }
+  async mcpPairStart(hash: string, a: { name: string; host: string; known: boolean; pagePk: string }): Promise<{ pair: string; number: number }> {
+    return this.mcpRpc().pairStart(hash, a);
+  }
+  mcpPairState(hash: string, pair: string): { state: "open" | "no" | "yes"; app?: string; box?: string } {
+    return this.mcpRpc().pairState(hash, pair);
+  }
+  mcpBoxPk(hash: string, a: AppAuth): string {
+    return this.mcpRpc().boxPk(hash, a);
+  }
+  mcpSend(hash: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): { id: string; repeated: boolean } {
+    return this.mcpRpc().send(hash, a, m);
+  }
+  mcpRead(hash: string, a: AppAuth, id: string | null): ReadResult | null {
+    return this.mcpRpc().read(hash, a, id);
+  }
+  mcpState(hash: string, a: AppAuth): ReadResult["session"] {
+    return this.mcpRpc().state(hash, a);
   }
 
   // ---------------------------------------------------------------- public webhooks
@@ -1452,6 +1521,8 @@ export class MailboxBase extends DurableObject<Env> {
     if (!(await verifyEd25519(sign_pk, str(args.sig_new, "sig_new"), msg))) throw new RelayError(401, "unauthorized", "new key signature invalid");
     this.setMeta("sign_pk", sign_pk);
     this.setMeta("box_pk", box_pk);
+    // New keys: every chat app needs a new yes.
+    await this.mcp.closeAll();
     this.setMeta("rotated", String(Date.now()));
     this.keyCache = undefined;
     return { ok: true };

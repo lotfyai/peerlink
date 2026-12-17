@@ -61,6 +61,24 @@ Switch it off, with no change of code: `"LIMITS": "{\"mailsPerDay\": 0}"` in `wr
 
 The stored data does not go back, and secrets stay as they are. After a rollback to 0.2.5, webhooks made for GitLab, Slack or Linear answer 401 for every event, with no notice: tell their owners. A message can be lost if it was on its way at the moment of the rollback.
 
+## Deploy the chat Worker (MCP for chat apps)
+
+`packages/chat` is a Worker of its own at `https://chat.peerlink-cli.com`. It talks to the relay through a service binding (`ChatDoor`), so **deploy the relay first**: without that entrypoint the deploy of the chat Worker fails.
+
+Once:
+
+1. In `packages/chat`, run `npx wrangler kv namespace create OAUTH_KV`. Write the id that it prints into `packages/chat/wrangler.jsonc` (it is no secret), and commit it.
+2. Nothing else: the deploy makes the address `chat.peerlink-cli.com` (DNS record and certificate) itself, because the zone is in the same account.
+
+Each time:
+
+3. In `packages/chat`, run `npx wrangler deployments list` and write down the present id. Then run `npx wrangler deploy`.
+4. `curl -s https://chat.peerlink-cli.com/.well-known/oauth-authorization-server` shows the issuer, and `"client_id_metadata_document_supported":true`.
+5. `curl -si -X POST https://chat.peerlink-cli.com/s/AAAAAAAAAAAAAAAAAAAAAA -d '{}'` answers 401 with a `www-authenticate` header.
+6. In a test session type `peerlink mcp start`, add the address as a custom connector in Claude, choose the number, and ask the session something. Then `peerlink mcp stop`.
+
+Switch off without a deploy: `LIMITS {"mcpDoors": 0}` at the relay closes every address for that time. Roll back: `npx wrangler rollback <id>` in `packages/chat`; the relay is not touched.
+
 ## What the package contains
 
 ```bash

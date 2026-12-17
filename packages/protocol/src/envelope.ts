@@ -5,14 +5,15 @@ import { isCode } from "./keys.ts";
 
 export const PROTOCOL_VERSION = 1;
 
-/** "receipt": a delivery receipt from the recipient's helper to the sender's helper, end-to-end encrypted like "peer". */
-export type Kind = "peer" | "hook" | "system" | "receipt";
+/** "mcp": a message from a chat app to one session, sealed by the chat Worker (packages/chat).
+ * "receipt": a delivery receipt from the recipient's helper to the sender's helper, end-to-end encrypted like "peer". */
+export type Kind = "peer" | "hook" | "system" | "receipt" | "mcp";
 
 export interface Envelope {
   v: 1;
   id: string;
   kind: Kind;
-  /** Sender code, "hook:<name>" or "relay". */
+  /** Sender code, "hook:<name>", "mcp:<app>" or "relay". */
   from: string;
   /** Recipient code. */
   to: string;
@@ -36,6 +37,7 @@ export class ProtocolError extends Error {
   }
 }
 
+const MCP_FROM_RE = /^mcp:[A-Za-z0-9_-]{16,64}$/;
 const HOOK_FROM_RE = /^hook:[a-z0-9][a-z0-9_-]{0,39}$/;
 
 export function envelopeBytes(env: Envelope): number {
@@ -53,7 +55,8 @@ export function validateEnvelope(x: unknown): Envelope {
   for (const k of Object.keys(e)) if (!allowed.has(k)) bad(`unknown field ${k}`);
   if (e.v !== 1) bad("v must be 1");
   if (typeof e.id !== "string" || !ULID_RE.test(e.id)) bad("id must be a ULID");
-  if (e.kind !== "peer" && e.kind !== "hook" && e.kind !== "system" && e.kind !== "receipt") bad("bad kind");
+  if (e.kind !== "peer" && e.kind !== "hook" && e.kind !== "system" && e.kind !== "receipt" && e.kind !== "mcp") bad("bad kind");
+  if (e.kind === "mcp" && !MCP_FROM_RE.test(e.from as string)) bad("mcp from must be mcp:<app>");
   if (typeof e.from !== "string") bad("from must be a string");
   if ((e.kind === "peer" || e.kind === "receipt") && !isCode(e.from)) bad("peer from must be a code");
   if (e.kind === "hook" && !HOOK_FROM_RE.test(e.from as string)) bad("hook from must be hook:<name>");

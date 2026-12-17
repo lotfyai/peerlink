@@ -42,3 +42,13 @@ export interface SendResult {
   /** The session is not shared with the sender, so the answer does not say if it is open ("queued" in any case). */
   hidden?: true;
 }
+
+/** A message that a chat app sent to one session ("peerlink mcp"). Sealed to the owner by the chat Worker. */
+export interface McpPlain {
+  t: "mcp";
+  id: string;
+  /** The app the owner let in (its id is public to the relay; its key is not). */
+  app: string;
+  text: string;
+  at: number;
+}

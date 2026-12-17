@@ -86,6 +86,7 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS usernames (
         name TEXT PRIMARY KEY, skel TEXT NOT NULL UNIQUE, rule INTEGER NOT NULL, code TEXT NOT NULL, state TEXT NOT NULL,
         since INTEGER NOT NULL, changed INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS mcp (hash TEXT PRIMARY KEY, code TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS usernames_code ON usernames (code);
       CREATE TABLE IF NOT EXISTS left_codes (code TEXT PRIMARY KEY, keys TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS emails (
@@ -111,6 +112,19 @@ export class Directory extends DurableObject<Env> {
 
   deleteHook(hash: string): void {
     this.sql.exec("DELETE FROM hooks WHERE hash = ?", hash);
+  }
+
+  // Addresses of session MCPs ("peerlink mcp start"), by hash.
+  putMcp(hash: string, code: string): void {
+    this.sql.exec("INSERT OR REPLACE INTO mcp (hash, code) VALUES (?, ?)", hash, code);
+  }
+
+  getMcp(hash: string): string | null {
+    return this.sql.exec<{ code: string }>("SELECT code FROM mcp WHERE hash = ?", hash).toArray()[0]?.code ?? null;
+  }
+
+  deleteMcp(hash: string): void {
+    this.sql.exec("DELETE FROM mcp WHERE hash = ?", hash);
   }
 
   putInvite(hash: string, code: string, expires: number): void {

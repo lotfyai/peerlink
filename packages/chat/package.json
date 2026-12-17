@@ -1,0 +1,28 @@
+{
+  "name": "@peerlink/chat",
+  "description": "peerlink chat door: a Cloudflare Worker (private workspace package). A remote MCP server that connects one chat app to one coding session.",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "Lotfy <hi@lotfy.ai> (https://lotfy.ai)",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.2",
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
+    "@peerlink/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "libsodium-wrappers-sumo": "^0.8.4",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.173.1"
+  }
+}

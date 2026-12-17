@@ -16,6 +16,7 @@ jobs:
       - run: corepack enable && pnpm install --frozen-lockfile
       - run: pnpm --filter @peerlink/protocol test
       - run: pnpm --filter @peerlink/relay test
+      - run: pnpm --filter @peerlink/chat test
       - name: "helper tests (headless Linux: keys in an encrypted file)"
         run: pnpm --filter peerlink-cli test
       - run: pnpm -r --workspace-concurrency=1 run typecheck

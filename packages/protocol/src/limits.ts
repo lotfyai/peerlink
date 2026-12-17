@@ -91,6 +91,11 @@ export interface Limits {
   mailsPerCodeDay: number;
   mailsPerIpDay: number;
   mailPowBits: number;
+  /** MCP for chat apps: sessions of one person with an open one (0: this relay has none), apps for each, and messages of one app. */
+  mcpDoors: number;
+  mcpApps: number;
+  mcpMessagesPerHour: number;
+  mcpMessagesPerDay: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -147,6 +152,10 @@ export const DEFAULT_LIMITS: Limits = {
   mailsPerCodeDay: 5,
   mailsPerIpDay: 10,
   mailPowBits: 20,
+  mcpDoors: 20,
+  mcpApps: 10,
+  mcpMessagesPerHour: 30,
+  mcpMessagesPerDay: 200,
 };
 
 /** What Cloudflare includes for one day (for /stats and the alerts). Free: a hard end until 00:00 UTC. */

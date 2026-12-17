@@ -1,0 +1,98 @@
+// The relay behind this Worker (packages/relay/src/chat-entry.ts), and the keys between the two.
+import { fromB64, fromUtf8, openSealBox, randomBytes, sealBox, toB64, toHex, utf8 } from "@peerlink/protocol";
+import { x25519 } from "@noble/curves/ed25519.js";
+import { xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
+
+export interface AppAuth {
+  app: string;
+  keyHash: string;
+}
+
+export type SessionState = "open" | "busy" | "waiting" | "closed";
+
+export interface ReadResult {
+  id: string;
+  state: "sent" | "working" | "waiting" | "done";
+  answers: string[];
+  session: SessionState;
+}
+
+export interface Relay {
+  exists(id: string): Promise<boolean>;
+  pairStart(id: string, a: { name: string; host: string; known: boolean; pagePk: string }): Promise<{ pair: string; number: number }>;
+  pairState(id: string, pair: string): Promise<{ state: "open" | "no" | "yes"; app?: string; box?: string }>;
+  boxPk(id: string, a: AppAuth): Promise<string>;
+  send(id: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): Promise<{ id: string; repeated: boolean }>;
+  read(id: string, a: AppAuth, msg: string | null): Promise<ReadResult | null>;
+  state(id: string, a: AppAuth): Promise<SessionState>;
+}
+
+export interface Env {
+  OAUTH_KV: KVNamespace;
+  RELAY: Relay;
+  RL?: RateLimit;
+  ISSUER: string;
+}
+
+/** What belongs to one connected app. It exists only inside the app's token, encrypted with it. */
+export interface Props {
+  door: string;
+  app: string;
+  /** 32 bytes, base64: opens the answers for this app. The relay has its hash. */
+  key: string;
+  /** The owner's name for the session. */
+  label: string;
+}
+
+/** The address id of a session's MCP: 22 characters. */
+export const DOOR = /^[A-Za-z0-9_-]{22}$/;
+export const doorUrl = (env: Env, id: string): string => `${env.ISSUER}/s/${id}`;
+
+/** The address id inside one of our addresses, or null. */
+export function doorOf(env: Env, url: string | null): string | null {
+  const start = `${env.ISSUER}/s/`;
+  const id = url?.startsWith(start) ? url.slice(start.length).split("?")[0]! : "";
+  return DOOR.test(id) ? id : null;
+}
+
+const hash = async (data: Uint8Array): Promise<string> => toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", data as Uint8Array<ArrayBuffer>)));
+
+export const authOf = async (p: Props): Promise<AppAuth> => ({ app: p.app, keyHash: await hash(fromB64(p.key)) });
+
+/** The same text from the same app, as a value that tells the relay nothing about the text. */
+export async function fingerprint(p: Props, text: string): Promise<string> {
+  const k = await crypto.subtle.importKey("raw", fromB64(p.key) as Uint8Array<ArrayBuffer>, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return toHex(new Uint8Array(await crypto.subtle.sign("HMAC", k, utf8(text) as Uint8Array<ArrayBuffer>)));
+}
+
+/** A key pair for one open sign-in page. */
+export function pageKeys(): { pk: string; sk: string } {
+  const sk = randomBytes(32);
+  return { pk: toB64(x25519.getPublicKey(sk)), sk: toB64(sk) };
+}
+
+/** What the owner's helper sealed for the page: this app's key and the session's name. */
+export function openGrant(box: string, sk: string): { key: string; label: string } | null {
+  try {
+    const secret = fromB64(sk);
+    const v = JSON.parse(fromUtf8(openSealBox(fromB64(box), x25519.getPublicKey(secret), secret))) as { key?: unknown; label?: unknown };
+    if (typeof v.key !== "string" || fromB64(v.key).length !== 32) return null;
+    return { key: v.key, label: typeof v.label === "string" ? v.label.slice(0, 40) : "" };
+  } catch {
+    return null;
+  }
+}
+
+export async function sealFor(boxPk: string, text: string): Promise<string> {
+  return toB64(await sealBox(utf8(text), fromB64(boxPk)));
+}
+
+/** One answer: nonce (24 bytes) and libsodium's secretbox. Null: not for this key. */
+export function openAnswer(p: Props, box: string): string | null {
+  try {
+    const b = fromB64(box);
+    return fromUtf8(xsalsa20poly1305(fromB64(p.key), b.subarray(0, 24)).decrypt(b.subarray(24)));
+  } catch {
+    return null;
+  }
+}
