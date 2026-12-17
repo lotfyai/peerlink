@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { accepted, CLI, sendAs, sessionOf, startPeer } from "./client.mjs";
+import { accepted, CLI, sendAs, sessionOf, startPeer, userSays } from "./client.mjs";
 import { startFakeGemini } from "./fake-gemini.mjs";
 
 const run = promisify(execFile);
@@ -273,6 +273,22 @@ try {
   }
 
   // G6: Gemini closed -> the message waits; after a restart it comes with the session's first turn.
+  // G7: a task (tasks are on for Alice): it comes with the next prompt, with its rules, and the guard knows it.
+  if (want("G7")) {
+    const aliceCode = JSON.parse(readFileSync(path.join(homes.bob, "contacts.json"), "utf8")).contacts[0].code;
+    const file = path.join(homes.bob, "approval.json");
+    const a = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { v: 1, level: "ask", contacts: {}, hooks: {}, ci: { contacts: {}, hooks: {} } };
+    writeFileSync(file, JSON.stringify({ ...a, tasks: { contacts: { [aliceCode]: { on: true, allow: [] } } } }));
+    await userSays(alice, homes.alice);
+    const r = await alice.call("command", { args: `task bob/${await sessionOf(homes.bob, proj)}: G7 count the files in this project` });
+    const t0 = Date.now();
+    await sleep(1500);
+    await type("hello for the task");
+    const seen = await shown("G7 count the files", t0, 20000);
+    const txt = seen ? JSON.stringify(seen.contents) : "";
+    record("G7", "a task comes with the next prompt, marked as a task from Alice", Boolean(seen) && /[Tt]ask from Alice/.test(txt), seen ? txt.slice(Math.max(0, txt.indexOf("G7 count") - 400), txt.indexOf("G7 count") + 40) : r.text.slice(0, 300));
+  }
+
   if (want("G6")) {
     await quit();
     await sleep(1000);
