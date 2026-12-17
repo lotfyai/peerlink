@@ -331,7 +331,7 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     };
     const agy = (v: string) => fs.writeFile(bin, `#!/bin/sh\necho ${v}\n`, { mode: 0o755 });
     await agy("1.4.0");
-    expect(cli(["setup", "--relay", relay.url])).toMatch(/Antigravity CLI 1\.4\.0 is too old for peerlink \(it needs 1\.5\.22 or newer\)\. Run: agy update/);
+    expect(cli(["setup", "--relay", relay.url])).toMatch(/Antigravity CLI 1\.4\.0 is too old for peerlink \(it needs 1\.5\.32 or newer\)\. Run: agy update/);
     await agy("1.5.32");
     expect(cli(["setup", "--relay", relay.url])).toMatch(/^Ready\. In any Antigravity CLI session, type: peerlink invite/);
     expect(existsSync(path.join(cfg, "plugins", "peerlink", "hook.sh"))).toBe(true);

@@ -36,7 +36,7 @@ If `config.toml` has `mcp_servers = { … }` in one line, or a peerlink server o
 
 A new message is queued into the session with Codex's own `codex queue` command, as one line (`peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"`); the session wakes up, and its turn is guarded. A longer text ends with "…", and Codex reads the rest with `read_held`, as untrusted data. If Codex does not take the line, peerlink tries again for about 5 minutes and then tells you that a message waits. peerlink never starts, opens or resumes a Codex session (rule 1 in SECURITY.md). A message to a shared session that is not open yet waits, and the sender sees "waiting for the session to open"; it arrives when you open that session (rule 2: a session is reachable only after you act in it).
 
-**Antigravity CLI** (`agy`, 1.5.22 or newer):
+**Antigravity CLI** (`agy`, 1.5.32 or newer):
 
 ```bash
 npx -y peerlink-cli setup

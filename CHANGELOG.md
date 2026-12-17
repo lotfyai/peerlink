@@ -11,7 +11,7 @@
 
 **Antigravity CLI (agy)**
 
-- peerlink works in Antigravity CLI 1.5.22 or newer, the terminal program that replaces Gemini CLI for personal accounts. Setup finds it and connects it by itself.
+- peerlink works in Antigravity CLI 1.5.32 or newer, the terminal program that replaces Gemini CLI for personal accounts. Setup finds it and connects it by itself.
 - Type `/peer` to see every command, and one row for each session that you can write to: `/peerlink:message sara: hi`, `/peerlink:to-sara-payments hi`. `peerlink status` works too. peerlink answers with no model turn.
 - A message wakes an idle window. Its text is shown to you, and the agent answers the person by itself. Each window is a session of its own.
 - In a window where you never type a peerlink command, peerlink sleeps: no connection, and nobody can reach it.

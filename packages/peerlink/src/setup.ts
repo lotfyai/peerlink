@@ -82,8 +82,8 @@ export const MIN_OPENCODE = "2.5.1";
  * sees the calls inside "exec" (code mode, openai/codex#23411), so they are not accepted.
  */
 export const MIN_CODEX = "0.170.0";
-/** Antigravity CLI: its hooks name the window's conversation since 1.5.22. Tested on 1.5.32. */
-export const MIN_AGY = "1.5.22";
+/** Antigravity CLI: its hooks name the window's conversation since 1.5.32. Tested on 1.5.32. */
+export const MIN_AGY = "1.5.32";
 
 export type SetupAgent = "claude-code" | "opencode" | "codex" | "antigravity";
 
