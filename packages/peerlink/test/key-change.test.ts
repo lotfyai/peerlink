@@ -90,6 +90,14 @@ describe("what a contact's helper can send", () => {
     expect(app.takeHint()).toBeNull();
   });
 
+  it("a message for keys that this computer does not have any more: dropped, and the next answer says to send a new invite", async () => {
+    vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("fetch failed")));
+    const env = await fromSara({ t: "msg", text: "hi" });
+    await app.handleEnvelope(1, { ...env, ciphertext: toB64(new Uint8Array(64)) });
+    expect(shown).toEqual([]);
+    expect(app.takeHint()).toContain("A message from sara could not be opened, so it was dropped: they can have your old keys.");
+  });
+
   it("a key change with a wrong signature changes nothing", async () => {
     const other = { sign: genSignKeyPair(), box: genBoxKeyPair() };
     const env = await fromSara({ t: "key_change", ts: Date.now(), sign_pk: toB64(other.sign.pk), box_pk: toB64(other.box.pk), sig: toB64(new Uint8Array(64)) });

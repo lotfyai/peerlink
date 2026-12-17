@@ -401,6 +401,8 @@ export class PeerApp {
   private droppedUnknown = 0;
   /** A contact sent something that this version does not know (their peerlink is newer). */
   private newerFrom: string | null = null;
+  /** A contact's message did not open with my keys (they can have old ones: the notice of my key change did not reach them). */
+  private unreadableFrom: string | null = null;
   /** Time of the last user prompt in this session (from the plugin hooks), for loop protection. */
   lastUserPromptAt: number | null = null;
   /** Sends that wait for the user's yes (confirm_send). */
@@ -538,6 +540,8 @@ export class PeerApp {
     this.requestHint = null;
     if (this.newerFrom) lines.push(`${this.newerFrom} sent something that this version of peerlink does not know, so it was dropped. To update peerlink, run in a terminal: npx -y peerlink-cli setup`);
     this.newerFrom = null;
+    if (this.unreadableFrom) lines.push(`A message from ${this.unreadableFrom} could not be opened, so it was dropped: they can have your old keys. Send them a new invite link: in a terminal, run: peerlink invite ${this.unreadableFrom}`);
+    this.unreadableFrom = null;
     this.droppedUnknown = 0;
     return lines.length ? lines.join("\n") : null;
   }
@@ -735,7 +739,10 @@ export class PeerApp {
       // Not readable with our keys: forged, damaged, or meant for someone else. Its content never
       // reaches the session. Only a key change at the relay is worth a notice (sends get blocked).
       const changed = await this.checkContactKeys(c);
-      if (!changed) throw new Error(`message from ${c.code} could not be opened (dropped)`);
+      if (!changed) {
+        this.unreadableFrom = shortName(c);
+        throw new Error(`message from ${c.code} could not be opened (dropped)`);
+      }
       // Sending is blocked either way; only a session shared with that contact gets a notice.
       if (!(await this.keyNoticeAllowed(c))) return null;
       return {
