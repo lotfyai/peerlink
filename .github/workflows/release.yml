@@ -69,7 +69,14 @@ jobs:
       # Trusted publishing and `npm stage` need npm 11 (pinned); Node 22 ships npm 10.
       - run: npm install -g npm@11.21.3 --ignore-scripts && npm --version
       - name: staged publish with provenance (trusted publishing; the owner approves on npmjs.com)
-        run: npm stage publish ./peerlink-*.tgz --provenance --access public --ignore-scripts
+        # A test version (a dash in it, for example 0.3.0-rc.1) goes out under the tag "next", never
+        # "latest", so `npx peerlink-cli` keeps the last release; npm 11 refuses a prerelease without a tag.
+        run: |
+          v="$(tar -xOzf ./peerlink-*.tgz package/package.json | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          tag=latest
+          case "$v" in *-*) tag=next ;; esac
+          echo "version $v, tag $tag"
+          npm stage publish ./peerlink-*.tgz --provenance --access public --ignore-scripts --tag "$tag"
 
   notes:
     needs: [build, publish]
