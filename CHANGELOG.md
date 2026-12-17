@@ -4,6 +4,7 @@
 
 ## 0.3.0-rc.13
 
+- Windows: `peerlink setup` again while a session is open no longer stops with "this user has no permission".
 - Claude Code no longer runs a `/peerlink` command a second time when the next message wakes it: it is told that peerlink did it already.
 - Windows: the first command in a Claude Code session finds your keys. Before, it answered that peerlink could not read the private keys.
 - Windows: a project is the same one however a program writes its folder (`C:/shop`, `c:\shop`), and a peerlink command in a shell there finds its session through Git Bash, PowerShell and cmd.

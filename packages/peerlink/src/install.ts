@@ -648,10 +648,21 @@ export async function installApp(version: string): Promise<string> {
     if (hadOld) await fs.rename(old, dst).catch(() => {});
     throw e;
   }
-  if (hadOld) await fs.rm(old, { recursive: true, force: true });
+  if (hadOld) await removeSwapped(old);
   await writeCurrent(dst);
   await removeOldVersions(version);
   return dst;
+}
+
+/**
+ * Delete the copy that a setup of the same version replaced. Windows does not delete a library (.node) that an open
+ * session uses, although the folder could be renamed: the new copy is in place, so setup goes on, and a later setup
+ * deletes the rest (removeOldVersions).
+ */
+export async function removeSwapped(old: string, windows = process.platform === "win32"): Promise<void> {
+  await fs.rm(old, { recursive: true, force: true }).catch((e: unknown) => {
+    if (!windows) throw e;
+  });
 }
 
 /** Copy a folder over another one, file by file; a library (.node) that a running program holds stays as it is. */

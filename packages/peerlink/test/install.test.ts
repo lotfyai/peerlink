@@ -34,8 +34,7 @@ import {
   removeLauncher,
   removeOldVersions,
   updateRecord,
-  writeCurrent,
-} from "../src/install.ts";
+  writeCurrent, removeSwapped } from "../src/install.ts";
 
 const run = promisify(execFile);
 let dir: string;
@@ -235,6 +234,23 @@ describe("install.json", () => {
   it("parallel updates (agents connect at the same time) lose nothing", async () => {
     await Promise.all(["claude-code", "codex", "opencode", "gemini"].map((a) => updateRecord({ agents: [a] })));
     expect((await readRecord())?.agents.sort()).toEqual(["claude-code", "codex", "gemini", "opencode"]);
+  });
+});
+
+describe("setup of the same version while a session is open", () => {
+  it("Windows: a file that cannot be deleted does not stop setup; elsewhere the error shows", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pl-swap-"));
+    const held = path.join(dir, "0.3.0.old-1", "held");
+    await fs.mkdir(held, { recursive: true });
+    await fs.writeFile(path.join(held, "keyring.node"), "x");
+    await fs.chmod(held, 0o500);
+    try {
+      await expect(removeSwapped(path.dirname(held), true)).resolves.toBeUndefined();
+      await expect(removeSwapped(path.dirname(held), false)).rejects.toThrow();
+    } finally {
+      await fs.chmod(held, 0o700);
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
