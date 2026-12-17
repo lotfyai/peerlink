@@ -614,11 +614,20 @@ export class PeerApp {
   async ensureConnected(ms = 5000): Promise<void> {
     // A tool call in the first moment of the session: the keys are still being read.
     for (let i = 0; !this.identity && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
-    if (this.conn || !this.identity?.relay) return;
+    if (!this.identity?.relay) return;
+    if (this.conn) return this.firstConnection(this.conn, ms);
     this.connecting ??= this.connectHome().finally(() => (this.connecting = null));
     await this.connecting;
     // (Read again after the await: connectHome set it.)
     await (this.conn as RelayConnection | null)?.waitOnline(ms).catch(() => {});
+  }
+
+  /**
+   * The first command of a session often comes while its first connection starts (a helper that was just woken): it waits for
+   * it, and does not say "not connected". Not after a failure: then each command would wait, and the answer names the cause.
+   */
+  private async firstConnection(conn: RelayConnection, ms: number): Promise<void> {
+    for (const end = Date.now() + ms; conn.state === "connecting" && !conn.lastError && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
   }
 
   private async connectHome(): Promise<void> {
