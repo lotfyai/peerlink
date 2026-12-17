@@ -169,6 +169,23 @@ describe("Claude Code: a session is one conversation", () => {
     await p.close();
     await next.close();
   }, 60_000);
+
+  it("an agent that names its new conversation late (Codex): the people of the earlier one hear at once that it is closed", async () => {
+    const a = await open("late");
+    await cmd(a, "share with sara");
+    await until(() => statusOf(sara), (s) => s.includes("lotfy/late"));
+    await a.close();
+    const p = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder("late"), CLAUDE_CODE_SESSION_ID: "" }, { waitOnline: false });
+    peers.push(p);
+    // Its connection is there before the name comes, so no new connection sends the waiting notice.
+    await until(async () => p.stderr, (x) => x.includes("relay online"));
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(await statusOf(sara)).toContain("lotfy/late");
+    await p.signal({ event: "SessionStart", source: "startup", session_id: "a-late-conversation" });
+    await until(() => statusOf(sara), (s) => !s.includes("lotfy/late"));
+    expect((await cmd(sara, "message lotfy/late: hello?")).data.status).not.toBe("delivered");
+    await p.close();
+  }, 60_000);
 });
 
 describe("the chat link and the webhooks of an earlier conversation", () => {

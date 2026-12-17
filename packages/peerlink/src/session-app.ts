@@ -1180,8 +1180,11 @@ export class SessionApp extends PeerApp {
       if (how === "new" && !this.convPending) return;
       await this.connectingNow();
       const ep = await openConversation(projectDir(), otherAgent(), this.window, conv, { leave: this.session, ...(how === "new" ? { fresh: true } : {}) });
-      if (ep.id === this.session) this.sessionLabel = ep.name;
-      else await this.changeSession(ep);
+      if (ep.id === this.session) {
+        this.sessionLabel = ep.name;
+        // No new connection here: the people of the conversation that was closed hear it now. (Else a connection says it.)
+        void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
+      } else await this.changeSession(ep);
       await this.readConversation();
       // The answer to the hook that started this takes them first.
       setTimeout(() => void this.tellNews().catch(() => {}), 1500).unref();
