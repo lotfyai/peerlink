@@ -8,18 +8,16 @@
 // `peerlink gemini` load peerlink for that run only. `uninstall` removes every file, the keychain item
 // and the identity at the server.
 import { processInfo } from "../../../plugin/hooks/lib.mjs";
-import { execFile } from "node:child_process";
 import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic } from "./fsutil.ts";
+import { programVersion, runProgram as run, whichBin } from "./program.ts";
 
-export { pidAlive };
+export { pidAlive, whichBin };
 
-const run = promisify(execFile);
 
 export interface AgentInfo {
   id: "claude-code" | "opencode" | "gemini" | "codex";
@@ -43,24 +41,16 @@ const bin = (envName: string, fallback: string) => process.env[envName] || fallb
 export const claudeBin = (): string => {
   const name = bin("PEERLINK_CLAUDE_BIN", "claude");
   if (name !== "claude" || path.isAbsolute(whichBin(name))) return name;
-  return [path.join(os.homedir(), ".local", "bin", "claude"), path.join(os.homedir(), ".claude", "local", "claude")].find((f) => existsSync(f)) ?? name;
+  const exe = process.platform === "win32" ? ".exe" : "";
+  return [path.join(os.homedir(), ".local", "bin", `claude${exe}`), path.join(os.homedir(), ".claude", "local", `claude${exe}`)].find((f) => existsSync(f)) ?? name;
 };
 export const opencodeBin = () => bin("PEERLINK_OPENCODE_BIN", "opencode");
 export const geminiBin = () => bin("PEERLINK_GEMINI_BIN", "gemini");
 export const codexBin = () => bin("PEERLINK_CODEX_BIN", "codex");
 
-async function versionOf(cmd: string): Promise<string | null> {
-  try {
-    const { stdout } = await run(cmd, ["--version"], { timeout: 20000 });
-    return /(\d+\.\d+\.\d+)/.exec(stdout)?.[1] ?? null;
-  } catch {
-    return null;
-  }
-}
-
 /** Which coding agents are installed (in parallel). */
 export async function detectAgents(): Promise<AgentInfo[]> {
-  const [c, o, g, x] = await Promise.all([versionOf(claudeBin()), versionOf(opencodeBin()), versionOf(geminiBin()), versionOf(codexBin())]);
+  const [c, o, g, x] = await Promise.all([programVersion(claudeBin()), programVersion(opencodeBin()), programVersion(geminiBin()), programVersion(codexBin())]);
   return [
     { id: "claude-code", name: "Claude Code", version: c, supported: true, works: AGENT_LINES["claude-code"] },
     { id: "opencode", name: "OpenCode", version: o, supported: true, works: AGENT_LINES.opencode },
@@ -104,6 +94,8 @@ export interface InstallRecord {
   keychain?: { service: string; account: string } | null;
   /** The hook shim (its path stays the same across updates). */
   shim?: string | null;
+  /** Windows: the folder that setup put on this user's PATH. */
+  path_entry?: string | null;
   /** The shell completion files that any setup wrote (full paths). */
   completions?: string[];
 }
@@ -339,16 +331,6 @@ export function keepCodexState(oldProfile: string | null, freshIn: string): stri
   const withTop = top.length ? `${head.trimEnd()}\n${top.join("\n")}\n\n${body}` : fresh;
   const tail = kept.join("\n").trim();
   return tail ? `${withTop.trimEnd()}\n\n${tail}\n` : withTop;
-}
-
-/** A command found on PATH, as an absolute path (or the name itself). */
-export function whichBin(name: string): string {
-  if (path.isAbsolute(name)) return name;
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    const f = path.join(dir, name);
-    if (dir && existsSync(f)) return f;
-  }
-  return name;
 }
 
 /**
@@ -637,11 +619,43 @@ export async function launcherDir(): Promise<string> {
   const local = path.join(os.homedir(), ".local", "bin");
   if (onPath(local)) return local;
   const nodeDir = path.dirname(process.execPath);
+  // Windows: the folder of npm's own commands, which the Node.js installer puts on PATH (Node.js itself is in a folder
+  // where only an administrator writes).
+  const npm = process.platform === "win32" && process.env.APPDATA ? path.join(process.env.APPDATA, "npm") : null;
+  if (npm && onPath(npm) && (await writable(npm))) return npm;
   if (onPath(nodeDir) && (await writable(nodeDir))) return nodeDir;
   return local;
 }
 
 export const launcherOnPath = (file: string): boolean => onPath(path.dirname(file));
+
+/**
+ * Does the shell that this setup runs in find `peerlink`? Windows with Git Bash: that shell itself is asked (it does not
+ * start a .cmd file by its name). npx puts its own folders on PATH for this run only: they do not count.
+ */
+export async function shellFinds(launcher: string): Promise<boolean> {
+  if (!launcherOnPath(launcher)) return false;
+  const shell = process.env.SHELL ?? "";
+  if (process.platform !== "win32" || !process.env.MSYSTEM || !existsSync(shell)) return true;
+  const own = (process.env.PATH ?? "").split(path.delimiter).filter((d) => !/[\\/]node_modules[\\/]\.bin[\\/]?$|[\\/]_npx[\\/]/.test(d));
+  return run(shell, ["-c", "command -v peerlink"], { timeout: 10_000, env: { ...process.env, PATH: own.join(path.delimiter) } }).then((r) => r.stdout.trim() !== "", () => false);
+}
+
+/** Windows: put a folder on this user's PATH (new terminals find it). Variables such as %APPDATA% in it stay as they are. */
+export async function addToUserPath(dir: string): Promise<boolean> {
+  return userPath(dir, "$p=(@($old -split ';' | ?{$_ -and $_ -ne $d}) + $d) -join ';'");
+}
+/** The reverse, at uninstall. */
+export async function removeFromUserPath(dir: string): Promise<boolean> {
+  return userPath(dir, "$p=@($old -split ';' | ?{$_ -and $_ -ne $d}) -join ';'");
+}
+async function userPath(dir: string, change: string): Promise<boolean> {
+  const script = `$ErrorActionPreference='Stop';$d=$env:PEERLINK_PATH_DIR;$k=Get-Item 'HKCU:\\Environment';$old=[string]$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);${change};if($p -ne $old){Set-ItemProperty 'HKCU:\\Environment' Path $p -Type ExpandString;[Environment]::SetEnvironmentVariable('PEERLINK_PATH_DIR',$null,'User')}`;
+  // (The last step tells Windows that the variables changed; without it only a new sign-in would see them.)
+  return run(powershell(), ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 20_000, env: { ...process.env, PEERLINK_PATH_DIR: dir } }).then(() => true, () => false);
+}
+/** Windows PowerShell by its full path: never another program with that name on PATH. */
+export const powershell = (): string => path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 
 /** Another `peerlink` that the terminal finds before this launcher (for example a global npm install), or null. */
 export function otherCommandFirst(launcher: string): string | null {
@@ -806,10 +820,48 @@ export async function installLauncher(app: string, first: LaunchAgent = "claude-
   const target = file ?? (await launcherFile());
   await fs.mkdir(path.dirname(target), { recursive: true });
   await checkLauncherSlot(target);
-  const text =
-    process.platform === "win32"
-      ? `@echo off\r\nREM ${LAUNCHER_MARKER}\r\nif "%~1"=="" ("${process.execPath}" "${app}\\dist\\cli.js" help & exit /b)\r\n"${process.execPath}" "${app}\\dist\\cli.js" %*\r\n`
-      : launcherScript(app);
+  if (process.platform === "win32") {
+    // Git Bash finds only a file with exactly this name (a small sh script, as npm makes it); cmd and PowerShell use the .cmd.
+    const twin = launcherTwin(target);
+    if (twin) {
+      await checkLauncherSlot(twin);
+      await writeLauncher(twin, bashLauncher(app));
+    }
+    return writeLauncher(target, cmdLauncher(app));
+  }
+  return writeLauncher(target, launcherScript(app));
+}
+
+/** The sh script beside peerlink.cmd, for Git Bash. */
+export const launcherTwin = (file: string): string | null => (/\.cmd$/i.test(file) ? file.slice(0, -4) : null);
+
+/** A path inside a .cmd file: cmd reads the file in an old code page, so a user name such as "José" stays in its variable. */
+export function cmdPath(file: string, env: NodeJS.ProcessEnv = process.env): string {
+  for (const v of ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "ProgramFiles"]) {
+    const dir = env[v];
+    if (dir && file.toLowerCase().startsWith(`${dir.toLowerCase()}\\`)) return `%${v}%${file.slice(dir.length).replaceAll("%", "%%")}`;
+  }
+  return file.replaceAll("%", "%%");
+}
+
+export function cmdLauncher(app: string): string {
+  const start = `"${cmdPath(process.execPath)}" "${cmdPath(path.win32.join(app, "dist", "cli.js"))}"`;
+  const home = process.env.PEERLINK_HOME ? `set "PEERLINK_HOME=${cmdPath(process.env.PEERLINK_HOME)}"\r\n` : "";
+  return `@echo off\r\nREM ${LAUNCHER_MARKER}\r\nsetlocal\r\n${home}if "%~1"=="" (${start} help & exit /b)\r\n${start} %*\r\n`;
+}
+
+export function bashLauncher(app: string): string {
+  const p = (f: string): string => shq(f.replaceAll("\\", "/"));
+  // MSYS_NO_PATHCONV: Git Bash would change a text such as "/help" into a Windows path.
+  return `#!/bin/sh
+# ${LAUNCHER_MARKER}
+${process.env.PEERLINK_HOME ? `export PEERLINK_HOME=${shq(process.env.PEERLINK_HOME)}\n` : ""}export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+[ $# -gt 0 ] || set -- help
+exec ${p(process.execPath)} ${p(path.win32.join(app, "dist", "cli.js"))} "$@"
+`;
+}
+
+async function writeLauncher(target: string, text: string): Promise<string> {
   const tmp = `${target}.${process.pid}.tmp`;
   try {
     await fs.rm(tmp, { force: true });
@@ -829,6 +881,8 @@ export async function removeLauncher(file: string): Promise<"removed" | "absent"
   const st = await fs.lstat(file).catch(() => null);
   if (!st) return "absent";
   if (!st.isFile() || !isOwnLauncher(await fs.readFile(file, "utf8").catch(() => ""))) return "foreign";
+  const twin = launcherTwin(file);
+  if (twin && process.platform === "win32") await removeLauncher(twin);
   await fs.rm(file, { force: true });
   return "removed";
 }

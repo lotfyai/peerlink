@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.0-rc.9
+
+- Windows: `peerlink` works in Git Bash, cmd and PowerShell, right after setup. Before, setup could put it in a folder that only Git Bash knows, and without a file that Git Bash starts.
+- Windows: Codex and other programs that npm installed are found and started. Before, setup said that Codex gives no version.
 - A message that waited for a session is shown one time. Before, two events at the same moment could show it two times (seen with Codex on a slow computer).
 - The setup screen names no agent: one waiting line, then what to type next.
 - `peerlink uninvite` takes an invite link back that nobody used yet, with a list when there are several. The question before your first message to a person says when they used your link. (server)

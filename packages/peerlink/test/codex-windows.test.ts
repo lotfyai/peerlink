@@ -168,10 +168,11 @@ describe("a session without a screen", () => {
     const slow = await startPeer(home, "", { ...env, PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, PEERLINK_CODEX_BIN: bin }, { cwd: dir });
     const from = await startPeer(home, "", { PEERLINK_AGENT: "claude-code", PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: webDir }, { cwd: webDir });
     try {
-      // No conversation yet: it waits.
-      expect((await from.call("command", { args: "message slow-codex: only once" })).data.status).toBe("delivered");
+      // No conversation yet: it waits. Then the first prompt and other events come while it arrives.
+      const sent = from.call("command", { args: "message slow-codex: only once" });
       await slow.signal({ event: "UserPromptSubmit", session_id: "T-slow", user_typed: true, msg_ids: [] });
-      await Promise.all([1, 2, 3].map(() => slow.signal({ event: "TakeHeld" })));
+      await Promise.all(Array.from({ length: 12 }, (_, i) => new Promise((r) => setTimeout(r, i * 40)).then(() => slow.signal({ event: "TakeHeld" }))));
+      expect((await sent).data.status).toBe("delivered");
       await slow.signal({ event: "Stop", session_id: "T-slow" });
       await new Promise((r) => setTimeout(r, 2500));
       const lines = (await fs.readFile(log, "utf8")).split("\n").filter((l) => l.includes("only once"));

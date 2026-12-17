@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "peerlink",
-      "source": { "source": "git-subdir", "url": "https://github.com/lotfyai/peerlink.git", "path": "plugin", "ref": "v0.3.0-rc.8" },
+      "source": { "source": "git-subdir", "url": "https://github.com/lotfyai/peerlink.git", "path": "plugin", "ref": "v0.3.0-rc.9" },
       "description": "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt."
     }
   ]

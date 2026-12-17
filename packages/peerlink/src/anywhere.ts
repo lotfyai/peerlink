@@ -10,11 +10,9 @@
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
 import { clearLines, codexFit, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
-import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 import { INVITE_BASE } from "./app.ts";
 import { unwrapPastes } from "./paste.ts";
 import { ensureHome, peerlinkHome, withLock, writeFileAtomic } from "./fsutil.ts";
@@ -22,8 +20,8 @@ import { claudeBin, codexHome, packageRoot, readRecord } from "./install.ts";
 import { confirm, line, red, step, wrap } from "./ui.ts";
 import type { SessionApp } from "./session-app.ts";
 import { NUMBER, withNumbers } from "./pick.ts";
+import { runProgram as run } from "./program.ts";
 
-const run = promisify(execFile);
 
 /** One marketplace folder on this computer holds both of peerlink's Claude Code plugins. */
 export const ANYWHERE_MARKETPLACE = "peerlink-local";

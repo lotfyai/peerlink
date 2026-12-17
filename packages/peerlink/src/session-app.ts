@@ -28,6 +28,7 @@ import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } 
 import { codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
 import { typedName } from "./names.ts";
+import { CannotStart, runProgram } from "./program.ts";
 import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { endWindow, endpointById, isEndpointId } from "./endpoints.ts";
 import { thisWindow } from "./window.ts";
@@ -205,11 +206,15 @@ export class SessionApp extends PeerApp {
       if (!this.codexThread) return false;
       const thread = this.codexThread;
       return await new Promise<boolean>((resolve) => {
-        execFile(codexBin(), ["queue", "--thread", thread, "--message", line], { timeout: 20_000, env: process.env }, (err) => {
-          // Never err.message: it repeats the whole command line, with the message text in it (rule 12).
-          if (err) this.log(`codex queue failed: ${String((err as { code?: unknown }).code ?? (err as { signal?: unknown }).signal ?? "no answer")}`);
-          resolve(!err);
-        });
+        // (With no shell in between, also on Windows: the line has another person's text.)
+        runProgram(codexBin(), ["queue", "--thread", thread, "--message", line], { timeout: 20_000, env: process.env }).then(
+          () => resolve(true),
+          (err: Error & { code?: unknown; signal?: unknown }) => {
+            // Never err.message: it repeats the whole command line, with the message text in it (rule 12).
+            this.log(`codex queue failed: ${err instanceof CannotStart ? err.message : String(err.code ?? err.signal ?? "no answer")}`);
+            resolve(false);
+          },
+        );
       });
     }
     // Claude Code: the file monitor (a tail of one file) when it runs; else the Node monitor's socket.
@@ -971,6 +976,18 @@ export class SessionApp extends PeerApp {
   /** Monitor mode: announce one kept message. It stays kept until read_held takes it. */
   private async announce(id: string, meta: Record<string, string>, who: Origin | null, content?: string): Promise<void> {
     await this.processKnown;
+    // A new message and the event that lets waiting messages in can meet here: one line for one message.
+    if (this.announcing.has(id)) return;
+    this.announcing.add(id);
+    try {
+      if (((await loadState()).held ?? []).some((h) => h.id === id)) await this.announceOnce(id, meta, who, content);
+    } finally {
+      this.announcing.delete(id);
+    }
+  }
+  private announcing = new Set<string>();
+
+  private async announceOnce(id: string, meta: Record<string, string>, who: Origin | null, content?: string): Promise<void> {
     this.announced.set(id, sourceOfMeta(meta));
     if (who) {
       this.pendingStart.set(id, who);
@@ -1053,19 +1070,19 @@ export class SessionApp extends PeerApp {
     // Taken in one step: of two windows (or two helpers) of this session, exactly one shows a message.
     let waiting: Held[] = [];
     await updateState((s) => {
-      waiting = (s.held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.announcing.has(h.id) && (!onlyTasks || h.meta.task === "true"));
+      waiting = (s.held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.taking.has(h.id) && (!onlyTasks || h.meta.task === "true"));
       for (const h of waiting) h.by = process.pid;
     });
     // And of two calls in this helper (a new conversation and the end of a turn, at the same moment) only one.
-    waiting = waiting.filter((h) => !this.announcing.has(h.id));
-    for (const h of waiting) this.announcing.add(h.id);
+    waiting = waiting.filter((h) => !this.taking.has(h.id));
+    for (const h of waiting) this.taking.add(h.id);
     try {
       await this.announceEach(waiting);
     } finally {
-      for (const h of waiting) this.announcing.delete(h.id);
+      for (const h of waiting) this.taking.delete(h.id);
     }
   }
-  private announcing = new Set<string>();
+  private taking = new Set<string>();
 
   private async announceEach(waiting: Held[]): Promise<void> {
     for (const h of waiting) {

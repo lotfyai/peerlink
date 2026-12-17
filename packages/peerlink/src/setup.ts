@@ -3,10 +3,8 @@
 // chosen coding agents, and the `peerlink` command. It never writes to Claude Code's settings (only removes
 // what peerlink 0.1.0 put there). In a terminal each step shows a spinner and a live label (ui.ts); in
 // scripts the result is one line.
-import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
 import { finishKeyChange, identityPath, keystoreWarnings, loadIdentity, loadOrCreateIdentity, loginName, normalizeRelay, saveIdentity } from "./identity.ts";
 import { KEYCHAIN_SERVICE, keychainAccount, removeKeychainItem } from "./keystore.ts";
 import { RelayHttp } from "./relay-client.ts";
@@ -32,7 +30,10 @@ import {
   installLauncher,
   launcherFile,
   launcherHome,
+  addToUserPath,
   launcherOnPath,
+  removeFromUserPath,
+  shellFinds,
   opencodeBin,
   opencodeCommandPath,
   opencodeGlobalPlugin,
@@ -48,27 +49,13 @@ import {
   type InstallRecord,
   type LaunchAgent,
 } from "./install.ts";
+import { programVersion, runProgram as run, whyNoVersion } from "./program.ts";
 import { interactive, step, type Step } from "./ui.ts";
 import { anywhereChecks, installAnywhere, removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
 import { installCompletions, removeCompletions } from "./completion-install.ts";
 
-const run = promisify(execFile);
 
-/**
- * Run a command and give it one answer on stdin. Gemini CLI 0.73 asks "trust this folder and continue
- * with the installation? [y/N]" even with --consent; the user chose Gemini, so setup answers "y".
- * stdin is closed after the answer, so a second question can never wait for a hidden prompt.
- */
-function runAnswering(bin: string, args: string[], answer: string, timeout: number): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const c = execFile(bin, args, { timeout }, (err, stdout, stderr) => (err ? reject(Object.assign(err, { stdout, stderr })) : resolve({ stdout, stderr })));
-    // A program that exits before it reads the answer closes the pipe: that is not an error here.
-    c.stdin?.on("error", () => {});
-    c.stdin?.end(answer);
-  });
-}
-
-export const VERSION = "0.3.0-rc.8";
+export const VERSION = "0.3.0-rc.9";
 const PKG_NAME = "peerlink-cli";
 /**
  * Oldest Claude Code with everything peerlink relies on: plugin monitors (they wake an idle session),
@@ -115,19 +102,10 @@ export function olderRelease(a: string, b: string): boolean {
   return ta.localeCompare(tb, "en", { numeric: true }) < 0;
 }
 
-async function versionOf(cmd: string): Promise<string | null> {
-  try {
-    // stdin is closed at once: a first-run question cannot wait for an answer that nobody sees.
-    const { stdout } = await runAnswering(cmd, ["--version"], "", 20000);
-    return /(\d+\.\d+\.\d+)/.exec(stdout)?.[1] ?? null;
-  } catch {
-    return null;
-  }
-}
-export const claudeVersion = () => versionOf(claudeBin());
-export const opencodeVersion = () => versionOf(opencodeBin());
-export const geminiVersion = () => versionOf(geminiBin());
-export const codexVersion = () => versionOf(codexBin());
+export const claudeVersion = () => programVersion(claudeBin());
+export const opencodeVersion = () => programVersion(opencodeBin());
+export const geminiVersion = () => programVersion(geminiBin());
+export const codexVersion = () => programVersion(codexBin());
 export const AGENT_VERSION: Record<SetupAgent, () => Promise<string | null>> = { "claude-code": () => claudeVersion(), opencode: () => opencodeVersion(), gemini: () => geminiVersion(), codex: () => codexVersion() };
 export const AGENT_MIN: Record<SetupAgent, string> = { "claude-code": MIN_CLAUDE, opencode: MIN_OPENCODE, gemini: MIN_GEMINI, codex: MIN_CODEX };
 
@@ -205,7 +183,7 @@ export const AGENT_WORD: Record<SetupAgent, string> = { "claude-code": "claude",
 /** Run an agent's own command; a failure that only says "it is not there" counts as done. */
 async function runQuiet(bin: string, args: string[], timeout: number): Promise<{ ok: boolean; out: string }> {
   try {
-    const r = await runAnswering(bin, args, "", timeout);
+    const r = await run(bin, args, { timeout, answer: "" });
     return { ok: true, out: `${r.stdout} ${r.stderr}` };
   } catch (e) {
     const out = `${(e as { stderr?: string }).stderr ?? ""} ${(e as { stdout?: string }).stdout ?? ""} ${(e as Error).message}`;
@@ -287,7 +265,8 @@ const commandExists = (a: SetupAgent): boolean => {
   const file = whichBin(agentCommand(a));
   return path.isAbsolute(file) && existsSync(file);
 };
-const noVersion = (a: SetupAgent): string => `${AGENT_NAMES[a]} is installed, but "${whichBin(agentCommand(a))} --version" did not give a version. Run that command and correct what it says`;
+/** Found, but it did not start: what peerlink ran, and what came back. Nothing that the person must repair. */
+const noVersion = (a: SetupAgent): string => `${AGENT_NAMES[a]} is installed, but peerlink could not start it, so peerlink goes on without it. peerlink ran: ${whichBin(agentCommand(a))} --version. The answer: ${whyNoVersion(agentCommand(a)) ?? "none"}`;
 
 /** An operating system error in plain words, with the fix; null: another kind of error. */
 export function diskProblem(e: unknown): { message: string; fix: string } | null {
@@ -329,7 +308,7 @@ export async function setup(opts: SetupOptions): Promise<SetupResult> {
       const min = AGENT_MIN[a];
       const update = { "claude-code": "claude update", opencode: "opencode upgrade", gemini: "npm install -g @google/gemini-cli@latest", codex: "codex update" }[a];
       const install = { "claude-code": "https://claude.com/claude-code", opencode: "https://opencode.ai", gemini: "https://github.com/google-gemini/gemini-cli", codex: "https://developers.openai.com/codex" }[a];
-      if (!v && commandExists(a)) problems.push({ message: `${noVersion(a)}.`, fix: "Then run setup again." });
+      if (!v && commandExists(a)) problems.push({ message: `${noVersion(a)}.`, fix: "Please send this text to https://github.com/lotfyai/peerlink/issues" });
       else if (!v) problems.push({ message: `${AGENT_NAMES[a]} is not installed.`, fix: `Install it from ${install}, then run setup again.` });
       else if (compareVersions(v, min) < 0) problems.push({ message: `${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${min} or newer).`, fix: `Run: ${update}` });
       else good.push(a);
@@ -516,8 +495,16 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
     },
     (f) => (launcherOnPath(f) ? "The peerlink command is ready." : `The peerlink command is ready: ${f}`),
   );
-  if (!launcherOnPath(launcher)) notes.push(`Your terminal does not find the peerlink command. Type its full path there (${launcher}), or add ${path.dirname(launcher)} to your PATH. In your coding sessions, "peerlink" works as it is.`);
-  else {
+  const found = await shellFinds(launcher);
+  // Windows: new terminals find the command after this; the one that is open now gets a line that works at once.
+  const now = `npx -y ${PKG_NAME}@${VERSION}`;
+  if (!found && process.platform === "win32") {
+    const dir = path.dirname(launcher);
+    const added = !launcherOnPath(launcher) && (await addToUserPath(dir));
+    if (added) await updateRecord({ path_entry: dir });
+    notes.push(`This terminal does not find the peerlink command yet. Here, type ${now} in its place, for example: ${now} accept <link>${added ? " In a new terminal, peerlink works." : ""}`);
+  } else if (!found) notes.push(`Your terminal does not find the peerlink command. Type its full path there (${launcher}), or add ${path.dirname(launcher)} to your PATH. In your coding sessions, "peerlink" works as it is.`);
+  if (found) {
     const first = otherCommandFirst(launcher);
     if (first) warnings.push(otherCommandFix(first));
   }
@@ -526,7 +513,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   // 7. The last screen. No start command: the agents start as usual; the first peerlink command in a
   // project turns peerlink on there.
   const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : (opts.agents[0] ?? "claude-code");
-  const cmd = launcherOnPath(launcher) ? "peerlink" : launcher;
+  const cmd = found ? "peerlink" : process.platform === "win32" ? now : launcher;
   const where = opts.agents.filter((a) => a === "claude-code" || a === "codex").map((a) => AGENT_NAMES[a]).join(" or ");
   const add = `In any ${where} session, type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link.`;
   // OpenCode and Gemini CLI alone: started with the peerlink command, for now.
@@ -572,7 +559,7 @@ async function connectGemini(app: string): Promise<void> {
   await updateRecord({ gemini_extension: "peerlink" });
   const install = async (): Promise<string> => {
     try {
-      const r = await runAnswering(geminiBin(), ["extensions", "install", app, "--consent"], "y\n", 30000);
+      const r = await run(geminiBin(), ["extensions", "install", app, "--consent"], { timeout: 30000, answer: "y\n" }); // (Gemini CLI 0.73 asks "trust this folder ...? [y/N]" even with --consent; the user chose Gemini.)
       if (/aborted|not trusted/i.test(`${r.stdout} ${r.stderr}`)) throw Object.assign(new Error("not trusted"), r);
       return "";
     } catch (e) {
@@ -843,6 +830,7 @@ export async function uninstall(opts: { localOnly?: boolean } = {}): Promise<Uni
     "Removing the peerlink command…",
     async () => {
       for (const file of new Set([rec?.launcher, await launcherFile()].filter((f): f is string => Boolean(f)))) {
+        if (rec?.path_entry) await removeFromUserPath(rec.path_entry);
         if ((await removeLauncher(file)) === "foreign" && file === rec?.launcher) notes.push(`${file} is not peerlink's launcher any more, so peerlink did not delete it.`);
       }
     },
