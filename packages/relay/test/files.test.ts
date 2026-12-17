@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { fromB64, fromUtf8, openSealBox, type SystemPlain } from "@peerlink/protocol";
+import type { Directory } from "../src/directory.ts";
 import type { Mailbox } from "../src/presence.ts";
 import { call, connect, newClient, register, type Frame } from "./helpers.ts";
 
@@ -108,6 +109,8 @@ describe("files (relay)", () => {
   });
 
   it("the bucket limit (counted by the relay) refuses new uploads with a clear error", async () => {
+    // The count is compared with the real storage at most once an hour: not in this test.
+    await runInDurableObject(env.DIRECTORY.getByName("global"), (inst: Directory) => void ((inst as unknown as { recounted: number }).recounted = Date.now()));
     const used = await env.DIRECTORY.getByName("global").bytesUsed();
     const fill = 40_000_000 * 1.01 - used;
     const ok = await env.DIRECTORY.getByName("global").bytesReserve(fill);
@@ -140,5 +143,42 @@ describe("files (relay)", () => {
     expect(await bucketCount()).toBe(0);
     const n = await ac.next((f) => f.t === "env" && (f.env as { kind: string }).kind === "system");
     expect(openSystem(n, a)).toMatchObject({ event: "file_refused", data: { file_id: id, reason: "files from you are turned off" } });
+  });
+
+  it("not ready while it uploads; a range past the end is refused; the sender can give up, and the space is free at once", async () => {
+    const { b, ac, bc } = await pair();
+    const data = bytes(7_000_000);
+    const { id } = await upload(ac, b.code, data, { skipPart: 2 });
+    expect(JSON.stringify(await bc.req("file_get", { id }))).toContain("still uploading");
+    // 13 MB may wait for one session: a second 7 MB fits only after the first upload was given up.
+    expect((await ac.req("file_put_start", { to: b.code, to_session: SESSION, size: 7_000_000 })).ok).toBe(false);
+    expect((await ac.req("file_put_abort", { id })).ok).toBe(true);
+    const second = await upload(ac, b.code, data);
+    await ac.req("file_put_done", { id: second.id });
+    const g = (await bc.req("file_get", { id: second.id })).data as { download: string };
+    expect((await call(g.download, { headers: { range: `bytes=${data.length}-` } })).status).toBe(416);
+    // Giving up after the upload (the message could not go): the stored object goes too. Twice is harmless.
+    const stored = await bucketCount();
+    expect((await ac.req("file_put_abort", { id: second.id })).ok).toBe(true);
+    expect(await bucketCount()).toBe(stored - 1);
+    expect((await ac.req("file_put_abort", { id: second.id })).ok).toBe(true);
+    expect(JSON.stringify(await bc.req("file_get", { id: second.id }))).toContain("no longer on the peerlink server");
+  });
+
+  it("an upload that is unfinished after its link ended holds no space", async () => {
+    const { b, ac } = await pair();
+    const r = (await ac.req("file_put_start", { to: b.code, to_session: SESSION, size: 7_000_000 })).data as { id: string };
+    await runInDurableObject(env.MAILBOX.getByName(b.code), (_inst: Mailbox, state) => void state.storage.sql.exec("UPDATE files_in SET expires = expires - ? WHERE id = ?", 66 * 60_000, r.id));
+    expect((await ac.req("file_put_start", { to: b.code, to_session: SESSION, size: 7_000_000 })).ok).toBe(true);
+  });
+
+  it("a storage count that is too high is compared with the real storage before a file is refused", async () => {
+    const dir = env.DIRECTORY.getByName("global");
+    await runInDurableObject(dir, (inst: Directory) => void ((inst as unknown as { recounted: number }).recounted = 0));
+    const used = await dir.bytesUsed();
+    expect(await dir.bytesReserve(40_000_000 * 1.01 - used)).toBe(true); // bytes that no object has
+    const { b, ac } = await pair();
+    expect((await ac.req("file_put_start", { to: b.code, to_session: SESSION, size: 100 })).ok).toBe(true);
+    expect(await dir.bytesUsed()).toBeLessThan(20_000_000);
   });
 });

@@ -158,6 +158,7 @@ export default {
           if (!auth) throw new RelayError(403, "forbidden", "this download link is not valid (it works one time, for 2 minutes)");
           const range = /^bytes=(\d+)-$/.exec(req.headers.get("range") ?? "");
           const offset = range ? Number(range[1]) : 0;
+          if (offset >= auth.size) throw new RelayError(416, "bad_range", "the range starts after the end of the file");
           const obj = await env.FILES.get(auth.obj, offset ? { range: { offset } } : {});
           if (!obj) throw new RelayError(410, "gone", "this file is no longer on the peerlink server");
           return new Response(obj.body, {
