@@ -121,6 +121,14 @@ async function splitName(app: SessionApp, words: string[]): Promise<{ name: stri
   return { name: words[0]!, contactId: null, rest: words.slice(1).join(" "), candidates: [] };
 }
 
+/** Commands of the peerlink program that no session has. */
+const TERMINAL_WORDS = new Set(["uninstall", "setup", "backup", "restore", "init", "serve", "whoami", "stats", "version"]);
+
+/** Is this word exactly one saved contact (a person can be named "Status")? */
+async function isContact(app: SessionApp, word: string): Promise<boolean> {
+  return ((await app.findContact(word)) as { exact: unknown[] }).exact.length === 1;
+}
+
 /** One contact by the words the user typed, or a sentence that says why not. */
 async function oneContact(app: SessionApp, words: string): Promise<Contact> {
   const r = (await app.findContact(words)) as { exact: Array<{ contact: string; contact_id: string }>; similar: Array<{ contact: string }> };
@@ -365,6 +373,13 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     return { say: `This session is now called "${n}".` };
   }
   if (first === "ask" && words.length >= 2) {
+    // "ask sara about the tests" is a question for Sara, not a request for access to her session.
+    if (!/\s+for\s+access$/i.test(args) && words.length > 2) {
+      const n = await splitName(app, words.slice(1));
+      // Not one contact: the sentence that says why (with the name only, not the whole question).
+      if (!n.contactId) await oneContact(app, n.name);
+      if (n.contactId && n.rest) return { say: `Nothing was sent. To ask ${capital(n.name)} something, type: peerlink message ${n.name.toLowerCase()}: <text>\nTo ask for access to one of their sessions, type: peerlink ask ${n.name.toLowerCase()} for access` };
+    }
     const c = await oneContact(app, rest1);
     await app.sendControl(c, "access_request");
     await updateState((s) => {
@@ -397,6 +412,11 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     };
   }
   if ((first === "allow" || first === "deny") && words.length >= 2) return answer(app, first === "allow", rest1);
+
+  // Commands that exist only in a terminal, and known words with extra words: never read as a person's name.
+  if (TERMINAL_WORDS.has(first) && !(await isContact(app, first))) return { say: `"${first}" works only in a terminal. Run there: peerlink ${first}` };
+  if ((first === "status" || first === "doctor" || first === "requests") && !(await isContact(app, first)))
+    return { say: first === "status" ? "Type: peerlink status (it shows this session, your contacts and the last messages)" : `Type: peerlink ${first}` };
 
   // "sara/payments hello": one of Sara's shared sessions.
   const slash = /^([^/\s]+)\/(.+)$/.exec(words[0]!);

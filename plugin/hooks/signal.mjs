@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { channelTags, claudePid, clearTaint, finishedAgentIds, findHelper, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, runDir, signal, userTyped, writeTaint } from "./lib.mjs";
+import { channelTags, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, runDir, signal, userTyped, writeTaint } from "./lib.mjs";
 
 /** Block the prompt with peerlink's answer. Claude Code would otherwise print the whole prompt again (a big paste). */
 const block = (reason) =>
@@ -48,13 +48,17 @@ const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S
 
 async function main() {
   const input = (await readInput(1000)) ?? {};
-  const helper = findHelper(input.session_id);
+  // Normally one helper. When peerlink is loaded twice in this session, the first one answers and the
+  // others get the same facts about the turn, so a message through any of them is guarded.
+  const [helper = null, ...others] = findHelpers(input.session_id);
   const base = { event, session_id: input.session_id };
+  const tell = (msg, waitMs) => Promise.all(others.map((h) => request(h, msg, waitMs)));
   switch (event) {
     case "SessionStart": {
       // The helper writes the guard's taint file under Claude Code's process id: tell it the id. It answers
       // with who can reach this session, so a shared session is never forgotten.
-      const reach = helper ? await request(helper, { ...base, source: input.source, claude_pid: claudePid() }, 1500, null) : null;
+      const start = { ...base, source: input.source, claude_pid: claudePid() };
+      const [reach] = await Promise.all([helper ? request(helper, start, 1500, null) : null, tell(start, 1500)]);
       const shared = Array.isArray(reach?.shared_with) ? reach.shared_with.filter((x) => typeof x === "string").map((x) => x.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40)) : [];
       const linked = Array.isArray(reach?.linked_with) ? reach.linked_with.filter((x) => typeof x === "string").map((x) => x.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40)) : [];
       const and = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0]);
@@ -81,7 +85,8 @@ async function main() {
       // checks the form first and answers handled:false when it is not exact (then the model handles it).
       // "peerlink invite sara" works here too (the form for sessions where peerlink is not on yet):
       // the word peerlink makes it clear, so "peerlink add sara" is an invite with no question.
-      const said = typeof input.prompt === "string" ? input.prompt.trim() : "";
+      // "/peerlink status" is the same command, typed as a slash command.
+      const said = typeof input.prompt === "string" ? input.prompt.trim().replace(/^\/(?=peerlink\s)/i, "") : "";
       const prefixed = /^peerlink\s+(?=(?:invite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|level|yes|no)\b)/i;
       const typedPeerlink = prefixed.test(said);
       const fastArgs = typedPeerlink ? said.replace(prefixed, "").replace(/^add(?=\s+\S+$)/i, "invite") : said;
@@ -148,10 +153,14 @@ async function main() {
       const sources = sourcesOfTags(fromPeer);
       // Background agents that finished (their result is in this prompt): the helper knows which ran a peer's task.
       const agentIds = finishedAgentIds(input.prompt);
-      const r = await request(helper, { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) }, 1500);
+      const facts = { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
+      const [r, more] = await Promise.all([request(helper, facts, 1500), tell(facts, 1500)]);
+      const also = more.find((x) => x && typeof x === "object" && x.tainted === true);
       const state =
         r && typeof r === "object" && typeof r.tainted === "boolean"
-          ? r
+          ? r.tainted || !also
+            ? r
+            : { ...also, level: "ask", hook: null, ci: false }
           : // No answer: decide here. A prompt that is not typed keeps an earlier guard on.
             tainted
             ? {
@@ -187,14 +196,15 @@ async function main() {
     case "Stop": {
       // Async hook: it may run after the next turn has started, so it does not touch
       // the taint flag. UserPromptSubmit sets or clears it at the start of every turn.
-      await signal(helper, base);
+      await Promise.all([signal(helper, base), tell(base, 60)]);
       const lines = await codexNotices(helper);
       if (lines.length) out({ systemMessage: lines.join("\n") });
       return;
     }
     case "SubagentStart":
-      // A task-watch subagent starts: the helper marks its result (another person's text) as guarded.
-      if (typeof input.agent_id === "string" && input.agent_type === "peerlink:task-watch") await request(helper, { ...base, agent_id: input.agent_id, agent_type: input.agent_type }, 1500);
+      // A task-watch subagent starts: the helper marks its result (another person's text) as guarded. Any
+      // subagent that a guarded turn starts stays guarded until it ends.
+      if (typeof input.agent_id === "string") await request(helper, { ...base, agent_id: input.agent_id, agent_type: typeof input.agent_type === "string" ? input.agent_type : null }, 1500);
       return;
     case "SubagentStop":
       // A subagent ended: if it ran a peer's task, the helper closes that task (receipt, next task).
@@ -205,7 +215,7 @@ async function main() {
       return;
     case "SessionEnd":
       clearTaint();
-      await signal(helper, { ...base, reason: input.reason }, 300);
+      await Promise.all([signal(helper, { ...base, reason: input.reason }, 300), tell({ ...base, reason: input.reason }, 300)]);
       return;
     default:
   }

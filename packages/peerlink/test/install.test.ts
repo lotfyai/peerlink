@@ -154,6 +154,13 @@ describe("Codex profile and the hook shim", () => {
     // A name with a path in it, or a missing script: nothing runs.
     expect(await shim(["../echo.mjs"])).toEqual({ code: 0, out: "" });
     expect(await shim(["missing.mjs"])).toEqual({ code: 0, out: "" });
+    // The guard cannot start: a tool call is blocked while a message from another person is in a turn, and only then.
+    expect(await shim(["guard.mjs", "--codex"])).toEqual({ code: 0, out: "" });
+    const taint = path.join(path.dirname(currentEnvPath()), "run", "taint-424242.json");
+    await fs.mkdir(path.dirname(taint), { recursive: true });
+    await fs.writeFile(taint, "{}");
+    expect(JSON.parse((await shim(["guard.mjs", "--codex"])).out).hookSpecificOutput.permissionDecision).toBe("deny");
+    await fs.rm(taint);
     await fs.rm(currentEnvPath());
     expect(await shim(["echo.mjs", "x"])).toEqual({ code: 0, out: "" });
   });

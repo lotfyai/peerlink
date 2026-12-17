@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSyn
 import { procAncestors } from "./bridge.ts";
 import net from "node:net";
 import path from "node:path";
-import { decide, exposes, hookCommands, ownTool } from "../../../plugin/hooks/guard.mjs";
+import { decide, exposes, hookCommands, opensInbox, ownTool } from "../../../plugin/hooks/guard.mjs";
 import { turnCiAllowed, turnLevel, type Source } from "../../../plugin/hooks/approval.mjs";
 import { readInput, runDir } from "../../../plugin/hooks/lib.mjs";
 
@@ -231,6 +231,11 @@ export function geminiGuard(
   if (tool === "read_many_files") {
     const paths = [...((input?.paths as unknown[]) ?? []), ...((input?.include as unknown[]) ?? [])].filter((x) => typeof x === "string") as string[];
     for (const p of paths) {
+      // A pattern reads the contents of everything it matches: like a content search over its folder.
+      const glob = /[*?[{]/.test(p);
+      const folder = p.split(/[*?[{]/)[0]!.replace(/[^/]*$/, "") || cwd;
+      const wide = glob ? decide("Grep", { path: folder, glob: p }, from, cwd, { allowed, level, ci, task }) : null;
+      if (wide) return { decision: "deny", reason: wide.permissionDecisionReason };
       const d = decide("Glob", { pattern: p }, from, cwd, { allowed, level, ci, task }) ?? decide("Read", { file_path: p }, from, cwd, { allowed, level, ci, task });
       if (d) return { decision: "deny", reason: d.permissionDecisionReason };
     }
@@ -273,6 +278,9 @@ async function main(): Promise<void> {
       writeTaint(h, peer.at(-1)!.from, before && before.hook !== one ? null : one, [...(before?.sources ?? []), ...sources], task);
     }
     else if (hookEventName === "BeforeAgent") clearTaint(h); // the user's own turn
+    // The message came in with the user's own prompt: say why that prompt's commands are blocked.
+    const asks = peer.some((e) => turnLevel([e.kind === "hook" && e.hook ? { kind: "hook", name: e.hook } : e.kind === "peer" && e.code ? { kind: "peer", code: e.code } : { kind: "unknown" }]) === "ask");
+    if (hookEventName === "BeforeAgent" && asks) notices.push(`peerlink: a message from ${peer.at(-1)!.from.slice(0, 40)} came in with your prompt, so commands are blocked in this turn. If Gemini could not do your request, type it again.`);
     if (events.length || notices.length)
       say({
         ...(notices.length ? { systemMessage: notices.join("\n") } : {}),
@@ -312,7 +320,14 @@ async function main(): Promise<void> {
             allow: Array.isArray(r.allow) ? (r.allow as unknown[]).filter((c): c is string => typeof c === "string") : [],
           };
       }
-      if (!t) return;
+      if (!t) {
+        // The user's own turn, and the agent opens a received file: from now on this turn is guarded.
+        if (opensInbox(input.tool_input, cwd)) {
+          writeTaint(h, "a received file", null, [{ kind: "unknown" }]);
+          await request(h, { event: "UntrustedRead", from: "a received file" }, 500);
+        }
+        return;
+      }
       try {
         const tool = typeof input.tool_name === "string" ? input.tool_name : "";
         const ti = (input.tool_input as Record<string, unknown>) ?? {};

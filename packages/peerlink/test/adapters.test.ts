@@ -262,6 +262,22 @@ describe("OpenCode link (tier 1)", () => {
     expect(l.text).toContain("sent while OpenCode had no plugin");
     plugin.close();
   });
+
+  it("OpenCode loads the plugin twice: the first one keeps the link, the second one is turned away (they never take turns)", async () => {
+    await new Promise((r) => setTimeout(r, 300));
+    const first = new FakePlugin();
+    await first.attach(bob.home);
+    await new Promise((r) => setTimeout(r, 300));
+    const second = new FakePlugin();
+    await second.attach(bob.home);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(second.sock.destroyed).toBe(true);
+    const s = await alice.p.send("Bob", "for the first plugin");
+    const l = await first.wait((x) => x.meta.msg_id === s.data.msg_id);
+    expect(l.text).toContain("for the first plugin");
+    expect(second.lines).toHaveLength(0);
+    first.close();
+  });
 });
 
 describe("any other MCP client (tier 3)", () => {
@@ -278,6 +294,19 @@ describe("any other MCP client (tier 3)", () => {
     const doc = await carol.p.call("doctor");
     expect(doc.data.tier).toBe(3);
     expect(String(doc.data.does_not_work)).toContain("read_held");
+    // No prompt signals: a less strict level only in a terminal, and after a message was read no access change.
+    const share = await carol.p.client.callTool({ name: "create_invite", arguments: { name: "Omar" } });
+    expect(JSON.stringify(share.content)).toContain("cannot show peerlink what the user types");
+  });
+
+  it("a less strict approval level is refused without prompt signals, with the terminal command to run", async () => {
+    const eve = await person("eve3", "Eve", "eve-any", { PEERLINK_AGENT: "" });
+    const q = await eve.p.call("approval_level", { level: "auto" });
+    expect(q.data.status).toBe("needs_confirmation");
+    const r = await eve.p.call("confirm_approval_level", { confirm_id: q.data.confirm_id });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("peerlink level auto");
+    expect((await eve.p.call("approval_level", {})).data.level).toBe("ask");
   });
 });
 
@@ -322,6 +351,14 @@ describe("Gemini CLI link (tier 2)", () => {
     expect(before.out).toBeNull();
     expect((await geminiHook(dave.home, "BeforeTool", { tool_name: "read_file", tool_input: { file_path: ".env" } })).out).toBeNull();
     console.log(`[gemini hook timing] AfterTool ${after.ms.toFixed(0)} ms, BeforeAgent ${before.ms.toFixed(0)} ms`);
+    // A message over 32 KB comes in too (alone), with the user's next prompt, and the user is told why commands are blocked.
+    const big = await alice.p.send("Dave", `long report ${"word ".repeat(8000)}`);
+    expect(big.data.status).toBe("delivered");
+    await new Promise((r) => setTimeout(r, 800));
+    const turn = await geminiHook(dave.home, "BeforeAgent", { prompt: "run the tests" });
+    expect(turn.out?.hookSpecificOutput?.additionalContext).toContain("long report");
+    expect(turn.out?.systemMessage).toContain("a message from Alice came in with your prompt, so commands are blocked in this turn");
+    await geminiHook(dave.home, "BeforeAgent", { prompt: "next" });
     const doc = await dave.p.call("doctor");
     expect(doc.data.tier).toBe(2);
     expect(String(doc.data.does_not_work)).toContain("A message arrives with your next prompt");

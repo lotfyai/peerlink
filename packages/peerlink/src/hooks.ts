@@ -7,7 +7,7 @@ import { homeFile, readJson, updateJson } from "./fsutil.ts";
 import { projectDir } from "./session-name.ts";
 import { UserError, type PeerApp } from "./app.ts";
 import { RelayCallError } from "./relay-client.ts";
-import { readApproval } from "../../../plugin/hooks/approval.mjs";
+import { looser, readApproval, updateApproval } from "../../../plugin/hooks/approval.mjs";
 
 const run = promisify(execFile);
 
@@ -120,6 +120,18 @@ async function setLocal(name: string, entry: LocalHook | undefined): Promise<voi
   });
 }
 
+/** Remove a webhook's own approval level and CI permission (`looserOnly`: keep a level that is stricter than the general one). */
+function forgetHookLevel(name: string, looserOnly = false): void {
+  const cur = readApproval();
+  const level = cur.hooks[name];
+  const drop = level !== undefined && (!looserOnly || looser(level, cur.level));
+  if (!drop && cur.ci.hooks[name] === undefined) return;
+  updateApproval((a) => {
+    if (drop) delete a.hooks[name];
+    delete a.ci.hooks[name];
+  });
+}
+
 export async function createHook(
   app: PeerApp,
   a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[] },
@@ -147,6 +159,8 @@ export async function createHook(
       `You already have a webhook "${name}". Nothing changed. For a new URL, ask: rotate the webhook ${name} (the old URL works for 24 more hours). To start again, first ask: turn off the webhook ${name}. Or use another name.`,
     );
   const before = (await loadLocal()).hooks[name];
+  // A new name here: a permission given earlier to a webhook of that name is not for this one (a stricter level stays).
+  if (!before) forgetHookLevel(name, true);
   // Saved before the hook exists at the relay, so the first event already finds it.
   await setLocal(name, { signing_secret: secret, provider, instruction, allowed_commands: allowed });
   let r: { url_path: string; session: string; warning?: string };
@@ -263,6 +277,8 @@ export async function revokeHook(app: PeerApp, words: string): Promise<Record<st
   const gh = (await loadLocal()).hooks[name];
   const github = gh ? await removeGithubWebhook(gh) : undefined;
   await setLocal(name, undefined);
+  // A later webhook with the same name must not get this one's level or CI permission.
+  forgetHookLevel(name);
   return { revoked: name, ...(github ? { github } : {}) };
 }
 

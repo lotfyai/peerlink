@@ -18,12 +18,12 @@
 //     message led to this action. Allow?"); the helper then holds outgoing text
 //     for the user's check once the turn read files or ran commands.
 // No network access of its own; only the helper talks to the relay.
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { hookCommands, isSafeCommand, isSecretPath, mentionsPersistent, mentionsSecret, persistentKind, publishes, startsAgent } from "../../../plugin/hooks/guard.mjs";
+import { decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsPersistent, mentionsSecret, opensInbox, persistentKind, publishes, schedulesLater, shellTouchesSecret, startsAgent } from "../../../plugin/hooks/guard.mjs";
 import { readApproval, readContactList, turnCiAllowed, turnLevel, type Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
@@ -60,7 +60,7 @@ interface McpEditor {
 /** OpenCode tools with no effect outside the conversation. */
 const PLAIN = new Set(["question", "todowrite", "todoread", "todo"]);
 /** peerlink tools (OpenCode names them peerlink_<tool>) that read nothing local and change nothing. */
-const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held"]);
+const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held", "wait_task", "status_bar"]);
 /** peerlink tools that send text: the helper holds the text for the user's check when the turn read files or ran commands. */
 const OWN_SEND = new Set(["reply", "send_message"]);
 /** peerlink tools that only the user's own turn may use. */
@@ -139,10 +139,22 @@ export function guardDecision(
       return null;
     }
     case "glob":
-    case "grep":
       return res.some((r) => mentionsSecret(r) || isSecretPath(r, cwd)) ? secret : null;
+    case "grep": {
+      if (res.some((r) => mentionsSecret(r) || isSecretPath(r, cwd))) return secret;
+      // OpenCode names only the words searched for, not the folder: the whole project counts.
+      const problem = folderProblem(cwd, cwd);
+      if (!problem) return null;
+      return deny(
+        `peerlink guard: this turn handles a message from ${from}, and this project ${problem === "big" ? "is too big to check for secret files" : "holds secret files (for example .env or a key)"}, so a search over it is blocked (in every approval level). Find files with glob, and read the files you need one by one.`,
+      );
+    }
     case "shell":
-      if (res.some((r) => mentionsSecret(r))) return secret;
+      // No command text to check: blocked in every level.
+      if (!res.length) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
+      if (res.some((r) => mentionsSecret(r) || shellTouchesSecret(r, cwd))) return secret;
+      if (res.some((r) => schedulesLater(r)))
+        return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule commands for later (in every approval level). If the user wants this, they must ask for it in their own turn.`);
       // In every approval level: no other coding agent (or peerlink) started from this turn.
       if (res.some((r) => startsAgent(r)))
         return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink (in every approval level). If the user wants this, they must ask for it in their own turn.`);
@@ -162,8 +174,11 @@ export function guardDecision(
         }
         return auto ? null : needsUser; // invites, contacts, hooks, keys, status sharing
       }
-      // webfetch, websearch, subagent, skill, browser, other MCP servers' tools, and every unknown tool.
-      return auto ? null : needsUser;
+      // webfetch, websearch, subagent, skill, browser, other MCP servers' tools, and every unknown tool. In
+      // level "auto" the paths that OpenCode names for them follow the same rules as in the other agents.
+      if (!auto) return needsUser;
+      const d = decide(action, { paths: res }, from, cwd, { level, ci: ciAllowed });
+      return d ? deny(d.permissionDecisionReason) : null;
     }
   }
 }
@@ -208,6 +223,17 @@ export function findHelper(home: string, dir: string, pid = process.pid): { sock
   return best && { sock: best.sock, pid: best.pid };
 }
 
+/** The Node.js that peerlink's setup chose (<home>/current.env), else "node" on PATH (OpenCode itself is no Node.js). */
+export function setupNode(home: string): string {
+  try {
+    const n = /^node=(.+)$/m.exec(readFileSync(path.join(home, "current.env"), "utf8"))?.[1]?.trim();
+    if (n && existsSync(n)) return n;
+  } catch {
+    /* no setup on this computer */
+  }
+  return "node";
+}
+
 export async function setup(ctx: OcContext): Promise<() => void> {
   const dir = ctx.location.directory;
   const opt = ctx.options ?? {};
@@ -223,7 +249,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       if (ed.get("peerlink")) return;
       ed.set("peerlink", {
         type: "local",
-        command: [typeof opt.node === "string" ? opt.node : "node", cli, "serve"],
+        command: [typeof opt.node === "string" ? opt.node : setupNode(home), cli, "serve"],
         environment: { PEERLINK_AGENT: "opencode", ...(typeof opt.home === "string" ? { PEERLINK_HOME: opt.home } : {}) },
         protocol: "legacy",
       });
@@ -239,7 +265,12 @@ export async function setup(ctx: OcContext): Promise<() => void> {
   const taint = new Map<string, string>();
   /** Sessions where the user typed a prompt. Other sessions (subagents) share the guard of a guarded session. */
   const typed = new Set<string>();
-  const guardFrom = (sid: string): string | undefined => taint.get(sid) ?? (typed.has(sid) ? undefined : taint.values().next().value);
+  /**
+   * Sessions the user never typed in (subagents) that worked in a guarded turn: they keep that turn's guard
+   * until they end, also after the user's next prompt ended it in the main session.
+   */
+  const inherited = new Map<string, { from: string; sources: Source[] }>();
+  const guardFrom = (sid: string): string | undefined => taint.get(sid) ?? (typed.has(sid) ? undefined : (taint.values().next().value ?? inherited.get(sid)?.from));
   /** Sessions whose guarded turn read files or ran commands (told to the helper once). */
   const exposed = new Set<string>();
   /** Session -> the one webhook its guarded turn handles (null: a peer message or several hooks). */
@@ -269,12 +300,34 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     }
   };
 
+  /** A message came while this folder had no session: the helper sends it again when one appears. */
+  let missed = false;
+  /** A message from a person or a webhook is in this session's turn: its guard is on. */
+  const guardTurn = (sid: string, from: string, hook: string | null, src: Source) => {
+    if (!taint.has(sid)) {
+      exposed.delete(sid);
+      wrote.delete(sid);
+      taskOf.delete(sid);
+      hookOf.set(sid, hook);
+      sourcesOf.set(sid, [src]);
+    } else {
+      if (hookOf.get(sid) !== hook) hookOf.set(sid, null);
+      sourcesOf.set(sid, [...(sourcesOf.get(sid) ?? []), src]);
+    }
+    taint.set(sid, from);
+  };
+
   const onInject = async (m: { id: string; text: string; meta: Record<string, string> }) => {
     const sid = await target();
+    if (!sid) missed = true;
     if (!sid) return send({ event: "InjectResult", id: m.id, ok: false, reason: "no OpenCode session in this folder" });
     try {
       const kind = m.meta.kind ?? "event";
       const from = m.meta.from_name ?? m.meta.hook_name ?? "peerlink";
+      const hook = kind === "hook" ? (m.meta.hook_name ?? null) : null;
+      const src: Source = kind === "hook" && hook ? { kind: "hook", name: hook } : kind === "peer" && m.meta.from_code ? { kind: "peer", code: m.meta.from_code } : { kind: "unknown" };
+      // Before the text goes in: a running turn can read it at once.
+      if (kind === "peer" || kind === "hook") guardTurn(sid, from, hook, src);
       const r = await ctx.session.synthetic({
         sessionID: sid,
         text: m.text,
@@ -285,19 +338,8 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         ...(kind === "notice" ? { resume: false } : {}),
       } as Parameters<typeof ctx.session.synthetic>[0]);
       if (kind === "peer" || kind === "hook") {
-        const hook = kind === "hook" ? (m.meta.hook_name ?? null) : null;
-        const src: Source = kind === "hook" && hook ? { kind: "hook", name: hook } : kind === "peer" && m.meta.from_code ? { kind: "peer", code: m.meta.from_code } : { kind: "unknown" };
-        if (!taint.has(sid)) {
-          exposed.delete(sid);
-          wrote.delete(sid);
-          taskOf.delete(sid);
-          hookOf.set(sid, hook);
-          sourcesOf.set(sid, [src]);
-        } else {
-          if (hookOf.get(sid) !== hook) hookOf.set(sid, null);
-          sourcesOf.set(sid, [...(sourcesOf.get(sid) ?? []), src]);
-        }
-        taint.set(sid, from);
+        // Again if a prompt ended the guard in the meantime.
+        if (!taint.has(sid)) guardTurn(sid, from, hook, src);
         if (m.meta.task === "true" && m.meta.from_code) taskOf.set(sid, m.meta.from_code);
         send({ event: "Turn", tainted: true, from, hook });
       }
@@ -392,6 +434,11 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         const sid = mine(e);
         if (!sid) continue;
         known.add(sid);
+        if (missed) {
+          missed = false;
+          lastSession ??= sid;
+          send({ event: "FlushHeld" });
+        }
         switch (e.type) {
           case "session.viewed":
             lastSession = sid;
@@ -418,6 +465,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
           default:
             // succeeded / failed / interrupted: the turn is over.
             busy.delete(sid);
+            inherited.delete(sid);
             if (!busy.size) send({ event: "Stop" });
         }
       }
@@ -446,17 +494,26 @@ export async function setup(ctx: OcContext): Promise<() => void> {
   // The guard.
   const permHook = await ctx.permission.hook("evaluate", (e) => {
     const from = guardFrom(e.sessionID);
-    if (!from) return;
+    if (!from) {
+      // The user's own turn, and the agent opens a received file: from now on this turn is guarded.
+      if ((e.action === "read" || e.action === "external_directory") ? e.resources.some((r) => opensInbox({ path: r.replace(/\/\*+$/, "") }, dir)) : e.action === "shell" && e.resources.some((r) => opensInbox({ command: r }, dir))) {
+        guardTurn(e.sessionID, "a received file", null, { kind: "unknown" });
+        send({ event: "UntrustedRead", from: "a received file" });
+      }
+      return;
+    }
+    const kept = taint.has(e.sessionID) || taint.size ? undefined : inherited.get(e.sessionID);
+    if (!taint.has(e.sessionID) && taint.size) inherited.set(e.sessionID, { from, sources: sourcesOf.get([...taint.keys()][0]!) ?? [] });
     const owner = taint.has(e.sessionID) ? e.sessionID : [...taint.keys()][0];
     const hook = owner ? hookOf.get(owner) : null;
     const approval = readApproval(home);
-    const level = owner ? turnLevel(sourcesOf.get(owner) ?? [], approval, readContactList(home)) : "ask";
+    const level = owner || kept ? turnLevel(kept?.sources ?? sourcesOf.get(owner!) ?? [], approval, readContactList(home)) : "ask";
     // A task: its sender's allowed commands, while that sender is the turn's only source and until a file edit.
     const tcode = owner ? taskOf.get(owner) : undefined;
     const onlyTask = Boolean(tcode) && (sourcesOf.get(owner!) ?? []).every((s) => s.kind === "peer" && (s as { code?: string }).code === tcode);
     const taskCmds = tcode && onlyTask && !(owner && wrote.has(owner)) ? taskCommandsOf(approval, tcode) : [];
     const allowed = hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : taskCmds;
-    const d = guardDecision(e.action, e.resources, from, dir, allowed, level, owner ? turnCiAllowed(sourcesOf.get(owner) ?? [], approval) : false, Boolean(tcode));
+    const d = guardDecision(e.action, e.resources, from, dir, allowed, level, owner || kept ? turnCiAllowed(kept?.sources ?? sourcesOf.get(owner!) ?? [], approval) : false, Boolean(tcode));
     // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn.
     if (d?.effect !== "deny" && e.action === "edit" && owner) wrote.add(owner);
     if (d?.effect !== "deny" && exposesAction(e.action) && !exposed.has(e.sessionID)) {

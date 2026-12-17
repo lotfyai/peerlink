@@ -192,8 +192,9 @@ describe("get_status", () => {
     const dead = (await ac.req("get_status", { code: b.code, session: "worker" })).data as { sessions: Array<{ status: string }> };
     expect(Date.now() - t0).toBeLessThan(4000);
     expect(dead.sessions[0]!.status).toBe("lost");
-    // A contact's question does not close a slow session (it may only be busy).
-    expect(bc.closed).toBeNull();
+    // A contact's question never closes the slow session's connection.
+    await sleep(100);
+    expect(bc.ws.readyState).toBe(1);
     const b2 = await connect(b, "worker");
     await b2.req("set_status_sharing", { mode: "off" });
     expect(((await ac.req("get_status", { code: b.code })).data as { sessions: Array<{ status: string }> }).sessions[0]!.status).toBe("unknown");

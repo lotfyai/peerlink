@@ -3,7 +3,7 @@
 // error; guard.mjs fails closed in a guarded turn (see guard.mjs).
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readdirSync, readFileSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -101,15 +101,22 @@ function alive(pid) {
   }
 }
 
-/** The helper of THIS session: its ancestors contain CLAUDE_PID (fallback: same Claude session id). */
-export function findHelper(sessionId) {
+/**
+ * The helpers of THIS session: their ancestors contain CLAUDE_PID. An agent started inside another
+ * agent's session has both processes among its helper's parents, so a helper that named another agent
+ * process (agent_pid, from its SessionStart hook) is left out, and the nearest one wins. Normally one
+ * helper; two when peerlink is loaded twice in one session (two plugin copies), the newest first.
+ * Fallback: the same Claude session id.
+ */
+export function findHelpers(sessionId) {
   const pid = claudePid();
   let byId = null;
+  const mine = [];
   let files = [];
   try {
     files = readdirSync(runDir()).filter((f) => /^h-\d+\.json$/.test(f));
   } catch {
-    return null;
+    return [];
   }
   for (const f of files) {
     let r;
@@ -118,11 +125,38 @@ export function findHelper(sessionId) {
     } catch {
       continue;
     }
-    if (!alive(r.pid)) continue;
-    if (pid && Array.isArray(r.ancestors) && r.ancestors.includes(pid)) return r;
-    if (sessionId && r.claude_session_id === sessionId) byId = r;
+    if (!r || typeof r !== "object" || !alive(r.pid)) continue;
+    const depth = pid && Array.isArray(r.ancestors) ? r.ancestors.indexOf(pid) : -1;
+    const other = Number.isInteger(r.agent_pid) && r.agent_pid !== pid;
+    if (depth >= 0 && !other) mine.push({ r, depth, exact: r.agent_pid === pid });
+    else if (depth < 0 && sessionId && r.claude_session_id === sessionId) byId = r;
   }
-  return byId;
+  if (!mine.length) return byId ? [byId] : [];
+  mine.sort((a, b) => Number(b.exact) - Number(a.exact) || a.depth - b.depth || (b.r.started_at ?? 0) - (a.r.started_at ?? 0));
+  const best = mine[0].r;
+  return mine.map((x) => x.r).filter((r) => r === best || (typeof r.session === "string" && r.session === best.session)).slice(0, 3);
+}
+
+/** The one helper that answers for this session. */
+export const findHelper = (sessionId) => findHelpers(sessionId)[0] ?? null;
+
+/**
+ * The turn state that all helpers of this session know, the strictest one: guarded when any says so.
+ * "timeout" when one of them runs but does not answer in time; null without an answer.
+ */
+export async function turnStateOf(helpers, waitMs = 1500) {
+  const all = await Promise.all(helpers.map((h) => request(h, { event: "TurnState" }, waitMs, "timeout")));
+  if (all.includes("timeout")) return "timeout";
+  const states = all.filter((r) => r && typeof r === "object");
+  const guarded = states.filter((r) => r.tainted === true);
+  if (guarded.length < 2) return guarded[0] ?? states[0] ?? null;
+  return {
+    ...guarded[0],
+    level: guarded.every((r) => r.level === "auto") ? "auto" : "ask",
+    hook: guarded.every((r) => r.hook === guarded[0].hook) ? guarded[0].hook : null,
+    ci: guarded.every((r) => r.ci === true),
+    exposed: guarded.some((r) => r.exposed === true),
+  };
 }
 
 /**
@@ -333,14 +367,14 @@ export function out(obj) {
 
 /**
  * Task subagents of this Claude Code process: a marker file run/task-<pid>-<msg id>.json exists while a
- * task waits for its subagent or runs in one (the helper writes and deletes it). The guard then asks
- * the helper about every subagent tool call.
+ * task waits for its subagent or runs in one (the helper writes and deletes it), and run/sub-<pid>-<agent id>.json
+ * while a subagent that a guarded turn started runs. The guard then asks the helper about every subagent tool call.
  */
 export function taskMarkers() {
   const pid = claudePid();
   if (!pid) return false;
   try {
-    return readdirSync(runDir()).some((f) => f.startsWith(`task-${pid}-`) && f.endsWith(".json"));
+    return readdirSync(runDir()).some((f) => (f.startsWith(`task-${pid}-`) || f.startsWith(`sub-${pid}-`)) && f.endsWith(".json"));
   } catch {
     return false;
   }
@@ -352,4 +386,10 @@ export function finishedAgentIds(prompt) {
   if (typeof prompt !== "string") return out;
   for (const m of prompt.matchAll(/<task-notification>\s*<task-id>([A-Za-z0-9_-]{6,64})<\/task-id>/g)) out.push(m[1]);
   return out;
+}
+
+/** Did a guarded turn start this subagent (the helper's marker file)? */
+export function guardedSubagent(agentId) {
+  const pid = claudePid();
+  return Boolean(pid) && existsSync(path.join(runDir(), `sub-${pid}-${agentId}.json`));
 }

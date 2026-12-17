@@ -470,10 +470,10 @@ describe("status and notices", () => {
     const a = appFor((await project("one")).id, true);
     a.agentNow = "claude-code";
     const prompt = () => a.onHookSignal({ event: "UserPromptSubmit", user_typed: true, exact: true, msg_ids: [] }) as { notice?: string };
-    expect(prompt().notice).toBeUndefined();
+    expect(prompt().notice).toBeFalsy();
     a.startedAt = 0;
     expect(prompt().notice).toContain('its "peerlink inbox" monitor did not start');
-    expect(prompt().notice).toBeUndefined();
+    expect(prompt().notice).toBeFalsy();
   });
 
   it("a turn stopped with Esc (no Stop hook) ends at Claude Code's idle notice; /clear drops peerlink's open questions", async () => {

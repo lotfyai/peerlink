@@ -11,7 +11,7 @@
 // from codes that are not contacts never reach the session; webhook bodies are marked untrusted.
 // This is a peerlink setting, stored in ~/.peerlink/approval.json; it is not Claude Code's
 // permission mode.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { home } from "./lib.mjs";
@@ -95,6 +95,44 @@ export function writeApproval(a, dir = home()) {
   renameSync(tmp, f);
 }
 
+/**
+ * Change the settings: read, change, write, one program at a time (a lock file), so two changes at the same
+ * moment (the terminal and a session) never lose one, for example a stricter level. A lock older than
+ * 5 seconds is left over from a crash. Without the lock after 2 seconds, the change is written anyway.
+ */
+export function updateApproval(change, dir = home()) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = path.join(dir, "approval.json.lock");
+  let held = false;
+  for (const end = Date.now() + 2000; !held && Date.now() < end; ) {
+    try {
+      closeSync(openSync(lock, "wx", 0o600));
+      held = true;
+    } catch {
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 5000) unlinkSync(lock);
+      } catch {
+        /* gone already */
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  try {
+    const a = readApproval(dir);
+    change(a);
+    writeApproval(a, dir);
+    return a;
+  } finally {
+    if (held) {
+      try {
+        unlinkSync(lock);
+      } catch {
+        /* gone */
+      }
+    }
+  }
+}
+
 /** Saved contacts (public data only), for the "verified" check. */
 export function readContactList(dir = home()) {
   try {
@@ -111,7 +149,8 @@ const verified = (c) => Boolean(c) && !c.blocked && (c.verified === "invite" || 
 export function sourceLevel(src, approval, contacts) {
   if (src?.kind === "peer" && typeof src.code === "string") {
     const c = contacts.find((x) => x.code === src.code);
-    if (!c) return "ask";
+    // Not a contact, blocked, or their keys changed and nobody compared them yet: always "ask".
+    if (!c || c.blocked || c.key_mismatch || c.key_confirm) return "ask";
     const lvl = approval.contacts[src.code] ?? approval.level;
     if (lvl === "trusted") return verified(c) ? "auto" : "ask";
     return lvl === "auto" ? "auto" : "ask";

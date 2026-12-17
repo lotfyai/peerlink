@@ -180,7 +180,17 @@ script=$1
 case "$script" in
   ''|*[!A-Za-z0-9._-]*) exit 0 ;;
 esac
-[ -n "$node" ] && [ -x "$node" ] && [ -f "$app/claude-plugin/hooks/$script" ] || exit 0
+if ! { [ -n "$node" ] && [ -x "$node" ] && [ -f "$app/claude-plugin/hooks/$script" ]; }; then
+  # The guard cannot run (Node.js or peerlink's files moved). While a message from another person is in a turn
+  # (a taint file), the tool call is blocked; else there is nothing to guard.
+  if [ "$script" = guard.mjs ]; then
+    for t in "\${f%/*}"/run/taint-*.json; do
+      [ -e "$t" ] && printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"peerlink guard: a turn may handle a message from another person, and the guard cannot start, so this tool call is blocked. The user can repair peerlink in a terminal: npx -y peerlink-cli setup"}}'
+      break
+    done
+  fi
+  exit 0
+fi
 shift
 exec "$node" "$app/claude-plugin/hooks/$script" "$@"
 `;

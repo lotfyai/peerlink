@@ -50,7 +50,8 @@ export const ADAPTERS: Record<AgentKind, AdapterInfo> = {
     capabilities: ALL,
     limits: [
       "Messages arrive only while the peerlink OpenCode plugin is loaded; until then they wait on this computer.",
-      "In --auto mode OpenCode asks you nothing in your own turns. peerlink's guard still blocks in a turn that handles a message.",
+      "With several OpenCode sessions open in one folder, a message goes to the one you used last.",
+      "Do not use OpenCode's --auto mode with peerlink: peerlink's guard still blocks there, but nothing else asks you.",
     ],
   },
   codex: {
@@ -61,6 +62,7 @@ export const ADAPTERS: Record<AgentKind, AdapterInfo> = {
     limits: [
       "A session becomes reachable only after the user acts in it (rule 2): a message to a Codex session that has had no prompt yet waits, and the sender's timeline says so.",
       "A message that arrives while Codex works is handled after that turn ends.",
+      "Codex does not tell peerlink when it asks you for a permission: the sender sees \"being read\", not \"waiting for their OK\".",
     ],
   },
   gemini: {

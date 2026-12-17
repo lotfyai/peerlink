@@ -94,6 +94,33 @@ describe("monitor delivery", () => {
     mon.close();
   }, 60_000);
 
+  it("until a hook of the session answered (hooks off, or not yet): the line has no text and read_held refuses; then it works", async () => {
+    const ha = await newHome("mon-c");
+    const hb = await newHome("mon-d");
+    homes.push(ha, hb);
+    const aCode = initIdentity(ha, relay.url, "Ali");
+    initIdentity(hb, relay.url, "Sara");
+    const sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor" }, { waitOnline: false });
+    sara.userTurns = false; // no hook signal before the test sends one
+    const ali = await startPeer(ha, "ali-app");
+    peers.push(sara, ali);
+    await sara.waitOnline();
+    const mon = await fakeMonitor(hb);
+    await sara.call("save_contact", { name: "Ali", code: aCode });
+    await ali.call("save_contact", { name: "Sara", code: (await sara.call("my_code")).data.code as string });
+    await ali.send("Sara", "the tests are green", { session: "payments" });
+    for (let i = 0; i < 100 && !mon.lines.length; i++) await new Promise((x) => setTimeout(x, 50));
+    expect(mon.lines).toHaveLength(1);
+    expect(mon.lines[0]).toMatch(/^peerlink: new message from Ali · ali-app \(#[0-9A-Z]{8}\): "…"$/);
+    const id = /\(#([0-9A-Z]{8})\)/.exec(mon.lines[0]!)![1]!;
+    expect((await sara.call("read_held", { id })).text).toContain("hooks have not reached this session yet");
+    // The prompt that the line started runs the hook: now the text can be read, in a guarded turn.
+    await sara.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, msg_ids: [id], from: "Ali" });
+    expect((await sara.call("read_held", { id })).text).toContain("the tests are green");
+    expect(await sara.signal({ event: "TurnState" })).toMatchObject({ tainted: true });
+    mon.close();
+  }, 60_000);
+
   it("the hooks read monitor lines from a task notification like channel tags; such a prompt is not typed by the user", () => {
     const prompt = `<task-notification>\n<task-id>b1</task-id>\n<summary>${MONITOR_SUMMARY}</summary>\n<event>peerlink: new message from Sara · payments (#7JST01AB)\npeerlink: new webhook event "deploy" (#7JSV01AB)</event>\n</task-notification>`;
     expect(monitorTags(prompt)).toEqual([

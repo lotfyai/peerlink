@@ -72,6 +72,8 @@ export interface InjectResult {
 export interface Registry {
   pid: number;
   ancestors: number[];
+  /** The coding agent's process, once its SessionStart hook named it (agents started inside another agent's session share ancestors). */
+  agent_pid?: number;
   sock: string;
   session: string;
   instance: string;
@@ -164,6 +166,8 @@ export class HookBridge {
   private file = "";
   /** A plugin that stays connected and receives events (OpenCode). One at a time; a new one replaces the old. */
   private attached: net.Socket | null = null;
+  /** The attached plugin could not take the last event: another one may take its place. */
+  private injectFailed = false;
   private pending = new Map<string, (r: InjectResult) => void>();
   private nextId = 1;
 
@@ -191,10 +195,12 @@ export class HookBridge {
     return new Promise((resolve) => {
       const t = setTimeout(() => {
         this.pending.delete(id);
+        this.injectFailed = true;
         resolve({ ok: false, reason: "plugin did not answer" });
       }, 5000);
       this.pending.set(id, (r) => {
         clearTimeout(t);
+        this.injectFailed = !r.ok;
         resolve(r);
       });
       c.write(`${JSON.stringify({ type: "inject", id, text, meta })}\n`);
@@ -225,6 +231,13 @@ export class HookBridge {
           first = false;
           persistent = true;
           c.setTimeout(0);
+          // OpenCode can load the plugin twice in one folder: the first one keeps the link while it works, and
+          // the second one tries again later (taking the place over would make them take turns for ever).
+          if (msg.agent === "opencode" && this.isAttached && this.attached !== c && !this.injectFailed) {
+            c.end();
+            return;
+          }
+          this.injectFailed = false;
           if (this.attached && this.attached !== c) this.attached.destroy();
           this.attached = c;
           c.write("ok\n");
@@ -320,6 +333,13 @@ export class HookBridge {
     return this.reg;
   }
 
+  /** The agent process named itself (its SessionStart hook): the hooks of another agent around it leave this helper alone. */
+  async setAgentPid(pid: number): Promise<void> {
+    if (!this.file || this.reg.agent_pid === pid || !this.reg.ancestors.includes(pid)) return;
+    this.reg = { ...this.reg, agent_pid: pid };
+    await writeFileAtomic(this.file, JSON.stringify(this.reg)).catch(() => {});
+  }
+
   /** Record a push (the hooks use it for the "turn starts within 5 s after a push" rule). */
   async notePush(kind: string, from: string): Promise<void> {
     if (!this.file) return;
@@ -329,7 +349,7 @@ export class HookBridge {
 
   private async cleanStale(): Promise<void> {
     for (const f of await fs.readdir(runDir()).catch(() => [] as string[])) {
-      const m = /^h-(\d+)\.json$/.exec(f) ?? /^taint-(\d+)\.json$/.exec(f);
+      const m = /^h-(\d+)\.json$/.exec(f) ?? /^taint-(\d+)\.json$/.exec(f) ?? /^sub-(\d+)-[A-Za-z0-9_-]+\.json$/.exec(f);
       if (!m) continue;
       const pid = Number(m[1]);
       if (!alive(pid)) {

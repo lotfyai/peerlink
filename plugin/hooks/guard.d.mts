@@ -25,6 +25,11 @@ export function patchPaths(input: unknown): string[];
 /** A Codex patch in a guarded turn: the strictest answer for any of its files. */
 export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; level?: string; ci?: boolean }): { permissionDecision: string; permissionDecisionReason: string } | null;
 export function folderHoldsSecret(dir: string, cwd?: string): boolean;
+export function folderProblem(dir: string, cwd?: string): "secret" | "big" | null;
+/** The agent opens a file in peerlink's inbox of received files (a read tool, or a shell command that names it). */
+export function opensInbox(input: unknown, cwd?: string): boolean;
+/** A shell command that schedules something for later (crontab, at, launchctl load, ...). */
+export function schedulesLater(command: unknown): boolean;
 export function shellTouchesSecret(cmd: string, cwd?: string): boolean;
 export function isInboxPath(p: string, cwd?: string): boolean;
 export function startsAgent(command: unknown): boolean;

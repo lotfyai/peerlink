@@ -15,3 +15,5 @@ export function peerlinkLinesOnly(prompt: unknown): boolean;
 export function isCodexHook(): boolean;
 /** The Codex process among the parents in a `ps -A -o pid=,ppid=,comm=` listing, starting at pid (Codex runs hooks through $SHELL -lc). */
 export function codexAmongParents(ps: string, pid: number): number | null;
+/** The helpers of this session (normally one), found by the agent's process id. */
+export function findHelpers(sessionId?: string): Array<{ pid: number; sock: string; session?: string }>;
