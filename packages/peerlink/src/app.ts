@@ -50,7 +50,7 @@ import {
   sign,
   verify,
 } from "@peerlink/protocol/sodium";
-import { Identity, applyRotation, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
+import { Identity, applyRotation, identityPath, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
 import { RelayCallError, RelayConnection, RelayHttp } from "./relay-client.ts";
 import { matchName, nameScore, normalizeName, pickSession, typedName } from "./names.ts";
 import { findSecret, findSecretPattern, neutralize, relaySafe } from "./safety.ts";
@@ -410,6 +410,10 @@ export class PeerApp {
   private requestHint: number | null = null;
   /** Messages from codes that are not saved contacts, dropped since the last hint. */
   private droppedUnknown = 0;
+  /** A contact sent something that this version does not know (their peerlink is newer). */
+  private newerFrom: string | null = null;
+  /** A contact's message did not open with my keys (they can have old ones: the notice of my key change did not reach them). */
+  private unreadableFrom: string | null = null;
   /** Time of the last user prompt in this session (from the plugin hooks), for loop protection. */
   lastUserPromptAt: number | null = null;
   /** Sends that wait for the user's yes (confirm_send). */
@@ -467,6 +471,9 @@ export class PeerApp {
 
   private async connectHome(): Promise<void> {
     const base = this.identity.relay!;
+    // A key change that stopped halfway (older than a minute: another session may be changing them now).
+    const half = this.identity.secrets.next;
+    if (half && Date.now() - half.at > 60_000) await this.settleRotation().catch((e) => this.log(`unfinished key change: ${(e as Error).message}`));
     try {
       // Sign up only when this computer never did at this server (two network trips saved on every
       // start); a login that fails (a server that lost the account) signs up again (onAuthFailed).
@@ -481,6 +488,7 @@ export class PeerApp {
       pingMs: this.opts.pingMs,
       deadMs: this.opts.deadMs,
       onAuthFailed: async () => {
+        if (await this.reloadKeys()) return;
         await this.ensureRegistered(base, true);
       },
     });
@@ -520,7 +528,7 @@ export class PeerApp {
       const st = await loadState();
       if (st.relays[b]) return;
     }
-    await this.relayFor(b).register();
+    await this.relayFor(b).register(b === this.identity.relay ? await loadContacts() : []);
     await updateState((s) => {
       s.relays[b] = { registered_at: Date.now() };
     });
@@ -543,6 +551,10 @@ export class PeerApp {
       lines.push(`${n} message${n === 1 ? " was" : "s were"} dropped: the sender is not a saved contact. To talk with someone new, use an invite link.`);
     }
     this.requestHint = null;
+    if (this.newerFrom) lines.push(`${this.newerFrom} sent something that this version of peerlink does not know, so it was dropped. To update peerlink, run in a terminal: npx -y peerlink-cli setup`);
+    this.newerFrom = null;
+    if (this.unreadableFrom) lines.push(`A message from ${this.unreadableFrom} could not be opened, so it was dropped: they can have your old keys. Send them a new invite link: in a terminal, run: peerlink invite ${this.unreadableFrom}`);
+    this.unreadableFrom = null;
     this.droppedUnknown = 0;
     return lines.length ? lines.join("\n") : null;
   }
@@ -681,6 +693,41 @@ export class PeerApp {
     return null;
   }
 
+  /** Another session of this person changed the keys since this one started: take them from this computer's store. */
+  private async reloadKeys(): Promise<boolean> {
+    // identity.json (public) first: a short read, before every send.
+    const pub = await readJson<{ sign_pk?: unknown }>(identityPath()).catch(() => null);
+    if (!pub || pub.sign_pk === this.identity.file.sign_pk) return false;
+    const now = await loadIdentity().catch(() => null);
+    if (!now || now.code !== this.identity.code || now.file.sign_pk === this.identity.file.sign_pk) return false;
+    this.identity.file = now.file;
+    this.identity.secrets = now.secrets;
+    this.shared.clear();
+    return true;
+  }
+
+  /**
+   * A key change whose answer got lost: the keys that the server has decide. "new": the new keys are in use
+   * now. "old": nothing changed. "unknown": the server cannot be reached, so both key pairs stay saved.
+   */
+  private async settleRotation(): Promise<"new" | "old" | "unknown"> {
+    const n = this.identity.secrets.next;
+    if (!n || !this.identity.relay) return "old";
+    const at = await this.relayFor(this.identity.relay)
+      .getKeys(this.identity.code)
+      .catch(() => undefined);
+    if (at === undefined) return "unknown";
+    if (at?.sign_pk === n.sign_pk && at.box_pk === n.box_pk) {
+      applyRotation(this.identity, { sign: { pk: fromB64(n.sign_pk), sk: fromB64(n.sign_sk) }, box: { pk: fromB64(n.box_pk), sk: fromB64(n.box_sk) } });
+      await saveIdentity(this.identity);
+      this.shared.clear();
+      return "new";
+    }
+    delete this.identity.secrets.next;
+    await saveIdentity(this.identity);
+    return "old";
+  }
+
   private sharedKey(c: { code: string; box_pk: string }, mySk = this.identity.boxSk): Uint8Array {
     const hit = this.shared.get(c.code);
     if (hit && hit.box_pk === c.box_pk && mySk === this.identity.boxSk) return hit.key;
@@ -713,11 +760,15 @@ export class PeerApp {
         if (pt) break;
       }
     }
+    if (!pt && (await this.reloadKeys())) for (const kp of this.identity.boxKeyPairs) pt ??= boxDecryptAfterNm(ct, nonce, this.sharedKey(c, kp.sk));
     if (!pt) {
       // Not readable with our keys: forged, damaged, or meant for someone else. Its content never
       // reaches the session. Only a key change at the relay is worth a notice (sends get blocked).
       const changed = await this.checkContactKeys(c);
-      if (!changed) throw new Error(`message from ${c.code} could not be opened (dropped)`);
+      if (!changed) {
+        this.unreadableFrom = shortName(c);
+        throw new Error(`message from ${c.code} could not be opened (dropped)`);
+      }
       // Sending is blocked either way; only a session shared with that contact gets a notice.
       if (!(await this.keyNoticeAllowed(c))) return null;
       return {
@@ -739,7 +790,10 @@ export class PeerApp {
       await this.onControl(c, plain, env);
       return null;
     }
-    if (plain.t !== "msg" || typeof plain.text !== "string") throw new Error("unknown peer body");
+    if (plain.t !== "msg" || typeof plain.text !== "string") {
+      this.newerFrom = c.name;
+      throw new Error("unknown peer body");
+    }
     // A contact gives no access to a session: only a session shared with this sender (or a reply to a
     // message this session sent them) takes the message. Nothing else enters or wakes it.
     if (!(await this.mayReachThisSession(c, env, plain))) {
@@ -849,6 +903,7 @@ export class PeerApp {
     const nonce = fromB64(env.nonce!);
     let pt = boxDecryptAfterNm(ct, nonce, this.sharedKey(c));
     for (const kp of this.identity.boxKeyPairs.slice(1)) pt ??= boxDecryptAfterNm(ct, nonce, this.sharedKey(c, kp.sk));
+    if (!pt && (await this.reloadKeys())) for (const kp of this.identity.boxKeyPairs) pt ??= boxDecryptAfterNm(ct, nonce, this.sharedKey(c, kp.sk));
     if (!pt) throw new Error(`receipt from ${c.code} could not be opened (dropped)`);
     const r = JSON.parse(fromUtf8(pt)) as ReceiptPlain;
     const bad = checkBinding(env, r, originOf(this.identity.relay!));
@@ -1514,6 +1569,7 @@ export class PeerApp {
     let done = 0;
     const manifests: FileManifest[] = [];
     const notes: string[] = [];
+    await this.reloadKeys(); // the file keys are signed below
     const bind = { from: this.identity.code, to: c.code, to_session: t.endpoint, msg_id: msgId };
     for (const [i, f] of files.entries()) {
       const report = () => this.progress?.(`Uploading ${i + 1} of ${files.length}: ${f.name} (${sizeText(done)} of ${sizeText(total)})`, done, total);
@@ -1886,6 +1942,7 @@ export class PeerApp {
     const id = ulid();
     const created_at = Date.now();
     const plain: ControlPlain = { t: "control", op, id, from: this.identity.code, to: c.code, to_session: CONTROL_SESSION, created_at, hop: 0, relay_origin: originOf(c.relay), ...extra };
+    await this.reloadKeys();
     const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), this.sharedKey(c));
     const env: Envelope = { v: 1, id, kind: "peer", from: this.identity.code, to: c.code, session: CONTROL_SESSION, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
     await this.sendEnvelope(env, c.relay);
@@ -3193,6 +3250,7 @@ export class PeerApp {
     // For the outgoing record: the group of a send to several people, and whether it is a task or a task's result.
     const info: SentInfo = { ...(extra.group ? { group: extra.group } : {}), ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}) };
     const prefer = session ? null : (this.lastSession.get(t.code) ?? null);
+    await this.reloadKeys();
     let env = this.buildPeer(t, body, session);
     if (extra.session_name) this.targetNames.set(env.id, extra.session_name);
     let r: SendResult & { choices?: Array<Record<string, unknown>> };
@@ -3492,14 +3550,31 @@ export class PeerApp {
       const env: Envelope = { v: 1, id, kind: "peer", from: this.identity.code, to: c.code, session: null, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
       return { c, key, plain, env };
     });
-    // 2. Switch keys on the home relay first: if that fails, nothing has changed anywhere.
+    // 2. Save the new keys next to the old ones, before the server learns them: they can never be lost.
+    this.identity.secrets.next = { sign_pk, sign_sk: toB64(next.sign.sk), box_pk, box_sk: toB64(next.box.sk), at: ts };
+    try {
+      await saveIdentity(this.identity);
+    } catch (e) {
+      delete this.identity.secrets.next;
+      throw new UserError(`peerlink could not save new keys, so nothing changed (${(e as Error).message}).`);
+    }
+    // 3. Switch keys on the home relay. A lost answer is not a no: then the keys that the server has decide.
     const args = { sign_pk, box_pk, ts, sig_old, sig_new };
-    await conn.request("rotate_keys", args);
-    // 3. Save at once (old keys stay 7 days to open messages already in flight), so the new keys are
-    //    never lost after the relay knows them.
-    applyRotation(this.identity, next);
-    await saveIdentity(this.identity);
-    this.shared.clear();
+    let switched = false;
+    try {
+      await conn.request("rotate_keys", args);
+    } catch (e) {
+      const now = await this.settleRotation();
+      if (now === "old") throw e;
+      if (now === "unknown") throw new UserError("The peerlink server did not answer, so peerlink does not know yet if your keys changed. Both key pairs are saved. Check the internet connection, then start this session again: peerlink then finishes the change or undoes it.");
+      switched = true;
+    }
+    // The old keys stay 7 days, to open messages already in flight.
+    if (!switched) {
+      applyRotation(this.identity, next);
+      await saveIdentity(this.identity);
+      this.shared.clear();
+    }
     // 4. Other relays where this code is registered.
     const st = await loadState();
     for (const r of Object.keys(st.relays)) {

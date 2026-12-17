@@ -8,7 +8,7 @@ import path from "node:path";
 import { ULID_RE, fileSignMessage, fromB64, toB64, type FileManifest } from "@peerlink/protocol";
 import { fileCipherSize, fileDecrypt, fileEncrypt, randomBuf, sign, verify } from "@peerlink/protocol/sodium";
 import { classify, safeName, sizeText, type CheckedFile } from "./files.ts";
-import { peerlinkHome } from "./fsutil.ts";
+import { envNumber, peerlinkHome } from "./fsutil.ts";
 
 export interface Progress {
   (p: { files_done: number; files_total: number; bytes_done: number; bytes_total: number; file: string; phase: "upload" | "download" }): void;
@@ -168,7 +168,7 @@ export function inboxFolder(msgId: string, name: string): string {
 }
 
 export const inboxDir = () => path.join(peerlinkHome(), "inbox");
-const INBOX_MAX = () => Number(process.env.PEERLINK_INBOX_MAX_BYTES ?? 500_000_000);
+const INBOX_MAX = () => envNumber("PEERLINK_INBOX_MAX_BYTES", 500_000_000);
 const INBOX_TTL = 24 * 3600 * 1000;
 
 /** Quarantine: files older than 24 hours go; above 500 MB the oldest go first, to make room for `need` bytes. */

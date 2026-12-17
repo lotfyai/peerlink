@@ -19,7 +19,7 @@ Messages are end-to-end encrypted and **pushed** into the running session over o
 
 ## Quick start (under 2 minutes)
 
-You need Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (signed in with a claude.ai account or a Console API key), Codex 0.178+, OpenCode 2.5.1+, or Gemini CLI 0.73+.
+You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands work), Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (signed in with a claude.ai account or a Console API key), Codex 0.178+, OpenCode 2.5.1+, or Gemini CLI 0.73+.
 
 1. Set up (once):
 
@@ -65,7 +65,7 @@ You need Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (s
 
    You get a URL, a signing secret, and a test command that sends one signed event. When an event arrives, the session wakes up and tells you what happened. In a turn that a webhook event starts, the agent cannot run shell commands unless you allowed exact commands for that webhook.
 
-`peerlink help` shows every command. To remove peerlink, run `peerlink uninstall` in a terminal. It first deletes your account at the peerlink server; if the server cannot be reached, it stops and removes nothing, so you can run it again later (`peerlink uninstall --yes --local` removes only this computer's part and does not contact the server).
+`peerlink help` shows every command. To update peerlink, run `npx -y peerlink-cli@latest setup`; open sessions keep their version until you close them. To remove peerlink, run `peerlink uninstall` in a terminal. It first deletes your account at the peerlink server; if the server cannot be reached, it stops and removes nothing, so you can run it again later (`peerlink uninstall --yes --local` removes only this computer's part and does not contact the server).
 
 ### On in one project at a time
 
@@ -261,17 +261,17 @@ Good to know:
 
 | Command | What it does |
 | :- | :- |
-| `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--name NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). It asks no question. Writes no project files: the first `peerlink …` command in a project does that, for that project only. Safe to run again: it repairs. |
+| `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--name NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--name`: the name your contacts see (without it, your login name on this computer). It asks no question. Writes no project files: the first `peerlink …` command in a project does that, for that project only. Safe to run again: it repairs. |
 | `peerlink invite <name>` / `peerlink status` | An invite link, or your status, from the terminal. |
 | `peerlink tasks` / `peerlink tasks on <name>` / `peerlink tasks off <name>` / `peerlink allow <name> to run: <command>` / `peerlink disallow <name> to run: <command>` | The tasks list and the task settings, from the terminal, with the same words as in a session ([Tasks](#tasks)). `peerlink tasks` also works from a script; the settings need a person at the terminal. |
-| `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. |
+| `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. `--agent codex` (or claude, opencode, gemini): only from that agent; your account and the others stay. |
 | `peerlink` | Show the help. It starts no agent: open Claude Code or Codex as usual, and the first `peerlink …` command you type in a project turns peerlink on there, for that project only. (`peerlink claude` and `peerlink codex` start nothing and print how it works now. For now, `peerlink opencode` and `peerlink gemini` start those agents with peerlink, for that run.) |
 | `peerlink doctor` | Check everything; print one fix per problem. |
-| `peerlink backup [file]` / `peerlink restore <file>` | Keys and contacts, encrypted with a passphrase (Argon2id). |
+| `peerlink backup [file]` / `peerlink restore <file>` | Keys and contacts, encrypted with a passphrase (Argon2id); without a file name, the backup goes to your home folder. Messages, shared sessions and webhook settings are not in it. A backup from before a key change (`rotate_keys`) does not work any more. `restore --force` replaces another identity; its files stay next to the new ones as `*.old`. |
 | `peerlink whoami` | Your code and fingerprint (only needed for support). |
 | `peerlink stats` | Relay usage today (relay operator only). |
 
-Each device has its own code and keys. To use the same identity on a new device, use `backup` and `restore`.
+Each device has its own code and keys. To use the same identity on a new device, use `backup` and `restore`, then run `peerlink uninstall --yes --local` on the old one: one identity works on one computer at a time.
 
 ## What your coding agent can do with peerlink
 
@@ -418,7 +418,9 @@ MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels p
 
 - *Claude Code X is too old for peerlink. Run: claude update*
 - *Your organization turns Claude Code channels off.* (advanced mode only: use the normal plugin monitor, which needs no channels)
-- *No OS credential store was found. Set PEERLINK_PASSPHRASE …* (headless Linux, containers)
+- *No OS credential store was found. Set PEERLINK_PASSPHRASE …* (headless Linux, containers; Codex passes `PEERLINK_PASSPHRASE` on to peerlink when it is set where you start Codex)
+- *The Node.js that setup used is gone …* (a Node.js update or a version switch, for example with nvm): run `npx -y peerlink-cli setup` again.
+- A screen reader, or a terminal where the spinner does not work: set `PEERLINK_PLAIN=1` for plain lines.
 
 ## Development
 

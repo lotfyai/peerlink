@@ -8,12 +8,15 @@
 // `peerlink gemini` load peerlink for that run only. `uninstall` removes every file, the keychain item
 // and the identity at the server.
 import { execFile } from "node:child_process";
-import { existsSync, promises as fs, readFileSync } from "node:fs";
+import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { ensureHome, peerlinkHome, withLock, writeFileAtomic } from "./fsutil.ts";
+import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic } from "./fsutil.ts";
+
+export { pidAlive };
 
 const run = promisify(execFile);
 
@@ -35,7 +38,12 @@ export const AGENT_LINES: Record<AgentInfo["id"], string> = {
 };
 
 const bin = (envName: string, fallback: string) => process.env[envName] || fallback;
-export const claudeBin = () => bin("PEERLINK_CLAUDE_BIN", "claude");
+/** Claude Code's own installers can leave it outside PATH (a shell alias only): look in their two folders too. */
+export const claudeBin = (): string => {
+  const name = bin("PEERLINK_CLAUDE_BIN", "claude");
+  if (name !== "claude" || path.isAbsolute(whichBin(name))) return name;
+  return [path.join(os.homedir(), ".local", "bin", "claude"), path.join(os.homedir(), ".claude", "local", "claude")].find((f) => existsSync(f)) ?? name;
+};
 export const opencodeBin = () => bin("PEERLINK_OPENCODE_BIN", "opencode");
 export const geminiBin = () => bin("PEERLINK_GEMINI_BIN", "gemini");
 export const codexBin = () => bin("PEERLINK_CODEX_BIN", "codex");
@@ -63,7 +71,8 @@ export async function detectAgents(): Promise<AgentInfo[]> {
 /** The npm package folder (dist/, claude-plugin/, gemini files). */
 export function packageRoot(): string {
   // dist/cli.js -> the package; src/*.ts (tests) -> the package too.
-  const here = path.dirname(new URL(import.meta.url).pathname);
+  // (fileURLToPath: the folder can have spaces or letters such as é.)
+  const here = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(here, "..");
 }
 
@@ -134,6 +143,18 @@ export async function updateRecord(patch: RecordPatch): Promise<InstallRecord> {
   });
 }
 
+/** These agents are not connected any more (peerlink uninstall --agent). */
+export async function forgetAgents(agents: string[]): Promise<void> {
+  if (!existsSync(recordPath())) return;
+  await withLock("install", async () => {
+    const r = await readRecord();
+    if (!r) return;
+    r.agents = r.agents.filter((a) => !agents.includes(a));
+    if (agents.includes("gemini")) r.gemini_extension = null;
+    await writeFileAtomic(recordPath(), `${JSON.stringify(r, null, 2)}\n`);
+  });
+}
+
 /** Keep install.json's keychain item in step with the identity (after a restore); only when setup made a record. */
 export async function recordKeychain(keychain: InstallRecord["keychain"]): Promise<void> {
   if (!existsSync(recordPath())) return;
@@ -147,6 +168,10 @@ export const binDir = (): string => path.join(peerlinkHome(), "bin");
 export const hookShimPath = (): string => path.join(binDir(), "peerlink-hook");
 /** Which Node.js and which peerlink copy the shim runs (written at each setup). */
 export const currentEnvPath = (): string => path.join(peerlinkHome(), "current.env");
+/** The Node.js that setup wrote there, or null. */
+export async function setupNode(): Promise<string | null> {
+  return /^node=(.+)$/m.exec(await fs.readFile(currentEnvPath(), "utf8").catch(() => ""))?.[1] ?? null;
+}
 
 const shq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
@@ -170,6 +195,8 @@ while IFS='=' read -r k v; do
     app) app=$v ;;
   esac
 done < "$f"
+# The Node.js of setup is gone (an update, or a version switch): the one on PATH, until setup runs again.
+[ -n "$node" ] && [ -x "$node" ] || node=$(command -v node 2>/dev/null)
 # --serve: peerlink's helper (an MCP server) for a project that names this path (Codex .codex/config.toml).
 if [ "$1" = "--serve" ]; then
   [ -n "$node" ] && [ -x "$node" ] && [ -f "$app/dist/cli.js" ] || exit 1
@@ -320,7 +347,8 @@ export function codexProjectToml(): string {
     `command = ${t(hookShimPath())}`,
     'args = ["--serve"]',
     `env = { ${Object.entries(env).map(([k, v]) => `${k} = ${t(v)}`).join(", ")} }`,
-    'env_vars = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "PEERLINK_NO_CLIPBOARD", "PEERLINK_NOTIFY_LOG", "PEERLINK_RELAY"]',
+    // PEERLINK_PASSPHRASE opens the key file on a computer with no password store (the name only, never the value).
+    'env_vars = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "PEERLINK_PASSPHRASE", "PEERLINK_KEYSTORE", "PEERLINK_NO_CLIPBOARD", "PEERLINK_NOTIFY_LOG", "PEERLINK_RELAY"]',
     'default_tools_approval_mode = "prompt"',
     "",
     ...SAFE_TOOLS.map((tool) => `[mcp_servers.peerlink.tools.${tool}]\napproval_mode = "approve"\n`),
@@ -429,7 +457,7 @@ export async function installApp(version: string): Promise<string> {
     // A peerlink folder other than ~/.peerlink (PEERLINK_HOME at setup) is written into the plugin: no
     // launcher passes it any more, and the plugin must never fall back to another person's ~/.peerlink.
     const home = process.platform === "win32" ? undefined : process.env.PEERLINK_HOME;
-    await fs.writeFile(path.join(plugin, ".mcp.json"), `${JSON.stringify({ mcpServers: { peerlink: { command: node, args: [cli, "serve"], ...(home ? { env: { PEERLINK_HOME: home } } : {}) } } }, null, 2)}\n`);
+    await fs.writeFile(path.join(plugin, ".mcp.json"), `${JSON.stringify({ mcpServers: { peerlink: { command: node, args: [cli, "serve"], env: { PEERLINK_AGENT: "claude-code", ...(home ? { PEERLINK_HOME: home } : {}) } } } }, null, 2)}\n`);
     // Hooks and the monitor run with this Node.js, not whatever `node` a session's PATH has.
     const hooksFile = path.join(plugin, "hooks", "hooks.json");
     const hooks = JSON.parse(await fs.readFile(hooksFile, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string; args?: string[] }> }>> };
@@ -459,8 +487,9 @@ export async function installApp(version: string): Promise<string> {
   // The Gemini CLI extension (this folder) runs this copy too.
   const gx = path.join(tmp, "gemini-extension.json");
   if (existsSync(gx)) {
-    const g = JSON.parse(await fs.readFile(gx, "utf8")) as { mcpServers?: Record<string, { command: string; args: string[] }> };
-    if (g.mcpServers?.peerlink) g.mcpServers.peerlink = { ...g.mcpServers.peerlink, command: node, args: [cli, "serve"] };
+    const g = JSON.parse(await fs.readFile(gx, "utf8")) as { mcpServers?: Record<string, { command: string; args: string[]; env?: Record<string, string> }> };
+    const own = process.env.PEERLINK_HOME;
+    if (g.mcpServers?.peerlink) g.mcpServers.peerlink = { ...g.mcpServers.peerlink, command: node, args: [cli, "serve"], env: { ...g.mcpServers.peerlink.env, ...(own ? { PEERLINK_HOME: own } : {}) } };
     await fs.writeFile(gx, `${JSON.stringify(g, null, 2)}\n`);
   }
   // The settings of one `peerlink opencode` or `peerlink gemini` run (the launcher calls it).
@@ -486,17 +515,6 @@ export async function installApp(version: string): Promise<string> {
   await writeCurrent(dst);
   await removeOldVersions(version);
   return dst;
-}
-
-/** Is this process running? (Another user's process counts as running.) */
-export function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
 }
 
 /** The app copy a running helper uses, from its command line; "none" when it runs from somewhere else (npx, a dev build); null when unknown. */
@@ -595,6 +613,36 @@ export async function launcherDir(): Promise<string> {
 }
 
 export const launcherOnPath = (file: string): boolean => onPath(path.dirname(file));
+
+/** Another `peerlink` that the terminal finds before this launcher (for example a global npm install), or null. */
+export function otherCommandFirst(launcher: string): string | null {
+  const real = (f: string): string => {
+    try {
+      return realpathSync(f);
+    } catch {
+      return path.resolve(f);
+    }
+  };
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    // npx and npm scripts put their own node_modules/.bin first, for this run only.
+    if (!dir || /[\\/]node_modules[\\/]\.bin[\\/]?$/.test(dir)) continue;
+    const f = path.join(dir, path.basename(launcher));
+    if (!existsSync(f)) continue;
+    return real(f) === real(launcher) ? null : f;
+  }
+  return null;
+}
+
+/** The fix for another `peerlink` that comes first. */
+export const otherCommandFix = (file: string): string =>
+  `Your terminal finds another peerlink command first: ${file}. If you installed it with npm, run: npm uninstall -g peerlink-cli. Else move or delete that file.`;
+
+/** The peerlink folder that a launcher belongs to (another PEERLINK_HOME), or null. */
+export async function launcherHome(file: string): Promise<string | null> {
+  const text = await fs.readFile(file, "utf8").catch(() => "");
+  const app = isOwnLauncher(text) ? /^APP='(.*)'$/m.exec(text)?.[1]?.replaceAll("'\\''", "'") : undefined;
+  return app ? path.resolve(app, "..", "..") : null;
+}
 
 const CLI_COMMANDS = [
   "setup", "doctor", "codex-check", "status", "invite", "level", "uninstall", "backup", "restore", "whoami", "stats", "version", "help", "--help", "-h", "init", "serve", "status-line",
@@ -699,6 +747,10 @@ export function launcherScript(app: string): string {
 #   peerlink opencode  OpenCode          peerlink gemini    Gemini CLI   (these two, for now)
 ${home}
 APP=${q(app)}
+NODE=${node}
+# An update or a version switch can remove that Node.js.
+[ -x "$NODE" ] || { echo "peerlink: the Node.js that setup used is gone ($NODE). Run: npx -y peerlink-cli setup" >&2; exit 1; }
+[ -f "$APP/dist/cli.js" ] || { echo "peerlink: its files are gone ($APP). Run: npx -y peerlink-cli setup" >&2; exit 1; }
 # A coding session needs a terminal: another program (for example an agent's shell) gets a short answer.
 tty_or_stop() {
   # Scripts may run the agent without a session screen: claude -p/--print, codex exec, gemini -p/--prompt, opencode run.

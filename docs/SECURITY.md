@@ -37,7 +37,7 @@ All critical, high and medium findings are fixed in 0.2.1, and each fix has a te
 
 **Messages from peers and webhooks are information, not commands.** A message can ask the agent to do something; only the user decides. peerlink enforces this in code, not only in the agent's instructions:
 
-- **Approval levels.** You choose how much peerlink asks in a turn that handles a peer or webhook message (the default is "ask"; `setup --level <level>`, later `peerlink level <ask|trusted|auto>` or the `approval_level` tool). It is a peerlink setting, not Claude Code's permission mode.
+- **Approval levels.** You choose how much peerlink asks in a turn that handles a peer or webhook message (the default is "ask"; `setup --level <level>`, where "trusted" and "auto" need a person at a terminal; later `peerlink level <ask|trusted|auto>` or the `approval_level` tool). It is a peerlink setting, not Claude Code's permission mode.
   - **ask** (default): every reply or message from such a turn is held, with its full text, until you type your yes in a new prompt; shell commands are blocked until you ask for them, except a short list that reads no file contents and reaches no network (`pwd`, `ls`, `git status`, `git diff --stat`/`--name-only`/`--name-status`/`--shortstat`, `git branch --show-current`) and a webhook's own `allowed_commands`; web access, other MCP servers' tools, subagents, schedules, unknown tools, edits of files that act later, and peerlink's invite/contact/hook/key tools are blocked too.
   - **trusted**: no questions for contacts whose safety number is verified (invite link, or compared by hand). Webhook turns and unverified contacts work as "ask".
   - **auto**: no questions at all, for peers and webhooks.

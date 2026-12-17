@@ -52,7 +52,13 @@ PEERLINK_APP=
 # error (that could block the prompt): try it in a subshell first.
 ( . "$env_file" ) >/dev/null 2>&1 || exit 0
 . "$env_file"
-{ [ -n "$PEERLINK_NODE" ] && [ -x "$PEERLINK_NODE" ]; } || exit 0
+# The Node.js of setup is gone (an update, or a version switch): the one on PATH tells the person how to repair it.
+if [ -z "$PEERLINK_NODE" ] || [ ! -x "$PEERLINK_NODE" ]; then
+  PEERLINK_NODE=$(command -v node 2>/dev/null)
+  [ -x "$PEERLINK_NODE" ] || exit 0
+  PEERLINK_REPAIR=1
+  export PEERLINK_REPAIR
+fi
 { [ -n "$PEERLINK_APP" ] && [ -f "$PEERLINK_APP/dist/cli.js" ]; } || exit 0
 PEERLINK_HOME=$home
 export PEERLINK_HOME

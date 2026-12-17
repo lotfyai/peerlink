@@ -1,6 +1,6 @@
 // Terminal screens stay within 80 columns: long sentences wrap between words.
 import { describe, expect, it } from "vitest";
-import { wrap, logoFrame } from "../src/ui.ts";
+import { wrap, logoFrame, typeHidden } from "../src/ui.ts";
 
 describe("wrap", () => {
   it("keeps every word, in order, in lines of at most the width", () => {
@@ -11,9 +11,32 @@ describe("wrap", () => {
     expect(lines.join(" ")).toBe(s);
   });
 
+  it("a narrow terminal gets shorter lines", () => {
+    const had = process.stdout.columns;
+    process.stdout.columns = 40;
+    try {
+      for (const l of wrap("Then type peerlink invite sara to invite someone, or peerlink accept if you got a link.")) expect(l.length).toBeLessThanOrEqual(36);
+    } finally {
+      process.stdout.columns = had;
+    }
+  });
+
   it("never breaks a long word (a link or a command stays whole)", () => {
     const link = `https://peerlink-cli.com/i/${"a".repeat(90)}`;
     expect(wrap(`Open ${link} now`)).toEqual(["Open", link, "now"]);
+  });
+});
+
+describe("a hidden passphrase", () => {
+  it("backspace takes one whole character (a letter with an accent, an emoji); Ctrl+U clears; Enter and Ctrl+C end", () => {
+    expect(typeHidden("", "abc")).toEqual({ text: "abc" });
+    expect(typeHidden("abc", "\u007f")).toEqual({ text: "ab" });
+    expect(typeHidden("ab", "👩\u200d💻\u007f")).toEqual({ text: "ab" });
+    expect(typeHidden("e\u0301", "\u007f")).toEqual({ text: "" });
+    expect(typeHidden("", "\u007f")).toEqual({ text: "" });
+    expect(typeHidden("abc", "\u0015x")).toEqual({ text: "x" });
+    expect(typeHidden("ab", "c\rd")).toEqual({ text: "abc", end: "enter" });
+    expect(typeHidden("ab", "\u0003")).toEqual({ text: "ab", end: "stop" });
   });
 });
 
