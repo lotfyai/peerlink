@@ -80,6 +80,8 @@ describe("the model acts in one step", () => {
     const signal = readFileSync(path.join(ROOT, "plugin", "hooks", "signal.mjs"), "utf8");
     expect(signal).toContain("call the peerlink command tool directly with that form, in one step (no skill and no tool search first)");
     expect(signal).not.toContain("use the matching peerlink skill");
+    // A skill named "peerlink" takes the place of the command /peerlink, and the answer is a stopped prompt again.
+    expect(readdirSync(path.join(ROOT, "plugin", "skills"))).not.toContain("peerlink");
     for (const d of readdirSync(path.join(ROOT, "plugin", "skills"))) {
       expect(readFileSync(path.join(ROOT, "plugin", "skills", d, "SKILL.md"), "utf8"), d).toContain("disable-model-invocation: true");
     }
