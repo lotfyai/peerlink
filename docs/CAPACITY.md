@@ -44,9 +44,9 @@ Assumed for one active person and day: 10 logins, 60 turns of an agent, 20 messa
 
 - **Before:** about 210 calls a day for each person to the one object. At 1,000 a second, and a busiest hour with 3 times the average, that is at most about 130,000 active people a day. Much less in three cases: many sessions that connect at the same moment (about 10,000), a wave of sign-ups, or an attacker with about 200 addresses who asks for made-up webhook URLs (then sign-ups, invites, webhooks and chat apps failed for everybody).
 - **Now:** the counters are the busiest shared object, with 1,000 calls a second at about 10,000 messages a second. One million active people a day are about 700 messages a second in the busiest hour. Before that number, the cost and the two limits below count.
-- **Files:** all waiting files together, 50 GB (`LIMITS` `bucketBytes`). A file waits until it is downloaded, at most 24 hours.
+- **Files:** all waiting files together, 5 GB (`LIMITS` `bucketBytes`). A file waits until it is downloaded, at most 24 hours.
 - **One address** (one office, one mobile network that hides many people behind one IPv4 address): registered people together 3,000 requests a minute and 200,000 a day, enough for about 10,000 active people. Requests of nobody known: 300 a minute and 5,000 a day. New people from one address: 100 sign-ups and 20 new usernames a day (`newCodesPerIpDay`, `newUsernamesPerIpDay`). For a launch in a country where mobile networks share addresses, 20 usernames is the first limit that people meet.
-- **Mail:** 400 a day (`mailsPerDay`), when the verified email is on.
+- **Mail:** 90 a day, so a month stays under the 3,000 that Workers Paid includes (`mailsPerDay`), when the verified email is on.
 
 ## At a limit
 
@@ -86,7 +86,7 @@ Set `OPERATOR_CODE` to your peerlink code (`npx wrangler secret put OPERATOR_COD
 Before, all rows were in the object `global`. Nothing has to be started by hand: each new object takes its rows from `global` before its first answer, one time. For one hour it also looks there for what an object with the older code still wrote. Nothing in `global` is deleted.
 
 1. Write down the id of the present version: `npx wrangler deployments list` (in `packages/relay`).
-2. Deploy as always (docs/RELEASING.md). `DIRECTORY_MIRROR` is `"on"` in `wrangler.jsonc`: every new username, webhook, invite and chat address is also written in `global`.
+2. Deploy as always (docs/RELEASING.md). `OPERATOR_CODE` is no longer a var in `wrangler.jsonc`. Right after the deploy, run `npx wrangler secret put OPERATOR_CODE` with your peerlink code (before the deploy, Cloudflare refuses a secret with the name of a var). Until then nobody gets an alert. `DIRECTORY_MIRROR` is `"on"` in `wrangler.jsonc`: every new username, webhook, invite and chat address is also written in `global`.
 3. Check: `peerlink username` shows the same name as before, and an old webhook URL works.
 4. **Way back:** `npx wrangler rollback <id>`. The older relay finds everything in `global`, also what came after the deploy.
 5. **Forward again after a way back:** set `DIRECTORY_EPOCH` to a new word before the deploy. Every object then takes the rows of the time between.

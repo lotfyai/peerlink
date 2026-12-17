@@ -35,7 +35,7 @@
 - **A message typed without a connection waits on your computer** and goes out by itself when you are connected again, within 24 hours. Before, it was refused.
 - Up to about 10,000 active people can share one internet address (before: about 1,000).
 - A server that is too busy at a moment says so, and the message waits in the same way. After a lost connection, sessions come back at random moments, not all together.
-- The person who runs a server hears early about failed requests, a full file storage and a wave of sign-ups. Files of all people together can take 50 GB (before: 5 GB).
+- The person who runs a server hears early about failed requests, a full file storage and a wave of sign-ups.
 
 ## 0.3.0-rc.13
 

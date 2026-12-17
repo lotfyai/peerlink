@@ -211,6 +211,9 @@ const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stat
 /** Cloudflare takes at most 100 values in one statement: long lists go in parts. */
 export const parts = <T>(list: T[], n = 90): T[][] => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
 
+/** Refused logins in one hour before the helper is told to wait (refuseLogin). */
+const REFUSED_LOGINS = 5;
+
 /** See inSameTime. */
 const QUIET_MS = 250;
 
@@ -648,13 +651,28 @@ export class MailboxBase extends DurableObject<Env> {
   /** Extension point for later frame types. */
   protected async onFrame(_ws: WebSocket, _att: Attachment, _f: Record<string, unknown>): Promise<void> {}
 
+  /**
+   * A login with a wrong signature. A helper with old keys (a restored copy) tries again every 30 seconds for ever, and each
+   * try costs several requests. From the 5th in one hour on, it hears the word that makes peerlink (0.3.0-rc.13 too) wait 10
+   * minutes. Only the refused login hears it: the right keys always come in, so nobody can lock the owner out.
+   */
+  private refuseLogin(ws: WebSocket): void {
+    const now = Date.now();
+    const last = JSON.parse(this.getMeta("refused") ?? "null") as { n: number; at: number } | null;
+    const n = last && now - last.at < 3600_000 ? last.n + 1 : 1;
+    // (No more rows after the 5th.)
+    if (n <= REFUSED_LOGINS) this.setMeta("refused", JSON.stringify({ n, at: n === 1 ? now : last!.at }));
+    if (n < REFUSED_LOGINS) return ws.close(CLOSE.AUTH_FAILED, "auth failed");
+    ws.close(CLOSE.RATE_LIMITED, "this computer has other keys than this code; too many logins were refused today");
+  }
+
   private async onAuth(ws: WebSocket, att: Attachment, f: Record<string, unknown>): Promise<void> {
     const keys = this.keys();
     // The nonce is single-use: it lives only in this attachment and expires after 60 s.
     if (f.t !== "auth" || !keys || Date.now() - att.at > CHALLENGE_TTL_MS) return ws.close(CLOSE.AUTH_FAILED, "auth failed");
     const target = `${att.session}~${att.instance}`;
     const ok = typeof f.sig === "string" && (await verifyEd25519(keys.sign_pk, f.sig, wsAuthMessage(att.origin, att.code, target, att.nonce)));
-    if (!ok) return ws.close(CLOSE.AUTH_FAILED, "auth failed");
+    if (!ok) return this.refuseLogin(ws);
     const pass = await passFor(this.env, att.code).catch(() => "");
     // Before the old socket of this helper goes: a session that cannot come in must not close one that works.
     try {

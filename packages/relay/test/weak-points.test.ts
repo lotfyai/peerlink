@@ -190,6 +190,25 @@ describe("H3: one signed-up code cannot use up the relay", () => {
   });
 });
 
+describe("a helper with old keys", () => {
+  it("is told to wait after 5 refused logins in an hour; the owner still comes in at once", async () => {
+    const a = await person();
+    const open = await connect(a, "s0");
+    const wrong = { ...a, signSk: newClient().signSk };
+    const said: string[] = [];
+    for (let i = 0; i < 7; i++) said.push(String(await connect(wrong, "s1").catch((e: Error) => e)));
+    for (const s of said.slice(0, 4)) expect(s).toContain(String(CLOSE.AUTH_FAILED));
+    for (const s of said.slice(4)) {
+      expect(s).toContain(String(CLOSE.RATE_LIMITED));
+      // (The word that peerlink waits 10 minutes for, since 0.3.0-rc.10.)
+      expect(s).toMatch(/today/);
+    }
+    const back = await connect(a, "s2");
+    expect((await back.req("whoami")).ok).toBe(true);
+    for (const c of [open, back]) c.close();
+  });
+});
+
 describe("H4: a link in the wrong hands", () => {
   it("the owner cancels a link: nobody can use it; only the owner can do that", async () => {
     const [a, b] = [await person(), await person()];
