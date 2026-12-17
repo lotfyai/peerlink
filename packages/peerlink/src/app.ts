@@ -66,7 +66,6 @@ import { DEFAULT_LIMITS, type FileManifest } from "@peerlink/protocol";
 const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAULT_LIMITS.maxFileBytes;
 import { projectDir, stableSessionName } from "./session-name.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
-import { notifyOs } from "./notify.ts";
 import { homeFile, isLocalProblem, peerlinkHome, readJson, withLock } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
 import {
@@ -933,7 +932,7 @@ export class PeerApp {
       // Sending is blocked either way; only a session shared with that contact gets a notice.
       if (!(await this.keyNoticeAllowed(c))) return null;
       return {
-        content: `${label(c)}'s keys changed at the relay. A message from them could not be opened and was dropped. Sending to ${c.name} is blocked until the user compares the new safety number with ${c.name} (by phone or in person) and confirms it: ${this.safetyFor(c.code, await this.pendingKeys(c))}.`,
+        content: `${label(c)} has new peerlink keys, so a message from ${c.name} could not be opened, and sending to ${c.name} is blocked. To connect again, make a new link for ${c.name}: peerlink invite ${shortName(c)}`,
         meta: cleanMeta({ kind: "system", event: "key_change", from_name: c.name, msg_id: env.id }),
       };
     }
@@ -1053,9 +1052,8 @@ export class PeerApp {
       }
     });
     this.shared.delete(c.code);
-    const sn = contactSafety({ sign_pk: p.sign_pk, box_pk: p.box_pk }, this.identity.publicKeys);
     return {
-      content: `${label(c)} changed their keys (the notice is signed with their old key). Sending to ${c.name} is blocked until the user compares the new safety number with ${c.name} (by phone or in person) and confirms it: ${sn}.`,
+      content: `${label(c)} made new peerlink keys. Sending to ${c.name} is blocked until you connect again. Make a new link for ${c.name}: peerlink invite ${shortName(c)}`,
       meta: cleanMeta({ kind: "system", event: "key_change", from_name: c.name, msg_id: p.id }),
     };
   }
@@ -1543,7 +1541,7 @@ export class PeerApp {
     // relay could claim any code: codes are public). Then the link re-checks the keys, as intended.
     if (had && (had.sign_pk !== keys.sign_pk || had.box_pk !== keys.box_pk) && normalizeRelay(had.relay) !== normalizeRelay(relay))
       throw new UserError(
-        `This link names the code of your contact ${label(had)}, but with different keys, so peerlink did not connect and changed nothing. If ${had.name} made new keys, compare the safety number with ${had.name} by phone or in person.`,
+        `This link names the code of your contact ${label(had)}, but with different keys, so peerlink did not connect and changed nothing. If ${had.name} uses another peerlink server now, first type: peerlink remove ${shortName(had)}. Then accept the link again.`,
       );
     await this.storeContact({ name: savedName, code: r.code, relay, ...keys, verified: "invite", display_name: peerName(info.name, r.code) }, { linkChecked: true });
     await updateState((s) => {
@@ -1629,7 +1627,7 @@ export class PeerApp {
     const name = taken ? `${wanted} (${String(d.code)})` : wanted;
     // New keys for a saved contact only through an invite the user made for that contact by name.
     if (had && (had.sign_pk !== keys.sign_pk || had.box_pk !== keys.box_pk) && !(inv.name && inv.name.toLowerCase() === had.name.toLowerCase()))
-      return `Someone used your invite link with the code of your contact ${label(had)}, but with different keys, so peerlink did not connect them and changed nothing. If ${had.name} made new keys, compare the safety number with ${had.name} by phone or in person.`;
+      return `Someone used your invite link with the code of your contact ${label(had)}, but with different keys, so peerlink did not connect them and changed nothing. If ${had.name} made new keys, make a link for ${had.name} by name: peerlink invite ${shortName(had)}`;
     let theirRelay: string;
     try {
       theirRelay = normalizeRelay(String(d.relay));
@@ -2345,6 +2343,9 @@ export class PeerApp {
     );
   }
 
+  /** Extension point: someone asks for access. It never enters a session: the bar shows it until it is answered. */
+  protected onAccessRequest(_c: Contact): void {}
+
   private async onControl(c: Contact, p: ControlPlain, env: Envelope): Promise<void> {
     const now = Date.now();
     if (p.op === "share" && isEndpointId(p.endpoint) && typeof p.name === "string") {
@@ -2372,11 +2373,11 @@ export class PeerApp {
         }
         // Denied in the last 24 hours: asking again shows nothing (status and "peerlink requests" list it).
         const denied = s.requests_in.some((r) => r.from === c.code && r.state === "denied" && now - r.at < day);
-        s.requests_in.push({ id: env.id, from: c.code, name: c.name, at: now, state: "pending" });
+        s.requests_in.push({ id: env.id, from: c.code, name: c.name, at: now, state: "pending", ...(denied ? { quiet: true } : {}) });
         s.requests_in = s.requests_in.slice(-50);
         isNew = !denied;
       });
-      if (isNew) notifyOs(`${c.name} asks for access to one of your sessions. In the session you want to share, type: peerlink allow ${shortName(c)}`);
+      if (isNew) this.onAccessRequest(c);
     } else if (p.op === "access_answer") {
       const name = typeof p.name === "string" ? cleanSessionName(p.name) : undefined;
       await updateState((s) => {
@@ -2748,10 +2749,7 @@ export class PeerApp {
   /** Every send to a contact whose keys changed is blocked until the user confirms the new safety number. */
   private async assertKeysConfirmed(c: Contact): Promise<void> {
     if (!c.key_mismatch && !c.key_confirm) return;
-    const sn = this.safetyFor(c.code, await this.pendingKeys(c));
-    throw new UserError(
-      `Sending to ${label(c)} is blocked: their keys changed. New safety number: ${sn}. Compare it with ${c.name} by phone or in person (${c.name} sees it with: peerlink verify ${shortName({ name: this.identity.displayName })}). Only if it is the same, type: peerlink verify ${shortName(c)} same. Nothing was sent.`,
-    );
+    throw new UserError(`${c.name} has new peerlink keys (a new computer, or new keys made by hand), so nothing was sent. To connect again, make a new link for ${c.name}: peerlink invite ${shortName(c)}`);
   }
 
   /**
@@ -3283,7 +3281,7 @@ export class PeerApp {
     p.codes = chosen.map((c) => c.code);
     const guarded = this.guardedSendReason(text);
     const shown = (guarded ? text : previewOf(text)).split("\n").map((l) => `> ${l}`).join("\n");
-    const without = changed.length ? `\nNot to ${changed.map((c) => c.name).join(", ")}: their keys changed. To see the new safety number, type: peerlink message ${shortName(changed[0]!)}: <text>` : "";
+    const without = changed.length ? `\nNot to ${changed.map((c) => c.name).join(", ")}: they have new peerlink keys. To connect again, type: peerlink invite ${shortName(changed[0]!)}` : "";
     return {
       status: "needs_confirmation",
       say: `This message goes to ${chosen.length} ${chosen.length === 1 ? "person" : "people"}: ${chosen.map((c) => c.name).join(", ")}.\n${shown}${without}\n\nSend it? (yes or no)`,
@@ -3641,22 +3639,6 @@ export class PeerApp {
     this.shared.delete(c.code);
     void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
     return { contact: label(c), safety_number: sn, note: `Confirmed. Sending to ${c.name} works again.`, ...(said === null ? { warning: "peerlink could not check that the user confirmed: this agent gives no prompt signals." } : {}) };
-  }
-
-  /** "verify sara": the safety number that both people compare. "verify sara same": it was the same. */
-  async verifyContact(c: Contact, same: boolean): Promise<Record<string, unknown>> {
-    const changed = Boolean(c.key_mismatch || c.key_confirm);
-    const sn = this.safetyFor(c.code, changed ? await this.pendingKeys(c) : c);
-    const sh = shortName(c);
-    if (!same)
-      return { say: `Your safety number with ${c.name}${changed ? " (new: their keys changed)" : ""}:\n  ${sn}\nCompare it with ${c.name} by phone or in person. ${c.name} sees it with: peerlink verify ${shortName({ name: this.identity.displayName })}${changed ? `\nIf it is the same, type: peerlink verify ${sh} same. If it is not, do not send: someone may be in the middle.` : ""}` };
-    this.assertUserTurn("confirming a safety number");
-    if (!changed) {
-      await updateContacts((l) => void l.filter((y) => y.code === c.code).forEach((y) => (y.verified = "compared")));
-      return { say: `${c.name} is marked as compared.` };
-    }
-    await this.confirmSafetyNumber(c.code, sn);
-    return { say: `Confirmed. You can send to ${c.name} again.` };
   }
 
   /** Encrypt and send to a contact (all checks done by the caller). */
@@ -4083,7 +4065,7 @@ export class PeerApp {
       rotated: true,
       notified,
       failed,
-      note: "Each contact must compare your new safety number with you before they can send to you again. Until then their receipts stop: your messages to them stay at \"sent\".",
+      note: "Each contact must connect with you again before they can send to you: send each one a new link (peerlink invite <name>). Until then your messages to them stay at \"sent\".",
     };
   }
 }

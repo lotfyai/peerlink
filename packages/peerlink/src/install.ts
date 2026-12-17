@@ -349,7 +349,7 @@ export function codexProjectToml(): string {
     'args = ["--serve"]',
     `env = { ${Object.entries(env).map(([k, v]) => `${k} = ${t(v)}`).join(", ")} }`,
     // PEERLINK_PASSPHRASE opens the key file on a computer with no password store (the name only, never the value).
-    'env_vars = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "PEERLINK_PASSPHRASE", "PEERLINK_KEYSTORE", "PEERLINK_NO_CLIPBOARD", "PEERLINK_NOTIFY_LOG", "PEERLINK_RELAY"]',
+    'env_vars = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "PEERLINK_PASSPHRASE", "PEERLINK_KEYSTORE", "PEERLINK_NO_CLIPBOARD", "PEERLINK_RELAY"]',
     'default_tools_approval_mode = "prompt"',
     "",
     ...SAFE_TOOLS.map((tool) => `[mcp_servers.peerlink.tools.${tool}]\napproval_mode = "approve"\n`),
@@ -387,7 +387,7 @@ export function codexProfile(app: string): string {
     `command = ${t(node)}`,
     `args = [${t(path.join(app, "dist", "cli.js"))}, "serve"]`,
     `env = { ${envToml} }`,
-    'env_vars = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "PEERLINK_NO_CLIPBOARD", "PEERLINK_NOTIFY_LOG", "PEERLINK_RELAY"]',
+    'env_vars = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "PEERLINK_NO_CLIPBOARD", "PEERLINK_RELAY"]',
     'default_tools_approval_mode = "prompt"',
     "",
     ...SAFE_TOOLS.map((tool) => `[mcp_servers.peerlink.tools.${tool}]\napproval_mode = "approve"\n`),

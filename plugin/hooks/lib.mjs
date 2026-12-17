@@ -160,7 +160,7 @@ function alive(pid) {
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
  * of two words). Not "read" (the agent must see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:verify|rename|remove(?!\s+(?:the|this|it|from)\b)|requests|webhooks?|level|connect|invite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|doctor|whoami|uninstall|setup|backup|restore|version)\b/i;
+export const PREFIXED_COMMAND = /^(?:rename|remove(?!\s+(?:the|this|it|from)\b)|requests|webhooks?|level|connect|invite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|doctor|whoami|uninstall|setup|backup|restore|version)\b/i;
 
 /** The process id space: a container that shares ~/.peerlink with this computer has its own ids, with other meanings. */
 export function pidSpace() {

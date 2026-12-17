@@ -108,6 +108,12 @@ export async function main() {
     status = alive ? st.state : "closed";
   }
   let part = [status ? `${dot(palette[status])} ${status}` : "", reach.length ? reach.join(" · ") : dim("not shared")].filter(Boolean).join(" · ");
+  // Someone asks for access: beside the sharing status, until it is answered.
+  const asks = (Array.isArray(state?.requests_in) ? state.requests_in : []).filter((r) => r?.state === "pending" && r.quiet !== true && contacts.some((c) => c.code === r.from && !c.blocked));
+  if (asks.length) {
+    const who = clean(contacts.find((c) => c.code === asks.at(-1).from)?.name ?? asks.at(-1).name);
+    part = `${part} · ${who} asks for access${asks.length > 1 ? ` (+${asks.length - 1})` : ""}: peerlink allow ${who.toLowerCase()}`;
+  }
   // 3. One recent item, so the bar stays one line: the newest of a notice for the person (10 minutes), the last
   // message from this computer and its state (one hour), and this session's newest task.
   const now = Date.now();

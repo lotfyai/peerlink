@@ -19,7 +19,7 @@ import { REQUEST_NOTE, addReachable, loadContacts, loadState, updateContacts, up
 const RELAY = "https://relay.test";
 const DAY = 24 * 3_600_000;
 const tmp: string[] = [];
-const savedEnv = { home: process.env.PEERLINK_HOME, log: process.env.PEERLINK_NOTIFY_LOG };
+const savedEnv = { home: process.env.PEERLINK_HOME };
 let home = "";
 let me: Identity;
 let ops: Array<[string, Record<string, unknown>]> = [];
@@ -90,7 +90,6 @@ beforeAll(async () => {
   // The real path: macOS names its temp folder through a link.
   home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pl-edge-home-")));
   tmp.push(home);
-  process.env.PEERLINK_NOTIFY_LOG = path.join(home, "notify.log");
   process.env.PEERLINK_HOME = home;
   me = (await loadOrCreateIdentity({ relay: RELAY, displayName: "Me" })).identity;
 });
@@ -106,8 +105,6 @@ beforeEach(async () => {
 afterAll(async () => {
   if (savedEnv.home === undefined) delete process.env.PEERLINK_HOME;
   else process.env.PEERLINK_HOME = savedEnv.home;
-  if (savedEnv.log === undefined) delete process.env.PEERLINK_NOTIFY_LOG;
-  else process.env.PEERLINK_NOTIFY_LOG = savedEnv.log;
   for (const d of tmp) await fs.rm(d, { recursive: true, force: true });
 });
 
@@ -447,18 +444,20 @@ describe("sharing", () => {
     await expect(runCommand(a, "remove sara")).rejects.toThrow(/No contact is named "sara"/);
   });
 
-  it("access requests: one notification, none again in the day after a deny, and an end after 7 days on both sides", async () => {
+  it("access requests: shown once, not again in the day after a deny, and an end after 7 days on both sides", async () => {
     const sara = await contact("Sara");
     const c = (await loadContacts())[0]!;
     const a = appFor((await project("one")).id);
     const asks = () => a.onControl(c, { op: "access_request" }, { id: ulid() });
-    const told = () => (existsSync(path.join(home, "notify.log")) ? readFileSync(path.join(home, "notify.log"), "utf8").split("\n").filter((l) => l.includes("Sara asks")).length : 0);
+    a.agentNow = "codex";
+    const told = () => a.userNotices.filter((l: string) => l.includes("Sara asks for access")).length;
     await asks();
     await asks();
     expect(told()).toBe(1);
     expect(await say(a, "deny sara")).toContain("Denied.");
     await asks();
     expect(told()).toBe(1);
+    expect((await loadState()).requests_in!.at(-1)).toMatchObject({ state: "pending", quiet: true });
     expect(await say(a, "requests")).toContain("Sara asks for access");
     await updateState((s) => {
       for (const r of s.requests_in!) r.at -= 8 * DAY;
@@ -618,16 +617,18 @@ describe("steps that a lost connection must not leave half done", () => {
   });
 });
 
-describe("safety numbers for a person", () => {
-  it("verify shows the number; after a key change it also opens sending again", async () => {
+describe("a contact with new keys", () => {
+  it("nothing is sent, and the one way on is a new link for that person", async () => {
     await contact("Sara", { key_confirm: { since: 1, kind: "rotated" } });
-    const a = appFor("terminal");
-    a.lastUserPromptAt = Date.now();
-    await expect(runCommand(a, "message sara: hi", true)).rejects.toThrow(/type: peerlink verify sara same/);
-    expect(await say(a, "verify sara")).toMatch(/new: their keys changed\):\n  [\d ]{60,}\nCompare it/);
-    expect(await say(a, "verify sara same")).toBe("Confirmed. You can send to Sara again.");
-    expect((await loadContacts())[0]).toMatchObject({ verified: "compared" });
-    expect((await loadContacts())[0]!.key_confirm).toBeUndefined();
+    const a = appFor((await project("one")).id);
+    await expect(runCommand(a, "message sara: hi", true)).rejects.toThrow(/has new peerlink keys.*nothing was sent\. To connect again, make a new link for Sara: peerlink invite sara$/);
+    expect(await say(a, "invite sara")).toMatch(/^Invite for Sara[\s\S]*peerlink accept https/);
+  });
+
+  it("rename alone, and the help, show the session's name now", async () => {
+    const a = appFor((await project("one")).id);
+    expect(await say(a, "rename")).toBe('This session is called "one". To change it, type: peerlink rename <new name>');
+    expect(await say(a, "help")).toContain("give this session a new name (now: one)");
   });
 });
 

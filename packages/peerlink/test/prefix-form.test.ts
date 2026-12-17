@@ -63,7 +63,6 @@ describe("the peerlink form in a session where peerlink is on", () => {
       if (r === null) await hook("Stop");
       return r;
     };
-    expect(await say("peerlink verify nobody")).toMatch(/^Nobody is not a contact yet/);
     expect(await say("peerlink rename my app")).toContain("cannot be shared");
     expect(await say("peerlink webhook list")).toContain("You have no webhooks");
     expect(await say("peerlink requests")).not.toBeNull();

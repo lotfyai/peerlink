@@ -132,12 +132,12 @@ describe("invite links", () => {
     // Basma writes; Kamal cannot verify it with the pinned keys and finds that the relay has other keys.
     await b.p.send("Kamal", "are you there");
     const warn = await a.p.waitEvent((e) => e.meta.event === "key_change");
-    expect(warn.content).toContain(`Basma (${b.code})'s keys changed at the relay.`);
+    expect(warn.content).toContain(`Basma (${b.code}) has new peerlink keys, so a message from Basma could not be opened`);
     expect(warn.content).not.toContain("are you there"); // the unreadable message itself never reaches the session
     const s = await a.p.send("Basma", "hello");
     expect(s.isError).toBe(true);
-    expect(s.text).toContain(`Sending to Basma (${b.code}) is blocked: their keys changed.`);
-    expect(s.text).toContain("Nothing was sent.");
+    expect(s.text).toContain("Basma has new peerlink keys");
+    expect(s.text).toContain("nothing was sent");
     // A new invite link re-verifies and clears the block.
     const inv2 = await a.p.call("create_invite", { name: "Basma" });
     await b.p.call("accept_invite", { link: inv2.data.link });
@@ -158,17 +158,19 @@ describe("invite links", () => {
     expect(after.code).toBe(before.code);
     expect(after.sign_pk).not.toBe(before.sign_pk);
     const note = await b.p.waitEvent((e) => e.meta.event === "key_change");
-    expect(note.content).toContain(`Rami (${a.code}) changed their keys`);
-    // Relay serves the new keys. Nour cannot send to Rami until the user confirms the new safety number.
+    expect(note.content).toContain(`Rami (${a.code}) made new peerlink keys`);
+    expect(note.content).toContain("peerlink invite rami");
+    // Relay serves the new keys. Nour cannot send to Rami until they connect again, with a new link.
     const k = await (await fetch(`${relay.url}/keys/${a.code}`)).json();
     expect(k.sign_pk).toBe(after.sign_pk);
     const blocked = await b.p.send("Rami", "after rotation");
     expect(blocked.isError).toBe(true);
-    expect(blocked.text).toContain("is blocked: their keys changed");
-    const sn = /New safety number: ([\d ]+)\./.exec(blocked.text)![1]!;
-    expect(note.content).toContain(sn.trim());
+    expect(blocked.text).toContain("Rami has new peerlink keys");
     await b.p.userSays();
-    expect((await b.p.call("confirm_safety_number", { contact_id: a.code, safety_number: sn })).data.note).toContain("Confirmed");
+    const again = await b.p.call("create_invite", { name: "Rami" });
+    await a.p.userSays();
+    expect((await a.p.call("accept_invite", { link: again.data.link })).isError).toBe(false);
+    await barNotice(b.home, "accepted your invite");
     expect((await b.p.send("Rami", "after rotation")).data.status).toBe("delivered");
     await a.p.waitEvent((e) => e.content === "after rotation");
     expect((await a.p.send("Nour", "me too")).data.status).toBe("delivered");
@@ -186,9 +188,10 @@ describe("invite links", () => {
     expect((await a.p.call("rotate_keys")).data).toMatchObject({ rotated: true, failed: [] });
     await b.p.waitEvent((e) => e.meta.event === "key_change");
     const blocked = await b.p.send("Rana", "to the other session", { session: "s3" });
-    const sn = /New safety number: ([\d ]+)\./.exec(blocked.text)![1]!;
+    expect(blocked.text).toContain("has new peerlink keys");
     await b.p.userSays();
-    await b.p.call("confirm_safety_number", { contact_id: a.code, safety_number: sn });
+    const wrong = await b.p.call("confirm_safety_number", { contact_id: a.code, safety_number: "00000 00000" });
+    await b.p.call("confirm_safety_number", { contact_id: a.code, safety_number: /The number to compare is: ([\d ]+)\./.exec(wrong.text)![1]! });
     expect((await b.p.send("Rana", "to the other session", { session: "s3" })).data.status).toBe("delivered");
     await second.waitEvent((e) => e.content === "to the other session");
   });

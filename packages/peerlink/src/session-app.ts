@@ -547,6 +547,13 @@ export class SessionApp extends PeerApp {
     return (!this.agentNow || ADAPTERS[this.agentNow].capabilities.wakesIdle) && !this.monitorProblem();
   }
 
+  protected override onAccessRequest(c: { name: string }): void {
+    const text = `${oneLine(c.name)} asks for access to one of your sessions. In the session you want to share, type: peerlink allow ${c.name.toLowerCase()}`;
+    // Claude Code's bar reads open requests itself (status-line.mjs); a window with no bar shows this line.
+    if (this.agentNow === "claude-code") this.userNotices = [...this.userNotices, text].slice(-10);
+    else this.userNotice(text);
+  }
+
   private localProblemAt = 0;
   protected override onLocalProblem(why: string): void {
     if (Date.now() - this.localProblemAt < 10 * 60_000) return;

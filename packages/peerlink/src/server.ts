@@ -51,6 +51,8 @@ async function codexStatusBar(a: SessionApp, snapshot: unknown): Promise<string>
     const state = a.sessionState();
     nodes.push({ type: "row", props: { gap: 1 }, children: [text(["●"], STATUS_COLORS.dark[state]), text([state])] });
     nodes.push(reach ? text([reach]) : text(["not shared"], "status-metadata"));
+    const ask = (await loadState()).requests_in?.filter((x) => x.state === "pending" && !x.quiet).at(-1);
+    if (ask) nodes.push(text([`${ask.name.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 20)} asks for access`]));
     if (r.last) nodes.push(text([r.last], "status-metadata"));
     // peerlink's footer replaces Codex's own one: keep the model name when Codex gives it.
     const model = (snapshot as { thread?: { model?: unknown } } | null)?.thread?.model;

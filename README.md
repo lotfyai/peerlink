@@ -122,17 +122,16 @@ A contact is trust between two people. It gives **no** access to any session. Ea
 | --- | --- |
 | `peerlink share with ali` | Ali can send to this session. No link, no keys. |
 | `peerlink unshare ali` | Ali loses access at once. |
-| `peerlink rename payments` | This session's name (default: the project folder name). |
+| `peerlink rename payments` | Give this session a new name. `peerlink rename` alone shows its name now (at first: the name of the project folder). |
 | `peerlink rename sara to Sara Ali` | Your name for a contact. Only you see it. |
 | `peerlink block sara`, `peerlink unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
 | `peerlink remove sara` | Delete a contact. |
-| `peerlink verify sara` | Show the safety number that you and Sara compare by phone or in person. When it is the same, type `peerlink verify sara same`. |
 | `peerlink message sara/payments: <text>` | Send to one of the sessions Sara shared with you. |
-| `peerlink ask sara for access` | Ask Sara for access. She gets a notification on her computer (never in a session) and answers with `peerlink allow <name>` or `peerlink deny <name>`. |
+| `peerlink ask sara for access` | Ask Sara for access. Her peerlink bar shows it beside the sharing status until she answers with `peerlink allow <name>` or `peerlink deny <name>`. |
 
 There is no mute for one person. To stop a person's messages to one session, use `peerlink unshare <name>` there. To stop them everywhere, use `peerlink block <name>`; in an open session it works at once, also while the server cannot be reached.
 
-When a contact makes new keys, sending to that contact stops until you compare the new safety number: `peerlink verify sara`, then `peerlink verify sara same`. Both also work in a terminal.
+When a contact has new keys (a new computer, or new keys made by hand), nothing is sent to that contact until you connect again with a new link: `peerlink invite <name>`.
 
 A message never enters or wakes a session that is not shared with its sender. A shared session keeps its name and access list when you open the same project again, also after you move or rename the folder; the sharing bar or the start line says who can reach it. The peerlink server never sees session names: it routes by a random id, and names travel inside the encrypted messages.
 
@@ -278,7 +277,6 @@ Good to know:
 | :- | :- |
 | `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--name NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--name`: the name your contacts see (without it, your login name on this computer). It asks no question. Writes no project files: the first `peerlink …` command in a project does that, for that project only. Safe to run again: it repairs. |
 | `peerlink invite <name>` / `peerlink status` | An invite link, or your status, from the terminal. |
-| `peerlink verify <name>` / `peerlink verify <name> same` | Show the safety number with a contact, and confirm that you compared it. Also in a session. |
 | `peerlink level [ask\|trusted\|auto]` / `peerlink level auto for <name>` | Show or change how much peerlink asks: for everyone, or for one contact ([Safety](#safety-read-this)). The answer says for whom it changed. |
 | `peerlink tasks` / `peerlink tasks on <name>` / `peerlink tasks off <name>` / `peerlink allow <name> to run: <command>` / `peerlink disallow <name> to run: <command>` | The tasks list and the task settings, from the terminal, with the same words as in a session ([Tasks](#tasks)). `peerlink tasks` also works from a script; the settings need a person at the terminal. |
 | `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. `--agent codex` (or claude, opencode, gemini): only from that agent; your account and the others stay. |
@@ -298,7 +296,7 @@ A lost or stolen computer holds your keys, so act soon.
 
 1. On the new computer, run `npx -y peerlink-cli restore <file>`, then `npx -y peerlink-cli setup`.
 2. In a session where peerlink is on, ask: "rotate my peerlink keys". The server then refuses the old keys, and your contacts get a notice.
-3. Compare the new safety number with each contact (`peerlink verify <name>`). Each contact must confirm it before they can send to you again.
+3. Connect with each contact again: `peerlink invite <name>` (or they send you a link). Until then they cannot send to you.
 4. Make a new backup. The old one does not work any more.
 
 **You have no backup:** nobody can restore or delete the old identity.

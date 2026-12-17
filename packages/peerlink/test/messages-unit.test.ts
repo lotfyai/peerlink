@@ -179,7 +179,7 @@ describe("a list of people", () => {
   it("each person gets it in their own shared session; no shared session and changed keys are named, and the others still get it", async () => {
     const q = await app.sendToMany(["Sara", "Dan", "Omar", "Kay"].map((n) => ids[n]!.code), "standup in 5");
     expect(q).toMatchObject({ status: "needs_confirmation" });
-    expect(q.say).toContain("This message goes to 3 people: Sara, Dan, Omar.\n> standup in 5\nNot to Kay: their keys changed.");
+    expect(q.say).toContain("This message goes to 3 people: Sara, Dan, Omar.\n> standup in 5\nNot to Kay: they have new peerlink keys.");
     userTypes();
     const r = await app.confirmSend(String(q.confirm_id));
     expect(r).toMatchObject({ sent_to: 2, of: 3 });
@@ -191,8 +191,8 @@ describe("a list of people", () => {
     ]);
   });
 
-  it("only people whose keys changed: nothing is sent, and the safety number is shown", async () => {
-    await expect(app.sendToMany([ids.Kay!.code], "x")).rejects.toThrow(/their keys changed. New safety number/);
+  it("only people whose keys changed: nothing is sent, and the way back is a new link", async () => {
+    await expect(app.sendToMany([ids.Kay!.code], "x")).rejects.toThrow(/has new peerlink keys.*peerlink invite kay/);
   });
 });
 

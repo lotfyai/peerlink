@@ -210,7 +210,11 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
   // "reply: yes" (the newest message, no name): the colon is no part of the word.
   const args = input.trim().replace(/^reply:/i, "reply :");
   const words = args.split(/\s+/).filter(Boolean);
-  if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) return { say: COMMAND_HELP };
+  if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) {
+    await app.freshLabel();
+    const now = app.session === "terminal" ? "" : ` (now: ${app.sessionLabel})`;
+    return { say: COMMAND_HELP.replace("give this session a new name", (x) => `${x}${now}`) };
+  }
   let first = words[0]!.toLowerCase();
   let rest1 = words.slice(1).join(" ");
   // The text of a message or reply keeps its line breaks and spaces (code, lists, pasted logs).
@@ -270,7 +274,8 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
     if (link) return { say: `${link.name} is your other session, connected already. To send it a message, type: peerlink message ${link.name}: <text>` };
     const r = (await app.findContact(rest1)) as { exact: Array<{ contact_id: string }> };
     const known = r.exact.length === 1 ? (await loadContacts()).find((c) => c.code === r.exact[0]!.contact_id) : undefined;
-    if (known) return { say: `${known.name} is already a contact. To send a message, type: peerlink message ${short(known)}: <text>\nTo let ${known.name} send to this session too, type in it: peerlink share with ${short(known)}` };
+    // (New keys: a new link is the way to connect again.)
+    if (known && !known.key_mismatch && !known.key_confirm) return { say: `${known.name} is already a contact. To send a message, type: peerlink message ${short(known)}: <text>\nTo let ${known.name} send to this session too, type in it: peerlink share with ${short(known)}` };
     return invite(app, rest1);
   }
   // Files (0.2.0): "file sara: a.png, notes.md", "get a.png", "read a.md [fully]", "files", "files off [name]", "files on [name]".
@@ -390,12 +395,6 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
     if (r.status === "needs_confirmation") return { ...r, say: `${String(r.change)}. ${String(r.means ?? "")}\n\nChange it? (yes or no)` };
     return { ...r, say: `Done: ${String(r.changed)}` };
   }
-  if (first === "verify") {
-    const same = / same$/i.test(rest1);
-    const who = same ? rest1.slice(0, -5).trim() : rest1;
-    if (!who) return { say: "Type a name: peerlink verify <name> (it shows the safety number that you compare with that person)" };
-    return app.verifyContact(await oneContact(app, who), same);
-  }
   if (first === "accept") {
     if (!rest1) return { say: "Paste the invite link after the word accept: peerlink accept <link>" };
     const as = /^([\s\S]+?)\s+as\s+(\S.{0,39})$/i.exec(rest1);
@@ -425,7 +424,7 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
     };
   }
   if (first === "name") {
-    if (!rest1) return { say: `This session is called "${app.sessionLabel}". To change it, type: peerlink rename this session to <new name>` };
+    if (!rest1) return { say: `This session is called "${app.sessionLabel}". To change it, type: peerlink rename <new name>` };
     const n = await app.renameSession(rest1);
     return { say: `This session is now called "${n}".` };
   }

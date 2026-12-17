@@ -183,7 +183,7 @@ export interface StateFile {
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
   reachable?: Array<{ code: string; endpoint: string; name: string; at: number }>;
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */
-  requests_in?: Array<{ id: string; from: string; name: string; at: number; state: "pending" | "allowed" | "denied"; session_name?: string }>;
+  requests_in?: Array<{ id: string; from: string; name: string; at: number; state: "pending" | "allowed" | "denied"; session_name?: string; /** Asked again within a day after a deny: only status and "requests" list it. */ quiet?: boolean }>;
   /** Access requests this identity sent, and the answer. */
   requests_out?: Array<{ to: string; name: string; at: number; state: "sent" | "allowed" | "denied" | "expired"; session_name?: string }>;
   /** Share, unshare and access answers that could not go out (offline, or the contact's keys changed): sent
