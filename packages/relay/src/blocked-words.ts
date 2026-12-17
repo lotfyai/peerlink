@@ -1,0 +1,152 @@
+// Words that are no names. A person who has such a name already keeps it; the lists can grow.
+// WORDS: The Big Username Blocklist (Martin Sandstrom, MIT), and our own. OFFENSIVE: the List of Dirty, Naughty, Obscene
+// and Otherwise Bad Words (LDNOOBW, CC BY 4.0: ar de en es fr it pt tr, made plain a-z), and our own. It is in base64, so
+// that nobody reads it by accident. See THIRD_PARTY_NOTICES.md.
+// Never add a first name or a family name of any language: the known losses are "dick" and "lolita".
+
+const list = (b64: string): string[] => atob(b64).split(" ");
+
+export const WORDS_NO_NAMES: string[] = (
+    "abc123 abcd abcdef about about-us abuse access account accounts admin admin123 administration administrator advertise advertising aes128-ctr " +
+    "aes128-gcm aes192-ctr aes256-ctr aes256-gcm affiliate affiliates ajax alcohol alert alerts amazon analytics android anon anonymous anything apple apps " +
+    "army array assets assistant atom auth authentication authorize autoconfig autodiscover avatar awesome backend backup bank banking banner banners best " +
+    "beta bigboss billing billings bitcoin blog blogs board bomb bonjour bookmark bookmarks boolean boss broadcasthost browser business cache calendar " +
+    "campaign cannabis captcha careers cart cash casino categories category cgi-bin chacha20-poly1305 change channel channels chart chat chatbot cheap " +
+    "checkout clear client close cloud cocaine comment comments community compare compose computer config connect console contact contest cookies cool copy " +
+    "copyright count coupon cpanel create crypto curve25519-sha256 customer customers customize dashboard database dead deals death debug december delete " +
+    "demo desc destroy developer developers director disconnect discount discuss dns0 dns1 dns2 dns3 dns4 docker docs documentation domain download " +
+    "downloads downvote draft drop drugs dummy ecdh-sha2-nistp256 ecdh-sha2-nistp384 ecdh-sha2-nistp521 edit editor email embassy employee enterprise error " +
+    "errors ethereum evening event events everything example exception exit exploit explore export extensions facebook false family faqs features february " +
+    "feed feedback feeds file files filter firstname folder follow follower followers following fonts foobar foobarbaz forgot forgot-password " +
+    "forgotpassword form forms forum forums free freebie friday friend friends frontend fullname function golang good government graphql great group groups " +
+    "guest guidelines guides hacker hackers hacking head header hello hellos help heroin hidden hide hmac-sha hmac-sha1 hmac-sha1-etm hmac-sha2-256 hmac- " +
+    "sha2-256-etm hmac-sha2-512 hmac-sha2-512-etm home host hosting hostmaster htpasswd http httpd https huawei human humans icons idiot images imap import " +
+    "index info insert instagram internet investors invitations invite invites invoice iphone isatap issues jackpot january javascript jobs join json " +
+    "keyboard keyword killer kubernetes laptop lastname learn legal license licensing like limit linux live load local localdomain localhost lock login " +
+    "logout loser lost-password lottery macos mail mail0 mail1 mail2 mail3 mail4 mail5 mail6 mail7 mail8 mail9 mailer-daemon mailerdaemon malware manager " +
+    "marhaba marijuana marketing marketplace master mastercard media member members message messages metrics military minister mobile moderator moderators " +
+    "modify monday money monitor more morning murder myname netflix network news newsletter newsletters next nickname night no-reply nobody nodejs none " +
+    "noreply nothing notification notifications november null number nvidia oauth oauth2 object october offer offers official okay online openid oracle " +
+    "order orders overview owner pages partners passcode passwd password password123 payment payments paypal people phishing phone photo photos pixel plans " +
+    "please plugins poker police policies policy pop3 popular portal portfolio post postfix postmaster poweruser preferences premium president press " +
+    "previous pricing print privacy privacy-policy private prod product production profile profiles project projects promo public purchase python quota " +
+    "random react redirect reduce refund refunds register registration remove replies reply report request request-password reset reset-password response " +
+    "return returns review reviews right robot robots root rootuser rsa-sha2-2 rsa-sha2-512 rules salam sales sample samsung saturday save scam scammer " +
+    "script search secret secrets secure security select services session sessions settings setup share shift shop signin signup site sitemap sites smtp " +
+    "somebody something sorry sort source spam spammer spotify ssh-rsa ssladmin ssladministrator sslwebmaster staff stage staging stat static statistics " +
+    "stats status store stranger string stupid style styles stylesheet stylesheets subdomain subscribe sudo suicide sunday super superuser support surname " +
+    "survey sync sysadmin system tablet tags team telegram telnet temp temporary terminal terms terms-of-use terror terrorist test test123 test1234 tester " +
+    "testimonials testing tests testuser thanks theme themes thursday tiktok today tomorrow tools topic topics tour training translate translations " +
+    "trending trial trojan true tuesday twitter typescript ubuntu umac-128 umac-128-etm umac-64 umac-64-etm undefined undefinedname unfollow unknown unlike " +
+    "unnamed unsubscribe untitled update upgrade usenet user user123 username users uucp variable verified verify viagra video view virus visa vodka void " +
+    "vote wallet weapon webmail webmaster website wednesday weed weekend welcome whatever whatsapp whiskey widget widgets wiki windows winner worst wpad " +
+    "write wrong www-data www1 www2 www3 www4 yesterday yourname yourusername youtube zlib "
+).split(" ").filter(Boolean);
+
+export const OFFENSIVE: string[] = list(
+    "YWJvcnRvIGFjcm90b21vcGhpbGlhIGFoYmFsIGFsYWJhbWEtaG90LXBvY2tldCBhbGFiYW1haG90cG9ja2V0IGFsYXNrYW4tcGlwZWxpbmUgYWxhc2thbnBpcGVsaW5lIGFsbHVwYXRvIGFtYy1nIG" +
+    "FtYy1nLW4gYW1jLWdhIGFtYy1rIGFtYy1rbGFyIGFtYy1rbGFyLW4gYW1jLWtsYXJhIGFtYy1rbGFyZGEgYW1jLWtsYXJkYW4gYW1jLWt0YSBhbWMta3RhbiBhbWNnIGFtY2dhIGFtY2duIGFtY2sg" +
+    "YW1ja2xhciBhbWNrbGFyYSBhbWNrbGFyZGEgYW1ja2xhcmRhbiBhbWNrbGFybiBhbWNrdGEgYW1ja3RhbiBhbWxhciBhbW11Y2NoaWF0YSBhbmFsIGFuYWxlIGFuYWxyaXR0ZXIgYW5pbGluZ3VzIG" +
+    "FudXMgYXBlc2hpdCBhcmFuaGEgYXJpYW5vIGFycmFwYXRvIGFycnVzYSBhcnJ1c28gYXJzY2ggYXJzY2hmaWNrZXIgYXJzY2hsZWNrZXIgYXJzY2hsb2NoIGFyc2Vob2xlIGFzZXNpbmF0byBhc25v" +
+    "IGFzc2F0YW5hdG8gYXNzaG9sZSBhc3NtdW5jaCBhdXRvLWVyb3RpYyBhdXRvZXJvdGljIGF5cmUgYXlyaSBiYWJlbGFuZCBiYWJ5LWJhdHRlciBiYWJ5LWp1aWNlIGJhYnliYXR0ZXIgYmFieWp1aW" +
+    "NlIGJhZ2FzY2lhIGJhZ2Fzc2EgYmFnbmFyc2kgYmFpc2VyIGJhbGFsYW8gYmFsZHJhY2NhIGJhbGwtZ2FnIGJhbGwtZ3JhdnkgYmFsbC1raWNraW5nIGJhbGwtbGlja2luZyBiYWxsLXNhY2sgYmFs" +
+    "bC1zdWNraW5nIGJhbGxlIGJhbGxnYWcgYmFsbGdyYXZ5IGJhbGxraWNraW5nIGJhbGxsaWNraW5nIGJhbGxzYWNrIGJhbGxzdWNraW5nIGJhbmRlciBiYW5nYnJvcyBiYW5nYnVzIGJhcmViYWNrIG" +
+    "JhcmVseS1sZWdhbCBiYXJlbHlsZWdhbCBiYXJlbmFrZWQgYmFzdGFyZCBiYXN0YXJkbyBiYXN0aW5hZG8gYmF0dGVyZSBiYXR0b25hIGJkc20gYmVhbmVyIGJlYW5lcnMgYmVhc3RpYWxpdHkgYmVh" +
+    "dmVyLWNsZWF2ZXIgYmVhdmVyLWxpcHMgYmVhdmVyY2xlYXZlciBiZWF2ZXJsaXBzIGJlbGlubyBiZXN0aWFsaXR5IGJpY2hhIGJpZy1ibGFjayBiaWctYnJlYXN0cyBiaWcta25vY2tlcnMgYmlnLX" +
+    "RpdHMgYmlnYSBiaWdibGFjayBiaWdicmVhc3RzIGJpZ2tub2NrZXJzIGJpZ29ybmV0dGUgYmlndGl0cyBiaW1ibyBiaW1ib3MgYmlyZGxvY2sgYmlzY2F0ZSBiaXNzZXh1YWwgYml0Y2ggYml0Y2hl" +
+    "cyBiaXRlIGJpdHRlIGJsYWNrLWNvY2sgYmxhY2tjb2NrIGJsb2Jsb3MgYmxvbmRlLWFjdGlvbiBibG9uZGVhY3Rpb24gYmxvbmRlb25ibG9uZGVhY3Rpb24gYmxvdy1qb2IgYmxvdy15b3VyLWxvYW" +
+    "QgYmxvd2pvYiBibG93eW91cmxvYWQgYmx1ZS13YWZmbGUgYmx1ZXdhZmZsZSBibHVtcGtpbiBib2NjaGluYXJhIGJvY2NoaW5vIGJvY2V0YSBib2ZpbG8gYm9pYXRhIGJvbGxlcmEgYm9sbG9ja3Mg" +
+    "Ym9uZGFnZSBib25lciBib256ZSBib29iIGJvb2JzIGJvb3R5LWNhbGwgYm9vdHljYWxsIGJvcmRlbCBib3JkZWxsbyBib3N0YSBib3VycmUgYm91cnJlZSBicmFja21hcmQgYnJhbmxhZ2UgYnJhbm" +
+    "xlciBicmFubGV0dGUgYnJhbmxldXIgYnJhbmxldXNlIGJyYXR6ZSBicmF1bGlvLWRlLWJvcnJhY2hhIGJyYXVsaW9kZWJvcnJhY2hhIGJyaW5jYSBicm91dGVyLWxlLWNyZXNzb24gYnJvdXRlcmxl" +
+    "Y3Jlc3NvbiBicm93bi1zaG93ZXJzIGJyb3duc2hvd2VycyBicnVuZXR0ZS1hY3Rpb24gYnJ1bmV0dGVhY3Rpb24gYnVjYWlvbG8gYnVkaXVsbyBidWtrYWtlIGJ1bGxkeWtlIGJ1bGxldC12aWJlIG" +
+    "J1bGxldHZpYmUgYnVsbHNoaXQgYnVtYnVtIGJ1bXNlbiBidW5nLWhvbGUgYnVuZ2hvbGUgYnVycm8gYnVzb25lIGJ1c3R5IGJ1dHQgYnV0dGNoZWVrcyBidXR0aG9sZSBjYWJyYW8gY2Ficm9uIGNh" +
+    "Y2EgY2FjY2EgY2FjZXRlIGNhY2lvY2FwcGVsbGEgY2FkYXZlcmUgY2FnYXIgY2FnYXJlIGNhZ2F0YSBjYWduYSBjYW1lbC10b2UgY2FtZWx0b2UgY2FtZ2lybCBjYW1pc2luaGEgY2Ftc2x1dCBjYW" +
+    "13aG9yZSBjYXJhbGhvIGNhcnBldC1tdW5jaGVyIGNhcnBldG11bmNoZXIgY2FzY2kgY2F6emF0YSBjYXp6aW1tYSBjYXp6byBjYXp6b25lIGNlcnZlamEgY2Vzc28gY2hhdHRlIGNoZWNjYSBjaGlh" +
+    "cHBhIGNoaWFzc2UgY2hpYXZhcmUgY2hpYXZhdGEgY2hpZXIgY2hpb3R0ZXMgY2hvY2hvdGEgY2hvY29sYXRlLXJvc2VidWRzIGNob2NvbGF0ZXJvc2VidWRzIGNodXBhZGEgY2h1cGFwb2xsYXMgY2" +
+    "h1cGFyIGNodXBldG9uIGNpYWxpcyBjaW5nZW5lIGNpbmdlbmVkZSBjaW5nZW5lZGVuIGNpbmdlbmVsZXIgY2luZ2VuZWxlcmRlIGNpbmdlbmVsZXJkZW4gY2luZ2VuZWxlcmUgY2luZ2VuZWxlcmkg" +
+    "Y2luZ2VuZWxlcmluIGNpbmdlbmVuaW4gY2luZ2VuZXllIGNpbmdlbmV5aSBjaW9zcG8gY2lyY2xlamVyayBjaXVjY2lhbWktaWwtY2F6em8gY2l1Y2NpYW1paWxjYXp6byBjbGV2ZWxhbmQtc3RlYW" +
+    "1lciBjbGV2ZWxhbmRzdGVhbWVyIGNsaXQgY2xpdG8gY2xpdG9yaXMgY2xvdmVyLWNsYW1wcyBjbG92ZXJjbGFtcHMgY2x1c3RlcmZ1Y2sgY29jYWluYSBjb2NrIGNvZ2xpb25lIGNvZ2xpb25pIGNv" +
+    "aXRvIGNvbGhvZXMgY29tZXIgY29uYSBjb25jaGEtZGUtdHUtbWFkcmUgY29uY2hhZGV0dW1hZHJlIGNvbm5hcmQgY29ubmFzc2UgY29ubmUgY29ubyBjb25zb2xvIGNvb24gY29vbnMgY29wcm9mYW" +
+    "dpYSBjb3Byb2xhZ25pYSBjb3Byb3BoaWxpYSBjb3JuaG9sZSBjb3JubyBjb3JudXRvIGNvdWlsbGVzIGNyYW1vdWlsbGUgY3JlYW1waWUgY3VsYXR0aW5hIGN1bGF0dG9uZSBjdWxvIGN1bW1pbmcg" +
+    "Y3Vtc2hvdCBjdW1zaG90cyBjdW5uaWxpbmd1cyBjdW50IGRhci1vLXJhYm8gZGFya2llIGRhcm9yYWJvIGRhdGUtcmFwZSBkYXRlcmFwZSBkZWNvbm5lIGRlY29ubmVyIGRlZXAtdGhyb2F0IGRlZX" +
+    "B0aHJvYXQgZGVuZHJvcGhpbGlhIGRpY2sgZGlsZG8gZGluZ2xlYmVycmllcyBkaW5nbGViZXJyeSBkaXJ0eS1waWxsb3dzIGRpcnR5LXNhbmNoZXogZGlydHlwaWxsb3dzIGRpcnR5c2FuY2hleiBk" +
+    "aXRhbGlubyBkb2RlbCBkb2ctc3R5bGUgZG9nZ2llLXN0eWxlIGRvZ2dpZXN0eWxlIGRvZ2d5LXN0eWxlIGRvZ2d5c3R5bGUgZG9nc3R5bGUgZG9sY2V0dCBkb21pbmF0aW9uIGRvbWluYXRyaXggZG" +
+    "9tbWVzIGRvbmtleS1wdW5jaCBkb25rZXlwdW5jaCBkb3VibGUtZG9uZyBkb3VibGUtcGVuZXRyYXRpb24gZG91YmxlZG9uZyBkb3VibGVwZW5ldHJhdGlvbiBkcC1hY3Rpb24gZHBhY3Rpb24gZHJv" +
+    "Z2FzIGRyeS1odW1wIGRyeWh1bXAgZHVtLXJhaW8gZHVtcmFpbyBkdmRhIGVhdC1teS1hc3MgZWF0bXlhc3MgZWJuZWxrYWxiIGVjY2hpIGVqYWN1bGF0aW9uIGVtbWVyZGFudCBlbW1lcmRlciBlbW" +
+    "1lcmRldXIgZW1tZXJkZXVzZSBlbmN1bGUgZW5jdWxlZSBlbmN1bGV1ciBlbmN1bGV1cnMgZW5mb2lyZSBlbmZvaXJlZSBlcm90aWMgZXJvdGlzbSBlc2NvcnQgZXNwZXJtYSBlc3BvcnJhIGV0cm9u" +
+    "IGV1bnVjaCBmYWNrIGZhZ2dvdCBmYXZhIGZjdWsgZmVjYWwgZmVsY2ggZmVsbGF0aW8gZmVsdGNoIGZlbWFsZS1zcXVpcnRpbmcgZmVtYWxlc3F1aXJ0aW5nIGZlbWRvbSBmZW1taW51Y2NpYSBmaW" +
+    "NhIGZpY2sgZmlja2VuIGZpZXN0YS1kZS1zYWxjaGljaGFzIGZpZXN0YWRlc2FsY2hpY2hhcyBmaWdhIGZpZ2dpbmcgZmlnbGlvLWRpLXB1dHRhbmEgZmlnbGlvZGlidW9uYWRvbm5hIGZpZ2xpb2Rp" +
+    "cHV0dGFuYSBmaWxoby1kYS1wdXRhIGZpbGhvZGFwdXRhIGZpbGxlLWRlLXB1dGUgZmlsbGVkZXB1dGUgZmlscy1kZS1wdXRlIGZpbHNkZXB1dGUgZmluZ2VyYmFuZyBmaW5nZXJpbmcgZmlub2NjaG" +
+    "lvIGZpc3RpbmcgZmxpdHRjaGVuIGZvZGEgZm9kYS1zZSBmb2Rhc2UgZm9kZXIgZm9sbGFkb3IgZm9sbGFyIGZvbGxlIGZvb3QtZmV0aXNoIGZvb3RmZXRpc2ggZm9vdGpvYiBmb3R0ZXJlIGZvdHRl" +
+    "cnNpIGZvdHplIGZvdXRyZSBmcmFjaWNvbmUgZnJhbmdvLWFzc2FkbyBmcmFuZ29hc3NhZG8gZnJhdHplIGZyZWduYSBmcm9jaW8gZnJvc2NpbyBmcm90dGluZyBmdWNrIGZ1Y2stYnV0dG9ucyBmdW" +
+    "NrYnV0dG9ucyBmdWNraW4gZnVja2luZyBmdWNrdGFyZHMgZnVkZ2UtcGFja2VyIGZ1ZGdlcGFja2VyIGZ1dGFuYXJpIGctc3BvdCBnYWhiYSBnYW5nLWJhbmcgZ2FuZ2JhbmcgZ2F5LXNleCBnYXlz" +
+    "ZXggZ2VuaXRhbHMgZ2VyYmUgZ2VyYmVyIGdpYW50LWNvY2sgZ2lhbnRjb2NrIGdpbGlwaWNoaXMgZ2lsaXBvbGxhcyBnaXJsLW9uIGdpcmwtb24tdG9wIGdpcmxvbiBnaXJsb250b3AgZ2lybHMtZ2" +
+    "9uZS13aWxkIGdpcmxzZ29uZXdpbGQgZ29hdGN4IGdvYXRzZSBnb2QtZGFtbiBnb2RkYW1uIGdva2t1biBnb2xkZW4tc2hvd2VyIGdvbGRlbnNob3dlciBnb2xkb25lIGdvby1naXJsIGdvb2Rwb29w" +
+    "IGdvb2dpcmwgZ29yZWdhc20gZ290ZSBnb3RsZXIgZ290bGVyZGUgZ290bGVyZGVuIGdvdGxlcmUgZ290bGVyaSBnb3RsZXJpbiBnb3R0ZSBnb3R0ZW4gZ290dSBnb3R1biBnb3R2ZXJlbiBnb3R2ZX" +
+    "JlbmRlIGdvdHZlcmVuZGVuIGdvdHZlcmVuZSBnb3R2ZXJlbmkgZ290dmVyZW5pbiBnb3R2ZXJlbmxlciBnb3R2ZXJlbmxlcmRlIGdvdHZlcmVubGVyZGVuIGdvdHZlcmVubGVyZSBnb3R2ZXJlbmxl" +
+    "cmkgZ290dmVyZW5sZXJpbiBnb3VpbmUgZ296YXIgZ3JhbmRlLWZvbGxlIGdyYW5kZWZvbGxlIGdyZWxobyBncm9nbmlhc3NlIGdyb3BlIGdyb3VwLXNleCBncm91cHNleCBnc3BvdCBndWFyZG9uZS" +
+    "BndWV1bGUgZ3VybyBoYWNlci11bmEtcGFqYSBoYWNlcnVuYXBhamEgaGFjaWVuZG8tZWwtYW1vciBoYWNpZW5kb2VsYW1vciBoYWNrZnJlc3NlIGhhbmQtam9iIGhhbmRqb2IgaGFyZC1jb3JlIGhh" +
+    "cmRjb3JlIGhlbnRhaSBoZXJvaW5hIGhldGVyb3NleHVhbCBoaWphLWRlLXB1dGEgaGlqYWRlcHV0YSBoaWphcHV0YSBoaWpvLWRlLXB1dGEgaGlqb2RlcHV0YSBoaWpvcHV0YSBobWFyIGhvbWFyIG" +
+    "hvbWVtLWdheSBob21lbWdheSBob21vZXJvdGljIGhvbW9lcm90aWNvIGhvbW9zZXh1YWwgaG9ua2V5IGhvcm55IGhvdC1jYXJsIGhvdC1jaGljayBob3RjYXJsIGhvdGNoaWNrIGhvdy10by1raWxs" +
+    "IGhvdy10by1tdXJkZXIgaG93dG9raWxsIGhvd3RvbXVyZGVyIGh1Z2UtZmF0IGh1Z2VmYXQgaHVtcGluZyBodXJlIGh1cmVuc29obiBpYm5lbGthbGIgaWJuc2hhcm1vdGEgaWRpb3RhIGltYmVjaW" +
+    "wgaW1iZWNpbGxlIGluY2F6emFyc2kgaW5jZXN0IGluY29nbGlvbmlyc2kgaW5mZXJubyBpbmZpZXJubyBpbmdvaW8gaW50ZXJjb3Vyc2UgaXNjaGUgamFjay1vZmYgamFja29mZiBqYWlsLWJhaXQg" +
+    "amFpbGJhaXQgamVsbHktZG9udXQgamVsbHlkb251dCBqZXJrLW9mZiBqZXJrb2ZmIGppZ2Fib28gamlnZ2Fib28gamlnZ2VyYm9vIGppbGlwb2xsYXMgaml6eiBqb3VpciBqdWdncyBrYWNrYnJhdH" +
+    "plIGthY2tlIGthY2tlbiBrYWNrd3Vyc3Qga2FoYmEga2FsdGFnIGthbHRhZy1uIGthbHRhZ2Ega2FsdGFnbiBrYWx0YWsga2FsdGFrbGFyIGthbHRha2xhci1uIGthbHRha2xhcmEga2FsdGFrbGFy" +
+    "ZGEga2FsdGFrbGFyZGFuIGthbHRha2xhcm4ga2FsdGFrdGEga2FsdGFrdGFuIGthbXBmbGVzYmUga2FuYWtlIGthcHVsbG8ga2hhd2FsIGtoYXdhbGF0IGtpa2Uga2ltbWUga2luYmFrdSBraW5rc3" +
+    "RlciBraW5reSBrbm9iYmluZyBrb3NvayBrb3NvbWFrIGtvc29tZW4ga29zb21rIGtvc29tbWFrIGxhLXB1dGFpbi1kZS10YS1tZXJlIGxhYndhIGxhbWVjdWxvcyBsYXB1dGFpbmRldGFtZXJlIGxl" +
+    "YXRoZXItcmVzdHJhaW50IGxlYXRoZXJyZXN0cmFpbnQgbGVjY2FjdWxvIGxlY2NoaW5vIGxlbW9uLXBhcnR5IGxlbW9ucGFydHkgbGVzYmljYSBsaXZlc2V4IGxvZmFyZSBsb2ZmYSBsb2ZmYXJlIG" +
+    "xvbGl0YSBsb3ZlbWFraW5nIGx1bW1lbCBtYWNpemEgbWFjaXpvcnJhIG1ha2UtbWUtY29tZSBtYWtlbWVjb21lIG1hbGRpdG8gbWFsZS1zcXVpcnRpbmcgbWFsZXNxdWlydGluZyBtYWxwdCBtYW1h" +
+    "IG1hbWFkYSBtYW5pYWsgbWFubmFnZ2lhIG1hbnlhayBtYW55b2sgbWFyaWNhIG1hcmljb24gbWFyaWNvbmF6byBtYXJ0aWxsbyBtYXN0dXJiYXRlIG1hc3R1cmJhdGluZyBtYXN0dXJiYXRpb24gbW" +
+    "VuYWdlLWEtdHJvaXMgbWVuYWdlYXRyb2lzIG1lcmRhIG1lcmRhdGEgbWVyZGUgbWVyZGV1c2UgbWVyZGV1eCBtZXJkb3NvIG1ldG5hayBtZXRuYWthIG1ldWYgbWllcmRhIG1pZ25vdHRhIG1pbGYg" +
+    "bWluY2hpYSBtaW5jaGlvbmUgbWlzc2lvbmFyeS1wb3NpdGlvbiBtaXNzaW9uYXJ5cG9zaXRpb24gbW9uZyBtb250YSBtb250YXJlIG1vcHNlIG1vcmdlbmxhdHRlIG1vdGhlcmZ1Y2tlciBtb3VuZC" +
+    "1vZi12ZW51cyBtb3VuZG9mdmVudXMgbXItaGFuZHMgbXJoYW5kcyBtdWZmLWRpdmVyIG11ZmZkaXZlciBtdWZmZGl2aW5nIG11ZnRpIG11c2NoaSBtdXNzYSBuYWNrdCBuYW1ibGEgbmF2ZS1zY3Vv" +
+    "bGEgbmF2ZXNjdW9sYSBuYXdhc2hpIG5hemkgbmVnZXIgbmVncmUgbmVncm8gbmVvbmF6aSBuZXJjaGlhIG5pZy1ub2cgbmlnZ2EgbmlnZ2VyIG5pZ25vZyBuaWtvbWFrIG5pa29tbWFrIG5pbXBob2" +
+    "1hbmlhIG5pcHBlbCBuaXBwbGUgbmlwcGxlcyBuaXF1ZS10YS1tZXJlIG5pcXVlLXRhLXJhY2UgbmlxdWV0YW1lcmUgbmlxdWV0YXJhY2UgbnNmdyBuc2Z3LWltYWdlcyBuc2Z3aW1hZ2VzIG51ZGUg" +
+    "bnVkaXR5IG51dHRlIG51dHRlbiBueW1waG8gbnltcGhvbWFuaWEgb2N0b3B1c3N5IG9tb3Jhc2hpIG9uYW5pZXJlbiBvbmUtY3VwLXR3by1naXJscyBvbmUtZ3V5LW9uZS1qYXIgb25lY3VwdHdvZ2" +
+    "lybHMgb25lZ3V5b25lamFyIG9yZ2FzbSBvcmdhc211cyBvcmd5IG9yaW5hIG9yb3NwdSBvcm9zcHVkYSBvcm9zcHVkYW4gb3Jvc3B1bGFyIG9yb3NwdWxhci1uIG9yb3NwdWxhcmEgb3Jvc3B1bGFy" +
+    "ZGEgb3Jvc3B1bGFyZGFuIG9yb3NwdWxhcm4gb3Jvc3B1bnVuIG9yb3NwdXlhIG9yb3NwdXl1IG90dXotYmlyY2kgb3R1ei1iaXJjaWRlIG90dXotYmlyY2lkZW4gb3R1ei1iaXJjaWxlciBvdHV6LW" +
+    "JpcmNpbGVyZGUgb3R1ei1iaXJjaWxlcmRlbiBvdHV6LWJpcmNpbGVyZSBvdHV6LWJpcmNpbGVyaSBvdHV6LWJpcmNpbGVyaW4gb3R1ei1iaXJjaW5pbiBvdHV6LWJpcmNpeWUgb3R1ei1iaXJjaXlp" +
+    "IG90dXpiaXJjaSBvdHV6YmlyY2lkZSBvdHV6YmlyY2lkZW4gb3R1emJpcmNpbGVyIG90dXpiaXJjaWxlcmRlIG90dXpiaXJjaWxlcmRlbiBvdHV6YmlyY2lsZXJlIG90dXpiaXJjaWxlcmkgb3R1em" +
+    "JpcmNpbGVyaW4gb3R1emJpcmNpbmluIG90dXpiaXJjaXllIG90dXpiaXJjaXlpIHBhZHVsbyBwYWVkb3BoaWxlIHBha2kgcGFsbGUgcGFsbG9zbyBwYWx1Y2hlciBwYW5lbGVpcm8gcGFudGllcyBw" +
+    "YW50eSBwYXNzYXItdW0tY2hlcXVlIHBhc3NhcnVtY2hlcXVlIHBhdGFjY2EgcGF0b256YSBwZWNvcmluYSBwZWRhbGUgcGVkZSBwZWRvIHBlZG9iZWFyIHBlZG9waGlsZSBwZWdnaW5nIHBlaWRhci" +
+    "BwZW5kZWpvIHBlbmlzIHBlcnZlcnRpZG8gcGVzY2UgcGV6b24gcGhvbmUtc2V4IHBob25lc2V4IHBodWNrIHBodWsgcGljaW8gcGllY2Utb2Ytc2hpdCBwaWVjZW9mc2hpdCBwaWtleSBwaW1tZWwg" +
+    "cGltcGVybiBwaW5jYXJlIHBpbmNoZSBwaW5rZWxuIHBpbm5vbG9uZSBwaXBpIHBpcHBvbmUgcGlybGEgcGlzY2lhcmUgcGlzY2lvIHBpc2VsbG8gcGlzcy1waWcgcGlzc2VuIHBpc3NlciBwaXNzaW" +
+    "5nIHBpc3NwaWcgcGlzdG9sb3R0byBwbGF5Ym95IHBsZWFzdXJlLWNoZXN0IHBsZWFzdXJlY2hlc3QgcG9sZS1zbW9rZXIgcG9sZXNtb2tlciBwb21pY2lhcmUgcG9tcGEgcG9tcGlubyBwb255cGxh" +
+    "eSBwb29mIHBvb24gcG9vbnRhbmcgcG9vcC1jaHV0ZSBwb29wY2h1dGUgcG9wZWwgcG9wcGVuIHBvcmNhIHBvcmNhLW1hZG9ubmEgcG9yY2EtbWlzZXJpYSBwb3JjYS1wdXR0YW5hIHBvcmNhbWFkb2" +
+    "5uYSBwb3JjYW1pc2VyaWEgcG9yY2FwdXR0YW5hIHBvcmNvIHBvcmNvLWR1ZSBwb3Jjby16aW8gcG9yY29kdWUgcG9yY296aW8gcG9ybiBwb3JubyBwb3Jub2dyYXBoeSBwb3JyYSBwb3R0YSBwb3Vm" +
+    "Zmlhc3NlIHBvdXNzZS1jcm90dGUgcG91c3NlY3JvdHRlIHByaW5jZWFsYmVydHBpZXJjaW5nIHByb3N0aXR1dGEgcHRoYyBwdWJlcyBwdW5hbnkgcHVwcGFtaSBwdXNzeSBwdXRhIHB1dGEtcXVlLX" +
+    "Bhcml1IHB1dGEtcXVlLXRlLXBhcml1IHB1dGFpbiBwdXRhcXVlcGFyaXUgcHV0YXF1ZXRlcGFyaXUgcHV0ZSBwdXR0YW5hIHFhaGJhIHF1YWdsaWEgcXVlYWYgcXVlY2EgcXVlZWYgcXVpbSByYWNp" +
+    "c3RhIHJhZ2hlYWQgcmFnaW5nLWJvbmVyIHJhZ2luZ2JvbmVyIHJhbWVyYSByYW1vbmVyIHJhcGUgcmFwaW5nIHJhcGlzdCByZWNjaGlvbmUgcmVjdHVtIHJldWRpZyByZXZlcnNlLWNvd2dpcmwgcm" +
+    "V2ZXJzZWNvd2dpcmwgcmltam9iIHJpbW1pbmcgcmluY29nbGlvbmlyZSByaXp6YXJzaSByb21waWJhbGxlIHJvbXBpcGFsbGUgcm9zeS1wYWxtIHJvc3lwYWxtIHJ1ZmZpYW5vIHJ1c3R5LXRyb21i" +
+    "b25lIHJ1c3R5dHJvbWJvbmUgcy1jbWFrIHNhYy1hLWZvdXRyZSBzYWMtYS1tZXJkZSBzYWNhZm91dHJlIHNhY2FtZXJkZSBzYWNhbmFnZW0gc2FjbyBzYWRpY28gc2FkaXNtIHNha3NvY3Ugc2Frc2" +
+    "9jdWRhIHNha3NvY3VkYW4gc2Frc29jdWxhciBzYWtzb2N1bGFyLW4gc2Frc29jdWxhcmEgc2Frc29jdWxhcmRhIHNha3NvY3VsYXJkYW4gc2Frc29jdWxhcm4gc2Frc29jdW51biBzYWtzb2N1eWEg" +
+    "c2Frc29jdXl1IHNhbGF1ZCBzYWxvcGUgc2FudG9ydW0gc2JhdHRlcmUgc2JhdHRlcnNpIHNib3JyYSBzYm9ycmF0YSBzYm9ycm9uZSBzYnJvZG9sYXRhIHNjYXQgc2NoYWJyYWNrZSBzY2hlaS1lIH" +
+    "NjaGVpZSBzY2hlaXNzZXIgc2NoaWVzc2VyIHNjaGxhbXBlIHNjaGxvbmcgc2NobmFja2VsbiBzY2h3YW56bHV0c2NoZXIgc2Nod3VjaHRlbCBzY2lzc29yaW5nIHNjbWFrIHNjb3BhcmUgc2NvcGF0" +
+    "YSBzY29ycmVnZ2lhcmUgc2VnYSBzZW1lbiBzZXhjYW0gc2V4byBzZXhvLW9yYWwgc2V4b29yYWwgc2V4dWFsIHNleHVhbGl0eSBzZXh1YWxseSBzZXh5IHNoYXJtb290IHNoYXJtb290YSBzaGFybW" +
+    "90YSBzaGFybW91dGEgc2hhdmVkLWJlYXZlciBzaGF2ZWQtcHVzc3kgc2hhdmVkYmVhdmVyIHNoYXZlZHB1c3N5IHNoZW1hbGUgc2hpYmFyaSBzaGl0IHNoaXRibGltcCBzaGl0dHkgc2hvdGEgc2hy" +
+    "aW1waW5nIHNpa2Ugc2lrZXItc2lrbWV6IHNpa2Vyc2lrbWV6IHNpa2kgc2lraWxpci1zaWtpbG1leiBzaWtpbGlyc2lraWxtZXogc2lraW4gc2lrbGVyIHNpa2xlcmRlIHNpa2xlcmRlbiBzaWtsZX" +
+    "JlIHNpa2xlcmkgc2lrbGVyaW4gc2lrbWVrIHNpa21lbWVrIHNpa3RlIHNpa3RlbiBzaWt0aXIgc2lrdGlyaXItc2lrdGlybWV6IHNpa3Rpcmlyc2lrdGlybWV6IHNrZWV0IHNsYW50ZXllIHNsaW5n" +
+    "dWFyZSBzbGluZ3VhdGEgc2x1dCBzbWFuZHJhcHBhdGEgc211dCBzbmF0Y2ggc25vd2JhbGxpbmcgc29jY2lhIHNvY21lbCBzb2RvbWl6ZSBzb2RvbXkgc29wbGFnYWl0YXMgc29wbGFwb2xsYXMgc2" +
+    "9yY2Egc3BhZ25vbGEgc3Bhc3RpYyBzcGljIHNwbG9vZ2Ugc3Bsb29nZS1tb29zZSBzcGxvb2dlbW9vc2Ugc3BvbXBpbmFyZSBzcG9vZ2Ugc3ByZWFkLWxlZ3Mgc3ByZWFkbGVncyBzcHVuayBzdGlj" +
+    "Y2hpbyBzdHJhcC1vbiBzdHJhcG9uIHN0cmFwcGFkbyBzdHJpcC1jbHViIHN0cmlwY2x1YiBzdHJvbnphIHN0cm9uemF0YSBzdHJvbnpvIHN0eWxlLWRvZ2d5IHN0eWxlZG9nZ3kgc3VjY2hpYW1pIH" +
+    "N1Y2NoaW9uZSBzdWNlIHN1Y2sgc3Vja3Mgc3VpY2lkZS1naXJscyBzdWljaWRlZ2lybHMgc3VsdHJ5LXdvbWVuIHN1bHRyeXdvbWVuIHN2ZWx0aW5hIHN2ZXJnaW5hcmUgc3dhc3Rpa2Egc3dpbmdl" +
+    "ciB0YWludGVkLWxvdmUgdGFpbnRlZGxvdmUgdGFuY2hlIHRhcGV0dGUgdGFyemFuZWxsbyB0YXNhZyB0YXNhZy1uIHRhc2FnYSB0YXNhZ24gdGFzYWsgdGFzYWtsYXIgdGFzYWtsYXItbiB0YXNha2" +
+    "xhcmEgdGFzYWtsYXJkYSB0YXNha2xhcmRhbiB0YXNha2xhcm4gdGFzYWt0YSB0YXNha3RhbiB0YXN0ZS1teSB0YXN0ZW15IHRlYS1iYWdnaW5nIHRlYWJhZ2dpbmcgdGVlemFrIHRlbGhhcyB0ZXJy" +
+    "b25lIHRlc3RhLWRpLWNhenpvIHRlc3RhZGljYXp6byB0ZXRhcy1ncmFuZGVzIHRldGFzZ3JhbmRlcyB0ZXR0ZSB0ZXVjaCB0aHJlZXNvbWUgdGhyb2F0aW5nIHRodW1iemlsbGEgdGlhLWJ1ZW5hIH" +
+    "RpYWJ1ZW5hIHRpZWQtdXAgdGllZHVwIHRpZ2h0LXdoaXRlIHRpZ2h0d2hpdGUgdGlyYXJlIHRpdHMgdGl0dGNoZW4gdGl0dGVuIHRpdHRpZXMgdGl0dHkgdGl6YWsgdG9uZ3VlLWluLWEgdG9uZ3Vl" +
+    "aW5hIHRvcGEgdG9wbGVzcyB0b3JuZWlyYSB0b3NzZXIgdG93ZWxoZWFkIHRyYW5ueSB0cmFuc2FyIHRyYXZlc3RpIHRyaWJhZGlzbSB0cmluZ2xlciB0cmlvIHRyaXF1ZSB0cm9pYSB0cm9tYmFyZS" +
+    "B0cm9uY2hlciB0cm91LWR1LWN1bCB0cm91ZHVjdWwgdHViLWdpcmwgdHViZ2lybCB0dXJsdXRlIHR1c2h5IHR3YXQgdHdpbmsgdHdpbmtpZSB0d28tZ2lybHMtb25lLWN1cCB0d29naXJsc29uZWN1" +
+    "cCB1bmRyZXNzaW5nIHVwc2tpcnQgdXJldGhyYS1wbGF5IHVyZXRocmFwbGF5IHVyb3BoaWxpYSB2YWNjYSB2YWRpYSB2YWZmYW5jdWxvIHZhZ2luYSB2YWktdGUtZm9kZXIgdmFpLXRvbWFyLW5vLW" +
+    "N1IHZhaXRlZm9kZXIgdmFpdG9tYXJub2N1IHZhbmdhcmUgdmVhZG8gdmVudXMtbW91bmQgdmVudXNtb3VuZCB2ZXJnYSB2ZXRlLWEtbGEtbWllcmRhIHZldGVhbGFtaWVyZGEgdmlhZ3JhIHZpYnJh" +
+    "ZG9yIHZpYnJhdG9yIHZpb2xldC13YW5kIHZpb2xldHdhbmQgdm9nZWxuIHZvbGxwZm9zdGVuIHZvcmFyZXBoaWxpYSB2b3lldXIgdm95ZXVyd2ViIHZveXVlciB2dWx2YSB3YW5rIHdldC1kcmVhbS" +
+    "B3ZXRiYWNrIHdldGRyZWFtIHdoaXRlLXBvd2VyIHdoaXRlcG93ZXIgd2hvcmUgd2ljaHNlIHdpY2hzZW4gd2ljaHNlciB3b3JsZHNleCB3cmFwcGluZy1tZW4gd3JhcHBpbmdtZW4gd3JpbmtsZWQt" +
+    "c3RhcmZpc2ggd3JpbmtsZWRzdGFyZmlzaCB4YW5hIHhvY2hvdGEgeWFvaSB5YXJhZyB5YXJhZy1uIHlhcmFnYSB5YXJhZ24geWFyYWtsYXIgeWFyYWtsYXItbiB5YXJha2xhcmEgeWFyYWtsYXJkYS" +
+    "B5YXJha2xhcmRhbiB5YXJha2xhcm4geWFyYWt0YSB5YXJha3RhbiB5ZWxsb3ctc2hvd2VycyB5ZWxsb3dzaG93ZXJzIHlpZmZ5IHppZ291bmV0dGUgemlubmUgemlvLWNhbnRhbnRlIHppb2NhbnRh" +
+    "bnRlIHppemkgem9icmkgem9icnkgem9jY29sYSB6b29waGlsaWE=",
+);
+
+/** Refused also as a part of a longer word. Only words that are part of no name ("nazi" is in Nazir, "porn" in Thai names). */
+export const OFFENSIVE_PART: string[] = list("ZnVjayBuaWdnZXIgbmlnZ2EgYml0Y2ggcHVzc3kgZmFnZ290IHdob3JlIGhpdGxlciBzaGFybW9vdCBzaGFybW90IGtvc29tYWsga29zb21rIG1ldG5haw==");
+
+/** Short words that are refused only between hyphens ("my-..."). */
+export const OFFENSIVE_SHORT: string[] = list("YXNzIGFyc2Ugc2V4IGN1bSB0aXQgdGl0cyBmYWcgeHh4IGtrayB3dGY=");

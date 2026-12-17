@@ -216,7 +216,7 @@ describe("setup options and agents", () => {
     expect(diskProblem(new Error("x"))).toBeNull();
     expect(olderRelease("0.3.0-rc.1", "0.3.0")).toBe(true);
     expect(olderRelease("0.3.0", "0.3.0-rc.1")).toBe(false);
-    expect(olderRelease("0.3.0-rc.7", "0.3.0-rc.10")).toBe(true);
+    expect(olderRelease("0.3.0-rc.8", "0.3.0-rc.10")).toBe(true);
     expect(olderRelease("0.2.6", "0.3.0-rc.1")).toBe(true);
     expect(olderRelease("0.3.0", "0.3.0")).toBe(false);
   });

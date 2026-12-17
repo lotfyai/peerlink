@@ -5,6 +5,7 @@
 ## 0.3.0-rc.8
 
 - **Usernames.** Each person has one unique username, for ever (`peerlink username sara`; setup asks for it one time). It can be corrected on the first day and changed once a year; nobody else gets a name that was left. (server)
+- A username has 4 to 20 characters. Words that are no names (about 600 plain words, about 1,100 offensive words in 9 languages, rows of keys) are refused, also with numbers. (server)
 - `peerlink invite` takes no name. The invite shows your username, and each side gets the other one's username as the contact's name.
 - A contact has no other name any more: `peerlink rename` changes only the session, and two contacts never have one name.
 - The server answers a status question about a session only to a contact that the session is shared with now. (server)

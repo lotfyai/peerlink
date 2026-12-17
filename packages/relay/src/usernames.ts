@@ -1,5 +1,6 @@
 // Names that nobody can have. The list can grow: a person who has such a name already keeps it.
 import { usernameSkeleton } from "@peerlink/protocol";
+import { OFFENSIVE, OFFENSIVE_PART, OFFENSIVE_SHORT, WORDS_NO_NAMES } from "./blocked-words.ts";
 
 /** peerlink itself, agents, companies and official words. Compared by the look-alike form, also as a part between hyphens ("claude-support", "0penai"). */
 const BRANDS = new Set(
@@ -27,8 +28,26 @@ const WORDS = new Set(
 const LIKE_A_CODE = /^pl-?[0-9a-z]{4}-?[0-9a-z]{4}$/;
 const WINDOWS_PORT = /^(?:com|lpt)[1-9]$/;
 
+/** Digits read as letters ("f4ck"), and no hyphens: for the offensive words and the plain words. */
+const plain = (name: string): string => name.replace(/-/g, "").replace(/0/g, "o").replace(/1/g, "i").replace(/3/g, "e").replace(/4/g, "a").replace(/5/g, "s").replace(/7/g, "t").replace(/8/g, "b");
+/** "boooss" is "boss": a letter more than two times counts one time. */
+const short = (name: string): string => name.replace(/(.)\1{2,}/g, "$1");
+const NO_NAMES = new Set([...WORDS_NO_NAMES, ...OFFENSIVE].map((w) => w.replace(/-/g, "")));
+const BAD_PARTS = new Set([...OFFENSIVE, ...OFFENSIVE_SHORT]);
+/** A row of keys, the alphabet, or one letter again and again. */
+const KEYS = /qwert|azert|asdf|sdfg|zxcv|abcde|^(.)\1+$|(.)\2{3}/;
+
+/** A word that is no name, an offensive word, or only keys. */
+function noName(name: string): boolean {
+  if ((name.match(/[a-z]/g) ?? []).length < 3 || KEYS.test(name)) return true;
+  // "boss123" and "test-2" are the word with a number.
+  const base = name.replace(/[-0-9]+$/, "");
+  for (const x of new Set([name, base].flatMap((n) => [n.replace(/-/g, ""), plain(n), short(plain(n))]))) if (NO_NAMES.has(x) || OFFENSIVE_PART.some((w) => x.includes(w))) return true;
+  return name.split("-").some((part) => BAD_PARTS.has(plain(part)));
+}
+
 export function reservedUsername(name: string): boolean {
-  if (WORDS.has(name) || LIKE_A_CODE.test(name) || WINDOWS_PORT.test(name)) return true;
+  if (noName(name) || WORDS.has(name) || LIKE_A_CODE.test(name) || WINDOWS_PORT.test(name)) return true;
   const skel = usernameSkeleton(name);
   return skel.includes(usernameSkeleton("peerlink")) || BRANDS.has(skel) || name.split("-").some((part) => BRANDS.has(usernameSkeleton(part)));
 }

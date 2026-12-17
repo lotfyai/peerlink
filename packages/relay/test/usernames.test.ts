@@ -36,7 +36,7 @@ const DAY = 24 * 3600 * 1000;
 const system = (f: Frame, c: Client): SystemPlain => JSON.parse(fromUtf8(openSealBox(fromB64((f.env as { ciphertext: string }).ciphertext), c.boxPk, c.boxSk))) as SystemPlain;
 
 describe("the form of a username", () => {
-  it("3 to 20 letters a-z, numbers and single hyphens; upper case and @ are accepted", () => {
+  it("4 to 20 letters a-z, numbers and single hyphens; upper case and @ are accepted", () => {
     for (const [typed, want] of [["sara", "sara"], ["@Sara", "sara"], [" sara-ali2 ", "sara-ali2"], ["a".repeat(20), "a".repeat(20)]] as const) expect(usernameOf(typed)).toBe(want);
     for (const bad of ["sa", "a".repeat(21), "2sara", "sara-", "-sara", "sara--ali", "sara ali", "سارة", "sara_ali", "", null, 5]) expect(usernameOf(bad), String(bad)).toBeNull();
     expect([usernameLike("Sara Ali"), usernameLike("José.M"), usernameLike("2fast"), usernameLike("سارة")]).toEqual(["sara-ali", "jose-m", "fast", null]);
@@ -50,7 +50,15 @@ describe("the form of a username", () => {
   it("reserved: peerlink, agents, companies, commands, words in sentences, names that look like a code; people's names are free", () => {
     for (const n of ["peerlink", "my-peer1ink-help", "claude", "c1aude", "codex", "my-codex", "0penai", "admin", "status", "invite", "support-team", "playmaker1", "pl-abcd-efgh", "plabcdefgh", "and", "again", "her", "con", "com1", "computers", "email", "no-reply", "noreply", "billing"])
       expect(reservedUsername(n), n).toBe(true);
-    for (const n of ["sara", "ali", "lotfy", "omar-h", "claudia", "stan", "plamen", "andy", "comet", "playmaker10"]) expect(reservedUsername(n), n).toBe(false);
+    for (const n of ["sara", "lotfy", "omar-h", "claudia", "stan", "plamen", "andy", "comet", "playmaker10"]) expect(reservedUsername(n), n).toBe(false);
+  });
+
+  it("words that are no names are refused, also with a number, with digits for letters, and longer", () => {
+    for (const n of ["boss", "boss123", "boooss", "test2", "hello-1", "password1", "monday", "bitcoin", "unknown", "user99", "qwerty", "asdfgh", "aaaa", "aaaaab", "x123", "a1b2", "sh1t", "f4ck", "my-ass", "google-team"]) expect(reservedUsername(n), n).toBe(true);
+  });
+
+  it("real names stay free, also when an offensive word is inside", () => {
+    for (const n of "mona regina pippa nazir nazih hassan cassandra siriporn fukuda shitara mishra hancock hitchcock dickson nguyen phuoc mohamed abdallah hossam esraa mhmd lotfy99 sara1990".split(" ")) expect(reservedUsername(n), n).toBe(false);
   });
 });
 

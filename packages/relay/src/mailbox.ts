@@ -1394,7 +1394,7 @@ export class MailboxBase extends DurableObject<Env> {
   private async claimUsername(args: Record<string, unknown>, net: string): Promise<UsernameAnswer> {
     this.needUsernames();
     const name = usernameOf(args.name);
-    if (!name) throw new RelayError(400, "bad_request", "a username has 3 to 20 letters a-z, numbers and single hyphens, and starts with a letter");
+    if (!name) throw new RelayError(400, "bad_request", "a username has 4 to 20 letters a-z, numbers and single hyphens, and starts with a letter");
     const r = await this.env.DIRECTORY.getByName("global").claimUsername(this.requireKeys().code, name, net);
     if (!r.ok) {
       if (r.why === "unavailable") throw new RelayError(409, "name_unavailable", `@${name} is not available`);

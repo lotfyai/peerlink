@@ -1,8 +1,8 @@
 // Usernames: one name for one person, unique on a relay. The form and the look-alike rule; which names are
 // free is the relay's answer alone.
 
-/** 3 to 20 letters a-z, numbers and single hyphens; it starts with a letter. */
-const FORM = /^(?=.{3,20}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+/** 4 to 20 letters a-z, numbers and single hyphens; it starts with a letter. */
+const FORM = /^(?=.{4,20}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 /** The username in what a person typed ("@Sara" is "sara"), or null when the form is wrong. */
 export function usernameOf(typed: unknown): string | null {
