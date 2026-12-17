@@ -807,7 +807,8 @@ export function decide(tool, input, from, cwd, turn = {}) {
     if (shellTouchesSecret(i.command, cwd)) return secret;
     if (!auto) {
       if (tool === "Bash" && typeof i.command === "string" && Array.isArray(turn.allowed) && turn.allowed.includes(i.command.trim())) return null;
-      return tool === "Bash" && isSafeCommand(i.command, cwd) ? null : needsUser;
+      if (tool === "Bash" && isSafeCommand(i.command, cwd)) return null;
+      return reason(`${needsUser.permissionDecisionReason} Only reading needs no OK: use one plain command without if, loops, variables or redirects (cat, head, sed -n '1,200p', ls, rg, find -name) on normal project files.`);
     }
     // Level "auto": commands run freely, but not on files that must never change in such a turn.
     const pk = mentionsPersistent(i.command);
