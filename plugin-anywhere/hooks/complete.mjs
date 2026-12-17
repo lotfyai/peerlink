@@ -71,7 +71,7 @@ const TERMINAL = [
 ];
 
 const list = (x) => (Array.isArray(x) ? x : []);
-const AGENT = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", gemini: "Gemini CLI" };
+const AGENT = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", gemini: "Gemini CLI", antigravity: "Antigravity" };
 const low = (s) => String(s ?? "").toLowerCase();
 
 /** This window's session in a folder: the one that its Claude Code process has, else the folder's. */

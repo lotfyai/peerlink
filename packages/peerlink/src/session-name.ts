@@ -2,6 +2,7 @@
 // absolute path when another folder with the same name already uses it.
 import path from "node:path";
 import { CONTROL_SESSION, isSessionName } from "@peerlink/protocol";
+import { agyWake } from "./antigravity.ts";
 import { isConversationId, openConversation, otherAgent } from "./endpoints.ts";
 import { wokenConversation } from "./codex-sleeper.ts";
 import { oneSpelling } from "./fsutil.ts";
@@ -32,9 +33,13 @@ export async function stableSessionName(dir = projectDir()): Promise<string> {
  */
 export const helperWindow = (): AgentWindow => thisWindow() ?? windowOf(process.pid);
 
-/** The conversation at the start of this helper: only Claude Code says it, and in Codex the prompt hook that woke it. */
+/**
+ * The conversation at the start of this helper: Claude Code says it, and in Codex and Antigravity CLI the prompt hook that
+ * woke it. (The others say it with their first hook.)
+ */
 export function startConversation(): string | null {
   if (otherAgent() === "codex" && wokenConversation()) return wokenConversation();
+  if (otherAgent() === "antigravity") return isConversationId(agyWake()?.conversation) ? agyWake()!.conversation : null;
   const id = process.env.CLAUDE_CODE_SESSION_ID;
   return otherAgent() === null && isConversationId(id) ? id : null;
 }

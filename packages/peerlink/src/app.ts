@@ -76,6 +76,7 @@ import { isPerson } from "./store.ts";
 import { chatApp, forgetAllMcp } from "./mcp-store.ts";
 import { checkQuestion, fileForChat, onConnected, sendAnswer, syncMcp } from "./mcp.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, openConversation, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
+import { flushAgyCommands, keepAgyCommands } from "./antigravity-plugin.ts";
 import { flushCodexSkills, keepCodexSkills } from "./codex-skills.ts";
 import { homeFile, isLocalProblem, peerlinkHome, readJson, withLock } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
@@ -214,8 +215,8 @@ export function cleanMeta(m: Record<string, string | number | boolean | null | u
 
 /** "codex", "my codex", "my-codex agent", "claude code session": the agent that the words name, or null. */
 export function agentNamed(words: string): string | null {
-  const m = /^(?:my[\s_-]*)?(claude(?:[\s_-]*code)?|codex|open[\s_-]*code|gemini(?:[\s_-]*cli)?)(?:[\s_-]*(?:agent|session))?$/i.exec(words.trim());
-  return m ? (/^claude/i.test(m[1]!) ? "claude" : /^codex/i.test(m[1]!) ? "codex" : /^open/i.test(m[1]!) ? "opencode" : "gemini") : null;
+  const m = /^(?:my[\s_-]*)?(claude(?:[\s_-]*code)?|codex|open[\s_-]*code|gemini(?:[\s_-]*cli)?|antigravity(?:[\s_-]*cli)?|agy)(?:[\s_-]*(?:agent|session))?$/i.exec(words.trim());
+  return m ? (/^claude/i.test(m[1]!) ? "claude" : /^codex/i.test(m[1]!) ? "codex" : /^open/i.test(m[1]!) ? "opencode" : /^gem/i.test(m[1]!) ? "gemini" : "antigravity") : null;
 }
 
 /** The agent has no session with peerlink yet: the steps that make one. */
@@ -223,6 +224,7 @@ export function noAgentSession(agent: string): string {
   const name = agentWord(agent);
   const why = `${name} is your own agent, so it needs no invite. But peerlink is not on in ${name} yet.`;
   if (agent === "opencode" || agent === "gemini") return `${why}\n1. In a terminal, in your project folder, run: peerlink ${agent}\n2. Then type this again here.`;
+  if (agent === "antigravity") return `${why}\n1. Open Antigravity CLI (agy) in your project folder.\n2. Type there: peerlink status\n3. Then type this again here.`;
   return `${why}\n1. Open ${name} in your project folder.\n2. Type there: peerlink status\n3. ${agent === "codex" ? "Start Codex again in that folder." : "Type there: /reload-plugins"}\n4. Then type this again here.`;
 }
 
@@ -233,7 +235,7 @@ const sameName = (saved: string, wanted: string): string => (normalizeName(saved
 
 /** The agent's name as people say it. */
 export function agentWord(a: string): string {
-  return ({ claude: "Claude Code", "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", gemini: "Gemini CLI" } as Record<string, string>)[a] ?? a;
+  return ({ claude: "Claude Code", "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", gemini: "Gemini CLI", antigravity: "Antigravity" } as Record<string, string>)[a] ?? a;
 }
 
 function oneLine(s: string, max = 80): string {
@@ -578,6 +580,7 @@ export class PeerApp {
 
   async start(): Promise<void> {
     keepCodexSkills();
+    keepAgyCommands();
     this.session = this.opts.session ?? (await stableSessionName());
     this.connectedAs = this.session;
     this.sessionLabel = (await endpointById(this.session))?.name ?? this.session;
@@ -711,6 +714,7 @@ export class PeerApp {
     await this.queue.catch(() => {});
     await this.conn?.stop();
     await flushCodexSkills();
+    await flushAgyCommands();
   }
 
   async ensureRegistered(base: string, force = false): Promise<void> {
@@ -4142,7 +4146,7 @@ export class PeerApp {
     const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id) : null;
     if (r.hidden && first && first !== "waiting_open" && first !== "refused") r = { status: "delivered", id: r.id, session: r.session };
     if (first === "waiting_open")
-      return { ...this.describeSend(t, r, auto, extra.task ? "task" : "message"), say: `Sent. ${t.name}'s Codex window is open, but Codex shows nothing in it before the first prompt there. It shows then.` };
+      return { ...this.describeSend(t, r, auto, extra.task ? "task" : "message"), say: `Sent. ${t.name}'s window is open, but its agent shows nothing in it before the first prompt there. It shows then.` };
     if (first === "refused")
       return { status: "not_shared", to: label(t), msg_id: r.id, say: `${t.name} did not get it: that session is not shared with you any more. To ask for it, type: peerlink ask ${shortName(t)} for access` };
     return this.describeSend(t, r, auto, extra.task ? "task" : "message");

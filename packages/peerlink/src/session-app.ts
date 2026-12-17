@@ -28,7 +28,8 @@ import { promisify } from "node:util";
 import os from "node:os";
 import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } from "./setup.ts";
 import { codexOwnWindow } from "./codex-sleeper.ts";
-import { codexBin, pidAlive } from "./install.ts";
+import { WAKE_LINE, agyServer, stoppedTurn } from "./antigravity.ts";
+import { agyBin, codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
 import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
@@ -147,6 +148,8 @@ export function addLooksLikeName(word: string, dir = projectDir()): boolean {
 
 const STATUS_DEBOUNCE_MS = 2000;
 const NEWS_WAIT_MS = 4000;
+/** Antigravity CLI: after this time with no hook, a running turn can be one that the person stopped. */
+const AGY_QUIET_MS = process.env.VITEST ? 2000 : 60_000;
 /** Receiver-side budgets per contact and per hook, independent of the relay and of hop. */
 export const BUDGET = { perHour: envNumber("PEERLINK_BUDGET_HOUR", 20), perDay: envNumber("PEERLINK_BUDGET_DAY", 100) };
 
@@ -183,7 +186,7 @@ export class SessionApp extends PeerApp {
   /** Codex: this session's thread id (from its hooks); a line queued there wakes the session. */
   codexThread: string | null = null;
   /**
-   * Codex reads a server's instructions only when the session starts, and this helper slept then. So its first turn with the
+   * Codex and Antigravity CLI read a server's instructions only when the session starts, and this helper slept then. So its first turn with the
    * model gets them here, one time. (cli.ts sets them.)
    */
   rules: string | null = null;
@@ -218,6 +221,65 @@ export class SessionApp extends PeerApp {
     void this.bridge?.setThread(thread);
     void this.moving.then(() => this.announceHeld());
     return change;
+  }
+
+  // -- Antigravity CLI: waking the window (antigravity.ts says how a message gets in)
+
+  /** The agy process of this window, its data folder, and the conversation that is open in it (from its hooks). */
+  private agy: { pid: number; dataDir: string | null; conversation: string | null } | null = null;
+  private agyTries = 0;
+  private agyTimer: NodeJS.Timeout | null = null;
+  /** A hook of the running turn called: a turn that is quiet for long can be one that the person stopped with Esc (no hook then). */
+  private agyHookAt = 0;
+  /** A conversation that was shared before is open again, and no command woke it: the first hook says who can reach it. */
+  private agyAgain = false;
+
+  /** This helper woke in an agy window. */
+  startInAgy(w: { pid: number; dataDir: string | null; conversation: string | null; again?: boolean }): void {
+    this.agy = w;
+    this.agyAgain = w.again === true;
+    this.claudePid = w.pid;
+    this.agyHookAt = Date.now();
+  }
+
+  /** A hook called: it names the conversation that is open in the window now (its session: followConversation). */
+  private noteAgy(s: HookSignal): void {
+    if (!this.agy) return;
+    this.agyHookAt = Date.now();
+    if (typeof s.data_dir === "string" && path.isAbsolute(s.data_dir)) this.agy.dataDir = s.data_dir;
+    if (isConversationId(s.session_id)) this.agy.conversation = s.session_id;
+  }
+
+  /**
+   * Something waits for this window: start a turn in it, and the hook of that turn takes everything (pull). Only while no
+   * turn runs: agy would give the line to the running turn. Not taken: again after 20 s, 1 min and 4 min, then the person
+   * hears it at the next prompt.
+   */
+  private async wakeAgy(): Promise<void> {
+    const a = this.agy;
+    if (!a?.conversation || !a.dataDir) return;
+    const waits = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h));
+    if (!waits.length) return void (this.agyTries = 0);
+    const again = (ms: number): void => {
+      if (this.agyTimer) clearTimeout(this.agyTimer);
+      this.agyTimer = setTimeout(() => {
+        this.agyTimer = null;
+        void this.wakeAgy().catch((e) => this.log(`not woken: ${(e as Error).message}`));
+      }, ms);
+      this.agyTimer.unref();
+    };
+    if (this.status !== "idle" && stoppedTurn(a.dataDir, a.conversation)) this.endTurn();
+    if (this.status !== "idle" && Date.now() - this.agyHookAt < AGY_QUIET_MS) return again(AGY_QUIET_MS / 12);
+    if (this.agyTries >= 4) {
+      this.agyTries = 0;
+      return this.userNotice(`a message from ${oneLine(waits[0]!.name)} waits here, and Antigravity did not take it. To read it, ask: read my peerlink messages`);
+    }
+    again(20_000 * [1, 3, 12, 12][this.agyTries++]!);
+    const server = agyServer(a.dataDir, a.pid);
+    if (!server) return this.log("this agy window has no local server");
+    await runProgram(agyBin(), ["agentapi", "send-message", a.conversation, WAKE_LINE], { timeout: 20_000, env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: server.address, ANTIGRAVITY_CSRF_TOKEN: server.token } }).catch(
+      (err: Error & { code?: unknown; signal?: unknown }) => this.log(`agy agentapi failed: ${err instanceof CannotStart ? err.message : String(err.code ?? err.signal ?? "no answer")}`),
+    );
   }
 
   /** One short line into the session: Claude Code through the monitor, Codex through `codex queue`. */
@@ -899,7 +961,7 @@ export class SessionApp extends PeerApp {
    * wait, oldest first (at most 10 or about 32 KB; a bigger one comes alone), already wrapped. Then the hook's own event
    * applies: peer messages taken here count as started.
    */
-  async pull(s: HookSignal): Promise<{ undelivered: () => void; notices: string[]; events: Array<{ text: string; kind: string; from: string; msg_id: string | null; code: string | null; hook: string | null }> }> {
+  async pull(s: HookSignal): Promise<{ undelivered: () => void; context?: string; notices: string[]; events: Array<{ text: string; kind: string; from: string; msg_id: string | null; code: string | null; hook: string | null }> }> {
     const taken: NonNullable<StateFile["held"]> = [];
     await this.followConversation(s.then ? { ...s, event: s.then as HookSignal["event"] } : s);
     await updateState((st) => {
@@ -913,6 +975,8 @@ export class SessionApp extends PeerApp {
       }
       st.held = keep;
     });
+    if (taken.length) this.agyTries = 0;
+    let context: string | undefined;
     const ids: string[] = [];
     for (const h of taken) {
       if (h.meta.kind === "peer") {
@@ -924,6 +988,8 @@ export class SessionApp extends PeerApp {
     if (s.then) {
       const r = this.onHookSignal({
         event: s.then,
+        ...(s.session_id ? { session_id: s.session_id } : {}),
+        ...(s.data_dir ? { data_dir: s.data_dir } : {}),
         ...(s.source ? { source: s.source } : {}),
         exact: true,
         msg_ids: ids,
@@ -935,6 +1001,8 @@ export class SessionApp extends PeerApp {
         ...(peerish.length ? { hook: oneHookOf(peerish), sources: peerish.map((h) => sourceOfMeta(h.meta)) } : {}),
       });
       const line = (r as { notice?: unknown } | null | undefined)?.notice;
+      const c = (r as { context?: unknown } | null | undefined)?.context;
+      if (typeof c === "string") context = c;
       if (s.then === "UserPromptSubmit" && typeof line === "string") this.userNotices = [...this.userNotices, line].slice(-10);
     }
     // Gemini CLI does a task in its main thread: the turn carries its rules (TurnState answers with them).
@@ -948,11 +1016,14 @@ export class SessionApp extends PeerApp {
     const reachLine = s.then === "SessionStart" ? await this.reachLine() : null;
     return {
       undelivered: this.givenBack([], taken).undelivered,
+      ...(context ? { context } : {}),
       // Gemini CLI shows these to the user (systemMessage), not to the model.
       notices: [...(reachLine ? [reachLine] : []), ...this.takeUserNotices()],
       events: taken.map((h) => ({
         ...(h.meta.task === "true" ? { task: true, allow: SessionApp.taskCommandsFor(h.key) } : {}),
         text: wrapForAgent(h.content, h.meta),
+        // What the person sees (Antigravity CLI): the same line as in the other agents.
+        ...(this.agy ? { line: h.meta.kind === "peer" || h.meta.kind === "hook" ? this.monitorLine(h.id, h.meta, h.content) : `peerlink: ${oneLine(h.content.replace(/ \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\)/g, "")).slice(0, 300)}` } : {}),
         kind: h.meta.kind ?? "event",
         from: h.name,
         msg_id: h.meta.msg_id ?? null,
@@ -1033,8 +1104,9 @@ export class SessionApp extends PeerApp {
       else if ((await this.agentKind) === "codex" && !this.codexThread) {
         if (await this.giveToReadyWindow(id)) return;
         this.sendReceipt(id, who, "waiting_open");
-      }
+      } else if (this.agy && !this.agy.conversation) this.sendReceipt(id, who, "waiting_open"); // the same in agy
     }
+    if (this.agy) return this.wakeAgy();
     if (!(await this.canAnnounce())) return;
     await this.showLine(id, meta, content);
   }
@@ -1430,7 +1502,7 @@ export class SessionApp extends PeerApp {
   protected override agentLabel(): string | null {
     const a = this.agentNow;
     if (a === "claude-code") return "claude";
-    if (a === "codex" || a === "opencode" || a === "gemini") return a;
+    if (a === "codex" || a === "opencode" || a === "gemini" || a === "antigravity") return a;
     return super.agentLabel();
   }
 
@@ -1568,7 +1640,7 @@ export class SessionApp extends PeerApp {
 
   /** Codex: the state of this session under the answer (Claude Code has its bar). A question stays the last line. */
   private async withState(r: { handled: boolean; say?: string; watch?: string }): Promise<{ handled: boolean; say?: string; watch?: string }> {
-    if (!r.handled || !r.say || this.agentLabel() !== "codex" || OPEN_QUESTION.test(r.say) || /^This session \(/m.test(r.say)) return r;
+    if (!r.handled || !r.say || !/^(?:codex|antigravity)$/.test(this.agentLabel() ?? "") || OPEN_QUESTION.test(r.say) || /^This session \(/m.test(r.say)) return r;
     const line = await codexState(this.session, this.connectionInfo().connected).catch(() => null);
     return line ? { ...r, say: `${r.say}\n${line}` } : r;
   }
@@ -1807,6 +1879,7 @@ export class SessionApp extends PeerApp {
       const all = [s.session_id, ...this.claudeSessionIds.filter((x) => x !== s.session_id)];
       this.claudeSessionIds = all.length > 5 ? [...all.slice(0, 4), all.at(-1)!] : all;
     }
+    this.noteAgy(s);
     switch (s.event) {
       case "Conversation":
         // OpenCode's plugin: the person looks at a conversation (followConversation did the work).
@@ -1939,6 +2012,10 @@ export class SessionApp extends PeerApp {
         break;
       case "TakeNotices":
         // Codex: the plugin hook shows these to the user (systemMessage), never to the model.
+        if (this.agyAgain) {
+          this.agyAgain = false;
+          return this.reachLine().then((l) => this.givenBack([...(l ? [l] : []), ...this.takeUserNotices()], []));
+        }
         return this.agentNow === "claude-code" ? this.takeWaitingLines() : this.givenBack(this.takeUserNotices(), []);
       case "RunCommand":
         // The UserPromptSubmit hook found an exact peerlink command that the user typed: run it
@@ -1963,6 +2040,8 @@ export class SessionApp extends PeerApp {
       case "Stop":
         if (typeof s.last === "string") this.noteAgentAnswer(s.last);
         this.endTurn();
+        // (user_typed: a typed prompt ended the turn before it, and runs now.)
+        if (this.agy && s.user_typed !== true) void this.wakeAgy().catch((e) => this.log(`not woken: ${(e as Error).message}`));
         break;
       case "Notification":
         if (s.notification_type === "permission_prompt") {
@@ -2119,7 +2198,7 @@ export class SessionApp extends PeerApp {
     if (!(await this.push(out.content, out.meta))) {
       await this.keep(env.id, env.kind === "system" ? "system" : env.from, out.meta.from_name ?? env.from, out);
       // Claude Code without the channel flag: peerlink's monitor announces it in one line.
-      if (((await this.agentKind) === "claude-code" && !this.channelOn) || (await this.agentKind) === "codex") {
+      if (((await this.agentKind) === "claude-code" && !this.channelOn) || (await this.agentKind) === "codex" || this.agy) {
         if (env.kind !== "system") await this.announce(env.id, out.meta, who, out.content);
       } else if (this.channelOn) {
         // The channel (or the first hook) became ready while this message was being kept.
@@ -2265,7 +2344,7 @@ export class SessionApp extends PeerApp {
   }
 
   /** The window closes: a further window's session ends with it, and the people who could reach it are told. */
-  private async windowCloses(): Promise<void> {
+  async windowCloses(): Promise<void> {
     this.windowEnd ??= (async () => {
       await this.moving;
       if (!isEndpointId(this.session)) return;

@@ -205,7 +205,7 @@ export const PRIVATE_LINE = /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s
  * such a name are in codex-skills.json, codex-skills.ts). `say`: no command can run; this is the answer. Other text stays as
  * it is. ("peerlink-cli is slow" is no command: only a line with the sign has the form with "-".)
  */
-export function typedCommand(prompt) {
+export function typedCommand(prompt, list = "codex-skills.json") {
   const text = typeof prompt === "string" ? prompt.trim() : "";
   const m = /^[/$]peerlink(?:-([a-z0-9][a-z0-9-]{0,63}))?(?=[\s:]|$)([\s\S]*)$/i.exec(text);
   if (!m) return { text };
@@ -213,7 +213,7 @@ export function typedCommand(prompt) {
   if (!name.startsWith("to-")) return { text: `peerlink${name ? ` ${name}` : ""}${m[2]}`.trim() };
   let words = null;
   try {
-    const skills = JSON.parse(readFileSync(path.join(home(), "codex-skills.json"), "utf8")).skills;
+    const skills = JSON.parse(readFileSync(path.join(home(), list), "utf8")).skills;
     const hit = Object.hasOwn(skills, `peerlink-${name}`) ? skills[`peerlink-${name}`]?.words : null;
     if (typeof hit === "string" && /^message [^:\n]{1,80}: $/.test(hit)) words = hit;
   } catch {
@@ -221,14 +221,27 @@ export function typedCommand(prompt) {
   }
   if (!words) return { text, say: "That session is not shared with you now, so nothing was sent. To see the sessions, type: peerlink sessions" };
   const said = m[2].replace(/^\s*:?\s*/, "");
-  return said ? { text: `peerlink ${words}${said}` } : { text, say: `Type your text in the same line: $peerlink-${name} <text>` };
+  return said ? { text: `peerlink ${words}${said}` } : { text, say: `Type your text in the same line: ${list === "codex-skills.json" ? `$peerlink-${name}` : `/peerlink:${name}`} <text>` };
 }
+
+/** Forms the fast path may try (the helper checks each one again before it does anything). */
+export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
+
+/** "peerlink " in front of a command that has a form without it. ("peerlink status" keeps the word.) */
+export const AFTER_PEERLINK = /^peerlink\s+(?=(?:invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
  * of two words). Not "read" (the agent must see the text), and not a sentence such as "remove the plugin".
  */
 export const PREFIXED_COMMAND = /^(?:(?:rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:message|tell|task)$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+
+/** A typed line that may run with no model: the words for the helper (which checks them again), and whether "peerlink" was typed. */
+export function fastCommand(line) {
+  const prefixed = AFTER_PEERLINK.test(line);
+  const args = prefixed ? line.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite") : line;
+  return args && (FAST.test(args) || (prefixed && PREFIXED_COMMAND.test(args))) ? { args, prefixed } : null;
+}
 
 /** The process id space: a container that shares ~/.peerlink with this computer has its own ids, with other meanings. */
 export function pidSpace() {

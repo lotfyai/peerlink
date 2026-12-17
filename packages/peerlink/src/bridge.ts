@@ -56,6 +56,8 @@ export interface HookSignal {
   tells_last?: boolean;
   /** Stop (or the next prompt): the agent's last answer. */
   last?: string;
+  /** Antigravity CLI: its data folder (the hooks know it from the conversation's path). */
+  data_dir?: string;
   notification_type?: string;
   reason?: string;
   source?: string;
@@ -448,6 +450,9 @@ export class HookBridge {
       // Codex: a sleeping helper that was killed, and the mark of an awake one (no guarded turn of it is open).
       const left = /^[ziw]-(\d+)$/.exec(f)?.[1] ?? (/^t-/.test(f) && !foreign ? await fs.readFile(path.join(runDir(), f), "utf8").catch(() => "") : "");
       if (Number(left) > 1 && !foreign && !alive(Number(left))) await fs.unlink(path.join(runDir(), f)).catch(() => {});
+      // Antigravity CLI: the marks of a window and of its sleeping server that were killed.
+      const agy = /^agy(?:sleep)?-(\d+)(?:\.json|\.sock)?$/.exec(f);
+      if (agy && !foreign && !alive(Number(agy[1]))) await fs.unlink(path.join(runDir(), f)).catch(() => {});
       const m = /^h-(\d+)\.json$/.exec(f) ?? /^taint-(\d+)(?:-[A-Za-z0-9_-]+)?\.json$/.exec(f) ?? /^sub-(\d+)-[A-Za-z0-9_-]+\.json$/.exec(f);
       if (!m) continue;
       const pid = Number(m[1]);

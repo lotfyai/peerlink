@@ -8,7 +8,7 @@ peerlink works with more than Claude Code. Each agent gets one of three tiers:
 
 | Tier | Agents | What works |
 | --- | --- | --- |
-| 1 | Claude Code, Codex, OpenCode 2 | Messages wake an idle session, and the guard protects turns that handle them. (Codex: a message that comes during a turn waits for that turn to end.) |
+| 1 | Claude Code, Codex, Antigravity CLI, OpenCode 2 | Messages wake an idle session, and the guard protects turns that handle them. (Codex, Antigravity: a message that comes during a turn waits for that turn to end.) |
 | 2 | Gemini CLI | A message arrives with your next prompt (or after a tool call of a running turn): Gemini CLI has no way to add a message to an idle session. The guard blocks instead of asking. |
 | 3 | Any other MCP client | Send messages, manage contacts, and read new messages on request (`read_held`). Nothing wakes the session. |
 
@@ -36,6 +36,21 @@ At the first start after setup, Codex asks to review the five hooks: choose **Tr
 If `config.toml` has `mcp_servers = { … }` in one line, or a peerlink server of your own, peerlink does not change it and says so; then you can send from Codex, but messages cannot come in. `peerlink uninstall` takes out only peerlink's parts. Setup also takes out what older versions wrote in your projects (`.codex/config.toml`, `.codex/hooks.json`) and the 0.2.x profile `$CODEX_HOME/peerlink.config.toml`. One Codex process can have several windows; peerlink tells them apart by the conversation, so a command, a message and the guard belong to one window.
 
 A new message is queued into the session with Codex's own `codex queue` command, as one line (`peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"`); the session wakes up, and its turn is guarded. A longer text ends with "…", and Codex reads the rest with `read_held`, as untrusted data. If Codex does not take the line, peerlink tries again for about 5 minutes and then tells you that a message waits. peerlink never starts, opens or resumes a Codex session (rule 1 in SECURITY.md). A message to a shared session that is not open yet waits, and the sender sees "waiting for the session to open"; it arrives when you open that session (rule 2: a session is reachable only after you act in it).
+
+**Antigravity CLI** (`agy`, 1.5.22 or newer):
+
+```bash
+npx -y peerlink-cli setup
+agy
+```
+
+Then type a `peerlink …` command in the window (for example `peerlink status`). Windows that were open during setup must be opened again (`agy -c`).
+
+To choose from a list, type `/peer`: every peerlink command, and one row for each session that you can write to (`/peerlink:to-sara-payments hello`). A contact or a session that is new since the window opened is in the list of the next window. Antigravity puts the sign ⚠ in front of peerlink's answers: that is its sign for a line that the model does not get.
+
+Setup puts one plugin in Antigravity's own folder (`~/.gemini/config/plugins/peerlink`) and the command `/peerlink` in `~/.gemini/config/skills/peerlink`. It changes no settings file, and `peerlink uninstall` deletes both. The plugin's server sleeps in each window: it has no connection, and nobody can reach the window, until you type your first `peerlink …` command there. A conversation that you shared before is reachable again after its first prompt (`agy -c`, or `/resume`); a new one is shared with nobody.
+
+A message wakes the window: peerlink sends it one fixed line with Antigravity's own `agy agentapi send-message`, with no word of the other person in it. Then peerlink's hook turns the guard on, shows you the message, and gives it to the agent as another person's text. A window that had no prompt yet cannot be woken: the message waits for your first prompt, and the sender sees that. The Antigravity app and the editors load the same plugin, but peerlink does not work in them yet, and says so.
 
 **OpenCode 2** (2.5.1 or newer):
 

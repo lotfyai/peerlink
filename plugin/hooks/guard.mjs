@@ -117,6 +117,8 @@ function globToRe(g) {
 const SECRET_DIRS = [".ssh", ".aws", ".config/gcloud", ".claude", ".gnupg", ".kube", ".docker", ".azure", ".config/gh", ".password-store", "Library/Keychains", ".wrangler", ".config/.wrangler", "Library/Preferences/.wrangler", ".terraform.d",
   // Password managers, key rings, agent transcripts, browser profiles (cookies, saved passwords), mail and messages.
   ".config/op", ".config/rclone", ".config/sops", ".config/age", ".local/share/keyrings", ".local/share/kwalletd", ".codex/sessions",
+  // Antigravity CLI: the key to its local server, and its conversations.
+  ".gemini/antigravity-cli/daemon", ".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/conversations",
   "Library/Application Support/1Password", "Library/Application Support/Google/Chrome", "Library/Application Support/Chromium", "Library/Application Support/BraveSoftware",
   "Library/Application Support/Microsoft Edge", "Library/Application Support/Firefox", "Library/Application Support/Arc", "Library/Cookies", "Library/Safari", "Library/Messages", "Library/Mail",
   ".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge",
@@ -710,7 +712,7 @@ function startsPeerlinkAgent(i) {
   return (i.subagent_type === "peerlink:peer-task" || i.subagent_type === "peerlink:task-watch") && typeof i.prompt === "string" && /^#?[0-9A-Za-z]{6,26}$/.test(i.prompt.trim());
 }
 /** Programs that start a coding agent or run peerlink: their prompts and commands could look typed by the user. */
-const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|\/)(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|peerlink|peerlink-cli)(?=$|[\s;&|)`'"<>@])/i;
+const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|\/)(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|agy|peerlink|peerlink-cli)(?=$|[\s;&|)`'"<>@])/i;
 /** Shell commands that make the computer run something later, after the guard ended. */
 const LATER_COMMANDS = /(^|[;&|(`\n]|\b(?:sudo|nohup|env|exec)\s)\s*(?:\S*\/)?(?:crontab\b(?!\s+-l\s*$)|at\s+(?:-|now|noon|midnight|\d)|batch\s*(?:$|<)|systemd-run\b|launchctl\s+(?:load|bootstrap|submit|start|kickstart)\b|schtasks\b)/i;
 

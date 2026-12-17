@@ -38,13 +38,13 @@ const POLICY = "policy:\n  allow_implicit_invocation: false\n";
 const plainName = (s: string): string => s.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 
 /** The skills that must be there now. (The names of the sessions are the same as in Claude Code's "/peerlink-to-" list.) */
-export function wantedSkills(files: { contacts?: unknown; state?: unknown; endpoints?: unknown }): SkillsFile["skills"] {
+export function wantedSkills(files: { contacts?: unknown; state?: unknown; endpoints?: unknown }, me = "Codex"): SkillsFile["skills"] {
   const out: SkillsFile["skills"] = { peerlink: { words: null, about: "All peerlink commands" } };
   for (const [name, about] of Object.entries(SLASH)) out[`peerlink-${name}`] = { words: null, about };
   const names = namesFrom(files);
-  // One Codex session of my own: it would only write to itself.
-  const codex = names.own.filter((n) => names.agents[n] === "Codex");
-  const rows = (complete("peerlink message ", names)?.rows ?? []).filter((r) => !r.line && !(codex.length === 1 && r.text === `${codex[0]}: `));
+  // One session of my own in this agent: it would only write to itself.
+  const own = names.own.filter((n) => names.agents[n] === me);
+  const rows = (complete("peerlink message ", names)?.rows ?? []).filter((r) => !r.line && !(own.length === 1 && r.text === `${own[0]}: `));
   const twice = new Set<string>();
   for (const r of rows) {
     const who = r.text.replace(/:\s*$/, "");

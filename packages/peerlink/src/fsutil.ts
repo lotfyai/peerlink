@@ -223,11 +223,11 @@ export async function updateJson<T>(name: string, empty: () => T, fn: (v: T) => 
     const next = (fn(cur) ?? cur) as T;
     // state.json is rewritten on every message: compact. Other files stay readable.
     await writeFileAtomic(file, name === "state" ? JSON.stringify(next) : JSON.stringify(next, null, 2));
-    updated?.(name);
+    for (const fn of updated) fn(name);
     return next;
   });
 }
 
-let updated: ((name: string) => void) | null = null;
+const updated: Array<(name: string) => void> = [];
 /** Hear about each change that this process writes (codex-skills.ts). */
-export const onUpdate = (fn: (name: string) => void): void => void (updated = fn);
+export const onUpdate = (fn: (name: string) => void): void => void updated.push(fn);

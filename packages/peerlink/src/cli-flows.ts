@@ -18,7 +18,7 @@ import { emailCode, emailNow, emailReport, emailStart } from "./email.ts";
 import { FOR_EVER, claimUsername, fetchUsername, neverChanges, usernameProblem, type Username } from "./usernames.ts";
 import { usernameLike, usernameOf } from "@peerlink/protocol";
 
-const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "opencode", "gemini"];
+const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "antigravity", "opencode", "gemini"];
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
@@ -63,13 +63,13 @@ export function options(command: string, args: string[], valued: string[], switc
 function agentsFlag(args: string[]): SetupAgent[] | null | false {
   const vals: string[] = [];
   // Names people type for the same agent.
-  const ALIAS: Record<string, string> = { claude: "claude-code", claudecode: "claude-code", "gemini-cli": "gemini", geminicli: "gemini" };
+  const ALIAS: Record<string, string> = { claude: "claude-code", claudecode: "claude-code", "gemini-cli": "gemini", geminicli: "gemini", agy: "antigravity", "antigravity-cli": "antigravity" };
   for (let i = 0; i < args.length; i++)
     if (args[i] === "--agent" && args[i + 1]) vals.push(...args[i + 1]!.split(",").map((v) => ALIAS[v.trim().toLowerCase()] ?? v.trim().toLowerCase()));
   if (!vals.length) return null;
   for (const v of vals) {
     if (!AGENT_IDS.includes(v as SetupAgent)) {
-      process.stdout.write(`Unknown agent "${v}". Use --agent claude-code, codex, opencode or gemini.\n`);
+      process.stdout.write(`Unknown agent "${v}". Use --agent claude-code, codex, antigravity, opencode or gemini.\n`);
       process.exitCode = 1;
       return false;
     }
@@ -179,7 +179,7 @@ export async function runSetup(typed: string[]): Promise<void> {
   }
   if (!tty) {
     // Without the prompt filter, peerlink cannot turn itself on in a project: say what works instead.
-    const inSessions = r.line.startsWith("Ready. In any ") && !filterOn.length;
+    const inSessions = r.line.startsWith("Ready. In any ") && !filterOn.length && !(r.agents ?? []).includes("antigravity");
     const again = args.includes("--no-anywhere") ? "run setup again without --no-anywhere" : "run setup again";
     const text = !inSessions ? r.line : `Ready. peerlink works in the terminal: peerlink invite, peerlink accept <link>. To use it in your coding sessions too, ${again}.`;
     const extra = r.anywhere?.lines ?? [];
@@ -197,23 +197,24 @@ export async function runSetup(typed: string[]): Promise<void> {
   else stepTitle(3, 3, ready);
   for (const x of [...warnings, ...(r.anywhere?.lines ?? [])]) wrap(x, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
   line();
-  const main = all.filter((a) => a === "claude-code" || a === "codex");
+  const main = all.filter((a) => a === "claude-code" || a === "codex" || a === "antigravity");
   const next = (rows: Array<[string, string]>) => {
     const width = Math.max(...rows.map(([c]) => c.length));
     for (const [c, what] of rows) line(`  ${cmd(c)}${" ".repeat(width - c.length)}   ${what}`);
     line();
   };
-  if (main.length && filterOn.length) {
+  const slash = filterOn.includes("claude-code") || all.includes("antigravity");
+  if (main.length && (filterOn.length || all.includes("antigravity"))) {
     line("In your coding session, type:");
     next([
       ["peerlink invite", "connect with a person"],
       ["peerlink accept <link>", "use an invite link"],
       ["peerlink message", "choose a session from a list and write to it"],
       // (Codex keeps "/" for its own commands; its "$" list has peerlink's.)
-      [[filterOn.includes("claude-code") ? "/peer" : "", filterOn.includes("codex") ? "$peer" : ""].filter(Boolean).join(" or "), "see every command in a list"],
+      [[slash ? "/peer" : "", filterOn.includes("codex") ? "$peer" : ""].filter(Boolean).join(" or "), "see every command in a list"],
     ]);
     const claude = found?.versions["claude-code"];
-    const reload = !claude || loadsItself(claude.split(".").map(Number));
+    const reload = filterOn.includes("claude-code") && (!claude || loadsItself(claude.split(".").map(Number)));
     line(dim(reload ? "Is a session open now? Type in it: /reload-plugins (if it does not know that, open it again)" : "Is a session open now? Start it again first."));
     line();
   } else if (main.length) {

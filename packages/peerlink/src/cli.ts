@@ -9,6 +9,8 @@ import { detectAgent, type AgentKind } from "./adapters.ts";
 import { ResumedTransport, callsFromOtherWindow, reachable } from "./codex-resume.ts";
 import { codexOwnWindow, takeWake, wakeCodex } from "./codex-sleeper.ts";
 import { hooksTrusted } from "./codex-user.ts";
+import { WokenTransport } from "./antigravity-resume.ts";
+import { agyWake, awakeFile } from "./antigravity.ts";
 import { SessionApp } from "./session-app.ts";
 import { WOKEN_RULES, createServer, pushChannel, VERSION } from "./server.ts";
 import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
@@ -109,9 +111,10 @@ async function serve(): Promise<void> {
       );
     }
   };
-  // Connect stdio first so Claude Code sees the server quickly. (Codex said hello already, when this helper slept.)
+  // Connect stdio first so Claude Code sees the server quickly. (Codex and agy said hello already, when this helper slept.)
   const woken = takeWake();
-  const stdio = codexOwnWindow() ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null) : new StdioServerTransport();
+  const agy = agyWake();
+  const stdio = agy ? new WokenTransport(agy.hello) : codexOwnWindow() ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null) : new StdioServerTransport();
   await mcp.connect(stdio);
   app = new SessionApp({ notify: (content, meta) => pushChannel(mcp, content, meta) });
   if (woken) {
@@ -119,6 +122,21 @@ async function serve(): Promise<void> {
     app.rules = WOKEN_RULES;
   }
   app.forwardedCall = callsFromOtherWindow(() => createServer(() => app!));
+  if (agy) {
+    app.rules = WOKEN_RULES;
+    app.startInAgy({ pid: agy.agyPid, dataDir: agy.dataDir, conversation: agy.conversation, again: agy.again });
+    const { mkdirSync, writeFileSync, unlinkSync } = require_fs();
+    const mark = awakeFile(agy.agyPid);
+    mkdirSync(homeFile("run"), { recursive: true, mode: 0o700 });
+    writeFileSync(mark, `${process.pid}\n`, { mode: 0o600 });
+    process.once("exit", () => {
+      try {
+        unlinkSync(mark);
+      } catch {
+        /* gone */
+      }
+    });
+  }
   app.agentKind = agentKind;
   // Only a real Claude Code client has a version worth checking.
   app.clientVersion = () => {
@@ -132,8 +150,8 @@ async function serve(): Promise<void> {
     if (closing) return;
     closing = true;
     process.stderr.write(`[peerlink] shutting down (${why})\n`);
-    // Claude Code exited without a SessionEnd signal: say "closed" if we still can.
-    await app?.goodbye().catch(() => {});
+    // Claude Code exited without a SessionEnd signal: say "closed" if we still can. (agy has no such signal at all.)
+    await (agy ? app?.windowCloses() : app?.goodbye())?.catch(() => {});
     await app?.stop().catch(() => {});
     process.exit(0);
   };

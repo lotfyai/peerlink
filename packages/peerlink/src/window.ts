@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pidSpace, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { WINDOWS, processes } from "../../../plugin/hooks/windows.mjs";
+import { AGY_PROCESS, agyWithoutScreen } from "./antigravity.ts";
 import { pidAlive } from "./fsutil.ts";
 
 /** The window that has a session now (saved in endpoints.json). */
@@ -56,6 +57,7 @@ const AGENTS: Record<string, { proc: RegExp; noScreen: (args: string) => boolean
   "claude-code": { proc: /(^|\/)claude(\s|$)|\/claude\/versions\/|claude-code|@anthropic-ai\//, noScreen: (a) => withoutScreen(a, "claude") },
   opencode: { proc: /(^|\/)opencode(\s|$)/, // (A window's own server runs as "opencode serve".)
     noScreen: (a) => /opencode\s+run\b/.test(a) },
+  antigravity: { proc: AGY_PROCESS, noScreen: agyWithoutScreen },
   gemini: { proc: /(^|\/)gemini(\.js)?(\s|$)|gemini-cli/, noScreen: (a) => /\s(?:-p|--prompt)(?:[\s=]|$)/.test(a) },
 };
 

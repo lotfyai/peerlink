@@ -60,6 +60,22 @@ export const runFile = (name: string): string => path.join(homeFile("run"), name
 export const writeToolsFile = (): Promise<void> => writeFileAtomic(toolsFile(), JSON.stringify(CODEX_TOOLS));
 
 /**
+ * What a sleeping server answers, in POSIX sh (also in Antigravity CLI, antigravity-plugin.ts). $l: one line of the agent,
+ * $id: its id, $tools: the list of tools, $caps: more capabilities. It keeps the hello in $init.
+ */
+export const SLEEP_ANSWERS_SH = `      case $l in
+        *'"method":"initialize"'*)
+          init=$l
+          v=\${l#*'"protocolVersion":"'}
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{}%s},"serverInfo":{"name":"peerlink","version":"asleep"}}}\\n' "$id" "\${v%%\\"*}" "$caps" ;;
+        *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":%s}}\\n' "$id" "$tools" ;;
+        *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"%s"}]}}\\n' "$id" ${JSON.stringify(ASLEEP)} ;;
+        *'"method":"server/discover"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\\n' "$id" ;;
+        *) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\\n' "$id" ;;
+      esac
+`;
+
+/**
  * The part of the hook shim (POSIX sh) for the entries in the user's own Codex settings. $h: peerlink's folder; $node and
  * $app as in the shim.
  * --user <script> ...: a hook. It runs only in a conversation with an awake helper; else it ends at once.
@@ -100,6 +116,7 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
     IFS= read -r tools < "$h/codex-tools.json" || [ -n "$tools" ] || tools='[]'
     z=$h/run/z-$$
     init= l= busy= wake=
+    caps=',"experimental":{"codex/tool-catalog-cache":{"cacheable":false}}'
     # "codex resume <conversation>": can somebody reach that conversation, because the person shared it before? Then its
     # helper is awake from the start. (Codex runs no hook before the first prompt, so nobody could reach it until then.)
     args=$(ps -ww -o args= -p "$PPID" 2>/dev/null)
@@ -136,17 +153,7 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
       busy=1
       id=\${l#*'"id":'}
       id=\${id%%[,\\}]*}
-      case $l in
-        *'"method":"initialize"'*)
-          init=$l
-          v=\${l#*'"protocolVersion":"'}
-          printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{},"experimental":{"codex/tool-catalog-cache":{"cacheable":false}}},"serverInfo":{"name":"peerlink","version":"asleep"}}}\\n' "$id" "\${v%%\\"*}" ;;
-        *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":%s}}\\n' "$id" "$tools" ;;
-        *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"%s"}]}}\\n' "$id" ${JSON.stringify(ASLEEP)} ;;
-        *'"method":"server/discover"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\\n' "$id" ;;
-        *) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\\n' "$id" ;;
-      esac
-      l= busy=
+${SLEEP_ANSWERS_SH}      l= busy=
       [ -n "$wake" ] && go
     done
     rm -f "$z"

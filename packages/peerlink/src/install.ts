@@ -22,7 +22,7 @@ export { pidAlive, whichBin };
 
 
 export interface AgentInfo {
-  id: "claude-code" | "opencode" | "gemini" | "codex";
+  id: "claude-code" | "opencode" | "gemini" | "codex" | "antigravity";
   name: string;
   version: string | null;
   /** peerlink can connect it. */
@@ -36,6 +36,7 @@ export const AGENT_LINES: Record<AgentInfo["id"], string> = {
   opencode: "a new message wakes your session",
   gemini: "a message arrives with your next prompt",
   codex: "a new message wakes your session",
+  antigravity: "a new message wakes your session",
 };
 
 const bin = (envName: string, fallback: string) => process.env[envName] || fallback;
@@ -49,15 +50,23 @@ export const claudeBin = (): string => {
 export const opencodeBin = () => bin("PEERLINK_OPENCODE_BIN", "opencode");
 export const geminiBin = () => bin("PEERLINK_GEMINI_BIN", "gemini");
 export const codexBin = () => bin("PEERLINK_CODEX_BIN", "codex");
+/** Antigravity's installer adds its folder to PATH only for new terminals: look there too. */
+export const agyBin = (): string => {
+  const name = bin("PEERLINK_AGY_BIN", "agy");
+  if (name !== "agy" || path.isAbsolute(whichBin(name))) return name;
+  const own = process.platform === "win32" ? path.join(process.env.LOCALAPPDATA ?? "", "agy", "bin", "agy.exe") : path.join(os.homedir(), ".local", "bin", "agy");
+  return existsSync(own) ? own : name;
+};
 
 /** Which coding agents are installed (in parallel). */
 export async function detectAgents(): Promise<AgentInfo[]> {
-  const [c, o, g, x] = await Promise.all([programVersion(claudeBin()), programVersion(opencodeBin()), programVersion(geminiBin()), programVersion(codexBin())]);
+  const [c, o, g, x, a] = await Promise.all([programVersion(claudeBin()), programVersion(opencodeBin()), programVersion(geminiBin()), programVersion(codexBin()), programVersion(agyBin())]);
   return [
     { id: "claude-code", name: "Claude Code", version: c, supported: true, works: AGENT_LINES["claude-code"] },
     { id: "opencode", name: "OpenCode", version: o, supported: true, works: AGENT_LINES.opencode },
     { id: "gemini", name: "Gemini CLI", version: g, supported: true, works: AGENT_LINES.gemini },
     { id: "codex", name: "Codex", version: x, supported: true, works: AGENT_LINES.codex },
+    { id: "antigravity", name: "Antigravity CLI", version: a, supported: true, works: AGENT_LINES.antigravity },
   ];
 }
 
@@ -546,7 +555,8 @@ export async function liveAppDirs(): Promise<Set<string> | null> {
   const used = new Set<string>();
   let unknown = false;
   for (const f of await fs.readdir(runDir).catch(() => [] as string[])) {
-    const m = /^h-(\d+)\.json$/.exec(f);
+    // (agysleep-: a sleeping server in an Antigravity window loads the rest of its copy when it wakes.)
+    const m = /^(?:h|agysleep)-(\d+)\.json$/.exec(f);
     if (!m) continue;
     let reg: { pid?: unknown; app?: unknown } = {};
     try {

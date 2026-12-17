@@ -3,6 +3,7 @@
 // chosen coding agents, and the `peerlink` command. It never writes to Claude Code's settings (only removes
 // what peerlink 0.1.0 put there). In a terminal each step shows a spinner and a live label (ui.ts); in
 // scripts the result is one line.
+import { agyPluginInstalled, installAgyPlugin, removeAgyPlugin } from "./antigravity-plugin.ts";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { existsSync, promises as fs } from "node:fs";
@@ -18,6 +19,8 @@ import {
   appDir,
   checkLauncherSlot,
   claudeBin,
+  agyBin,
+  cmdPath,
   geminiBin,
   codexBin,
   codexHome,
@@ -80,8 +83,10 @@ export const MIN_GEMINI = "0.73.0";
  * sees the calls inside "exec" (code mode, openai/codex#23411), so they are not accepted.
  */
 export const MIN_CODEX = "0.170.0";
+/** Antigravity CLI: its hooks name the window's conversation since 1.5.22. Tested on 1.5.32. */
+export const MIN_AGY = "1.5.22";
 
-export type SetupAgent = "claude-code" | "opencode" | "gemini" | "codex";
+export type SetupAgent = "claude-code" | "opencode" | "gemini" | "codex" | "antigravity";
 
 export interface Check {
   name: string;
@@ -114,8 +119,8 @@ export const claudeVersion = () => programVersion(claudeBin());
 export const opencodeVersion = () => programVersion(opencodeBin());
 export const geminiVersion = () => programVersion(geminiBin());
 export const codexVersion = () => programVersion(codexBin());
-export const AGENT_VERSION: Record<SetupAgent, () => Promise<string | null>> = { "claude-code": () => claudeVersion(), opencode: () => opencodeVersion(), gemini: () => geminiVersion(), codex: () => codexVersion() };
-export const AGENT_MIN: Record<SetupAgent, string> = { "claude-code": MIN_CLAUDE, opencode: MIN_OPENCODE, gemini: MIN_GEMINI, codex: MIN_CODEX };
+export const AGENT_VERSION: Record<SetupAgent, () => Promise<string | null>> = { "claude-code": () => claudeVersion(), opencode: () => opencodeVersion(), gemini: () => geminiVersion(), codex: () => codexVersion(), antigravity: () => programVersion(agyBin()) };
+export const AGENT_MIN: Record<SetupAgent, string> = { "claude-code": MIN_CLAUDE, opencode: MIN_OPENCODE, gemini: MIN_GEMINI, codex: MIN_CODEX, antigravity: MIN_AGY };
 
 export function managedSettingsPaths(): string[] {
   if (process.env.PEERLINK_MANAGED_SETTINGS) return [process.env.PEERLINK_MANAGED_SETTINGS];
@@ -137,12 +142,13 @@ export async function orgBlocksChannels(): Promise<boolean> {
   return false;
 }
 
-export const AGENT_NAMES: Record<SetupAgent, string> = { "claude-code": "Claude Code", opencode: "OpenCode", gemini: "Gemini CLI", codex: "Codex" };
+export const AGENT_NAMES: Record<SetupAgent, string> = { "claude-code": "Claude Code", opencode: "OpenCode", gemini: "Gemini CLI", codex: "Codex", antigravity: "Antigravity CLI" };
 const READY: Record<SetupAgent, string> = {
   "claude-code": "Claude Code: ready. A new message wakes your session.",
   opencode: "OpenCode: ready. A new message wakes your session.",
   gemini: "Gemini CLI: ready. A message arrives with your next prompt.",
   codex: "Codex: ready. A new message wakes your session.",
+  antigravity: "Antigravity CLI: ready. A new message wakes your session.",
 };
 
 /** What the last screen shows: one command and one sentence. */
@@ -181,12 +187,12 @@ export interface SetupResult {
 
 /** The agent that a bare `peerlink` starts: Claude Code first, then Codex, OpenCode, Gemini CLI. */
 export function firstAgent(agents: readonly string[]): LaunchAgent {
-  for (const a of ["claude-code", "codex", "opencode", "gemini"] as const) if (agents.includes(a)) return a;
+  for (const a of ["claude-code", "codex", "opencode", "gemini"] as const) if (agents.includes(a)) return a; // (agy starts as usual)
   return "claude-code";
 }
 
 /** The word after `peerlink` that starts each agent. */
-export const AGENT_WORD: Record<SetupAgent, string> = { "claude-code": "claude", codex: "codex", opencode: "opencode", gemini: "gemini" };
+export const AGENT_WORD: Record<SetupAgent, string> = { "claude-code": "claude", codex: "codex", opencode: "opencode", gemini: "gemini", antigravity: "agy" };
 
 /** Windows: delete a folder of peerlink when this process ended, then the folder around it when it is empty. */
 function removeAfterExit(dir: string, parent: string): void {
@@ -252,7 +258,7 @@ class SetupError extends Error {
  * `peerlink opencode` or `peerlink gemini`, but Gemini CLI gets a turned-off extension).
  */
 export async function autoAgents(): Promise<{ agents: SetupAgent[]; old: string[]; versions: Versions }> {
-  const ids: SetupAgent[] = ["claude-code", "codex"];
+  const ids: SetupAgent[] = ["claude-code", "codex", "antigravity"];
   const versions = await Promise.all(ids.map((a) => AGENT_VERSION[a]()));
   const agents: SetupAgent[] = [];
   const old: string[] = [];
@@ -263,10 +269,12 @@ export async function autoAgents(): Promise<{ agents: SetupAgent[]; old: string[
       return;
     }
     if (compareVersions(v, AGENT_MIN[a]) >= 0) agents.push(a);
-    else old.push(`${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${AGENT_MIN[a]} or newer). Run: ${a === "codex" ? "codex update" : "claude update"}`);
+    else old.push(`${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${AGENT_MIN[a]} or newer). Run: ${UPDATE[a]}`);
   });
   return { agents, old, versions: Object.fromEntries(ids.map((a, i) => [a, versions[i]])) as Versions };
 }
+
+const UPDATE: Record<SetupAgent, string> = { "claude-code": "claude update", opencode: "opencode upgrade", gemini: "npm install -g @google/gemini-cli@latest", codex: "codex update", antigravity: "agy update" };
 
 /** Versions that are known already (an agent's --version can take seconds). */
 type Versions = Partial<Record<SetupAgent, string | null>>;
@@ -274,7 +282,7 @@ type Versions = Partial<Record<SetupAgent, string | null>>;
 const AGAIN = `npx -y ${PKG_NAME} setup`;
 
 /** The agent's command (also when it has another name or path). */
-const agentCommand = (a: SetupAgent): string => ({ "claude-code": claudeBin, opencode: opencodeBin, gemini: geminiBin, codex: codexBin })[a]();
+const agentCommand = (a: SetupAgent): string => ({ "claude-code": claudeBin, opencode: opencodeBin, gemini: geminiBin, codex: codexBin, antigravity: agyBin })[a]();
 
 const commandExists = (a: SetupAgent): boolean => {
   const file = whichBin(agentCommand(a));
@@ -323,8 +331,8 @@ export async function setup(opts: SetupOptions): Promise<SetupResult> {
     for (const [i, a] of opts.agents.entries()) {
       const v = versions[i];
       const min = AGENT_MIN[a];
-      const update = { "claude-code": "claude update", opencode: "opencode upgrade", gemini: "npm install -g @google/gemini-cli@latest", codex: "codex update" }[a];
-      const install = { "claude-code": "https://claude.com/claude-code", opencode: "https://opencode.ai", gemini: "https://github.com/google-gemini/gemini-cli", codex: "https://developers.openai.com/codex" }[a];
+      const update = UPDATE[a];
+      const install = { "claude-code": "https://claude.com/claude-code", opencode: "https://opencode.ai", gemini: "https://github.com/google-gemini/gemini-cli", codex: "https://developers.openai.com/codex", antigravity: "https://antigravity.google/docs/install/?tab=cli" }[a];
       if (!v && commandExists(a)) problems.push({ message: `${noVersion(a)}.`, fix: "Please send this text to https://github.com/lotfyai/peerlink/issues" });
       else if (!v) problems.push({ message: `${AGENT_NAMES[a]} is not installed.`, fix: `Install it from ${install}, then run setup again.` });
       else if (compareVersions(v, min) < 0) problems.push({ message: `${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${min} or newer).`, fix: `Run: ${update}` });
@@ -465,6 +473,9 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
           const file = codexProfilePath();
           const old = await fs.readFile(file, "utf8").catch(() => null);
           if (old !== null && old.startsWith(CODEX_PROFILE_HEADER)) await fs.rm(file, { force: true });
+        } else if (a === "antigravity") {
+          const problem = await installAgyPlugin(app, VERSION, cmdPath);
+          if (problem) throw new SetupError(problem, "Move that folder away, then run setup again.");
         } else {
           await connectGemini(app);
         }
@@ -531,14 +542,14 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   // The Tab key in the terminal: quiet, and never a reason for setup to fail.
   const tab = await installCompletions().catch(() => null);
   // 7. The last screen. No start command: the agents start as usual; the first peerlink command in a
-  // project turns peerlink on there (Codex: in that session).
-  const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : (opts.agents[0] ?? "claude-code");
+  // project turns peerlink on there (Codex, Antigravity: in that session).
+  const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : opts.agents.includes("antigravity") ? "antigravity" : (opts.agents[0] ?? "claude-code");
   const cmd = found ? "peerlink" : process.platform === "win32" ? now : launcher;
-  const where = opts.agents.filter((a) => a === "claude-code" || a === "codex").map((a) => AGENT_NAMES[a]).join(" or ");
+  const where = new Intl.ListFormat("en", { type: "disjunction" }).format(opts.agents.filter((a) => a === "claude-code" || a === "codex" || a === "antigravity").map((a) => AGENT_NAMES[a]));
   const add = `In any ${where} session, type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link.`;
   // OpenCode and Gemini CLI alone: started with the peerlink command, for now.
   const next: Next = where
-    ? { command: first === "codex" ? "codex" : "claude", sentence: add }
+    ? { command: first === "codex" ? "codex" : first === "antigravity" ? "agy" : "claude", sentence: add }
     : { command: `${cmd} ${AGENT_WORD[first]}`, sentence: "Then type: /peerlink invite to connect with a person, or /peerlink accept <link> if you got an invite link." };
   const line = where
     ? `Ready. ${add}${opts.agents.includes("claude-code") ? " The first time in a project, peerlink turns itself on there." : ""}${opts.agents.includes("codex") ? ' Codex asks one time to review the hooks, at its next start: choose "Trust all and continue".' : ""}`
@@ -625,6 +636,7 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
   const cli = existsSync(path.join(app, "dist", "cli.js"));
   const whole = cli && ["signal.mjs", "guard.mjs", "hooks.json"].every((f) => existsSync(path.join(app, "claude-plugin", "hooks", f)));
   checks.push({ name: "peerlink installed", ok: whole, fix: cli ? `Some of peerlink's files are missing in ${app}. Run: npx -y ${PKG_NAME} setup` : `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });
+  if (agents.includes("antigravity")) checks.push({ name: "The peerlink plugin in Antigravity CLI", ok: await agyPluginInstalled(), fix: `Antigravity CLI has no peerlink plugin. Run: ${AGAIN}` });
   if (agents.includes("gemini")) checks.push({ name: "The peerlink extension in Gemini CLI", ok: await geminiExtensionInstalled(), fix: `Gemini CLI has no peerlink extension. Run: npx -y ${PKG_NAME} setup --agent gemini` });
   // Every agent starts with the peerlink command (peerlink, peerlink codex, peerlink opencode, peerlink gemini).
   if (agents.length) {
@@ -718,6 +730,7 @@ async function removeFromAgents(rec: InstallRecord | null, lines: string[], note
     if (!r.ok && (await geminiExtensionInstalled())) lines.push("Gemini CLI still has the peerlink extension. Run: gemini extensions uninstall peerlink");
     else removedFrom.push("Gemini CLI");
   }
+  if (on("antigravity") && (await removeAgyPlugin())) removedFrom.push("Antigravity CLI");
   // Claude Code: only what peerlink 0.1.0 put there (the launcher sessions need nothing in Claude Code).
   if (on("claude-code")) await removeOldClaudePlugin();
   // [commands anywhere] The prompt filter in Claude Code and Codex (Codex's hooks.json goes back to how it was).

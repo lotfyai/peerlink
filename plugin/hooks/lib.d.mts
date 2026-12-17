@@ -38,10 +38,17 @@ export function clearLines(say: string): string;
 /** A line (after the word peerlink) with a mail address or a mail code: never for the model. */
 export const PRIVATE_LINE: RegExp;
 /** A typed command in any of its forms ("/peerlink x", "$peerlink-x"), as "peerlink x". `say`: the answer when it cannot run. */
-export function typedCommand(prompt: unknown): { text: string; say?: string };
+export function typedCommand(prompt: unknown, list?: string): { text: string; say?: string };
 /** The Claude Code process above pid, for a version that does not give CLAUDE_PID to its hooks. */
 export function claudeAmongParents(pid?: number, info?: (pid: number) => { ppid: number; args: string }): number | null;
 /** One JSON line for an agent (on Windows in plain ASCII). */
 export function hookJson(obj: unknown): string;
 /** The coding agent's process above this hook (Codex with "--codex"; Windows: one number for all Codex windows). */
 export function claudePid(): number | null;
+/** The guard state of this session's current turn, or null when the turn is not guarded. A file that cannot be read counts as guarded. */
+export function readTaint(): { tainted: true; from: string; hook?: string | null; [key: string]: unknown } | null;
+export function writeTaint(t: Record<string, unknown>): void;
+export function clearTaint(): void;
+export const FAST: RegExp;
+export const AFTER_PEERLINK: RegExp;
+export function fastCommand(line: string): { args: string; prefixed: boolean } | null;

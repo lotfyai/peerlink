@@ -24,6 +24,9 @@ export default defineConfig({
       CLAUDE_CODE_SESSION_ID: "",
       // Windows: the hooks look for the Codex window above them, and here there is none.
       ...(process.platform === "win32" ? { PEERLINK_TEST_CODEX_ARGS: "codex" } : {}),
+      // An Antigravity CLI on this computer is never found, and its real folder never written.
+      PEERLINK_AGY_BIN: path.join(os.tmpdir(), "peerlink-tests-no-agy"),
+      PEERLINK_AGY_CONFIG: path.join(os.tmpdir(), "peerlink-tests-no-agy-config"),
     },
     testTimeout: 60_000,
     hookTimeout: 120_000,

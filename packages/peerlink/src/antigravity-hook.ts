@@ -1,0 +1,282 @@
+// peerlink's hooks in Antigravity CLI (agy). One script for every event:
+//   node antigravity-hook.js <PreInvocation|PreToolUse|Stop>
+//
+// PreInvocation, before the model's first step of a turn:
+//   - the person typed a peerlink command: it runs in the helper, and its answer ends the turn. The model does nothing.
+//   - the person typed something else: the guard of an earlier message ends.
+//   - nobody typed (a message woke the window, or a background command ended): waiting messages go in, guard first.
+// PreToolUse: in a turn that handles another person's message or a webhook event, only harmless tools run.
+//
+// Who typed: never the hook's own word ("lastUserInput" is the last prompt, also in a turn that nobody typed), but the
+// conversation itself (antigravity.ts typedTurn).
+//
+// Errors: Antigravity goes on when a hook fails or is too slow, so a guarded turn answers "deny" for each error in here.
+// Outside a guarded turn an error ends in silence. No network.
+import net from "node:net";
+import { PRIVATE_LINE, clearLines, clearTaint, fastCommand, findHelpers, hookJson, processInfo, readInput, readTaint, request, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
+import { decide, exposes, hookCommands, opensInbox, ownTool } from "../../../plugin/hooks/guard.mjs";
+import type { Source } from "../../../plugin/hooks/approval.mjs";
+import { agyAbove, agyWithoutScreen, callFile, cliDataDir, fileThere, lastAnswer, lastSteps, openedBefore, plainSlash, sleeperOf, typedTurn, type WakeCall } from "./antigravity.ts";
+import { homeFile } from "./fsutil.ts";
+import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+
+type Rec = Record<string, unknown>;
+type Helper = { pid: number; sock: string; session?: string };
+
+let said = false;
+/** One answer for each hook: an empty one changes nothing. */
+const say = (o: Rec): void => {
+  if (said) return;
+  said = true;
+  process.stdout.write(hookJson(o));
+};
+
+/** A line that the person sees and the model does not get. */
+const shown = (text: string): Rec => ({ errorMessage: { userMessage: text } });
+const forModel = (text: string): Rec => ({ systemMessage: { systemMessage: text } });
+
+/** The typed line stays in the conversation: without this the model does it again in its next turn. */
+const DONE = "peerlink handled the user's last line by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it.";
+const end = (text: string, privately = false): void =>
+  say({ injectSteps: [shown(clearLines(text)), ...(privately ? [] : [forModel(DONE)])], terminationBehavior: "terminate" });
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const rec = (v: unknown): Rec => (v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : {});
+
+/** Ask the sleeping server of this window to become the helper, and wait for it. */
+async function wakeHelper(agyPid: number, m: WakeCall, waitMs = 10_000): Promise<Helper | null> {
+  const s = sleeperOf(agyPid);
+  if (!s || !(s.sock ? await ring(s.sock, m) : signal(s.pid, m))) return null;
+  for (const until = Date.now() + waitMs; Date.now() < until; await new Promise((r) => setTimeout(r, 40)))
+    if (fileThere(path.join(homeFile("run"), `h-${s.pid}.json`))) return (findHelpers() as Helper[])[0] ?? null;
+  return null;
+}
+
+/** macOS, Linux: the shell loop reads the call from a file. (A process id is used again: never a signal to another program.) */
+function signal(pid: number, m: WakeCall): boolean {
+  try {
+    if (!/sleep\.sh/.test(processInfo(pid).args)) return false;
+    writeFileSync(callFile(pid), JSON.stringify(m), { mode: 0o600 });
+    process.kill(pid, "SIGUSR1");
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** Windows: its pipe. */
+const ring = (pipe: string, m: WakeCall): Promise<boolean> =>
+  new Promise((resolve) => {
+    const c = net.connect(pipe, () => c.write(`${JSON.stringify(m)}\n`));
+    c.setTimeout(3000, () => c.destroy());
+    c.setEncoding("utf8").on("data", (d: string) => resolve(d.startsWith("ok")));
+    c.on("error", () => resolve(false));
+    c.on("close", () => resolve(false));
+  });
+
+/** The RunCommand request: a big text goes in a private file, not in the socket line. */
+function runCommand({ args, prefixed }: { args: string; prefixed: boolean }): Rec {
+  if (Buffer.byteLength(args, "utf8") <= 256 * 1024) return { event: "RunCommand", args, prefixed };
+  const name = `in-${randomBytes(16).toString("hex")}.txt`;
+  writeFileSync(path.join(homeFile("run"), name), args, { mode: 0o600, flag: "wx" });
+  return { event: "RunCommand", args_file: name, prefixed };
+}
+
+// ------------------------------------------------------------------ a turn starts
+
+async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promise<void> {
+  const conversation = str(input.conversationId);
+  // A subagent of this window: no turn of its own. The guard of the window's turn counts for its tools too.
+  if (str(input.rootConversationId) && input.rootConversationId !== conversation) return;
+  if (input.invocationNum !== 0 && input.invocationNum !== undefined) return;
+  const steps = lastSteps(input.transcriptPath);
+  const text = str(input.lastUserInput);
+  const dataDir = cliDataDir(input.transcriptPath);
+  // Its first prompt: the person made this conversation in the open window (/clear), so the window keeps its session.
+  const fresh = steps?.length === 1;
+  const base = { session_id: conversation, ...(dataDir ? { data_dir: dataDir } : {}), ...(fresh ? { fresh } : {}) };
+  let [helper = null, ...others] = findHelpers() as Helper[];
+  if (!typedTurn(steps)) return void (helper && (await messagesGoIn(helper, base)));
+
+  // (The shared forms: "/peerlink-message sara: hi" is "peerlink message sara: hi".)
+  const form = typedCommand(plainSlash(text), "antigravity-commands.json");
+  const line = form.text;
+  // Only with the word peerlink (or "/peerlink"), or a plain yes or no: other words are for the model.
+  const run = /^(?:peerlink(?:\s|$)|(?:yes|no)$)/i.test(line) ? fastCommand(/^peerlink$/i.test(line) ? "peerlink help" : line) : null;
+  if ((run || form.say) && agyWithoutScreen(agy.args)) return; // agy -p: nobody typed it
+  if (form.say && helper) return end(form.say);
+  if (!helper && (form.say || (run && /^peerlink/i.test(line)))) {
+    helper = await wakeHelper(agy.pid, { cwd: str(input.cwd), conversation, data_dir: dataDir });
+    if (!helper) return end("peerlink did not start in this window, so nothing was done.\nClose this window with /exit, and open it again: agy -c\nIf it happens again, run in a terminal: peerlink doctor");
+    if (form.say) return end(form.say);
+  }
+  // A conversation that somebody can reach is open again: its session is there from this prompt on.
+  if (!helper && !agyWithoutScreen(agy.args) && openedBefore(conversation)) helper = await wakeHelper(agy.pid, { cwd: str(input.cwd), conversation, data_dir: dataDir, again: true });
+  if (!helper) return;
+  // After Esc there is no "Stop" hook: the last turn is over in any case, because the person could send a new prompt.
+  await Promise.all([helper, ...others].map((h) => request(h, { event: "Stop", ...base, user_typed: true }, 1000)));
+  if (run) {
+    const r = await request(helper, { ...runCommand(run), ...base }, 20_000, "timeout");
+    if (r === "timeout") return end("peerlink is still working on this. In a moment, type: peerlink status");
+    const a = rec(r);
+    if (a.handled === true && typeof a.say === "string") return end(a.say, PRIVATE_LINE.test(run.args));
+    if (a.handled !== false && /^(?:message|reply|task|send|file)\b/i.test(run.args)) return end("peerlink did not answer, so it is not sure that anything was sent.\nTo check, type: peerlink status");
+  }
+  const facts = { event: "UserPromptSubmit", ...base, user_typed: true, tainted: false, said: text.trim().length <= 200 ? text.trim() : "", tells_last: true, last: lastAnswer(steps?.filter((s) => s.type !== "USER_INPUT") ?? null) };
+  const [r] = await Promise.all([request(helper, facts, 1500), ...others.map((h) => request(h, facts, 1500))]);
+  clearTaint();
+  const notes = [str(rec(r).notice), ...(await notices(helper))].filter(Boolean);
+  // The first turn with the model after the helper woke: peerlink's rules (agy heard none from the sleeping server).
+  const rules = str(rec(r).context).slice(0, 8000);
+  if (notes.length || rules) say({ injectSteps: [...notes.map((n) => shown(n.slice(0, 600))), ...(rules ? [forModel(rules)] : [])] });
+}
+
+async function notices(helper: Helper): Promise<string[]> {
+  const r = rec(await request(helper, { event: "TakeNotices" }, 1000));
+  return (Array.isArray(r.notices) ? r.notices : []).filter((x): x is string => typeof x === "string").map((x) => (x.startsWith("peerlink: ") ? x : `peerlink: ${x.slice(0, 300)}.`));
+}
+
+interface Event {
+  text: string;
+  line?: string;
+  kind: string;
+  from: string;
+  code?: string | null;
+  hook?: string | null;
+}
+
+/** Nobody typed this turn: what waits for this session goes in. The guard is on before the model sees one word of it. */
+async function messagesGoIn(helper: Helper, base: Rec): Promise<void> {
+  const r = rec(await request(helper, { event: "Pull", then: "UserPromptSubmit", user_typed: false, ...base }, 3000));
+  const events = (Array.isArray(r.events) ? r.events : []) as Event[];
+  const people = events.filter((e) => e.kind === "peer" || e.kind === "hook");
+  if (people.length) {
+    const hooks = new Set(people.map((e) => (e.kind === "hook" ? (e.hook ?? "") : "")));
+    const sources: Source[] = people.map((e) => (e.kind === "hook" && e.hook ? { kind: "hook", name: e.hook } : e.kind === "peer" && e.code ? { kind: "peer", code: e.code } : { kind: "unknown" }));
+    writeTaint({ tainted: true, since: Date.now(), from: people.at(-1)!.from, exposed: false, hook: hooks.size === 1 ? [...hooks][0] || null : null, sources });
+  }
+  const lines = [...(Array.isArray(r.notices) ? r.notices : []).filter((x): x is string => typeof x === "string").map((x) => (x.startsWith("peerlink: ") ? x : `peerlink: ${x}.`)), ...events.map((e) => str(e.line)).filter(Boolean)];
+  if (!events.length && !lines.length) return;
+  say({ injectSteps: [...lines.map((l) => shown(l.slice(0, 600))), ...(typeof r.context === "string" ? [forModel(r.context.slice(0, 8000))] : []), ...events.map((e) => forModel(e.text))] });
+}
+
+// ------------------------------------------------------------------ the guard
+
+/** agy's tool -> the tool and input that guard.mjs knows. A tool that is not in here keeps its name: the guard refuses it. */
+function asKnown(tool: string, i: Rec): [string, Rec] {
+  switch (tool) {
+    case "read_file":
+      return ["Read", { file_path: i.Path }];
+    case "write_file":
+      return ["Write", { file_path: i.Path }];
+    case "edit_file":
+      return ["Edit", { file_path: i.Path }];
+    case "run_command":
+      return ["Bash", { command: i.CommandLine }];
+    case "search_web":
+      return ["WebSearch", {}];
+    case "ask_question":
+      return ["AskUserQuestion", {}];
+    case "update_steps":
+      return ["TodoWrite", {}];
+    case "manage_task":
+      // Looking at a background command is harmless; typing into one is like a command.
+      return i.Action === "list" || i.Action === "status" ? ["TodoRead", {}] : [tool, i];
+    case "call_mcp_tool":
+      // peerlink's plugin has one server, "peerlink": agy names it <plugin>_<server>.
+      return [`mcp__${i.ServerName === "peerlink_peerlink" ? "peerlink" : `other_${str(i.ServerName)}`}__${str(i.ToolName)}`, rec(i.Arguments)];
+    default:
+      if (tool.startsWith("mcp_peerlink_peerlink_")) return [`mcp__peerlink__${tool.slice("mcp_peerlink_peerlink_".length)}`, i];
+      return [tool, i];
+  }
+}
+
+const deny = (reason: string): Rec => ({ decision: "deny", reason });
+
+/** The guard's answer for one tool call in a turn that handles a message from `from`; null: it may run. */
+export function antigravityGuard(tool: string, input: Rec, from: string, cwd: string, allowed: string[] = [], task = false): Rec | null {
+  if (!tool) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this tool call, so it is blocked.`);
+  const [name, i] = asKnown(tool, input ?? {});
+  // A file or a command that the guard cannot read is never harmless.
+  if (("file_path" in i && typeof i.file_path !== "string") || (name === "Bash" && typeof i.command !== "string")) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this tool call, so it is blocked.`);
+  // reply and send_message: the helper decides itself (an answer goes only to the one who wrote). A task sends only its result.
+  const own = ownTool(name);
+  if (own === "reply" || (own === "send_message" && !task)) return null;
+  const d = decide(name, i, from, cwd, { allowed, task });
+  return d ? deny(d.permissionDecisionReason) : null;
+}
+
+/** peerlink's own tools run with no question of agy: the helper has its own rules, and asks the person itself. */
+export const ownAgyTool = (tool: string, input: Rec): boolean => ownTool(asKnown(tool, input ?? {})[0]) !== null;
+
+async function toolRuns(input: Rec): Promise<void> {
+  const call = rec(input.toolCall);
+  const tool = str(call.name);
+  const args = rec(call.args);
+  const cwd = str(input.cwd) || process.cwd();
+  const file = readTaint() as { from?: string; hook?: string | null } | null;
+  const helper = (findHelpers() as Helper[])[0] ?? null;
+  // No answer in time from a helper that runs: guarded.
+  const asked = helper ? await request(helper, { event: "TurnState" }, 1500, { tainted: true, from: "an unknown sender" }) : null;
+  const state = rec(asked);
+  const t = state.tainted === true ? state : file;
+  try {
+    if (!t) {
+      // The person's own turn, and the agent opens a received file: from now on this turn is guarded.
+      const [, i] = asKnown(tool, args);
+      if (helper && opensInbox(i, cwd)) {
+        writeTaint({ tainted: true, since: Date.now(), from: "a received file", exposed: false, hook: null });
+        await request(helper, { event: "UntrustedRead", from: "a received file" }, 500);
+      }
+      return say(ownAgyTool(tool, args) ? { decision: "auto_approve" } : {});
+    }
+    const hook = typeof t.hook === "string" && (file === null || file.hook === t.hook) ? t.hook : null;
+    const task = state.task === true;
+    const allow = hook ? hookCommands(hook) : task && Array.isArray(state.allow) ? (state.allow as unknown[]).filter((c): c is string => typeof c === "string") : [];
+    const d = antigravityGuard(tool, args, str(t.from) || "a peer", cwd, allow, task);
+    if (!d && helper && exposes(asKnown(tool, args)[0])) await request(helper, { event: "Exposed" }, 500);
+    say(d ?? (ownAgyTool(tool, args) ? { decision: "auto_approve" } : {}));
+  } catch {
+    say(t ? deny("peerlink guard: this turn handles another person's message, and the guard failed on this tool call, so it is blocked.") : {});
+  }
+}
+
+// ------------------------------------------------------------------
+
+async function main(): Promise<void> {
+  const event = process.argv[2] ?? "";
+  const input = (await readInput(3000)) ?? {};
+  const agy = agyAbove();
+  if (!agy) {
+    // The Antigravity app and the editors load the same plugin. peerlink works in the terminal program only.
+    if (event === "PreInvocation" && input.invocationNum === 0 && typedTurn(lastSteps(input.transcriptPath)) && /^peerlink(?:\s|$)/i.test(typedCommand(plainSlash(str(input.lastUserInput)), "antigravity-commands.json").text))
+      end("peerlink works in Antigravity CLI (agy in a terminal), not in this window yet. Nothing was done.");
+    return;
+  }
+  // lib.mjs finds the helper and the guard's file of this window by this id. (Never a Claude Code around this terminal.)
+  process.env.CLAUDE_PID = String(agy.pid);
+  if (event === "PreInvocation") return turnStarts(input, agy);
+  if (event === "PreToolUse") return toolRuns(input);
+  if (event === "Stop") {
+    if (str(input.rootConversationId) && input.rootConversationId !== input.conversationId) return;
+    const dataDir = cliDataDir(input.transcriptPath);
+    const last = lastAnswer(lastSteps(input.transcriptPath, 10));
+    await Promise.all((findHelpers() as Helper[]).map((h) => request(h, { event: "Stop", session_id: input.conversationId, ...(dataDir ? { data_dir: dataDir } : {}), last }, 800)));
+  }
+}
+
+if (process.argv[1] && /antigravity-hook\.(js|ts|mjs)$/.test(process.argv[1])) {
+  // agy waits longer than this for a hook (hooks.json): an answer always comes first.
+  const guardHook = process.argv[2] === "PreToolUse";
+  const slow = guardHook ? setTimeout(() => (say(readTaint() ? deny("peerlink guard: no answer in time, so this tool call is blocked.") : {}), process.exit(0)), 8000) : null;
+  main()
+    .catch(() => {
+      if (guardHook && readTaint()) say(deny("peerlink guard: the guard failed, so this tool call is blocked."));
+    })
+    .finally(() => {
+      if (slow) clearTimeout(slow);
+      say({});
+      process.exit(0);
+    });
+}

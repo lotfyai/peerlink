@@ -15,7 +15,7 @@ import { CHAT_CODE } from "../../../plugin/hooks/approval.mjs";
 import type { Meta } from "./app.ts";
 import { neutralize } from "./safety.ts";
 
-export type AgentKind = "claude-code" | "opencode" | "codex" | "gemini" | "copilot" | "cursor" | "other";
+export type AgentKind = "claude-code" | "opencode" | "codex" | "gemini" | "antigravity" | "copilot" | "cursor" | "other";
 
 export interface Capabilities {
   /** The agent has an official API to add the event to the conversation. */
@@ -66,6 +66,17 @@ export const ADAPTERS: Record<AgentKind, AdapterInfo> = {
       "Codex does not tell peerlink when it asks you for a permission: the sender sees \"being read\", not \"waiting for their OK\".",
     ],
   },
+  antigravity: {
+    agent: "antigravity",
+    label: "Antigravity CLI",
+    tier: 1,
+    capabilities: { officialInject: true, wakesIdle: true, midTurn: false, hasGuard: true, statusHooks: true },
+    limits: [
+      "A window becomes reachable only after the first peerlink command in it, and a message wakes it only after its first prompt.",
+      "A message that arrives while Antigravity works is handled after that turn ends.",
+      "Antigravity's hooks let a tool run when a hook is too slow or cannot start: peerlink's guard answers long before that limit, and refuses when it fails itself.",
+    ],
+  },
   gemini: {
     agent: "gemini",
     label: "Gemini CLI",
@@ -111,6 +122,7 @@ export function detectAgent(clientName?: string | null, env: NodeJS.ProcessEnv =
   if (n.startsWith("opencode")) return "opencode";
   if (n.startsWith("codex")) return "codex";
   if (n.startsWith("gemini")) return "gemini";
+  if (n.startsWith("antigravity")) return "antigravity";
   if (n.includes("copilot")) return "copilot";
   if (n.startsWith("cursor")) return "cursor";
   return "other";
