@@ -369,7 +369,7 @@ async function main(): Promise<void> {
       return statusLine();
     case "codex-wake":
       // A prompt in a conversation that sleeps: a shared one wakes (and then says that it is in front), else this says it.
-      if (rest.includes("--prompt")) {
+      if (rest.includes("--in-front")) {
         if (!((await reachable(rest[0] ?? "")) && (await hooksTrusted()) && (await wakeCodex(rest[0]!, process.cwd())))) await sleepingInFront(claudePid() ?? 0, process.cwd());
         return;
       }

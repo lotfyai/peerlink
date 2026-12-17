@@ -90,7 +90,7 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
   # "front <conversation>": the person types in a conversation that sleeps. A shared one opens again, and the other
   # conversations of this window close (codex-front.ts).
   if [ "$1" = front ]; then
-    [ -f "$app/dist/cli.js" ] && "$node" "$app/dist/cli.js" codex-wake "$2" --prompt --codex </dev/null >/dev/null 2>&1
+    [ -f "$app/dist/cli.js" ] && "$node" "$app/dist/cli.js" codex-wake "$2" --in-front --codex </dev/null >/dev/null 2>&1
     exit 0
   fi
   if [ "$1" != "--serve" ]; then
@@ -184,7 +184,7 @@ export const USER_SHIM_JS = `if (args[0] === "--user") {
     await run(path.join(app, "dist", "codex-sleep.js"), []);
   } else if (args[0] === "front") {
     const { spawnSync } = await import("node:child_process");
-    if (existsSync(cli)) spawnSync(process.execPath, [cli, "codex-wake", args[1] ?? "", "--prompt", "--codex"], { stdio: "ignore", windowsHide: true });
+    if (existsSync(cli)) spawnSync(process.execPath, [cli, "codex-wake", args[1] ?? "", "--in-front", "--codex"], { stdio: "ignore", windowsHide: true });
     process.exit(0);
   } else {
     const input = await new Promise((done) => {
