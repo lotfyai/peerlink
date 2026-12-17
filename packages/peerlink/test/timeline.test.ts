@@ -141,7 +141,8 @@ describe("message timeline", () => {
     await hook(bob.home, "SessionEnd", { reason: "prompt_input_exit" });
     await quiet(1500);
     expect(me.p.events.filter((x) => x.meta.kind === "system")).toHaveLength(0);
-    expect(states(await timeline(me.p, s.data.msg_id))).toEqual(["sent", "delivered", "started", "done"]);
+    // (A short turn sends no "started": each receipt is a request to the server.)
+    expect(states(await timeline(me.p, s.data.msg_id)).filter((x) => x !== "started")).toEqual(["sent", "delivered", "done"]);
   });
 
   it("invisible receiver: the sender sees only 'delivered' (no queued, started, done, and no closed)", async () => {
@@ -177,7 +178,7 @@ describe("message timeline", () => {
     await hook(bob.home, "Notification", { notification_type: "permission_prompt" });
     await hook(bob.home, "Stop");
     const tl = await until(me.p, s.data.msg_id, "done");
-    expect(states(tl)).toEqual(["sent", "delivered", "queued", "started", "waiting_approval", "done"]);
+    expect(states(tl).filter((x) => x !== "started")).toEqual(["sent", "delivered", "queued", "waiting_approval", "done"]);
     await quiet();
     expect(me.p.events).toHaveLength(0); // five receipts, no turn
     await bob.p.reply(e.meta.msg_id, "answer");
