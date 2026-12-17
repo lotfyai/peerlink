@@ -145,7 +145,7 @@ export interface StateFile {
     why?: "budget" | "not_pushed";
     session?: string;
   }>;
-  /** Messages this identity sent (newest last, max 200), each with its timeline, for message_status. */
+  /** Messages this identity sent (newest last; see updateState for how many), each with its timeline, for message_status. */
   outgoing?: OutgoingRecord[];
   /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */
   share_status?: "contacts" | "invisible";
@@ -233,6 +233,9 @@ export function addToTimeline(o: OutgoingRecord, state: TimelineState, at: numbe
   if (["queued", "started", "waiting_approval", "done", "replied"].includes(state) && !o.timeline.some((e) => e.state === "delivered")) {
     o.timeline.push({ state: "delivered", at: Math.min(at, ...o.timeline.filter((e) => e.state !== "sent").map((e) => e.at), at) });
   }
+  // A receipt that comes late but is older: "delivered" never shows after it.
+  const got = o.timeline.find((e) => e.state === "delivered");
+  if (got && got.at > at && ["queued", "started", "waiting_approval", "done", "replied"].includes(state)) got.at = at;
   o.timeline.push({ state, at, ...(note ? { note } : {}) });
   o.timeline.sort((a, b) => a.at - b.at);
   return true;
@@ -270,6 +273,16 @@ export async function updateState(fn: (s: StateFile) => void): Promise<StateFile
       sess.inbox = Object.fromEntries(inbox.slice(0, 500));
     }
     for (const [h, inv] of Object.entries(s.invites)) if (inv.expires < now - WEEK) delete s.invites[h];
+    if (s.outgoing) {
+      // Not delivered in 7 days: expired. The relay says so too, but never to a sender on another relay.
+      for (const o of s.outgoing) {
+        const last = o.timeline?.at(-1)?.state;
+        if ((last === "sent" || last === "waiting_open") && now - o.sent_at > WEEK + 3600_000) addToTimeline(o, "expired", o.sent_at + WEEK);
+      }
+      // The newest 200, and all of the last day (their answers may still reach this session), at most 1,000.
+      const from = s.outgoing.length - 200;
+      s.outgoing = s.outgoing.filter((o, i) => i >= from || now - o.sent_at < 24 * 3600_000).slice(-1000);
+    }
   });
 }
 

@@ -332,7 +332,7 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   const at = typeof input.cwd === "string" ? input.cwd : null;
   const cwd = codex ? at && (await fs.realpath(at).catch(() => at)) : process.env.CLAUDE_PROJECT_DIR || at;
   if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
-    return block("Already done a moment ago, so nothing was done again. The answer above still applies.");
+    return block("Already done a moment ago, so nothing was done again. The answer above still applies. To do it again, wait 30 seconds.");
   // The first peerlink command in this project: peerlink turns itself on here, in this agent. Then the
   // command acts as this project's session, so answers wait for it until peerlink loads.
   const on: Activation = cwd ? await (codex ? activateCodexProject(cwd) : activateClaudeProject(cwd)).catch(() => null) : null;

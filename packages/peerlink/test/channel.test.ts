@@ -155,7 +155,12 @@ describe("two people, two sessions", () => {
     const refused = await bob.reply(last.meta.msg_id, "loop 7");
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain("Loop protection");
+    // A new message instead of a reply does not get around it.
+    const around = await bob.call("send_message", { contact_id: await bob.contactId("alice"), user_words: "alice", text: "loop 7 as a new message" });
+    expect(around.isError).toBe(true);
+    expect(around.text).toContain("Loop protection");
     // A new message from the user starts a new thread.
+    await bob.userSays();
     expect((await bob.send("alice", "fresh")).data.status).toBe("delivered");
     await alice.waitEvent((x) => x.content === "fresh");
   });

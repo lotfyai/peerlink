@@ -307,7 +307,7 @@ describe("links between two sessions of one person", () => {
     // Nothing was announced or kept.
     await new Promise((r) => setTimeout(r, 300));
     expect((await queued()).length).toBe(before);
-    expect((await codex.call("read_held", {})).data).toEqual([]);
+    expect((await codex.call("read_held", {})).data.messages).toEqual([]);
   }, 60_000);
 
   it("a message to a closed session waits on this computer and arrives when that session opens", async () => {

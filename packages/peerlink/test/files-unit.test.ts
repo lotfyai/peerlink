@@ -3,9 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { deflateSync } from "node:zlib";
 import { sodiumReady, randomBuf, genSignKeyPair } from "@peerlink/protocol/sodium";
 import { toB64 } from "@peerlink/protocol";
-import { FileRefused, IMAGE_EXT, TEXT_EXT, agentInstructionLines, classify, pdfText, prepareFile, safeName, stripImageMetadata, textSummary } from "../src/files.ts";
+import { FileRefused, IMAGE_EXT, TEXT_EXT, agentInstructionLines, classify, pdfText, prepareFile, safeName, splitPaths, stripImageMetadata, textSummary } from "../src/files.ts";
 import { checkManifest, cleanInbox, inboxDir, signManifest } from "../src/file-transfer.ts";
 
 const MAX = 10_000_000;
@@ -107,6 +108,27 @@ describe("blocked", () => {
   });
 });
 
+describe("paths as people type them", () => {
+  it("a comma inside an existing name, quotes, a name dragged into the terminal, @file; a missing file names the folder", async () => {
+    const d = await fs.mkdtemp(path.join(dir, "typed-"));
+    for (const f of ["a,b.md", "my file.txt", "c.md", "empty.txt"]) await fs.writeFile(path.join(d, f), f === "empty.txt" ? "" : "x\n");
+    expect(splitPaths("a,b.md, c.md", d)).toEqual(["a,b.md", "c.md"]);
+    expect(splitPaths('"my file.txt", @c.md', d)).toEqual(["my file.txt", "c.md"]);
+    expect(splitPaths("my\\ file.txt", d)).toEqual(["my file.txt"]);
+    expect(splitPaths("no.md,  nor.md,", d)).toEqual(["no.md", "nor.md"]);
+    await expect(prepareFile("no.md", MAX, d)).rejects.toThrow(`there is no file no.md in the project folder ${d}; type its full path`);
+    expect((await prepareFile("empty.txt", MAX, d)).bytes).toHaveLength(0);
+  });
+  it("the executable bit: a document or an image from a USB drive is sent; a script, also one named .txt, is refused with the way out", async () => {
+    const d = await fs.mkdtemp(path.join(dir, "bit-"));
+    await fs.writeFile(path.join(d, "notes.md"), "# notes\n", { mode: 0o777 });
+    await fs.writeFile(path.join(d, "run.txt"), "#!/bin/sh\necho hi\n", { mode: 0o777 });
+    await fs.writeFile(path.join(d, "tool.py"), "print(1)\n", { mode: 0o777 });
+    expect((await prepareFile("notes.md", MAX, d)).kind).toBe("text");
+    for (const f of ["run.txt", "tool.py"]) await expect(prepareFile(f, MAX, d)).rejects.toThrow(`remove the bit: chmod -x ${f}`);
+  });
+});
+
 describe("names and metadata", () => {
   it("a name with a path, '..', control and right-to-left override characters keeps only a safe base name", () => {
     expect(safeName("../../etc/passwd")).toBe("passwd");
@@ -157,6 +179,27 @@ describe("reading a received file", () => {
     const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 712 Td (Hello from a PDF) Tj ET\nendstream\nendobj\n%%EOF");
     expect(pdfText(new Uint8Array(pdf))).toBe("Hello from a PDF");
   });
+  it("a PDF with a broken stream, a zip bomb and an unknown filter: they are skipped, the rest is read", () => {
+    const obj = (dict: string, data: Buffer) => Buffer.concat([Buffer.from(`1 0 obj\n<< ${dict} >>\nstream\n`), data, Buffer.from("\nendstream\nendobj\n")]);
+    const text = (t: string) => Buffer.from(`BT (${t}) Tj ET`);
+    const pdf = Buffer.concat([
+      Buffer.from("%PDF-1.4\n"),
+      obj("/Filter /FlateDecode", Buffer.from("not deflate")),
+      obj("/Filter /FlateDecode", deflateSync(Buffer.alloc(25_000_000))),
+      obj("/Filter /LZWDecode", text("hidden")),
+      obj("/Filter /FlateDecode /DecodeParms << /Columns 4 >>", deflateSync(Buffer.from("BT [(two ) -20 (parts)] TJ (a \\(b\\)) Tj ET"))),
+      obj("/Length 10", text("plain")),
+    ]);
+    expect(pdfText(new Uint8Array(pdf)).split("\n").filter(Boolean)).toEqual(["two partsa (b)", "plain"]);
+  });
+  it("a received file that is made to be slow (a million open brackets, one endless line) is read in seconds", () => {
+    const t0 = Date.now();
+    pdfText(new Uint8Array(Buffer.from(`%PDF-1.4\n${"<<".repeat(1_000_000)}`)));
+    pdfText(new Uint8Array(Buffer.from(`%PDF-1.4\n1 0 obj\n<< >>\nstream\n${"(".repeat(2_000_000)}\nendstream`)));
+    agentInstructionLines("curl ".repeat(200_000));
+    agentInstructionLines(`<${" ".repeat(1_000_000)}x`);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+  }, 60_000);
 });
 
 describe("quarantine folder", () => {
