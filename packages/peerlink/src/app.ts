@@ -74,7 +74,7 @@ import { CHOOSE_USERNAME, FOR_EVER, NO_USERNAMES, claimUsername, fetchUsername, 
 import { isPerson } from "./store.ts";
 import { chatApp, forgetAllMcp } from "./mcp-store.ts";
 import { checkQuestion, onAsk, sendAnswer, syncMcp } from "./mcp.ts";
-import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
+import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, openConversation, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { flushCodexSkills, keepCodexSkills } from "./codex-skills.ts";
 import { homeFile, isLocalProblem, peerlinkHome, readJson, withLock } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
@@ -633,7 +633,10 @@ export class PeerApp {
         await this.ensureRegistered(base, true);
       },
     });
+    const as = this.connectedAs;
     conn.on("envelope", (seq, env) => {
+      // This window went on to another conversation: what comes late for the last one waits for it at the server.
+      if (this.connectedAs !== as) return;
       this.queue = this.queue
         .then(() => this.handleEnvelope(seq, env))
         .then((s) => {
@@ -658,6 +661,32 @@ export class PeerApp {
     conn.on("state", (s, d) => this.log(`relay ${s}${d ? `: ${d}` : ""}`));
     this.conn = conn;
     conn.start();
+  }
+
+  /** A connection attempt that runs now, finished. */
+  protected async connectingNow(): Promise<void> {
+    await this.connecting?.catch(() => {});
+  }
+
+  /** This app is another session from now on (session-app.ts): first the old connection ends, with all that it brought. */
+  protected async moveTo(id: string, label: string, between: () => Promise<void>): Promise<void> {
+    await this.connectingNow();
+    const step = (async () => {
+      const old = this.conn;
+      this.conn = null;
+      old?.sendFrame({ t: "bye" });
+      await old?.stop(1000, "bye");
+      await this.queue.catch(() => {});
+      clearTimeout(this.earlyTimer);
+      this.early = [];
+      this.lastSession.clear();
+      this.session = this.connectedAs = id;
+      this.sessionLabel = label;
+      await between();
+      if (this.identity?.relay) await this.connectHome();
+    })();
+    this.connecting = step.finally(() => (this.connecting = null));
+    await step;
   }
 
   /**
@@ -1466,9 +1495,9 @@ export class PeerApp {
    * project's session. Invites, accepts, messages and tasks then belong to it, and their answers wait for
    * it at the relay. The relay connection stays the terminal's (it takes nothing that waits for the project).
    */
-  async actAs(dir: string, agent: string | null, pid: number | null = null): Promise<void> {
-    // The same session that this window gets when peerlink loads in it.
-    const ep = await endpointForDir(dir, agent, pid && !agent ? windowOf(pid) : null, true);
+  async actAs(dir: string, agent: string | null, pid: number | null = null, conv: string | null = null): Promise<void> {
+    // The same session that this conversation gets when peerlink loads in it.
+    const ep = await openConversation(dir, agent, pid && !agent ? windowOf(pid) : null, conv, { soft: true });
     this.session = ep.id;
     this.sessionLabel = ep.name;
     this.actingAgent = agent ?? "claude";
@@ -2479,7 +2508,7 @@ export class PeerApp {
         if (x.op === "access_answer") await this.sendControl(c, x.op, { ...(x.endpoint ? { endpoint: x.endpoint } : {}), ...(x.name ? { name: x.name } : {}), allowed: x.allowed === true });
         else if (x.endpoint) {
           const ep = await endpointById(x.endpoint);
-          const op = ep?.shares.includes(c.code) ? "share" : "unshare";
+          const op = ep && !ep.parked && ep.shares.includes(c.code) ? "share" : "unshare";
           const { id } = await this.sendControl(c, op, op === "share" ? { endpoint: ep!.id, name: ep!.name } : { endpoint: x.endpoint });
           await this.rememberControl(id, c.code, op, x.endpoint);
         }

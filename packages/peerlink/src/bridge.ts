@@ -26,6 +26,8 @@ const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export interface HookSignal {
   event: "SessionStart" | "UserPromptSubmit" | "Stop" | "Notification" | "SessionEnd" | string;
   session_id?: string;
+  /** OpenCode's plugin ("Conversation"): made in this window after it opened. */
+  fresh?: boolean;
   /** RunCommand: the exact words the user typed (the hook fast path). */
   args?: string;
   /** RunCommand: the words are in this private file in peerlink's run folder (a big paste); read once, then deleted. */
@@ -387,6 +389,13 @@ export class HookBridge {
     const agent = codex ? up.map((p) => table.get(p)!.args).find((a) => /(^|\/)codex(\.js)?(\s|$)/.test(a)) : undefined;
     if (agent) this.reg.screen = !withoutScreen(agent, "codex");
     await writeFileAtomic(this.file, JSON.stringify(this.reg));
+  }
+
+  /** This window has another conversation now, and so another session. */
+  async setSession(session: string): Promise<void> {
+    if (!this.file || this.reg.session === session) return;
+    this.reg = { ...this.reg, session };
+    await writeFileAtomic(this.file, JSON.stringify(this.reg)).catch(() => {});
   }
 
   /** The agent process named itself (its SessionStart hook): the hooks of another agent around it leave this helper alone. */

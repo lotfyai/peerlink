@@ -1,6 +1,7 @@
 // Runs the real `peerlink serve` process and talks to it like Claude Code does:
 // MCP over stdio, tool calls, and notifications/claude/channel events.
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import net from "node:net";
@@ -34,6 +35,8 @@ export function initIdentity(home: string, relay: string, name: string): string 
 export class Peer {
   events: Event[] = [];
   stderr = "";
+  /** The conversation's id. Start another helper with it (CLAUDE_CODE_SESSION_ID) to open the same conversation again. */
+  conv = "";
   /** The last question of peerlink, as the agent showed it. */
   asked: string | undefined;
   constructor(
@@ -205,15 +208,18 @@ export class Peer {
 }
 
 export async function startPeer(home: string, session: string, extraEnv: Record<string, string> = {}, opts: { waitOnline?: boolean; cwd?: string } = {}): Promise<Peer> {
+  // As Claude Code does: each conversation has its id, and the same one again means that it was opened again.
+  const conv = extraEnv.CLAUDE_CODE_SESSION_ID ?? randomUUID();
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [CLI, "serve"],
-    env: { ...(process.env as Record<string, string>), PEERLINK_HOME: home, PEERLINK_NAME: session, PEERLINK_AGENT: "claude-code", PEERLINK_DELIVERY: "channel", PEERLINK_TEST_OPEN_ACCESS: "1", PEERLINK_TEST_CLAUDE_ARGS: "", ...extraEnv },
+    env: { ...(process.env as Record<string, string>), PEERLINK_HOME: home, PEERLINK_NAME: session, CLAUDE_CODE_SESSION_ID: conv, PEERLINK_AGENT: "claude-code", PEERLINK_DELIVERY: "channel", PEERLINK_TEST_OPEN_ACCESS: "1", PEERLINK_TEST_CLAUDE_ARGS: "", ...extraEnv },
     stderr: "pipe",
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
   });
   const client = new Client({ name: "fake-claude-code", version: "1.0.0" }, { capabilities: {} });
   const peer = new Peer(client, transport, session, home);
+  peer.conv = conv;
   transport.stderr?.on("data", (d: Buffer) => {
     peer.stderr += d.toString();
     if (process.env.PW_DEBUG) process.stderr.write(`[${session}] ${d}`);
@@ -224,7 +230,7 @@ export async function startPeer(home: string, session: string, extraEnv: Record<
   await client.connect(transport);
   if (opts.waitOnline !== false) await peer.waitOnline();
   // As Claude Code does: the SessionStart hook reaches the helper when the session starts.
-  if (opts.waitOnline !== false) await peer.signal({ event: "SessionStart", source: "startup" }).catch(() => null);
+  if (opts.waitOnline !== false) await peer.signal({ event: "SessionStart", source: "startup", ...((extraEnv.PEERLINK_AGENT ?? "claude-code") === "claude-code" && conv ? { session_id: conv } : {}) }).catch(() => null);
   return peer;
 }
 

@@ -107,7 +107,7 @@ describe("notices for the person only", () => {
       let o = "";
       c.stdout.on("data", (d) => (o += d));
       c.on("close", () => resolve(o));
-      c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
+      c.stdin.end(JSON.stringify({ session_id: ali.p.conv, workspace: { project_dir: proj } }));
     });
     expect(bar.trim()).toMatch(/^peer>●<link  ● online · not shared · Sara accepted your invite now$/);
     expect(ali.p.events.some((e) => e.content.includes("accepted your invite"))).toBe(false);

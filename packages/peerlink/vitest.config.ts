@@ -20,6 +20,8 @@ export default defineConfig({
       PEERLINK_ZSH_DIRS: "",
       XDG_DATA_HOME: path.join(os.tmpdir(), "peerlink-tests-no-data"),
       SHELL: "/bin/sh",
+      // The tests can run inside a Claude Code session: its id is no conversation of a test.
+      CLAUDE_CODE_SESSION_ID: "",
       // Windows: the hooks look for the Codex window above them, and here there is none.
       ...(process.platform === "win32" ? { PEERLINK_TEST_CODEX_ARGS: "codex" } : {}),
     },

@@ -3,7 +3,7 @@
 import { UserError } from "./app.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints } from "./endpoints.ts";
-import { actionsYaml, COMMANDS_SENTENCE, createHook, hmacTestCommand, listHooks, revokeHook, rotateHook, type Provider } from "./hooks.ts";
+import { actionsYaml, COMMANDS_SENTENCE, createHook, hmacTestCommand, listHooks, revokeHook, rotateHook, takeHookHere, type Provider } from "./hooks.ts";
 import type { SessionApp } from "./session-app.ts";
 
 type Say = Record<string, unknown>;
@@ -79,6 +79,8 @@ async function freeName(app: SessionApp, word: string): Promise<string> {
 }
 
 async function start(app: SessionApp, word: string, rest: string): Promise<Say> {
+  const moved = rest ? null : await takeHookHere(app, word);
+  if (moved) return { say: `The webhook "${moved}" comes to this session now, with the same URL. ${wakes(app)}\nTo stop it, type: peerlink webhook stop ${moved}` };
   const s = serviceOf(word);
   // "webhook start deploy": a name for a service of their own.
   if (!s) return signed(app, [word, rest].filter(Boolean).join(" "));

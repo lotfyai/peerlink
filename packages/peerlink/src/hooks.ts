@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { fromB64, fromUtf8, originOf, toHex } from "@peerlink/protocol";
 import { randomBuf, sealOpen } from "@peerlink/protocol/sodium";
 import { homeFile, readJson, updateJson } from "./fsutil.ts";
-import { allEndpoints, folderGone } from "./endpoints.ts";
+import { allEndpoints, earlierHere, folderGone } from "./endpoints.ts";
 import { normalizeName } from "./names.ts";
 import { projectDir } from "./session-name.ts";
 import { UserError, type PeerApp } from "./app.ts";
@@ -195,7 +195,7 @@ export async function createHook(
   const allowed = checkAllowedCommands(a.allowed_commands);
   const session = a.session ? await ownSessionId(a.session, app.session) : app.session;
   // Its session ends with its window; a webhook stays.
-  const ends = (await allEndpoints()).find((e) => e.id === session && e.window);
+  const ends = (await allEndpoints()).find((e) => e.id === session && e.window && !e.convs?.length);
   if (ends) {
     const first = (await allEndpoints()).find((e) => !e.window && e.dir === ends.dir && e.agent === ends.agent);
     throw new UserError(`This is a further window in this folder, and its session "${ends.name}" ends when you close it, so a webhook cannot stay here. Nothing was made.\nMake the webhook in the first window of this folder${first ? ` (session "${first.name}")` : ""}.`);
@@ -311,6 +311,23 @@ async function existingHook(app: PeerApp, name: string): Promise<Record<string, 
   const h = hooks.find((x) => x.name === name);
   if (h) return h;
   throw new UserError(hooks.length ? `You have no webhook "${name}". Yours: ${hooks.map((x) => String(x.name)).join(", ")}.` : "You have no webhooks.");
+}
+
+/** A webhook of an earlier conversation in this folder goes on to this session: the same URL, secret and instruction. null: there is none. */
+export async function takeHookHere(app: PeerApp, words: string): Promise<string | null> {
+  const name = hookName(words);
+  const entry = (await loadLocal()).hooks[name];
+  if (!name || !entry || !(await earlierHere(app.session)).some((e) => e.id === entry.session)) return null;
+  app.assertUserTurn("moving a webhook");
+  if (!app.conn) throw new UserError("peerlink is not set up yet.");
+  try {
+    await app.conn.request("move_hook", { name, session: app.session });
+  } catch (e) {
+    if (!(e instanceof RelayCallError) || !/unknown op|does not know/.test(e.message)) throw e;
+    throw new UserError(`This peerlink server cannot move a webhook yet. Nothing was changed. For a new one, type: peerlink webhook off ${name} and then: peerlink webhook start`);
+  }
+  await setLocal(name, { ...entry, session: app.session });
+  return name;
 }
 
 export async function revokeHook(app: PeerApp, words: string): Promise<Record<string, unknown>> {

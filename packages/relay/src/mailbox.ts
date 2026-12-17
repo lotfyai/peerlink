@@ -1140,6 +1140,13 @@ export class MailboxBase extends DurableObject<Env> {
         return this.revokeHook(str(args.name, "name", 40));
       case "rotate_hook":
         return this.rotateHook(str(args.name, "name", 40));
+      case "move_hook": {
+        // The same URL, for another session of this person.
+        const session = str(args.session, "session", 64);
+        if (!isSessionName(session) || session === CONTROL_SESSION) throw new RelayError(400, "bad_request", "session is not valid");
+        if (!this.sql.exec("UPDATE hooks SET session = ? WHERE name = ?", session, str(args.name, "name", 40)).rowsWritten) throw new RelayError(404, "not_found", "no hook with that name");
+        return { ok: true };
+      }
       case "mcp_open":
       case "mcp_close":
       case "mcp_list":

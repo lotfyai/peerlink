@@ -4,6 +4,15 @@
 
 ## 0.3.0-rc.13
 
+**A share belongs to one conversation**
+
+- A new session is shared with nobody, also in a folder where an earlier session was shared. Before, each new session in that folder was open for the same people. Only the same conversation, opened again (`claude --continue`, `claude --resume`, `codex resume`, the same session in OpenCode), has its share again. `/clear` keeps it.
+- What people wrote to a closed conversation waits for it and goes to no other one. The same for its chat link (`peerlink mcp`) and its webhooks: `peerlink mcp start` and `peerlink webhook start <name>` bring them to a new session, with the same address.
+- Two Codex windows in one folder are two sessions now.
+- **This update:** folders that you shared before are closed for new sessions. Type `peerlink share with <name>` again where you want it.
+
+**Also new**
+
 - **A username is chosen one time and never changes.** There is no correction, no change once a year, and no `peerlink username off`. peerlink shows the name to you once more before it takes it. (server)
 - A chat that you connected with `peerlink mcp` can ask your session to make or change normal files, and the session does it with no question. Commands, secret files and files outside its folder stay closed for a chat.
 - Windows: `peerlink setup` again while a session is open no longer stops with "this user has no permission".

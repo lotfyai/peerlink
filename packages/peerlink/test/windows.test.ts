@@ -7,7 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, shareBoth, startPeer, type Peer } from "./fixtures/peer.ts";
-import { allEndpoints, endpointForDir, type Endpoint } from "../src/endpoints.ts";
+import { allEndpoints, openConversation, type Endpoint } from "../src/endpoints.ts";
 import { windowOf } from "../src/window.ts";
 import { endpointFor, windowPids } from "../src/opencode-tui.ts";
 import { hereIn, namesFrom } from "../../../plugin-anywhere/hooks/complete.mjs";
@@ -28,9 +28,10 @@ async function openWindow(): Promise<ChildProcess & { pid: number }> {
 }
 const closeWindow = (p: ChildProcess) => new Promise((r) => (p.once("exit", r), p.kill("SIGKILL")));
 
-async function peer(home: string, d: string, pid?: number, args = "claude"): Promise<Peer> {
+/** `again`: a helper for the same conversation (a reload, or claude --resume). */
+async function peer(home: string, d: string, pid?: number, args = "claude", again?: Peer): Promise<Peer> {
   await fs.mkdir(d, { recursive: true });
-  const p = await startPeer(home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: d, PEERLINK_DELIVERY: "channel", ...(pid ? { PEERLINK_TEST_AGENT_PID: String(pid), PEERLINK_TEST_CLAUDE_ARGS: args } : {}) });
+  const p = await startPeer(home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: d, PEERLINK_DELIVERY: "channel", ...(again ? { CLAUDE_CODE_SESSION_ID: again.conv } : {}), ...(pid ? { PEERLINK_TEST_AGENT_PID: String(pid), PEERLINK_TEST_CLAUDE_ARGS: args } : {}) });
   peers.push(p);
   return p;
 }
@@ -48,7 +49,7 @@ async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 8000):
 const mine = async (): Promise<Endpoint[]> => {
   process.env.PEERLINK_HOME = me;
   try {
-    return (await allEndpoints()).filter((e) => e.dir === dir());
+    return (await allEndpoints()).filter((e) => e.dir === dir() && !e.parked);
   } finally {
     delete process.env.PEERLINK_HOME;
   }
@@ -119,21 +120,22 @@ describe("two windows of Claude Code in one folder", () => {
   }, 90_000);
 
   it("a reload (a new helper in the same window, also before the old one ends) keeps the session", async () => {
-    const again = await peer(me, dir(), w2.pid);
+    const again = await peer(me, dir(), w2.pid, "claude", two);
     expect(await statusOf(again)).toContain('This session ("shop-2")');
     await two.close();
     two = again;
-    const first = await peer(me, dir(), w1.pid);
+    const first = await peer(me, dir(), w1.pid, "claude", one);
     expect(await statusOf(first)).toMatch(/This session \("shop"\)[\s\S]*Who can send to this session: Sara/);
     await one.close();
     one = first;
     expect(await mine()).toHaveLength(2);
   }, 60_000);
 
-  it("claude -p has the folder's session only while no window has it, and never takes it", async () => {
+  it("claude -p has a session for its one run, and never takes the folder's name", async () => {
     const p = await openWindow();
     const print = await peer(me, dir(), p.pid, "claude -p hello");
     expect(await statusOf(print)).toContain('This session ("shop-3")');
+    await print.signal({ event: "SessionEnd", reason: "other" });
     await print.close();
     await closeWindow(p);
     const other = path.join(me, "projects", "quiet");
@@ -142,16 +144,15 @@ describe("two windows of Claude Code in one folder", () => {
     process.env.PEERLINK_HOME = me;
     try {
       await fs.mkdir(other, { recursive: true });
-      const a = await endpointForDir(other, null, windowOf(p2.pid, false));
-      const b = await endpointForDir(other, null, windowOf(w.pid));
-      expect(b.id).toBe(a.id);
-      expect(b.window).toBeUndefined();
+      const a = await openConversation(other, null, windowOf(p2.pid, false), "print");
+      const b = await openConversation(other, null, windowOf(w.pid), "window");
+      expect([a.name, b.name, b.window]).toEqual(["quiet-2", "quiet", undefined]);
     } finally {
       delete process.env.PEERLINK_HOME;
     }
   }, 60_000);
 
-  it("the second window closes: its share ends, the contact is told, its entry goes; a new second window is private", async () => {
+  it("the second window closes: nobody reaches it, the contact is told; a new second window is private", async () => {
     await cmd(two, "share with sara");
     await until(() => statusOf(sara), (s) => s.includes("lotfy/shop-2"));
     const id = (await mine()).find((e) => e.window)!.id;
@@ -177,22 +178,22 @@ describe("two windows of Claude Code in one folder", () => {
     await until(() => statusOf(sara), (s) => !s.includes("shop-2"));
   }, 90_000);
 
-  it("the first window closes and opens again: the same session, name and shares, also while the second one is open", async () => {
+  it("the first conversation is closed and opened again: the same session, name and shares, also while the second one is open", async () => {
     const before = (await mine()).find((e) => !e.window)!;
     await one.close();
     await closeWindow(w1);
     w1 = await openWindow();
-    one = await peer(me, dir(), w1.pid);
+    one = await peer(me, dir(), w1.pid, "claude", one);
     const after = (await mine()).find((e) => !e.window)!;
     expect([after.id, after.name, after.shares]).toEqual([before.id, "shop", before.shares]);
     expect(after.shares).toHaveLength(1);
     expect(await statusOf(two)).toContain('This session ("shop-2")');
   }, 60_000);
 
-  it("a webhook cannot be tied to a further window", async () => {
+  it("a webhook of a further window belongs to its conversation, like in the first one", async () => {
     await two.userSays();
-    const r = await cmd(two, "webhook deploy");
-    expect(r.text).toContain('Make the webhook in the first window of this folder (session "shop").');
+    expect((await cmd(two, "webhook deploy")).text).toContain('Webhook \\"deploy\\" is ready');
+    expect(String((await cmd(one, "webhook stop deploy")).text)).toContain('belongs to your session "shop-2"');
   }, 30_000);
 });
 
@@ -210,7 +211,7 @@ describe("the session of a window (no helper)", () => {
     const d = path.join(me, "projects", "race");
     await fs.mkdir(d, { recursive: true });
     const ws = await Promise.all([1, 2, 3, 4, 5].map(openWindow));
-    const eps = await at(() => Promise.all(ws.map((w) => endpointForDir(d, null, windowOf(w.pid)))));
+    const eps = await at(() => Promise.all(ws.map((w, i) => openConversation(d, null, windowOf(w.pid), `race-${i}`))));
     expect(new Set(eps.map((e) => e.id)).size).toBe(5);
     expect(eps.map((e) => e.name).sort()).toEqual(["race", "race-2", "race-3", "race-4", "race-5"]);
   }, 30_000);
@@ -220,32 +221,28 @@ describe("the session of a window (no helper)", () => {
     const d2 = path.join(me, "projects", "new-place");
     await fs.mkdir(d, { recursive: true });
     const [a, b] = [await openWindow(), await openWindow()];
-    const [e1, e2] = await at(async () => [await endpointForDir(d, null, windowOf(a.pid)), await endpointForDir(d, null, windowOf(b.pid))]);
+    const [e1, e2] = await at(async () => [await openConversation(d, null, windowOf(a.pid), "a"), await openConversation(d, null, windowOf(b.pid), "b")]);
     await fs.rename(d, d2);
     await at(async () => {
-      expect((await endpointForDir(d2, null, windowOf(a.pid))).id).toBe(e1.id);
-      const moved = await endpointForDir(d2, null, windowOf(b.pid));
+      expect((await openConversation(d2, null, windowOf(a.pid), "a")).id).toBe(e1.id);
+      const moved = await openConversation(d2, null, windowOf(b.pid), "b");
       expect([moved.id, moved.dir]).toEqual([e2.id, d2]);
       // The computer started again: the saved id is another program's now.
       const { updateEndpoint } = await import("../src/endpoints.ts");
       await updateEndpoint(e1.id, (e) => void (e.holder = { ...e.holder!, started: "another start" }));
       const c = await openWindow();
-      expect((await endpointForDir(d2, null, windowOf(c.pid))).id).toBe(e1.id);
+      expect((await openConversation(d2, null, windowOf(c.pid), "a")).id).toBe(e1.id);
     });
   }, 30_000);
 
-  it("one typed command before peerlink is loaded: this window keeps that session after it loads; a window that loads first may have it", async () => {
+  it("one typed command before peerlink is loaded: this conversation keeps that session after it loads", async () => {
     const d = path.join(me, "projects", "soft");
     await fs.mkdir(d, { recursive: true });
     const [a, b] = [await openWindow(), await openWindow()];
     await at(async () => {
-      const typed = await endpointForDir(d, null, windowOf(a.pid), true);
-      expect((await endpointForDir(d, null, windowOf(a.pid))).id).toBe(typed.id);
-      expect((await endpointForDir(d, null, windowOf(b.pid), true)).name).toBe("soft-2");
-      const d3 = path.join(me, "projects", "vscode");
-      await fs.mkdir(d3, { recursive: true });
-      const first = await endpointForDir(d3, null, windowOf(a.pid), true);
-      expect((await endpointForDir(d3, null, windowOf(b.pid))).id).toBe(first.id);
+      const typed = await openConversation(d, null, windowOf(a.pid), "a", { soft: true });
+      expect((await openConversation(d, null, windowOf(a.pid), "a")).id).toBe(typed.id);
+      expect((await openConversation(d, null, windowOf(b.pid), "b", { soft: true })).name).toBe("soft-2");
     });
   }, 30_000);
 
@@ -254,8 +251,8 @@ describe("the session of a window (no helper)", () => {
     await fs.mkdir(d, { recursive: true });
     const [a, b] = [await openWindow(), await openWindow()];
     await at(async () => {
-      const x = await endpointForDir(d, "opencode", windowOf(a.pid));
-      const y = await endpointForDir(d, "opencode", windowOf(b.pid));
+      const x = await openConversation(d, "opencode", windowOf(a.pid), "oc-a");
+      const y = await openConversation(d, "opencode", windowOf(b.pid), "oc-b");
       expect([x.name, y.name]).toEqual(["oc-opencode", "oc-opencode-2"]);
       expect((await allEndpoints()).find((e) => e.id === y.id)!.agent).toBe("opencode");
       const ends = JSON.parse(await fs.readFile(path.join(me, "endpoints.json"), "utf8"));

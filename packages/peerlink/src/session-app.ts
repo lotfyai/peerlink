@@ -18,12 +18,12 @@ import { decide } from "../../../plugin/hooks/guard.mjs";
 import { HookBridge, askHelper, findHelperFor, helpersFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync, rmSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
 import { NUMBER, OPEN_QUESTION, withNumbers } from "./pick.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
-import { projectDir } from "./session-name.ts";
+import { helperWindow, projectDir } from "./session-name.ts";
 import { promisify } from "node:util";
 import os from "node:os";
 import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } from "./setup.ts";
@@ -33,9 +33,10 @@ import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
 import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { codexState } from "./codex-state.ts";
-import { endWindow, endpointById, isEndpointId } from "./endpoints.ts";
+import { endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
 import { mcpLine } from "./mcp-store.ts";
-import { thisWindow } from "./window.ts";
+
+import type { AgentWindow } from "./window.ts";
 
 /** The outgoing record's fields from a send: its group, and whether it is a task or a task's result. */
 function sentFields(info: SentInfo): Pick<OutgoingRecord, "group" | "task" | "result_for"> {
@@ -56,6 +57,9 @@ interface Place {
 }
 
 type Held = NonNullable<StateFile["held"]>[number];
+
+/** Signals from another helper of this person: they say nothing about the conversation of this session. */
+const OWN_HELPERS = new Set(["LocalMessage", "LocalQueue", "UserNotice", "ReleaseThread", "TakeHeld", "ShellCommand"]);
 
 /** The sender's watcher shows a task's result within seconds; else the session gets the normal line after this time. */
 const WATCH_SHOWS_MS = 20_000;
@@ -141,6 +145,7 @@ export function addLooksLikeName(word: string, dir = projectDir()): boolean {
 }
 
 const STATUS_DEBOUNCE_MS = 2000;
+const NEWS_WAIT_MS = 4000;
 /** Receiver-side budgets per contact and per hook, independent of the relay and of hop. */
 export const BUDGET = { perHour: envNumber("PEERLINK_BUDGET_HOUR", 20), perDay: envNumber("PEERLINK_BUDGET_DAY", 100) };
 
@@ -168,13 +173,6 @@ export class SessionApp extends PeerApp {
   private channelOn = false;
   /** Messages announced through the monitor and not read yet: where each came from. */
   private announced = new Map<string, Source>();
-  /**
-   * A shared project session that was opened again: messages from its contacts wait until the owner
-   * confirms once (/peerlink share) that it stays shared. `pausedFor`: the names, for the notice.
-   */
-  accessPaused = false;
-  private pausedFor: string[] = [];
-  private pauseAsked = false;
   /** A received file was read: the rest of this turn is guarded, as after read_held. */
   protected override onUntrustedRead(from: { code: string; name: string }): void {
     this.taintTurn(from.name, null, sourceOfMeta({ kind: "peer", from_code: from.code, from_name: from.name }));
@@ -187,20 +185,23 @@ export class SessionApp extends PeerApp {
   private codexThreadSure = false;
 
   /** Codex: the conversation this helper serves. Codex's own word wins over a hook's. */
-  noteCodexThread(thread: unknown, sure: boolean): void {
-    if (this.agentNow !== "codex" || typeof thread !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(thread)) return;
-    if (this.codexThreadSure && !sure) return;
+  noteCodexThread(thread: unknown, sure: boolean, source?: string): Promise<void> | null {
+    if (this.agentNow !== "codex" || typeof thread !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(thread)) return null;
+    if (this.codexThreadSure && !sure) return null;
     // Codex said it: another window's helper that only guessed this conversation gives it back.
     if (sure && !this.codexThreadSure)
       void helpersFor(this.session, (r) => r.thread === thread)
         .then((list) => Promise.all(list.map((r) => askHelper(r.sock, { event: "ReleaseThread", thread }, 2000))))
         .catch((e) => this.log(`conversation not released: ${(e as Error).message}`));
     this.codexThreadSure ||= sure;
-    if (thread === this.codexThread) return;
+    if (thread === this.codexThread) return null;
+    // A helper serves one conversation. Codex gives another id after /clear (the same session) and for another conversation.
+    const change = this.toConversation(thread, source === "clear" || source === "compact" ? "same" : "other");
     this.codexThread = thread;
     this.log(`codex thread ${thread}`);
     void this.bridge?.setThread(thread);
-    void this.announceHeld();
+    void this.moving.then(() => this.announceHeld());
+    return change;
   }
 
   /** One short line into the session: Claude Code through the monitor, Codex through `codex queue`. */
@@ -515,9 +516,10 @@ export class SessionApp extends PeerApp {
   }
 
   /** Who can reach this session: the people it is shared with, and my linked sessions. */
-  async reach(): Promise<{ shared_with: string[]; linked_with: string[]; mcp?: string }> {
+  async reach(): Promise<{ shared_with: string[]; linked_with: string[]; mcp?: string; news?: string[] }> {
     const ep = await endpointById(this.session);
     const contacts = await loadContacts();
+    const news = await this.newsLines();
     // (The terminal can send to a session that it named, but it is no session.)
     const linked: string[] = [];
     const mcp = await mcpLine(this.session);
@@ -526,6 +528,7 @@ export class SessionApp extends PeerApp {
       shared_with: (ep?.shares ?? []).filter((code) => !contacts.find((c) => isPerson(c, code))?.blocked).map((code) => contacts.find((c) => isPerson(c, code))?.name ?? code),
       linked_with: linked,
       ...(mcp ? { mcp } : {}),
+      ...(news.length ? { news } : {}),
     };
   }
 
@@ -538,7 +541,7 @@ export class SessionApp extends PeerApp {
       : r.linked_with.length
         ? `this session is linked with your session ${and(r.linked_with)}`
         : null;
-    return [people, r.mcp].filter(Boolean).join(". ") || null;
+    return [people, r.mcp, ...(r.news ?? []).map((l) => l.replace(/\.$/, ""))].filter(Boolean).join(". ") || null;
   }
 
   /**
@@ -684,7 +687,7 @@ export class SessionApp extends PeerApp {
    * a peerlink command. The model never gets them this way, so no turn needs a guard.
    */
   private async takeWaitingLines(): Promise<{ notices: string[] }> {
-    if (this.agentNow !== "claude-code" || this.channelOn || this.printMode || !this.bridge || this.accessPaused) return { notices: [] };
+    if (this.agentNow !== "claude-code" || this.channelOn || this.printMode || !this.bridge) return { notices: [] };
     // A monitor needs a moment to connect after the start.
     if ((this.monitorSeen && !this.monitorStopped) || this.bridge.isAttached || this.fileMonitor() !== null) {
       this.userNotices = [];
@@ -882,14 +885,12 @@ export class SessionApp extends PeerApp {
    */
   async pull(s: HookSignal): Promise<{ undelivered: () => void; notices: string[]; events: Array<{ text: string; kind: string; from: string; msg_id: string | null; code: string | null; hook: string | null }> }> {
     const taken: NonNullable<StateFile["held"]> = [];
+    await this.followConversation(s.then ? { ...s, event: s.then as HookSignal["event"] } : s);
     await updateState((st) => {
       let size = 0;
       const keep: NonNullable<typeof st.held> = [];
       for (const h of st.held ?? []) {
-        // While sharing is paused (a reopened shared project before the owner's confirm), peer and
-        // webhook messages stay held (rule 2).
-        const paused = this.accessPaused && h.meta.kind !== "system";
-        if (!paused && h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && taken.length < 10 && (taken.length === 0 || size + h.content.length < 32_000)) {
+        if (h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && taken.length < 10 && (taken.length === 0 || size + h.content.length < 32_000)) {
           taken.push(h);
           size += h.content.length;
         } else keep.push(h);
@@ -992,22 +993,6 @@ export class SessionApp extends PeerApp {
     return neutralize(content).replace(/\s+/g, " ").trim().length <= 200;
   }
 
-  /**
-   * Before connecting. A shared project session opened again stays shared (owner decision 2026-12-16):
-   * the sharing bar and the start line say who can reach it, so it is never forgotten, and a pause
-   * would cost a model turn after every restart. accessPaused stays false (the paths for it remain
-   * for a later "pause on reopen" setting).
-   */
-  protected override async beforeConnect(): Promise<void> {}
-
-  /** The owner confirmed that this reopened session stays shared: announce what waited. */
-  async resumeSharing(): Promise<void> {
-    if (!this.accessPaused) return;
-    this.accessPaused = false;
-    if (this.channelOn) await this.flushHeld();
-    else await this.announceHeld();
-  }
-
   /** Monitor mode: announce one kept message. It stays kept until read_held takes it. */
   private async announce(id: string, meta: Record<string, string>, who: Origin | null, content?: string): Promise<void> {
     await this.processKnown;
@@ -1033,7 +1018,7 @@ export class SessionApp extends PeerApp {
         this.sendReceipt(id, who, "waiting_open");
       }
     }
-    if (this.accessPaused || !(await this.canAnnounce())) return;
+    if (!(await this.canAnnounce())) return;
     await this.showLine(id, meta, content);
   }
 
@@ -1092,16 +1077,6 @@ export class SessionApp extends PeerApp {
   /** The monitor attached (session start, or it restarted): announce what waits for this session. */
   async announceHeld(onlyTasks = false): Promise<void> {
     await this.processKnown;
-    if (this.accessPaused) {
-      if (!this.pauseAsked && (await this.canAnnounce())) {
-        this.pauseAsked = true;
-        const names = this.pausedFor.join(", ");
-        await this.sendLine(
-          `peerlink: this session is "${this.sessionLabel}" again, and ${names} could reach it before. Their messages wait until you choose: type: peerlink share again to keep sharing it, or peerlink unshare <name>.`,
-        );
-      }
-      return;
-    }
     // Taken in one step: of two windows (or two helpers) of this session, exactly one shows a message.
     let waiting: Held[] = [];
     await updateState((s) => {
@@ -1139,8 +1114,6 @@ export class SessionApp extends PeerApp {
   /** A flush was asked for while one ran: its message can be missing in the list that the running one read. */
   private flushAgain = false;
   async flushHeld(): Promise<void> {
-    // A reopened shared session waits for the owner's yes (resumeSharing) before anything goes in.
-    if (this.accessPaused) return;
     if (this.flushing) {
       this.flushAgain = true;
       return;
@@ -1167,11 +1140,126 @@ export class SessionApp extends PeerApp {
     if (this.flushAgain) await this.flushHeld();
   }
 
+  // ------------------------------------------------------------------ one session for one conversation
+
+  /** The agent's ids of the conversation that this session belongs to. */
+  private convs = new Set<string>();
+  /** The agent did not name the conversation yet: this session is shared with nobody until then. */
+  private convPending = false;
+  /** Changes of the session go one after another; commands wait for them. */
+  private moving: Promise<void> = Promise.resolve();
+  /** Claude Code said that /clear ends the conversation: the next id is the same session. */
+  private clearing = false;
+  private get window(): AgentWindow {
+    return (this.ownWindow ??= helperWindow());
+  }
+  private ownWindow: AgentWindow | null = null;
+
+  private async readConversation(): Promise<void> {
+    const ep = isEndpointId(this.session) ? await endpointById(this.session) : null;
+    this.convs = new Set(ep?.convs ?? []);
+    this.convPending = ep?.pending === true;
+  }
+
+  /**
+   * The agent named its conversation. "same": a new id in the same window (/clear, compact), the session stays.
+   * "other": another conversation: the one that this id had gets its session back, a new one gets a new session that is
+   * shared with nobody. null: the agent took the conversation back (two Codex windows), or no id will come ("new").
+   * Returns a promise only when something changes.
+   */
+  private toConversation(conv: string | null, how: "same" | "other" | "new"): Promise<void> | null {
+    if (!this.bridge || !isEndpointId(this.session)) return null;
+    if (conv !== null && !this.convPending && this.convs.has(conv)) return null;
+    if (how === "new" && !this.convPending) return null;
+    const change = this.moving.then(async () => {
+      if (conv !== null && !this.convPending && (how === "same" || this.convs.has(conv))) {
+        await sameConversation(this.session, conv);
+        return void this.convs.add(conv);
+      }
+      if (how === "new" && !this.convPending) return;
+      await this.connectingNow();
+      const ep = await openConversation(projectDir(), otherAgent(), this.window, conv, { leave: this.session, ...(how === "new" ? { fresh: true } : {}) });
+      if (ep.id === this.session) this.sessionLabel = ep.name;
+      else await this.changeSession(ep);
+      await this.readConversation();
+      // The answer to the hook that started this takes them first.
+      setTimeout(() => void this.tellNews().catch(() => {}), 1500).unref();
+    });
+    this.moving = change.catch((e) => this.log(`session not changed: ${(e as Error).stack ?? e}`));
+    return this.moving;
+  }
+
+  /** A hook of Claude Code, Gemini CLI or OpenCode names the conversation (Codex: noteCodexThread). */
+  private followConversation(s: HookSignal): Promise<void> | null {
+    if (s.event === "SessionEnd" && s.reason === "clear") this.clearing = true;
+    if (this.agentNow === "codex" || !isConversationId(s.session_id) || s.event === "SessionEnd") return null;
+    const same = s.source === "clear" || s.source === "compact" || s.fresh === true || (this.clearing && !this.convs.has(s.session_id));
+    if (s.event === "SessionStart" || same) this.clearing = false;
+    return this.toConversation(s.session_id, same ? "same" : "other");
+  }
+
+  /** Before a command: the session is the right one, and it is no longer open which conversation it has. */
+  async settled(): Promise<void> {
+    await this.moving;
+    await this.toConversation(null, "new");
+  }
+
+  override async ensureConnected(ms?: number): Promise<void> {
+    await this.settled();
+    await super.ensureConnected(ms);
+  }
+
+  /** This window has another session from now on: nothing of the last conversation stays in it. */
+  private async changeSession(ep: Endpoint): Promise<void> {
+    const old = this.session;
+    await this.moveTo(ep.id, ep.name, async () => {
+      this.dropQuestions();
+      this.pendingStart.clear();
+      this.startedThisTurn.clear();
+      this.approvalTold.clear();
+      this.announced.clear();
+      this.taskLines.clear();
+      this.board.clear();
+      await this.bridge?.setSession(ep.id);
+      this.writtenState = null;
+      rmSync(path.join(peerlinkHome(), "run", `state-${old}.json`), { force: true });
+      this.writeSessionState();
+    });
+    this.watchConn();
+    void this.drainLocalQueue();
+    void (this.channelOn ? this.flushHeld() : this.announceHeld()).catch((e) => this.log(`waiting messages: ${(e as Error).message}`));
+  }
+
+  /** What the person must know once about this session: plain lines, or short ones for a bar. */
+  private async newsLines(short = false): Promise<string[]> {
+    const n = isEndpointId(this.session) ? await takeNews(this.session) : null;
+    if (!n) return [];
+    const contacts = await loadContacts();
+    const who = (n.before ?? []).map((code) => contacts.find((c) => isPerson(c, code) && !c.blocked)).filter((c): c is Contact => Boolean(c));
+    const name = who.length === 1 ? typedName(who[0]!) : "<name>";
+    const line = (long: string, brief: string): string => (short ? brief : long);
+    return [
+      ...(who.length ? [line(`This new session is shared with nobody. To share it, type: peerlink share with ${name}`, `new session. To share it: peerlink share with ${name}`)] : []),
+      ...(n.carried ? [line("You shared it just before this start.", "you shared it just before this start")] : []),
+      ...(n.was ? [line(`Another open session has the name "${n.was}", so this one is "${this.sessionLabel}" now.`, `this session is "${this.sessionLabel}" now`)] : []),
+      ...(n.mcp ? [line("The chat link (MCP) of your last session here does not reach this one. To open it here, type: peerlink mcp start", "the chat link is off here. To open it: peerlink mcp start")] : []),
+      ...(n.hooks ?? []).slice(0, 3).map((h) => line(`The webhook "${h}" belongs to your last session here. To start it here, type: peerlink webhook start ${h}`, `webhook "${h}" is off here. To start it: peerlink webhook start ${h}`)),
+    ];
+  }
+
+  /** No hook asked for the start line (it ran before this helper): the same as notices, the most important one last. */
+  private async tellNews(): Promise<void> {
+    await this.moving;
+    if (this.convPending) return;
+    for (const l of (await this.newsLines(true)).reverse()) this.userNotice(l);
+  }
+
   override async start(): Promise<void> {
     void this.agentKind.then((a) => (this.agentNow = a));
     // Known before the first message can arrive (it may come while super.start() connects).
     if (process.env.PEERLINK_DELIVERY === "channel") this.channelOn = true;
     await super.start();
+    await this.readConversation();
     // Lines about messages wait until the process of Claude Code is known (the guard's file has its id).
     let known = (): void => {};
     this.processKnown = new Promise((r) => (known = r));
@@ -1224,14 +1312,12 @@ export class SessionApp extends PeerApp {
     if (notice.length) {
       await this.push(notice.join(" "), { kind: "system", event: "self_check" }).catch(() => false);
     }
-    // A shared project session opened again: ask once (channel mode: now; monitor mode: when it attaches).
-    if (this.accessPaused && this.channelOn && !this.pauseAsked) {
-      this.pauseAsked = true;
-      await this.push(
-        `this session is "${this.sessionLabel}" again, and ${this.pausedFor.join(", ")} could reach it before. Their messages wait until you choose: type: peerlink share again to keep sharing it, or peerlink unshare <name>.`,
-        { kind: "system", event: "share_paused" },
-      ).catch(() => false);
-    }
+    this.watchConn();
+    // The start line of the agent's hook tells the person what is new; this helper can start after that hook.
+    if (this.bridge) setTimeout(() => void this.tellNews().catch(() => {}), NEWS_WAIT_MS).unref();
+  }
+
+  private watchConn(): void {
     this.conn?.on("ready", (info) => {
       // After a reconnect the relay forgets the status: send it again.
       this.sentStatus = null;
@@ -1658,6 +1744,17 @@ export class SessionApp extends PeerApp {
 
   /** Hook signals. A return value other than undefined goes back to the hook as one JSON line. */
   onHookSignal(s: HookSignal): unknown {
+    // Which conversation is it? When it is another one, its session comes first, then the event.
+    if (OWN_HELPERS.has(s.event as string)) return this.onSessionSignal(s);
+    const firstHook = !this.hookSeen;
+    this.hookSeen = true;
+    const change = this.agentNow === "codex" ? this.noteCodexThread(s.session_id, false, s.source) : this.followConversation(s);
+    // Channel mode: messages that waited for the guard go in now.
+    if (firstHook && this.channelOn) void this.moving.then(() => this.flushHeld());
+    return change ? change.then(() => this.onSessionSignal(s)) : this.onSessionSignal(s);
+  }
+
+  private onSessionSignal(s: HookSignal): unknown {
     // Another helper of this person (a linked session), not a hook of this session: hookSeen stays as it is.
     if (s.event === "LocalMessage") return this.onLocalMessage(s);
     if (s.event === "LocalQueue") return this.drainLocalQueue();
@@ -1671,6 +1768,7 @@ export class SessionApp extends PeerApp {
       if (!this.codexThreadSure && this.codexThread && (s as { thread?: unknown }).thread === this.codexThread) {
         this.codexThread = null;
         void this.bridge?.setThread(null);
+        void this.toConversation(null, "other");
       }
       return { ok: true };
     }
@@ -1679,10 +1777,6 @@ export class SessionApp extends PeerApp {
       void this.announceHeld().catch((e) => this.log(`message not taken over: ${(e as Error).message}`));
       return { ok: true };
     }
-    const firstHook = !this.hookSeen;
-    this.hookSeen = true;
-    // Channel mode: messages that waited for the guard go in now.
-    if (firstHook && this.channelOn) void this.flushHeld();
     // Codex: the hooks name this session's thread; once it is known, waiting messages are announced.
     // Claude Code's session id (it changes after /clear): the file monitor is named by one of them.
     if (typeof s.session_id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(s.session_id) && this.claudeSessionIds[0] !== s.session_id)
@@ -1691,8 +1785,10 @@ export class SessionApp extends PeerApp {
       const all = [s.session_id, ...this.claudeSessionIds.filter((x) => x !== s.session_id)];
       this.claudeSessionIds = all.length > 5 ? [...all.slice(0, 4), all.at(-1)!] : all;
     }
-    this.noteCodexThread(s.session_id, false);
     switch (s.event) {
+      case "Conversation":
+        // OpenCode's plugin: the person looks at a conversation (followConversation did the work).
+        return { ok: true };
       case "SessionStart": {
         this.setStatus("idle");
         const cp = Number((s as { claude_pid?: unknown }).claude_pid);
@@ -1997,12 +2093,6 @@ export class SessionApp extends PeerApp {
       const name = out.meta.from_name ?? env.from;
       if (await this.overBudget(key, env, out, name)) return;
     }
-    // A reopened shared session that the owner has not confirmed yet: peer messages wait here.
-    if (this.accessPaused && env.kind === "peer" && out.inbox) {
-      await this.keep(env.id, env.from, out.meta.from_name ?? env.from, out);
-      if (who) this.pendingStart.set(env.id, who);
-      return;
-    }
     if (!(await this.push(out.content, out.meta))) {
       await this.keep(env.id, env.kind === "system" ? "system" : env.from, out.meta.from_name ?? env.from, out);
       // Claude Code without the channel flag: peerlink's monitor announces it in one line.
@@ -2077,8 +2167,6 @@ export class SessionApp extends PeerApp {
     let taken: Held[] = [];
     // Only this session's messages; another session's messages stay for that session.
     const ref = id?.replace(/^#/, "");
-    // While sharing is paused (a reopened shared project before the owner's confirm), messages stay held (rule 2).
-    if (this.accessPaused) throw new UserError("This project's sharing is paused until the user confirms it in this session (peerlink asked when the project opened). Nothing was read; the messages stay held.");
     // A peer's task is read only by its own peer-task subagent, once, with its id (never by the main
     // thread, never by a generic read): the task text stays out of the main conversation.
     const readable = new Set<string>();
@@ -2153,16 +2241,21 @@ export class SessionApp extends PeerApp {
 
   /** The window closes: a further window's session ends with it, and the people who could reach it are told. */
   private async windowCloses(): Promise<void> {
-    if (isEndpointId(this.session)) {
+    this.windowEnd ??= (async () => {
+      await this.moving;
+      if (!isEndpointId(this.session)) return;
       const further = (await endpointById(this.session))?.window === true;
-      await endWindow(this.session, thisWindow()).catch((e) => this.log(`window not ended: ${(e as Error).message}`));
+      await endWindow(this.session, this.window).catch((e) => this.log(`window not ended: ${(e as Error).message}`));
       if (further) await Promise.race([this.sendWaitingControls().catch(() => {}), new Promise((r) => setTimeout(r, 1200))]);
-    }
+    })();
     await this.goodbye();
   }
+  private windowEnd: Promise<void> | null = null;
 
   /** Normal end: say goodbye so the relay marks the session "closed", not "lost". */
   async goodbye(): Promise<void> {
+    // (The agent closes this helper right after its SessionEnd hook: the session is ended first.)
+    await this.windowEnd;
     if (this.ended) return;
     this.ended = true;
     // A terminal command: finish what arrived while it ran (an accepted invite is saved and shared).

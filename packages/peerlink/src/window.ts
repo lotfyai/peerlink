@@ -60,7 +60,7 @@ const AGENTS: Record<string, { proc: RegExp; noScreen: (args: string) => boolean
 };
 
 /**
- * The window that started this helper, or null when it cannot be told: then the folder has one session, as before.
+ * The window that started this helper, or null when it cannot be told (session-name.ts: then the helper stands for it).
  * Codex: all its windows run in one background process, and that process does not say when a window closes.
  */
 export function thisWindow(agent = process.env.PEERLINK_AGENT?.trim().toLowerCase()): AgentWindow | null {

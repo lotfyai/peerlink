@@ -92,7 +92,9 @@ async function main() {
         ? `${forms} A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (the line shows the message; call read_held with the id after # only when the text ends with "…", or for files or a task).`
         : forms;
       const first = input.source === "startup" || input.source === undefined;
-      const message = [sharedLine, mcp && (sharedLine ? mcp : `peerlink: ${mcp}`)].filter(Boolean).join("\n") || (first ? "peerlink is on in this session. Type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link." : null);
+      // What is new: "This new session is shared with nobody", or a name that another session has now.
+      const news = (Array.isArray(reach?.news) ? reach.news : []).filter((x) => typeof x === "string").slice(0, 6).map((x) => x.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300));
+      const message = [sharedLine, mcp, ...news].filter(Boolean).map((x, i) => (i || x.startsWith("peerlink: ") ? x : `peerlink: ${x}`)).join("\n") || (first ? "peerlink is on in this session. Type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link." : null);
       out({ ...(message ? { systemMessage: message } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       return;
     }

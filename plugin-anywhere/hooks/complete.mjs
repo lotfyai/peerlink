@@ -94,7 +94,7 @@ export function namesFrom({ contacts, state, endpoints, here }) {
   // (A further window's key ends with "#<agent>#<its id>".)
   const mine = Object.entries(endpoints?.byDir ?? {})
     .map(([key, e]) => [e?.window ? key.slice(0, key.lastIndexOf("#")) : key, e])
-    .filter(([key, e]) => e && typeof e.name === "string" && !key.endsWith("#terminal"))
+    .filter(([key, e]) => e && !e.parked && typeof e.name === "string" && !key.endsWith("#terminal"))
     .map(([key, e]) => ({ ...e, agent: key.includes("#") ? key.slice(key.lastIndexOf("#") + 1) : "claude" }));
   const ends = mine;
   const me = ends.find((e) => e.id === here);

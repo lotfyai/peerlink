@@ -380,6 +380,18 @@ describe("public hooks", () => {
     conn.close();
   });
 
+  it("move_hook: the same URL, for another session of the owner", async () => {
+    const { c, conn } = await owner();
+    const path = await createHook(conn, {});
+    expect((await conn.req("move_hook", { name: "nope", session: "other" })).ok).toBe(false);
+    expect((await conn.req("move_hook", { name: "gh", session: "x-control" })).ok).toBe(false);
+    expect((await conn.req("move_hook", { name: "gh", session: "other" })).ok).toBe(true);
+    expect(((await conn.req("list_hooks")).data as { hooks: Array<{ session: string }> }).hooks[0]!.session).toBe("other");
+    expect((await ghPost(path, prPayload("NONE"))).status).toBe(200);
+    void c;
+    conn.close();
+  });
+
   it("a hook that was turned off works again after rotate_hook", async () => {
     const { c, conn } = await owner();
     const path = await createHook(conn, {});

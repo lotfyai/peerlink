@@ -23,11 +23,11 @@ async function person(label: string, display: string): Promise<Person> {
   return { home, code: initIdentity(home, relay.url, display) };
 }
 
-/** A session in a project folder: its endpoint id comes from the folder; no open access. */
-async function session(who: Person, project: string): Promise<Peer> {
+/** A session in a project folder, no open access. `again`: the same conversation, opened again. */
+async function session(who: Person, project: string, again?: Peer): Promise<Peer> {
   const dir = path.join(who.home, "projects", project);
   await fs.mkdir(dir, { recursive: true });
-  const p = await startPeer(who.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir });
+  const p = await startPeer(who.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, ...(again ? { CLAUDE_CODE_SESSION_ID: again.conv } : {}) });
   peers.push(p);
   return p;
 }
@@ -57,7 +57,7 @@ async function bar(who: Person): Promise<string> {
   const file = path.resolve(import.meta.dirname, "../../../plugin/hooks/status-line.mjs");
   const dir = path.join(who.home, "projects", "payments");
   const p = promisify(execFile)(process.execPath, [file], { env: { ...process.env, PEERLINK_HOME: who.home, NO_COLOR: "1", CLAUDE_CONFIG_DIR: who.home } });
-  p.child.stdin?.end(JSON.stringify({ cwd: dir, workspace: { project_dir: dir, current_dir: dir } }));
+  p.child.stdin?.end(JSON.stringify({ session_id: payments.conv, cwd: dir, workspace: { project_dir: dir, current_dir: dir } }));
   return (await p).stdout;
 }
 
@@ -202,7 +202,7 @@ describe("contacts vs session access", () => {
       e.unshared = { [ali.code]: Date.now() };
     });
     delete process.env.PEERLINK_HOME;
-    frontend = await session(sara, "frontend");
+    frontend = await session(sara, "frontend", frontend);
     await new Promise((r2) => setTimeout(r2, 1500));
     expect(peerEvents(frontend)).toEqual([]);
     const ms = await until(
@@ -212,11 +212,11 @@ describe("contacts vs session access", () => {
     expect(ms.data.messages[0].timeline.at(-1).note).toBe("that session is not shared with you");
   }, 60_000);
 
-  it("a closed shared session, reopened: it stays shared, says so at start, and the message that waited comes in", async () => {
+  it("the same conversation, opened again: it stays shared, says so at start, and the message that waited comes in", async () => {
     await payments.close();
     const r = await send(aliApp, "sara/payments one more thing");
     expect(r.data.status, r.text).toBe("queued");
-    payments = await session(sara, "payments");
+    payments = await session(sara, "payments", payments);
     // No pause and no question: the sharing bar and the start line say who can reach it.
     await payments.waitEvent((x) => x.content === "one more thing");
     expect(await payments.signal({ event: "SessionStart", source: "resume" })).toMatchObject({ shared_with: ["Ali"] });

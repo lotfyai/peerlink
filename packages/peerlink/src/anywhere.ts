@@ -20,7 +20,7 @@ import { unwrapPastes } from "./paste.ts";
 import { ensureHome, peerlinkHome, withLock, writeFileAtomic, oneSpelling, renameOver } from "./fsutil.ts";
 import { installCodexSkills, removeCodexSkills, syncCodexSkills } from "./codex-skills.ts";
 import { codexState } from "./codex-state.ts";
-import { endpointForDir } from "./endpoints.ts";
+import { carryToNextStart, isConversationId, sessionOf } from "./endpoints.ts";
 import { claudeBin, codexHome, packageRoot, readRecord } from "./install.ts";
 import { confirm, line, red, step, wrap } from "./ui.ts";
 import type { SessionApp } from "./session-app.ts";
@@ -317,7 +317,7 @@ export async function runForm(app: SessionApp, runCommand: RunCommand, form: { k
 }
 
 /** Run the command with a 20 s limit, and always stop the one-shot app. */
-async function runWithLimit(form: { kind: AnywhereKind; words: string }, project: { dir: string; agent: string | null } | null): Promise<string> {
+async function runWithLimit(form: { kind: AnywhereKind; words: string }, project: { dir: string; agent: string | null; conv: string | null } | null): Promise<string> {
   const held: { app: SessionApp | null } = { app: null };
   const work = (async (): Promise<string> => {
     const { terminalApp } = await import("./cli-flows.ts");
@@ -326,8 +326,12 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }, project
     process.env.PEERLINK_NO_CLIPBOARD = "1";
     held.app = await terminalApp({ offlineOk: form.kind === "status" });
     // The command belongs to this project's session: answers wait for it until peerlink loads there.
-    if (project) await held.app.actAs(project.dir, project.agent, agentPid);
-    return runForm(held.app, runCommand, form);
+    if (project) await held.app.actAs(project.dir, project.agent, agentPid, project.conv);
+    const say = await runForm(held.app, runCommand, form);
+    // The next step that peerlink names is a new conversation, or the id of this one is not known: then the next start
+    // in this folder has this session, one time. (Else the same conversation, opened again, finds it.)
+    if (project && (project.conv === null || (!project.agent && noTerminal()))) await carryToNextStart(held.app.session);
+    return say;
   })().catch(async (e: unknown) => {
     await fs.rm(lastFile(), { force: true }).catch(() => {});
     return String((e as Error)?.message ?? e);
@@ -429,14 +433,15 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   // Commands about this session itself ("share with sara", "mcp start") are done now, as this session; peerlink loads after
   // it. Only what needs the running helper (a file that waits there, its self-check) asks for the load first.
   if (form.kind === "load" && (!ready || NEEDS_HELPER.test(form.words))) return block(ready ? loadFirst(form.words, codex, input.session_id) : next);
-  const text = form.kind === "help" ? `${ANYWHERE_HELP}${codex ? "\nTo choose from a list in Codex, type: $peer" : ""}` : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null } : null);
+  const text = form.kind === "help" ? `${ANYWHERE_HELP}${codex ? "\nTo choose from a list in Codex, type: $peer" : ""}` : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null, conv: isConversationId(input.session_id) ? input.session_id : null } : null);
   await syncCodexSkills().catch(() => {});
   let said = text.replace(`\n${inWindow(PLAIN_SESSION)}`, "");
   if (codex && OPEN_QUESTION.test(said)) return block(said);
   // (The connection of this one command, not of the session.)
   if (codex && form.kind === "status") said = said.replace(/^(This session \(".*?"\)): connected\./, "$1: peerlink is not loaded in it yet.");
   // Codex has no bar for this: each answer says the state of this session.
-  const state = codex && ready && cwd ? await codexState((await endpointForDir(cwd, "codex")).id, null).catch(() => null) : null;
+  const own = codex && ready && cwd ? await sessionOf(cwd, "codex", input.session_id).catch(() => null) : null;
+  const state = own ? await codexState(own.id, null).catch(() => null) : null;
   // One next step, as the last line.
   return block([said, state, next].filter(Boolean).join("\n"));
 }

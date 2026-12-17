@@ -270,7 +270,7 @@ A chat app on your phone or in a browser can ask one coding session: "ask my cod
 
 - `peerlink mcp` shows the state and the one next step. `peerlink mcp stop` closes it at once for every chat app; `peerlink mcp stop claude` disconnects one. The next start always makes a new address, so add the new one in the chat app.
 - Each session has its own address. A stop in one session never touches another. `peerlink status`, `peerlink sessions`, the bar and the line at the start of a session show what is open.
-- When the session closes or the computer restarts, the address stays. The chat hears "the session is closed", and its messages wait (at most 7 days). A further window's address ends with its window.
+- When the session closes or the computer restarts, the address stays. The chat hears "the session is closed", and its messages wait (at most 7 days). It belongs to one conversation: a new session in the same folder does not get its messages. `peerlink mcp start` there takes the address over, and each chat app shows a number again.
 - The session answers a chat by itself, with no question to you, and it can make and change normal files in its folder when the chat asks. It runs no command for a chat. A web page or a file that the chat reads can steer the chat, so its questions are outside text, like a contact's message.
 - **Not end-to-end encrypted.** The chat server sees a message for the time of one request, then seals it for your computer. It stores only ciphertext. The company of the chat app keeps the messages as part of your chat.
 - If an answer takes longer than about 45 seconds, the chat says that the session still works on it. Ask the chat later: "is the answer there?"
@@ -463,7 +463,7 @@ peer>●<link  ● online · shared with Sara, Ali · Sara replied 2m ago
 
 peerlink adds the bar to a project's `.claude/settings.local.json` only if that file has no `statusLine` yet. Codex shows no bar: Codex reads a footer only from an MCP server in your global Codex config, and refuses it when a project config defines that server, so the per-project setup has no Codex footer. In Codex, the start line and the notices below take its place.
 
-When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. They can send messages to it. To stop: peerlink unshare <name>." Claude Code, Codex and Gemini CLI show it when the session starts; OpenCode shows it when its plugin connects, with no model turn.
+When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. They can send messages to it. To stop: peerlink unshare <name>." Claude Code, Codex and Gemini CLI show it when the session starts; OpenCode shows it when its plugin connects, with no model turn. A new session in a folder that was shared before says: "This new session is shared with nobody. To share it, type: peerlink share with sara".
 
 Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") stays in the Claude Code bar for 10 minutes. Codex and Gemini CLI have no bar: their next hook shows the notice to you once, as a line ("peerlink: Sara accepted your invite."), never to the model. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
 
@@ -475,15 +475,17 @@ In `peerlink opencode`, the session sidebar has a "peerlink tasks" section with 
 
 Your own sessions need no invite and no share, because they are all yours: type `peerlink message codex: <text>` in Claude Code, or `peerlink message claude: <text>` in Codex. With more than one open Codex session, nothing is sent, and peerlink lists them: type the name of the one that you mean. `peerlink status` shows the names. These messages stay on this computer (helper to helper, or a waiting file while the other session is closed); they never go through the peerlink server. When a message from another person started the turn, peerlink asks you before anything goes to another of your sessions, unless that session is shared with the same person.
 
-### A second window in the same folder
+### A session is one conversation
 
-The first window that you open in a folder has the folder's session: its name, and the people it is shared with, also after you close it and open it again. While it is open, each further window (Claude Code, OpenCode, Gemini CLI) is a session of its own, for example `shop-2`:
+A share belongs to the conversation where you typed it, not to the folder:
 
-- It is shared with nobody. A share in one window never opens another one.
-- The two windows can write to each other: `peerlink message shop-2: <text>`.
-- When you close it, its session ends, and the people it was shared with are told. A webhook stays, so make it in the first window.
+- **A new session is shared with nobody**, also in a folder where you shared an earlier one. The people of the earlier one see it no more, and what they wrote to it waits for it.
+- **The same conversation, opened again, has its share again**: `claude --continue`, `claude --resume`, `codex resume`, or the same session in OpenCode. `/clear` in an open window keeps the share too, and the bar shows it.
+- A chat link (`peerlink mcp`) and a webhook also belong to one conversation. The start line of a new session says how to bring them there: `peerlink mcp start`, `peerlink webhook start <name>`.
 
-`claude -p` never takes the folder's session away from a window. **Codex:** two Codex windows in one folder are still one session, because all Codex windows run in one background process that does not say when a window closes. Use two folders there.
+The newest session in a folder has the folder's name, for example `shop`. While it is open, each further window is a session of its own, for example `shop-2`. The two can write to each other: `peerlink message shop-2: <text>`. Your own messages go by the name: what one of your sessions wrote to `shop` while it was closed comes to the next session with that name.
+
+An agent that does not say at its start which conversation it opens (Codex, OpenCode, Gemini CLI) is reachable again after its first hook; in Codex this can be your first prompt. `claude -p` has a session for its one run and never takes the name of yours.
 
 ### Commands in any session ("Commands anywhere")
 

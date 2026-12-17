@@ -53,7 +53,7 @@ async function connect(p: Peer, url: string, name = "Claude"): Promise<ChatApp> 
 async function bar(project: string): Promise<string> {
   const p = promisify(execFile)(process.execPath, [path.resolve(import.meta.dirname, "../../../plugin/hooks/status-line.mjs")], { env: { ...process.env, PEERLINK_HOME: home, NO_COLOR: "1", CLAUDE_CONFIG_DIR: home } });
   const dir = path.join(home, "projects", project);
-  p.child.stdin?.end(JSON.stringify({ cwd: dir, workspace: { project_dir: dir, current_dir: dir } }));
+  p.child.stdin?.end(JSON.stringify({ session_id: shop.conv, cwd: dir, workspace: { project_dir: dir, current_dir: dir } }));
   return (await p).stdout;
 }
 
@@ -188,16 +188,35 @@ describe("start, connect, ask, answer, stop", () => {
     expect(await typed(shop, "mcp off")).toContain("is off already");
   });
 
-  it("a closed session: the message waits, and comes when the session opens again", async () => {
+  it("a closed session: the message waits, and comes when the same conversation opens again", async () => {
     const u = urlIn(await typed(shop, "mcp start"));
     const app = await connect(shop, u);
     await shop.close();
     await until(async () => (await app.tool("coding_session_state")).state === "closed");
     expect((await app.tool("ask_coding_session", { message: "are you there?" })).state).toBe("closed");
-    shop = await session("shop");
+    shop = await session("shop", { CLAUDE_CODE_SESSION_ID: shop.conv });
     const e = await shop.waitEvent((x) => x.meta.chat_app === "true");
     expect(e.content).toContain("are you there?");
     expect(await typed(shop, "mcp")).toContain("Connected: Claude.");
+  });
+
+  it("a new conversation in the folder: the chat does not reach it; mcp start there keeps the address, and the chat pairs again", async () => {
+    const u = /https?:\/\/\S+\/s\/\S+/.exec(await typed(shop, "mcp"))![0];
+    const first = shop;
+    await shop.close();
+    shop = await session("shop");
+    expect(await typed(shop, "mcp")).toContain("is off");
+    const said = await typed(shop, "mcp start");
+    expect(urlIn(said)).toBe(u);
+    expect(said).toContain("It is the address of your last session here, so Claude must connect again and show a number.");
+    await connect(shop, u, "Claude");
+    expect(await typed(shop, "mcp")).toContain("Connected: Claude.");
+    // The first conversation has none any more.
+    await shop.close();
+    const back = await session("shop", { CLAUDE_CODE_SESSION_ID: first.conv });
+    expect(await typed(back, "mcp")).toContain("is off");
+    await back.close();
+    shop = await session("shop", { CLAUDE_CODE_SESSION_ID: shop.conv });
   });
 
   it("the server and this computer agree after a connection: an address that only one of them has is closed", async () => {

@@ -284,6 +284,20 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     if (sock && !sock.destroyed) sock.write(`${JSON.stringify(m)}\n`);
   };
 
+  /** The conversations of this folder that were there before this window: one of them has its own session in peerlink. */
+  const before = ctx.session.list({ directory: dir, limit: 200, order: "desc" }).then(
+    (r) => new Set(r.data.map((x) => x.id)),
+    () => null,
+  );
+  let shown: string | null = null;
+  /** The person opened this conversation, or typed in it: peerlink's session follows it. (Not for a subagent.) */
+  const opened = async (sid: string): Promise<void> => {
+    if (sid === shown) return;
+    shown = sid;
+    const old = await before;
+    if (sid === shown) send({ event: "Conversation", session_id: sid, ...(old && !old.has(sid) ? { fresh: true } : {}) });
+  };
+
   const target = async (): Promise<string | null> => {
     if (lastSession) return lastSession;
     try {
@@ -357,6 +371,11 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     c.on("connect", () => {
       log(`attached to helper ${h.pid}`);
       c.write(`${JSON.stringify({ event: "AdapterAttach", agent: "opencode", pid: process.pid })}\n`);
+      if (shown) {
+        const again = shown;
+        shown = null;
+        void opened(again);
+      }
       // Status the helper missed while it was not attached.
       if (busy.size) send({ event: "UserPromptSubmit", exact: true, msg_ids: [] });
     });
@@ -437,6 +456,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         switch (e.type) {
           case "session.viewed":
             lastSession = sid;
+            void opened(sid);
             break;
           case "session.execution.started":
             lastSession = sid;
@@ -474,6 +494,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     known.add(e.sessionID);
     typed.add(e.sessionID);
     lastSession = e.sessionID;
+    void opened(e.sessionID);
     if (!busy.has(e.sessionID)) {
       wrote.delete(e.sessionID);
       taint.delete(e.sessionID);

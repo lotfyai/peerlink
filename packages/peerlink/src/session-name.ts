@@ -2,9 +2,9 @@
 // absolute path when another folder with the same name already uses it.
 import path from "node:path";
 import { CONTROL_SESSION, isSessionName } from "@peerlink/protocol";
-import { endpointForDir } from "./endpoints.ts";
+import { isConversationId, openConversation, otherAgent } from "./endpoints.ts";
 import { oneSpelling } from "./fsutil.ts";
-import { thisWindow } from "./window.ts";
+import { thisWindow, windowOf, type AgentWindow } from "./window.ts";
 
 export function projectDir(): string {
   // (Claude Code on Windows writes "C:/shop", Windows itself "C:\\shop".)
@@ -22,5 +22,17 @@ export async function stableSessionName(dir = projectDir()): Promise<string> {
     if (!isSessionName(env) || env === CONTROL_SESSION) throw new Error(`PEERLINK_NAME "${env}" is not valid: use 1-40 lowercase letters, digits, "-" or "_"`);
     return env;
   }
-  return (await endpointForDir(dir, undefined, thisWindow())).id;
+  return (await openConversation(dir, otherAgent(), helperWindow(), startConversation())).id;
+}
+
+/**
+ * The window of this helper. Codex runs all its windows in one process, and for another program the window cannot be
+ * told: there the helper itself stands for it (each conversation has its own helper).
+ */
+export const helperWindow = (): AgentWindow => thisWindow() ?? windowOf(process.pid);
+
+/** The conversation at the start of this helper: only Claude Code says it (the others say it with their first hook). */
+export function startConversation(): string | null {
+  const id = process.env.CLAUDE_CODE_SESSION_ID;
+  return otherAgent() === null && isConversationId(id) ? id : null;
 }

@@ -811,8 +811,8 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect([(await endpoint(sara)).shares, (await endpoint(ali)).shares]).toEqual([[], []]);
     const early = answer((await hook(sara, hookInput("peerlink message ali: too early", { session_id: "plain-2" }))).out);
     expect(early.reason).toContain("Ali has not shared a session with you yet, so nothing was sent.");
-    const load = async (h: string) => {
-      const p = await startPeer(h, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: project(h), PEERLINK_AGENT: "claude-code" });
+    const load = async (h: string, conv?: string) => {
+      const p = await startPeer(h, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: project(h), PEERLINK_AGENT: "claude-code", ...(conv ? { CLAUDE_CODE_SESSION_ID: conv } : {}) });
       peers.push(p);
       return p;
     };
@@ -829,7 +829,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     const r = await a.call("command", { args: "reply sara: hello sara" });
     expect(r.isError, r.text).toBe(false);
     expect(got.meta.from_name).toBe("Sara");
-    const s = await load(sara);
+    const s = await load(sara, "plain-2");
     await s.waitEvent((x) => x.content === "hello sara", 15_000);
   }, 120_000);
 

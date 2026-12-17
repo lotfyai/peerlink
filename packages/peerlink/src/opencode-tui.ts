@@ -212,7 +212,10 @@ export function endpointFor(endpoints: unknown, dir: string | null, real: (d: st
     const own = Object.entries(map).find(([k, e]) => e?.window === true && k.startsWith(`${d}#opencode#`) && pids.includes(e.holder?.pid as number))?.[1]?.id;
     if (typeof own === "string" && own) return own;
     for (const k of [`${d}#opencode`, d]) {
-      const id = Object.hasOwn(map, k) ? map[k]?.id : undefined;
+      const e = Object.hasOwn(map, k) ? map[k] : undefined;
+      // The conversation that had this folder last is not the one of this window: nobody reaches this one.
+      if (e?.holder && k !== d && !pids.includes(e.holder.pid as number)) return null;
+      const id = e?.id;
       if (typeof id === "string" && id) return id;
     }
   }

@@ -156,8 +156,8 @@ describe("files between contacts", () => {
     await later.close();
     await yes(aliApp, "file sara/later: notes.md");
     await new Promise((r) => setTimeout(r, 1500));
-    const back = await session(sara, "later");
-    // The reopened shared session stays shared: the file line comes in.
+    const back = await session(sara, "later", { CLAUDE_CODE_SESSION_ID: later.conv });
+    // The same conversation, opened again, stays shared: the file line comes in.
     await until(async () => peerText(back), (t) => t.includes("Ali sent notes.md"), 30_000);
     const got = await yes(back, "get notes.md");
     expect(got.data.say).toContain("Saved notes.md");

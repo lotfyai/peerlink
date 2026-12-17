@@ -543,7 +543,6 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     const names = who.map((c) => c.name).join(", ");
     return ep && who.length ? { what: `Open ${here} for ${names}? Then ${names} can send messages to it.`, shows: [app.sessionLabel, ...who.map((c) => c.name)], wish: { act: "open", who: who.map((c) => c.name) } } : null;
   }
-  if (first === "share" && /^again$/i.test(rest) && app.accessPaused) return { what: `Keep ${here} open for the people it was shared with?`, shows: [app.sessionLabel] };
   if (first === "allow") {
     const m = /^([^:\n]+?)\s+to\s+run\s*:\s*([\s\S]*)$/i.exec(rawRest);
     const c = await known(m ? m[1]!.trim() : rest);
@@ -632,11 +631,6 @@ async function share(app: SessionApp, names: string): Promise<Record<string, unk
   if (/^again$/i.test(names)) names = "";
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
   if (!names) {
-    if (app.accessPaused) {
-      await app.resumeSharing();
-      const who = contacts.filter((c) => ep.shares.includes(c.code)).map((c) => c.name);
-      return { say: `This session ("${ep.name}") stays shared with ${who.join(", ")}. Messages that waited come in now.` };
-    }
     const open = contacts.filter((c) => !ep.shares.includes(c.code));
     if (!contacts.length) return { say: "You have no contacts yet. To invite someone, type: peerlink invite" };
     if (!open.length) return { say: `This session is already shared with all your contacts: ${contacts.map((c) => c.name).join(", ")}.` };
@@ -650,7 +644,6 @@ async function share(app: SessionApp, names: string): Promise<Record<string, unk
   const shared = await app.shareWith(picked);
   // Somebody asked for access before: this is the yes.
   for (const c of picked) await closeRequest(app, c, true);
-  if (app.accessPaused) await app.resumeSharing();
   return { say: `${shared.join(", ")} can now send to this session ("${ep.name}"). To stop it, type: peerlink unshare ${short(picked[0]!)}${later(app, shared.join(", "))}` };
 }
 
@@ -749,7 +742,7 @@ async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>>
   if (own.length) lines.push("Your other sessions:", ...own.slice(0, 20).map((l) => `  ${l.name}${l.agent ? `  (${agentWord(l.agent)})` : ""}`));
   if (!lines.length) lines.push(contacts.length ? "No session is shared with you yet. To ask for one, type: peerlink ask <name> for access" : "You have no contacts yet. To invite someone, type: peerlink invite");
   else lines.push("To write to one of them, type: peerlink message");
-  const mine = (await allEndpoints()).filter((e) => e.shares.length);
+  const mine = (await allEndpoints()).filter((e) => e.shares.length && !e.parked);
   const names = new Map((await allEndpoints()).map((e) => [e.id, e.name]));
   if (mine.length) lines.push("Your sessions that you share:", ...mine.slice(0, 20).map((e) => `  ${e.name}${e.id === app.session ? " (this one)" : ""}: ${some(e.shares.map((code) => contacts.find((c) => isPerson(c, code))?.name ?? code))}`));
   const open = await openMcps();
@@ -781,9 +774,9 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   if (clock) lines.push(clock);
   if (ep) {
     const who = ep.shares.filter((code) => !blocked.some((c) => isPerson(c, code))).map(nameOf);
-    lines.push(who.length ? `Who can send to this session: ${who.join(", ")}.${app.accessPaused ? " (waiting for you: type: peerlink share again to keep it shared)" : ""}` : "Who can send to this session: nobody yet. To share it, type: peerlink share with <name>");
+    lines.push(who.length ? `Who can send to this session: ${who.join(", ")}.` : "Who can send to this session: nobody yet. To share it, type: peerlink share with <name>");
     // Started in a subfolder or a worktree: another session than the project's own one.
-    const near = who.length ? undefined : (await allEndpoints()).find((e) => e.id !== ep.id && e.dir !== ep.dir && e.shares.length && (inside(ep.dir, e.dir) || inside(e.dir, ep.dir)));
+    const near = who.length ? undefined : (await allEndpoints()).find((e) => e.id !== ep.id && e.dir !== ep.dir && e.shares.length && !e.parked && (inside(ep.dir, e.dir) || inside(e.dir, ep.dir)));
     if (near) lines.push(`Each folder is its own session: "${near.name}" (${near.dir}) is shared with ${some(near.shares.map(nameOf))}.`);
   }
   // The other ways in, beside people (an open door is never forgotten).

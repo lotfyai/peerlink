@@ -9,7 +9,7 @@ import { fromB64, toB64, toB64url, utf8, type McpPlain } from "@peerlink/protoco
 import { randomBuf, seal, secretSeal } from "@peerlink/protocol/sodium";
 import { UserError } from "./app.ts";
 import { copyToClipboard } from "./clipboard.ts";
-import { allEndpoints, isEndpointId } from "./endpoints.ts";
+import { allEndpoints, earlierHere, isEndpointId } from "./endpoints.ts";
 import { and, changeMcp, chatApp, mcpDoorOf, names, openMcps, usedMcp, type McpAsk, type McpDoor } from "./mcp-store.ts";
 import { RelayCallError } from "./relay-client.ts";
 import type { SessionApp } from "./session-app.ts";
@@ -91,7 +91,15 @@ async function start(app: SessionApp): Promise<Record<string, unknown>> {
   if (!app.seesPrompts()) throw new UserError("This agent does not tell peerlink what you type, so peerlink cannot be sure who answers a chat app. Open the MCP in a Claude Code, Codex, OpenCode or Gemini CLI session. Nothing was opened.");
   const old = await mcpDoorOf(app.session);
   if (old) return { say: `The MCP of this session is open already: ${old.url}\nFor a new address, type: peerlink mcp stop and then: peerlink mcp start` };
-  const id = toB64url(randomBuf(16));
+  // The address of the last conversation in this folder moves here, with no app in it: each app shows its number again.
+  const doors = new Map((await openMcps()).map((x) => [x.session, x.apps]));
+  const from = (await earlierHere(app.session)).find((e) => doors.has(e.id));
+  const last = from ? /\/s\/([A-Za-z0-9_-]{16,64})$/.exec((await mcpDoorOf(from.id))?.url ?? "")?.[1] : undefined;
+  const id = last ?? toB64url(randomBuf(16));
+  if (from && last) {
+    await request(app, "mcp_close", { session: from.id });
+    await changeMcp((f) => void delete f.doors[from.id]);
+  }
   const save = (url: string) => changeMcp((f) => void (f.doors[app.session] = { url, at: Date.now(), apps: {} }));
   const undo = () => changeMcp((f) => void delete f.doors[app.session]);
   let chat: string | undefined;
@@ -114,15 +122,17 @@ async function start(app: SessionApp): Promise<Record<string, unknown>> {
   const url = `${chat}/s/${id}`;
   await save(url);
   const copied = await copyToClipboard(url);
-  const window = (await allEndpoints()).find((e) => e.id === app.session)?.window === true;
+  const me = (await allEndpoints()).find((e) => e.id === app.session);
+  const window = me?.window === true && !me.convs?.length;
   return {
     say: [
       `The MCP of this session ("${app.sessionLabel}") is open. Its address${copied ? " (copied)" : ""}:`,
       url,
+      ...(last ? [`It is the address of your last session here${doors.get(from!.id)!.length ? `, so ${and(doors.get(from!.id)!)} must connect again and show a number` : ""}.`] : []),
       "1. Add the address in the chat app. In Claude: Settings > Connectors > Add custom connector. In another chat app: the place for connectors or MCP servers.",
       "2. The chat app opens a page with a number. Type that number here: peerlink mcp <number>",
       NO_ENCRYPTION,
-      window ? "This is a further window in this folder: its MCP ends when you close the window." : "It stays open when this session closes: messages then wait until you open it again.",
+      window ? "This is a further window in this folder: its MCP ends when you close the window." : "It stays open when this session closes: messages then wait until you open this conversation again.",
       "To close it, type: peerlink mcp stop (the next start makes a new address)",
     ].join("\n"),
   };

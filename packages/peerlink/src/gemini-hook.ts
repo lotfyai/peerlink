@@ -273,7 +273,7 @@ async function main(): Promise<void> {
   if (!h) return;
 
   const pullInto = async (hookEventName: string, then: string, userTyped: boolean) => {
-    const r = await request(h, { event: "Pull", then, user_typed: userTyped, ...(userTyped ? { said: typeof input.prompt === "string" && input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true } : {}), ...(typeof input.source === "string" ? { source: input.source } : {}) });
+    const r = await request(h, { event: "Pull", then, ...(typeof input.session_id === "string" ? { session_id: input.session_id } : {}), user_typed: userTyped, ...(userTyped ? { said: typeof input.prompt === "string" && input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true } : {}), ...(typeof input.source === "string" ? { source: input.source } : {}) });
     const events = (r?.events as Array<{ text: string; kind: string; from: string; code?: string | null; hook?: string | null; task?: boolean; allow?: string[] }>) ?? [];
     // Notices for the person ("Sara accepted your invite"): shown to the user, never to the model.
     const notices = ((r?.notices as unknown[]) ?? []).filter((x): x is string => typeof x === "string").map((x) => (/^peerlink: /.test(x) ? x.slice(0, 600) : `peerlink: ${x.slice(0, 200)}.`));
