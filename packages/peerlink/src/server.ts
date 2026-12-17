@@ -478,11 +478,11 @@ export function createServer(getApp: () => SessionApp): McpServer {
     "create_hook",
     {
       description:
-        `Create a public event URL bound to this session (default) for GitHub, Stripe or any system. Ask the user ONE question first: what to do when an event arrives (GitHub default: "${DEFAULT_GITHUB_INSTRUCTION}"), and which exact commands may run without a question in those turns (allowed_commands, for example npm test; none by default); if check_github found a repository, ask in the same question whether to set up the webhook automatically (github_setup). Signed providers get a generated signing secret. hmac-sha256 senders sign "<timestamp>.<body>" and send the timestamp in X-Timestamp.`,
+        `Create a public event URL bound to this session (default) for GitHub, Stripe, GitLab, Slack, Linear or any system. Ask the user ONE question first: what to do when an event arrives (GitHub default: "${DEFAULT_GITHUB_INSTRUCTION}"), and which exact commands may run without a question in those turns (allowed_commands, for example npm test; none by default); if check_github found a repository, ask in the same question whether to set up the webhook automatically (github_setup). Signed providers get a generated signing secret; Slack and Linear make their own: ask the user for it (signing_secret). hmac-sha256 senders sign "<timestamp>.<body>" and send the timestamp in X-Timestamp.`,
       inputSchema: {
         name: z.string().min(1).max(40),
         instruction: z.string().max(2000).optional(),
-        provider: z.enum(["github", "stripe", "hmac-sha256", "none"]).optional(),
+        provider: z.enum(["github", "stripe", "gitlab", "slack", "linear", "hmac-sha256", "none"]).optional(),
         signing_secret: z.string().min(16).max(200).optional(),
         session: z.string().max(40).optional(),
         allow_text: z.boolean().optional().describe("Include titles, bodies and comments (only from people with write access). Default false."),
@@ -517,7 +517,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
 
   mcp.registerTool(
     "rotate_hook",
-    { description: "Give an event URL a new secret path. The old URL keeps working for 24 hours.", inputSchema: { name: z.string().min(1).max(40) } },
+    { description: "Give an event URL a new secret path. The old URL keeps working for 24 hours. A second change in that time ends the older URL at once.", inputSchema: { name: z.string().min(1).max(40) } },
     wrap((a: { name: string }) => (app().assertUserTurn("rotate_hook"), app().markExposed(), rotateHook(app(), a.name))),
   );
 

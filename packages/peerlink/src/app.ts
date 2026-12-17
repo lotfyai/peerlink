@@ -930,6 +930,17 @@ export class PeerApp {
       if (!HOOK_NAME.test(name)) return false;
       return { text: `The event URL "${name}" was turned off: it received too many events. Ask me for a new event URL to turn it on again.`, meta: { hook_name: name } };
     }
+    if (s.event === "hook_refused") {
+      const name = String(s.data?.hook_name ?? "");
+      if (!HOOK_NAME.test(name)) return false;
+      const why =
+        ({
+          no_signature: "it has no signature. Set the signing secret at the sender.",
+          no_timestamp: 'it has no timestamp. The sender must send the Unix time in a header (X-Timestamp) and sign "<timestamp>.<body>".',
+          old_timestamp: "its timestamp is more than 5 minutes off. Check the clock of the sender.",
+        } as Record<string, string>)[String(s.data?.reason)] ?? "its signature is not correct. The sender probably has another signing secret than peerlink: set it again there.";
+      return { text: `The webhook "${name}" refused an event: ${why} Until this is fixed, its events do not arrive.`, meta: { hook_name: name } };
+    }
     if (s.event === "usage_alert") {
       const pct = Math.round(Number(s.data?.percent));
       const metric = ({ worker_requests: "worker requests", durable_object_requests: "Durable Object requests", rows_written: "rows written" } as Record<string, string>)[String(s.data?.metric)];

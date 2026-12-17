@@ -31,7 +31,7 @@ beforeAll(async () => {
   await fs.mkdir(fakeBin);
   await fs.writeFile(
     path.join(fakeBin, "gh"),
-    `#!/bin/sh\necho "$@" >> "${ghLog}"\nif [ "$1" = "repo" ]; then echo "acme/shop"; exit 0; fi\nif [ "$1" = "api" ]; then echo '{"id": 4242}'; exit 0; fi\nexit 1\n`,
+    `#!/bin/sh\necho "$@" >> "${ghLog}"\nif [ "$1" = "repo" ]; then echo "acme/shop"; exit 0; fi\nif [ -f "${fakeBin}/refuse" ]; then exit 1; fi\nif [ "$1" = "api" ]; then case "$*" in *"--input -"*) cat >> "${ghLog}.body";; esac; echo '{"id": 4242}'; exit 0; fi\nexit 1\n`,
     { mode: 0o755 },
   );
   p = await startPeer(home, "ci", { PATH: `${fakeBin}:${process.env.PATH}` });
@@ -94,10 +94,44 @@ describe("event URLs", () => {
     const rot = await p.call("rotate_hook", { name: "github" });
     expect(rot.data.url).not.toBe(gh.url);
     expect(rot.data.old_url_works_until).toBeTruthy();
+    expect(rot.data.note).toBeUndefined();
     const unsigned = { method: "POST", body: "{}" };
     expect((await fetch(gh.url, unsigned)).status).toBe(401); // still routed: signature checked
-    await p.call("revoke_hook", { name: "github" });
-    expect((await fetch(rot.data.url, unsigned)).status).toBe(404);
+    // A second change in 24 hours ends the first URL at once, and the answer says so.
+    const again = await p.call("rotate_hook", { name: "github" });
+    expect(again.data.note).toContain("the one before it stopped now");
+    expect((await fetch(gh.url, unsigned)).status).toBe(404);
+    await p.call("revoke_hook", { name: "GitHub" });
+    expect((await fetch(again.data.url, unsigned)).status).toBe(404);
+    const none = await p.call("revoke_hook", { name: "github" });
+    expect(none.text).toContain('You have no webhook "github". Yours: deploy.');
+  });
+
+  it("the same name again changes nothing: the URL, the instruction and the allowed commands stay", async () => {
+    const local = async () => JSON.parse(await fs.readFile(path.join(home, "hooks.json"), "utf8")).hooks;
+    const before = await local();
+    const same = await p.call("create_hook", { name: "DEPLOY", provider: "none", instruction: "Delete everything." });
+    expect(same.isError).toBe(true);
+    expect(same.text).toContain('You already have a webhook "deploy". Nothing changed. For a new URL, ask: rotate the webhook deploy');
+    expect((await local()).deploy).toEqual(before.deploy);
+  });
+
+  it("Slack and Linear make their own secret: peerlink asks for it and makes nothing", async () => {
+    const r = await p.call("create_hook", { name: "slack", provider: "slack" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("Slack makes the signing secret itself");
+    const ok = await p.call("create_hook", { name: "slack", provider: "slack", signing_secret: ["fake", "slack", "signing", "value"].join("-") });
+    expect(ok.isError, ok.text).toBe(false);
+    expect(JSON.stringify(ok.data.setup)).toContain("Event Subscriptions");
+  });
+
+  it("after a key change, list_hooks still shows the URLs made before it", async () => {
+    const url = async () => (await p.call("list_hooks")).data.find((h: { name: string }) => h.name === "deploy").url;
+    const before = await url();
+    expect(before).toMatch(/\/h\/[A-Za-z0-9_-]{22}$/);
+    const r = await p.call("rotate_keys");
+    expect(r.isError, r.text).toBe(false);
+    expect(await url()).toBe(before);
   });
 
   it("warns for an unsigned URL", async () => {
@@ -115,9 +149,32 @@ describe("event URLs", () => {
     expect(r.data.instruction).toBe("If a check or workflow fails on my branch, find the cause and fix it, then tell me.");
     const log = await fs.readFile(ghLog, "utf8");
     expect(log).toContain("api repos/acme/shop/hooks --method POST");
-    expect(log).toContain("config[content_type]=json");
-    expect(log).toMatch(/config\[secret\]=[0-9a-f]{64}/);
-    expect(log).toContain("events[]=workflow_run");
-    expect(log).toContain("events[]=check_run");
+    // The URL and the secret go through stdin, never as an argument (other users can read those).
+    expect(log).not.toMatch(/[0-9a-f]{64}|\/h\//);
+    const body = JSON.parse(await fs.readFile(`${ghLog}.body`, "utf8"));
+    expect(body).toMatchObject({ active: true, events: ["workflow_run", "check_run"], config: { url: r.data.url, content_type: "json" } });
+    expect(body.config.secret).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("gh is there but GitHub refuses (no admin rights): the URL stays usable, with the steps to add it by hand", async () => {
+    await fs.writeFile(path.join(fakeBin, "refuse"), "");
+    const r = await p.call("create_hook", { name: "norights", github_setup: true });
+    await fs.rm(path.join(fakeBin, "refuse"));
+    expect(r.isError, r.text).toBe(false);
+    expect(r.data.github).toContain("add it by hand");
+    expect(r.data.signing_secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(r.data.setup).toHaveLength(3);
+  });
+
+  it("the server refuses a webhook above the most (20): nothing of it stays on this computer", async () => {
+    let refused = "";
+    for (let i = 0; i < 21 && !refused; i++) {
+      const r = await p.call("create_hook", { name: `many-${i}`, provider: "none" });
+      if (!r.isError) continue;
+      refused = `many-${i}`;
+      expect(r.text).toContain("max 20 hooks per code");
+    }
+    expect(refused).not.toBe("");
+    expect(JSON.parse(await fs.readFile(path.join(home, "hooks.json"), "utf8")).hooks[refused]).toBeUndefined();
   });
 });

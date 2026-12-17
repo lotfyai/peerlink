@@ -118,7 +118,8 @@ describe("two people, two sessions", () => {
   it("pushes a message into the idle session as a channel event", async () => {
     const r = await alice.send("bob", "Schema migration finished");
     expect(r.data.status).toBe("delivered");
-    expect(r.data.session).toBe("work");
+    // The relay does not say which session took it: sessions are private.
+    expect(r.data.session).toBeNull();
     const e = await bob.waitEvent((x) => x.meta.kind === "peer");
     expect(e.content).toBe("Schema migration finished");
     // Every message carries the sender's name, code and session, so conversations never mix up.

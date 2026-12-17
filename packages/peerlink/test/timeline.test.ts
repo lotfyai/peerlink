@@ -148,7 +148,10 @@ describe("message timeline", () => {
     const me = await person("me5", "Me", "me-app");
     const bob = await person("bob5", "Bob", "bob-api");
     await connect(me, bob, "Bob");
-    expect((await bob.p.call("set_status_sharing", { mode: "invisible" })).data.share_status).toBe("invisible");
+    // Turned on in another of Bob's sessions: it counts here at once.
+    const other = await startPeer(bob.home, "bob-web");
+    expect((await other.call("set_status_sharing", { mode: "invisible" })).data.share_status).toBe("invisible");
+    await other.close();
     await hook(bob.home, "UserPromptSubmit", { prompt: "busy with my own work" });
     const s = await me.p.send("Bob", "are you there?");
     const e = await bob.p.waitEvent((x) => x.content === "are you there?");

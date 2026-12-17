@@ -121,8 +121,6 @@ export class SessionApp extends PeerApp {
   private startedThisTurn = new Map<string, Origin>();
   /** Messages whose "waiting for approval" receipt was sent in this turn. */
   private approvalTold = new Set<string>();
-  /** "invisible": only "delivered" receipts go out (no queued, started, done or waiting). */
-  private invisible = false;
   /** Receipts go out one after another, in the order things happened. */
   private receiptChain: Promise<void> = Promise.resolve();
   ended = false;
@@ -735,7 +733,6 @@ export class SessionApp extends PeerApp {
     if (notice.length) {
       await this.push(notice.join(" "), { kind: "system", event: "self_check" }).catch(() => false);
     }
-    this.invisible = (await loadState()).share_status === "invisible";
     // A shared project session opened again: ask once (channel mode: now; monitor mode: when it attaches).
     if (this.accessPaused && this.channelOn && !this.pauseAsked) {
       this.pauseAsked = true;
@@ -749,7 +746,6 @@ export class SessionApp extends PeerApp {
       this.sentStatus = null;
       this.flushStatus();
       if (info.share_status) {
-        this.invisible = info.share_status === "invisible";
         void updateState((s) => {
           s.share_status = info.share_status!;
         });
@@ -1235,9 +1231,10 @@ export class SessionApp extends PeerApp {
         .catch((e) => this.log(`receipt "${state}" for ${id} not saved: ${(e as Error).message}`));
       return;
     }
-    if (this.invisible && state !== "delivered") return;
     this.receiptChain = this.receiptChain
       .then(async () => {
+        // Read now: any of my sessions can turn invisible mode on or off.
+        if (state !== "delivered" && (await loadState()).share_status === "invisible") return;
         const c = await this.contactOf(to.from, to.session);
         if (!c || c.blocked || c.key_mismatch || c.key_confirm) return;
         const session = to.session && isSessionTarget(to.session) ? to.session : null;
@@ -1545,9 +1542,8 @@ export class SessionApp extends PeerApp {
   async setStatusSharing(mode: "contacts" | "invisible" | "off"): Promise<unknown> {
     this.assertUserTurn("changing who sees your status");
     const r = (await this.requireConn().request("set_status_sharing", { mode: mode === "off" ? "invisible" : mode })) as { share_status: string };
-    this.invisible = r.share_status === "invisible";
     await updateState((s) => {
-      s.share_status = this.invisible ? "invisible" : "contacts";
+      s.share_status = r.share_status === "invisible" ? "invisible" : "contacts";
     });
     return {
       ...r,
