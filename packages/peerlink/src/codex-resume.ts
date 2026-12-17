@@ -5,6 +5,10 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolResultSchema, type JSONRPCMessage, type RequestId } from "@modelcontextprotocol/sdk/types.js";
 import { callElsewhere, conversationOf } from "./codex-sleeper.ts";
+import { allEndpoints } from "./endpoints.ts";
+import { homeFile, readJson } from "./fsutil.ts";
+import { mcpDoorOf } from "./mcp-store.ts";
+import { loadContacts } from "./store.ts";
 
 /**
  * Codex, a helper for one window. Codex started this server while it slept, and got its answer to "initialize". The real server hears the same hello again,
@@ -60,4 +64,14 @@ export function callsFromOtherWindow(server: () => McpServer): (call: unknown) =
     const { progressToken: _p, ...meta } = _meta ?? {};
     return (await (client ??= open())).request({ method: "tools/call", params: { name, arguments: args ?? {}, _meta: meta } }, CallToolResultSchema, { timeout: 600_000 });
   };
+}
+
+/** Can somebody reach this Codex conversation, because the person opened it before (a share, its chat link, a webhook)? */
+export async function reachable(conv: string): Promise<boolean> {
+  const e = (await allEndpoints()).find((x) => x.agent === "codex" && x.convs?.includes(conv));
+  if (!e) return false;
+  const blocked = new Set((await loadContacts()).filter((c) => c.blocked).map((c) => c.code));
+  if (e.shares.some((code) => !blocked.has(code)) || (await mcpDoorOf(e.id))) return true;
+  const hooks = (await readJson<{ hooks?: Record<string, { session?: unknown }> }>(homeFile("hooks.json")))?.hooks ?? {};
+  return Object.values(hooks).some((h) => h.session === e.id);
 }

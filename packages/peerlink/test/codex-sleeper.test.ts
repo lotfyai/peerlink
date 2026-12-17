@@ -248,43 +248,83 @@ it("two windows of one Codex process in one folder: each is its own session, and
     expect(await nameIn(w, t), t).toBe(name);
 }, 60_000);
 
-it("a new conversation sleeps, also in a folder that was shared; one that was shared wakes when it opens again, and says so", async () => {
+/** Share the session of a conversation, as "peerlink share" does in the file. */
+const shareOf = async (thread: string, codes: string[]) => {
+  const file = path.join(home, "endpoints.json");
+  const f = JSON.parse(await fs.readFile(file, "utf8")) as { byDir: Record<string, { shares: string[]; convs?: string[] }> };
+  Object.values(f.byDir).find((e) => e.convs?.includes(thread))!.shares = codes;
+  await fs.writeFile(file, JSON.stringify(f));
+};
+const endpointOf = async (thread: string) =>
+  Object.values((JSON.parse(await fs.readFile(path.join(home, "endpoints.json"), "utf8")) as { byDir: Record<string, { name: string; shares: string[]; parked?: number; convs?: string[] }> }).byDir).find((e) => e.convs?.includes(thread));
+const asleep = () => wait("its file", async () => (await names(/^z-\d+$/)).length === 1);
+
+it("access belongs to one conversation: a new one sleeps and nobody can reach it, the shared one wakes when it opens again, also after another had the folder", async () => {
   const dir = await folder("shared");
-  const shared = path.join(home, "codex-shared");
-  await fs.mkdir(shared, { recursive: true });
-  await fs.writeFile(path.join(shared, "th-old"), "");
   const start = (c: Codex, source: string) => c.hook(["signal.mjs", "SessionStart"], { hook_event_name: "SessionStart", source });
-  const fresh = new Codex("th-new", dir);
+  const old = new Codex("01a2837a-2bfe-7ea3-8526-00000000000a", dir);
+  await old.hello();
+  await asleep();
+  expect(old.wake()).toBe(true);
+  await shareOf(old.thread, ["pl-AAAA-AAAA"]);
+  await old.hook(["signal.mjs", "SessionEnd"], { hook_event_name: "SessionEnd", reason: "other" });
+  await old.close();
+  // A new conversation in the same folder: nothing runs, and the file does not know it.
+  const fresh = new Codex("01a2837a-2bfe-7ea3-8526-00000000000b", dir);
   await fresh.hello();
-  await wait("its file", async () => (await names(/^z-\d+$/)).length === 1);
+  await asleep();
   expect(await start(fresh, "startup")).toBeNull();
   expect(await names(/^[ht]-/)).toEqual([]);
+  expect(await endpointOf(fresh.thread)).toBeUndefined();
+  // Its own command wakes it: a session of its own, shared with nobody; the shared one is parked.
+  expect(fresh.wake()).toBe(true);
+  expect(await endpointOf(fresh.thread)).toMatchObject({ name: "shared-codex", shares: [] });
+  expect((await endpointOf(old.thread))?.parked).toBeGreaterThan(0);
+  await fresh.hook(["signal.mjs", "SessionEnd"], { hook_event_name: "SessionEnd", reason: "other" });
   await fresh.close();
-  const again = new Codex("th-old", dir);
+  // The shared one again (chosen from Codex's list: only its first hook says which one it is).
+  const again = new Codex(old.thread, dir);
   await again.hello();
-  await wait("its file", async () => (await names(/^z-\d+$/)).length === 1);
-  expect((await start(again, "resume"))?.hookSpecificOutput.additionalContext).toMatch(/^peerlink is on/);
-  expect(JSON.parse(await fs.readFile(run(`h-${again.p.pid}.json`), "utf8"))).toMatchObject({ thread: "th-old", own: true });
-}, 60_000);
+  await asleep();
+  expect((await start(again, "resume"))?.systemMessage).toMatch(/this session is shared with pl-AAAA-AAAA/);
+  expect(JSON.parse(await fs.readFile(run(`h-${again.p.pid}.json`), "utf8"))).toMatchObject({ thread: old.thread, own: true });
+  const ep = await endpointOf(old.thread);
+  expect([ep?.name, ep?.shares, ep?.parked]).toEqual(["shared-codex", ["pl-AAAA-AAAA"], undefined]);
+  await again.hook(["signal.mjs", "SessionEnd"], { hook_event_name: "SessionEnd", reason: "other" });
+  await again.close();
+  // Not shared any more: it sleeps again.
+  await shareOf(old.thread, []);
+  const last = new Codex(old.thread, dir);
+  await last.hello();
+  await asleep();
+  expect(await start(last, "resume")).toBeNull();
+  expect(await names(/^[ht]-/)).toEqual([]);
+}, 90_000);
 
-it("codex resume <a shared conversation>: awake before the first prompt; another conversation on the command line is not", async () => {
+it("codex resume <a shared conversation>: awake before the first prompt; not for another one, nor for an id in the prompt after it", async () => {
   const dir = await folder("resume");
-  await fs.mkdir(path.join(home, "codex-shared"), { recursive: true });
-  await fs.writeFile(path.join(home, "codex-shared", "th-resume"), "");
+  const id = "01a2837a-2bfe-7ea3-8526-0000000000aa";
+  const first = new Codex(id, dir);
+  await first.hello();
+  await asleep();
+  expect(first.wake()).toBe(true);
+  await shareOf(id, ["pl-AAAA-AAAA"]);
+  await first.close();
   // A stand-in for the Codex process: its command line names the conversation, and it starts the server.
   const codex = path.join(home, "stand-in");
   await fs.writeFile(codex, `#!/bin/sh\n"${path.join(home, "bin", "peerlink-hook")}" --user --serve\nexit 0\n`, { mode: 0o755 });
-  const start = (id: string) => spawn(codex, ["--no-daemon", "resume", id], { cwd: dir, env: { ...process.env, PEERLINK_AGENT: "codex", PEERLINK_DELIVERY: "", PEERLINK_CODEX_BIN: path.join(home, "codex") } });
-  const a = start("th-resume-2");
-  await wait("it sleeps", async () => (await names(/^z-\d+$/)).length === 1);
+  const start = (...words: string[]) => spawn(codex, ["--no-daemon", "resume", ...words], { cwd: dir, env: { ...process.env, PEERLINK_AGENT: "codex", PEERLINK_DELIVERY: "", PEERLINK_CODEX_BIN: path.join(home, "codex") } });
+  const a = start("01a2837a-2bfe-7ea3-8526-0000000000bb", `look at ${id}`);
+  await asleep();
   a.stdin.end();
   await new Promise((r) => a.once("exit", r));
-  const b = start("th-resume");
+  const b = start("--model", "x", id);
   await wait("awake", async () => (await names(/^h-\d+\.json$/)).length === 1);
-  expect(JSON.parse(await fs.readFile(run((await names(/^h-\d+\.json$/))[0]!), "utf8"))).toMatchObject({ thread: "th-resume", own: true });
+  expect(JSON.parse(await fs.readFile(run((await names(/^h-\d+\.json$/))[0]!), "utf8"))).toMatchObject({ thread: id, own: true });
+  expect((await endpointOf(id))?.shares).toEqual(["pl-AAAA-AAAA"]);
   b.stdin.end();
   await new Promise((r) => b.once("exit", r));
-}, 40_000);
+}, 60_000);
 
 it("a window that closes while its helper starts leaves no process", async () => {
   const c = new Codex("th-quick", await folder("quick"));

@@ -54,8 +54,6 @@ export const CODEX_TOOLS = [
 ] as const;
 
 export const toolsFile = (): string => homeFile("codex-tools.json");
-/** <home>/codex-shared/<thread>: somebody can reach this conversation, because the person opened it before. */
-export const sharedDir = (): string => homeFile("codex-shared");
 export const runFile = (name: string): string => path.join(homeFile("run"), name);
 
 /** Setup: the tool list, in one line (the loop sends the file as it is). */
@@ -70,6 +68,8 @@ export const writeToolsFile = (): Promise<void> => writeFileAtomic(toolsFile(), 
 export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
   shift
   h=\${f%/*}
+  # Has peerlink a session for this conversation? (endpoints.json lists the conversations of each session.)
+  known() { grep -qF "\\"$1\\"" "$h/endpoints.json" 2>/dev/null; }
   if [ "$1" != "--serve" ]; then
     input=$(cat)
     id=\${input#*'"session_id":'}
@@ -79,7 +79,7 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
     id=\${id%%'"'*}
     case $id in *[!A-Za-z0-9_-]*) id= ;; esac
     # A conversation that the person shared before is open again: its helper wakes.
-    if [ "$2" = SessionStart ] && [ -n "$id" ] && [ ! -e "$h/run/t-$id" ] && [ -e "$h/codex-shared/$id" ] && [ -f "$app/dist/cli.js" ]; then
+    if [ "$2" = SessionStart ] && [ -n "$id" ] && [ ! -e "$h/run/t-$id" ] && known "$id" && [ -f "$app/dist/cli.js" ]; then
       "$node" "$app/dist/cli.js" codex-wake "$id" --codex </dev/null >/dev/null 2>&1
     fi
     on=
@@ -100,21 +100,21 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
     IFS= read -r tools < "$h/codex-tools.json" || [ -n "$tools" ] || tools='[]'
     z=$h/run/z-$$
     init= l= busy= wake=
-    # "codex resume <conversation>", and the person shared that conversation before: its helper is awake from the start.
-    # (Codex runs no hook before the first prompt, and nobody could reach the session until then.)
-    args=
-    for x in "$h"/codex-shared/*; do
-      [ -e "$x" ] || break
-      id=\${x##*/}
-      [ -n "$args" ] || args=$(ps -ww -o args= -p "$PPID" 2>/dev/null)
-      case " $args " in *" resume $id "* | *" resume "*" $id "*)
-        [ ! -e "$h/run/t-$id" ] && "$node" "$app/dist/cli.js" codex-wake --trusted </dev/null >/dev/null 2>&1 || break
-        echo "$id" > "$h/run/w-$$"
-        echo $$ > "$h/run/t-$id"
-        : > "$h/run/i-$$"
-        exec "$node" "$app/dist/cli.js" serve ;;
-      esac
+    # "codex resume <conversation>": can somebody reach that conversation, because the person shared it before? Then its
+    # helper is awake from the start. (Codex runs no hook before the first prompt, so nobody could reach it until then.)
+    args=$(ps -ww -o args= -p "$PPID" 2>/dev/null)
+    case $args in *" resume "*) ;; *) args= ;; esac
+    set -f
+    for id in \${args#*" resume "}; do
+      # (The first id after the word: what follows can be a prompt with other ids in it.)
+      case $id in *[!A-Za-z0-9-]*) continue ;; ????????-????-????-????-????????????) ;; *) continue ;; esac
+      known "$id" && [ ! -e "$h/run/t-$id" ] && "$node" "$app/dist/cli.js" codex-wake "$id" --only-ask --codex </dev/null >/dev/null 2>&1 || break
+      echo "$id" > "$h/run/w-$$"
+      echo $$ > "$h/run/t-$id"
+      : > "$h/run/i-$$"
+      exec "$node" "$app/dist/cli.js" serve
     done
+    set +f
     # It wakes: what Codex said already goes on in a file, and this process becomes the helper.
     go() {
       rm -f "$z"
@@ -178,9 +178,17 @@ export const USER_SHIM_JS = `if (args[0] === "--user") {
       /* any awake helper counts */
     }
     const { spawnSync } = await import("node:child_process");
+    // Has peerlink a session for this conversation? (endpoints.json lists the conversations of each session.)
+    const known = (x) => {
+      try {
+        return readFileSync(path.join(home, "endpoints.json"), "utf8").includes(JSON.stringify(x));
+      } catch {
+        return false;
+      }
+    };
     const mark = path.join(home, "run", "t-" + id);
     // A conversation that the person shared before is open again: its helper wakes.
-    if (args[1] === "SessionStart" && id && !existsSync(mark) && existsSync(path.join(home, "codex-shared", id)) && existsSync(cli))
+    if (args[1] === "SessionStart" && id && !existsSync(mark) && known(id) && existsSync(cli))
       spawnSync(process.execPath, [cli, "codex-wake", id, "--codex"], { stdio: "ignore", windowsHide: true });
     let on = id !== "" && existsSync(mark);
     if (!id)
@@ -203,6 +211,10 @@ export const USER_SHIM_JS = `if (args[0] === "--user") {
 
 // ------------------------------------------------------------------ the helper, after it woke
 
+let wokenBy: string | null = null;
+/** The conversation that woke this helper: it has this conversation's session from its first moment. */
+export const wokenConversation = (): string | null => wokenBy;
+
 /** What the loop left for the helper that it became (read once). null: this helper was not asleep. */
 export function takeWake(): { thread: string | null; lines: string[] } | null {
   if (!codexOwnWindow()) return null;
@@ -217,6 +229,7 @@ export function takeWake(): { thread: string | null; lines: string[] } | null {
   };
   const said = take(runFile(`i-${process.pid}`));
   const thread = take(runFile(`w-${process.pid}`))?.trim() || null;
+  wokenBy = said === null ? null : thread;
   return said === null ? null : { thread, lines: said.split("\n").filter(Boolean) };
 }
 

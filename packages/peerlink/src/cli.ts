@@ -6,7 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { mailCodeOf } from "@peerlink/protocol";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgent, type AgentKind } from "./adapters.ts";
-import { ResumedTransport, callsFromOtherWindow } from "./codex-resume.ts";
+import { ResumedTransport, callsFromOtherWindow, reachable } from "./codex-resume.ts";
 import { codexOwnWindow, takeWake, wakeCodex } from "./codex-sleeper.ts";
 import { hooksTrusted } from "./codex-user.ts";
 import { SessionApp } from "./session-app.ts";
@@ -347,7 +347,7 @@ async function main(): Promise<void> {
       return statusLine();
     case "codex-wake":
       // A Codex conversation that the person shared before is open again (the shim in codex-sleeper.ts).
-      process.exitCode = (await hooksTrusted()) && (rest[0] === "--trusted" || (await wakeCodex(rest[0] ?? "", process.cwd()))) ? 0 : 1;
+      process.exitCode = (await reachable(rest[0] ?? "")) && (await hooksTrusted()) && (rest.includes("--only-ask") || (await wakeCodex(rest[0]!, process.cwd()))) ? 0 : 1;
       return;
     case "backup":
       return cmdBackup(rest);
