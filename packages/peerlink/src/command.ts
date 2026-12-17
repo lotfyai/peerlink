@@ -629,7 +629,7 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
         ? "You can send to: no sessions yet. To ask a contact, type: peerlink ask <name> for access"
         : "Contacts: none yet. To invite someone, type: peerlink invite <name>",
   );
-  const links = await app.localLinks();
+  const links = await app.otherSessions();
   if (links.length) lines.push(`Your other sessions: ${links.map((l) => (l.agent ? `${l.name} (${agentWord(l.agent)})` : l.name)).join(", ")}. To send one a message, type: peerlink message <name>: <text>`);
   const pending = (st.requests_in ?? []).filter((r) => r.state === "pending");
   if (pending.length) lines.push(`Access requests: ${pending.map((r) => nameOf(r.from)).join(", ")}. To answer, type: peerlink allow <name> or peerlink deny <name>`);

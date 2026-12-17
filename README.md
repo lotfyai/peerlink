@@ -382,7 +382,7 @@ peer>●<link  ● online · shared with Sara, Ali · Sara replied 2m ago
 
 peerlink adds the bar to a project's `.claude/settings.local.json` only if that file has no `statusLine` yet. Codex shows no bar: Codex reads a footer only from an MCP server in your global Codex config, and refuses it when a project config defines that server, so the per-project setup has no Codex footer. In Codex, the start line and the notices below take its place.
 
-When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. They can send messages to it. To stop: unshare <name>." Claude Code, Codex and Gemini CLI show it when the session starts; OpenCode shows it when its plugin connects, with no model turn.
+When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. They can send messages to it. To stop: peerlink unshare <name>." Claude Code, Codex and Gemini CLI show it when the session starts; OpenCode shows it when its plugin connects, with no model turn.
 
 Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") stays in the Claude Code bar for 10 minutes. Codex and Gemini CLI have no bar: their next hook shows the notice to you once, as a line ("peerlink: Sara accepted your invite."), never to the model. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
 

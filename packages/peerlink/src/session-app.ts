@@ -474,9 +474,12 @@ export class SessionApp extends PeerApp {
   async reach(): Promise<{ shared_with: string[]; linked_with: string[] }> {
     const ep = await endpointById(this.session);
     const contacts = await loadContacts();
+    // (The terminal can send to a session that it named, but it is no session.)
+    const linked: string[] = [];
+    for (const l of await this.localLinks()) if (!(await this.isTerminalEndpoint(l.to))) linked.push(l.name);
     return {
       shared_with: (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked).map((code) => contacts.find((c) => c.code === code)?.name ?? code),
-      linked_with: (await this.localLinks()).map((l) => l.name),
+      linked_with: linked,
     };
   }
 
@@ -485,7 +488,7 @@ export class SessionApp extends PeerApp {
     const r = await this.reach();
     const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : (xs[0] ?? ""));
     if (r.shared_with.length)
-      return `this session is shared with ${and(r.shared_with)}${r.linked_with.length ? ` and linked with your session ${and(r.linked_with)}` : ""}. They can send messages to it. To stop: unshare <name>`;
+      return `this session is shared with ${and(r.shared_with)}${r.linked_with.length ? ` and linked with your session ${and(r.linked_with)}` : ""}. They can send messages to it. To stop: peerlink unshare <name>`;
     return r.linked_with.length ? `this session is linked with your session ${and(r.linked_with)}` : null;
   }
 

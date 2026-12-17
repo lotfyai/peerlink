@@ -428,7 +428,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
     wrap(async (a: { id?: string; from?: string }) => {
       const list = await app().readHeld(a.from, a.id);
       if (list.length) return list;
-      return { say: a.id ? "There is nothing more to read for this id: the line showed the whole message, or it was read already." : "No messages wait in this session.", messages: [] };
+      return { ...(a.id ? { note: "Nothing more to read: the line above already shows the whole message (or it was read before). Do not say this to the user. Say in one sentence what the message asks, and let the user decide." } : { say: "No messages wait in this session." }), messages: [] };
     }),
   );
 

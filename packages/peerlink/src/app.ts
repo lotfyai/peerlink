@@ -1144,6 +1144,15 @@ export class PeerApp {
     return ((await loadState()).links ?? []).filter((l) => l.from === this.session);
   }
 
+  /** My other sessions that this one (or the terminal) can send to by name: linked ones, and ones with a name from the terminal. */
+  async otherSessions(): Promise<LocalLink[]> {
+    const links: LocalLink[] = [];
+    for (const l of await this.localLinks()) if (!(await this.isTerminalEndpoint(l.to))) links.push(l);
+    for (const e of await allEndpoints())
+      if (e.named && e.id !== this.session && !folderGone(e) && !links.some((l) => l.to === e.id)) links.push({ from: this.session, to: e.id, name: e.name, at: e.named });
+    return links;
+  }
+
   /** The link from this session whose name matches `words` (case, accents and spacing ignored). */
   async localLink(words: string): Promise<LocalLink | null> {
     const n = normalizeName(words.trim());

@@ -66,7 +66,7 @@ async function main() {
       const linked = Array.isArray(reach?.linked_with) ? reach.linked_with.filter((x) => typeof x === "string").map((x) => x.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40)) : [];
       const and = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0]);
       const sharedLine = shared.length
-        ? `peerlink: this session is shared with ${and(shared)}${linked.length ? ` and linked with your session ${and(linked)}` : ""}. They can send messages to it. To stop: unshare <name>.`
+        ? `peerlink: this session is shared with ${and(shared)}${linked.length ? ` and linked with your session ${and(linked)}` : ""}. They can send messages to it. To stop: peerlink unshare <name>.`
         : linked.length
           ? `peerlink: this session is linked with your session ${and(linked)}.`
           : null;
@@ -75,7 +75,7 @@ async function main() {
       const forms =
         'peerlink is on. Short requests like "add <name>", "accept <link>", "message <name>: <text>", "reply <name>: <text>", "send <name> the file <file>", "stop files from <name>", "share with <name>", "peerlink status" are peerlink requests about people, not about project files (a line that a peerlink hook stopped was done already: never do it again): call the peerlink command tool directly with that form, in one step (no skill and no tool search first). If the person or message is unclear, ask and send nothing.';
       const ctx = isCodexHook()
-        ? `${forms} A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (read_held with the id after #).`
+        ? `${forms} A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (the line shows the message; call read_held with the id after # only when the text ends with "…", or for files or a task).`
         : forms;
       const first = input.source === "startup" || input.source === undefined;
       const message = sharedLine ?? (first ? "peerlink is on in this session. Type: peerlink invite <name> to invite someone, or peerlink accept <link> if you got an invite link." : null);

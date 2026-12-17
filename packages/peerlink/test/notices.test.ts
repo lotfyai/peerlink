@@ -90,7 +90,7 @@ describe("notices for the person only", () => {
     expect(out).toEqual({ systemMessage: "peerlink: Sara accepted your invite." });
     // No bar in Gemini CLI: at a session's start, the user sees who can reach it.
     const start = await run(GEMINI_HOOK, ["SessionStart"], ali.home, { hook_event_name: "SessionStart" });
-    expect(start).toEqual({ systemMessage: "peerlink: this session is shared with Sara. They can send messages to it. To stop: unshare <name>." });
+    expect(start).toEqual({ systemMessage: "peerlink: this session is shared with Sara. They can send messages to it. To stop: peerlink unshare <name>." });
   }, 60_000);
 
   it("Claude Code: the bar shows it for 10 minutes (and no line reaches the agent)", async () => {
