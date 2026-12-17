@@ -2,11 +2,12 @@
 
 ## Parts
 
-- **Helper** (`packages/peerlink`): the MCP channel server Claude Code starts over stdio, one per session. It holds the keys, keeps one outbound WebSocket to the home relay, and pushes `notifications/claude/channel` events into Claude.
+- **Helper** (`packages/peerlink`): the MCP server that the coding agent starts over stdio, one per session. It holds the keys, keeps one outbound WebSocket to the home relay, and brings messages into the session (Claude Code: the plugin monitor, or channel events in the advanced mode; Codex: `codex queue`; OpenCode: its plugin; Gemini CLI: its hooks).
 - **Relay** (`packages/relay`): a Cloudflare Worker with two Durable Object classes, both SQLite-backed:
   - **Mailbox**, one per code (`getByName(code)`): sockets of that code's sessions (Hibernation API), envelopes until acked, receipts, contacts, invites, hooks.
   - **Directory**, one global object: hook-secret hash → code, invite-token hash → code, new codes per IP hash per day, daily usage counters.
-- **Plugin** (`plugin/`): the MCP server config, the skill, and the hooks (`signal.mjs`, `guard.mjs`).
+- **Plugin** (`plugin/`): the MCP server config, the skills, the task subagents, the monitor, the sharing bar, and the hooks (`signal.mjs`, `guard.mjs`).
+- **Filter** (`plugin-anywhere/`): the prompt filter that runs exact `peerlink …` commands in sessions where peerlink is not on yet.
 
 ## Identity
 
@@ -23,27 +24,26 @@
 | WebSocket login | `peerlink-auth-v1\n<origin>\n<code>\n<session>~<instance>\n<nonce>` |
 | HTTP request | `peerlink-request-v1\n<METHOD>\n<origin>\n<path?query>\n<unix ms>\n<sha256 hex of body>` |
 | Key rotation | `peerlink-rotate-v1\n<code>\n<new sign_pk>\n<new box_pk>\n<unix ms>` (by the old key, and by the new key) |
-| Receipt | `peerlink-receipt-v1\n<msg_id>\n<sender code>\n<recipient code>\n<delivered\|started\|done>\n<unix ms>` |
 
-`origin` is scheme + host of the relay, e.g. `https://relay.example.com`. Challenges and nonces are single-use and expire after 60 s. Signed HTTP requests carry `x-peerlink-code`, `x-peerlink-time`, `x-peerlink-signature`; the time must be within ±5 minutes and a signature is accepted once.
+`origin` is scheme + host of the relay, e.g. `https://relay.example.com`. Challenges and nonces are single-use and expire after 60 s. Signed HTTP requests carry `x-peerlink-code`, `x-peerlink-time`, `x-peerlink-signature`; the time must be within ±5 minutes (else the answer says how far the clock is off) and a signature is accepted once.
 
 ## Registration
 
 1. `POST /register {sign_pk, box_pk}` → `{code, challenge, pow}`. `pow` is 0 when the code already exists with these keys, else the proof-of-work bits (default 20).
-2. `POST /register/verify {code, challenge, sig, nonce}`; SHA-256(`<challenge>:<nonce>`) must start with `pow` zero bits. A new code costs `pow` bits: 20, plus 1 for every 20 new codes from the same IP (hash) that day after the first 20, at most 24; at most 100 new codes per IP (hash) per day. The challenge lives 60 s, doubled for each extra bit.
+2. `POST /register/verify {code, challenge, sig, nonce}`; SHA-256(`<challenge>:<nonce>`) must start with `pow` zero bits. A new code costs `pow` bits: 20, plus 1 for every 20 new codes from the same IP (hash) that day after the first 20, at most 24; at most 100 new codes per IP (hash) per day. The challenge lives 60 s, doubled for each extra bit. 409 `conflict`: the code has other keys here (they were rotated). 503 `not_configured`: the operator did not set `IP_HASH_KEY`.
 
 ## Envelope
 
 ```json
-{ "v": 1, "id": "<ULID>", "kind": "peer|hook|system", "from": "<code | hook:<name> | relay>",
+{ "v": 1, "id": "<ULID>", "kind": "peer|receipt|hook|system", "from": "<code | hook:<name> | relay>",
   "to": "<code>", "session": "<name | name~instance | null>", "hop": 0, "ts": 1765000000000,
-  "nonce": "<base64, 24 bytes, peer only>", "ciphertext": "<base64>" }
+  "nonce": "<base64, 24 bytes, peer and receipt only>", "ciphertext": "<base64>" }
 ```
 
 - **peer**: `crypto_box_easy(JSON, nonce, recipient box_pk, sender box_sk)`. Inner fields: `t:"msg"`, `id`, `from`, `to`, `to_session`, `created_at`, `hop`, `relay_origin`, `text`, `name` (sender's display name, untrusted), `from_session`, `from_session_name`, `reply_to`, `thread`, and optionally `task: true` (a task: the receiver's session may run it when its owner turned tasks on for the sender; otherwise it arrives as a message) and `result_for` (this message is the result of the task with that id). Older helpers ignore fields they do not know. Key rotation notices use `t:"key_change"` with the new keys and a signature by the old key. Session access uses `t:"control"` (below).
 - **hook** and **system**: `crypto_box_seal(JSON, owner box_pk)`, created by the relay.
 - The helper rejects a peer envelope when an outer field differs from the inner one, when `relay_origin` is not its home relay, when it is older than 7 days or more than 5 minutes in the future, and drops ids it saw in the last 30 days.
-- Maximum size 64 KB.
+- Maximum size 160 KB; the text of one message at most 64 KB.
 
 ## Session access (control messages)
 
@@ -51,24 +51,24 @@
 - Share, unshare, rename, access requests and their answers are peer envelopes with inner `t:"control"` and `op` = `share` | `unshare` | `access_request` | `access_answer`, sent with `session` = `x-control`. The relay copies an `x-control` envelope to every live session of the recipient (or keeps one copy for the next login); the helper handles it and never shows it to the agent.
 - A peer message enters a session only when that session is shared with the sender, or replies to a message that session sent. Otherwise the helper drops it and answers with the receipt state `not_shared`; the sender's timeline shows `refused` ("that session is not shared with you").
 - An access request shows only an operating system notification on the owner's computer, with the requester's name. It never enters or wakes a session.
-- A project opened again keeps its endpoint, name and share list. Until the owner confirms (`/peerlink share`), the helper holds messages for it.
+- A project opened again keeps its endpoint, name and share list: a shared session stays shared.
 
 ## WebSocket (`GET /ws?code&session&instance`)
 
-Server → client: `challenge {nonce}`, `ready {online, requests}`, `env {seq, env}`, `res {rid, ok, data|error}`, `probe {n}`, `requests {n, from}`.
+Server → client: `challenge {nonce}`, `ready {code, session, instance, online, requests, share_status}`, `env {seq, env}`, `res {rid, ok, data|error}`, `probe {n}`, `requests {n, from}`.
 
-Client → server: `auth {sig, last_seq}`, `ack {seqs, receipts?}`, `req {rid, op, args}`, `status {status, since}`, `bye`, `receipt {id, state, ts, sig}`, `probe_ok {n}`.
+Client → server: `auth {sig, last_seq}`, `ack {seqs}`, `req {rid, op, args}`, `status {status, since}`, `bye`, `probe_ok {n}`.
 
 Keepalive uses WebSocket **protocol** ping frames every 30 s; the Cloudflare runtime answers them without waking the Durable Object. No pong within 10 s → the helper reconnects with backoff (1 s, 2 s, 4 s … 30 s, plus jitter). The relay never uses pings for liveness.
 
-Delivery is at-least-once: the Mailbox keeps each envelope until it is acked; on reconnect the helper sends its last acked seq and gets everything after it. The helper pushes the event into Claude and then acks (if it dies in between, the relay resends and the dedupe cache drops the copy).
+Delivery is at-least-once: the Mailbox keeps each envelope until it is acked, and only an ack deletes it. At each login the helper gets every envelope that is not acked yet, in `seq` order; the relay ignores `last_seq` (relays up to 0.2.6 used it). The helper brings the event into the session and then acks (if it dies in between, the relay resends and the dedupe cache drops the copy). Envelopes for no session (`session` null with nobody online: notices and control messages) go to the first session that logs in and keep their `seq`, so an `invite_accepted` notice comes before a message that was sent after it.
 
 ## Routing
 
 - `session` = `name~instance`: that instance. `name` (an endpoint id): the newest live instance with that id, else queued for that id.
 - `session` = `x-control`: every live session of the recipient (see Session access).
-- `session` = null from another person: the recipient's most recently active live session; the helper there checks access. The relay never returns a list of another person's sessions (`list_sessions` answers an empty list), and `get_status` without a session answers `unknown`.
-- Unknown sender: stored in `requests`; the recipient's helper mentions it in one line of its next tool result. Blocked sender: dropped, and the sender is told "queued".
+- `session` = null from another person: the recipient's most recently active live session; the helper there checks access, and the answer names no session. The relay never returns a list of another person's sessions (`list_sessions` answers an empty list), and `get_status` without a session answers `unknown`.
+- Unknown sender: stored in `requests`; the recipient's helper mentions it in one line of its next tool result. Blocked sender: dropped, and the sender is told "queued"; its file uploads are accepted and deleted when complete.
 
 ## Invites
 
@@ -83,14 +83,14 @@ The older long form `https://peerlink-cli.com/i/<token>#k=<fingerprint>.<secret>
 
 ## Files
 
-1. `file_put_start {to, to_session, size}` (signed, sender): the relay checks the sender's daily count (`filesPerPersonDay`, UTC day), the recipient's contact list, the waiting bytes of that session (`waitingBytesPerSession`) and the bucket total (`bucketBytes`, counted by the relay), creates an R2 multipart upload under a random name, and returns `{id, upload: "/f/<code>/<token>", part_bytes}`.
+1. `file_put_start {to, to_session, size}` (signed, sender): the relay checks the sender's daily count (`filesPerPersonDay`, UTC day), the recipient's contact list, the waiting bytes of that session (`waitingBytesPerSession`, at most 3/4 of it from one sender) and the bucket total (`bucketBytes`, counted by the relay), creates an R2 multipart upload under a random name, and returns `{id, upload: "/f/<code>/<token>", part_bytes}`.
 2. `PUT /f/<code>/<token>?part=N` with `Content-Length` (5 MiB parts, the last one shorter): the Worker streams the part into R2. `file_put_status {id}` lists stored parts, so a dropped upload resumes. `file_put_done {id}` completes the object.
 3. The sender's helper sends a normal peer envelope (`t: "msg"`) with `files: FileManifest[]` (`id, name, size, type, sha256, csize, csha256, key, expires, sig`); `sig` is Ed25519 over `fileSignMessage()`.
 4. The receiver: `file_get {id}` returns a single-use download link (2 minutes); `GET /f/<code>/<token>` (with `Range: bytes=N-` to resume); then `file_done {id}`: the relay deletes the object and sends the sender a sealed `file_downloaded` notice. `file_reject {id, reason}` deletes it with `file_refused`; the relay's alarm deletes waiting files after `fileTtlMs` with `file_expired`.
 
 ## Hooks
 
-`POST /h/<secret>` → Directory (hash → code) → owner's Mailbox: signature check first (GitHub `X-Hub-Signature-256`; Stripe `Stripe-Signature` with a 5-minute window; `hmac-sha256`: hex or base64 HMAC of `"<timestamp>.<raw body>"`, timestamp required in `X-Timestamp` (or the hook's header) within 5 minutes), then dedupe before any limit counts (GitHub: delivery id and body hash, 30 days; Stripe: event id, 30 days; `hmac-sha256`: hash of the signed timestamp and body, 15 minutes; `none`: body hash, 24 h; a repeat answers `{"ok":true,"duplicate":true}` and is not delivered), rate limits (60/min per hook, turned off after 10 minutes above; 120/min and 2000/day per code), allowlist summary (a GitHub form body, `payload=<JSON>`, goes through the same allowlist; a GitHub payload that cannot be read gives only the event type and a note, never the raw body), seal to the owner's key, queue for the bound session. The relay sees the body in plain text during the request: webhook delivery is not end-to-end encrypted. The owner's instruction and allowed commands stay on the owner's machine (`~/.peerlink/hooks.json`); `instruction_sealed` in the event is always null.
+`GET` or `HEAD /h/<secret>` answers 200 when the URL exists, and returns a plain token from `?challenge=` or `?hub.challenge=` as text. `POST /h/<secret>` → Directory (hash → code) → owner's Mailbox: signature check first (GitHub `X-Hub-Signature-256`; Stripe `Stripe-Signature` with a 5-minute window; `hmac-sha256`: hex or base64 HMAC of `"<timestamp>.<raw body>"`, timestamp required in `X-Timestamp` (or the hook's header) within 5 minutes; Slack `X-Slack-Signature` with its 5-minute timestamp; Linear `Linear-Signature`; GitLab `X-Gitlab-Token`, compared with the secret), then Slack's signed `url_verification` gets its challenge back, then dedupe before any limit counts (GitHub: delivery id and body hash, 30 days; Stripe: event id, 30 days; `hmac-sha256`: hash of the signed timestamp and body, 15 minutes; Linear: body hash, 30 days; Slack, GitLab, `none`: body hash, 24 h; a repeat answers `{"ok":true,"duplicate":true}` with a message and is not delivered), rate limits (60/min per hook, turned off after 10 minutes above; 120/min and 2000/day per code; at most half of the mailbox), allowlist summary (a GitHub form body, `payload=<JSON>`, goes through the same allowlist; a GitHub payload that cannot be read gives only the event type and a note, never the raw body), seal to the owner's key, queue for the bound session. The relay sees the body in plain text during the request: webhook delivery is not end-to-end encrypted. The owner's instruction and allowed commands stay on the owner's machine (`~/.peerlink/hooks.json`); `instruction_sealed` in the event is always null. A refused signature answers 401 with the reason, and the owner gets one sealed `hook_refused` notice (`reason`: `no_signature`, `bad_signature`, `no_timestamp` or `old_timestamp`) a day, or again after a good event.
 
 ## Presence and receipts
 
@@ -98,7 +98,7 @@ The older long form `https://peerlink-cli.com/i/<token>#k=<fingerprint>.<secret>
 - The sender's helper keeps a timeline per message in `~/.peerlink/state.json` (last 200): `sent` (with a note when it waits at the relay), the receipt states, `replied` (a reply with `reply_to` arrived; for a task, also the first message with `result_for`, kept as the task's result), `closed`/`lost` (relay notice naming the message ids, only for messages that were not done or replied), `refused` (the relay refused the send), `expired`. A later receipt implies `delivered`. `message_status` and `peerlink status-line` read it; neither sends a request.
 - The recipient's Mailbox keeps only transport facts per message: `accepted` (stored), `delivered` (the helper acked it), `failed` (its delivery check failed).
 - Status (`busy`, `idle`, `waiting_permission`) comes from the plugin hooks, is sent only on change after 2 s of stability, and is kept in the WebSocket attachment (no rows written). `closed` (the helper sent `bye`) and `lost` (closed without `bye`, or a probe failed) are kept per session name.
-- On-demand probes (`probe`/`probe_ok`): 10 s after a push without ack (5 s timeout), at 2, 4, 8, 16 then every 30 minutes while that session has messages delivered in the last hour and is not idle, and on `get_status` (3 s). A failed probe closes the socket as lost.
+- On-demand probes (`probe`/`probe_ok`): 10 s after a push without ack (5 s timeout), at 2, 4, 8, 16 then every 30 minutes while that session has messages delivered in the last hour and is not idle, and on `get_status` (3 s). A failed probe closes the socket as lost, except for `get_status`: it only answers `lost`, so a contact's question never closes a busy session.
 - A turn starts on the sender's side only for a reply and a failure: `closed` or `lost` for a message that was not done or replied, `expired`. (`refused` is the answer of the send itself.) Receipts never start a turn. An invisible recipient's mailbox sends no `closed` or `lost` notices.
 - One alarm per Mailbox, set to the earliest of: a push waiting for its ack, the next work-in-progress probe, the 7-day expiry of a stored envelope. Nothing pending → no alarm.
 
@@ -108,13 +108,13 @@ The helper writes `~/.peerlink/run/h-<pid>.json` with its ancestor process ids a
 
 ## Turn tracking and monitor delivery
 
-Default delivery for Claude Code is a plugin monitor (`experimental.monitors` in `plugin.json`): `hooks/monitor.mjs` connects to the session's helper and prints one line per held message, for example `peerlink: new message from Sara · payments (#AB12CD34)`. Claude Code wakes the idle session with a `<task-notification>` prompt that carries the line; the model reads the text with `read_held` (the `#` reference is the last 8 characters of the message id), which guards the rest of the turn. Checked live on Claude Code 2.1.348: the line wakes an idle plain `claude` session, and `UserPromptSubmit` and `Stop` fire as for a typed prompt. Channel delivery (below) is the advanced mode.
+Default delivery for Claude Code is a plugin monitor (`experimental.monitors` in `plugin.json`): `hooks/monitor.mjs` connects to the session's helper and prints one line per held message, for example `peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"`. Claude Code wakes the idle session with a `<task-notification>` prompt that carries the line; the turn is guarded from its first step. A text over 200 characters ends with `…`, and the model reads it with `read_held` (the `#` reference is the last 8 characters of the message id). Checked live on Claude Code 2.1.348: the line wakes an idle plain `claude` session, and `UserPromptSubmit` and `Stop` fire as for a typed prompt. Channel delivery (below) is the advanced mode.
 
 Checked live with Claude Code 2.1.347: a channel event that wakes an idle session fires `UserPromptSubmit`, and its `prompt` is the `<channel …>` tag itself; `Stop` fires at the end of that turn. peerlink uses the `msg_id` attributes in the prompt to mark `started` exactly, and falls back to "every pushed message" when the prompt has none.
 
 ## Limits (defaults)
 
-64 KB envelope · 30 messages/min per sender · 300/day per pair · 7-day expiry · 60 hook events/min per hook, off after 10 minutes above · 100 pending requests per recipient, 10 per sender · 5 new requests/day per sender, 20 per recipient · proof of work 20 bits for a new code, +1 bit for every 20 new codes from one network on one day after the first 20 (at most +4), and at most 100 new codes per network per day · 10 open sessions per code · helper budgets 20/hour and 100/day per contact and per hook · 6 automatic replies per thread.
+160 KB envelope, 64 KB text · 30 messages/min per sender · 300/day per pair · 7-day expiry · 60 hook events/min per hook, off after 10 minutes above · 30 status questions/min per contact · 100 pending requests per recipient, 10 per sender · 5 new requests/day per sender, 20 per recipient · proof of work 20 bits for a new code, +1 bit for every 20 new codes from one network on one day after the first 20 (at most +4), and at most 100 new codes per network per day · 10 open sessions per code · helper budgets 20/hour and 100/day per contact and per hook · 6 automatic replies per thread.
 
 ## Not used: Claude Code's inbox socket
 

@@ -37,12 +37,15 @@ import {
 } from "@peerlink/protocol";
 import { RelayError, limitsFromEnv, parseRelayError, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
 import {
+  SIGNING_KINDS,
   dedupeKeys,
   hmacTimestampHeader,
   visibleDeliveryId,
   eventType,
   parseHookBody,
+  refusalKind,
   summarizePayload,
+  urlChallenge,
   verifyHookSignature,
   type HookHeaders,
   type SigningKind,
@@ -90,7 +93,7 @@ export type DeliverResult = SendResult & { choices?: SessionInfo[] };
 
 export interface HookResult {
   status: number;
-  body: { ok: boolean; error?: string; message?: string; duplicate?: boolean };
+  body: { ok: boolean; error?: string; message?: string; duplicate?: boolean; challenge?: string };
 }
 
 export interface DeliverOpts {
@@ -103,6 +106,9 @@ export interface DeliverOpts {
 }
 
 const MAX_INVITE_HOURS = 24 * 7;
+const DAY_MS = 24 * 3600 * 1000;
+/** A session that did not connect for this long is forgotten (its random id and last-seen time). */
+const SESSION_KEEP_MS = 30 * DAY_MS;
 
 /** Ops a client may run through POST /op with a signed request (no WebSocket needed). */
 export const HTTP_OPS = new Set([
@@ -244,10 +250,11 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   /** Operator usage alerts (from the Directory). */
-  async operatorNotice(event: string, text: string, data: Record<string, string | number>): Promise<void> {
+  async operatorNotice(event: string, text: string, data: Record<string, string | number>): Promise<boolean> {
     this.req();
-    if (!this.keys()) return;
+    if (!this.keys()) return false;
     await this.notify(event, text, data, null);
+    return true;
   }
 
   // ---------------------------------------------------------------- keys
@@ -289,7 +296,7 @@ export class MailboxBase extends DurableObject<Env> {
     const keys = keysFromB64({ sign_pk, box_pk });
     if (deriveCode(keys) !== code) throw new RelayError(400, "bad_request", "code does not match keys");
     const cur = this.keys();
-    if (cur && (cur.sign_pk !== sign_pk || cur.box_pk !== box_pk)) throw new RelayError(409, "conflict", "code already registered with different keys");
+    if (cur && (cur.sign_pk !== sign_pk || cur.box_pk !== box_pk)) throw new RelayError(409, "conflict", "this code has other keys here: its keys were changed after this copy was made. Use a backup from after that key change");
     const now = Date.now();
     for (const [c, v] of this.challenges) if (v.exp < now) this.challenges.delete(c);
     const challenge = randomToken(256);
@@ -471,6 +478,12 @@ export class MailboxBase extends DurableObject<Env> {
     }
     const att = ws.deserializeAttachment() as Attachment;
     if (att.state === "auth") return this.onAuth(ws, att, f);
+    // The answer to a check that this relay asked for does not count: a contact who asks for the
+    // status again and again must not use up this code's frames.
+    if (f.t === "probe_ok") {
+      const done = this.probes.get(String(f.n));
+      if (done) return done(true);
+    }
     // One code must not use up the relay's daily quota with frames after login.
     const minute = Math.floor(Date.now() / 60_000);
     if (minute !== this.frames.minute) this.frames = { minute, n: 0 };
@@ -480,10 +493,7 @@ export class MailboxBase extends DurableObject<Env> {
       if (this.frames.n > this.limits.framesPerMinute * 2) closeQuietly(ws, CLOSE.RATE_LIMITED, "too many frames");
       return;
     }
-    if (f.t === "probe_ok") {
-      this.probes.get(String(f.n))?.(true);
-      return;
-    }
+    if (f.t === "probe_ok") return;
     if (f.t === "ack") return this.onAck(ws, att, f);
     if (f.t === "req") {
       const rid = typeof f.rid === "string" ? f.rid.slice(0, 64) : "";
@@ -528,23 +538,13 @@ export class MailboxBase extends DurableObject<Env> {
     att.nonce = "";
     ws.serializeAttachment(att);
 
-    const saved = typeof f.last_seq === "number" && Number.isInteger(f.last_seq) ? f.last_seq : 0;
-    // Higher than any seq this mailbox ever gave out: it comes from other relay data (a reset relay, a new
-    // relay, a restored client) and says nothing about what this session saw. Deliver everything waiting.
-    const lastSeq = saved > this.maxIssuedSeq() ? 0 : saved;
+    // Only an ack deletes an envelope. The client's last_seq is not used: it can come from other relay
+    // data (a reset relay, a restored client), and a message below it may still wait in the helper. An
+    // envelope whose ack was lost comes again, and the helper drops it by its id.
     this.purgeExpired();
-    if (lastSeq > 0) this.sql.exec("DELETE FROM envelopes WHERE session = ? AND seq <= ?", att.session, lastSeq);
-    const live = this.sockets();
-    // Envelopes for "any session" (control messages between helpers) go to the first session that logs in.
-    void live;
-    if (this.sql.exec("SELECT 1 FROM envelopes WHERE session IS NULL LIMIT 1").toArray().length) {
-      // Re-insert with new seqs, so seqs stay increasing per session and last_seq stays safe.
-      this.sql.exec(
-        "INSERT INTO envelopes (id, session, instance, from_code, from_session, ts, body) SELECT id, ?, NULL, from_code, from_session, ts, body FROM envelopes WHERE session IS NULL ORDER BY seq",
-        att.session,
-      );
-      this.sql.exec("DELETE FROM envelopes WHERE session IS NULL");
-    }
+    // Envelopes for "any session" (control messages, notices) go to the first session that logs in. They
+    // keep their seq, so an "accepted your invite" notice still comes before a message sent after it.
+    this.sql.exec("UPDATE envelopes SET session = ?, instance = NULL WHERE session IS NULL", att.session);
     this.sql.exec(
       "INSERT INTO sessions (name, instance, machine, folder, last_seen, state, since) VALUES (?, ?, ?, ?, ?, 'online', ?) ON CONFLICT(name) DO UPDATE SET instance = excluded.instance, machine = excluded.machine, folder = excluded.folder, last_seen = excluded.last_seen, state = 'online', since = excluded.since",
       att.session,
@@ -568,11 +568,6 @@ export class MailboxBase extends DurableObject<Env> {
     );
     this.pushPending(ws, att);
     await this.onSessionOnline(ws, att);
-  }
-
-  /** Highest envelope seq ever given out here (AUTOINCREMENT keeps it in sqlite_sequence, also after deletes). */
-  private maxIssuedSeq(): number {
-    return this.sql.exec<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'envelopes'").toArray()[0]?.seq ?? 0;
   }
 
   /** Send every stored envelope meant for this socket. */
@@ -643,7 +638,9 @@ export class MailboxBase extends DurableObject<Env> {
     this.req();
     const keys = this.requireKeys();
     if (keys.code !== code) throw new RelayError(401, "unauthorized", "wrong mailbox");
-    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > REQUEST_MAX_SKEW_MS) throw new RelayError(401, "unauthorized", "request time too far from relay time");
+    const skew = ts - Date.now();
+    if (!Number.isFinite(ts) || Math.abs(skew) > REQUEST_MAX_SKEW_MS)
+      throw new RelayError(401, "unauthorized", `the clock of this computer is about ${Math.round(Math.abs(skew) / 60_000)} minutes ${skew > 0 ? "ahead" : "behind"}. Set the correct time, then try again`);
     if (!(await verifyEd25519(keys.sign_pk, sig, fromB64(msgB64)))) throw new RelayError(401, "unauthorized", "bad signature");
     const h = await sha256Hex(sig);
     const now = Date.now();
@@ -739,6 +736,7 @@ export class MailboxBase extends DurableObject<Env> {
     for (const t of tables) this.sql.exec(`DELETE FROM "${t.replace(/"/g, "")}"`);
     this.keyCache = undefined;
     await this.ctx.storage.deleteAlarm();
+    this.alarmAt = null;
     return { deleted: true };
   }
 
@@ -875,11 +873,19 @@ export class MailboxBase extends DurableObject<Env> {
   async fileReserve(from: string, session: string, size: number, id: string, obj: string): Promise<void> {
     this.req();
     this.requireKeys();
-    if (this.contactState(from) !== "allowed") throw new RelayError(403, "forbidden", "you can send files only to your contacts");
+    const state = this.contactState(from);
+    if (state === null) throw new RelayError(403, "forbidden", "you can send files only to your contacts");
+    // A blocked sender must not learn that it is blocked (as for messages). Its file is taken under no
+    // session, deleted when the upload is complete (fileReady), and "expires" like a file nobody fetched.
+    if (state === "blocked") session = "";
     const waiting = this.sql.exec<{ n: number | null }>("SELECT SUM(size) AS n FROM files_in WHERE session = ?", session).one().n ?? 0;
     // The relay counts encrypted bytes (about 0.03% more than the files): 1% margin for that.
     if (waiting + size > this.limits.waitingBytesPerSession * 1.01)
       throw new RelayError(429, "session_full", `that session already has ${Math.round(waiting / 1_000_000)} MB of files waiting, the most is ${Math.round(this.limits.waitingBytesPerSession / 1_000_000)} MB; try again when they are downloaded or expire`);
+    // One sender gets at most 3/4 of a session's room, so other people's files still fit.
+    const mine = this.sql.exec<{ n: number | null }>("SELECT SUM(size) AS n FROM files_in WHERE session = ? AND from_code = ?", session, from).one().n ?? 0;
+    if (mine + size > this.limits.waitingBytesPerSession * 0.75)
+      throw new RelayError(429, "session_full", `you already have ${Math.round(mine / 1_000_000)} MB of files waiting for that session, the most from one person is ${Math.round((this.limits.waitingBytesPerSession * 0.75) / 1_000_000)} MB; try again when they are downloaded or expire`);
     if (!(await this.env.DIRECTORY.getByName("global").bytesReserve(size)))
       throw new RelayError(507, "bucket_full", "the peerlink server's file storage is full right now; try again later");
     this.sql.exec("INSERT INTO files_in (id, from_code, session, obj, size, state, expires) VALUES (?, ?, ?, ?, ?, 'uploading', ?)", id, from, session, obj, size, Date.now() + this.limits.fileTtlMs);
@@ -888,6 +894,14 @@ export class MailboxBase extends DurableObject<Env> {
 
   async fileReady(id: string): Promise<void> {
     this.req();
+    const f = this.sql.exec<{ session: string; obj: string; size: number }>("SELECT session, obj, size FROM files_in WHERE id = ?", id).toArray()[0];
+    if (f?.session === "") {
+      // From a blocked sender (see fileReserve): nobody will read it.
+      await this.env.FILES?.delete(f.obj).catch(() => {});
+      this.sql.exec("UPDATE files_in SET size = 0 WHERE id = ?", id);
+      await this.env.DIRECTORY.getByName("global").bytesRelease(f.size);
+      return;
+    }
     this.sql.exec("UPDATE files_in SET state = 'ready' WHERE id = ?", id);
   }
 
@@ -1000,7 +1014,7 @@ export class MailboxBase extends DurableObject<Env> {
   // ---------------------------------------------------------------- public webhooks
 
   private hookRate = new Map<string, { bucket: number; count: number; overSince: number | null; lastBucketOver: boolean }>();
-  private hookTotal = { minute: 0, n: 0, day: "", perDay: 0 };
+  private hookTotal = { minute: 0, n: 0 };
 
   private async createHook(args: Record<string, unknown>, att: Attachment | null): Promise<{ url_path: string; name: string; session: string; signing: string; warning?: string }> {
     const me = this.requireKeys();
@@ -1009,7 +1023,7 @@ export class MailboxBase extends DurableObject<Env> {
     const session = typeof args.session === "string" && isSessionName(args.session) ? args.session : att?.session;
     if (!session) throw new RelayError(400, "bad_request", "session is required");
     const signing = String(args.signing ?? "none") as SigningKind;
-    if (!["none", "github", "stripe", "hmac-sha256"].includes(signing)) throw new RelayError(400, "bad_request", "signing must be none, github, stripe or hmac-sha256");
+    if (!SIGNING_KINDS.includes(signing)) throw new RelayError(400, "bad_request", `signing must be one of: ${SIGNING_KINDS.join(", ")}`);
     const signingSecret = typeof args.signing_secret === "string" ? args.signing_secret : null;
     // Providers that sign deliveries need a secret: the URL is only a routing id.
     if (signing !== "none" && (!signingSecret || signingSecret.length < 16)) throw new RelayError(400, "bad_request", "a signing secret of at least 16 characters is required");
@@ -1046,12 +1060,13 @@ export class MailboxBase extends DurableObject<Env> {
       secretSealed,
       Date.now(),
     );
+    this.sql.exec("DELETE FROM meta WHERE k = ?", `hook_refused:${name}`);
     return {
       url_path: `/h/${secret}`,
       name,
       session,
       signing,
-      ...(signing === "none" ? { warning: "This hook has no signature check: anyone who learns the URL can send events. Use github, stripe or hmac-sha256 when the sender supports it." } : {}),
+      ...(signing === "none" ? { warning: "This hook has no signature check: anyone who learns the URL can send events. Use a signed kind when the sender supports it." } : {}),
     };
   }
 
@@ -1073,8 +1088,27 @@ export class MailboxBase extends DurableObject<Env> {
         secret_sealed: r.secret_sealed,
         ...(r.prev_until && r.prev_until > Date.now() ? { old_url_valid_until: r.prev_until } : {}),
         ...(r.signing === "none" ? { warning: "no signature check" } : {}),
+        ...this.refusedInfo(r.name),
       })),
     };
+  }
+
+  /** The refused event the owner was told about, until a good event comes: { refused_at, refused_why }. */
+  private refusedInfo(name: string): { refused_at: number; refused_why: string } | null {
+    const v = this.getMeta(`hook_refused:${name}`);
+    return v ? (JSON.parse(v) as { refused_at: number; refused_why: string }) : null;
+  }
+
+  /**
+   * An event failed its signature check, almost always a wrong secret at the sender. The owner hears it
+   * once, and again after a day or after a good event; more refused events write nothing.
+   */
+  private async hookRefused(name: string, session: string, why: string, now: number): Promise<void> {
+    const last = this.refusedInfo(name);
+    if (last && now - last.refused_at < DAY_MS) return;
+    const kind = refusalKind(why);
+    this.setMeta(`hook_refused:${name}`, JSON.stringify({ refused_at: now, refused_why: kind }));
+    await this.notify("hook_refused", `The webhook "${name}" refused an event (${kind}). Check the signing secret at the sender.`, { hook_name: name, reason: kind }, session);
   }
 
   private async revokeHook(name: string): Promise<{ revoked: boolean }> {
@@ -1084,10 +1118,11 @@ export class MailboxBase extends DurableObject<Env> {
     await dir.deleteHook(row.hash);
     if (row.prev_hash) await dir.deleteHook(row.prev_hash);
     this.sql.exec("DELETE FROM hooks WHERE name = ?", name);
+    this.sql.exec("DELETE FROM meta WHERE k = ?", `hook_refused:${name}`);
     return { revoked: true };
   }
 
-  /** New URL; the old one keeps working for 24 hours. */
+  /** New URL; the old one keeps working for 24 hours. A hook that was turned off is on again. */
   private async rotateHook(name: string): Promise<{ url_path: string; old_url_valid_until: number }> {
     const me = this.requireKeys();
     const row = this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks WHERE name = ?", name).toArray()[0];
@@ -1099,7 +1134,7 @@ export class MailboxBase extends DurableObject<Env> {
     await dir.putHook(hash, me.code);
     const until = Date.now() + 24 * 3600 * 1000;
     const secretSealed = toB64(await sealBox(utf8(secret), fromB64(me.box_pk)));
-    this.sql.exec("UPDATE hooks SET prev_hash = hash, prev_until = ?, hash = ?, secret_sealed = ? WHERE name = ?", until, hash, secretSealed, name);
+    this.sql.exec("UPDATE hooks SET prev_hash = hash, prev_until = ?, hash = ?, secret_sealed = ?, enabled = 1 WHERE name = ?", until, hash, secretSealed, name);
     return { url_path: `/h/${secret}`, old_url_valid_until: until };
   }
 
@@ -1125,29 +1160,41 @@ export class MailboxBase extends DurableObject<Env> {
     }
     const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
     const bad = await verifyHookSignature({ kind: row.signing as SigningKind, secret: row.signing_secret, header: row.header, tsHeader: row.ts_header }, headers, bytes, now);
-    if (bad) return { status: 401, body: { ok: false, error: "unauthorized" } };
+    if (bad) {
+      if (row.enabled) await this.hookRefused(row.name, row.session, bad, now);
+      return { status: 401, body: { ok: false, error: "unauthorized", message: bad } };
+    }
     if (!row.enabled) return { status: 410, body: { ok: false, error: "gone", message: "hook disabled" } };
 
     // A repeat (a provider retry, or a replay of a captured request) is answered before any limit
     // counts it, and is never delivered twice.
     const parsed = parseHookBody(headers, bytes);
+    this.sql.exec("DELETE FROM meta WHERE k = ?", `hook_refused:${row.name}`);
+    const challenge = urlChallenge(parsed);
+    if (challenge !== null) return { status: 200, body: { ok: true, challenge } };
     const keys = (await dedupeKeys(row.signing as SigningKind, headers, parsed, bytes, row.ts_header)).map((x) => ({ k: `${row.name}:${x.k}`, ttlMs: x.ttlMs }));
     this.sql.exec("DELETE FROM hook_dedupe WHERE exp < ?", now);
     for (const x of keys) {
-      if (this.sql.exec("SELECT 1 FROM hook_dedupe WHERE k = ?", x.k).toArray().length) return { status: 200, body: { ok: true, duplicate: true } };
+      if (this.sql.exec("SELECT 1 FROM hook_dedupe WHERE k = ?", x.k).toArray().length) {
+        return { status: 200, body: { ok: true, duplicate: true, message: "this event came before, so it was not delivered again" } };
+      }
     }
 
-    // All hooks of this code together: per minute and per day (in memory; a soft limit), and a full mailbox.
+    // All hooks of this code together: per minute (in memory; a soft limit), per day (stored: this object
+    // leaves memory between events), and the mailbox: webhook events may fill at most half of it, so a
+    // closed session's events never stop messages from people.
     const minute = Math.floor(now / 60_000);
-    const day = utcDay(now);
-    if (this.hookTotal.minute !== minute) this.hookTotal = { ...this.hookTotal, minute, n: 0 };
-    if (this.hookTotal.day !== day) this.hookTotal = { ...this.hookTotal, day, perDay: 0 };
-    if (this.hookTotal.n >= this.limits.hookEventsPerMinuteTotal || this.hookTotal.perDay >= this.limits.hookEventsPerDay) {
+    if (this.hookTotal.minute !== minute) this.hookTotal = { minute, n: 0 };
+    const dayKey = `hook_events:${utcDay(now)}`;
+    const today = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", dayKey).toArray()[0]?.n ?? 0;
+    if (this.hookTotal.n >= this.limits.hookEventsPerMinuteTotal || today >= this.limits.hookEventsPerDay) {
       return { status: 429, body: { ok: false, error: "rate_limited" } };
     }
-    if (this.queuedCount() >= this.limits.maxQueued) return { status: 429, body: { ok: false, error: "rate_limited", message: "mailbox full" } };
+    const queued = this.queuedCount();
+    const half = this.limits.maxQueued / 2;
+    if (queued >= this.limits.maxQueued || (queued >= half && this.queuedHooks() >= half)) return { status: 429, body: { ok: false, error: "rate_limited", message: "mailbox full" } };
     this.hookTotal.n += 1;
-    this.hookTotal.perDay += 1;
+    this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", dayKey, now + 2 * DAY_MS);
 
     // 60 per minute; auto-disable after 10 minutes above the limit.
     const r = this.hookRate.get(row.name) ?? { bucket: 0, count: 0, overSince: null, lastBucketOver: false };
@@ -1224,6 +1271,11 @@ export class MailboxBase extends DurableObject<Env> {
   /** Envelopes waiting in this mailbox (all sessions). */
   protected queuedCount(): number {
     return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes").one().n;
+  }
+
+  /** Webhook events among them (the kind stands at the start of the stored envelope). */
+  private queuedHooks(): number {
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes WHERE from_code IS NULL AND substr(body, 1, 80) LIKE '%\"kind\":\"hook\"%'").one().n;
   }
 
   private async listSessionsOf(code: string): Promise<{ sessions: SessionInfo[] }> {
@@ -1423,7 +1475,8 @@ export class MailboxBase extends DurableObject<Env> {
     const live = this.sockets();
     const name = env.session ? splitTarget(env.session).name : null;
     const sock = (name ? live.find((s) => s.a.session === name) : undefined) ?? live[0] ?? null;
-    return this.store(env, sock ? sock.a.session : name, sock);
+    this.store(env, sock ? sock.a.session : name, sock);
+    return quiet;
   }
 
   /** Extension point (presence, receipts). */
@@ -1439,7 +1492,10 @@ export class MailboxBase extends DurableObject<Env> {
     if (state === "blocked") return { status: "queued", id: env.id, session: env.session };
     if (state === null) return this.storeRequest(env, opts);
     if (this.queuedCount() >= this.limits.maxQueued) throw new RelayError(429, "rate_limited", "the recipient's mailbox is full");
-    return { ...this.route(env, opts), accepted: true };
+    const r = this.route(env, opts);
+    // The sender named no session: the answer does not say which one took it (sessions are private).
+    if (env.session === null && env.from !== me.code) r.session = null;
+    return { ...r, accepted: true };
   }
 
   /** Pick the target session and store + push. */
@@ -1629,6 +1685,12 @@ export class MailboxBase extends DurableObject<Env> {
     this.onExpire(cutoff);
     this.sql.exec("DELETE FROM envelopes WHERE ts < ?", cutoff);
     this.sql.exec("DELETE FROM requests WHERE ts < ?", cutoff);
+    const now = Date.now();
+    this.sql.exec("DELETE FROM counters WHERE exp < ?", now);
+    const live = new Set(this.onlineNames());
+    for (const { name } of this.sql.exec<{ name: string }>("SELECT name FROM sessions WHERE last_seen < ?", now - SESSION_KEEP_MS).toArray()) {
+      if (!live.has(name)) this.sql.exec("DELETE FROM sessions WHERE name = ?", name);
+    }
   }
 
   /** Extension point: tell senders about envelopes that expire now. */

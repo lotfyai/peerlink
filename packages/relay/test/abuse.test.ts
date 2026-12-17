@@ -6,7 +6,8 @@ import { fromB64, fromUtf8, openSealBox, registerMessage, toB64, utcDayForTest, 
 import type { Mailbox } from "../src/presence.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, sig, signedGet, solvePow } from "./helpers.ts";
 import { OP_BOX_SK, OP_CODE, OP_SIGN_SK } from "./operator.ts";
-import { ipHash } from "../src/util.ts";
+import { errorResponse, ipHash, limitsFromEnv } from "../src/util.ts";
+import { DEFAULT_LIMITS } from "@peerlink/protocol";
 
 describe("IP hash for the new-code limit (open design)", () => {
   it("is keyed by a Worker secret and by the day; without the secret the relay refuses", async () => {
@@ -22,6 +23,27 @@ describe("IP hash for the new-code limit (open design)", () => {
     expect(a).not.toBe(plain);
     await expect(ipHash({}, "203.0.113.7")).rejects.toThrow(/IP_HASH_KEY/);
     await expect(ipHash({ IP_HASH_KEY: "short" }, "203.0.113.7")).rejects.toThrow(/IP_HASH_KEY/);
+    // The person who signs up sees the cause, not "internal error".
+    const res = errorResponse(await ipHash({}, "203.0.113.7").catch((e: unknown) => e));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: "not_configured", message: expect.stringContaining("the operator must run") });
+  });
+});
+
+describe("LIMITS from the operator", () => {
+  it("good values count, wrong ones keep their default, and the log says so", () => {
+    const logged: string[] = [];
+    const real = console.error;
+    console.error = (m: string) => void logged.push(m);
+    try {
+      expect(limitsFromEnv({})).toEqual(DEFAULT_LIMITS);
+      expect(limitsFromEnv({ LIMITS: "{not json" })).toEqual(DEFAULT_LIMITS);
+      expect(limitsFromEnv({ LIMITS: '{"peerPerMinute": 5, "powBits": "20", "maxQueued": -1, "typo": 3}' })).toEqual({ ...DEFAULT_LIMITS, peerPerMinute: 5 });
+    } finally {
+      console.error = real;
+    }
+    expect(logged[0]).toContain("LIMITS is not a JSON object");
+    expect(logged.slice(1).map((m) => /"(\w+)"/.exec(m)?.[1])).toEqual(["powBits", "maxQueued", "typo"]);
   });
 });
 
@@ -146,7 +168,8 @@ describe("/stats", () => {
     const dir = env.DIRECTORY.getByName("global");
     const day = utcDayForTest();
     await dir.addCounters(day, { worker_requests: 1000, do_requests: 500, ws_messages: 2000, rows_written: 300, probes_sent: 4, probes_failed: 1, alarms: 6 });
-    const s = (await (await signedGet(op, "/stats")).json()) as { counters: Record<string, number>; percent_of_free_plan: Record<string, number> };
+    const s = (await (await signedGet(op, "/stats")).json()) as { counters: Record<string, number>; percent_of_free_plan: Record<string, number>; note: string };
+    expect(s.note).toContain("Approximate");
     expect(s.counters).toMatchObject({ worker_requests: expect.any(Number), probes_sent: 4, probes_failed: 1, alarms: 6 });
     expect(s.percent_of_free_plan.durable_object_requests).toBeGreaterThan(0);
     const oc = await connect(op, "ops");
@@ -162,5 +185,7 @@ describe("/stats", () => {
     const n2 = await oc.next((f) => f.t === "env");
     expect((JSON.parse(fromUtf8(openSealBox(fromB64((n2.env as { ciphertext: string }).ciphertext), op.boxPk, op.boxSk))) as SystemPlain).data).toMatchObject({ level: 90 });
     oc.close();
+    // OPERATOR_CODE names a code that never signed up: nobody is told, and the Directory learns it (it writes a log line).
+    expect(await env.MAILBOX.getByName(newClient().code).operatorNotice("usage_alert", "x", {})).toBe(false);
   });
 });

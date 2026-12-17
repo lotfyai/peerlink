@@ -319,7 +319,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
         'Each request needs 2 headers: X-Timestamp (Unix time in seconds) and X-Signature (hex HMAC-SHA256 of "<timestamp>.<body>" with the secret).',
         "Test it now in a terminal (copy all 6 lines):",
         hmacTestCommand(url, secret),
-        "GitHub and Stripe sign events their own way: for them, ask for a GitHub (or Stripe) webhook URL in your own words.",
+        "GitHub, Stripe, GitLab, Slack and Linear sign events their own way: for them, ask in your own words, for example: give me a GitHub webhook URL.",
         "When a webhook event wakes this session, the agent cannot run shell commands.",
       ].join("\n"),
     };

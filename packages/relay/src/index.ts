@@ -14,7 +14,7 @@ import {
 } from "@peerlink/protocol";
 import { Mailbox } from "./presence.ts";
 import { Directory } from "./directory.ts";
-import { RelayError, errorResponse, ipHash, json, limitsFromEnv, networkOf, readBodyLimited, sha256Hex, utcDay, type Env } from "./util.ts";
+import { RelayError, errorResponse, ipHash, json, limitsFromEnv, networkOf, parseRelayError, readBodyLimited, sha256Hex, utcDay, type Env } from "./util.ts";
 import { hookHeaders } from "./hooks.ts";
 
 /** Per-isolate request counters, sent to the Directory about once a minute. */
@@ -31,17 +31,26 @@ function countAndMaybeFlush(env: Env, ctx: ExecutionContext): void {
   ctx.waitUntil(env.DIRECTORY.getByName("global").addCounters(utcDay(), deltas).catch(() => {}));
 }
 
+let limiterWarned = false;
+
+/** Fails open (the exact limits live in the Durable Objects), but the operator's log says it, once per isolate. */
 async function limited(rl: RateLimit | undefined, key: string): Promise<boolean> {
-  if (!rl) return false;
   try {
-    return !(await rl.limit({ key })).success;
+    if (rl) return !(await rl.limit({ key })).success;
   } catch {
-    return false;
+    /* reported below */
   }
+  if (!limiterWarned) console.warn("the rate limiter (RL_IP, RL_CODE in wrangler.jsonc) is missing or failed: no limit per network or per code");
+  limiterWarned = true;
+  return false;
 }
 
 /** Hook secret hash -> owner code, cached per isolate for 60 s (revocation is also checked in the Mailbox). */
 const hookCache = new Map<string, { code: string; t: number }>();
+const HOOK_CACHE_MS = 60_000;
+
+/** What a provider may ask back when it checks a webhook URL: one plain token, never markup or a sentence. */
+const CHALLENGE = /^[A-Za-z0-9._~+/=-]{1,200}$/;
 
 export { Mailbox, Directory };
 
@@ -70,7 +79,14 @@ async function signedOp(req: Request, url: URL, env: Env, op: string, argsOf: (b
   if (!code || !sig || !Number.isFinite(ts)) throw new RelayError(401, "unauthorized", "missing signature headers");
   const { raw, data } = req.method === "GET" ? { raw: new Uint8Array(), data: {} } : await readJsonBody(req);
   const msg = requestMessage(req.method, originOf(url), url.pathname + url.search, ts, await sha256Hex(raw));
-  return mailbox(env, code).signedOp(code, toB64(msg), sig, ts, op, argsOf(data));
+  try {
+    return await mailbox(env, code).signedOp(code, toB64(msg), sig, ts, op, argsOf(data));
+  } catch (e) {
+    // The address is part of what the client signs: behind a proxy that changes the host name, every signature fails.
+    const r = parseRelayError(e);
+    if (r.code === "unauthorized" && r.message === "bad signature") throw new RelayError(401, "unauthorized", `bad signature (this server was reached as ${originOf(url)}; clients must use exactly this address)`);
+    throw e;
+  }
 }
 
 
@@ -85,14 +101,21 @@ export default {
       // Cheap checks first: unknown routes and bad methods never reach a Durable Object.
       // No invite page here: invite links open a static page on peerlink-cli.com, so a relay never
       // serves the page that holds the secret after "#".
-      const known = /^\/(register(\/verify)?|ws|send|op|stats|invite(\/accept)?|keys\/[^/]+|h\/[A-Za-z0-9_-]{22}|f\/[^/]+\/[A-Za-z0-9_-]{20,80})?$/.test(p);
+      const known = /^\/(register(\/verify)?|ws|send|op|stats|invite(\/accept)?|keys\/[^/]+|h\/[A-Za-z0-9_-]{22}\/?|f\/[^/]+\/[A-Za-z0-9_-]{20,80})?$/.test(p);
       if (!known) {
         counts.rejected_early! += 1;
-        return json({ ok: false, error: "not_found", message: "no such route" }, 404);
+        const message = p.startsWith("/h/") ? "this webhook URL is not complete: after /h/ it has exactly 22 characters. Copy the whole URL again" : "no such route";
+        return json({ ok: false, error: "not_found", message }, 404);
       }
+      const hookMatch = /^\/h\/([A-Za-z0-9_-]{22})\/?$/.exec(p);
+      const hookHash = hookMatch ? await sha256Hex(hookMatch[1]!) : "";
+      const cached = hookCache.get(hookHash);
+      const knownHook = cached !== undefined && Date.now() - cached.t <= HOOK_CACHE_MS;
       const signed = req.headers.has(HDR_SIG) || p === "/ws";
       // Every route but "/" counts per network, signed ones too: a fake signature header must not skip it.
-      if (p !== "/" && (await limited(env.RL_IP, `ip:${net}`))) {
+      // A webhook URL that exists has its own budget: one provider (GitHub) sends the events of many
+      // people from the same few addresses, and one person's events must not stop the others.
+      if (p !== "/" && (await limited(env.RL_IP, knownHook ? `hook:${hookHash}` : `ip:${net}`))) {
         counts.rate_limited! += 1;
         return json({ ok: false, error: "rate_limited", message: "too many requests from this network" }, 429, { "retry-after": "60" });
       }
@@ -192,20 +215,26 @@ export default {
         return json({ ok: true, ...(r as object) });
       }
 
-      const hookMatch = /^\/h\/([A-Za-z0-9_-]{22})$/.exec(p);
       if (hookMatch) {
-        if (req.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405, { allow: "POST" });
-        const body = await readBodyLimited(req, limitsFromEnv(env).maxHookBodyBytes);
-        const hash = await sha256Hex(hookMatch[1]!);
-        let hit = hookCache.get(hash);
-        if (!hit || Date.now() - hit.t > 60_000) {
-          const code = await env.DIRECTORY.getByName("global").getHook(hash);
-          if (!code) return json({ ok: false, error: "not_found" }, 404);
+        // Some providers open the URL with GET or HEAD before they save it.
+        const check = req.method === "GET" || req.method === "HEAD";
+        if (!check && req.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405, { allow: "GET, HEAD, POST" });
+        const body = check ? new Uint8Array() : await readBodyLimited(req, limitsFromEnv(env).maxHookBodyBytes);
+        let hit = knownHook ? cached : undefined;
+        if (!hit) {
+          const code = await env.DIRECTORY.getByName("global").getHook(hookHash);
+          if (!code) return json({ ok: false, error: "not_found", message: "no webhook has this URL (it was turned off, or the URL is not complete)" }, 404);
           hit = { code, t: Date.now() };
           if (hookCache.size > 5000) hookCache.clear();
-          hookCache.set(hash, hit);
+          hookCache.set(hookHash, hit);
         }
-        const r = await mailbox(env, hit.code).hookIn(hash, hookHeaders(req), body);
+        if (check) {
+          if (req.method === "HEAD") return new Response(null, { headers: { "cache-control": "no-store" } });
+          const challenge = url.searchParams.get("hub.challenge") ?? url.searchParams.get("challenge") ?? "";
+          if (CHALLENGE.test(challenge)) return new Response(challenge, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+          return json({ ok: true, message: "this webhook URL works; send events with POST" });
+        }
+        const r = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body);
         return json(r.body, r.status, r.status === 429 ? { "retry-after": "60" } : {});
       }
 

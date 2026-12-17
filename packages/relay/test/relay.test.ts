@@ -160,7 +160,7 @@ describe("delivery", () => {
     ac.close();
   });
 
-  it("on reconnect sends only envelopes after the last acked seq (at-least-once)", async () => {
+  it("only an ack deletes an envelope: a reconnect gets all the others again, whatever last_seq it names (at-least-once)", async () => {
     const { a, b } = await pair();
     const bc = await connect(b, "work");
     await bc.req("allow", { code: a.code });
@@ -169,11 +169,13 @@ describe("delivery", () => {
     await ac.req("send", { env: peerEnvelope(a, b, "two") });
     const f1 = await bc.next((x) => x.t === "env");
     const f2 = await bc.next((x) => x.t === "env");
-    bc.close(); // no ack sent
+    bc.ack([f2.seq as number]); // "one" still waits in the helper; its last_seq already names "two"
     await sleep(30);
-    const again = await connect(b, "work", { lastSeq: f1.seq as number });
+    bc.close();
+    await sleep(30);
+    const again = await connect(b, "work", { lastSeq: f2.seq as number });
     const r = await again.next((x) => x.t === "env");
-    expect(r.seq).toBe(f2.seq);
+    expect(r.seq).toBe(f1.seq);
     await sleep(50);
     expect(again.frames.filter((x) => x.t === "env")).toHaveLength(0);
     again.close();
@@ -199,6 +201,22 @@ describe("delivery", () => {
     expect(await count(b.code, "envelopes")).toBe(2);
     bc.close();
     ac.close();
+  });
+
+  it("an 'accepted' notice that waited for any session comes before a message sent after it", async () => {
+    const { a, b } = await pair();
+    const b0 = await connect(b, "work");
+    const token = ((await b0.req("create_invite", { payload: "p" })).data as { token: string }).token;
+    b0.close();
+    await sleep(30);
+    const ac = await connect(a, "main");
+    expect((await signedPost(a, "/invite/accept", { token, relay: ORIGIN, payload: "q" })).status).toBe(200);
+    await ac.req("send", { env: peerEnvelope(a, b, "hello", "work") });
+    const bc = await connect(b, "work");
+    const kinds: string[] = [];
+    for (let i = 0; i < 2; i++) kinds.push(((await bc.next((x) => x.t === "env")).env as { kind: string }).kind);
+    expect(kinds).toEqual(["system", "peer"]);
+    for (const c of [ac, bc]) c.close();
   });
 
   it("a control message (session x-control) reaches every live session, and no list goes back", async () => {
@@ -227,7 +245,9 @@ describe("delivery", () => {
     await sleep(30);
     const ac = await connect(a, "main");
     const r = await ac.req("send", { env: peerEnvelope(a, b, "later") });
-    expect(r.data).toMatchObject({ status: "queued", session: "recent" });
+    // The answer never names a session that the sender did not name (sessions are private).
+    expect(r.data).toMatchObject({ status: "queued", session: null });
+    expect(await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT session FROM envelopes").toArray())).toEqual([{ session: "recent" }]);
     // A control message with nobody online waits for the first session that logs in.
     const c2 = await ac.req("send", { env: peerEnvelope(a, b, "control later", "x-control") });
     expect(c2.data).toMatchObject({ status: "queued", session: null });
@@ -410,10 +430,46 @@ describe("signed HTTP", () => {
     expect(bad.status).toBe(401);
     const old = await signedPost(a, "/send", { env: peerEnvelope(a, b, "late") }, Date.now() - 10 * 60_000);
     expect(old.status).toBe(401);
+    expect(((await old.json()) as { message: string }).message).toBe("the clock of this computer is about 10 minutes behind. Set the correct time, then try again");
+    // Signed for another address (a proxy that changes the host name): the answer names the address that counts.
+    const alias = await signedPost(a, "/op", { op: "whoami" }, Date.now(), "https://alias.test");
+    expect(((await alias.json()) as { message: string }).message).toContain(`this server was reached as ${ORIGIN}`);
     const op = await signedPost(a, "/op", { op: "list_sessions", args: { code: b.code } });
     expect(((await op.json()) as { data: { sessions: unknown[] } }).data.sessions).toEqual([]);
     const notAllowed = await signedPost(a, "/op", { op: "create_hook", args: {} });
     expect(notAllowed.status).toBe(400);
     bc.close();
+  });
+});
+
+describe("what the relay keeps", () => {
+  it("unregister deletes every row, the webhook URLs and the invites; the code is unknown afterwards and can sign up again", async () => {
+    const a = newClient();
+    await register(a);
+    const ac = await connect(a, "main");
+    const hook = ((await ac.req("create_hook", { name: "open", signing: "none" })).data as { url_path: string }).url_path;
+    await ac.req("create_invite", { payload: "p" });
+    await ac.req("send", { env: peerEnvelope(a, a, "self", "closed") });
+    expect((await signedPost(a, "/op", { op: "unregister" })).status).toBe(200);
+    expect((await ac.waitClosed()).code).toBe(4011);
+    expect((await call(`/keys/${a.code}`)).status).toBe(404);
+    expect((await call(hook, { method: "POST", body: "{}" })).status).toBe(404);
+    await sleep(50);
+    for (const t of ["meta", "envelopes", "contacts", "hooks", "invites", "sessions", "receipts"]) expect(await count(a.code, t), t).toBe(0);
+    expect((await register(a)).status).toBe(200);
+  });
+
+  it("a session that did not connect for 30 days is forgotten; a live one is not", async () => {
+    const a = newClient();
+    await register(a);
+    const old = await connect(a, "old");
+    old.close();
+    await sleep(30);
+    const live = await connect(a, "live");
+    await runInDurableObject(env.MAILBOX.getByName(a.code), async (_i: Mailbox, state) => void state.storage.sql.exec("UPDATE sessions SET last_seen = ?", Date.now() - 31 * 24 * 3600 * 1000));
+    const next = await connect(a, "next");
+    const names = await runInDurableObject(env.MAILBOX.getByName(a.code), async (_i: Mailbox, state) => state.storage.sql.exec<{ name: string }>("SELECT name FROM sessions ORDER BY name").toArray().map((r) => r.name));
+    expect(names).toEqual(["live", "next"]);
+    for (const c of [live, next]) c.close();
   });
 });

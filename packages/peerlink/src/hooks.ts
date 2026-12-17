@@ -6,11 +6,15 @@ import { randomBuf, sealOpen } from "@peerlink/protocol/sodium";
 import { homeFile, readJson, updateJson } from "./fsutil.ts";
 import { projectDir } from "./session-name.ts";
 import { UserError, type PeerApp } from "./app.ts";
+import { RelayCallError } from "./relay-client.ts";
 import { readApproval } from "../../../plugin/hooks/approval.mjs";
 
 const run = promisify(execFile);
 
-export type Provider = "github" | "stripe" | "hmac-sha256" | "none";
+export type Provider = "github" | "stripe" | "gitlab" | "slack" | "linear" | "hmac-sha256" | "none";
+
+/** Providers that older peerlink servers do not know. */
+const NEW_PROVIDERS: Partial<Record<Provider, string>> = { gitlab: "GitLab", slack: "Slack", linear: "Linear" };
 
 interface LocalHooks {
   v: 1;
@@ -21,6 +25,8 @@ interface LocalHooks {
    */
   hooks: Record<string, { signing_secret: string | null; provider: Provider; instruction?: string; allowed_commands?: string[]; github_repo?: string; github_hook_id?: number }>;
 }
+
+type LocalHook = LocalHooks["hooks"][string];
 
 const loadLocal = async () => (await readJson<LocalHooks>(homeFile("hooks.json"))) ?? { v: 1 as const, hooks: {} };
 
@@ -37,6 +43,12 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
       ];
     case "stripe":
       return ["In Stripe open Developers > Webhooks > Add endpoint.", `Endpoint URL: ${url}`, `Set the endpoint's signing secret to: ${secret} (or paste Stripe's whsec_ secret into create_hook).`];
+    case "gitlab":
+      return ["In the GitLab project open Settings > Webhooks > Add new webhook.", `URL: ${url} ; Secret token: ${secret}`, "Choose the events (for example Pipeline events). Save."];
+    case "slack":
+      return ["In your Slack app open Event Subscriptions and turn it on.", `Request URL: ${url} (Slack checks it at once)`, "Choose the events. Save."];
+    case "linear":
+      return ["In Linear open Settings > API > Webhooks.", `Set the URL of the webhook to: ${url}`, "Save."];
     case "hmac-sha256":
       return [
         `POST JSON to ${url}`,
@@ -93,6 +105,21 @@ export async function githubRepo(dir = projectDir()): Promise<string | null> {
   }
 }
 
+/** The name as the server stores it: lower case letters, digits, - and _. */
+const hookName = (words: string): string => words.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+/, "").slice(0, 40);
+
+/** My webhooks at the server, as it lists them. */
+async function serverHooks(app: PeerApp): Promise<Array<Record<string, unknown>>> {
+  return ((await app.conn!.request("list_hooks")) as { hooks: Array<Record<string, unknown>> }).hooks;
+}
+
+async function setLocal(name: string, entry: LocalHook | undefined): Promise<void> {
+  await updateJson<LocalHooks>("hooks", () => ({ v: 1, hooks: {} }), (h) => {
+    if (entry) h.hooks[name] = entry;
+    else delete h.hooks[name];
+  });
+}
+
 export async function createHook(
   app: PeerApp,
   a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[] },
@@ -101,25 +128,46 @@ export async function createHook(
   const conn = app.conn;
   if (!conn || !app.identity.relay) throw new UserError("peerlink is not set up yet. Run `npx -y peerlink-cli setup`.");
   const provider: Provider = a.provider ?? "github";
-  const name = a.name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+/, "").slice(0, 40) || "events";
+  const name = hookName(a.name) || "events";
+  if ((provider === "slack" || provider === "linear") && !a.signing_secret)
+    throw new UserError(
+      provider === "slack"
+        ? "Slack makes the signing secret itself. Copy it in your Slack app (Basic Information > App Credentials > Signing Secret), then ask for the webhook again with that secret. Nothing was made."
+        : "Linear makes the signing secret itself. Make the webhook in Linear first (any https URL for now), copy its signing secret, then ask for the webhook again with that secret. Nothing was made.",
+    );
   // Signed providers always get a secret: the URL is only a routing id.
   const secret = provider === "none" ? null : (a.signing_secret ?? toHex(randomBuf(32)));
   const instruction = (a.instruction?.trim() || (provider === "github" ? DEFAULT_GITHUB_INSTRUCTION : "Tell me in one sentence what happened.")).slice(0, 2000);
   const allowed = checkAllowedCommands(a.allowed_commands);
+  // The same name again would stop the old URL at once and replace its instruction. Only a webhook that
+  // the server turned off is made again under its name.
+  const same = (await serverHooks(app)).find((h) => h.name === name);
+  if (same && same.enabled !== false)
+    throw new UserError(
+      `You already have a webhook "${name}". Nothing changed. For a new URL, ask: rotate the webhook ${name} (the old URL works for 24 more hours). To start again, first ask: turn off the webhook ${name}. Or use another name.`,
+    );
+  const before = (await loadLocal()).hooks[name];
   // Saved before the hook exists at the relay, so the first event already finds it.
-  await updateJson<LocalHooks>("hooks", () => ({ v: 1, hooks: {} }), (h) => {
-    h.hooks[name] = { signing_secret: secret, provider, instruction, allowed_commands: allowed };
-  });
-  const r = (await conn.request("create_hook", {
-    name,
-    session: a.session ?? app.session,
-    signing: provider,
-    signing_secret: secret,
-    header: a.header ?? (provider === "hmac-sha256" ? "X-Signature" : undefined),
-    timestamp_header: a.timestamp_header,
-    allow_text: a.allow_text ?? false,
-    extra_fields: a.extra_fields,
-  })) as { url_path: string; session: string; warning?: string };
+  await setLocal(name, { signing_secret: secret, provider, instruction, allowed_commands: allowed });
+  let r: { url_path: string; session: string; warning?: string };
+  try {
+    r = (await conn.request("create_hook", {
+      name,
+      session: a.session ?? app.session,
+      signing: provider,
+      signing_secret: secret,
+      header: a.header ?? (provider === "hmac-sha256" ? "X-Signature" : undefined),
+      timestamp_header: a.timestamp_header,
+      allow_text: a.allow_text ?? false,
+      extra_fields: a.extra_fields,
+    })) as typeof r;
+  } catch (e) {
+    await setLocal(name, before);
+    if (NEW_PROVIDERS[provider] && e instanceof RelayCallError && e.code === "bad_request")
+      throw new UserError(`This peerlink server cannot check events from ${NEW_PROVIDERS[provider]} yet. Nothing was made. It can check GitHub, Stripe and hmac-sha256.`);
+    throw e;
+  }
+  if (before?.github_repo) await removeGithubWebhook(before);
   const url = `${originOf(app.identity.relay)}${r.url_path}`;
   const out: Record<string, unknown> = {
     name,
@@ -134,30 +182,53 @@ export async function createHook(
   if (provider === "github" && a.github_setup) {
     const repo = await githubRepo();
     if (repo) {
-      const id = await createGithubWebhook(repo, url, secret!, a.events ?? DEFAULT_GITHUB_EVENTS);
-      await updateJson<LocalHooks>("hooks", () => ({ v: 1, hooks: {} }), (h) => {
-        h.hooks[name] = { ...h.hooks[name]!, github_repo: repo, github_hook_id: id };
-      });
-      return { ...out, github: `Webhook created in ${repo} for ${(a.events ?? DEFAULT_GITHUB_EVENTS).join(", ")}.` };
+      const id = await createGithubWebhook(repo, url, secret!, a.events ?? DEFAULT_GITHUB_EVENTS).catch(() => null);
+      if (id !== null) {
+        await setLocal(name, { signing_secret: secret, provider, instruction, allowed_commands: allowed, github_repo: repo, github_hook_id: id });
+        return { ...out, github: `Webhook created in ${repo} for ${(a.events ?? DEFAULT_GITHUB_EVENTS).join(", ")}.` };
+      }
+      // The URL exists: the user can still add it by hand (the steps and the secret follow).
+      out.github = `The GitHub CLI could not add the webhook to ${repo} (adding one needs admin rights there). The URL is ready: add it by hand with the steps in "setup".`;
     }
   }
   return { ...out, signing_secret: secret, setup: setupSteps(provider, url, secret) };
 }
 
+/** One GitHub API call through gh. The body goes through stdin: other users of this computer can read a command's arguments. */
+async function ghApi(method: string, apiPath: string, body?: unknown): Promise<string> {
+  const p = run("gh", ["api", apiPath, "--method", method, ...(body === undefined ? [] : ["--input", "-"])], { cwd: projectDir(), timeout: 20000 });
+  p.child.stdin?.on("error", () => {});
+  p.child.stdin?.end(body === undefined ? "" : JSON.stringify(body));
+  return (await p).stdout;
+}
+
 export async function createGithubWebhook(repo: string, url: string, secret: string, events: string[]): Promise<number> {
-  const args = ["api", `repos/${repo}/hooks`, "--method", "POST", "-f", "name=web", "-f", `config[url]=${url}`, "-f", "config[content_type]=json", "-f", `config[secret]=${secret}`, "-F", "active=true"];
-  for (const e of events) args.push("-f", `events[]=${e}`);
-  const { stdout } = await run("gh", args, { cwd: projectDir(), timeout: 20000 });
-  return Number((JSON.parse(stdout) as { id: number }).id);
+  const stdout = await ghApi("POST", `repos/${repo}/hooks`, { name: "web", active: true, events, config: { url, content_type: "json", secret } });
+  const id = Number((JSON.parse(stdout) as { id?: unknown }).id);
+  if (!Number.isInteger(id)) throw new Error("GitHub gave no webhook id");
+  return id;
+}
+
+/** Delete the webhook that peerlink added to a repository. */
+async function removeGithubWebhook(h: LocalHook): Promise<string | undefined> {
+  if (!h.github_repo || !h.github_hook_id) return undefined;
+  try {
+    await ghApi("DELETE", `repos/${h.github_repo}/hooks/${h.github_hook_id}`);
+    return `Webhook removed from ${h.github_repo}.`;
+  } catch {
+    return `Remove the webhook in ${h.github_repo} by hand (Settings > Webhooks).`;
+  }
 }
 
 export async function listHooks(app: PeerApp): Promise<Array<Record<string, unknown>>> {
   if (!app.conn) throw new UserError("peerlink is not set up yet.");
-  const r = (await app.conn.request("list_hooks")) as { hooks: Array<Record<string, unknown>> };
+  const hooks = await serverHooks(app);
   const local = await loadLocal();
   const approval = readApproval();
-  return r.hooks.map((h) => {
-    const sec = sealOpen(fromB64(String(h.secret_sealed)), app.identity.boxPk, app.identity.boxSk);
+  return hooks.map((h) => {
+    // Sealed to the key of the day it was made: after a key change, an older key opens it (kept 7 days).
+    let sec: Uint8Array | null = null;
+    for (const kp of app.identity.boxKeyPairs) sec ??= sealOpen(fromB64(String(h.secret_sealed)), kp.pk, kp.sk);
     const { secret_sealed: _s, ...rest } = h;
     const mine = local.hooks[String(h.name)];
     const name = String(h.name);
@@ -167,7 +238,7 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
         level: approval.hooks[name] ?? `general (${approval.level})`,
         ci_edits_in_auto: approval.ci.hooks[name] ? "allowed (override)" : "blocked",
       },
-      url: sec ? `${originOf(app.identity.relay!)}/h/${fromUtf8(sec)}` : "(cannot open)",
+      url: sec ? `${originOf(app.identity.relay!)}/h/${fromUtf8(sec)}` : `(not readable: your keys changed after this URL was made. It still works. For a new URL, ask: rotate the webhook ${name})`,
       instruction: mine?.instruction ?? "(not on this device)",
       allowed_commands: mine?.allowed_commands ?? [],
       ...(mine?.github_repo ? { github_repo: mine.github_repo } : {}),
@@ -175,41 +246,51 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
   });
 }
 
-export async function revokeHook(app: PeerApp, name: string): Promise<Record<string, unknown>> {
+/** The server's entry for this name; a clear error with the names that exist when there is none. */
+async function existingHook(app: PeerApp, name: string): Promise<Record<string, unknown>> {
+  const hooks = await serverHooks(app);
+  const h = hooks.find((x) => x.name === name);
+  if (h) return h;
+  throw new UserError(hooks.length ? `You have no webhook "${name}". Yours: ${hooks.map((x) => String(x.name)).join(", ")}.` : "You have no webhooks.");
+}
+
+export async function revokeHook(app: PeerApp, words: string): Promise<Record<string, unknown>> {
   app.assertUserTurn("turning a webhook off");
   if (!app.conn) throw new UserError("peerlink is not set up yet.");
+  const name = hookName(words);
+  await existingHook(app, name);
   await app.conn.request("revoke_hook", { name });
-  const local = await loadLocal();
-  const gh = local.hooks[name];
-  let github: string | undefined;
-  if (gh?.github_repo && gh.github_hook_id) {
-    try {
-      await run("gh", ["api", `repos/${gh.github_repo}/hooks/${gh.github_hook_id}`, "--method", "DELETE"], { timeout: 20000 });
-      github = `Webhook removed from ${gh.github_repo}.`;
-    } catch {
-      github = `Remove the webhook in ${gh.github_repo} by hand (Settings > Webhooks).`;
-    }
-  }
-  await updateJson<LocalHooks>("hooks", () => ({ v: 1, hooks: {} }), (h) => {
-    delete h.hooks[name];
-  });
+  const gh = (await loadLocal()).hooks[name];
+  const github = gh ? await removeGithubWebhook(gh) : undefined;
+  await setLocal(name, undefined);
   return { revoked: name, ...(github ? { github } : {}) };
 }
 
-export async function rotateHook(app: PeerApp, name: string): Promise<Record<string, unknown>> {
+export async function rotateHook(app: PeerApp, words: string): Promise<Record<string, unknown>> {
   app.assertUserTurn("making a new webhook URL");
   if (!app.conn) throw new UserError("peerlink is not set up yet.");
+  const name = hookName(words);
+  const old = await existingHook(app, name);
+  if (old.enabled === false)
+    throw new UserError(`The webhook "${name}" was turned off because it got too many events, so a new URL alone does not help. Ask for a new webhook with the same name: it is on again, with a new URL and a new signing secret.`);
   const r = (await app.conn.request("rotate_hook", { name })) as { url_path: string; old_url_valid_until: number };
   const url = `${originOf(app.identity.relay!)}${r.url_path}`;
   const local = (await loadLocal()).hooks[name];
   let github: string | undefined;
   if (local?.github_repo && local.github_hook_id) {
     try {
-      await run("gh", ["api", `repos/${local.github_repo}/hooks/${local.github_hook_id}/config`, "--method", "PATCH", "-f", `url=${url}`], { timeout: 20000 });
+      await ghApi("PATCH", `repos/${local.github_repo}/hooks/${local.github_hook_id}/config`, { url });
       github = `GitHub webhook in ${local.github_repo} now uses the new URL.`;
     } catch {
       github = `Update the webhook URL in ${local.github_repo} by hand.`;
     }
   }
-  return { name, url, old_url_works_until: new Date(r.old_url_valid_until).toISOString(), ...(github ? { github } : {}) };
+  return {
+    name,
+    url,
+    old_url_works_until: new Date(r.old_url_valid_until).toISOString(),
+    // The server keeps one old URL: the one from before the last change ended now.
+    ...(old.old_url_valid_until ? { note: "You already changed this URL in the last 24 hours. Only the last old URL still works; the one before it stopped now." } : {}),
+    ...(github ? { github } : {}),
+  };
 }
