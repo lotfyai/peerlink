@@ -2,7 +2,7 @@
 // sum now and then (about 50 times before a limit is reached), so a normal request costs nothing extra. One address goes to
 // one Cloudflare location with few isolates: a flood meets its limit there, a little late at worst.
 import { CLOSE, type Limits } from "@peerlink/protocol";
-import { closeReason, learn, levelNow, modeOf, stepNow, type Level } from "./month.ts";
+import { closeReason, learn, levelNow, modeOf, stepNow, unknownShare, type Level } from "./month.ts";
 import { nets as networks, stats } from "./shards.ts";
 import { ipHash, netFactor, utcDay, type Env } from "./util.ts";
 
@@ -31,7 +31,7 @@ export function countRequest(env: Env, ctx: ExecutionContext, ip: string, nets: 
   if (counts.size > MAX_NETWORKS) counts = new Map([...counts].filter(([, c]) => c.over));
   const kinds: Array<["all" | "unknown", number]> = [];
   if (limits.networkRequestsPerDay > 0) kinds.push(["all", limits.networkRequestsPerDay]);
-  if (!passed) kinds.push(["unknown", limits.unknownRequestsPerDay]);
+  if (!passed) kinds.push(["unknown", Math.ceil(limits.unknownRequestsPerDay / unknownShare(stepNow()))]);
   let over: "all" | "unknown" | null = null;
   const tell: Array<{ kind: string; i: number; c: Count; n: number }> = [];
   for (const [kind, limit] of kinds)

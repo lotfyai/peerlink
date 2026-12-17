@@ -52,7 +52,7 @@ import {
   verify,
 } from "@peerlink/protocol/sodium";
 import { Identity, applyRotation, finishKeyChange, identityPath, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
-import { RelayCallError, RelayConnection, RelayHttp } from "./relay-client.ts";
+import { RelayCallError, RelayConnection, RelayHttp, limitEnd, limitSentence } from "./relay-client.ts";
 import { isPrivateHost } from "./private-host.ts";
 import { answerOf, bareText } from "./answer.ts";
 import { matchName, nameScore, normalizeName, pickSession, typedName } from "./names.ts";
@@ -448,6 +448,10 @@ export function sendProblem(e: RelayCallError, c: { name: string }): { note: str
       };
     case "busy":
       return { note: "not sent: the peerlink server was busy", say: `The peerlink server is busy at this moment, so nothing was sent to ${c.name}. Send it again in a minute.` };
+    case "server_limit": {
+      const end = limitEnd(m);
+      return { note: "not sent: the peerlink server reached its limit", say: `Nothing was sent to ${c.name}. ${end ? limitSentence(end) : "The peerlink server reached its limit for now. Try again tomorrow."}` };
+    }
     case "offline":
       return { note: "not sent: no connection to the peerlink server", say: `peerlink is not connected, so nothing was sent to ${c.name}: ${m}` };
     case "rate_limited":
@@ -1377,6 +1381,13 @@ export class PeerApp {
       const mails = ({ mails_new: "mails to new addresses", mails_login: "mails for logins" } as Record<string, string>)[String(s.data?.metric)];
       if (mails && Number.isFinite(pct) && pct >= 0 && pct <= 1000)
         return { text: `The relay used ${pct}% of today's ${mails} (LIMITS mailsPerDay). At 100%, it sends no more of them until 00:00 UTC.`, meta: {} };
+      // The soft stop of the relay: our own words for each step (the relay's month.ts).
+      const ends = ({ 50: "Nothing changes for people yet.", 70: "Strangers cannot write to people now, and few new people of one network can sign up.", 85: "Nobody new can sign up now, files stop, and one person has a quarter of the daily amounts.", 95: "Webhook events and messages of chat apps stop now too.", 98: "New messages and new connections stop now." } as Record<string, string>)[String(s.data?.level)];
+      if (s.data?.metric === "month" && ends && Number.isFinite(pct) && pct >= 0 && pct <= 1_000_000) {
+        const day = (x: unknown): string | null => (/^\d{4}-\d\d-\d\d$/.test(String(x)) ? String(x) : null);
+        const [until, full] = [day(s.data.until), day(s.data.full)];
+        return { text: `Your relay used ${pct}% of its ${s.data.per === "day" ? "day" : "month"}. ${ends}${until ? ` It starts again on ${until}.` : ""}${full ? ` At this pace it is full on ${full}.` : ""} To give it more room, set EXTRA_USD (docs/CAPACITY.md).`, meta: {} };
+      }
       if (Number.isFinite(pct) && pct >= 0 && pct <= 1_000_000_000) {
         if (s.data?.metric === "busy") return { text: `${pct} requests to your relay failed today, because a part of it was too busy. See docs/CAPACITY.md.`, meta: {} };
         if (s.data?.metric === "sign_ups") return { text: `About ${pct} new people signed up at your relay today.`, meta: {} };
@@ -1387,7 +1398,7 @@ export class PeerApp {
       return {
         text:
           s.data?.plan === "paid"
-            ? `The relay used ${pct}% of one day's share of what the Workers Paid plan includes for ${metric}. Nothing stops; Cloudflare charges for what is above the month's amount.`
+            ? `The relay used ${pct}% of one day's share of the month for ${metric} today. If nobody expected that, look who sends so much.`
             : `The relay used ${pct}% of today's Workers Free plan limit for ${metric}. Above 100%, requests fail until 00:00 UTC.`,
         meta: {},
       };

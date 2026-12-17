@@ -28,8 +28,8 @@ const FREE: Record<Metric, { has: number; usd: number }> = {
 /**
  * What ends at which percent: strangers and sign-ups first, messages between contacts last.
  *   50  the operator hears it
- *   70  + no messages from strangers, few new people from one network
- *   85  + no new people, no new files, and one person has a quarter of the daily amounts
+ *   70  + no messages from strangers, few new people from one network, and a tenth of the requests without a pass
+ *   85  + no new people, no new files, one person has a quarter of the daily amounts, and a fiftieth of the requests without a pass
  *   95  + no webhook events and no messages of chat apps
  *   98  + no new messages and no new connections. (The sum is a sample: the last 2% are its margin.)
  */
@@ -39,6 +39,8 @@ export const STRANGERS: Step = 70;
 export const NEW_PEOPLE: Step = 85;
 export const FILES: Step = 85;
 export const LESS_FOR_ONE: Step = 85;
+/** Requests with no pass of a registered code, for one network: an attacker mostly has none. */
+export const unknownShare = (step: Step): number => (step >= NEW_PEOPLE ? 50 : step >= STRANGERS ? 10 : 1);
 export const OUTSIDE: Step = 95;
 export const ALL: Step = 98;
 
@@ -99,6 +101,9 @@ export function levelOf(env: Vars, counters: Record<string, number>, now = Date.
   const used = usedOf(counters);
   let [percent, metric, usd]: [number, Level["metric"], number] = [0, "object_requests", 0];
   for (const m of Object.keys(plan) as Metric[]) {
+    // A flood of refused requests is paid too, but stopping messages would not lower it: an attacker could end the month of
+    // everybody. The operator hears about such a day (directory.ts). On the Free plan the day ends with it in any case.
+    if (m === "worker_requests" && mode === "paid-included") continue;
     const { has, usd: price } = plan[m];
     usd += Math.max(0, used[m] - has) * price;
     const p = (100 * used[m]) / (has + (price ? extra / price : 0));

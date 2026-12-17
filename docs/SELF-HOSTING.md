@@ -24,15 +24,15 @@ Every request is signed for the address of the relay. So give everyone the same 
 
 Optional settings in `packages/relay/wrangler.jsonc` (`vars`):
 
-- `OPERATOR_CODE`: your peerlink code (`peerlink whoami`), best as a secret: `npx wrangler secret put OPERATOR_CODE`. Only this code can read `GET /stats` (signed), and it gets a system notice about the use of the plan: on the Free plan at 70% and 90% of a daily limit, on the Paid plan when a day uses more than its share of what the plan includes (and at 5 times that). It also hears when requests fail because the relay is too busy, when the file storage is 70% full, and about 1,000 sign-ups in a day. The code must be signed up on this relay. With no operator, the alert is only a line in the Worker's log.
+- `OPERATOR_CODE`: your peerlink code (`peerlink whoami`), best as a secret: `npx wrangler secret put OPERATOR_CODE`. Only this code can read `GET /stats` (signed), and it gets a notice at each step of the soft stop (50%, 70%, 85%, 95%, 98%). It also hears when requests fail because the relay is too busy, when the file storage is 70% full, and about 1,000 sign-ups in a day. The code must be signed up on this relay. With no operator, the alert is only a line in the Worker's log.
 - `LIMITS`: JSON overrides, for example `{"peerPerMinute": 30, "hookPerMinute": 60, "powBits": 20}`. Defaults are in `packages/protocol/src/limits.ts`. A wrong value keeps its default, and the Worker's log names it.
-- `PLAN`: `"paid"` or `"free"`, your Cloudflare Workers plan. It changes only the numbers and sentences of `/stats` and of the alerts. The file in this repository says `paid` (the public relay); write `free` for the Free plan.
+- `BUDGET`, `BILLING_DAY`, `EXTRA_USD`: the relay slows down in steps before the amounts of your Cloudflare plan end ([CAPACITY.md](CAPACITY.md)). **On the Workers Free plan, write `"BUDGET": "free"`.** On Workers Paid, write the day of your own billing month. (`PLAN` from older versions is still read when `BUDGET` is missing.)
 - `STATS`: `"off"` turns off the Durable Object usage counters. They are a sample: 1 of `STATS_EVERY` counts (500 on the Paid plan, 20 on the Free plan).
 - `DIRECTORY_MIRROR`, `DIRECTORY_EPOCH`: only for an update from an older relay ([CAPACITY.md](CAPACITY.md)).
 
 How many people a relay can carry, and what it costs: [CAPACITY.md](CAPACITY.md).
 
-On the Free plan, requests above a daily limit fail and cost nothing. (One code that uses all its daily limits writes about 98,000 rows, 6% of a day of the Paid plan but a whole day of the Free plan. On the Free plan, set lower ones, for example `LIMITS` `{"messagesPerDay": 300, "receiptsPerDay": 1500, "opsPerDay": 300, "loginsPerDay": 300}`.) On the Paid plan they go on and cost money: peerlink warns you (`PLAN`), and you should also set a billing alert in the Cloudflare dashboard. Stored files never pass `bucketBytes` (50 GB, less than 1 dollar a month; R2 has 10 GB free) and are gone after a day.
+On the Free plan, requests above a daily limit fail and cost nothing. (One code that uses all its daily limits writes about 98,000 rows, 6% of a day of the Paid plan but a whole day of the Free plan. On the Free plan, set lower ones, for example `LIMITS` `{"messagesPerDay": 300, "receiptsPerDay": 1500, "opsPerDay": 300, "loginsPerDay": 300}`.) On the Paid plan they go on and cost money: the soft stop ends that, and you should also set a spending limit in the Cloudflare dashboard. Stored files never pass `bucketBytes` (5 GB; R2 has 10 GB free) and are gone after a day.
 
 ## Custom domain (recommended for webhooks)
 

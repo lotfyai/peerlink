@@ -46,6 +46,9 @@
 - Up to about 10,000 active people can share one internet address (before: about 1,000).
 - A server that is too busy at a moment says so, and the message waits in the same way. After a lost connection, sessions come back at random moments, not all together.
 - The person who runs a server hears early about failed requests, a full file storage and a wave of sign-ups.
+- **The server slows down in steps before its month is used up**, and never makes a surprise bill: strangers and sign-ups stop first, messages between contacts last. Each answer says on which day it works again. Your own sessions on one computer need no server, so they always go on.
+- A message between two open sessions is not stored on the server any more.
+- A peerlink that the server refuses waits minutes and then hours, not 30 seconds, before it asks again.
 
 ## 0.3.0-rc.13
 

@@ -215,6 +215,35 @@ export class RelayHttp {
  */
 export const reconnectWait = (ms: number, random = Math.random()): number => Math.round(ms * (0.5 + random));
 
+/** The day in a server's "again on 2026-12-25" (its month, or on a Free plan its day, is used up), as a time. */
+export function limitEnd(text: string, now = Date.now()): number | null {
+  const t = Date.parse(/again on (\d{4}-\d\d-\d\d)/.exec(text)?.[1] ?? "");
+  // (A server cannot send a helper away for longer than a month.)
+  return Number.isFinite(t) && t > now && t - now <= 32 * 86_400_000 ? t : null;
+}
+/** One sentence for the person, always ours. */
+export const limitSentence = (end: number): string =>
+  `The peerlink server reached its limit. It works again on ${new Date(end).toLocaleString("en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. Your own sessions on this computer still reach each other.`;
+
+/**
+ * How long a helper waits after the server said no (in ms, before the random part). The `n`-th no in a row: a helper that
+ * nobody looks at must not ask every 30 seconds for ever, because each try costs the server more than a message.
+ */
+export const REFUSED_WAIT = {
+  /** The login is wrong: two fast tries (a new sign-up follows the first), then 30 s, 1 min, 2 min ... 30 min. */
+  login: (n: number): number => (n <= 2 ? 1000 * n : Math.min(30_000 * 2 ** (n - 3), 30 * 60_000)),
+  /** Too many open sessions: 30 s, 1 min ... 5 min. */
+  sessions: (n: number): number => Math.min(30_000 * 2 ** (n - 1), 5 * 60_000),
+  /** The day of this code is used up. */
+  day: 20 * 60_000,
+  /** The month of the server is used up. (Its operator can give it more room at any time.) */
+  month: 2 * 3600_000,
+  /** A normal HTTP answer in place of a connection (429, 5xx). */
+  http: 60_000,
+};
+/** A connection that held for this long was good: the next short break starts with a short wait again. */
+const STEADY_MS = 60_000;
+
 export type ConnState = "connecting" | "online" | "offline" | "stopped";
 
 interface Pending {
@@ -250,6 +279,9 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
   private stopped = false;
   /** Logins in a row that the relay refused, and one new sign-up at a time. */
   private refused = 0;
+  /** The same for "too many sessions open". */
+  private taken = 0;
+  private steadyTimer: NodeJS.Timeout | null = null;
   private signingUp = false;
   /** Signing up again cannot work (keys changed, and the relay lost the account). */
   private accountLost: string | null = null;
@@ -310,6 +342,8 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     // A socket that never got through the login: keep the "error" text (the cause), not "dropped".
     let loggedIn = false;
     let unknownCode = false;
+    /** The server answered with a normal HTTP status. */
+    let httpStatus = 0;
     let failure: string | null = null;
     // A network that opens the socket and then passes nothing on: without this, the session would wait for ever.
     const login = setTimeout(() => {
@@ -343,7 +377,10 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         loggedIn = true;
         clearTimeout(login);
         this.refused = 0;
-        this.backoff = 1000;
+        this.taken = 0;
+        // (Not at once: a connection that drops after each login would come back every second.)
+        this.steadyTimer = setTimeout(() => (this.backoff = 1000), STEADY_MS);
+        this.steadyTimer.unref();
         this.lastPong = Date.now();
         this.setState("online");
         void keepPass(origin, this.id.code, f.pass);
@@ -371,6 +408,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     ws.on("close", (code, reasonBuf) => {
       const reason = reasonBuf.toString();
       clearTimeout(login);
+      if (this.steadyTimer) clearTimeout(this.steadyTimer);
       this.stopPing();
       if (this.ws === ws) this.ws = null;
       for (const [rid, p] of this.pending) {
@@ -381,21 +419,26 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
       if (this.stopped) return this.setState("stopped");
       let delay = this.backoff;
       if (code === CLOSE.SESSION_TAKEN) {
-        delay = 30_000;
+        delay = REFUSED_WAIT.sessions(++this.taken);
         // The only SESSION_TAKEN today: this identity already has the most open sessions the relay allows.
         const max = /\((\d+)\)/.exec(reason)?.[1] ?? "10";
-        this.setState("offline", `you already have ${max} peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again in 30 seconds.`);
+        this.setState("offline", `you already have ${max} peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again by itself.`);
+      } else if (code === CLOSE.RATE_LIMITED && limitEnd(reason)) {
+        const end = limitEnd(reason)!;
+        // Not all at the first second of the new month.
+        delay = Math.min(REFUSED_WAIT.month, end - Date.now() + 10 * 60_000);
+        this.setState("offline", limitSentence(end));
       } else if (code === CLOSE.RATE_LIMITED && /today/.test(reason)) {
         // The day of this code is used up: asking again every 30 seconds changes nothing.
-        delay = 10 * 60_000;
-        this.setState("offline", `the peerlink server (${host}) says: ${relayText(reason)}. This session tries again every 10 minutes.`);
+        delay = REFUSED_WAIT.day;
+        this.setState("offline", `the peerlink server (${host}) says: ${relayText(reason)}. This session tries again by itself, about every 20 minutes.`);
       } else if (code === CLOSE.DELETED) {
         this.stopped = true;
         this.setState("stopped", "this peerlink identity was deleted (peerlink uninstall, on this computer or on another one with the same identity). To use peerlink again, run: npx -y peerlink-cli setup");
         return;
       } else if (unknownCode || (code === CLOSE.AUTH_FAILED && !/timeout|waiting/i.test(reason))) {
         // ("login timeout" and "too many logins waiting" are slow logins, not refused ones.)
-        this.refused += 1;
+        delay = REFUSED_WAIT.login(++this.refused);
         this.setState(
           "offline",
           this.accountLost ??
@@ -407,6 +450,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         );
         void this.signUpAgain();
       } else {
+        if (httpStatus >= 400) delay = Math.max(delay, REFUSED_WAIT.http);
         this.setState(
           "offline",
           !loggedIn && failure ? failure : `the connection to the peerlink server dropped (${code}${reason ? ` ${reason}` : ""}); peerlink reconnects by itself.`,
@@ -419,6 +463,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     ws.on("error", (err) => {
       // The server (or something before it) answered the WebSocket request with a normal HTTP status.
       const status = Number(/Unexpected server response: (\d{3})/.exec(err.message)?.[1] ?? 0);
+      httpStatus = status;
       if (status === 404) unknownCode = true; // a relay's only 404 here: "register first"
       if (failure) return; // the login time ran out: that is the cause, not the closed socket
       failure = this.lastError = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|fetch failed/i.test(err.message)
@@ -504,6 +549,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
   async stop(code = 1000, reason = "bye"): Promise<void> {
     this.stopped = true;
     this.stopPing();
+    if (this.steadyTimer) clearTimeout(this.steadyTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     const ws = this.ws;
     if (!ws) return this.setState("stopped");

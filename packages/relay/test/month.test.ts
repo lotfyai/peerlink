@@ -7,7 +7,7 @@ import { CLOSE, fromB64, fromUtf8, openSealBox, type SystemPlain } from "@peerli
 import type { Directory } from "../src/directory.ts";
 import type { Mailbox } from "../src/presence.ts";
 import { LEVEL_URL, levelFor } from "../src/budget.ts";
-import { ALL, NONE, closeReason, dayOf, learn, levelNow, levelOf, periodOf, stepNow, usedOf } from "../src/month.ts";
+import { ALL, NONE, closeReason, dayOf, learn, levelNow, levelOf, periodOf, stepNow, unknownShare, usedOf, type Step } from "../src/month.ts";
 import { utcDay } from "../src/util.ts";
 import { OP_BOX_SK, OP_SIGN_SK } from "./operator.ts";
 import { call, connect, newClient, peerEnvelope, postJson, register, signedPost, type Client, type Conn } from "./helpers.ts";
@@ -66,6 +66,9 @@ describe("which month, and how much of it", () => {
     expect(levelOf(PAID, { do_requests: 500_000 })).toMatchObject({ step: 50, percent: 50, metric: "object_requests", usd: 0 });
     expect(levelOf(PAID, { rows_written: 48_000_000 })).toMatchObject({ step: 95, metric: "rows_written" });
     expect(levelOf(PAID, { do_ms: 3_000_000_000 })).toMatchObject({ step: 95, metric: "gb_seconds" });
+    // A flood of refused requests must not end the month of everybody.
+    expect(levelOf(PAID, { worker_requests: 90_000_000 }).step).toBe(0);
+    expect([0, 50, 70, 85, 98].map((s) => unknownShare(s as Step))).toEqual([1, 1, 10, 50, 50]);
     expect(levelOf({ BUDGET: "free" }, { worker_requests: 71_000 })).toMatchObject({ step: 70, per: "day" });
     expect(levelOf({ BUDGET: "off" }, { do_requests: 9e9 }).step).toBe(0);
   });

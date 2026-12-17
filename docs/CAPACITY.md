@@ -54,32 +54,57 @@ Assumed for one active person and day: 10 logins, 60 turns of an agent, 20 messa
 - A message that the relay took is stored before the sender hears "sent", and waits up to 7 days. When there is no connection, or the relay is busy, the message waits on the computer of the sender, sealed, and goes out by itself within 24 hours (one id, so it never arrives twice). The sender reads exactly that. In a terminal command, which ends at once, it is not kept, and the person is told that nothing was sent.
 - An object with too much work answers `503 busy` with a random `retry-after`, never "internal error". Questions are asked again when an object only moved or restarted.
 - The limits of one network fail open: when their object does not answer, requests go on. A name is never given away when its object cannot say whose it is.
-- After a lost connection, each helper waits a random time (0.5 to 1.5 s, then up to 45 s), so a restart does not bring all sessions back at one moment. (Helpers before 0.3.0 wait 1 to 2 s.)
+- After a lost connection, each helper waits a random time (0.5 to 1.5 s, then up to 45 s), so a restart does not bring all sessions back at one moment. (Helpers before 0.3.0 wait 1 to 2 s.) A helper that the server refuses (a wrong login, too many sessions, a used-up day or month) waits longer after each try: minutes, then half an hour or some hours.
 - A deploy does not close the connections of objects that sleep (Cloudflare's "deferred" code update, the default; read in its documents, not tested here). Objects sleep some seconds after their last message, because no timer keeps them awake any more.
 - A session that comes back to more than 200 waiting messages, or 4 MB, gets them in parts.
 
-## Cost for a month (calculated, Workers Paid, US dollars)
+## What one person uses, and what it costs (calculated)
 
-With the same assumed use. Rows written are most of it: about 20 for a message with its receipts (measured).
+Assumed for one active person and day: 10 logins, 60 turns of an agent, 20 messages sent, 3 receipts for each. Workers Paid (5 dollars a month) includes 1 million object requests a month, and they are full first. Rows written were most of the cost before; a message between two open sessions writes almost none now (0.2 with 3 receipts, measured; before: 19).
 
-| Active people a day | Before | Now |
-| --- | --- | --- |
-| 1,000 | about 50 | about 6 |
-| 10,000 | about 610 | about 110 |
-| 100,000 | about 6,600 | about 1,600 |
+| | Object requests for one person a day | People a day inside the plan | One more dollar |
+| --- | --- | --- | --- |
+| Before | about 340, and about 134 GB-s of time | about 100 | - |
+| Now, helpers of 0.3.0-rc.13 | about 100 | about 320 | about 2,200 more people a day |
+| Now, helpers of this version | about 75 | about 440 | about 2,900 more people a day |
 
-The difference is one thing: a 5-second timer for the counters kept each object in memory, and Cloudflare bills that time.
+Two things are not measured at Cloudflare: how often an object stays awake longer than its work, and the real day of a person. Look at the dashboard (Durable Objects > Metrics) some days after the deploy.
+
+## The soft stop: the bill stays where you put it
+
+`packages/relay/src/month.ts` has all amounts and steps. The relay adds up a sample of what it does, from the first day of your billing month, and slows down in a fixed order before the amounts of the plan end. The amount that is full first counts.
+
+| Used | What stops |
+| --- | --- |
+| 50% | Nothing. The operator hears it, with the day on which the month is full at this pace |
+| 70% | Messages from strangers. One network can make 10 new codes a day, not 100, and requests without a pass get a tenth |
+| 85% | New people, new files. One person has a quarter of the daily amounts, and requests without a pass get a fiftieth |
+| 95% | Webhook events and messages of chat apps (`503` with `Retry-After`, so a service that repeats does repeat) |
+| 98% | New messages and new connections. What closes or ends something still works, and nothing that waits expires |
+
+Each answer names the day on which it works again. Sessions of one person on one computer never use the server, so they go on. Settings in `wrangler.jsonc`:
+
+- `BUDGET`: `"paid-included"` (by the month), `"free"` (Workers Free, by the UTC day) or `"off"`.
+- `BILLING_DAY`: the day on which your paid month starts (Manage Account > Billing).
+- `EXTRA_USD`: dollars above the plan that the relay may use before it slows down. `"0"`: none. One dollar is about 6.7 million object requests, more than 6 times what the plan includes.
+
+**Cloudflare's own spending limit** (Billing > Spend Management) is the hard end behind it: there every request of everybody fails until the next month. Set it clearly above `EXTRA_USD` (for example 10 dollars more), because the soft stop works with a sample and hears some things minutes late.
+
+**Somebody attacks to make you pay.** A request that the Worker refuses costs no object, but it is still a Worker request (0.30 dollars a million above 10 million a month) and some CPU time. The free WAF rule ([SELF-HOSTING.md](SELF-HOSTING.md)) lets at most 100 requests in 10 seconds of one address through: 864,000 a day, about 0.26 dollars. So 10 addresses cost about 2.60 dollars a day, and 1,000 addresses about 260. Nothing in the relay can stop that cost. The spending limit ends it, together with the service. These requests do not count for the soft stop: it could not lower them, and an attacker could end the month of everybody.
+
+**Somebody attacks to make you stop.** 5,000 requests a day without a pass from one address can reach an object, so about 200 addresses use up 1 million object requests in one day. They are worth 0.15 dollars. With `EXTRA_USD` `"0"` that is enough to reach the soft stop; with `"5"` it takes more than 30 times as much. So some dollars of room are the best protection of the service.
 
 ## See it early
 
 Set `OPERATOR_CODE` to your peerlink code (`npx wrangler secret put OPERATOR_CODE`, or a var). Your session then gets one line, one time a day for each level:
 
-- the use of the plan: 100% and 500% of one day's share of the Paid plan (70% and 90% of the Free plan);
+- each step of the soft stop: 50%, 70%, 85%, 95% and 98% of the month (Free plan: of the day);
+- a day that uses 5 times its share of the month;
 - 100 and 1,000 requests that failed because an object was busy;
 - about 1,000 and 10,000 sign-ups in one day;
 - the file storage at 70% and 90%.
 
-`peerlink stats` shows the counters of today. Without an operator, the alerts are only lines in the Worker's log. Also set a budget alert in the Cloudflare dashboard (Manage Account > Billing). A Durable Objects *spending limit* stops the relay for everybody when it is reached: set it only if you want that.
+`peerlink stats` shows the counters of today. Without an operator, the alerts are only lines in the Worker's log. `peerlink stats` also shows where the month is (`budget`).
 
 ## The first deploy with shards.ts, and the way back
 

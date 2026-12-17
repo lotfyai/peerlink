@@ -37,7 +37,7 @@ describe("connection limit", () => {
       if (!say.includes("sessions open")) await new Promise((r) => setTimeout(r, 250));
     }
     expect(say).toContain(
-      "○ not connected\n\n  You already have 2 peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again in 30 seconds.",
+      "○ not connected\n\n  You already have 2 peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again by itself.",
     );
     expect(say).not.toMatch(/offline|name .* in use/i);
   }, 60_000);

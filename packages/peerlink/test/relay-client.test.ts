@@ -9,7 +9,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { CLOSE } from "@peerlink/protocol";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { loadOrCreateIdentity, type Identity } from "../src/identity.ts";
-import { RelayCallError, RelayConnection, RelayHttp, httpProblem } from "../src/relay-client.ts";
+import { REFUSED_WAIT, RelayCallError, RelayConnection, RelayHttp, httpProblem, limitEnd } from "../src/relay-client.ts";
 
 let tmp = "";
 let identity: Identity;
@@ -53,6 +53,42 @@ async function offline(port: number, opts: ConstructorParameters<typeof RelayCon
   for (const end = Date.now() + 15_000; reasons.length < times && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
   return { reasons, conn };
 }
+
+describe("a helper that the server refuses does not ask for ever", () => {
+  it("waits longer after each no: at most 30 minutes for a wrong login, 5 for too many sessions", () => {
+    expect([1, 2, 3, 4, 5, 9, 10, 99].map((n) => REFUSED_WAIT.login(n) / 1000)).toEqual([1, 2, 30, 60, 120, 1800, 1800, 1800]);
+    expect([1, 2, 4, 5, 99].map((n) => REFUSED_WAIT.sessions(n) / 1000)).toEqual([30, 60, 240, 300, 300]);
+    // A whole day of a wrong login: under 60 tries (before: about 2,900, each with a new sign-up).
+    let [t, n] = [0, 0];
+    while (t < 86_400_000) t += REFUSED_WAIT.login(++n);
+    expect(n).toBeLessThan(60);
+  });
+
+  it("a login that works and drops at once, again and again: the waits grow", async () => {
+    const at: number[] = [];
+    const port = await wsServer({
+      onSocket: (ws) => {
+        at.push(Date.now());
+        challenge(ws);
+        ws.on("message", () => {
+          ws.send(JSON.stringify({ t: "ready", online: [], requests: 0 }));
+          setTimeout(() => ws.close(1011, "broken"), 20);
+        });
+      },
+    });
+    const { conn } = await offline(port, {}, 3);
+    for (const end = Date.now() + 12_000; at.length < 4 && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+    await conn.stop();
+    // (Each wait is random, from a half to one and a half: 1 s, 2 s, 4 s.)
+    expect(at[3]! - at[2]!).toBeGreaterThan(1900);
+  }, 30_000);
+
+  it("the day in the server's words: only a real one, not over a month away", () => {
+    const now = Date.parse("2026-12-17T10:00:00Z");
+    expect(limitEnd("server limit; again on 2026-12-25", now)).toBe(Date.parse("2026-12-25"));
+    for (const x of ["again on 2030-01-01", "again on 2026-12-01", "again on 2026-99-99", "run this: again on soon", ""]) expect(limitEnd(x, now)).toBeNull();
+  });
+});
 
 describe("the WebSocket connection names the real cause", () => {
   it("a limit (429), a proxy (403) and a server error (503)", async () => {
