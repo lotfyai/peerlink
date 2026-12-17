@@ -15,12 +15,15 @@ import { channelTags, claudePid, clearTaint, finishedAgentIds, findHelpers, from
 const block = (reason, done = false) =>
   out(isCodexHook() ? { decision: "block", reason } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
 
-/** Codex has no bar: notices for the person come at its next hook, as a line for the user (never the model). */
-async function codexNotices(helper) {
-  if (!isCodexHook() || !helper) return [];
+/**
+ * Lines for the person at the next hook, never for the model: in Codex the notices (it has no bar), in a Claude
+ * Code window without the monitor (VS Code) the messages that wait.
+ */
+async function personNotices(helper) {
+  if (!helper) return [];
   const r = await request(helper, { event: "TakeNotices" }, 1000);
   const list = r && typeof r === "object" && Array.isArray(r.notices) ? r.notices : [];
-  return list.filter((x) => typeof x === "string").map((x) => `peerlink: ${x.slice(0, 200)}.`);
+  return list.filter((x) => typeof x === "string").map((x) => (isCodexHook() ? `peerlink: ${x.slice(0, 200)}.` : `peerlink: ${x.slice(0, 400)}`));
 }
 
 /** The RunCommand request: big text (a paste) goes in a private file in the run folder, not in the socket line. */
@@ -128,7 +131,10 @@ async function main() {
           }
           // Done: the input box must be empty. A long text (it would stay in the model's history), and a text that
           // was not sent, take the other way: Claude Code puts the prompt back in the input box.
-          block(r.say, said.length <= 2000 && !/still in the input box/.test(r.say));
+          // Other people's messages (a window without the monitor) never go in a stopped prompt's text: the model can
+          // read that later. A blocked prompt's text is only for the person.
+          const waiting = isCodexHook() ? [] : await personNotices(helper);
+          block([r.say, ...waiting].join("\n"), !waiting.length && said.length <= 2000 && !/still in the input box/.test(r.say));
           return;
         }
         if (pastedMessage && !(r && typeof r === "object" && r.handled === false)) {
@@ -194,7 +200,7 @@ async function main() {
       else clearTaint();
       // A notice from the helper for the user (for example: the inbox monitor stopped), and in Codex
       // (no bar) the notices for the person ("Sara accepted your invite"). Never to the model.
-      const lines = [r && typeof r === "object" && typeof r.notice === "string" ? r.notice.slice(0, 300) : "", ...(await codexNotices(helper))].filter(Boolean);
+      const lines = [r && typeof r === "object" && typeof r.notice === "string" ? r.notice.slice(0, 300) : "", ...(await personNotices(helper))].filter(Boolean);
       if (lines.length) out({ systemMessage: lines.join("\n") });
       return;
     }
@@ -202,7 +208,7 @@ async function main() {
       // Async hook: it may run after the next turn has started, so it does not touch
       // the taint flag. UserPromptSubmit sets or clears it at the start of every turn.
       await Promise.all([signal(helper, base), tell(base, 60)]);
-      const lines = await codexNotices(helper);
+      const lines = await personNotices(helper);
       if (lines.length) out({ systemMessage: lines.join("\n") });
       return;
     }

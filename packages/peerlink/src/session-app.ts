@@ -589,12 +589,42 @@ export class SessionApp extends PeerApp {
 
   /** Why new messages cannot wake this session, or null. */
   monitorProblem(): string | null {
-    return this.monitorStopped ? SessionApp.MONITOR_STOPPED : this.monitorMissing ? SessionApp.MONITOR_STOPPED.replace("monitor stopped", "monitor did not start") : null;
+    return this.monitorStopped ? SessionApp.MONITOR_STOPPED : this.monitorMissing ? SessionApp.MONITOR_MISSING : null;
   }
+
+  /**
+   * Claude Code with no monitor (the VS Code extension and other windows that start none): the messages that
+   * wait, as lines for the person only. The hooks show them at the next prompt, at the end of a turn, and after
+   * a peerlink command. The model never gets them this way, so no turn needs a guard.
+   */
+  private async takeWaitingLines(): Promise<string[]> {
+    if (this.agentNow !== "claude-code" || this.channelOn || this.printMode || !this.bridge || this.accessPaused) return [];
+    // A monitor needs a moment to connect after the start.
+    if (this.monitorSeen || this.bridge.isAttached || this.fileMonitor() !== null || Date.now() - this.startedAt < 5000) return [];
+    const list = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && h.meta.kind !== "system" && !this.linesShown.has(h.id)).slice(0, 5);
+    const lines: string[] = [];
+    const read = new Set<string>();
+    for (const h of list) {
+      this.linesShown.add(h.id);
+      const meta = { ...h.meta };
+      delete meta.task; // no background agent is started from here: the person decides
+      lines.push(`${h.meta.task === "true" ? "a task, shown as a message: " : ""}${this.monitorLine(h.id, meta, h.content).replace(/^peerlink: /, "")}`);
+      if (!SessionApp.wholeInLine(meta, h.content)) continue;
+      read.add(h.id);
+      const who = { from: h.key, session: h.meta.session ?? null };
+      for (const state of ["started", "done"] as const) this.sendReceipt(h.id, who, state);
+      this.pendingStart.delete(h.id);
+    }
+    if (read.size) await updateState((s) => void (s.held = (s.held ?? []).filter((h) => !read.has(h.id))));
+    if (list.some((h) => !read.has(h.id))) lines.push("To read a whole message, ask: read my peerlink messages");
+    return lines;
+  }
+  private linesShown = new Set<string>();
 
   /** The words for a stopped monitor (shown only then). */
   static readonly MONITOR_STOPPED =
     'New messages cannot wake this session: its "peerlink inbox" monitor stopped. To turn it on again, restart the session (type /exit, then start Claude Code again in this folder).';
+  static readonly MONITOR_MISSING = "New messages do not wake this window by themselves (Claude Code starts no background monitor in it, for example in VS Code). They show at your next prompt and after each peerlink command.";
   clientVersion: () => string | null = () => null;
   /** The agent that started this helper; known after the MCP handshake (adapters.ts). */
   agentKind: Promise<AgentKind> = Promise.resolve("claude-code");
@@ -1498,7 +1528,7 @@ export class SessionApp extends PeerApp {
         break;
       case "TakeNotices":
         // Codex: the plugin hook shows these to the user (systemMessage), never to the model.
-        return { notices: this.takeUserNotices() };
+        return this.agentNow === "claude-code" ? this.takeWaitingLines().then((notices) => ({ notices })) : { notices: this.takeUserNotices() };
       case "RunCommand":
         // The UserPromptSubmit hook found an exact peerlink command that the user typed: run it
         // without the model (under 1 second). Anything not exact goes to the model as usual.
@@ -1651,6 +1681,9 @@ export class SessionApp extends PeerApp {
       // Claude Code without the channel flag: peerlink's monitor announces it in one line.
       if (((await this.agentKind) === "claude-code" && !this.channelOn) || (await this.agentKind) === "codex") {
         if (env.kind !== "system") await this.announce(env.id, out.meta, who, out.content);
+      } else if (this.channelOn) {
+        // The channel (or the first hook) became ready while this message was being kept.
+        void this.flushHeld().catch((e) => this.log(`waiting message not shown: ${(e as Error).message}`));
       }
       return;
     }

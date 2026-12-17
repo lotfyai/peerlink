@@ -472,7 +472,7 @@ describe("status and notices", () => {
     const prompt = () => a.onHookSignal({ event: "UserPromptSubmit", user_typed: true, exact: true, msg_ids: [] }) as { notice?: string };
     expect(prompt().notice).toBeFalsy();
     a.startedAt = 0;
-    expect(prompt().notice).toContain('its "peerlink inbox" monitor did not start');
+    expect(prompt().notice).toContain('New messages do not wake this window by themselves');
     expect(prompt().notice).toBeFalsy();
   });
 

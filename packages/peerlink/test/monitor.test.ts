@@ -94,6 +94,36 @@ describe("monitor delivery", () => {
     mon.close();
   }, 60_000);
 
+  it("a Claude Code window that starts no monitor (VS Code): the next hook shows the message to the person, once, and the turn is not guarded", async () => {
+    const ha = await newHome("mon-h");
+    const hb = await newHome("mon-i");
+    homes.push(ha, hb);
+    const aCode = initIdentity(ha, relay.url, "Ali");
+    const bCode = initIdentity(hb, relay.url, "Sara");
+    const ali = await startPeer(ha, "ali-app");
+    const sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor", PEERLINK_TEST_CLAUDE_ARGS: "claude", PEERLINK_TEST_AGENT_PID: "424244", PEERLINK_AGENT: "claude-code" });
+    peers.push(ali, sara);
+    await sara.call("save_contact", { name: "Ali", code: aCode });
+    await ali.call("save_contact", { name: "Sara", code: bCode });
+    await ali.send("Sara", "are the tests green?", { session: "payments" });
+    await ali.send("Sara", "x".repeat(300), { session: "payments" });
+    const notices = async () => ((await sara.signal({ event: "TakeNotices" })) as { notices: string[] }).notices;
+    let got: string[] = [];
+    for (let i = 0; i < 100 && got.length < 3; i++) {
+      got = [...got, ...(await notices())];
+      await new Promise((x) => setTimeout(x, 100));
+    }
+    expect(got[0]).toMatch(/^new message from Ali · ali-app \(#[0-9A-Z]{8}\): "are the tests green\?"$/);
+    expect(got.some((l) => l.endsWith('x…"'))).toBe(true);
+    expect(got).toContain("To read a whole message, ask: read my peerlink messages");
+    expect(await notices()).toEqual([]);
+    expect(await sara.signal({ event: "TurnState" })).toMatchObject({ tainted: false });
+    // The long one still waits for read_held; the short one was read.
+    const r = await sara.call("read_held", {});
+    expect(r.text).toContain("xxxxx");
+    expect(r.text).not.toContain("are the tests green");
+  }, 60_000);
+
   it("a Claude Code session that had no prompt yet (its process is known, hooks are on) shows the text at once and is guarded; with hooks turned off it shows no text", async () => {
     const ha = await newHome("mon-e");
     homes.push(ha);

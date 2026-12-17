@@ -621,7 +621,7 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
     const near = who.length ? undefined : (await allEndpoints()).find((e) => e.id !== ep.id && e.shares.length && (inside(ep.dir, e.dir) || inside(e.dir, ep.dir)));
     if (near) lines.push(`Each folder is its own session: "${near.name}" (${near.dir}) is shared with ${some(near.shares.map(nameOf))}.`);
   }
-  const reach = st.reachable ?? [];
+  const reach = (st.reachable ?? []).filter((r) => contacts.some((c) => c.code === r.code && !c.blocked));
   lines.push(
     reach.length
       ? `You can send to: ${some(reach.map((r) => `${short({ name: nameOf(r.code) })}/${r.name}`))}`
