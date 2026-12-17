@@ -249,7 +249,7 @@ function needsPerson(what: string): boolean {
 }
 
 /** The session command words that also work in the terminal (peerlink message sara: hi). */
-const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "share", "unshare", "ask", "allow", "deny", "requests", "file", "get", "read", "files", "rename", "yes", "no"]);
+const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "file", "get", "read", "files", "rename", "yes", "no"]);
 
 async function level(args: string[]): Promise<void> {
   const a = readApproval();
@@ -343,7 +343,7 @@ async function main(): Promise<void> {
     default:
       if (SESSION_WORDS.has(cmd.toLowerCase())) {
         // The same words as in a session. Reading (requests, files) is fine from a script; the rest needs a person.
-        const readOnly = cmd === "requests" || (cmd === "files" && !rest.length);
+        const readOnly = cmd === "requests" || ((cmd === "files" || cmd === "tasks") && !rest.length);
         if (!readOnly && needsPerson(`peerlink ${cmd}`)) return;
         return runTerminalCommand("do", [cmd, ...rest].join(" "));
       }

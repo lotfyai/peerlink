@@ -3,7 +3,8 @@
 # where peerlink is not on yet. On every prompt it reads the hook input once and checks the first words.
 # Node.js starts only when the prompt is one of these exact commands (any upper/lower case):
 #   peerlink invite <name>   peerlink add <name>   peerlink accept <link>
-#   peerlink message <name>: <text>   peerlink reply <name>: <text>   peerlink status   peerlink help
+#   peerlink message <name>: <text>   peerlink reply <name>: <text>   peerlink task <name>: <text>
+#   peerlink status   peerlink help
 # Anything else: no output, exit 0, and the prompt goes to the model as usual.
 # "peerlink setup" copies this file to <peerlink home>/bin/peerlink-filter (a path that never changes,
 # so Codex asks to trust the hook only once); "peerlink uninstall" removes it.
@@ -23,9 +24,9 @@ rest=${rest# }
 
 # The prompt starts with the word peerlink and one allowed command word.
 p='"[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk] '
-# A message or reply may carry line breaks (a paste); every other command is one line.
+# A message, reply or task may carry line breaks (a paste); every other command is one line.
 case $rest in
-  $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:*) ;;
+  $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:* | $p[Tt][Aa][Ss][Kk]' '*) ;;
   *'\n'* | *'\r'*) exit 0 ;;
   $p[Ii][Nn][Vv][Ii][Tt][Ee]' '* | $p[Aa][Dd][Dd]' '* | $p[Aa][Cc][Cc][Ee][Pp][Tt]' '* | \
   $p[Ss][Tt][Aa][Tt][Uu][Ss]'"'* | $p[Hh][Ee][Ll][Pp]'"'*) ;;

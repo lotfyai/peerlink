@@ -80,7 +80,7 @@ const firstLine = (e: unknown): string => {
 
 // ------------------------------------------------------------------ the runner (peerlink anywhere-hook)
 
-export type AnywhereKind = "invite" | "accept" | "message" | "reply" | "status" | "help";
+export type AnywhereKind = "invite" | "accept" | "message" | "reply" | "task" | "status" | "help";
 
 const NAME = String.raw`[\p{L}\p{N}][\p{L}\p{N}_.'-]{0,39}`;
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -96,9 +96,9 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   // Pasted text (Claude Code wraps it): only the words the person typed must be one plain line.
   const u = unwrapPastes(prompt.trim());
   const p = u.text.trim();
-  // "peerlink message sara: <text>": after the word peerlink, line breaks are the message's (Codex
-  // gives a paste as raw text, with no wrapper): then only the first line is what was typed.
-  const messageForm = /^peerlink +(message|reply)\b/i.test(p);
+  // "peerlink message sara: <text>" (or reply, or task): after the word peerlink, line breaks are the
+  // text's (Codex gives a paste as raw text, with no wrapper): then only the first line is what was typed.
+  const messageForm = /^peerlink +(message|reply|task)\b/i.test(p);
   const typed = (messageForm && !u.pastes ? (u.typed.trim().split(LINE_BREAK)[0] ?? "") : u.typed).trim();
   if (!typed || typed.length > 4000) return null;
   if (LINE_BREAK.test(typed) || /<[A-Za-z/!?]/.test(typed)) return null;
@@ -106,12 +106,13 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   const m = /^peerlink +(\S[\s\S]*)$/i.exec(p);
   if (!m) return null;
   const w = m[1]!.trim();
-  // Everything but a message or a reply is one line.
-  if (LINE_BREAK.test(w) && !/^(message|reply)\b/i.test(w)) return null;
+  // Everything but a message, a reply or a task is one line.
+  if (LINE_BREAK.test(w) && !/^(message|reply|task)\b/i.test(w)) return null;
   if (/^(status|help)$/i.test(w)) return { kind: w.toLowerCase() as AnywhereKind, words: w.toLowerCase() };
   if (new RegExp(`^(?:invite|add) +${NAME}(?: ${NAME})?$`, "iu").test(w)) return { kind: "invite", words: w };
   if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+$`, "i").test(w)) return { kind: "accept", words: w };
   if (/^message +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
+  if (/^task +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "task", words: w };
   if (/^reply(?: +[^:\n]{1,40}?)?\s*:\s*\S/i.test(w)) return { kind: "reply", words: w };
   return null;
 }
@@ -209,7 +210,7 @@ async function seenRecently(session: string, words: string): Promise<boolean> {
 
 /** Hints in session words ("type: add <name>") become the words that work in a plain session. */
 export function forPlainSession(text: string): string {
-  return text.replace(/\btype: add /g, "type: peerlink invite ").replace(/\btype: (message|accept|reply) /g, "type: peerlink $1 ");
+  return text.replace(/\btype: add /g, "type: peerlink invite ").replace(/\btype: (message|accept|reply|task) /g, "type: peerlink $1 ");
 }
 
 /** status: the first line is about the one-shot connection, not about this session. */
@@ -266,7 +267,8 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }): Promis
     await Promise.race([stop, new Promise((r) => setTimeout(r, 2000))]);
   }
   if (text === null) return STILL_WORKING;
-  return form.kind === "invite" || form.kind === "accept" || form.kind === "reply" ? `${text}\n${RECEIVE_LINE}` : text;
+  // A task's result comes back as a message: this plain session cannot receive it.
+  return form.kind === "invite" || form.kind === "accept" || form.kind === "reply" || form.kind === "task" ? `${text}\n${RECEIVE_LINE}` : text;
 }
 
 /**

@@ -82,6 +82,10 @@ export interface InboxEntry {
   thread: string;
   hop: number;
   received_at: number;
+  /** The message was a task (plain.task): a reply to it is the task's result (result_for). */
+  task?: boolean;
+  /** Tasks were off for that contact when it came, so it arrived as a normal message. */
+  task_off?: boolean;
 }
 
 export interface SessionState {
@@ -191,6 +195,10 @@ export interface TimelineEntry {
   at: number;
   /** A short fixed note (for example why it was refused). Never message text. */
   note?: string;
+  /** From the receipt: the message's place in the recipient's queue (1 = next). */
+  pos?: number;
+  /** From the receipt: about how many seconds until the recipient's session starts it. */
+  eta_s?: number;
 }
 
 export interface OutgoingRecord {
@@ -209,6 +217,12 @@ export interface OutgoingRecord {
   timeline?: TimelineEntry[];
   /** Files sent with this message, each with its own state. */
   files?: Array<{ id: string; name: string; size: number; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string }>;
+  /** This message was a task ("task <name>: <text>"). */
+  task?: boolean;
+  /** A task's one result: the first message from that contact with result_for = this id. */
+  result?: { msg_id: string; at: number; preview: string };
+  /** This message is the result of a task that we received (its id). */
+  result_for?: string;
 }
 
 /** Add a state once (the first time it happens counts). Returns true when it is new. */
