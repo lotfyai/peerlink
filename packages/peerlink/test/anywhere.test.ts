@@ -172,9 +172,13 @@ describe("install and remove", () => {
 d=$FAKE_CLAUDE_DIR
 mkdir -p "$d"
 echo "$*" >> "$d/log"
+if [ -f "$d/json" ]; then case "$*" in
+  "plugin marketplace list --json") if [ -f "$d/market" ]; then echo "[{\\"name\\":\\"peerlink-local\\",\\"path\\":\\"$(cat "$d/market")\\"}]"; else echo "[]"; fi; exit 0 ;;
+  "plugin list --json") cat "$d/json"; exit 0 ;;
+esac; fi
 case "$1 $2 $3" in
   "plugin marketplace list") if [ -f "$d/market" ]; then echo "  peerlink-local (directory)"; fi; exit 0 ;;
-  "plugin marketplace add") touch "$d/market"; exit 0 ;;
+  "plugin marketplace add") echo "$4" > "$d/market"; exit 0 ;;
   "plugin marketplace remove") rm -f "$d/market"; exit 0 ;;
   "plugin marketplace update") exit 0 ;;
 esac
@@ -322,6 +326,38 @@ exit 0
     expect((await log()).join("\n")).not.toMatch(/peerlink@peerlink(\s|$)/);
     expect(existsSync(market)).toBe(false);
     expect(existsSync(path.join(s.dir, "claude-config"))).toBe(false);
+  });
+
+  it("Claude Code has the marketplace name from another folder, and the plugins only in one project: setup replaces the folder and installs for the user", async () => {
+    const s = await sandbox("claude-old");
+    await fs.mkdir(s.claude, { recursive: true });
+    await fs.writeFile(path.join(s.claude, "market"), "/old/anywhere-marketplace\n");
+    await fs.writeFile(path.join(s.claude, "json"), JSON.stringify([{ id: "peerlink-anywhere@peerlink-local", scope: "local" }]));
+    expect(await installAnywhere(fakeApp, ["claude-code"])).toEqual({ installed: ["claude-code"], lines: [] });
+    const log = (await fs.readFile(path.join(s.claude, "log"), "utf8")).trim().split("\n").filter((l) => !/ list/.test(l));
+    expect(log).toEqual(["plugin marketplace remove peerlink-local", `plugin marketplace add ${path.join(s.home, "anywhere-marketplace")}`, "plugin install peerlink-anywhere@peerlink-local --scope user"]);
+  });
+
+  it("Codex in the home folder: peerlink never turns itself on in Codex's settings for all projects, and setup removes what 0.3.0-rc.1 wrote there", async () => {
+    const s = await sandbox("cx-home");
+    const homeDir = await tmpDir("cx-home-dir");
+    const codex = path.join(homeDir, ".codex");
+    await fs.mkdir(codex, { recursive: true });
+    process.env.CODEX_HOME = codex;
+    await fs.writeFile(path.join(codex, "config.toml"), 'model = "x"\n');
+    await installAnywhere(fakeApp, ["codex"]);
+    expect(await activateCodexProject(homeDir)).toBe("home");
+    expect(await fs.readFile(path.join(codex, "config.toml"), "utf8")).toBe('model = "x"\n');
+    // What rc.1 left: peerlink's table in the global config.
+    const { codexProjectToml } = await import("../src/install.ts");
+    await fs.writeFile(path.join(codex, "config.toml"), `model = "x"\n\n${codexProjectToml()}`);
+    const recFile = path.join(s.home, "anywhere.json");
+    const rec = JSON.parse(await fs.readFile(recFile, "utf8"));
+    await fs.writeFile(recFile, JSON.stringify({ ...rec, codexProjects: [{ dir: homeDir, createdConfig: false, createdHooks: false }] }));
+    await installAnywhere(fakeApp, ["codex"]);
+    expect(await fs.readFile(path.join(codex, "config.toml"), "utf8")).toBe('model = "x"\n');
+    expect(JSON.parse(await fs.readFile(recFile, "utf8")).codexProjects).toEqual([]);
+    expect(await fs.readFile(path.join(codex, "hooks.json"), "utf8")).toContain("peerlink-filter");
   });
 
   it("Codex: the first peerlink command in a project writes .codex/ there (between marker lines); a project that shares .codex through git is left alone; uninstall removes only peerlink's parts", async () => {
