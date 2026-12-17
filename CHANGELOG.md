@@ -12,7 +12,7 @@
 - What you send goes out at once: the first message to a person too, also code, long text, files, and one message to several people whom you name. Before, each of these asked first.
 - Your agent reads a message and answers it by itself, only to the one who wrote. **This gives something up:** a contact's message can get text of the shared project in an answer, with no question to you. Secrets are still refused. See docs/SECURITY.md.
 - **The approval levels are gone** (`peerlink level`, `setup --level`, `peerlink mcp level`, and the tools for them). One fixed rule stays: in a turn that another person's text started, the agent can read this project and answer; commands, changes outside the project, the web and messages to others wait for you. A level that you had chosen is removed at the next start, and peerlink says it one time. To let a contact's tasks run one exact command, type `peerlink allow sara to run: npm test`.
-- In such a turn the agent no longer reads files outside the project by itself.
+- In such a turn the agent no longer reads files outside the project by itself. When the agent runs in the home folder or on a whole disk (`C:\`), it reads no files there for another person.
 
 **Share in your own words**
 

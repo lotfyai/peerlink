@@ -5,8 +5,9 @@ import { promises as fs, existsSync, readFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { decide, decidePatch, folderProblem, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, shellTouchesSecret } from "../../../plugin/hooks/guard.mjs";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { decide, decidePatch, folderProblem, isSafeCommand, isSecretPath, mentionsSecret, noProject, opensInbox, persistentKind, shellTouchesSecret, wideFolder } from "../../../plugin/hooks/guard.mjs";
 import { dropOldLevels, emptyApproval, readApproval, tasksOn, updateApproval, writeApproval } from "../../../plugin/hooks/approval.mjs";
 import { findHelpers } from "../../../plugin/hooks/lib.mjs";
 import { geminiGuard } from "../src/gemini-hook.ts";
@@ -41,6 +42,57 @@ afterEach(() => {
     if (saved[k] === undefined) delete process.env[k];
     else process.env[k] = saved[k];
   }
+});
+
+describe("the agent was started in the home folder or on a whole disk", () => {
+  it("knows these folders on each system; a project folder is none of them", () => {
+    const mac = (x: string) => wideFolder(x, ["/Users/sara"], false);
+    expect(["/", "/Volumes/Backup", "/mnt/c", "/media/sara/usb"].map(mac)).toEqual(["disk", "disk", "disk", "disk"]);
+    expect(["/Users/sara", "/Users/sara/", "/Users", "/mnt/c/Users", "/mnt/c/Users/sara"].map(mac)).toEqual(Array(5).fill("home"));
+    expect(["/Users/sara/Work/shop", "/Users/sara2", "/Volumes/Backup/shop", "/mnt/c/shop", "/work/shop"].map(mac)).toEqual(Array(5).fill(null));
+    const win = (x: string) => wideFolder(x, ["C:\\Users\\sara"], true);
+    expect(["C:\\", "c:/", "D:\\", "\\\\server\\share\\"].map(win)).toEqual(Array(4).fill("disk"));
+    expect(["C:\\Users\\sara", "c:\\users\\SARA\\", "C:\\Users"].map(win)).toEqual(Array(3).fill("home"));
+    expect(["C:\\Users\\sara\\shop", "D:\\shop", "C:\\Users\\sara2"].map(win)).toEqual(Array(3).fill(null));
+  });
+
+  it("nothing is read there for another person, with each agent's tools, and the refusal says why", () => {
+    for (const dir of [H, path.dirname(H), "/"]) {
+      const file = path.join(H, "Documents", "plan.txt");
+      for (const [tool, input] of [
+        ["Read", { file_path: file }], ["Glob", { pattern: "**/*.txt" }], ["Grep", { pattern: "salary" }], ["LS", {}], ["Grep", { pattern: "salary", path: path.join(H, "Documents") }],
+        ["Bash", { command: `cat ${file}` }], ["Bash", { command: "ls" }], ["Bash", { command: "ls Documents" }], ["Bash", { command: "rg salary" }], ["Bash", { command: "rg --files" }], ["Bash", { command: "git status" }], ["Bash", { command: "find . -name plan.txt" }],
+      ] as Array<[string, Record<string, unknown>]>) {
+        const r = decide(tool, input, "Eve", dir);
+        expect(r?.permissionDecision, `${tool} ${JSON.stringify(input)} in ${dir}`).toBe("deny");
+        if (!/secret|too big/.test(r!.permissionDecisionReason)) expect(r!.permissionDecisionReason).toMatch(/not in one project, so peerlink does not let it read files for another person/);
+      }
+      for (const a of ["read", "glob", "grep", "shell"]) expect(guardDecision(a, [a === "read" ? file : a === "shell" ? "ls" : "x"], "Eve", dir)?.effect, `OpenCode ${a}`).toBe("deny");
+      for (const [t, i] of [["read_file", { absolute_path: file }], ["list_directory", { path: dir }], ["glob", { pattern: "*.txt" }], ["read_many_files", { paths: ["Documents/plan.txt"] }]] as Array<[string, Record<string, unknown>]>)
+        expect(geminiGuard(t, i, "Eve", dir)?.decision, `Gemini ${t}`).toBe("deny");
+      expect(d("Bash", { command: "pwd" }, {}, dir)).toBeUndefined();
+    }
+    expect([noProject(H), noProject("/")]).toEqual(["home", "disk"]);
+  });
+
+  it("a project folder stays readable, also when the home folder is a git repository", async () => {
+    const home = await fs.realpath(tmp);
+    const shop = path.join(home, "shop");
+    await fs.mkdir(shop, { recursive: true });
+    await fs.writeFile(path.join(shop, "a.md"), "x");
+    expect(noProject(shop)).toBeNull();
+    for (const c of ["ls", "cat a.md", "rg x", "git status"]) expect(d("Bash", { command: c }, {}, shop), c).toBeUndefined();
+    expect(d("Read", { file_path: path.join(shop, "a.md") }, {}, shop)).toBeUndefined();
+    expect(d("Glob", { pattern: "*.md" }, {}, shop)).toBeUndefined();
+    // The home folder itself is a repository (dotfiles): git would name its files, and they are no part of the project.
+    await fs.mkdir(path.join(home, ".git"));
+    await fs.writeFile(path.join(home, "diary.txt"), "x");
+    const guard = path.join(HOOKS, "guard.mjs");
+    const code = `const g = await import(${JSON.stringify(pathToFileURL(guard).href)}); const s = ${JSON.stringify(shop)}; console.log(JSON.stringify([g.isSafeCommand("cat a.md", s), g.isSafeCommand("git status", s), g.isSafeCommand("cat ../diary.txt", s), g.noProject(s)]))`;
+    const said = execFileSync(process.execPath, ["--input-type=module", "-e", code], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf8" });
+    await fs.rm(path.join(home, ".git"), { recursive: true });
+    expect(JSON.parse(said)).toEqual([true, false, false, null]);
+  });
 });
 
 describe('hiding a secret in a shell command', () => {

@@ -23,7 +23,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { inProject, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, publishes, schedulesLater, shellTouchesSecret, startsAgent } from "../../../plugin/hooks/guard.mjs";
+import { inProject, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, publishes, schedulesLater, shellTouchesSecret, startsAgent } from "../../../plugin/hooks/guard.mjs";
 import { readApproval, type Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
@@ -120,7 +120,7 @@ export function guardDecision(
       const paths = res.map((r) => r.replace(/\/\*$/, ""));
       if (paths.some((p) => isSecretPath(p, cwd))) return secret;
       // Only the project: the answer goes to another person with no question.
-      return paths.every((p) => inProject(p, cwd)) ? null : deny(`${needsUser.message} (This file is outside this project.)`);
+      return paths.every((p) => inProject(p, cwd)) ? null : deny(`${needsUser.message}${noProjectText(cwd) || " (This file is outside this project.)"}`);
     }
     case "edit": {
       if (res.some((r) => isSecretPath(r.replace(/\/\*$/, ""), cwd))) return secret;
@@ -139,9 +139,11 @@ export function guardDecision(
       return null;
     }
     case "glob":
-      return res.some((r) => mentionsSecret(r) || isSecretPath(r, cwd)) ? secret : null;
+      if (res.some((r) => mentionsSecret(r) || isSecretPath(r, cwd))) return secret;
+      return noProjectText(cwd) ? deny(needsUser.message + noProjectText(cwd)) : null;
     case "grep": {
       if (res.some((r) => mentionsSecret(r) || isSecretPath(r, cwd))) return secret;
+      if (noProjectText(cwd)) return deny(needsUser.message + noProjectText(cwd));
       // OpenCode names only the words searched for, not the folder: the whole project counts.
       const problem = folderProblem(cwd, cwd);
       if (!problem) return null;
@@ -158,7 +160,7 @@ export function guardDecision(
       // No other coding agent (or peerlink) started from this turn.
       if (res.some((r) => startsAgent(r)))
         return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink. If the user wants this, they must ask for it in their own turn.`);
-      return res.length > 0 && res.every((r) => allowed.includes(r.trim()) || isSafeCommand(r, cwd)) ? null : needsUser;
+      return res.length > 0 && res.every((r) => allowed.includes(r.trim()) || isSafeCommand(r, cwd)) ? null : deny(needsUser.message + noProjectText(cwd));
     default: {
       if (PLAIN.has(action)) return null;
       if (action.startsWith("peerlink_")) {

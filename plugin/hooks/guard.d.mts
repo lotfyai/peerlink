@@ -9,6 +9,9 @@ export function persistentKind(p: unknown, cwd?: string): "always" | "later" | n
 export function outsideProject(p: string, cwd?: string): "outside" | "runs" | null;
 /** Is this path in the project (also after links)? A guarded turn reads only there. */
 export function inProject(p: string, cwd?: string): boolean;
+export function wideFolder(dir: string, homes?: string[], windows?: boolean): "disk" | "home" | null;
+export function noProject(cwd?: string): "disk" | "home" | null;
+export function noProjectText(cwd?: string): string;
 export function isOutbound(cmd: unknown): boolean;
 export function isSafeCommand(cmd: unknown, cwd?: string): boolean;
 export function ownTool(tool: unknown): string | null;

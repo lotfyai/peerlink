@@ -442,21 +442,52 @@ export function persistentKind(p, cwd = process.cwd()) {
   return found;
 }
 
+/**
+ * A folder that is no project: a disk root (/, C:\\, /Volumes/Name, /mnt/c in WSL), the home folder, or a folder above it
+ * (/Users). People do start an agent there. "disk", "home" or null.
+ */
+export function wideFolder(dir, homes = [plainPath(HOME, "/"), realPath(HOME, "/")], windows = WINDOWS) {
+  const p = windows ? path.win32 : path.posix;
+  const d = p.resolve(dir);
+  if (p.dirname(d) === d || (!windows && /^\/(?:volumes\/[^/]+|mnt\/[a-z]|media\/[^/]+(?:\/[^/]+)?)$/i.test(d))) return "disk";
+  const same = (x) => (windows || FOLD ? x.toLowerCase() : x);
+  const inside = (h) => same(h) === same(d) || same(h).startsWith(same(d) + p.sep);
+  return homes.some((h) => inside(p.resolve(h))) || (!windows && /^\/mnt\/[a-z]\/users(?:\/[^/]+)?$/i.test(d)) ? "home" : null;
+}
+
+/** The session works in a folder that is no project, and in no repository below it: "disk", "home" or null. */
+export function noProject(cwd = process.cwd()) {
+  const roots = projectRoots(cwd);
+  return roots.every((d) => wideFolder(d)) ? (roots.some((d) => wideFolder(d) === "disk") ? "disk" : "home") : null;
+}
+
+/** Why nothing is read there, in plain words (added to a refusal); empty in a normal project. */
+export function noProjectText(cwd = process.cwd()) {
+  const kind = noProject(cwd);
+  return kind
+    ? ` This session is in ${kind === "disk" ? "the folder of a whole disk" : "the home folder"}, not in one project, so peerlink does not let it read files for another person. To answer with files, the user opens the agent in the folder of that project.`
+    : "";
+}
+
 /** The folders of this session's project: the agent's folder, the folder it was started in, and the repository they are in. */
 function projectRoots(cwd) {
   const out = [cwd, process.env.CLAUDE_PROJECT_DIR].filter((d) => typeof d === "string" && path.isAbsolute(d));
   for (const d of [...out]) {
-    for (let at = d, i = 0; i < 64; i++) {
-      if (existsSync(path.join(at, ".git"))) {
-        out.push(at);
-        break;
-      }
-      const up = path.dirname(at);
-      if (up === at) break;
-      at = up;
-    }
+    const repo = repoOf(d);
+    if (repo) out.push(repo);
   }
   return [...new Set(out.flatMap((d) => [plainPath(d, "/"), realPath(d, "/")]))];
+}
+
+/** The repository that a folder is in (the nearest folder with .git), or null. */
+function repoOf(dir) {
+  for (let at = dir, i = 0; i < 64; i++) {
+    if (existsSync(path.join(at, ".git"))) return at;
+    const up = path.dirname(at);
+    if (up === at) break;
+    at = up;
+  }
+  return null;
 }
 
 const under = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
@@ -470,8 +501,8 @@ export function outsideProject(p, cwd = process.cwd()) {
   const homes = [plainPath(HOME, "/"), realPath(HOME, "/")];
   const temps = [os.tmpdir(), "/tmp"].flatMap((d) => [plainPath(d, "/"), realPath(d, "/")]);
   const roots = projectRoots(cwd);
-  // The home folder (or a folder above it) as the project: its normal files only.
-  const wide = roots.filter((d) => homes.some((h) => under(h, d)));
+  // The home folder, a folder above it or a whole disk as the project: its normal files only.
+  const wide = roots.filter((d) => wideFolder(d));
   const programs = (process.env.PATH ?? "").split(path.delimiter).filter((d) => path.isAbsolute(d)).flatMap((d) => [plainPath(d, "/"), realPath(d, "/")]);
   let found = null;
   for (const abs of [plainPath(p, cwd), realPath(p, cwd)]) {
@@ -485,10 +516,11 @@ export function outsideProject(p, cwd = process.cwd()) {
 
 /**
  * Is this path in the project, with every link on the way? A guarded turn reads only there: its answer goes to another
- * person with no question, so a file of another project or of the Documents folder must not be in it.
+ * person with no question, so a file of another project or of the Documents folder must not be in it. For the same reason
+ * the home folder and a whole disk are never "the project" (wideFolder).
  */
 export function inProject(p, cwd = process.cwd()) {
-  const roots = projectRoots(cwd);
+  const roots = projectRoots(cwd).filter((d) => !wideFolder(d));
   return [plainPath(p, cwd), realPath(p, cwd)].every((abs) => roots.some((d) => under(fold(abs), fold(d))));
 }
 /** Not readable by itself in a guarded turn: a secret, or outside the project. */
@@ -567,6 +599,7 @@ function safeWords(w, piped, cwd) {
   const rest = w.slice(1);
   if (name === "pwd") return w.length === 1;
   if (name === "ls") {
+    if (rest.every((a) => a.startsWith("-")) && closedPath(".", cwd)) return false;
     for (const a of rest) {
       if (a.startsWith("-")) {
         if (!/^-[aAlhF1dtrSGpR]+$/.test(a)) return false;
@@ -629,6 +662,8 @@ function safeWords(w, piped, cwd) {
     return true;
   }
   if (name === "git") {
+    // It names files of the whole repository, and the home folder can be one (dotfiles).
+    if (!inProject(repoOf(cwd) ?? cwd, cwd)) return false;
     const r = rest.join(" ");
     return (
       /^status( (-s|--short|-b|--branch|-sb|--porcelain))*$/.test(r) ||
@@ -748,7 +783,8 @@ export function decide(tool, input, from, cwd, turn = {}) {
   const secret = reason(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked. If the user really wants this, they must ask for it directly.`);
   const secretFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder holds secret files (for example .env or a key), so a search over all of it is blocked. Search a folder without secret files (for example src), or read the files you need one by one.`);
   const bigFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder is too big to check for secret files, so a search over all of it is blocked. Search a smaller folder (for example src).`);
-  const outside = reason(`${needsUser.permissionDecisionReason} (This file is outside this project.)`);
+  const where = noProjectText(cwd);
+  const outside = reason(`${needsUser.permissionDecisionReason}${where || " (This file is outside this project.)"}`);
   const persistent = reason(
     `peerlink guard: this turn handles a message from ${from}, so changes to files that act later (agent instructions, editor and agent settings, CI, .git) are blocked. If the user really wants this, they must ask for it directly.`,
   );
@@ -801,8 +837,9 @@ export function decide(tool, input, from, cwd, turn = {}) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
     // Received files (quarantine folder) are data the user asked for: they can be read.
     if (isSecretPath(p, cwd) && !isInboxPath(p, cwd)) return secret;
-    const where = tool === "Glob" && typeof i.pattern === "string" && /^(?:[\\/~]|[a-z]:|.*\.\.[\\/])/i.test(i.pattern) ? i.pattern.split(/[*?[{]/)[0] || "/" : null;
-    for (const at of [p, where]) if (typeof at === "string" && at && !inProject(at, cwd) && !isInboxPath(at, cwd)) return outside;
+    const start = tool === "Glob" && typeof i.pattern === "string" && /^(?:[\\/~]|[a-z]:|.*\.\.[\\/])/i.test(i.pattern) ? i.pattern.split(/[*?[{]/)[0] || "/" : null;
+    // No folder named: the tool takes the one of the session.
+    for (const at of [p || cwd, start]) if (typeof at === "string" && at && !inProject(at, cwd) && !isInboxPath(at, cwd)) return outside;
     if (tool === "Grep" && (mentionsSecret(i.glob) || isSecretPath(i.glob, cwd))) return secret;
     // A content search over a folder must not reach secret files it does not name.
     if (tool === "Grep") {
@@ -837,7 +874,7 @@ export function decide(tool, input, from, cwd, turn = {}) {
     // Codex on Windows runs PowerShell under this name: there only words and paths, no sign that PowerShell reads.
     const simple = !(WINDOWS && isCodexHook()) || (/^[\w\s./\\:@=,-]+$/.test(i.command) && !danger);
     if (tool === "Bash" && simple && isSafeCommand(i.command, cwd)) return null;
-    return reason(`${needsUser.permissionDecisionReason} Only reading needs no OK: use one plain command without if, loops, variables or redirects (cat, head, sed -n '1,200p', ls, rg, find -name) on normal files of this project.`);
+    return reason(`${needsUser.permissionDecisionReason} Only reading needs no OK: use one plain command without if, loops, variables or redirects (cat, head, sed -n '1,200p', ls, rg, find -name) on normal files of this project.${where}`);
   }
   // WebFetch, WebSearch, other MCP servers, Agent/Task, Skill, Monitor, and every tool not listed above.
   return needsUser;
