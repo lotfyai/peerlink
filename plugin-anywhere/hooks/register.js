@@ -3,7 +3,8 @@
 // the left). And "peerlink ..." + Enter runs as a command of Claude Code, so the answer looks like an answer (not like
 // "Operation stopped by hook"), and the model never reads it. Where this module does not run (VS Code, an older
 // Claude Code), the normal hooks of peerlink answer.
-import { SLASH, answers, complete, hereIn, namesFrom, secret } from "./complete.mjs";
+import { SLASH, answers, complete, hereIn, homeRows, namesFrom, secret } from "./complete.mjs";
+import { AZURE, markOf, pieces } from "./paint.mjs";
 
 const MINE = /^\/?peerlink\s/i;
 
@@ -18,6 +19,12 @@ let stamp = "";
 let menu = null;
 let closed = null;
 const SHOWN = 8;
+/** The home screen: the box holds only "peerlink ". `everything`: the person chose "All commands" there. */
+const HOME = /^\/?peerlink +$/i;
+let everything = false;
+/** "online" or "closed" of the sessions that contacts share: asked when the home screen opens, good for half a minute. */
+let states = new Map();
+let statesAt = 0;
 /** What the list asks, by the command. */
 const ASKS = { message: "Who gets the message?", tell: "Who gets the message?", reply: "Answer whom?", task: "Who gets the task?", share: "Share this session with whom?", unshare: "Stop sharing this session with whom?", ask: "Ask whom for access?", allow: "Allow whom?", deny: "Deny whom?", send: "Who gets the file?", block: "Block whom?", unblock: "Unblock whom?", remove: "Remove whom?" };
 
@@ -25,14 +32,40 @@ const ASKS = { message: "Who gets the message?", tell: "Who gets the message?", 
 async function refresh($) {
   const had = menu;
   const { text, cursor } = await $.prompt.read();
-  const found = MINE.test(text) && cursor === text.length && text !== closed ? complete(text, await load($)) : null;
+  const here = MINE.test(text) && cursor === text.length && text !== closed;
+  if (!HOME.test(text)) everything = false;
+  const front = here && HOME.test(text) && !everything;
+  const found = front ? { start: 0, rows: homeRows(await load($), states), exact: false } : here ? complete(text, await load($)) : null;
   if (text !== closed) closed = null;
   if (!found) menu = null;
   else if (!had || had.text !== text) {
     const word = /^\/?peerlink\s+([a-z]+)\s/i.exec(text)?.[1]?.toLowerCase();
-    menu = { text, head: text.slice(0, found.start), rows: found.rows, exact: found.exact, i: 0, moved: false, title: ASKS[word] ?? (word ? "Choose one:" : "What do you want to do?") };
+    menu = { text, head: text.slice(0, found.start), rows: found.rows, exact: found.exact, i: 0, moved: false, title: ASKS[word] ?? (word ? "Choose one:" : "All commands"), front, state: front ? await stateOfThis($) : null };
+    if (front) void ask4states($);
   }
   if (menu !== had) $.ui.invalidate("ui.render");
+}
+
+/** The state of this session, as peerlink's bar has it: online, working, lost, failed, closed; null: no helper yet. */
+async function stateOfThis($) {
+  if (!names?.me) return null;
+  return (await json($, `run/state-${names.me.id}.json`))?.state ?? null;
+}
+
+/** Which of the contacts' sessions are online: peerlink asks its server, and the open list then shows it. */
+async function ask4states($) {
+  if (Date.now() - statesAt < 30_000 || !names?.contacts.some((c) => c.sessions.length)) return;
+  statesAt = Date.now();
+  try {
+    const text = (await answer($, "sessions")) ?? "";
+    states = new Map([...text.matchAll(/^ {4}(\S+\/.+?) {3,}([●○] \S+)/gm)].map((m) => [m[1].toLowerCase(), m[2]]));
+    if (menu?.front) {
+      menu = { ...menu, rows: homeRows(await load($), states) };
+      $.ui.invalidate("ui.render");
+    }
+  } catch {
+    /* the list has no states */
+  }
 }
 
 /** The same, after a change of the text: typing never fails because of the list. */
@@ -55,16 +88,22 @@ function step($, by) {
 /** Put the chosen row into the box; the list for the next part opens by itself. */
 async function take($) {
   const row = menu.rows[menu.i];
-  const text = row.line ? `peerlink ${row.line}` : menu.head + row.text;
+  if (row.all) {
+    everything = true;
+    menu = null;
+    await refresh($);
+    return null;
+  }
+  const text = row.say ?? (row.go ? `peerlink ${row.go}` : row.line ? `peerlink ${row.line}` : menu.head + row.text);
+  const runs = row.go && !/\s$/.test(row.go);
   menu = null;
   await $.prompt.fill({ text, cursor: text.length });
   await refresh($);
   $.ui.invalidate("ui.render");
   // Complete, and easy to undo: Enter on the row also runs it ("status", "share with ali").
+  if (row.go || row.say) return runs ? text : null;
   return !row.line && !/\s$/.test(text) && !/^\/?peerlink\s+(?:block|remove)\b/i.test(text) ? text : null;
 }
-
-const AZURE = "#1D7CF2";
 
 /** The moving dot: how many steps are left, and which way it goes. Two passes, then the mark is still again. */
 const GAP = 4;
@@ -73,7 +112,7 @@ let dot = null;
 let ticking = null;
 
 /** The mark in peerlink's status line, with the dot in its color. */
-const MARK = /(peer>)((?:\x1b\[[0-9;:]*m)*●(?:\x1b\[[0-9;:]*m)*)(<link)/;
+const MARK = /(peer>)((?:\x1b\[[0-9;:]*m)*[●◐○✗–](?:\x1b\[[0-9;:]*m)*)((?: [^<\n]{0,400})?<link)/;
 
 /** Nobody wants motion here: a screen reader, Claude Code's own reduced motion, or PEERLINK_MOTION=0. */
 async function still($) {
@@ -158,8 +197,10 @@ async function answer($, words) {
 /** For the model, beside the typed line: else it takes the line as a request that is still open and does it again. */
 const DONE = "peerlink handled the /peerlink command above by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it. The user can see the answer; you cannot.";
 
-/** The step after the first command in a project (anywhere.ts RECEIVE_LINE). */
-const RELOAD = "To receive messages in this session, type: /reload-plugins";
+/** The step after the first command in a project (anywhere.ts RECEIVE_LINE; a test compares the two). */
+export const RELOAD = "To receive messages in this session: /reload-plugins";
+/** peerlink does that step itself, so the answer does not name it. */
+const loaded = (text) => text.replace(new RegExp(`\\n *${RELOAD}`), "").replace("peerlink is on in this project now.", "peerlink is on in this project, and in this session.");
 
 /** Claude Code loads the project's peerlink (the same as a typed /reload-plugins), after the answer is on the screen. */
 async function reload($) {
@@ -218,10 +259,36 @@ async function quietly($, words) {
     /* said below */
   }
   if (text?.includes(RELOAD)) {
-    text = text.replace(new RegExp(`\\n?${RELOAD}`), "");
+    text = loaded(text);
     void reload($);
   }
-  for (const line of (text ?? "peerlink did not answer. To check it, run in a terminal: peerlink doctor").split("\n")) $.ui.log(`peerlink: ${line}`);
+  for (const line of (text ?? "peerlink did not answer. To check it, in a terminal: peerlink doctor").split("\n")) $.ui.log(`peerlink: ${line}`);
+}
+
+/** The home screen: this session, what waits, whom to write to, and what to do. One row is chosen. */
+function front(h, Box, Text, m, n, maxRows = 40) {
+  const quiet = (t) => h(Text, { dimColor: true }, t);
+  const shared = n?.me?.shared ?? [];
+  const mark = { online: ["●", "success"], working: ["◐", "suggestion"], lost: ["○", "warning"], failed: ["✗", "error"], closed: ["–", "inactive"] }[m.state] ?? ["●", AZURE];
+  const word = { lost: "reconnecting", failed: "not connected", closed: "closed", working: "working" }[m.state];
+  const top = h(Text, null, h(Text, { bold: true }, "peer>"), h(Text, { color: mark[1] }, mark[0]), h(Text, { bold: true }, "<link"), ...(n?.me ? ["   ", h(Text, { bold: true }, n.me.name)] : []), ...(word ? [`   ${word}`] : []), "   ", ...(shared.length ? [quiet("shared with "), `${shared.slice(0, 3).join(", ")}${shared.length > 3 ? ` +${shared.length - 3}` : ""}`] : [quiet("not shared")]));
+  const wide = Math.max(...m.rows.filter((x) => x.about).map((x) => x.text.length), 12) + 3;
+  const from = [...new Set((n?.waits ?? []).filter(Boolean))];
+  const parts = [[top], ...(n?.waits?.length ? [[h(Text, null, `  ${n.waits.length} new message${n.waits.length === 1 ? "" : "s"}${from.length ? ` from ${from.slice(0, 2).join(" and ")}` : ""}`)]] : [])];
+  let group = null;
+  m.rows.forEach((x, i) => {
+    if (x.group !== group) parts.push([quiet(`  ${x.group}`)]);
+    group = x.group;
+    const here = i === m.i;
+    const style = here ? { color: AZURE, bold: true } : x.group === "Actions" ? null : { bold: true };
+    const state = /^([●○]) (.*)$/.exec(x.about);
+    parts.at(-1).push(h(Text, null, h(Text, style, `${here ? "❯" : " "} ${x.about ? x.text.padEnd(wide) : x.text}`), ...(state ? [h(Text, { color: state[1] === "●" ? "success" : "inactive" }, state[1]), ` ${state[2]}`] : x.about ? [quiet(x.about)] : [])));
+  });
+  parts.push([quiet("  ↑ ↓ choose   Enter open   Esc close")]);
+  // A low window: no empty lines, then no groups of their own.
+  const rows = parts.reduce((k, p) => k + p.length, 0);
+  const airy = rows + parts.length - 1 <= maxRows;
+  return h(Box, { flexDirection: "column", paddingLeft: 2 }, ...parts.flatMap((p, i) => [...(airy && i ? [h(Text, null, " ")] : []), ...p]));
 }
 
 export const register = (on) => {
@@ -280,23 +347,25 @@ export const register = (on) => {
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
     if (!words || /^(?:message|reply|task|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
       void ask($, !words ? "" : `${words === "share" ? "share with" : words} `);
-      return { text: direct.has(e.command) ? "Type your text, then press Enter." : "Choose in the list, then press Enter.", context: [DONE], isTextDisplayOnly: true };
+      return { text: direct.has(e.command) ? "Type your text, then press Enter" : "Choose a row, then press Enter", context: [DONE], isTextDisplayOnly: true };
     }
     if (/^(?:message|reply|task|send|tell)\b/i.test(words)) void start($, "out");
     let text = null;
     try {
       text = await answer($, words);
     } catch {
-      text = "peerlink did not answer.\nTo check it, run in a terminal: peerlink doctor";
+      text = "✗ peerlink did not answer\n\n  To check it, in a terminal: peerlink doctor";
     }
     // Turned on in this project just now: peerlink does the one step that is left.
     if (text?.includes(RELOAD)) {
-      text = text.replace("in this project now.", "in this project and in this session now.").replace(new RegExp(`\\n?${RELOAD}`), "");
+      text = loaded(text);
       void reload($);
     }
-    asked = /\(yes or no\)\s*$/.test(text ?? "");
+    asked = /\bType yes or no\s*$/.test(text ?? "");
     // For the person only: what another person wrote never reaches the model this way.
-    return { text: text ?? `peerlink does not know "${words.split(/\s/)[0]}".\nTo see all commands, type: peerlink help`, context: [DONE], isTextDisplayOnly: true };
+    const busy = (text === null || text.includes("A turn is running")) && (await stateOfThis($)) === "working";
+    if (busy) text = "✗ Nothing done\n\n  Claude is working now. Type it again when the turn ends.";
+    return { text: text ?? `peerlink does not know "${words.split(/\s/)[0]}"\n\n  To see all commands: peerlink help`, context: [DONE], isTextDisplayOnly: true };
   });
 
   // The list opens and changes while the person types.
@@ -339,6 +408,7 @@ export const register = (on) => {
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     if (!menu || e.props.hasSurvey) return next(e);
     const { Box, Text } = $.ui.resolve(e);
+    if (menu.front) return front(h, Box, Text, menu, names, e.props.maxRows);
     const from = Math.max(0, Math.min(menu.i - SHOWN + 1, menu.rows.length - SHOWN));
     const rows = menu.rows.slice(from, from + SHOWN);
     const wide = Math.max(...rows.map((x) => x.text.trim().replace(/:$/, "").length)) + 3;
@@ -348,9 +418,9 @@ export const register = (on) => {
       h(Text, { bold: true }, menu.title),
       ...rows.map((x, n) => {
         const here = from + n === menu.i;
-        return h(Text, null, h(Text, here ? { color: AZURE, bold: true } : null, `${here ? "●" : " "} ${x.text.trim().replace(/:$/, "").padEnd(wide)}`), h(Text, { dimColor: true }, x.about));
+        return h(Text, null, h(Text, here ? { color: AZURE, bold: true } : null, `${here ? "❯" : " "} ${x.text.trim().replace(/:$/, "").padEnd(wide)}`), h(Text, { dimColor: true }, x.about));
       }),
-      h(Text, { dimColor: true }, `↑ ↓ choose · Enter select · Esc close${menu.rows.length > SHOWN ? ` · ${menu.i + 1} of ${menu.rows.length}` : ""}`),
+      h(Text, { dimColor: true }, `↑ ↓ choose   Enter select   Esc close${menu.rows.length > SHOWN ? `   ${menu.i + 1} of ${menu.rows.length}` : ""}`),
     );
   });
 
@@ -358,12 +428,11 @@ export const register = (on) => {
   on("ui.render", { component: "CommandOutput", props: { command: /^peerlink(?:-|$)/ } }, async ($, e, next) => {
     if (e.props.isErrored) return next(e);
     const { Box, Text } = $.ui.resolve(e);
-    const lines = e.props.text.replace(/^peerlink(?:-anywhere)?: /, "").split("\n");
-    const row = (line) => {
-      const m = /^(.*?\b(?:type(?: there| in it| one of them)?|run|line): )(.+)$/i.exec(line) ?? /^()(\s*peerlink (?:accept|message|invite|share|ask) \S.*)$/.exec(line);
-      return m ? h(Text, null, m[1], h(Text, { color: AZURE }, m[2])) : h(Text, null, line || " ");
-    };
-    return h(Box, { flexDirection: "column", paddingLeft: 2 }, h(Text, null, h(Text, { bold: true }, "peer>"), h(Text, { color: AZURE }, "●"), h(Text, { bold: true }, "<link")), ...lines.map(row));
+    const [head = "", ...lines] = e.props.text.replace(/^peerlink(?:-anywhere)?: /, "").split("\n");
+    const draw = (parts) => parts.map(([t, style]) => (style ? h(Text, style, t) : t));
+    const { sign, color, line } = markOf(head);
+    const mark = [h(Text, { bold: true }, "peer>"), h(Text, { color }, sign), h(Text, { bold: true }, "<link")];
+    return h(Box, { flexDirection: "column", paddingLeft: 2 }, h(Text, null, ...mark, "   ", ...draw(pieces(line, true))), ...lines.map((l) => h(Text, null, ...draw(pieces(l)))));
   });
 
   on("prompt.submit", async ($, e, next) => {

@@ -182,15 +182,57 @@ function alive(pid) {
   }
 }
 
+/** What did not happen, as the first line: "Nothing was sent: ..." or "..., so nothing was sent." */
+const NOT = { sent: "Not sent", changed: "Nothing changed", done: "Nothing done", opened: "Not opened", read: "Not read", saved: "Not saved", made: "Not made", asked: "Not asked", removed: "Nothing removed", blocked: "Not blocked" };
+const VERB = Object.keys(NOT).join("|");
+/** A line that says what to type. */
+const STEP = /^(?:To|In|Type|Then|Or|First|Make|Connect|Give|Open|Start|Run|Check|Ask|Choose|Wait|Send|Put|Disconnect)\b.*?(?:\b(?:type|run)(?: there| in it| here| again)?: |: (?=(?:npx -y )?peerlink|\/reload))/;
+
+/** Words of one line in lines of at most 78 columns, each with the same space before it. */
+function folded(line, width) {
+  const lead = /^ */.exec(line)[0];
+  if (line.length <= width || /https?:/.test(line)) return [line];
+  const out = [];
+  let cur = lead;
+  for (const w of line.slice(lead.length).split(" ")) {
+    if (cur.length > lead.length && cur.length + 1 + w.length > width) {
+      out.push(cur);
+      cur = `${lead}${w}`;
+    } else cur = cur.length > lead.length ? `${cur} ${w}` : `${lead}${w}`;
+  }
+  return [...out, cur];
+}
+
 /**
- * What happened comes first; each thing to do is on a line of its own ("... so nothing was sent.\nTo connect with a
- * person, type: peerlink invite"). Quoted text of a message and lines with a link stay as they are.
+ * The one form of an answer (packages/peerlink/src/say.ts) for a text that is written as sentences: first what happened, or
+ * that it did not happen; then why, with space around it; then what to type, on a line of its own. A text that has the form
+ * already, a question with its text, a list and a link stay as they are. `width`: where lines are folded (an agent that
+ * shows the text itself folds it in its own way: Infinity).
  */
-export function clearLines(say) {
-  return String(say)
-    .split("\n")
-    .map((l) => (/^\s*>|https?:/.test(l) ? l : l.replace(/([.!?)]) (?=(?:To|In|Type|Then|Or|First|Make|Connect|Give|Open|Start|Run|Check|Ask|Choose)\b[^.]*?\b(?:type|run)(?: there| in it)?: )/g, "$1\n")))
-    .join("\n");
+export function clearLines(say, width = 78) {
+  const text = String(say).replace(/, type(?= there| in it| here|:)(?: there| in it| here)?: (?=\/?peerlink|\/reload|npx )/g, ": ");
+  if (/^[✓✗○●] |\n\n/.test(text) || /^(?:\s*>|\s+\S|\d+\. )/m.test(text)) return text;
+  const parts = text.split("\n").flatMap((l) => (/https?:/.test(l) ? [l] : l.replace(/([.!?)]) (?=[A-Z"])/g, "$1\n").split("\n"))).filter(Boolean);
+  // A sentence and the next one belong together, until a step begins.
+  const steps = parts.filter((x) => STEP.test(x));
+  let rest = parts.filter((x) => !STEP.test(x));
+  let head = "";
+  for (const [k, x] of rest.entries()) {
+    const m = new RegExp(`^Nothing was (${VERB})(?: to ([^:.]+))?(?:[:.]\\s*(.*))?$`).exec(x) ?? (k === 0 ? new RegExp(`^(.*), so nothing was (${VERB})\\b[^.]*\\.$`).exec(x) : null);
+    if (!m) continue;
+    const late = m[0].startsWith("Nothing was ");
+    head = `✗ ${NOT[late ? m[1] : m[2]]}${late && m[2] ? ` to ${m[2]}` : ""}`;
+    const why = late ? m[3] : `${m[1]}.`;
+    rest = [...rest.slice(0, k), ...(why ? [why.charAt(0).toUpperCase() === why.charAt(0) || /^\S+ (?:is|has|shares|does)\b/.test(why) ? why : why.charAt(0).toUpperCase() + why.slice(1)] : []), ...rest.slice(k + 1)];
+    break;
+  }
+  if (!head) {
+    // Only a step, or one long sentence: there is no result to put first.
+    if (!rest.length || (rest.length === 1 && !steps.length)) return parts.flatMap((l) => folded(l, width)).join("\n");
+    head = rest.shift().replace(/(?<![.…])\.$/, "");
+  }
+  const body = [...(rest.length ? folded(`  ${rest.join(" ")}`, width) : []), ...steps.flatMap((l) => folded(`  ${l}`, width))];
+  return [...folded(head, width), ...(body.length ? ["", ...body] : [])].join("\n");
 }
 
 /**
@@ -219,7 +261,7 @@ export function typedCommand(prompt, list = "codex-skills.json") {
   } catch {
     /* no list */
   }
-  if (!words) return { text, say: "That session is not shared with you now, so nothing was sent. To see the sessions, type: peerlink sessions" };
+  if (!words) return { text, say: "That session is not shared with you now, so nothing was sent. To see the sessions: peerlink sessions" };
   const said = m[2].replace(/^\s*:?\s*/, "");
   return said ? { text: `peerlink ${words}${said}` } : { text, say: `Type your text in the same line: ${list === "codex-skills.json" ? `$peerlink-${name}` : `/peerlink:${name}`} <text>` };
 }

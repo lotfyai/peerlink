@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
-import { ANYWHERE_HELP, FULL_PLUGIN, RECEIVE_LINE, activateClaudeProject, anywhereChecks, anywhereForm, codexHookCommand, installAnywhere, removeAnywhere, runForm } from "../src/anywhere.ts";
+import { FULL_PLUGIN, RECEIVE_LINE, activateClaudeProject, anywhereChecks, anywhereForm, codexHookCommand, installAnywhere, removeAnywhere, runForm } from "../src/anywhere.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const FILTER = path.join(ROOT, "plugin-anywhere", "hooks", "filter.sh");
@@ -684,12 +684,12 @@ describe("the runner (peerlink anywhere-hook)", () => {
       "peerlink must load in this session first.\n1. Open a new Claude Code conversation in this project.\n2. Type again: peerlink get notes.md",
     );
     // A command about this session is done at once, as this session: no second try.
-    expect(await say("peerlink share with nobodyhere")).toMatch(/^nobodyhere is not a contact yet\./);
+    expect(await say("peerlink share with nobodyhere")).toMatch(/^nobodyhere is not a contact yet\n/);
     expect(await say("peerlink rename shop")).toMatch(/shop/);
-    expect(await say("peerlink status")).toContain('This session ("shop")');
-    expect(await say("peerlink invite sara, omar")).toBe("One invite link is for one person. For each person, type: peerlink invite");
+    expect(await say("peerlink status")).toMatch(/^shop {3}/);
+    expect(await say("peerlink invite sara, omar")).toBe("One invite link is for one person\n\n  For each person: peerlink invite");
     expect(await say("peerlink message sara hi")).toBe("Type a name, then a colon, then the text: peerlink message <name>: <text>");
-    expect(await say("peerlink")).toContain("peerlink invite  ");
+    expect(await say("peerlink")).toMatch(/\n {4}invite +a link/);
   }, 60_000);
 
   it("refuses a sentence about peerlink and every prompt a person did not type: no output, exit 0", async () => {
@@ -726,21 +726,21 @@ describe("the runner (peerlink anywhere-hook)", () => {
 
   it("peerlink help: blocks the prompt with the help (Claude Code: suppressed; Codex: a stopped prompt, and only its text)", async () => {
     const c = answer((await hook(ali, hookInput("peerlink help"))).out);
-    expect(c).toMatchObject({ continue: false, stopReason: expect.stringMatching(/^peerlink in this session .*type: \/reload-plugins$/s) });
+    expect(c).toMatchObject({ continue: false, stopReason: expect.stringMatching(/^All commands, .*: \/reload-plugins$/s) });
     // A long text takes the other form: the model's history does not keep it.
     const long = JSON.parse((await hook(ali, hookInput(`peerlink message nobody: ${"x".repeat(2100)}`))).out);
     expect(long).toMatchObject({ decision: "block", hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
     const x = answer((await hook(ali, hookInput("Peerlink Help", { turn_id: "t-1" }), ["--codex"], { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).out);
-    expect(x).toEqual({ continue: false, stopReason: x.reason, reason: expect.stringMatching(/^peerlink in this session .*\n1\. Type: \/quit\n2\. Run: .*\n4\. Type: peerlink status$/s) });
+    expect(x).toEqual({ continue: false, stopReason: x.reason, reason: expect.stringMatching(/^All commands, .*\n {2}1\. Type: \/quit\n {2}2\. Run: .*\n {2}4\. Type: peerlink status$/s) });
     expect(x.reason).not.toContain("/reload-plugins");
   }, 60_000);
 
   it("peerlink status: blocks with the status text, which says this session cannot receive messages", async () => {
     const c = answer((await hook(ali, hookInput("peerlink status"))).out);
     expect(c.continue).toBe(false);
-    expect(c.reason).toMatch(/^This session \("project"\): connected\./);
+    expect(c.reason).toMatch(/^project {3}○ not loaded here yet {3}/);
     expect(c.reason.endsWith(RECEIVE_LINE), c.reason).toBe(true);
-    expect(c.reason).toContain("type: peerlink invite");
+    expect(c.reason).toContain(": peerlink invite");
     // An older Claude Code: /reload-plugins does not load peerlink there, so no text names it.
     const old = answer((await hook(ali, hookInput("peerlink status"), [], { AI_AGENT: "claude-code_2-1-178_harness", CLAUDE_CODE_ENTRYPOINT: "cli" })).out);
     expect(old.reason).toMatch(/To receive messages, start Claude Code again in this folder \(claude --continue opens this conversation\)\.$/);
@@ -751,14 +751,14 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(raw).not.toContain("additionalContext");
     expect(Object.keys(JSON.parse(raw))).toEqual(["continue", "stopReason"]);
     const cx = JSON.parse(raw).stopReason as string;
-    expect(cx).toMatch(/^This session \("project-codex"\): peerlink is not loaded in it yet\./);
+    expect(cx).toMatch(/^project-codex {3}○ not loaded here yet/);
     // The state of this session, then the exact steps: this conversation, by its id.
-    expect(cx).toMatch(/\nThis session: shared with nobody · messages wait until Codex starts again\nTo get messages in this window:\n1\. Type: \/quit\n2\. Run: codex resume 01a2837a-2bfe-7ea3-8526-9fbc8d02750e\n3\. If Codex asks, choose "Trust and continue", then "Trust all and continue"\.\n4\. Type: peerlink status$/);
+    expect(cx).toMatch(/\n {2}To get messages in this window:\n {2}1\. Type: \/quit\n {2}2\. Run: codex resume 01a2837a-2bfe-7ea3-8526-9fbc8d02750e\n {2}3\. If Codex asks, choose "Trust and continue", then "Trust all and continue"\.\n {2}4\. Type: peerlink status$/);
   }, 60_000);
 
   it("invite and accept before peerlink loads belong to each project's session: both directions work, and an answer waits until it loads; the same prompt again does nothing", async () => {
     const inv = answer((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
-    expect(inv.reason).toContain("Send this line to the person");
+    expect(inv.reason).toContain("Send this line to one person");
     expect(inv.reason.endsWith(RECEIVE_LINE), inv.reason).toBe(true);
     const line = /peerlink accept https?:\/\/\S+\/i\/\S+/.exec(inv.reason)?.[0];
     expect(line).toBeTruthy();
@@ -768,14 +768,14 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect((await invites())[0]!.endpoint).toBe((await endpoint(ali)).id);
     // A second Enter on the same words: nothing new.
     const again = answer((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
-    expect(again.reason).toContain("Already done a moment ago, so nothing was done again.");
+    expect(again.reason).toContain("Already done a moment ago.");
     expect(await invites()).toHaveLength(1);
     const acc = answer((await hook(sara, hookInput(line!, { session_id: "plain-2" }))).out);
-    expect(acc.reason).toContain("Connected with Ali.");
+    expect(acc.reason).toContain("✓ Connected with Ali\n");
     expect(acc.reason).toContain("No session is shared yet.");
     expect([(await endpoint(sara)).shares, (await endpoint(ali)).shares]).toEqual([[], []]);
     const early = answer((await hook(sara, hookInput("peerlink message ali: too early", { session_id: "plain-2" }))).out);
-    expect(early.reason).toContain("Ali has not shared a session with you yet, so nothing was sent.");
+    expect(early.reason).toContain("Ali shares no session with you yet.");
     const load = async (h: string, conv?: string) => {
       const p = await startPeer(h, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: project(h), PEERLINK_AGENT: "claude-code", ...(conv ? { CLAUDE_CODE_SESSION_ID: conv } : {}) });
       peers.push(p);
@@ -807,7 +807,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
         return { status: "delivered", say: "Sent. Sara's session got it." };
       },
     };
-    const asks = async () => ({ status: "needs_confirmation", say: "This is your first message to Sara, so it waits for your OK:\n> hi\n\nSend it? (yes or no)", confirm_id: "cf_1" });
+    const asks = async () => ({ status: "needs_confirmation", say: "Send this message to Sara?\n\n> hi\n\n  Type yes or no", confirm_id: "cf_1" });
     expect(await runForm(app as never, asks as never, { kind: "message", words: "message sara: hi" })).toBe("Sent. Sara's session got it.");
     expect(answered).toEqual([{ yes: true, typed: true }]);
     const choice = async () => ({
@@ -816,7 +816,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
       choose: { options: [{ label: "sara/api", then: "message sara/api: hi" }, { label: "sara/web", then: "message sara/web: hi" }] },
     });
     expect(await runForm(app as never, choice as never, { kind: "message", words: "message sara: hi" })).toBe(
-      "Sara shared 2 sessions with you. Which one should get it?\n  1  sara/api\n  2  sara/web\nType the number: peerlink 1",
+      "Sara shared 2 sessions with you. Which one should get it?\n\n    1  sara/api\n    2  sara/web\n\n  Type the number: peerlink 1",
     );
     expect(answered).toHaveLength(1);
   });

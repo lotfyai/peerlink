@@ -79,7 +79,7 @@ describe("Claude Code: a session is one conversation", () => {
     const link = String((await cmd(first, "invite")).data.link);
     await cmd(sara, `accept ${link}`);
     await shareBoth(first, "sara", sara, "lotfy");
-    await until(() => statusOf(sara), (s) => s.includes("You can send to: lotfy/shop"));
+    await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop/.test(s));
     expect(await bar("shop", first.conv)).toContain("shared with Sara");
     await first.close();
     // It waits for that conversation.
@@ -89,9 +89,9 @@ describe("Claude Code: a session is one conversation", () => {
     // Before the new helper starts, the bar of the new window shows nobody.
     expect(await bar("shop", "a-new-conversation")).toContain("not shared");
     next = await open("shop");
-    expect(await statusOf(next)).toMatch(/This session \("shop"\)[\s\S]*Who can send to this session: nobody yet/);
+    expect(await statusOf(next)).toMatch(/^shop {3}.*shared with nobody/);
     expect(await bar("shop", next.conv)).toContain("not shared");
-    await until(() => statusOf(sara), (s) => s.includes("You can send to: no sessions yet"));
+    await until(() => statusOf(sara), (s) => !s.includes("You can write to"));
     expect((await cmd(sara, "message lotfy/shop: hello?")).data.status).toBe("not_shared");
     expect(fromSara(next)).toEqual([]);
     // The sender sees the truth: nobody has it.
@@ -108,7 +108,7 @@ describe("Claude Code: a session is one conversation", () => {
     next = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder("shop") }, { waitOnline: false });
     peers.push(next);
     const start = await next.signal({ event: "SessionStart", source: "startup", session_id: next.conv });
-    expect(start).toEqual({ shared_with: [], linked_with: [], news: ["This new session is shared with nobody. To share it, type: peerlink share with sara"] });
+    expect(start).toEqual({ shared_with: [], linked_with: [], news: ["This new session is shared with nobody. To share it: peerlink share with sara"] });
     expect(await next.signal({ event: "SessionStart", source: "startup", session_id: next.conv })).toEqual({ shared_with: [], linked_with: [] });
     await next.waitOnline();
   }, 60_000);
@@ -116,9 +116,9 @@ describe("Claude Code: a session is one conversation", () => {
   it("the first conversation, opened again, gets its share and the message that waited; another open session keeps the name", async () => {
     // (It came in when it was opened in the last test.)
     const back = await again("shop", first);
-    expect(await statusOf(back)).toMatch(/This session \("shop-2"\)[\s\S]*Who can send to this session: Sara/);
-    expect(await statusOf(next)).toMatch(/This session \("shop"\)[\s\S]*Who can send to this session: nobody yet/);
-    await until(() => statusOf(sara), (s) => s.includes("You can send to: lotfy/shop-2"));
+    expect(await statusOf(back)).toMatch(/^shop-2 {3}.*shared with Sara/);
+    expect(await statusOf(next)).toMatch(/^shop {3}.*shared with nobody/);
+    await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop-2/.test(s));
     expect((await cmd(sara, "message lotfy/shop-2: are you back?")).data.status).toBe("delivered");
     await back.waitEvent((e) => e.content === "are you back?");
     expect(fromSara(next)).toEqual([]);
@@ -131,20 +131,20 @@ describe("Claude Code: a session is one conversation", () => {
     expect(await first.signal({ event: "SessionStart", source: "compact", session_id: "after-clear" })).toMatchObject({ shared_with: ["Sara"] });
     // Another conversation in the same window.
     expect(await first.signal({ event: "SessionStart", source: "resume", session_id: "another-one" })).toMatchObject({ shared_with: [] });
-    expect(await statusOf(first)).toContain("Who can send to this session: nobody yet");
-    await until(() => statusOf(sara), (s) => s.includes("You can send to: no sessions yet"));
+    expect(await statusOf(first)).toContain("shared with nobody");
+    await until(() => statusOf(sara), (s) => !s.includes("You can write to"));
     // And back: also by the id from before the /clear.
     expect(await first.signal({ event: "SessionStart", source: "resume", session_id: first.conv })).toMatchObject({ shared_with: ["Sara"] });
-    await until(() => statusOf(sara), (s) => s.includes("You can send to: lotfy/shop-2"));
+    await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop-2/.test(s));
     expect((await cmd(sara, "message lotfy/shop-2: still there?")).data.status).toBe("delivered");
     await first.waitEvent((e) => e.content === "still there?");
   }, 60_000);
 
   it("a second window of the same conversation is a session of its own", async () => {
     const twin = await again("shop", first);
-    expect(await statusOf(twin)).toContain("Who can send to this session: nobody yet");
+    expect(await statusOf(twin)).toContain("shared with nobody");
     await twin.close();
-    expect(await statusOf(first)).toContain("Who can send to this session: Sara");
+    expect(await statusOf(first)).toContain("shared with Sara");
   }, 60_000);
 
   it("my own sessions follow the folder's name: a message that waited comes to the new session", async () => {
@@ -165,7 +165,7 @@ describe("Claude Code: a session is one conversation", () => {
     const all = await until(() => inHome(async () => JSON.parse(await fs.readFile(path.join(me, "endpoints.json"), "utf8")).byDir as Record<string, Endpoint>), (x) => Object.values(x).some((e) => e.pending));
     expect(Object.values(all).find((e) => e.pending)!.shares).toEqual([]);
     expect(await p.signal({ event: "SessionStart", source: "resume", session_id: first.conv })).toMatchObject({ shared_with: ["Sara"] });
-    expect(await statusOf(p)).toContain("Who can send to this session: Sara");
+    expect(await statusOf(p)).toContain("shared with Sara");
     await p.close();
     await next.close();
   }, 60_000);
@@ -214,7 +214,7 @@ describe("the chat link and the webhooks of an earlier conversation", () => {
     await a.close();
     const b = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder("hooks") }, { waitOnline: false });
     peers.push(b);
-    expect(((await b.signal({ event: "SessionStart", source: "startup", session_id: b.conv })) as { news: string[] }).news).toEqual(['The webhook "deploy" belongs to your last session here. To start it here, type: peerlink webhook start deploy']);
+    expect(((await b.signal({ event: "SessionStart", source: "startup", session_id: b.conv })) as { news: string[] }).news).toEqual(['The webhook "deploy" belongs to your last session here. To start it here: peerlink webhook start deploy']);
     await b.waitOnline();
     const { createHmac } = await import("node:crypto");
     const post = async (n: number) => {
@@ -226,7 +226,7 @@ describe("the chat link and the webhooks of an earlier conversation", () => {
     expect(await post(1)).toBeLessThan(300);
     await new Promise((r) => setTimeout(r, 1200));
     expect(b.events.filter((e) => e.meta.kind === "hook")).toEqual([]);
-    expect(String((await cmd(b, "webhook start deploy")).data.say)).toMatch(/^The webhook "deploy" comes to this session now, with the same URL\./);
+    expect(String((await cmd(b, "webhook start deploy")).data.say)).toMatch(/^✓ The webhook deploy comes to this session now\n\n {2}The URL is the same\./);
     expect(await post(2)).toBeLessThan(300);
     await b.waitEvent((e) => e.meta.kind === "hook");
   }, 90_000);

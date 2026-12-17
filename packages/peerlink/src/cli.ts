@@ -359,7 +359,7 @@ async function main(): Promise<void> {
       if (needsPerson(typed)) return;
       return runTerminalCommand("invite", rest.join(" ").trim() || undefined);
     case "status":
-      return runTerminalCommand("status");
+      return runTerminalCommand("status", /^all$/i.test(rest[0] ?? "") ? "all" : undefined);
     case "whoami":
       return whoami();
     case "stats":
@@ -399,7 +399,7 @@ async function main(): Promise<void> {
         process.stdout.write(`Start ${cmd} as usual. In a session, type: peerlink invite or peerlink accept <link>; the first time in a project, peerlink turns itself on there.\n`);
         return;
       }
-      process.stderr.write(`peerlink: there is no command "${cmd}". To see every command, type: peerlink help\n`);
+      process.stderr.write(`peerlink: there is no command "${cmd}". To see every command: peerlink help\n`);
       process.exitCode = 2;
   }
 }

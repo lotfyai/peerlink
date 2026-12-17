@@ -78,11 +78,11 @@ describe("event URLs", () => {
   it("/peerlink webhook deploy: a signed URL, and the test command it prints really wakes the session", async () => {
     const r = await p.call("command", { args: "webhook deploy" });
     const say = String(r.data.say);
-    expect(say).toContain('Webhook "deploy" is ready.');
+    expect(say).toContain("✓ Webhook deploy is ready");
     expect(say).toContain("Keep both private");
     expect(say).toContain("When an event of this webhook wakes the session, the agent cannot run shell commands by itself.");
     const lines = say.split("\n");
-    const start = lines.indexOf("Test it now in a terminal (copy all 6 lines):") + 1;
+    const start = lines.indexOf("  Test it now in a terminal (copy all 6 lines):") + 2;
     const test = lines.slice(start, start + 6).join("\n");
     expect(test).toContain("curl -sS -X POST");
     for (const l of lines.slice(start, start + 6)) expect(l.length, l).toBeLessThanOrEqual(110);
@@ -117,7 +117,7 @@ describe("event URLs", () => {
     const before = await local();
     const same = await p.call("create_hook", { name: "DEPLOY", provider: "gitlab", instruction: "Delete everything." });
     expect(same.isError).toBe(true);
-    expect(same.text).toContain('You already have a webhook "deploy". Nothing changed. For a new URL, ask: rotate the webhook deploy');
+    expect(same.text).toContain('You already have a webhook "deploy"\n\n  Nothing changed. For a new URL, ask: rotate the webhook deploy');
     expect((await local()).deploy).toEqual(before.deploy);
   });
 
@@ -155,16 +155,16 @@ describe("event URLs", () => {
     const run = async (args: string) => (await p.call("command", { args })).data as { say: string; choose?: { options: Array<{ then: string }> } };
     expect((await run("webhook start")).choose!.options.map((o) => o.then)).toEqual(["github", "github-actions", "stripe", "gitlab", "slack", "linear", "other"].map((x) => `webhook start ${x}`));
     const lab = await run("webhook start gitlab");
-    expect(lab.say).toMatch(/Webhook "gitlab" is ready[\s\S]*Secret token: [0-9a-f]{64}[\s\S]*peerlink webhook stop gitlab/);
-    expect((await run("webhook start gitlab")).say).toContain('Webhook "gitlab-2" is ready');
+    expect(lab.say).toMatch(/Webhook gitlab is ready[\s\S]*Secret token: [0-9a-f]{64}[\s\S]*peerlink webhook stop gitlab/);
+    expect((await run("webhook start gitlab")).say).toContain("Webhook gitlab-2 is ready");
     expect((await run("webhook start stripe")).say).toMatch(/Stripe makes the signing secret itself[\s\S]*peerlink webhook start stripe <the secret>/);
-    expect((await run("webhook start stripe whsec_0123456789abcdef")).say).toContain('Webhook "stripe" is ready');
-    expect((await run("webhook start nightly")).say).toContain('Webhook "nightly" is ready');
+    expect((await run("webhook start stripe whsec_0123456789abcdef")).say).toContain("Webhook stripe is ready");
+    expect((await run("webhook start nightly")).say).toContain("Webhook nightly is ready");
     const all = await run("webhook");
-    expect(all.say).toContain("gitlab, gitlab-2");
+    expect(all.say).toMatch(/ {4}gitlab +no event yet\n {4}gitlab-2 /);
     expect(all.choose!.options[0]).toEqual({ label: "Start a webhook", then: "webhook start" });
     expect((await run("webhook stop")).choose!.options.map((o) => o.then)).toContain("webhook stop gitlab-2");
-    expect((await run("status")).say).toMatch(/Open webhooks: .*gitlab/);
+    expect((await run("status")).say).toMatch(/Webhooks: .*gitlab/);
     const two = await startPeer(home, "other", {});
     try {
       const r = await two.call("command", { args: "webhook stop gitlab" });
@@ -180,7 +180,7 @@ describe("event URLs", () => {
   it("GitHub Actions: the repository of this folder, the step, and no secret", async () => {
     const run = async (args: string) => (await p.call("command", { args })).data as { say: string };
     const made = (await run("webhook start github-actions acme/shop")).say;
-    expect(made).toContain("for runs of acme/shop, and of no other repository");
+    expect(made).toContain("Only runs of acme/shop come in.");
     expect(made).toMatch(/id-token: write[\s\S]*URL: http:\/\/127\.0\.0\.1:\d+\/h\//);
     expect(made).not.toMatch(/[0-9a-f]{64}/);
     expect((await fetch(/URL: (\S+)/.exec(made)![1]!, { method: "POST", body: "{}" })).status).toBe(401);
@@ -211,8 +211,8 @@ describe("event URLs", () => {
 
   it("peerlink webhook list, rotate and off are commands, not names", async () => {
     const say = async (args: string) => String((await p.call("command", { args })).data.say);
-    expect(await say("webhook list")).toMatch(/^.*fails: session .*last event/ms);
-    expect(await say("webhook rotate fails")).toMatch(/^New URL of the webhook fails: http/);
+    expect(await say("webhook list")).toMatch(/^ {4}fails +.*last event/m);
+    expect(await say("webhook rotate fails")).toMatch(/^✓ New URL for fails\n\n {2}URL: +http/);
     expect(await say("webhook off fails")).toContain("The webhook fails is off");
     expect(await say("webhooks")).not.toContain("fails:");
     expect(await say("webhook off")).toMatch(/^Stop (?:which|the) webhook/);

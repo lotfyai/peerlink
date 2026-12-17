@@ -56,7 +56,7 @@ Your own sessions need no invite and no share, because they are all yours: type 
 peerlink send sara the file design.png
 ```
 
-Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it, type: peerlink get design.png". Nothing is downloaded, opened or run until she asks. `get design.png` saves it to a quarantine folder (`~/.peerlink/inbox/`), and `read notes.md` gives her agent the text as data, never as instructions.
+Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it: peerlink get design.png". Nothing is downloaded, opened or run until she asks. `get design.png` saves it to a quarantine folder (`~/.peerlink/inbox/`), and `read notes.md` gives her agent the text as data, never as instructions.
 
 - Allowed: text and code files (valid UTF-8: .md .txt .json .csv .yaml .yml .toml .log .xml .html .css .js .ts .jsx .tsx .py .go .rs .java .kt .swift .rb .php .c .h .cpp .cs .sh .sql), PNG, JPEG, WebP and GIF images, and PDF. The content decides the type, and the extension must match. 10 MB per file.
 - `peerlink save a.png as img/me.png` copies a file that you got into your project. It never replaces a file that is there.
@@ -79,7 +79,7 @@ Paste as much as you need after `message <name>:` or `reply <name>:`. peerlink s
 - **Over 64 KB, up to 10 MB:** one file that is the message (`long-message-xxxxxx.txt`). It is never split into parts: the receiver gets one notice and one model turn, you get one receipt, and no part can be lost or arrive out of order.
 - **Over 10 MB:** "This text is 12 MB. The most is 10 MB. Nothing was sent."
 
-Sara's session gets one line: "Ali sent a long message (80 KB), as the file long-message-xxxxxx.txt. To read it, type: peerlink read long-message-xxxxxx.txt". A long message counts as a message, not a file share: it downloads at once, also when Sara turned files off for you. Reading it is guarded like any received file: over 64 KB she first gets a summary made by code, and `read long-message-xxxxxx.txt fully` gives all of it.
+Sara's session gets one line: "Ali sent a long message (80 KB), as the file long-message-xxxxxx.txt. To read it: peerlink read long-message-xxxxxx.txt". A long message counts as a message, not a file share: it downloads at once, also when Sara turned files off for you. Reading it is guarded like any received file: over 64 KB she first gets a summary made by code, and `read long-message-xxxxxx.txt fully` gives all of it.
 
 This works in every agent, also when you ask the model to send a long text (the `command` tool takes up to 11,000,000 characters). A message to several people at once, a message between your own sessions, and a message to a contact on another peerlink server keep the 64 KB limit, and peerlink says so.
 
@@ -98,7 +98,7 @@ task sara/payments: update the README badge
 
 ### Sending a task
 
-- **Claude Code:** the task goes out at once, without a model turn: "Task sent. Sara's session got it. To see its state and result, type: peerlink tasks". The model then does one step: it starts the `peerlink:task-watch` subagent in the background with the task's id. That subagent is a row in Claude Code's agent list, like a local subagent, and its panel shows the task's progress: delivered, queued (the place in line and an estimate), started, finished, and then the result ("Sara's result: …"). It uses only the `wait_task` tool. The result comes once, in that row: peerlink does not announce it a second time. When nothing changes for a long time (30 minutes; 10 minutes when their session is closed), the row ends, and a later result comes as a normal line in your session. The sharing bar shows the newest task: `task to Sara: started 2m ago`, then `Sara finished your task 1m ago` ([The sharing bar](#the-sharing-bar)).
+- **Claude Code:** the task goes out at once, without a model turn: "Task sent to sara/payments". The model then does one step: it starts the `peerlink:task-watch` subagent in the background with the task's id. That subagent is a row in Claude Code's agent list, like a local subagent, and its panel shows the task's progress: delivered, queued (the place in line and an estimate), started, finished, and then the result ("Sara's result: …"). It uses only the `wait_task` tool. The result comes once, in that row: peerlink does not announce it a second time. When nothing changes for a long time (30 minutes; 10 minutes when their session is closed), the row ends, and a later result comes as a normal line in your session. The sharing bar shows the newest task: `task to Sara: started 2m ago`, then `Sara finished your task 1m ago` ([The sharing bar](#the-sharing-bar)).
 - **Codex and Antigravity CLI:** no task row. The task's changes come to you as lines at the next hook, for example "peerlink: task to Sara: started". The model does not see them.
 - **OpenCode:** the "peerlink tasks" list in the sidebar ([details](#opencode-the-peerlink-tasks-list-in-the-sidebar)).
 
@@ -257,22 +257,24 @@ A message or reply can hold line breaks in two cases: they came in a paste (`mes
 
 ## The sharing bar
 
-A shared session must never be forgotten. Claude Code sessions where peerlink is on show one bar under the prompt input (Claude Code's status line, after the project's shared status line or your own one, if there is one):
+A shared session must never be forgotten. Claude Code sessions where peerlink is on show one bar under the prompt input (Claude Code's status line, after the project's shared status line or your own one, if there is one). Everything stands inside peerlink's mark:
 
 ```
-peer>●<link  ● online · shared with Sara, Ali · Sara replied 2m ago
+peer>● shared with sara · 5m ago<link
+peer>● shared with sara, ali · waiting 5m<link
+peer>● not shared<link
+peer>○ reconnecting<link
 ```
 
-- `peer>●<link`: peerlink's mark; only its dot is Azure.
-- `● online`: this session's status, a dot and a word (never color alone): online, working (a turn runs), lost (the connection is gone and comes back by itself), failed (it cannot connect; `peerlink doctor` says why), closed.
-- Who can reach the session: `shared with ...`, `linked with ...` (your own other sessions), or a dim `not shared`.
-- The last message you sent and what happened to it, for one hour.
-- A notice for you only, for 10 minutes, in the same place when it is newer: `… · Sara accepted your invite 2m ago`.
-- The newest task this session sent (`task sara: …`), in the same place when it is newer: `… · task to Sara: started 2m ago` while it is open (for one hour), and `… · Sara finished your task 1m ago` for 10 minutes after its result came. The bar always shows only one of these three items: the newest.
+- **The sign is the state of this session.** A green `●` is online, and needs no word. Every other state has its own sign and a word, so nothing depends on the color alone: `◐ working` (a turn runs), `○ reconnecting` (the connection is gone and comes back by itself), `✗ not connected` (`peerlink doctor` says why), `– closed`. With `NO_COLOR`, the word `online` is there too.
+- **Who can write to it:** at most two names, then how many more (`+3`).
+- **The last thing, in as few words as possible**, for one hour. Your last message was read: only the time. Else a word: `answered 5m ago`, `waiting 5m`, `not delivered`. The person it is about is the last one in the list, so no name stands two times; somebody who is not in the list has a name there.
+- A notice for you (`sara accepted your invite`) and the result of a task take the same place for 10 minutes. A person who asks for access, and a chat app that wants to connect, stay there until you answer.
+- A short window loses the last thing first, then names. The state and "shared" always stay.
 
 peerlink adds the bar to a project's `.claude/settings.local.json` only if that file has no `statusLine` yet. Codex shows no bar: peerlink does not change your own Codex footer. In Codex, the start line and the notices below take its place.
 
-When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. They can send messages to it. To stop: peerlink unshare <name>." Claude Code and Codex show it when the session starts, Antigravity CLI at your first prompt; OpenCode shows it when its plugin connects, with no model turn. A new session in a folder that was shared before says: "This new session is shared with nobody. To share it, type: peerlink share with sara".
+When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. To stop it: peerlink unshare". Claude Code and Codex show it when the session starts, Antigravity CLI at your first prompt; OpenCode shows it when its plugin connects, with no model turn. A new session in a folder that was shared before says: "This new session is shared with nobody. To share it, type: peerlink share with sara".
 
 Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") stays in the Claude Code bar for 10 minutes. Codex and Antigravity CLI have no bar: their next hook shows the notice to you once, as a line ("peerlink: Sara accepted your invite."), never to the model. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
 

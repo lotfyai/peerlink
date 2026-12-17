@@ -37,7 +37,7 @@ describe("connection limit", () => {
       if (!say.includes("sessions open")) await new Promise((r) => setTimeout(r, 250));
     }
     expect(say).toContain(
-      "This session: not connected. you already have 2 peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again in 30 seconds.",
+      "○ not connected\n\n  You already have 2 peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again in 30 seconds.",
     );
     expect(say).not.toMatch(/offline|name .* in use/i);
   }, 60_000);
@@ -57,7 +57,7 @@ describe("connection limit", () => {
         say = String((await p.call("command", { args: "status" })).data.say);
         if (!say.includes("cannot be reached")) await new Promise((r) => setTimeout(r, 250));
       }
-      expect(say).toContain("not connected. the peerlink server cannot be reached (127.0.0.1:9). Check the internet connection; peerlink keeps trying.");
+      expect(say).toContain("The peerlink server cannot be reached (127.0.0.1:9). Check the internet connection; peerlink keeps trying.");
     } finally {
       await fs.rm(h2, { recursive: true, force: true });
     }

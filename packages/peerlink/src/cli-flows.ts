@@ -6,8 +6,9 @@ import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { loadsItself } from "./anywhere.ts";
-import { askLine, wrap, bold, cmd, confirm, dim, green, header, interactive, line, red, step, stepTitle } from "./ui.ts";
+import { askLine, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle } from "./ui.ts";
 import { askMissing, withNumbers } from "./pick.ts";
+import { ANSWER_WORDS, answer, done, failed, step as nextStep, type Entry } from "./say.ts";
 import { peerName } from "./app.ts";
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
 import { SessionApp } from "./session-app.ts";
@@ -192,49 +193,38 @@ export async function runSetup(typed: string[]): Promise<void> {
   // type next. (Everything else is in "peerlink status", "peerlink whoami" and the README.)
   const all = r.agents ?? agents;
   const start = r.start ?? "peerlink";
-  const ready = `peerlink is ready.${username.name ? ` You are ${username.name}.` : ""}`;
-  if (compact) line(`${green("✓")} ${ready}`);
-  else stepTitle(3, 3, ready);
+  const show = (text: string) => paintAnswer(text, { withMark: false }).split("\n").forEach((l) => line(l));
   for (const x of [...warnings, ...(r.anywhere?.lines ?? [])]) wrap(x, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
-  line();
+  const ready = done(`Ready${username.name ? `, ${username.name}` : ""}`);
   const main = all.filter((a) => a === "claude-code" || a === "codex" || a === "antigravity");
-  const next = (rows: Array<[string, string]>) => {
-    const width = Math.max(...rows.map(([c]) => c.length));
-    for (const [c, what] of rows) line(`  ${cmd(c)}${" ".repeat(width - c.length)}   ${what}`);
-    line();
-  };
   const slash = filterOn.includes("claude-code") || all.includes("antigravity");
+  const started = (["opencode"] as const).filter((a) => all.includes(a)).map((a): Entry => [`${start} ${AGENT_WORD[a]}`, `starts ${AGENT_NAMES[a]} with peerlink, in your project folder`]);
   if (main.length && (filterOn.length || all.includes("antigravity"))) {
-    line("In your coding session, type:");
-    next([
-      ["peerlink invite", "connect with a person"],
-      ["peerlink accept <link>", "use an invite link"],
-      ["peerlink message", "choose a session from a list and write to it"],
-      // (Codex keeps "/" for its own commands; its "$" list has peerlink's.)
-      [[slash ? "/peer" : "", filterOn.includes("codex") ? "$peer" : ""].filter(Boolean).join(" or "), "see every command in a list"],
-    ]);
     const claude = found?.versions["claude-code"];
     const reload = filterOn.includes("claude-code") && (!claude || loadsItself(claude.split(".").map(Number)));
-    line(dim(reload ? "Is a session open now? Type in it: /reload-plugins (if it does not know that, open it again)" : "Is a session open now? Start it again first."));
-    line();
+    show(
+      answer(ready, {
+        groups: [
+          {
+            title: "In your coding session, type",
+            rows: [
+              ["peerlink invite", "connect with a person"],
+              ["peerlink accept <link>", "you got an invite link"],
+              // (Codex keeps "/" for its own commands; its "$" list has peerlink's.)
+              [[slash ? "/peer" : "", filterOn.includes("codex") ? "$peer" : ""].filter(Boolean).join(" or "), "all commands, in a list"],
+            ],
+          },
+          { title: "In the terminal", rows: started },
+        ],
+        notes: [reload ? "A session that is open already: type /reload-plugins in it first." : "A session that is open already: start it again first."],
+        next: nextStep("check it, if something does not work", `${start} doctor`),
+      }),
+    );
   } else if (main.length) {
     // Without the prompt filter, peerlink cannot turn itself on in a project.
-    line("In the terminal, type:");
-    next([
-      [`${start} invite`, "connect with a person"],
-      [`${start} accept <link>`, "use an invite link"],
-    ]);
-    for (const l of wrap("peerlink does not catch commands in your coding sessions, so it cannot turn itself on in your projects. To change it, run setup again.")) line(dim(l));
-    line();
-  }
-  // OpenCode: started with the peerlink command, for now.
-  for (const a of ["opencode"] as const) {
-    if (!all.includes(a)) continue;
-    line(`Start ${AGENT_NAMES[a]} with peerlink, in your project folder:`);
-    line();
-    line(`  ${cmd(`${start} ${AGENT_WORD[a]}`)}`);
-    line();
-  }
+    show(answer(ready, { groups: [{ title: "In the terminal, type", rows: [[`${start} invite`, "connect with a person"], [`${start} accept <link>`, "you got an invite link"], ...started] }], notes: ["Your coding sessions do not know peerlink commands: this setup left that out. To change it, run setup again."] }));
+  } else show(answer(ready, { groups: [{ title: "In the terminal, type", rows: started }] }));
+  line();
   if (r.tab) {
     line(`For the Tab key in zsh, add this line at the end of ${r.tab.file}:`);
     line(`  ${cmd(r.tab.line)}`);
@@ -428,7 +418,7 @@ export async function emailScreen(): Promise<void> {
   if (!now?.can || now.email || !name) {
     // Nothing to ask here: the state, or what is missing.
     show((await emailReport(id, name)).say);
-    if (now?.email) show("To remove it, type: peerlink email off");
+    if (now?.email) show("To remove it: peerlink email off");
     line();
     return;
   }
@@ -449,7 +439,7 @@ export async function emailScreen(): Promise<void> {
     for (;;) {
       const code = await askLine("Code (8 digits, or Enter to stop):");
       if (!code) {
-        show("The code works for 15 minutes. To use it later, type: peerlink <the 8 digits>");
+        show("The code works for 15 minutes. To use it later: peerlink <the 8 digits>");
         line();
         return;
       }
@@ -477,10 +467,10 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
       // A person at the terminal: peerlink asks for the row and the text here.
       if (process.stdin.isTTY && process.stdout.isTTY)
         for (let more = 0; more < 3; more++) {
-          const next = await askMissing(r, words, askLine, (t) => void process.stdout.write(`${t}\n`));
+          const next = await askMissing(r, words, askLine, (t) => void process.stdout.write(`${paintAnswer(clearLines(t))}\n\n`));
           if (next === null) break;
           if (!next) {
-            process.stdout.write("Nothing was sent.\n");
+            process.stdout.write(`${paintAnswer(failed("Not sent"))}\n`);
             return;
           }
           app.lastUserPromptAt = Date.now();
@@ -490,21 +480,20 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
       if (r.status === "needs_confirmation" && process.stdin.isTTY && process.stdout.isTTY) {
         // (Also with PEERLINK_PLAIN=1 and TERM=dumb: a question needs a person, not colors.)
         // The question itself comes once, as the terminal prompt below.
-        process.stdout.write(`${String(r.say ?? "").replace(/\n*(Send it\?|Change it\?) \(yes or no\)\s*$/, "")}\n`);
-        const yes = await confirm(r.change ? "Change it?" : "Send it?");
+        process.stdout.write(`${paintAnswer(clearLines(String(r.say ?? "")).replace(new RegExp(`\\n*\\s*${ANSWER_WORDS}\\s*$`), ""))}\n\n`);
+        const yes = await confirm(r.change || r.opens ? "Do it?" : "Send it?");
         // The person typed the answer here, after the question.
         r = await app.answerOpenQuestion(yes, true);
       }
       text = (await withNumbers(app, r, typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r))).say;
-    } else if (kind === "status") text = String((await runCommand(app, "status")).say);
+    } else if (kind === "status") text = String((await runCommand(app, `status${name ? " all" : ""}`)).say);
     else {
       // The link is shown, not copied (the clipboard keeps a history). Its line is highlighted.
       process.env.PEERLINK_NO_CLIPBOARD = "1";
       const r = await runCommand(app, `invite ${name ?? ""}`, true);
       text = String(r.say);
-      if (typeof r.line === "string") text = text.replace(r.line, `\n    ${cmd(r.line)}\n`);
     }
-    process.stdout.write(`${clearLines(text)}\n`);
+    process.stdout.write(`${paintAnswer(clearLines(text))}\n`);
   } finally {
     await app.goodbye().catch(() => {});
     await app.stop().catch(() => {});

@@ -1,5 +1,6 @@
 // "peerlink webhook ...": the webhooks of this session, for services (GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear
 // and any other that can sign what it sends). "start" makes one, "stop" ends one; each belongs to one session.
+import { ago, answer, count, done, off as notNow, step } from "./say.ts";
 import { UserError } from "./app.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints } from "./endpoints.ts";
@@ -47,7 +48,7 @@ export async function webhookCommand(app: SessionApp, rest: string, list: boolea
     if (!name) return { say: "Type: peerlink webhook rotate <name>" };
     app.markExposed();
     const r = await rotateHook(app, name);
-    return { say: [`New URL of the webhook ${String(r.name)}: ${String(r.url)}`, "The old URL works for 24 more hours.", ...[r.note, r.github].filter((x) => typeof x === "string")].join("\n") };
+    return { say: answer(done(`New URL for ${String(r.name)}`), { facts: [["URL", String(r.url)]], notes: ["The old URL works for 24 more hours.", ...[r.note, r.github].filter((x): x is string => typeof x === "string")] }) };
   }
   return signed(app, rest);
 }
@@ -60,15 +61,14 @@ const mine = async (app: SessionApp): Promise<{ here: string[]; elsewhere: numbe
 
 async function report(app: SessionApp): Promise<Say> {
   if (app.outsideTurn) return { say: "This turn handles a message from outside, so peerlink does not show your webhooks in it." };
-  const { here, elsewhere } = await mine(app);
-  const more = elsewhere ? `\n${elsewhere} more ${elsewhere === 1 ? "is" : "are"} in your other sessions. To see all, type: peerlink webhook list` : "";
+  const all = await listHooks(app);
+  const here = all.filter((h) => h.session === app.session);
+  const elsewhere = all.length - here.length;
+  const more = elsewhere ? `${elsewhere} more in your other sessions.` : null;
   return {
-    say: `${here.length ? `Open webhooks of this session ("${app.sessionLabel}"): ${here.join(", ")}.` : `This session ("${app.sessionLabel}") has no webhook. With one, a service (GitHub, Stripe, your own script) can wake this session.`}${more}`,
-    choose: {
-      question: "What do you want to do?",
-      multi: false,
-      options: [{ label: "Start a webhook", then: "webhook start" }, ...here.slice(0, 8).map((n) => ({ label: `Stop ${n}`, then: `webhook stop ${n}` })), ...here.slice(0, 8).map((n) => ({ label: `New URL for ${n}`, then: `webhook rotate ${n}` }))],
-    },
+    say: here.length
+      ? answer(`${count(here.length, "webhook wakes", "webhooks wake")} this session`, { groups: [{ title: "Webhooks", rows: here.map((h) => [String(h.name), typeof h.last_event === "number" ? `last event ${ago(h.last_event)}` : "no event yet"]) }], notes: [more], next: step("add one", "peerlink webhook start") })
+      : answer("No webhook wakes this session", { notes: ["With one, GitHub, Stripe or your own script can.", more], next: step("add one", "peerlink webhook start") }),
   };
 }
 
@@ -80,51 +80,64 @@ async function freeName(app: SessionApp, word: string): Promise<string> {
 
 async function start(app: SessionApp, word: string, rest: string): Promise<Say> {
   const moved = rest ? null : await takeHookHere(app, word);
-  if (moved) return { say: `The webhook "${moved}" comes to this session now, with the same URL. ${wakes(app)}\nTo stop it, type: peerlink webhook stop ${moved}` };
+  if (moved) return { say: answer(done(`The webhook ${moved} comes to this session now`), { notes: ["The URL is the same.", wakes(app)], next: step("stop it", `peerlink webhook stop ${moved}`) }) };
   const s = serviceOf(word);
   // "webhook start deploy": a name for a service of their own.
   if (!s) return signed(app, [word, rest].filter(Boolean).join(" "));
   if (s.provider === "hmac-sha256") return signed(app, rest || (await freeName(app, "events")));
-  if (s.secret && !rest) return { say: `${s.name} makes the signing secret itself.\n1. ${s.secret}\n2. Type here: peerlink webhook start ${s.word} <the secret>` };
+  if (s.secret && !rest) return { say: answer(`${s.name} makes the signing secret itself`, { notes: [s.secret], next: step("make the webhook with it", `peerlink webhook start ${s.word} <the secret>`) }) };
   app.markExposed();
   const h = await createHook(app, { name: await freeName(app, s.word), provider: s.provider, ...(s.secret ? { signing_secret: rest } : {}), ...(s.provider === "github-actions" && rest ? { repository: rest } : {}) });
   const name = String(h.name);
   const copied = s.provider === "github-actions" && (await copyToClipboard(actionsYaml(String(h.url))));
   return {
-    say: [
-      `Webhook "${name}" is ready${h.repository ? ` for runs of ${String(h.repository)}, and of no other repository` : ""}. ${wakes(app)}`,
+    say: ready(`Webhook ${name} is ready`, [
+      h.repository ? `Only runs of ${String(h.repository)} come in.` : null,
+      wakes(app),
+      "",
       ...(h.setup as string[]),
-      ...(s.provider === "github-actions" ? [...(copied ? ["The step is copied."] : []), "No GitHub repository? Any script can sign with curl: peerlink webhook start other"] : []),
+      ...(s.provider === "github-actions" ? ["", copied ? "The step is copied." : null, "No GitHub repository? Any script can sign with curl: peerlink webhook start other"] : []),
+      "",
       COMMANDS_SENTENCE,
-      `To stop it, type: peerlink webhook stop ${name}`,
-    ].join("\n"),
+      step("stop it", `peerlink webhook stop ${name}`),
+    ]),
   };
 }
 
-const wakes = (app: SessionApp): string => (app.eventsWake() ? "When an event arrives, this session wakes up and tells you in one sentence what happened." : "Events do not wake this window by themselves: they show at your next prompt.");
+/** A new webhook: the result, then what to set up, with space between the parts. (A command to copy keeps its lines.) */
+const ready = (head: string, lines: ReadonlyArray<string | null>): string => [done(head), "", ...lines.filter((l): l is string => l !== null).map((l) => l.split("\n").map((x) => (x ? `  ${x}` : "")).join("\n"))].join("\n");
+
+const wakes = (app: SessionApp): string => (app.eventsWake() ? "An event wakes this session, and it tells you what happened." : "This window cannot wake up: events show at your next prompt.");
 
 async function signed(app: SessionApp, name: string): Promise<Say> {
   app.markExposed();
   const h = await createHook(app, { name, provider: "hmac-sha256" });
   const [url, secret] = [String(h.url), String(h.signing_secret)];
   return {
-    say: [
-      `Webhook "${String(h.name)}" is ready. ${wakes(app)}`,
-      `URL: ${url}`,
-      `Signing secret: ${secret}`,
+    say: ready(`Webhook ${String(h.name)} is ready`, [
+      wakes(app),
+      "",
+      `URL:      ${url}`,
+      `Secret:   ${secret}`,
       "Keep both private: anyone who has them can send events.",
-      'Each request needs 2 headers: X-Timestamp (Unix time in seconds) and X-Signature (hex HMAC-SHA256 of "<timestamp>.<body>" with the secret).',
+      "",
+      "Each request needs 2 headers:",
+      "  X-Timestamp   Unix time in seconds",
+      '  X-Signature   hex HMAC-SHA256 of "<timestamp>.<body>" with the secret',
+      "",
       "Test it now in a terminal (copy all 6 lines):",
+      "",
       hmacTestCommand(url, secret),
-      "GitHub, GitHub Actions, Stripe, GitLab, Slack and Linear sign their own way. For them, type: peerlink webhook start",
+      "",
       COMMANDS_SENTENCE,
-    ].join("\n"),
+      "GitHub, Stripe, GitLab, Slack and Linear sign their own way: peerlink webhook start",
+    ]),
   };
 }
 
 async function off(app: SessionApp, name: string): Promise<Say> {
   const r = await revokeHook(app, name);
-  return { say: `The webhook ${String(r.revoked)} is off. Its URL does not work any more.${r.github ? ` ${String(r.github)}` : ""}` };
+  return { say: answer(done(`The webhook ${String(r.revoked)} is off`), { notes: ["Its URL does not work any more.", r.github ? String(r.github) : null] }) };
 }
 
 /** Only this session's own webhooks. */
@@ -136,7 +149,7 @@ async function stop(app: SessionApp, name: string): Promise<Say> {
     const other = (await listHooks(app)).find((h) => h.name === id);
     if (!other) throw new UserError(`This session has no webhook "${name}". Nothing was changed.${here.length ? ` It has: ${here.join(", ")}.` : ""}`);
     const where = (await allEndpoints()).find((e) => e.id === other.session)?.name;
-    throw new UserError(`The webhook "${id}" belongs to ${where ? `your session "${where}"` : "another session"}. Nothing was changed. To stop it from here, type: peerlink webhook off ${id}`);
+    throw new UserError(`The webhook "${id}" belongs to ${where ? `your session "${where}"` : "another session"}. Nothing was changed. To stop it from here: peerlink webhook off ${id}`);
   }
   if (!here.length) return { say: `This session ("${app.sessionLabel}") has no open webhook, so nothing was changed.` };
   const question = here.length === 1 ? `Stop the webhook "${here[0]}"? Its URL then never works again.` : "Stop which webhook? Its URL then never works again.";
@@ -146,12 +159,12 @@ async function stop(app: SessionApp, name: string): Promise<Say> {
 /** Every webhook of this person: the name, the session and the last event, never the URL or the secret. */
 async function everyWebhook(app: SessionApp): Promise<Say> {
   const all = await listHooks(app);
-  if (!all.length) return { say: "You have no webhooks. To make one, type: peerlink webhook start" };
+  if (!all.length) return { say: answer("You have no webhooks", { next: step("make one", "peerlink webhook start") }) };
   const names = new Map((await allEndpoints()).map((e) => [e.id, e.name]));
   return {
-    say: [
-      ...all.map((h) => `${String(h.name)}: ${h.enabled === false ? "turned off, " : ""}session ${names.get(String(h.session)) ?? String(h.session)}, ${typeof h.last_event === "number" ? `last event ${new Date(h.last_event).toLocaleString()}` : "no event yet"}`),
-      "For a new URL, type: peerlink webhook rotate <name>. To turn one off, type: peerlink webhook off <name>",
-    ].join("\n"),
+    say: answer(count(all.length, "webhook"), {
+      groups: [{ title: "Your webhooks", rows: all.map((h) => [String(h.name), `${h.enabled === false ? `${notNow("turned off")}, ` : ""}${names.get(String(h.session)) ?? "another session"}, ${typeof h.last_event === "number" ? `last event ${ago(h.last_event)}` : "no event yet"}`]) }],
+      next: step("stop one", "peerlink webhook stop"),
+    }),
   };
 }

@@ -5,6 +5,7 @@
 // prints its single plain line instead.
 import readline from "node:readline";
 import { StringDecoder } from "node:string_decoder";
+import { markOf, pieces } from "../../../plugin-anywhere/hooks/paint.mjs";
 import { azure } from "./style.ts";
 
 export const interactive = (): boolean =>
@@ -25,6 +26,22 @@ const out = (s = ""): void => {
 
 /** peerlink's mark: two prompts face each other, the dot (Azure, the only colored part) between them. */
 export const mark = (): string => `${bold("peer>")}${color() ? azure("●") : "●"}${bold("<link")}`;
+
+const INK: Record<string, string> = { success: "32", error: "31", warning: "33", suggestion: "34", inactive: "2" };
+const draw = (parts: ReturnType<typeof pieces>): string =>
+  parts.map(([t, s]) => (!s ? t : s.bold ? bold(t) : s.dimColor ? dim(t) : typeof s.color === "string" ? (INK[s.color] ? paint(INK[s.color]!, t) : cmd(t)) : t)).join("");
+
+/**
+ * An answer in the terminal, as Claude Code shows it: peerlink's mark beside the result, with weight and color. With no
+ * color (NO_COLOR, a script, PEERLINK_PLAIN) it is the plain text of the same form.
+ */
+export function paintAnswer(say: string, { withMark = true } = {}): string {
+  if (!color()) return say;
+  const [head = "", ...more] = say.split("\n");
+  if (!withMark) return [draw(pieces(head, true)), ...more.map((l) => draw(pieces(l)))].join("\n");
+  const m = markOf(head);
+  return [`${bold("peer>")}${m.color === "#1D7CF2" ? azure(m.sign) : paint(INK[m.color]!, m.sign)}${bold("<link")}   ${draw(pieces(m.line, true))}`, ...more.map((l) => draw(pieces(l)))].join("\n");
+}
 
 export function header(): void {
   out();

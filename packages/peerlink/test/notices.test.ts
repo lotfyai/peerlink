@@ -61,8 +61,8 @@ afterAll(async () => {
 
 describe("notices for the person only", () => {
   it("the bar text: no code, one short line", () => {
-    expect(toBar("Sara (pl-AB12-CD34) accepted your invite. To send Sara a message, type: peerlink message sara: <text>")).toBe("Sara accepted your invite");
-    expect(toBar('Your Codex session accepted your invite link: it is "lotfy_codex" now. To send it a message, type: peerlink message lotfy_codex: <text>')).toBe(
+    expect(toBar("Sara (pl-AB12-CD34) accepted your invite. To send Sara a message: peerlink message sara: <text>")).toBe("Sara accepted your invite");
+    expect(toBar('Your Codex session accepted your invite link: it is "lotfy_codex" now. To send it a message: peerlink message lotfy_codex: <text>')).toBe(
       'Your Codex session accepted your invite link (it is "lotfy_codex" now)',
     );
   });
@@ -94,7 +94,7 @@ describe("notices for the person only", () => {
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ session_id: ali.p.conv, workspace: { project_dir: proj } }));
     });
-    expect(bar.trim()).toMatch(/^peer>●<link  ● online · not shared · Sara accepted your invite now$/);
+    expect(bar.trim()).toMatch(/^peer>● online, not shared · Sara accepted your invite<link$/);
     expect(ali.p.events.some((e) => e.content.includes("accepted your invite"))).toBe(false);
   }, 60_000);
 });

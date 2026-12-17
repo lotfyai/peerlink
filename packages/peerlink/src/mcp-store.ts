@@ -47,7 +47,7 @@ export async function mcpLine(session: string): Promise<string | null> {
   const d = await mcpDoorOf(session);
   if (!d) return null;
   const who = names(d);
-  return who.length ? `${and(who)} can ask this session questions (MCP). To stop it, type: peerlink mcp stop` : "The MCP of this session is open, and no chat app is connected. To close it, type: peerlink mcp stop";
+  return who.length ? `${and(who)} can ask this session (chat). To stop it: peerlink mcp stop` : "this session is open for a chat app, and none is connected. To close it: peerlink mcp stop";
 }
 
 /** The chat app behind "mcp:<app>" in this session. */

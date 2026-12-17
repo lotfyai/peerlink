@@ -173,7 +173,7 @@ describe("the sender in Claude Code: the task goes out on the fast path, and the
     await new Promise((r) => child.on("exit", r));
     const o = JSON.parse(out) as { decision?: string; systemMessage: string; hookSpecificOutput: { additionalContext: string } };
     expect(o.decision).toBeUndefined();
-    expect(o.systemMessage).toMatch(/^Task sent\. Sara.s session got it\./);
+    expect(o.systemMessage).toMatch(/^✓ Task sent to /);
     expect(o.hookSpecificOutput.additionalContext).toMatch(/peerlink already sent this task \(#[0-9A-Z]{8}\); never send it again\. Call the Agent tool once: subagent_type "peerlink:task-watch"/);
   }, 90_000);
 });

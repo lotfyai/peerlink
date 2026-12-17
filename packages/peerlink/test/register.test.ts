@@ -79,26 +79,51 @@ describe("the list over the input box", () => {
   it("one row for each shared session and each session of mine; arrows move, Enter writes the name, and the list closes", async () => {
     const l = await typed("peerlink message ");
     expect(l[0]).toBe("Who gets the message?");
-    expect(l.slice(1, 4)).toEqual(["● sara/payments | sara's session", "sara/web | sara's session", "omar/api | omar's session"]);
+    expect(l.slice(1, 4)).toEqual(["❯ sara/payments | sara's session", "sara/web | sara's session", "omar/api | omar's session"]);
     expect(l.join()).not.toContain("eve");
     expect(await key("down")).toBe(false);
-    expect((await list())[2]).toBe("● sara/web | sara's session");
+    expect((await list())[2]).toBe("❯ sara/web | sara's session");
     expect(await key("return")).toBe(false);
     expect(box.text).toBe("peerlink message sara/web: ");
     expect(await list()).toEqual([]);
   });
 
   it("it filters while typing; Up goes round; Tab takes the row too; Esc closes it until the text changes", async () => {
-    expect((await typed("peerlink message o")).slice(1, 2)).toEqual(["● omar/api | omar's session"]);
+    expect((await typed("peerlink message o")).slice(1, 2)).toEqual(["❯ omar/api | omar's session"]);
     await key("tab");
     expect(box.text).toBe("peerlink message omar/api: ");
     await typed("peerlink message ");
     await key("up");
-    expect((await list()).find((x) => x.startsWith("●"))).toBe("● omar/api | omar's session");
+    expect((await list()).find((x) => x.startsWith("❯"))).toBe("❯ omar/api | omar's session");
     expect(await key("escape")).toBe(false);
     expect(await list()).toEqual([]);
     expect(await typed("peerlink message ")).toEqual([]);
     expect((await typed("peerlink message s")).length).toBeGreaterThan(1);
+  });
+
+  it("home: this session on top, then whom to write to, then what most people do; a row writes the line or runs it", async () => {
+    answers = { filter: JSON.stringify({ continue: false, stopReason: "Sessions\n\n  Shared with you:\n    sara/payments   ● online\n    sara/web        ○ closed\n    omar/api        ● online" }), hook: "" };
+    await typed("peerlink ");
+    await vi.waitFor(async () => expect((await list()).join("\n")).toContain("● online"));
+    const l = (await list()).filter((x) => x);
+    expect(l.slice(0, 6)).toEqual(["peer>●<link | not shared", "Write a message to", "❯ sara/payments | ● online", "sara/web | ○ closed", "omar/api | ● online", "Actions"]);
+    expect(l.slice(6)).toEqual(["Reply", "Share this session", "Invite a person", "Accept an invite", "All commands", "↑ ↓ choose | Enter open | Esc close"]);
+    // A person: the line, ready for the text. "Invite" needs nothing more, so it runs.
+    expect(await key("return")).toBe(false);
+    expect(box.text).toBe("peerlink message sara/payments: ");
+    await typed("peerlink ");
+    for (let i = 0; i < 5; i++) await key("down");
+    expect((await list()).find((x) => x.startsWith("❯"))).toBe("❯ Invite a person");
+    expect(await key("return")).toBe(true);
+    expect(box.text).toBe("/peerlink invite");
+    // "All commands" is the long list, in the same box; typing a letter goes there too.
+    await typed("peerlink ");
+    await key("up");
+    expect(await key("return")).toBe(false);
+    expect((await list())[0]).toBe("All commands");
+    expect((await list()).join("\n")).toContain("message | send a message");
+    expect((await typed("peerlink st"))[1]).toMatch(/^❯ status/);
+    answers = { filter: "", hook: "" };
   });
 
   it("a command with no name opens the list and runs nothing; a complete row runs with one Enter", async () => {
@@ -125,6 +150,12 @@ describe("the list over the input box", () => {
   });
 });
 
+it("the step that Claude Code does itself is the line that peerlink writes", async () => {
+  const { RECEIVE_LINE } = await import("../src/anywhere.ts");
+  const { RELOAD } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { RELOAD: string };
+  expect(RELOAD).toBe(RECEIVE_LINE);
+});
+
 describe("the moving dot", () => {
   const bar = async (text = "peer>\u001b[34m●\u001b[39m<link  online") =>
     (await hooks["ui.render StatusLine"]!($, { props: { text } }, same)).props.text.replace(/\u001b\[\d+m/g, "");
@@ -142,6 +173,7 @@ describe("the moving dot", () => {
     vi.useFakeTimers();
     try {
       expect(await bar()).toBe("peer>●<link  online");
+      expect(await bar("peer>\u001b[32m●\u001b[39m shared with sara, ali +2 · ali 5m ago<link")).toBe("peer>● shared with sara, ali +2 · ali 5m ago<link");
       await submit("peerlink message sara: hi");
       await vi.advanceTimersByTimeAsync(0);
       const out = await run();
@@ -209,8 +241,8 @@ describe("peerlink ... and Enter", () => {
 
   it("shows peerlink's answer to the person only; yes answers its question; no answer says what to do", async () => {
     ran = [];
-    answers = { filter: "", hook: JSON.stringify({ decision: "block", reason: "First message to Sara.\n\nSend it? (yes or no)" }) };
-    expect(await run("message sara: hi")).toEqual({ text: "First message to Sara.\n\nSend it? (yes or no)", context: [expect.stringMatching(/^peerlink handled the \/peerlink command above by itself.*do not run it/)], isTextDisplayOnly: true });
+    answers = { filter: "", hook: JSON.stringify({ decision: "block", reason: "First message to Sara.\n\nSend it? Type yes or no" }) };
+    expect(await run("message sara: hi")).toEqual({ text: "First message to Sara.\n\nSend it? Type yes or no", context: [expect.stringMatching(/^peerlink handled the \/peerlink command above by itself.*do not run it/)], isTextDisplayOnly: true });
     expect(ran).toEqual([["sh peerlink-filter", "peerlink message sara: hi"], ["peerlink-hook signal.mjs UserPromptSubmit", "peerlink message sara: hi"]]);
     expect(await enter("yes")).toBe("/peerlink yes");
     ran = [];
@@ -219,13 +251,13 @@ describe("peerlink ... and Enter", () => {
     expect(ran).toEqual([["peerlink-hook signal.mjs UserPromptSubmit", "peerlink yes"]]);
     expect(await enter("yes")).toBe("yes");
     answers = { filter: "", hook: "" };
-    expect((await run("dance")).text).toBe('peerlink does not know "dance".\nTo see all commands, type: peerlink help');
+    expect((await run("dance")).text).toBe('peerlink does not know "dance"\n\n  To see all commands: peerlink help');
   });
 
   it("the first command in a project: peerlink loads itself, with no /reload-plugins to type", async () => {
     ran = [];
-    answers = { filter: JSON.stringify({ continue: false, stopReason: "Contacts: Sara.\npeerlink is on in this project now.\nTo receive messages in this session, type: /reload-plugins" }), hook: "" };
-    expect((await run("status")).text).toBe("Contacts: Sara.\npeerlink is on in this project and in this session now.");
+    answers = { filter: JSON.stringify({ continue: false, stopReason: "shop\n\n  peerlink is on in this project now.\n  To receive messages in this session: /reload-plugins" }), hook: "" };
+    expect((await run("status")).text).toBe("shop\n\n  peerlink is on in this project, and in this session.");
     await vi.waitFor(() => expect(ran.at(-1)).toEqual(["/reload-plugins"]));
   });
 

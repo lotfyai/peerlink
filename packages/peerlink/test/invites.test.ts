@@ -82,7 +82,7 @@ describe("invite links", () => {
     // The same person pastes the link again: they are told they are already connected.
     const twice = await ahmed.p.call("accept_invite", { link: inv.data.link });
     expect(twice.isError).toBe(false);
-    expect(twice.data.say).toBe("You already accepted this link: you and Mohamed are connected. To send a message, type: peerlink message mohamed: <text>");
+    expect(twice.data.say).toBe("You and Mohamed are connected already\n\n  To write: peerlink message mohamed: <text>");
     // A broken link from the same person (wrong token) is not "already accepted".
     const broken = String(inv.data.link).replace(/#[A-Za-z0-9_-]{6}/, "#AAAAAA");
     const bad = await ahmed.p.call("accept_invite", { link: broken });

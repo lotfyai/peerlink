@@ -36,9 +36,9 @@ export async function fetchUsername(id: Identity): Promise<{ name: Username }> {
   }
 }
 
-export const NO_USERNAMES = "This peerlink server has no usernames. To connect with a person, type: peerlink invite";
+export const NO_USERNAMES = "This peerlink server has no usernames. To connect with a person: peerlink invite";
 /** The one step before an invite or an accept. */
-export const CHOOSE_USERNAME = "To choose it, type: peerlink username <name>";
+export const CHOOSE_USERNAME = "To choose your username: peerlink username <name>";
 
 /** A username is chosen one time (owner's decision, 2026-12-17). */
 export const FOR_EVER = "You can never change it, and nobody else can get it.";

@@ -72,13 +72,10 @@ async function main() {
       const start = { ...base, source: input.source, claude_pid: claudePid() };
       const [reach] = await Promise.all([helper ? request(helper, start, 1500, null) : null, tell(start, 1500)]);
       const shared = Array.isArray(reach?.shared_with) ? reach.shared_with.filter((x) => typeof x === "string").map((x) => x.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40)) : [];
-      const linked = Array.isArray(reach?.linked_with) ? reach.linked_with.filter((x) => typeof x === "string").map((x) => x.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40)) : [];
       const and = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0]);
       const sharedLine = shared.length
-        ? `peerlink: this session is shared with ${and(shared)}${linked.length ? ` and linked with your session ${and(linked)}` : ""}. ${shared.length > 1 ? "They" : shared[0]} can send messages to it. To stop: peerlink unshare ${shared.length > 1 ? "<name>" : shared[0].toLowerCase()}.`
-        : linked.length
-          ? `peerlink: this session is linked with your session ${and(linked)}.`
-          : null;
+        ? `peerlink: this session is shared with ${and(shared)}. To stop it: peerlink unshare`
+        : null;
       // Its MCP stays open when the session closes: the person hears it at each start.
       const mcp = typeof reach?.mcp === "string" ? reach.mcp.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 300) : "";
       // Shown to the user once, at the start of a session started with peerlink.
@@ -91,7 +88,7 @@ async function main() {
       const first = input.source === "startup" || input.source === undefined;
       // What is new: "This new session is shared with nobody", or a name that another session has now.
       const news = (Array.isArray(reach?.news) ? reach.news : []).filter((x) => typeof x === "string").slice(0, 6).map((x) => x.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300));
-      const message = [sharedLine, mcp, ...news].filter(Boolean).map((x, i) => (i || x.startsWith("peerlink: ") ? x : `peerlink: ${x}`)).join("\n") || (first ? "peerlink is on in this session. Type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link." : null);
+      const message = [sharedLine, mcp, ...news].filter(Boolean).map((x, i) => (i || x.startsWith("peerlink: ") ? x : `peerlink: ${x}`)).join("\n") || (first ? "peerlink is on in this session. To connect with a person: peerlink invite" : null);
       out({ ...(message ? { systemMessage: message } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       return;
     }
@@ -131,7 +128,7 @@ async function main() {
         }
         const r = req ? await request(helper, { ...req, session_id: input.session_id }, 20000, "timeout") : null;
         if (r === "timeout") {
-          block("peerlink is still working on this. In a moment, type: peerlink status", isCodexHook());
+          block("peerlink still works on this\n\n  To see the result in a moment: peerlink status", isCodexHook());
           return;
         }
         if (r && typeof r === "object" && r.handled === true && typeof r.say === "string") {

@@ -7,6 +7,9 @@ export interface Names {
   /** Name of a session of mine -> its agent ("Codex"); an agent word -> "". */
   agents: Record<string, string>;
   hooks: string[];
+  /** This session and who can write to it; who wrote what waits in it (home screen). */
+  me?: { id: string; name: string; shared: string[] } | null;
+  waits?: string[];
 }
 export interface Row {
   text: string;
@@ -27,3 +30,14 @@ export function answers(words: string): boolean;
 export function hereIn(endpoints: unknown, dir: string, pid: number): string | undefined;
 /** A mail address or a mail code: the model must never read this line. */
 export function secret(words: string): boolean;
+
+export interface HomeRow {
+  text: string;
+  about: string;
+  group: string;
+  /** The words of the line for the box; a space at the end: more must come. */
+  go?: string | null;
+  say?: string;
+  all?: boolean;
+}
+export function homeRows(names: Names, states?: Map<string, string>): HomeRow[];

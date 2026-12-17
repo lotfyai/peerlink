@@ -57,7 +57,7 @@ describe("unique contact names", () => {
     const inv = await other.p.call("create_invite", {});
     const acc = await me.p.call("accept_invite", { link: inv.data.link });
     expect(acc.data.connected).toBe(`Sara-2 (${other.code})`);
-    expect(acc.data.say).toContain("(You have another contact named Sara, so this one is Sara-2 here.)");
+    expect(acc.data.say).toContain("You have another contact named Sara, so this one is Sara-2 here.");
     expect(await nextBarNotice(other.p.home)).toBe("Me accepted your invite");
     await me.p.userSays();
     expect((await me.p.call("command", { args: "remove sara-2" })).text).toContain("not a contact any more");

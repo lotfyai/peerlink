@@ -65,3 +65,30 @@ export function paint(hex, text) {
   const n = Number.parseInt(hex.slice(1), 16);
   return `\x1b[38;2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m${text}\x1b[39m`;
 }
+
+/**
+ * The state of a session inside peerlink's mark: "peer>● shared with sara<link". Online needs no word: the dot is green.
+ * Every other state has its own sign and its word, so nothing depends on the color alone.
+ */
+const STATE_IN_MARK = {
+  online: ["●", "online"],
+  working: ["◐", "working"],
+  lost: ["○", "reconnecting"],
+  failed: ["✗", "not connected"],
+  closed: ["–", "closed"],
+};
+
+/** "sara, ali +3" */
+const people = (xs, max) => (max ? `${xs.slice(0, max).join(", ")}${xs.length > max ? ` +${xs.length - max}` : ""}` : `${xs.length} ${xs.length === 1 ? "person" : "people"}`);
+
+/**
+ * The sign and the words inside the mark. `state`: null when this session has no helper yet (then the dot is Azure).
+ * `names`: how many names (0: only how many people). `color`: false says "online" in a word.
+ */
+export function insideMark(state, shared, { names = 2, color = true } = {}) {
+  const [sign, word] = STATE_IN_MARK[state] ?? ["●", ""];
+  const who = shared.length ? `shared with ${people(shared, names)}` : "not shared";
+  // A session that nobody can reach now says only why; its people can write again when it is back.
+  const words = !word || (state === "online" && color) ? who : state === "online" || state === "working" ? `${word}, ${who}` : word;
+  return { sign, words, quiet: words === "not shared" };
+}

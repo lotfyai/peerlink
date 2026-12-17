@@ -31,7 +31,7 @@ export interface EmailAnswer {
 }
 
 export const NO_MAIL = "This peerlink server sends no mail, so your username works on one computer. To move it, run in a terminal: peerlink backup";
-const USE = "To check an address, type: peerlink email <your address>";
+const USE = "To check an address: peerlink email <your address>";
 const no = (say: string): EmailAnswer => ({ say, ok: false });
 const day = (t: number): string => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 
@@ -71,7 +71,7 @@ export async function emailReport(id: Identity, username: string | null | undefi
   const shown = hint ?? "an address that you typed on another installation";
   return {
     ok: true,
-    say: `Email: ${shown}, checked on ${day(now.at)}.${now.off_at ? ` It will be removed on ${day(now.off_at)}. To keep it, type: peerlink email <the same address>` : ""}\nTo change it, type: peerlink email <new address> <old address>\nTo remove it, type: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later (it is removed in 7 days)`,
+    say: `Email: ${shown}, checked on ${day(now.at)}.${now.off_at ? ` It will be removed on ${day(now.off_at)}. To keep it: peerlink email <the same address>` : ""}\nTo change it, type: peerlink email <new address> <old address>\nTo remove it, type: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later (it is removed in 7 days)`,
   };
 }
 
@@ -81,9 +81,9 @@ const CLEAR: Record<string, string> = {
   public_mailbox: "Everybody can open this mailbox. Use a mailbox that only you can open.",
   mail_down: "The mail could not be sent, so nothing was changed. Try again in a few minutes.",
   mail_budget: "peerlink cannot send more mail today. Try again tomorrow. Everything else works.",
-  no_code: "There is no open code on this computer, so nothing was changed. To get one, type: peerlink email <your address>",
-  code_old: "The code is older than 15 minutes, so nothing was changed. To get a new one, type: peerlink email <your address>",
-  code_dead: "Too many wrong codes, so this code does not work any more. To get a new one, type: peerlink email <your address>",
+  no_code: "There is no open code on this computer, so nothing was changed. To get one: peerlink email <your address>",
+  code_old: "The code is older than 15 minutes, so nothing was changed. To get a new one: peerlink email <your address>",
+  code_dead: "Too many wrong codes, so this code does not work any more. To get a new one: peerlink email <your address>",
   email_taken: "This address belongs to another username, so nothing was changed. Use another address.",
 };
 
@@ -177,7 +177,7 @@ export async function emailOff(id: Identity, typed: string | null, later = false
     const a = typed === null ? null : emailOf(typed);
     if (typed !== null && !a) return no("This is not a mail address, so nothing was changed.");
     const r = (await new RelayHttp(id.relay!, id).op("email_off", a ? { address: a.exact } : {})) as { email?: unknown; off_at?: unknown };
-    if (r.email === true) return { ok: true, say: `Your email will be removed on ${day(Number(r.off_at))}. To keep it, type: peerlink email <the same address>` };
+    if (r.email === true) return { ok: true, say: `Your email will be removed on ${day(Number(r.off_at))}. To keep it: peerlink email <the same address>` };
     await remember((e) => {
       delete e.hint;
       delete e.open;

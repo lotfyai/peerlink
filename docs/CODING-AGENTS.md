@@ -20,7 +20,7 @@ codex
 
 Then type a `peerlink …` command in the session (for example `peerlink status`).
 
-To choose from a list, type `$peer`: Codex shows every common peerlink command, and one row for each session that you can write to (`$peerlink-to-sara-payments hello`). Codex refuses `/peerlink`, because it lets no tool add a `/` command. Codex has no place for peerlink's bar, so each answer of peerlink in Codex ends with the state of the session: `This session: online · shared with sara`. The label "Hook stopped" over an answer is Codex's own word: it means that peerlink answered and the model did not get the line.
+To choose from a list, type `$peer`: Codex shows every common peerlink command, and one row for each session that you can write to (`$peerlink-to-sara-payments hello`). Codex refuses `/peerlink`, because it lets no tool add a `/` command. Codex has no place for peerlink's bar, so each answer of peerlink in Codex ends with the state of the session: `shop   ● online   shared with sara`. The label "Hook stopped" over an answer is Codex's own word: it means that peerlink answered and the model did not get the line.
 
 Setup adds to your own Codex settings (`--no-anywhere` leaves all of it out):
 

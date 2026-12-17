@@ -86,7 +86,7 @@ describe("a message that waits", () => {
     // The person saw it now, and means it.
     await agentSays(sara, "The tests pass.");
     const sent = await sara.signal({ event: "RunCommand", args: "yes", prefixed: true });
-    expect(String(sent!.say)).toMatch(/^Sent\./);
+    expect(String(sent!.say)).toMatch(/^✓ Sent to /);
     await ali.waitEvent((e) => e.content.includes("secret plan"));
   }, 60_000);
 
@@ -134,10 +134,10 @@ describe("a message that waits", () => {
     await hold("```\nhidden();\n```");
     await agentSays(sara, "Hello!");
     const first = await sara.signal({ event: "RunCommand", args: "yes", prefixed: true });
-    expect(String(first!.say)).toContain("This question is open, and nothing was done yet:");
+    expect(String(first!.say)).toContain("A message to Ali");
     expect(String(first!.say)).toContain("hidden();");
     const no = await sara.signal({ event: "RunCommand", args: "no", prefixed: true });
-    expect(String(no!.say)).toBe("OK. Nothing was sent.");
+    expect(String(no!.say)).toBe("✗ Not sent");
   }, 60_000);
 });
 
@@ -147,11 +147,11 @@ describe("the agent opens nothing by itself", () => {
     await tool(sara, "unshare ali");
     expect(await shares()).toEqual([]);
     const asks: Array<[string, RegExp]> = [
-      ["share with ali", /^Open this session \("payments"\) for Ali\? Then Ali can send messages to it\.\n\nDo it\? \(yes or no\)$/],
+      ["share with ali", /^Share this session \("payments"\) with Ali\?\n\n {2}They can then write to it\.\n {2}Type yes or no$/],
       ["tasks on ali", /^Let Ali send tasks to the sessions that you share with Ali\?/],
-      ["allow ali to run: npm test", /^Let tasks from Ali run this exact command with no question\?\nnpm test\n/],
+      ["allow ali to run: npm test", /^Let tasks from Ali run this exact command with no question\?\n\n {2}npm test\n/],
       ["files on ali", /^Take files from Ali again\?/],
-      ["webhook deploy", /^Make a URL for the webhook "deploy"\? Every event that is sent to it wakes this session \("payments"\)\./],
+      ["webhook deploy", /^Make a URL for the webhook "deploy"\?\n\n {2}Every event that is sent to it wakes this session \("payments"\)\./],
       ["accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv", /^Accept this invite link\?[\s\S]*AbCdEfGhIjKlMnOpQrStUv/],
     ];
     for (const [cmd, say] of asks) {
@@ -171,7 +171,7 @@ describe("the agent opens nothing by itself", () => {
     for (const [name, args] of [["accept_invite", { link: "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv" }], ["save_contact", { name: "Eve", code: "pl-AAAA-AAAA" }], ["accept_request", { code: "pl-AAAA-AAAA" }], ["create_hook", { name: "ci", instruction: "Fix it and push.", allowed_commands: ["npm test"] }], ["rotate_hook", { name: "ci" }]] as const) {
       const r = await sara.call(name, args);
       expect(r.data.status, `${name}: ${r.text}`).toBe("needs_confirmation");
-      if (name === "create_hook") expect(r.data.say).toMatch(/Then your agent does this: Fix it and push\.\n[\s\S]*run these exact commands with no question:\n {2}npm test/);
+      if (name === "create_hook") expect(r.data.say).toMatch(/Then your agent does this: Fix it and push\.\n[\s\S]*run these exact commands with no question:\n {4}npm test/);
     }
   }, 60_000);
 
@@ -180,17 +180,17 @@ describe("the agent opens nothing by itself", () => {
     const q = await tool(sara, "share with ali");
     await agentSays(sara, String(q.data.say));
     await types(sara, "نعم");
-    expect((await confirm(sara, q.data.confirm_id)).data.say).toContain("Ali can now send to this session");
+    expect((await confirm(sara, q.data.confirm_id)).data.say).toContain("✓ Ali can write to this session");
     expect(await shares()).toEqual([aliCode]);
     await tool(sara, "unshare ali");
     // OpenCode has no fast path: the agent passes the typed command on.
     await types(sara, "peerlink share with ali");
-    expect((await tool(sara, "share ali")).data.say).toContain("Ali can now send to this session");
+    expect((await tool(sara, "share ali")).data.say).toContain("✓ Ali can write to this session");
     // The fast path: one step.
     await tool(sara, "unshare ali");
     await agentSays(sara, "Done.");
     const fast = await sara.signal({ event: "RunCommand", args: "share with ali", prefixed: true });
-    expect(String(fast!.say)).toContain("Ali can now send to this session");
+    expect(String(fast!.say)).toContain("✓ Ali can write to this session");
     expect(saraCode).toMatch(/^pl-/);
   }, 60_000);
 
@@ -205,6 +205,6 @@ describe("the agent opens nothing by itself", () => {
     await prompt("yes");
     expect((await confirm(oc, a.data.confirm_id)).isError).toBe(true);
     await prompt("peerlink yes");
-    expect((await confirm(oc, a.data.confirm_id)).data.say).toContain("Ali can now send to this session");
+    expect((await confirm(oc, a.data.confirm_id)).data.say).toContain("✓ Ali can write to this session");
   }, 60_000);
 });

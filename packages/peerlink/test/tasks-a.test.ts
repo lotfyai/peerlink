@@ -259,10 +259,10 @@ describe("tasks between two people, through the relay", () => {
   it("task <name>: <text> sends with the task flag and a task record; tasks are off, so it arrives as a message with one line first", async () => {
     const r = await fast(ali, "task sara/payments: run the payment tests");
     expect(r.handled, r.say).toBe(true);
-    expect(r.say).toMatch(/^Task sent\. Sara's session got it\. To see its state and result, type: peerlink tasks$/);
+    expect(r.say).toMatch(/^✓ Task sent to sara\/payments(\n\n {2}The result shows here\.)?$/);
     const e = await payments.waitEvent((x) => x.content.includes("run the payment tests"));
     expect(e.content).toBe(`${tasksOffLine({ name: "Ali" })}\nrun the payment tests`);
-    expect(e.content.split("\n")[0]).toBe("Ali sent a task. Tasks are off for Ali, so it came as a message. To let Ali send tasks, type: peerlink tasks on ali");
+    expect(e.content.split("\n")[0]).toBe("Ali sent a task. Tasks are off for Ali, so it came as a message. To let Ali send tasks: peerlink tasks on ali");
     expect(e.meta.task).toBeUndefined();
     expect(e.meta.kind).toBe("peer");
     const sent = await record(aliHome, e.meta.msg_id!);
@@ -272,7 +272,7 @@ describe("tasks between two people, through the relay", () => {
     const entry = Object.values(got).map((x) => x.inbox[e.meta.msg_id!]).find(Boolean)!;
     expect(entry).toMatchObject({ task: true, task_off: true });
     // A plain message is no task.
-    expect((await fast(ali, "message sara/payments: just chat")).say).toMatch(/^Sent\./);
+    expect((await fast(ali, "message sara/payments: just chat")).say).toMatch(/^✓ Sent to /);
     const chat = await payments.waitEvent((x) => x.content === "just chat");
     expect((await record(aliHome, chat.meta.msg_id!)).task).toBeUndefined();
   }, 30_000);
@@ -305,7 +305,7 @@ describe("tasks between two people, through the relay", () => {
     const on = await fast(payments, "tasks on ali");
     expect(on.handled, on.say).toBe(true);
     expect(on.say).toContain("Tasks are on for Ali.");
-    expect(on.say).toContain("To allow one exact command, type: peerlink allow ali to run: <command>");
+    expect(on.say).toContain("To allow one exact command: peerlink allow ali to run: <command>");
     expect((await approval(saraHome)).tasks!.contacts[aliCode]).toEqual({ on: true, allow: [] });
     const allow = await fast(payments, "allow ali to run: npm test");
     expect(allow.handled, allow.say).toBe(true);
@@ -325,7 +325,7 @@ describe("tasks between two people, through the relay", () => {
 
   it("tasks on: a task carries task=\"true\" in its meta, with no first line", async () => {
     const r = await fast(ali, "task sara/payments: check the build");
-    expect(r.say).toMatch(/^Task sent\./);
+    expect(r.say).toMatch(/^✓ Task sent to /);
     const e = await payments.waitEvent((x) => x.content === "check the build");
     expect(e.meta.task).toBe("true");
     buildTask = e.meta.msg_id!;
@@ -356,29 +356,28 @@ describe("tasks between two people, through the relay", () => {
     const mine = await fast(ali, "tasks");
     expect(mine.handled).toBe(true);
     const say = mine.say!;
-    expect(say.split("\n")[0]).toBe("Tasks you sent from this session:");
+    expect(say.split("\n")[0]).toBe("Tasks");
     // Three tasks went from this session; the newest first. Its state may be "replied" or a later receipt.
-    const rows = say.split("\n").filter((l) => l.startsWith("  To "));
+    const rows = say.split("\n").filter((l) => l.startsWith("    sara/payments"));
     expect(rows).toHaveLength(3);
-    expect(rows[0]).toMatch(new RegExp(`^ {2}To sara/payments, ${AGE}\\. .+\\. Result: yes, ${AGE}\\.$`));
-    for (const r of rows.slice(1)) expect(r).toMatch(new RegExp(`^ {2}To sara/payments, ${AGE}\\. .+\\. Result: not yet\\.$`));
-    expect(say).not.toContain("Tasks you got");
+    expect(rows[0]).toMatch(new RegExp(`● result ${AGE}, sent ${AGE}$`));
+    for (const r of rows.slice(1)) expect(r).toMatch(new RegExp(`○ .+, sent ${AGE}$`));
+    expect(say).not.toContain("Sent to this session");
     // The same list again (a read-only list is never "already done").
-    const again = await fast(ali, "tasks");
-    expect(again.say!.split("\n")[0]).toBe("Tasks you sent from this session:");
+    expect((await fast(ali, "tasks")).say).not.toContain("from a moment ago");
     const theirs = (await fast(payments, "tasks")).say!;
-    expect(theirs.split("\n")[0]).toBe("Tasks you got in this session:");
-    expect(theirs).toMatch(new RegExp(`^ {2}From Ali, ${AGE}\\. Result sent\\.$`, "m"));
-    expect(theirs).toMatch(new RegExp(`^ {2}From Ali, ${AGE}\\. It came as a message \\(tasks were off for Ali\\)\\. No result sent yet\\.$`, "m"));
-    expect(theirs.split("\n").filter((l) => l.startsWith("  From "))).toHaveLength(3);
+    expect(theirs).toMatch(/^Tasks\n\n {2}Sent to this session:\n/);
+    expect(theirs).toMatch(new RegExp(`^ {4}Ali +● result sent, ${AGE}$`, "m"));
+    expect(theirs).toMatch(new RegExp(`^ {4}Ali +○ no result sent yet, ${AGE}, came as a message$`, "m"));
+    expect(theirs.split("\n").filter((l) => l.startsWith("    Ali"))).toHaveLength(3);
     // status names a task as a task.
-    expect(String((await cmd(ali, "status")).data.say)).toMatch(/Task to sara\/payments/);
+    expect(String((await cmd(ali, "status")).data.say)).toMatch(/task to sara\/payments/);
   }, 30_000);
 
   it("a task over 64 KB: one file, at once, and the answer says that it went as a task", async () => {
     const r = await fast(ali, `task sara/payments: ${wrap(lines(1028))}`);
     expect(r.handled).toBe(true);
-    expect(r.say).toMatch(/^Task sent\. Sara's session got your text as one task with the file long-message-[a-z0-9]{6}\.txt \(80 KB\)/);
+    expect(r.say).toMatch(/^✓ Task sent to Sara, 80 KB\n/);
   }, 30_000);
 
   it("disallow <name> to run: and tasks off <name> write approval.json back", async () => {
@@ -387,7 +386,7 @@ describe("tasks between two people, through the relay", () => {
     expect((await approval(saraHome)).tasks!.contacts[aliCode]).toEqual({ on: true, allow: ["npm  run lint"] });
     await cmd(payments, "disallow ali to run: npm  run lint");
     const off = await fast(payments, "tasks off ali");
-    expect(off.say).toBe("Tasks are off for Ali: Ali's tasks come as normal messages. To turn them on again, type: peerlink tasks on ali");
+    expect(off.say).toBe("Tasks are off for Ali: Ali's tasks come as normal messages. To turn them on again: peerlink tasks on ali");
     // Off, and no commands: nothing is kept for Ali.
     expect((await approval(saraHome)).tasks!.contacts[aliCode]).toBeUndefined();
     // Tasks from Ali come as messages again.

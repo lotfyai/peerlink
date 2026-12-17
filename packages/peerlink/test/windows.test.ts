@@ -85,8 +85,8 @@ describe("two windows of Claude Code in one folder", () => {
     w2 = await openWindow();
     one = await peer(me, dir(), w1.pid);
     two = await peer(me, dir(), w2.pid);
-    expect(await statusOf(one)).toContain('This session ("shop"): connected.');
-    expect(await statusOf(two)).toContain('This session ("shop-2"): connected.');
+    expect(await statusOf(one)).toMatch(/^shop {3}● online/);
+    expect(await statusOf(two)).toMatch(/^shop-2 {3}● online/);
     expect((await cmd(one, "message shop-2: hello two")).data.status).toBe("delivered");
     expect((await two.waitEvent((x) => x.content === "hello two")).meta.from_name).toBe("shop");
     expect((await cmd(two, "message shop: hello one")).data.status).toBe("delivered");
@@ -95,7 +95,7 @@ describe("two windows of Claude Code in one folder", () => {
     const link = String((await cmd(one, "invite sara")).data.link);
     await cmd(sara, `accept ${link}`);
     await shareBoth(one, "sara", sara, "lotfy");
-    expect(await statusOf(two)).toContain("Who can send to this session: nobody yet");
+    expect(await statusOf(two)).toContain("shared with nobody");
     await until(() => statusOf(sara), (s) => s.includes("lotfy/shop"));
     expect(await statusOf(sara)).not.toContain("shop-2");
     const r = await cmd(sara, "message lotfy: for the first window");
@@ -121,11 +121,11 @@ describe("two windows of Claude Code in one folder", () => {
 
   it("a reload (a new helper in the same window, also before the old one ends) keeps the session", async () => {
     const again = await peer(me, dir(), w2.pid, "claude", two);
-    expect(await statusOf(again)).toContain('This session ("shop-2")');
+    expect(await statusOf(again)).toMatch(/^shop-2 {3}/);
     await two.close();
     two = again;
     const first = await peer(me, dir(), w1.pid, "claude", one);
-    expect(await statusOf(first)).toMatch(/This session \("shop"\)[\s\S]*Who can send to this session: Sara/);
+    expect(await statusOf(first)).toMatch(/^shop {3}.*shared with Sara/);
     await one.close();
     one = first;
     expect(await mine()).toHaveLength(2);
@@ -134,7 +134,7 @@ describe("two windows of Claude Code in one folder", () => {
   it("claude -p has a session for its one run, and never takes the folder's name", async () => {
     const p = await openWindow();
     const print = await peer(me, dir(), p.pid, "claude -p hello");
-    expect(await statusOf(print)).toContain('This session ("shop-3")');
+    expect(await statusOf(print)).toMatch(/^shop-3 {3}/);
     await print.signal({ event: "SessionEnd", reason: "other" });
     await print.close();
     await closeWindow(p);
@@ -170,11 +170,11 @@ describe("two windows of Claude Code in one folder", () => {
     await until(() => statusOf(sara), (s) => s.includes("lotfy/shop-2"));
     await two.close();
     await closeWindow(w2);
-    expect(await statusOf(one)).not.toMatch(/Your other sessions: .*shop-2/);
+    expect(await statusOf(one)).not.toMatch(/Your sessions: .*shop-2/);
     expect((await cmd(one, "message shop-2: anyone?")).text).toContain('The window of "shop-2" is closed');
     w2 = await openWindow();
     two = await peer(me, dir(), w2.pid);
-    expect(await statusOf(two)).toContain("Who can send to this session: nobody yet");
+    expect(await statusOf(two)).toContain("shared with nobody");
     await until(() => statusOf(sara), (s) => !s.includes("shop-2"));
   }, 90_000);
 
@@ -187,12 +187,12 @@ describe("two windows of Claude Code in one folder", () => {
     const after = (await mine()).find((e) => !e.window)!;
     expect([after.id, after.name, after.shares]).toEqual([before.id, "shop", before.shares]);
     expect(after.shares).toHaveLength(1);
-    expect(await statusOf(two)).toContain('This session ("shop-2")');
+    expect(await statusOf(two)).toMatch(/^shop-2 {3}/);
   }, 60_000);
 
   it("a webhook of a further window belongs to its conversation, like in the first one", async () => {
     await two.userSays();
-    expect((await cmd(two, "webhook deploy")).text).toContain('Webhook \\"deploy\\" is ready');
+    expect((await cmd(two, "webhook deploy")).text).toContain("Webhook deploy is ready");
     expect(String((await cmd(one, "webhook stop deploy")).text)).toContain('belongs to your session "shop-2"');
   }, 30_000);
 });

@@ -107,7 +107,7 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
     await aliApp.userSays();
     const r = await yes(aliApp, "message sara/codex-proj-codex: hello codex");
     expect(r.data.status, r.text).toBe("queued");
-    await until(() => cmd(aliApp, "status").then((x) => String(x.data.say)), (s) => s.includes("Waiting for the session to open."));
+    await until(() => cmd(aliApp, "status").then((x) => String(x.data.say)), (s) => s.includes("waits for that session to open"));
     // A Codex window opens there. Codex did not say yet which conversation it has: the message does not go in.
     const codexSession = await session(sara, "codex-proj", env);
     await new Promise((done) => setTimeout(done, 1500));
@@ -154,7 +154,7 @@ describe("rule 7: a yes counts only when the user types it in a new prompt", () 
     const inv = await cmd(aliApp, "add omar");
     await yes(omarApp, `accept ${String(inv.data.link)}`);
     await shareBoth(aliApp, "omar", omarApp, "ali");
-    await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("omar/o"));
+    await until(() => cmd(aliApp, "status all").then((r) => String(r.data.say)), (s) => s.includes("omar/o"));
     await aliApp.userSays(); // the user types the message (after the "accepted" notice)
     await aliApp.peerTurn("Omar"); // in a turn that somebody else started, a new message waits
     const first = await aliApp.callInTurn("message sara/payments: hi");
@@ -219,7 +219,7 @@ describe("rule 14: the check is inside each action", () => {
     await saraApp.userSays();
     const r = await cmd(saraApp, "zed");
     expect(r.text).not.toMatch(/peerlink-cli\.com\/i\//);
-    expect(String(r.data?.say ?? r.text)).toContain("type: peerlink invite");
+    expect(String(r.data?.say ?? r.text)).toMatch(/: peerlink invite/);
   });
 });
 
@@ -370,7 +370,7 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
     await barNotice(ali.home, "Kim accepted your invite");
     await aliApp.userSays();
     await shareBoth(aliApp, "kim", kimApp, "ali");
-    await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (x) => x.includes("kim/k"));
+    await until(() => cmd(aliApp, "status all").then((r) => String(r.data.say)), (x) => x.includes("kim/k"));
     /** A turn that somebody else's text started: what it sends waits. */
     const held = async (text: string) => {
       await aliApp.peerTurn("a received file");
@@ -389,7 +389,7 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
     expect((await cmd(aliApp, "yes")).text).toContain("works only in a turn the user started");
     // The user types no: cancelled, nothing sent.
     await aliApp.userSays("no");
-    expect(String((await cmd(aliApp, "no")).data.say)).toContain("Nothing was sent");
+    expect(String((await cmd(aliApp, "no")).data.say)).toContain("✗ Not sent");
     expect(String((await cmd(aliApp, "yes")).data.say)).toContain("no open question");
     // Ask again; the user types yes: sent.
     const again = await held("second hello");
@@ -412,16 +412,16 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     // "add <name>" and "invite <name>": an invite link in under a second, with no model.
     const known = await run("add sara");
     expect(known.handled).toBe(true);
-    expect(known.say).toBe("Sara is already a contact. To send a message, type: peerlink message sara: <text>\nTo let Sara send to this session too, type in it: peerlink share with sara");
+    expect(known.say).toBe("Sara is already a contact. To send a message: peerlink message sara: <text>\nTo let Sara send to this session too, type in it: peerlink share with sara");
     const t0 = Date.now();
     const inv = await run("invite omar2");
     expect(inv.handled).toBe(true);
-    expect(inv.say).toMatch(/^Send this line to the person \(it works once, for 24 hours\):\npeerlink accept https:\/\/peerlink-cli\.com\/i\//i);
+    expect(inv.say).toMatch(/^Send this line to one person\n\n {2}peerlink accept https:\/\/peerlink-cli\.com\/i\//i);
     expect(Date.now() - t0).toBeLessThan(1500);
     // Exact: runs at once and returns peerlink's own text.
     const st = await run("peerlink status");
     expect(st.handled).toBe(true);
-    expect(st.say).toContain("Who can send to this session");
+    expect(st.say).toContain("shared with");
     const sent = await run("message sara/payments: fast path hello");
     expect(sent.handled, JSON.stringify(sent)).toBe(true);
     expect(sent.say).toMatch(/Sent|Send it\?/);
@@ -429,7 +429,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     await until(async () => saraApp.events.map((e) => e.content).join("\n"), (t) => t.includes("fast path hello"));
     // Enter again on the same text (Claude Code puts it back in the input box): not sent twice.
     const twice = await run("message sara/payments: fast path hello");
-    expect(twice.say).toContain("Already done a moment ago");
+    expect(twice.say).toContain("This is the answer from a moment ago.");
     await new Promise((r) => setTimeout(r, 800));
     expect(saraApp.events.filter((e) => e.content.includes("fast path hello"))).toHaveLength(1);
     // A question from the fast path, then the user moves on (a prompt to the model): a later "yes" is not peerlink's.
@@ -439,12 +439,12 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
       await aliApp.signal({ event: "Stop", last: r.data.say });
       return String(r.data.say);
     };
-    expect(await asks()).toContain("(yes or no)");
+    expect(await asks()).toContain("Type yes or no");
     await aliApp.userSays(); // the user moves on: a prompt to the model
     await aliApp.signal({ event: "Stop" }); // that turn ends
     expect((await run("yes")).handled).toBe(false);
     // The same when a message started the model's turn after the question: the yes may answer the model.
-    expect(await asks()).toContain("(yes or no)");
+    expect(await asks()).toContain("Type yes or no");
     await aliApp.peerTurn("Eve");
     await aliApp.signal({ event: "Stop" });
     expect((await run("yes")).handled).toBe(false);
@@ -452,12 +452,12 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     await aliApp.signal({ event: "Stop" });
     // Enter twice while the first run still goes: sent once.
     const both = await Promise.all([run("message sara/payments: only one time"), run("message sara/payments: only one time")]);
-    expect(both.filter((r) => /still working|Already done/.test(r.say ?? ""))).toHaveLength(1);
+    expect(both.filter((r) => /still works on this|answer from a moment ago/.test(r.say ?? ""))).toHaveLength(1);
     await until(async () => saraApp.events.map((e) => e.content).join("\n"), (t) => t.includes("only one time"));
     await new Promise((r) => setTimeout(r, 500));
     expect(saraApp.events.filter((e) => e.content.includes("only one time"))).toHaveLength(1);
     // An edited text is a new message, not a second Enter.
-    expect((await run("message sara/payments: only one time more")).say).toMatch(/^Sent/);
+    expect((await run("message sara/payments: only one time more")).say).toMatch(/^✓ Sent/);
   }, 60_000);
 
   it("never inside a running turn; add asks first; a question from the model path takes a typed yes", async () => {
@@ -470,8 +470,8 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     await aliApp.signal({ event: "Stop" });
     expect((await run("peerlink status")).handled).toBe(true);
     // "add <word>" asks before an invite link exists; yes makes it, no makes nothing.
-    expect((await run("add omar3")).say).toBe("Make an invite link to connect with a person? Type yes or no.\nIf you meant a coding task, press Enter again.");
-    expect((await run("yes")).say).toMatch(/^Send this line to the person\b[^\n]*\npeerlink accept https:\/\/peerlink-cli\.com\/i\//i);
+    expect((await run("add omar3")).say).toBe("Make an invite link to connect with a person?\n\n  A coding task? Press Enter again.\n  Type yes or no");
+    expect((await run("yes")).say).toMatch(/^Send this line to one person\b[^\n]*\n\n {2}peerlink accept https:\/\/peerlink-cli\.com\/i\//i);
     await run("add omar4");
     expect((await run("no")).say).toBe("No invite was made.");
     // A coding task ("add stripe"): Enter again on the same words sends it to the model.
@@ -484,7 +484,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     await aliApp.signal({ event: "Stop", last: asked.data.say }); // the agent shows the question
     const yes = await run("yes");
     expect(yes.handled).toBe(true);
-    expect(yes.say).toMatch(/^Sent\./);
+    expect(yes.say).toMatch(/^✓ Sent to /);
   }, 60_000);
 
   it("a session without a screen (claude -p): no fast path, and no access-changing action", async () => {

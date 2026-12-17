@@ -193,7 +193,7 @@ describe("liveness", () => {
       const s = await alice.p.send("Bob", "while frozen");
       // Pushed to the socket; the relay checks the ack 10 s later. (No session named: the answer does not say if it is open.)
       expect(s.data.status).toBe("queued");
-      expect(s.data.say).toMatch(/^Sent\. Bob gets it when that session is open\./);
+      expect(s.data.say).toMatch(/^○ Sent to Bob.*, not delivered yet\n[\s\S]*not shared with you now/);
       const n = await alice.p.waitEvent((x) => x.meta.event === "peer_lost", 25_000);
       expect(Date.now() - t0).toBeLessThan(20_000);
       // Earlier messages in this file were never "done" (no Stop), so they can count too.

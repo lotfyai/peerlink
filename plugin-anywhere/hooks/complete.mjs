@@ -111,7 +111,36 @@ export function namesFrom({ contacts, state, endpoints, here }) {
     // The agent of each session of mine by its name; an agent's own word ("codex") has none.
     agents: { ...Object.fromEntries(ends.map((e) => [e.agent, ""])), ...Object.fromEntries(ends.filter((e) => e.id !== here).map((e) => [low(e.name), AGENT[e.agent] ?? e.agent])) },
     hooks: [],
+    // This session, for the home screen: its name, who can write to it, and what waits in it.
+    me: me ? { id: me.id, name: String(me.name), shared: people.filter((c) => !c.blocked && list(me.shares).includes(c.code)).map((c) => c.name) } : null,
+    waits: list(state?.held).filter((h) => h?.session === here && h.meta?.kind !== "system").map((h) => String(h.meta?.from_name ?? h.name ?? "")),
   };
+}
+
+/**
+ * The home screen ("peerlink" and a space, nothing more): the sessions to write to, then what most people do. `go`: the words
+ * of the line that the row puts into the box (a space at the end: more must come). `all`: the list of all commands.
+ * `states`: "online" or "closed" of the sessions that contacts share, when peerlink knows it.
+ */
+export function homeRows(names, states = new Map()) {
+  const theirs = names.contacts.filter((c) => !c.blocked).flatMap((c) => c.sessions.map((x) => `${c.name}/${x}`));
+  const own = names.own.filter((x) => names.agents[x]);
+  const write = [...theirs.map((x) => ({ text: x, about: states.get(x) ?? "", go: `message ${x}: ` })), ...own.map((x) => ({ text: x, about: `yours, ${names.agents[x]}`, go: `message ${x}: ` }))];
+  const more = write.length > 6 ? [{ text: "More sessions", about: "", go: "message " }] : [];
+  const people = names.contacts.filter((c) => !c.blocked);
+  return [
+    ...[...write.slice(0, 6), ...more].map((x) => ({ ...x, group: "Write a message to" })),
+    ...[
+      names.waits?.length ? { text: "Read what waits here", go: null, say: "read my peerlink messages" } : null,
+      people.length ? { text: "Reply", go: "reply " } : null,
+      people.some((c) => !c.shared) ? { text: "Share this session", go: "share with " } : null,
+      { text: "Invite a person", go: "invite" },
+      { text: "Accept an invite", go: "accept " },
+      { text: "All commands", all: true },
+    ]
+      .filter(Boolean)
+      .map((x) => ({ about: "", ...x, group: "Actions" })),
+  ];
 }
 
 /**

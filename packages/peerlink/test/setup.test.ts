@@ -508,11 +508,11 @@ describe("broken setups print exactly one sentence with the real cause and the f
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
     });
-    expect((await bar()).trim()).toBe("my-own-line · peer>●<link  shared with Ali");
+    expect((await bar()).trim()).toBe("my-own-line · peer>● shared with Ali<link");
     // The project's shared status line comes before the user's own (as in Claude Code), also when its name has "status-line" in it.
     await fs.mkdir(path.join(proj, ".claude"), { recursive: true });
     await fs.writeFile(path.join(proj, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo team-status-line" } }));
-    expect((await bar()).trim()).toBe("team-status-line · peer>●<link  shared with Ali");
+    expect((await bar()).trim()).toBe("team-status-line · peer>● shared with Ali<link");
   });
 
   it("uninstall when the keys cannot be read: removes nothing and says why; --local removes this computer's part", async () => {

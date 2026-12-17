@@ -55,16 +55,16 @@ afterAll(async () => {
 
 describe("a numbered list instead of names", () => {
   it("nobody to write to: the next step; then one row for each shared session; a number with the text sends it", async () => {
-    await until(() => type(app, "message"), /^No contact shared a session with you yet\. To ask for one, type: peerlink ask <name> for access$/);
+    await until(() => type(app, "message"), /^No contact shared a session with you yet\. To ask for one: peerlink ask <name> for access$/);
     expect(await app.signal({ event: "RunCommand", args: "1: hello", prefixed: true })).toMatchObject({ handled: true, say: "There is no open list in this session, so nothing was done.\nTo see who you can write to, type: peerlink message" });
     for (const p of [payments, web]) await p.call("command", { args: "share with ali" });
     const list = await until(() => type(app, "message"), /sara\/web[\s\S]*Type|sara\/payments[\s\S]*sara\/web/);
-    expect(list).toMatch(/^Who gets the message\?\n {2}1 {2}sara\/(payments|web)\n {2}2 {2}sara\/(payments|web)\nType the number: peerlink 1: <text>$/);
+    expect(list).toMatch(/^Who gets the message\?\n\n {4}1 {2}sara\/(payments|web)\n {4}2 {2}sara\/(payments|web)\n\n {2}Type the number: peerlink 1: <text>$/);
     const n = /(\d) {2}sara\/web/.exec(list)![1]!;
     expect(await type(app, n)).toBe(`Write your text after the number: peerlink ${n}: <text>\nIt goes to sara/web.`);
     expect(await type(app, "7: hello")).toBe("The list has 2 rows, so nothing was done. Type a number from 1 to 2.");
     const first = await type(app, `${n}: line one\nline two`);
-    expect(first).toMatch(/^Sent\./);
+    expect(first).toMatch(/^✓ Sent to /);
     const e = await web.waitEvent((x) => x.content.includes("line two"));
     expect(e.content).toBe("line one\nline two");
     expect(payments.events.filter((x) => x.meta.kind === "peer")).toEqual([]);
@@ -74,14 +74,14 @@ describe("a numbered list instead of names", () => {
     const list = await type(app, "message sara: which one\nof you?");
     expect(list).toMatch(/sara\/payments[\s\S]*Type the number: peerlink 1$/);
     const n = /(\d) {2}sara\/payments/.exec(list)![1]!;
-    expect(await type(app, n)).toMatch(/^Sent\./);
+    expect(await type(app, n)).toMatch(/^✓ Sent to /);
     expect((await payments.waitEvent((x) => x.meta.kind === "peer")).content).toBe("which one\nof you?");
   }, 60_000);
 
   it("peerlink sessions: every session that is shared with me, with its state, and who can write to mine", async () => {
     const say = await type(app, "sessions");
-    expect(say).toMatch(/^Shared with you:\n {2}sara\/(payments|web) {2}\(\w+\)\n {2}sara\/(payments|web) {2}\(\w+\)\nTo write to one of them, type: peerlink message$/);
-    expect(await type(payments, "sessions")).toMatch(/Your other sessions:\n {2}web {2}\(Claude Code\)[\s\S]*Your sessions that you share:[\s\S]*payments \(this one\): Ali/);
+    expect(say).toMatch(/^Sessions\n\n {2}Shared with you:\n {4}sara\/(payments|web) +[●○] \w+\n {4}sara\/(payments|web) +[●○] \w+\n\n {2}Your sessions:\n[\s\S]*\n\n {2}To write to one: peerlink message$/);
+    expect(await type(payments, "sessions")).toMatch(/Your sessions:\n {4}payments +this session, shared with Ali\n {4}web +Claude Code/);
   }, 60_000);
 
   it("the terminal has its own list", async () => {
@@ -92,9 +92,9 @@ describe("a numbered list instead of names", () => {
       return `${r.stdout}${r.stderr}`;
     };
     const list = await cli("message");
-    expect(list).toMatch(/Who gets the message\?\n {2}1 {2}sara\//);
+    expect(list).toMatch(/Who gets the message\?\n\n {4}1 {2}sara\//);
     const n = /(\d) {2}sara\/web/.exec(list)![1]!;
-    expect(await cli(`${n}:`, "from", "the", "terminal")).toContain("Sent.");
+    expect(await cli(`${n}:`, "from", "the", "terminal")).toContain("Sent to ");
     expect((await web.waitEvent((x) => x.content === "from the terminal")).meta.from_name).toBe("Ali");
   }, 60_000);
 });

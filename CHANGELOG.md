@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Answers that you read at once**
+
+- Every answer has one form: first the result, then why, then at most one next step, with space between them. `peerlink status` shows what needs you and at most 8 lines; `peerlink status all` shows everything. `peerlink sessions` has one column for names and one for the state.
+- Claude Code in a terminal and the normal terminal draw them with weight and color: names are strong, labels are quiet, the state has a sign and a word. Codex shows no color in these answers, so there the same form is plain text. `NO_COLOR` and `PEERLINK_PLAIN=1` work as before.
+- `/peerlink` alone opens a home screen: this session, what waits, the sessions to write to with their state, and what most people do. Choose with the arrow keys.
+- The bar stands inside the mark: `peer>● shared with sara · 5m ago<link`. The dot is the state, and no name stands two times.
+- `peerlink unshare` with no name shows a list.
+
 **Codex: no second start**
 
 - Your first `peerlink ...` command in a Codex session turns peerlink on in that window in about a second. Before, you had to quit Codex and open it again in each folder.

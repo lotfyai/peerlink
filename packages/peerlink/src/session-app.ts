@@ -1,5 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
-import { PREFIXED_COMMAND, PRIVATE_LINE, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PREFIXED_COMMAND, PRIVATE_LINE, clearLines, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
@@ -35,6 +35,7 @@ import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
 import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { codexState } from "./codex-state.ts";
+import { HAS_SESSION_HEAD, and } from "./say.ts";
 import { endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
 import { normalizeRelay } from "./identity.ts";
 import { RelayCallError } from "./relay-client.ts";
@@ -622,12 +623,7 @@ export class SessionApp extends PeerApp {
   /** The same line the Claude Code and Codex hooks show at a session's start, or null when nobody can reach it. */
   async reachLine(): Promise<string | null> {
     const r = await this.reach();
-    const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : (xs[0] ?? ""));
-    const people = r.shared_with.length
-      ? `this session is shared with ${and(r.shared_with)}${r.linked_with.length ? ` and linked with your session ${and(r.linked_with)}` : ""}. ${r.shared_with.length > 1 ? "They" : r.shared_with[0]} can send messages to it. To stop: peerlink unshare ${r.shared_with.length > 1 ? "<name>" : r.shared_with[0]!.toLowerCase()}`
-      : r.linked_with.length
-        ? `this session is linked with your session ${and(r.linked_with)}`
-        : null;
+    const people = r.shared_with.length ? `this session is shared with ${and(r.shared_with, 5)}. To stop it: peerlink unshare` : null;
     return [people, r.mcp, ...(r.news ?? []).map((l) => l.replace(/\.$/, ""))].filter(Boolean).join(". ") || null;
   }
 
@@ -1337,11 +1333,11 @@ export class SessionApp extends PeerApp {
     const name = who.length === 1 ? typedName(who[0]!) : "<name>";
     const line = (long: string, brief: string): string => (short ? brief : long);
     return [
-      ...(who.length ? [line(`This new session is shared with nobody. To share it, type: peerlink share with ${name}`, `new session. To share it: peerlink share with ${name}`)] : []),
+      ...(who.length ? [line(`This new session is shared with nobody. To share it: peerlink share with ${name}`, `new session. To share it: peerlink share with ${name}`)] : []),
       ...(n.carried ? [line("You shared it just before this start.", "you shared it just before this start")] : []),
       ...(n.was ? [line(`Another open session has the name "${n.was}", so this one is "${this.sessionLabel}" now.`, `this session is "${this.sessionLabel}" now`)] : []),
-      ...(n.mcp ? [line("The chat link (MCP) of your last session here does not reach this one. To open it here, type: peerlink mcp start", "the chat link is off here. To open it: peerlink mcp start")] : []),
-      ...(n.hooks ?? []).slice(0, 3).map((h) => line(`The webhook "${h}" belongs to your last session here. To start it here, type: peerlink webhook start ${h}`, `webhook "${h}" is off here. To start it: peerlink webhook start ${h}`)),
+      ...(n.mcp ? [line("The chat link (MCP) of your last session here does not reach this one. To open it here: peerlink mcp start", "the chat link is off here. To open it: peerlink mcp start")] : []),
+      ...(n.hooks ?? []).slice(0, 3).map((h) => line(`The webhook "${h}" belongs to your last session here. To start it here: peerlink webhook start ${h}`, `webhook "${h}" is off here. To start it: peerlink webhook start ${h}`)),
     ];
   }
 
@@ -1631,7 +1627,7 @@ export class SessionApp extends PeerApp {
   async runFromHook(raw: string, opts: { prefixed?: boolean } = {}): Promise<{ handled: boolean; say?: string; watch?: string }> {
     const key = raw.trim();
     // Enter again while the same words still run: never a second send.
-    if (this.hookRuns.has(key)) return { handled: true, say: "peerlink is still working on this. In a moment, type: peerlink status" };
+    if (this.hookRuns.has(key)) return { handled: true, say: "peerlink still works on this\n\n  To see the result in a moment: peerlink status" };
     this.hookRuns.add(key);
     const t0 = Date.now();
     try {
@@ -1646,9 +1642,9 @@ export class SessionApp extends PeerApp {
 
   /** Codex: the state of this session under the answer (Claude Code has its bar). A question stays the last line. */
   private async withState(r: { handled: boolean; say?: string; watch?: string }): Promise<{ handled: boolean; say?: string; watch?: string }> {
-    if (!r.handled || !r.say || !/^(?:codex|antigravity)$/.test(this.agentLabel() ?? "") || OPEN_QUESTION.test(r.say) || /^This session \(/m.test(r.say)) return r;
+    if (!r.handled || !r.say || !/^(?:codex|antigravity)$/.test(this.agentLabel() ?? "") || OPEN_QUESTION.test(r.say) || HAS_SESSION_HEAD.test(r.say)) return r;
     const line = await codexState(this.session, this.connectionInfo().connected).catch(() => null);
-    return line ? { ...r, say: `${r.say}\n${line}` } : r;
+    return line ? { ...r, say: `${clearLines(r.say)}\n\n${line}` } : r;
   }
 
   /** Fast commands that run now (the typed words). */
@@ -1670,7 +1666,7 @@ export class SessionApp extends PeerApp {
     if (this.printMode) return { handled: false };
     // Never inside a running turn: a peer's message may be in it, and this prompt must not end its guard.
     // A pasted message says so (it must not go to the model, which would have to copy all of it).
-    if (this.status === "busy") return longOk ? { handled: true, say: "A turn is running, so nothing was sent. When it ends, press Enter again (your text is still in the input box)." } : { handled: false };
+    if (this.status === "busy") return longOk ? { handled: true, say: "✗ Not sent\n\n  A turn is running. When it ends, press Enter again (your text is still in the input box)." } : { handled: false };
     if (this.lastHookRun && Date.now() - this.lastHookRun.at > 30_000) this.lastHookRun = null;
     // A question that came after the last fast command: a yes/no to it is new, not a second Enter.
     const freshQuestion = /^(yes|no)$/i.test(a) && this.hookQuestion !== null && (!this.lastHookRun || this.hookQuestion.at > this.lastHookRun.at);
@@ -1701,7 +1697,7 @@ export class SessionApp extends PeerApp {
     else if (longOk && /^(?:message|task)\s+[^:/]{1,40}?(?:\/[^:]{1,40})?\s*:/is.test(a)) args = a;
     // A row of the list that peerlink showed here, and the commands that show one.
     else if (opts.prefixed && (NUMBER.test(a) || /^(?:message|tell|task)$/i.test(a))) args = a;
-    else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone, type: peerlink message <name>: <text>" };
+    else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone: peerlink message <name>: <text>" };
     // "invite" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
     else if (opts.prefixed && (/^email$/i.test(a) || PRIVATE_LINE.test(a))) args = a;
     else if (opts.prefixed && /^(?:invite|username(?:\s+\S{1,60}(?:\s+yes)?)?)$/i.test(a)) args = a;
@@ -1716,14 +1712,14 @@ export class SessionApp extends PeerApp {
           return { handled: false };
         }
         this.hookQuestion = { id: key, at: Date.now() };
-        return { handled: true, say: "Make an invite link to connect with a person? Type yes or no.\nIf you meant a coding task, press Enter again." };
+        return { handled: true, say: "Make an invite link to connect with a person?\n\n  A coding task? Press Enter again.\n  Type yes or no" };
       }
       args = a;
     }
     else if ((m = /^(?:share with|unshare)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if ((m = /^block\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if ((m = /^unblock\s+(\S{1,40})$/i.exec(a)) && nameMatches((await loadContacts()).filter((c) => c.blocked), m[1]!).exact.length === 1) args = a;
-    else if (/^peerlink (status|help|doctor)$/i.test(a)) args = a.slice("peerlink ".length);
+    else if (/^peerlink (status(?: all)?|help|doctor)$/i.test(a)) args = a.slice("peerlink ".length);
     // Files: a saved contact and files that exist here; "stop files from sara"; "files on/off sara"; "files".
     else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && filesHere(m[2]!)) args = a;
     else if ((m = /^(?:stop|allow)\s+files\s+from\s+(\S{1,40})$/i.exec(a) ?? /^files\s+(?:on|off)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
@@ -1741,8 +1737,8 @@ export class SessionApp extends PeerApp {
     if (!args && opts.prefixed && !a.includes("\n") && a.split(/\s+/).length <= 8 && PREFIXED_COMMAND.test(a)) args = a;
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
-    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink (?:status|help)|tasks|sessions|message|tell|task)$/i.test(a) && !PRIVATE_LINE.test(a);
-    if (again) return { handled: true, say: `Already done a moment ago, so nothing was done again (to do it again, wait 30 seconds):\n${this.lastHookRun!.say}` };
+    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink )?(?:status(?: all)?|help|tasks|sessions|message|tell|task|mcp|webhooks?|webhook list|files|requests|username|unshare)$/i.test(a) && !PRIVATE_LINE.test(a);
+    if (again) return { handled: true, say: `${clearLines(this.lastHookRun!.say)}\n\n  This is the answer from a moment ago. To do it again, wait 30 seconds.` };
     // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows).
     this.turn = cleanTurn();
     this.lastUserPromptAt = Date.now();
@@ -1765,7 +1761,7 @@ export class SessionApp extends PeerApp {
     say = list.say;
     // What the tool path adds to an answer (a contact request waits, a message was dropped): the person types only commands.
     const hint = this.takeHint();
-    if (hint) say = `${say}\n${hint}`;
+    if (hint) say = `${clearLines(say)}\n\n  ${hint}`;
     // Only something that was done counts as "already done": a question, a choice or a refusal can be typed again at once.
     const done = !list.listed && typeof r.ask !== "string" && !/^(not_|no_|needs_choice)/.test(String(r.status ?? "")) && !/doctor$/i.test(a);
     this.lastHookRun = done ? { args: a, at: Date.now(), say } : null;
@@ -2315,7 +2311,7 @@ export class SessionApp extends PeerApp {
       else if (((await loadState()).held ?? []).some((h) => h.key === hook)) key = hook;
       // Two contacts with that name: ask which one. None: say so (an empty answer would hide it).
       else if (/^Which one/.test(t.message)) throw t;
-      else throw new UserError(`Nothing was read: no contact is named "${oneLine(query)}", and no webhook event with that name waits. To see your contacts, type: peerlink status`);
+      else throw new UserError(`Nothing was read: no contact is named "${oneLine(query)}", and no webhook event with that name waits. To see your contacts: peerlink status`);
     }
     let taken: Held[] = [];
     // Only this session's messages; another session's messages stay for that session.
@@ -2808,7 +2804,7 @@ export async function selfCheck(ancestors: number[], clientVersion: string | nul
 export function brokenSettings(dir = peerlinkHome()): string[] {
   const out: string[] = [];
   for (const [file, effect] of [
-    ["approval.json", "tasks are off for everyone. To allow them again, type: peerlink tasks on <name>"],
+    ["approval.json", "tasks are off for everyone. To allow them again: peerlink tasks on <name>"],
     ["guard.json", 'your own secret paths are not protected. It must look like this: {"secret_paths": ["~/work/secrets/**"]}'],
   ] as const) {
     let text: string;

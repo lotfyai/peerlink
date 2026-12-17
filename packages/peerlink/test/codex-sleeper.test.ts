@@ -204,14 +204,14 @@ it("the real prompt filter: a typed command wakes the helper and gets its answer
     return r.stdout ? (JSON.parse(r.stdout) as Record<string, any>) : null;
   };
   // Not trusted: the command works, the helper sleeps, and the answer says the step.
-  expect(type("peerlink status")?.stopReason).toMatch(/To get messages in this window:\n1\. Type: \/quit\n2\. Run: codex resume 01a2837a/);
+  expect(type("peerlink status")?.stopReason).toMatch(/To get messages in this window:\n {2}1\. Type: \/quit\n {2}2\. Run: codex resume 01a2837a/);
   expect(await names(/^[ht]-/)).toEqual([]);
   await trust();
   // A normal prompt goes to the model, and nothing starts.
   expect(type("what does peerlink do?")).toBeNull();
   expect(await names(/^[ht]-/)).toEqual([]);
   const r = type("$peerlink-status");
-  expect(r?.stopReason).toMatch(/This session \("real-codex"\)/);
+  expect(r?.stopReason).toMatch(/^real-codex {3}/);
   expect(r?.stopReason).not.toMatch(/quit|starts again/);
   expect((await names(/^h-\d+\.json$/))[0]).toBe(`h-${c.p.pid}.json`);
   // The first prompt for the model brings peerlink's rules, one time.

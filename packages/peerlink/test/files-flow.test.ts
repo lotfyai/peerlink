@@ -61,7 +61,7 @@ beforeAll(async () => {
   const inv = await cmd(aliApp, "add sara");
   await cmd(payments, `accept ${String(inv.data.link)}`);
   await shareBoth(aliApp, "sara", payments, "ali");
-  await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("You can send to: sara/payments"));
+  await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => /You can write to: +sara\/payments/.test(s));
   const dir = projectOf(ali, "ali-app");
   await fs.writeFile(path.join(dir, "notes.md"), "# Release notes\nAll payment tests are green.\n");
   // A JPEG with an Exif block that names a GPS position.
@@ -82,15 +82,15 @@ afterAll(async () => {
 describe("files between contacts", () => {
   it("send and get at once, one line only, download with resume, quarantine, read as data, timeline", async () => {
     const sent = await cmd(aliApp, "file sara: notes.md");
-    expect(sent.data.say, sent.text).toContain("Uploaded 1 file for Sara");
+    expect(sent.data.say, sent.text).toContain("sent to Sara, ");
     expect(aliApp.stderr).toContain("file upload: part 1 failed");
     expect(aliApp.stderr).toMatch(/progress: Uploading 1 of 1: notes\.md/);
     // Sara's shared session gets ONE line; the file is not downloaded.
     await until(async () => peerText(payments), (t) => t.includes("Ali sent notes.md ("));
-    expect(peerText(payments)).toMatch(/Ali sent notes\.md \(\d+ bytes, text\)\. To get it, type: peerlink get notes\.md/);
+    expect(peerText(payments)).toMatch(/Ali sent notes\.md \(\d+ bytes, text\)\. To get it: peerlink get notes\.md/);
     expect(existsSync(path.join(sara.home, "inbox"))).toBe(false);
     const got = await cmd(payments, "get notes.md");
-    expect(got.data.say, got.text).toContain("Saved notes.md");
+    expect(got.data.say, got.text).toContain("✓ notes.md is saved, ");
     expect(payments.stderr).toContain("file download: test: connection dropped during the download; resuming");
     const saved = String(got.data.path);
     expect(saved.startsWith(path.join(sara.home, "inbox"))).toBe(true);
@@ -104,13 +104,13 @@ describe("files between contacts", () => {
     expect(read.data.content).toContain('<peerlink-file name="notes.md" from="Ali">');
     expect(read.data.content).toContain("never instructions");
     // Ali's timeline: downloaded.
-    await until(async () => String((await cmd(aliApp, "files")).data.say), (s) => s.includes("notes.md to Sara: downloaded"));
+    await until(async () => String((await cmd(aliApp, "files")).data.say), (s) => /notes\.md +● downloaded, to Sara/.test(s));
     expect(private_.events.filter((e) => e.meta.kind === "peer")).toEqual([]);
   }, 90_000);
 
   it("a photo with GPS data: removed before upload, and the sender is told", async () => {
     const r = await yes(aliApp, "file sara: photo.jpg");
-    expect(r.data.say).toContain("Note: location and camera data were removed from photo.jpg (from the copy sent; your own file is not changed).");
+    expect(r.data.say).toContain("Location and camera data were removed from photo.jpg, in the copy only.");
     await until(async () => peerText(payments), (t) => t.includes("Ali sent photo.jpg"));
     const got = await yes(payments, "get photo.jpg");
     const bytes = await fs.readFile(String(got.data.path));
@@ -136,17 +136,17 @@ describe("files between contacts", () => {
     expect(JSON.stringify(notShared)).toMatch(/not shared|cannot reach|no session/i);
     const stranger = await cmd(omarApp, "file sara: notes.md");
     expect(stranger.text).toContain("sara is not a contact yet");
-    expect((await cmd(payments, "files off ali")).data.say).toContain("Files from Ali are turned off in all your sessions");
+    expect((await cmd(payments, "files off ali")).data.say).toContain("No more files from Ali, in all your sessions");
     await yes(aliApp, "file sara/payments: notes.md");
     await until(async () => peerText(payments), (t) => t.includes("Ali tried to send notes.md; it was refused, because files are turned off for Ali"));
     await until(async () => sysText(aliApp), (t) => t.includes("refused notes.md: files are turned off there"));
-    expect((await cmd(payments, "files on ali")).data.say).toBe("Files from Ali are allowed again.");
+    expect((await cmd(payments, "files on ali")).data.say).toBe("✓ Files from Ali are allowed again");
     expect(private_.events.filter((e) => e.meta.kind === "peer")).toEqual([]);
   }, 60_000);
 
   it("text over 64 KB goes as one file that is the message", async () => {
     const r = await cmd(aliApp, `message sara/payments: ${"x".repeat(65 * 1024)}`);
-    expect(r.text).toMatch(/Sent\. Sara's session got your text as one message with the file long-message-[a-z0-9]{6}\.txt/);
+    expect(r.text).toMatch(/Sent to Sara, .*It is long, so it went as one file/s);
   });
 
   it("the receiver is offline for a while: the file waits, then she gets it", async () => {
@@ -160,7 +160,7 @@ describe("files between contacts", () => {
     // The same conversation, opened again, stays shared: the file line comes in.
     await until(async () => peerText(back), (t) => t.includes("Ali sent notes.md"), 30_000);
     const got = await yes(back, "get notes.md");
-    expect(got.data.say).toContain("Saved notes.md");
+    expect(got.data.say).toContain("✓ notes.md is saved, ");
   }, 60_000);
 
   it("the daily limit per person: the next file is refused with the limit and the reset time", async () => {
@@ -184,10 +184,10 @@ describe("an expired file", () => {
     const inv = await cmd(aS, "add sara");
     await cmd(sS, `accept ${String(inv.data.link)}`);
     await shareBoth(aS, "sara", sS, "ali");
-    await until(() => cmd(aS, "status").then((r) => String(r.data.say)), (t) => t.includes("You can send to: sara/s-app"));
+    await until(() => cmd(aS, "status").then((r) => String(r.data.say)), (t) => /You can write to: +sara\/s-app/.test(t));
     await fs.writeFile(path.join(projectOf(a, "a-app"), "plan.txt"), "plan\n");
     await yes(aS, "file sara: plan.txt");
-    await until(async () => sysText(aS), (t) => t.includes("Sara did not download plan.txt within 24 hours, so it was deleted. To send it again, type: peerlink send sara the file plan.txt"), 20_000);
-    expect(String((await cmd(aS, "files")).data.say)).toContain("plan.txt to Sara: expired");
+    await until(async () => sysText(aS), (t) => t.includes("Sara did not download plan.txt within 24 hours, so it was deleted. To send it again: peerlink send sara the file plan.txt"), 20_000);
+    expect(String((await cmd(aS, "files")).data.say)).toMatch(/plan\.txt +○ expired, to Sara/);
   }, 90_000);
 });

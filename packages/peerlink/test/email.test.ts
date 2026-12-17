@@ -85,9 +85,9 @@ describe("peerlink email", () => {
   it("UEM-035/052: digits in other scripts; a wrong, dead, old or missing code, each with its next step", async () => {
     const say: Record<string, [string, string]> = {
       code_wrong: ["4", "This is not the code from the newest mail. 4 tries are left."],
-      code_dead: ["x", "Too many wrong codes, so this code does not work any more. To get a new one, type: peerlink email <your address>"],
-      code_old: ["x", "The code is older than 15 minutes, so nothing was changed. To get a new one, type: peerlink email <your address>"],
-      no_code: ["x", "There is no open code on this computer, so nothing was changed. To get one, type: peerlink email <your address>"],
+      code_dead: ["x", "Too many wrong codes, so this code does not work any more. To get a new one: peerlink email <your address>"],
+      code_old: ["x", "The code is older than 15 minutes, so nothing was changed. To get a new one: peerlink email <your address>"],
+      no_code: ["x", "There is no open code on this computer, so nothing was changed. To get one: peerlink email <your address>"],
       email_taken: ["x", "This address belongs to another username, so nothing was changed. Use another address."],
     };
     for (const [code, [m, text]] of Object.entries(say)) {
@@ -132,7 +132,7 @@ describe("peerlink email", () => {
     expect(await type("off")).toMatch(/type it.*: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later$/);
     expect(await type("off: nobody@mail.example")).toContain("The old address is not right");
     server = (op) => (op === "email_get" ? have : { email: true, off_at: Date.UTC(2026, 11, 24, 12) });
-    expect(await type("off later")).toBe("Your email will be removed on 24 December 2026. To keep it, type: peerlink email <the same address>");
+    expect(await type("off later")).toBe("Your email will be removed on 24 December 2026. To keep it: peerlink email <the same address>");
     expect(calls.at(-1)).toEqual(["email_off", {}]);
     server = (op) => (op === "email_get" ? have : { email: false });
     expect(await type("off old@mail.example")).toContain("Your email is removed");

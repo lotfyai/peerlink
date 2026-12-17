@@ -4,3 +4,4 @@ export const TASK_STATUS: Record<string, "online" | "working" | "closed" | "lost
 export const TASK_WORDS: Record<string, string>;
 export function lightBackground(env?: NodeJS.ProcessEnv): boolean;
 export function paint(hex: string, text: string): string;
+export function insideMark(state: string | null, shared: string[], o?: { names?: number; color?: boolean }): { sign: string; words: string; quiet: boolean };

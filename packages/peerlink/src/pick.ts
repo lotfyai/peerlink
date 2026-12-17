@@ -21,7 +21,7 @@ export async function recipients(app: SessionApp, word: "message" | "task"): Pro
     return c ? [`${typedName(c)}/${r.name}`] : [];
   });
   const own = word === "task" || app.outsideTurn ? [] : await app.otherSessions();
-  return [...open.map((x) => ({ label: x, then: `${word} ${x}:` })), ...own.map((l) => ({ label: `${l.name} (your ${l.agent ? `${agentWord(l.agent)} ` : ""}session)`, then: `${word} ${l.name}:` }))].slice(0, MAX);
+  return [...open.map((x) => ({ label: x, then: `${word} ${x}:` })), ...own.map((l) => ({ label: `${l.name}   yours${l.agent ? `, ${agentWord(l.agent)}` : ""}`, then: `${word} ${l.name}:` }))].slice(0, MAX);
 }
 
 /** The text of an answer. A choice becomes a numbered list, and this session remembers it for 10 minutes. */
@@ -33,7 +33,7 @@ export async function withNumbers(app: SessionApp, r: Record<string, unknown>, s
     s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), then: options.map((o) => o.then) } };
   });
   const text = options[0]!.then.endsWith(":") ? ": <text>" : "";
-  return { say: `${say}\n${options.map((o, i) => `  ${i + 1}  ${o.label}`).join("\n")}\nType the number: peerlink 1${text}`, listed: true };
+  return { say: `${say}\n\n${options.map((o, i) => `    ${String(i + 1).padStart(options.length > 9 ? 2 : 1)}  ${o.label}`).join("\n")}\n\n  Type the number: peerlink 1${text}`, listed: true };
 }
 
 /**
@@ -66,7 +66,7 @@ export async function askMissing(r: Record<string, unknown>, words: string, ask:
 }
 
 /** An answer that waits for one more line of the person: that line stays the last one. */
-export const OPEN_QUESTION = /\(yes or no\)\s*$|\bType yes or no\b|\nType the number: peerlink 1|\nTo do it, type: peerlink [^\n]+$/;
+export const OPEN_QUESTION = /\bType yes or no\b|\n *Type the number: peerlink 1|\n *To do it: peerlink [^\n]+$/;
 
 export const NUMBER = /^(\d{1,2})\s*(?::\s*([\s\S]*))?$/;
 

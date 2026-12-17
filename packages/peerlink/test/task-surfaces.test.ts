@@ -69,44 +69,44 @@ describe("the sharing bar shows the newest task (Claude Code)", () => {
   it("an open task: 'task to Sara: <last state> <time>', with the task's own word for started", async () => {
     const now = Date.now();
     expect(await bar([task("t1", { from: "e1", sent: now - 5 * MIN, steps: [["sent", now - 5 * MIN], ["delivered", now - 4 * MIN], ["started", now - 2 * MIN]] })])).toBe(
-      "peer>●<link  not shared · task to Sara: started 2m ago",
+      "peer>● not shared · task to Sara: started 2m ago<link",
     );
-    expect(await bar([task("t1", { from: "e1", sent: now - 3 * MIN, steps: [["sent", now - 3 * MIN], ["waiting_open", now - 3 * MIN]] })])).toBe("peer>●<link  not shared · task to Sara: waiting 3m ago");
+    expect(await bar([task("t1", { from: "e1", sent: now - 3 * MIN, steps: [["sent", now - 3 * MIN], ["waiting_open", now - 3 * MIN]] })])).toBe("peer>● not shared · task to Sara: waiting 3m ago<link");
   });
 
   it("a result in the last 10 minutes: 'Sara finished your task'", async () => {
     const now = Date.now();
     const done = task("t1", { from: "e1", sent: now - 9 * MIN, steps: [["sent", now - 9 * MIN], ["started", now - 8 * MIN], ["done", now - 2 * MIN], ["replied", now - MIN]], result: { at: now - MIN, preview: "all 42 tests pass" } });
-    expect(await bar([done])).toBe("peer>●<link  not shared · Sara finished your task 1m ago");
+    expect(await bar([done])).toBe("peer>● not shared · Sara finished your task 1m ago<link");
     // After 10 minutes the bar forgets it.
     const old = task("t1", { from: "e1", sent: now - 30 * MIN, steps: [["sent", now - 30 * MIN], ["replied", now - 12 * MIN]], result: { at: now - 12 * MIN, preview: "ok" } });
-    expect(await bar([old])).toBe("peer>●<link  not shared");
+    expect(await bar([old])).toBe("peer>● not shared<link");
   });
 
   it("only this session's tasks (or records with no sending session); a task that is over for 10 minutes, an open one for an hour", async () => {
     const now = Date.now();
-    expect(await bar([task("t1", { from: "e2", sent: now - MIN, steps: [["started", now - MIN]] })])).toBe("peer>●<link  not shared");
-    expect(await bar([task("t1", { sent: now - MIN, steps: [["queued", now - MIN]] })])).toBe("peer>●<link  not shared · task to Sara: queued 1m ago");
-    expect(await bar([task("t1", { from: "e1", sent: now - 20 * MIN, steps: [["refused", now - 20 * MIN]] })])).toBe("peer>●<link  not shared");
-    expect(await bar([task("t1", { from: "e1", sent: now - 3 * MIN, steps: [["refused", now - 3 * MIN]] })])).toBe("peer>●<link  not shared · task to Sara: refused 3m ago");
-    expect(await bar([task("t1", { from: "e1", sent: now - 50 * MIN, steps: [["started", now - 50 * MIN]] })])).toBe("peer>●<link  not shared · task to Sara: started 50m ago");
-    expect(await bar([task("t1", { from: "e1", sent: now - 70 * MIN, steps: [["started", now - 70 * MIN]] })])).toBe("peer>●<link  not shared");
+    expect(await bar([task("t1", { from: "e2", sent: now - MIN, steps: [["started", now - MIN]] })])).toBe("peer>● not shared<link");
+    expect(await bar([task("t1", { sent: now - MIN, steps: [["queued", now - MIN]] })])).toBe("peer>● not shared · task to Sara: queued 1m ago<link");
+    expect(await bar([task("t1", { from: "e1", sent: now - 20 * MIN, steps: [["refused", now - 20 * MIN]] })])).toBe("peer>● not shared<link");
+    expect(await bar([task("t1", { from: "e1", sent: now - 3 * MIN, steps: [["refused", now - 3 * MIN]] })])).toBe("peer>● not shared · task to Sara: refused 3m ago<link");
+    expect(await bar([task("t1", { from: "e1", sent: now - 50 * MIN, steps: [["started", now - 50 * MIN]] })])).toBe("peer>● not shared · task to Sara: started 50m ago<link");
+    expect(await bar([task("t1", { from: "e1", sent: now - 70 * MIN, steps: [["started", now - 70 * MIN]] })])).toBe("peer>● not shared<link");
   });
 
   it("one item only, the newest: a task, the last message, or a notice", async () => {
     const now = Date.now();
     const t = task("t1", { from: "e1", sent: now - 6 * MIN, steps: [["sent", now - 6 * MIN], ["started", now - 5 * MIN]] });
     // A newer message wins over the task; the message keeps its own word ("reading" for started).
-    expect(await bar([t, message("m1", "Ali", "started", now - MIN)])).toBe("peer>●<link  not shared · Ali reading 1m ago");
+    expect(await bar([t, message("m1", "Ali", "started", now - MIN)])).toBe("peer>● not shared · Ali 1m ago<link");
     // A newer task wins over an older message, also when the task is not the last record.
     const t2 = task("t2", { from: "e1", sent: now - 4 * MIN, steps: [["sent", now - 4 * MIN], ["started", now - MIN]] });
-    expect(await bar([t2, message("m1", "Ali", "delivered", now - 3 * MIN)])).toBe("peer>●<link  not shared · task to Sara: started 1m ago");
+    expect(await bar([t2, message("m1", "Ali", "delivered", now - 3 * MIN)])).toBe("peer>● not shared · task to Sara: started 1m ago<link");
     // Of two tasks, the one that changed last.
-    expect(await bar([t2, t])).toBe("peer>●<link  not shared · task to Sara: started 1m ago");
+    expect(await bar([t2, t])).toBe("peer>● not shared · task to Sara: started 1m ago<link");
     // A notice newer than the task wins; an older one gives way.
     const live = { state: "online", pid: process.pid, at: now };
-    expect(await bar([t], { ...live, notice: { text: "Ali accepted your invite", at: now - 2 * MIN } })).toBe("peer>●<link  ● online · not shared · Ali accepted your invite 2m ago");
-    expect(await bar([t2], { ...live, notice: { text: "Ali accepted your invite", at: now - 2 * MIN } })).toBe("peer>●<link  ● online · not shared · task to Sara: started 1m ago");
+    expect(await bar([t], { ...live, notice: { text: "Ali accepted your invite", at: now - 2 * MIN } })).toBe("peer>● online, not shared · Ali accepted your invite<link");
+    expect(await bar([t2], { ...live, notice: { text: "Ali accepted your invite", at: now - 2 * MIN } })).toBe("peer>● online, not shared · task to Sara: started 1m ago<link");
   });
 });
 

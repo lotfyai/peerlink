@@ -34,7 +34,7 @@ export function pidSpace(): string;
 /** Commands that run with no model after the word peerlink. */
 export const PREFIXED_COMMAND: RegExp;
 /** What happened first; each thing to do on a line of its own. */
-export function clearLines(say: string): string;
+export function clearLines(say: string, width?: number): string;
 /** A line (after the word peerlink) with a mail address or a mail code: never for the model. */
 export const PRIVATE_LINE: RegExp;
 /** A typed command in any of its forms ("/peerlink x", "$peerlink-x"), as "peerlink x". `say`: the answer when it cannot run. */

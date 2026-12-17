@@ -188,12 +188,12 @@ describe("names", () => {
     await contact("Sara");
     const e = await project("one");
     const [w1, w2] = [appFor(e.id), appFor(e.id)];
-    expect(await say(w1, "rename this session to api")).toBe('This session is now called "api".');
-    expect(await say(w2, "name")).toContain('This session is called "api"');
+    expect(await say(w1, "rename this session to api")).toBe("✓ This session is now called api");
+    expect(await say(w2, "name")).toContain("This session is called api");
     await expect(runCommand(w1, "rename sara to Sara Ali")).rejects.toThrow(/Sara is a contact, and a contact has its own username, so you cannot change it\. Nothing was changed/);
     expect((await loadContacts()).map((c) => c.name)).toEqual(["Sara"]);
     await expect(runCommand(w1, "rename nobody to x")).rejects.toThrow(/This session is not called "nobody"\. Nothing was changed/);
-    expect(await say(w1, "rename api to web")).toBe('This session is now called "web".');
+    expect(await say(w1, "rename api to web")).toBe("✓ This session is now called web");
     await expect(w1.renameSession("🎉")).rejects.toThrow(/Type the new name/);
     expect(await w1.renameSession("a".repeat(50))).toBe("a".repeat(40));
     // A named session never takes the name of a contact or of another named session.
@@ -207,9 +207,9 @@ describe("names", () => {
     const sara = await contact("Sara Ali");
     await updateState((s) => addReachable(s, sara.code, `e${"a".repeat(19)}`, "My App"));
     const a = appFor((await project("one")).id);
-    expect(await say(a, "status")).toContain("You can send to: sara ali/My App");
-    expect(await say(a, "message sara ali/my app: hi")).toMatch(/^Sent\./);
-    expect(await say(a, "message sara ali: hi again")).toMatch(/^Sent\./);
+    expect(await say(a, "status")).toMatch(/You can write to: +sara ali\/My App/);
+    expect(await say(a, "message sara ali/my app: hi")).toMatch(/^✓ Sent to /);
+    expect(await say(a, "message sara ali: hi again")).toMatch(/^✓ Sent to /);
     await expect(runCommand(a, "message sara: hi")).rejects.toThrow(/Did you mean Sara Ali/);
     expect(sends()).toBe(2);
   });
@@ -220,7 +220,7 @@ describe("names", () => {
     const a = appFor(e.id);
     const choose = (await runCommand(a, "share")) as { choose: { options: Array<{ then: string }> } };
     expect(choose.choose.options.map((o) => o.then)).toEqual(["share ali and sons", "share omar"]);
-    expect(await say(a, "share with ali and sons, omar")).toContain('Ali and Sons, Omar can now send to this session ("one")');
+    expect(await say(a, "share with ali and sons, omar")).toContain("✓ Ali and Sons, Omar can write to this session");
     expect((await allEndpoints()).find((z) => z.id === e.id)!.shares.sort()).toEqual([x.code, y.code].sort());
     expect(await say(appFor("terminal"), "share with omar")).toContain("A terminal is not a session");
   });
@@ -240,10 +240,10 @@ describe("names", () => {
     const a = appFor((await project("one")).id);
     expect(await say(a, "add logging")).toContain("looks like a coding task");
     expect(ops.filter(([op]) => op === "create_invite")).toHaveLength(0);
-    expect(await say(a, "add")).toContain("Send this line to the person");
-    expect(await say(a, "add pl-ABCD-EFGH")).toContain('"pl-ABCD-EFGH" is not saved as a name');
+    expect(await say(a, "add")).toContain("Send this line to one person");
+    expect(await say(a, "add pl-ABCD-EFGH")).toContain('"pl-ABCD-EFGH" is not saved');
     // The word peerlink makes it clear.
-    expect(await say(a, "peerlink add logging")).toContain("Send this line to the person");
+    expect(await say(a, "peerlink add logging")).toContain("Send this line to one person");
   });
 });
 
@@ -264,8 +264,8 @@ describe("accepting a link", () => {
     const term = appFor("terminal");
     term.relayFor = () => relay;
     const text = await say(term, `accept <${link}>. as Boss`);
-    expect(text).toContain("Connected with Omar. No session is shared yet.");
-    expect(text).toContain("To let Omar send to one of your sessions, type in that session: peerlink share with omar");
+    expect(text).toContain("✓ Connected with Omar\n");
+    expect(text).toContain("To share a session, type in it: peerlink share with omar");
     expect((await loadContacts()).map((c) => [c.name, c.code, c.verified])).toEqual([["Omar", omar.code, "invite"]]);
   });
 
@@ -308,7 +308,7 @@ describe("accepting a link", () => {
       await expect(runCommand(a, `accept ${link.replace("r=relay.test", `r=${encodeURIComponent(inside)}`)} yes`, true), inside).rejects.toThrow(/inside a private network/);
     expect(asked).toEqual([]);
     // A contact from another server has that server in the name.
-    expect((await runCommand(a, `accept ${other} yes`, true)).say).toContain("Connected with Omar@evil.example.");
+    expect((await runCommand(a, `accept ${other} yes`, true)).say).toContain("✓ Connected with Omar@evil.example\n");
     expect(new Set(asked)).toEqual(new Set(["https://evil.example"]));
   });
 
@@ -378,11 +378,11 @@ describe("accepting a link", () => {
 
   it("uninvite: the one open link at once, several with a list; who uses it later is not connected, also when the server was away", async () => {
     const a = appFor((await project("one")).id);
-    expect(await say(a, "uninvite")).toBe("You have no open invite link, so nothing was done.");
+    expect(await say(a, "uninvite")).toBe("✗ No open invite link");
     await a.createInvite();
     const { notice, omar } = await accepted(a, Date.now());
     answers.cancel_invite = () => ({ cancelled: true });
-    expect(await say(a, "uninvite")).toBe('The invite link (made 1 minute ago in "one") does not work any more.');
+    expect(await say(a, "uninvite")).toBe("✓ The invite link (made 1 minute ago in \"one\") does not work any more");
     const hash = notice.data.token_hash;
     expect(ops.at(-1)).toEqual(["cancel_invite", { hash }]);
     expect((await loadState()).invites[hash]!.secret).toBeUndefined();
@@ -575,7 +575,7 @@ describe("sharing", () => {
     const e = await project("one");
     const a = appFor(e.id);
     online = false;
-    expect(await say(a, "share with sara")).toContain("peerlink could not tell Sara now. It tells Sara when the connection is back.");
+    expect(await say(a, "share with sara")).toContain("The other side hears it when the connection is back.");
     expect((await allEndpoints()).find((x) => x.id === e.id)!.shares).toEqual([sara.code]);
     expect(await say(a, "unshare sara")).toContain("when the connection is back");
     expect((await loadState()).control_out).toHaveLength(1);
@@ -622,12 +622,12 @@ describe("sharing", () => {
     const [one, two] = [await project("one"), await project("two")];
     const a = appFor(one.id);
     for (const e of [one, two]) await updateEndpoint(e.id, (x) => void x.shares.push(sara.code));
-    expect(await say(a, "block sara")).toContain("type: peerlink unblock sara");
+    expect(await say(a, "block sara")).toContain("To undo it: peerlink unblock sara");
     expect((await allEndpoints()).flatMap((e) => e.shares)).toEqual([]);
     const st = await say(a, "status");
-    expect(st).toContain("Blocked: Sara.");
-    expect(st).not.toContain("Contacts: .");
-    await expect(runCommand(a, "message sara: hi")).rejects.toThrow(/Sara is blocked, so nothing was done\. To undo that, type: peerlink unblock sara/);
+    expect(st).not.toMatch(/Sara|Contacts/);
+    expect(await say(a, "status all")).toMatch(/Blocked: +Sara/);
+    await expect(runCommand(a, "message sara: hi")).rejects.toThrow(/Sara is blocked, so nothing was done\. To undo that: peerlink unblock sara/);
     expect(await say(a, "unblock sara")).toContain("Sara is not blocked any more");
     expect((await loadContacts())[0]!.blocked).toBe(false);
     ops = [];
@@ -647,18 +647,18 @@ describe("sharing", () => {
     await asks();
     await asks();
     expect(told()).toBe(1);
-    expect(await say(a, "deny sara")).toContain("Denied.");
+    expect(await say(a, "deny sara")).toContain("Sara gets no access");
     await asks();
     expect(told()).toBe(1);
     expect((await loadState()).requests_in!.at(-1)).toMatchObject({ state: "pending", quiet: true });
-    expect(await say(a, "requests")).toContain("Sara asks for access");
+    expect(await say(a, "requests")).toContain("Sara, who asks for access");
     await updateState((s) => {
       for (const r of s.requests_in!) r.at -= 8 * DAY;
       s.requests_out = [{ to: sara.code, name: "Sara", at: Date.now() - 8 * DAY, state: "sent" }];
     });
     const st = await say(a, "status");
-    expect(st).not.toContain("Access requests:");
-    expect(st).toContain("Your request to Sara: no answer in 7 days. To ask again, type: peerlink ask sara for access");
+    expect(st).not.toContain("Ask for access");
+    expect(await say(a, "status all")).toMatch(/You asked: +Sara: no answer in 7 days/);
   });
 
   it("a contact request: listed, denied, accepted with a name; a code that did not ask is not saved", async () => {
@@ -690,7 +690,7 @@ describe("sharing", () => {
     answers.send = () => {
       throw new RelayCallError(0, "unknown_code", "this code is not registered");
     };
-    await expect(runCommand(appFor((await project("one")).id), "message sara: hi")).rejects.toThrow(/type: peerlink remove sara, then: peerlink invite$/);
+    await expect(runCommand(appFor((await project("one")).id), "message sara: hi")).rejects.toThrow(/: peerlink remove sara, then: peerlink invite$/);
   });
 });
 
@@ -698,13 +698,14 @@ describe("status and notices", () => {
   it("status with no contacts and with many; a subfolder says that the project's own session is another one", async () => {
     const a = appFor((await project("one")).id);
     expect(await say(a, "status")).toBe(
-      'This session ("one"): connected.\nWho can send to this session: nobody yet. To share it, type: peerlink share with <name>\nContacts: none yet. To invite someone, type: peerlink invite',
+      "one   ● online   shared with nobody\n\n  To connect with a person: peerlink invite",
     );
     await updateContacts((l) => void l.push(...(Array.from({ length: 25 }, (_, i) => ({ name: `P${i}`, code: `pl-AAAA-00${String(i).padStart(2, "0")}`, relay: RELAY, sign_pk: "x", box_pk: "y", added_at: 1, verified: "invite" })) as never[])));
-    expect(await say(a, "status")).toMatch(/Contacts: P0, .*P19 and 5 more\./);
+    expect(await say(a, "status")).toMatch(/Contacts: +P0, P1, P2, \+22\n/);
+    expect(await say(a, "status all")).toMatch(/Contacts: +P0, .*P\d+, \+\d+/);
     await updateEndpoint(a.session, (e) => void e.shares.push("pl-AAAA-0000"));
     const sub = appFor((await project("one/packages/api")).id);
-    expect(await say(sub, "status")).toContain(`Each folder is its own session: "one" (${path.join(home, "projects", "one")}) is shared with P0.`);
+    expect(await say(sub, "status all")).toMatch(/Near this folder: +one is shared with P0/);
   });
 
   it("get_status shows a contact's sessions by name and asks for each shared one", async () => {
@@ -815,13 +816,13 @@ describe("a contact with new keys", () => {
     await contact("Sara", { key_confirm: { since: 1, kind: "rotated" } });
     const a = appFor((await project("one")).id);
     await expect(runCommand(a, "message sara: hi", true)).rejects.toThrow(/has new peerlink keys.*nothing was sent\. To connect again, make a new link for Sara: peerlink invite sara$/);
-    expect(await say(a, "invite sara")).toMatch(/^Send this line to Sara [\s\S]*peerlink accept https/);
+    expect(await say(a, "invite sara")).toMatch(/^Send this line to Sara\b[\s\S]*peerlink accept https/);
   });
 
   it("rename alone, and the help, show the session's name now", async () => {
     const a = appFor((await project("one")).id);
-    expect(await say(a, "rename")).toBe('This session is called "one". To change it, type: peerlink rename <new name>');
-    expect(await say(a, "help")).toContain("give this session a new name (now: one)");
+    expect(await say(a, "rename")).toBe("This session is called one\n\n  To change it: peerlink rename <new name>");
+    expect(await say(a, "help")).toContain("a new name for this session, now one");
   });
 });
 
@@ -834,9 +835,9 @@ describe("what status tells", () => {
     await a.createInvite();
     await updateState((s) => void (s.held = [{ id: "M1", key: sara.code, name: "Sara", content: "x", meta: { kind: "peer" }, at: Date.now(), session: e.id }]));
     const here = await say(a, "status");
-    expect(here).toContain("1 invite that nobody used yet.");
-    expect(here).toContain("1 message waits here. To read it, ask: read my peerlink messages");
-    expect(await say(appFor("terminal"), "status")).toContain(`Your session "one" (${e.dir}) is shared with Sara.`);
+    expect(here).toContain("1 not used yet");
+    expect(here).toMatch(/Waits here: +1 message\n[\s\S]*\n {2}To read it: read my peerlink messages$/);
+    expect(await say(appFor("terminal"), "status")).toMatch(/You share: +one with Sara/);
   });
 
   it("a project folder with an Arabic name keeps it", async () => {

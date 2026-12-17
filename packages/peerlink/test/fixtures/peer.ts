@@ -296,7 +296,7 @@ export async function shareBoth(a: Peer, bName: string, b: Peer, aName: string):
         r = await p.call("confirm_send", { confirm_id: r.data.confirm_id });
         await p.signal({ event: "Stop" });
       }
-      if (/can now send to this session/.test(r.text) || /can now send to this session/.test(String(r.data?.say))) break;
+      if (/can write to this session/.test(r.text) || /can write to this session/.test(String(r.data?.say))) break;
       if (Date.now() > end) throw new Error(`share with ${who}: ${r.text}`);
       await new Promise((x) => setTimeout(x, 200));
     }

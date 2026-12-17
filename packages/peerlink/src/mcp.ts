@@ -8,6 +8,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { ULID_RE, fromB64, lockFile, mcpProofText, toB64, toB64url, utf8, type McpPlain } from "@peerlink/protocol";
 import { randomBuf, secretSeal } from "@peerlink/protocol/sodium";
 import { UserError } from "./app.ts";
+import { answer, done, on, step } from "./say.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints, earlierHere, isEndpointId } from "./endpoints.ts";
 import { putCipher } from "./file-transfer.ts";
@@ -22,8 +23,7 @@ const MAX_ANSWER_BYTES = 140_000;
 /** One new app for each "mcp start", in this time. */
 const NEW_APP_MS = 10 * 60_000;
 
-export const NO_ENCRYPTION =
-  "A chat app cannot encrypt. The peerlink server sees these messages for a moment, and the company of the chat app (for example Anthropic or OpenAI) keeps them as part of your chat. Messages between peerlink users stay encrypted from end to end.";
+export const NO_ENCRYPTION = ["Not end-to-end encrypted: our server sees the messages for a moment,", "and the company of the chat app keeps them as part of your chat."];
 
 /** A name from another company's page: letters, digits, spaces and . _ - only. */
 const cleanName = (s: unknown): string => String(s ?? "").normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 40) || "An app";
@@ -58,25 +58,25 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
 
 async function everySession(): Promise<Record<string, unknown>> {
   const all = await allEndpoints();
-  const open = (await openMcps()).map((x) => `  ${all.find((e) => e.id === x.session)?.name ?? "a closed session"}: ${x.apps.length ? and(x.apps) : "no chat app connected"}`);
-  return { say: open.length ? ["Sessions with an open MCP:", ...open, "To close all of them, type: peerlink mcp stop"].join("\n") : "No session has an open MCP. To open one, type in a session: peerlink mcp start" };
+  const open = (await openMcps()).map((x) => [all.find((e) => e.id === x.session)?.name ?? "a closed session", x.apps.length ? and(x.apps) : "no app connected"] as const);
+  return { say: open.length ? answer("Chat apps can ask these sessions", { groups: [{ title: "Open", rows: open }], next: step("close all of them", "peerlink mcp stop") }) : answer("No chat app can ask a session of yours", { next: step("open one, type in a session", "peerlink mcp start") }) };
 }
 
 async function report(app: SessionApp, typed: boolean): Promise<Record<string, unknown>> {
   if (app.outsideTurn) return { say: "This turn handles a message from outside, so peerlink does not show your MCP in it." };
   const d = await mcpDoorOf(app.session);
-  if (!d) {
-    const say = `The MCP of this session ("${app.sessionLabel}") is off. With it, a chat app (Claude, ChatGPT and others) can ask this session questions. To open it, type: peerlink mcp start`;
-    return { say, choose: { question: "Open the MCP of this session?", multi: false, options: [{ label: "Open it", then: "mcp start" }] } };
-  }
+  if (!d) return { say: answer("No chat app can ask this session", { notes: ["Claude, ChatGPT and others can, when you open it."], next: step("open it", "peerlink mcp start") }) };
   const who = names(d);
+  const open = (d.until ?? 0) > Date.now();
   return {
-    say: [`The MCP of this session ("${app.sessionLabel}") is open: ${d.url}`, who.length ? `Connected: ${and(who)}.` : "No chat app is connected yet.", (d.until ?? 0) > Date.now() ? `One new chat app can connect until ${clock(d.until!)}. Claude: ${claudeLink(d.url, app.sessionLabel)}` : "It takes no new chat app now. For one, type: peerlink mcp start (the address stays)", "This session answers it by itself, and can make and change normal files in its folder for it. It runs no command for a chat."].join("\n"),
-    choose: {
-      question: "What do you want to do?",
-      multi: false,
-      options: [{ label: who.length ? `Close it for ${and(who)}` : "Close it", then: "mcp stop" }, ...(who.length > 1 ? who.map((n) => ({ label: `Disconnect only ${n}`, then: `mcp stop ${n}` })) : [])],
-    },
+    say: answer(on(who.length ? `${and(who)} can ask this session` : open ? "Open for one chat app" : "Open, and no chat app is connected"), {
+      facts: [
+        ["Address", d.url],
+        ["New apps", open ? `one more can connect until ${clock(d.until!)}` : "closed, peerlink mcp start lets one more in"],
+      ],
+      notes: ["It answers a chat by itself, and can work on normal files. It runs no command."],
+      next: step("close it", "peerlink mcp stop"),
+    }),
   };
 }
 
@@ -131,15 +131,19 @@ async function start(app: SessionApp): Promise<Record<string, unknown>> {
   const before = last ? doors.get(from!.id)! : [];
   return {
     say: [
-      `The MCP of this session ("${app.sessionLabel}") takes one new chat app until ${clock(until)}. Its address${copied ? " (copied)" : ""}:`,
-      url,
-      ...(last ? [`It is the address of your last session here${before.length ? `, so ${and(before)} must connect again` : ""}.`] : old ? ["It is the same address as before, and the connected chat apps stay."] : []),
-      `In Claude: open this link, then press Add and Connect: ${claudeLink(url, app.sessionLabel)}`,
-      "In ChatGPT: chatgpt.com/plugins > + > Add custom MCP server, and paste the address. In another chat app: the place for connectors or MCP servers.",
-      `This session shows it when the chat app is connected. Give the address to nobody: the first app that uses it gets in.`,
-      NO_ENCRYPTION,
-      window ? "This is a further window in this folder: its MCP ends when you close the window." : "It stays open for the connected app when this session closes: messages then wait until you open this conversation again.",
-      "To close it, type: peerlink mcp stop (the next start makes a new address)",
+      `${done(`One new chat app can connect until ${clock(until)}`)}${copied ? `   ${done("copied")}` : ""}`,
+      "",
+      `  ${url}`,
+      "",
+      "  In Claude, open this, then press Add and Connect:",
+      `  ${claudeLink(url, app.sessionLabel)}`,
+      "  In ChatGPT: chatgpt.com/plugins > + > Add custom MCP server",
+      "",
+      ...(last ? [`  This is the address of your last session here${before.length ? `: ${and(before)} must connect again` : ""}.`] : old ? ["  The address is the same as before, and the connected chat apps stay."] : []),
+      "  Give the address to nobody: the first app that uses it gets in, and you see it here.",
+      ...NO_ENCRYPTION.map((x) => `  ${x}`),
+      ...(window ? ["  It ends when you close this window."] : []),
+      `  ${step("close it", "peerlink mcp stop")}`,
     ].join("\n"),
   };
 }
@@ -151,7 +155,7 @@ async function stop(app: SessionApp, name: string): Promise<Record<string, unkno
     if (!hit.length) throw new UserError(`No chat app with the name "${name}" is connected to this session. Nothing was changed.${d && names(d).length ? ` Connected: ${and(names(d))}.` : ""}`);
     for (const [id] of hit) await request(app, "mcp_app_off", { app: id });
     await changeMcp((f) => hit.forEach(([id]) => delete f.doors[app.session]?.apps[id]));
-    return { say: `${hit[0]![1].name} is disconnected from this session. The address stays open${names((await mcpDoorOf(app.session)) ?? d!).length ? "" : ", with no chat app connected"}. To close it too, type: peerlink mcp stop` };
+    return { say: answer(done(`${hit[0]![1].name} cannot ask this session any more`), { next: step("close the address too", "peerlink mcp stop") }) };
   }
   // Asked at the server also when nothing is open here: after this answer no address leads to this session.
   const r = await request(app, "mcp_close", { session: app.session }).catch((e: unknown) => {
@@ -159,9 +163,9 @@ async function stop(app: SessionApp, name: string): Promise<Record<string, unkno
     throw e;
   });
   await changeMcp((f) => void delete f.doors[app.session]);
-  if (!d && r.was_open !== true) return { say: `The MCP of this session ("${app.sessionLabel}") is off already.` };
+  if (!d && r.was_open !== true) return { say: "No chat app can ask this session" };
   const who = d ? names(d) : [];
-  return { say: `The MCP of this session ("${app.sessionLabel}") is closed${who.length ? `. ${and(who)} cannot reach it any more, and messages that waited are deleted` : ""}. The next start makes a new address: then add the new one in the chat app. To start it, type: peerlink mcp start` };
+  return { say: answer(done("No chat app can ask this session now"), { notes: [who.length ? `${and(who)} lost access, and messages that waited are deleted.` : null, "The next start makes a new address."] }) };
 }
 
 async function stopAll(app: SessionApp): Promise<Record<string, unknown>> {
@@ -171,7 +175,7 @@ async function stopAll(app: SessionApp): Promise<Record<string, unknown>> {
     await request(app, "mcp_close", { session: x.session });
     await changeMcp((f) => void delete f.doors[x.session]);
   }
-  return { say: `The MCP of ${open.length === 1 ? "1 session is" : `${open.length} sessions is`} closed. No chat app can reach a session of yours now.` };
+  return { say: done("No chat app can ask a session of yours now") };
 }
 
 // ---------------------------------------------------------------- from the relay
@@ -202,7 +206,7 @@ export async function onConnected(app: { session: string; conn: SessionApp["conn
     d!.until = 0;
     d!.apps[id] = { key, name, at: Date.now() };
   });
-  if (ok) return `${name} is connected to this session now. Not you? Type: peerlink mcp stop`;
+  if (ok) return `${name} is connected to this session now. Not you? peerlink mcp stop`;
   await app.conn?.request("mcp_app_off", { app: id }).catch(() => {});
   return null;
 }
@@ -231,7 +235,7 @@ export async function sendAnswer(app: SessionApp | { session: string; conn: Sess
     if (e instanceof RelayCallError && e.code === "not_found") throw new UserError("This message is not open any more (messages of a chat stay for 7 days). Nothing was sent.");
     throw e;
   }
-  return { status: "sent", to: a.name, say: `Answered ${a.name}.` };
+  return { status: "sent", to: a.name, say: done(`Answered ${a.name}`) };
 }
 
 /**

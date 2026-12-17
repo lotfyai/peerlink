@@ -104,7 +104,7 @@ describe("more actions as scripts", () => {
     // The same with no model (the fast path), only when there is a message to answer.
     const f = await fast(payments, "reply ali: and the build too");
     expect(f.handled).toBe(true);
-    expect(f.say).toMatch(/^Sent\./);
+    expect(f.say).toMatch(/^✓ Sent to /);
     expect((await fast(payments, "reply bob: hi")).handled).toBe(false);
     expect((await fast(web, "reply ali: hi")).handled).toBe(false); // no message from Ali in this session
     expect((await cmd(web, "reply ali: hi")).text).toContain("This session has no message from ali to answer");
@@ -117,7 +117,7 @@ describe("more actions as scripts", () => {
     expect(r.data.status).toBe("needs_session_choice");
     expect(r.data.choose.options.map((o: { then: string }) => o.then).sort()).toEqual(["message sara/payments: lunch at 1?", "message sara/web: lunch at 1?"]);
     const f = await fast(aliApp, "message sara: lunch at 1?");
-    expect(f.say).toMatch(/\n {2}1 {2}sara\/\w+\n {2}2 {2}sara\/\w+\nType the number: peerlink 1$/);
+    expect(f.say).toMatch(/\n {4}1 {2}sara\/\w+\n {4}2 {2}sara\/\w+\n\n {2}Type the number: peerlink 1$/);
   }, 60_000);
 
   it("send sara the file <file>: the plain form works, and runs with no model only when the file exists", async () => {
@@ -157,6 +157,6 @@ describe("the same words in the terminal", () => {
   it("a person at a terminal: peerlink message sara: <text> sends with the session's checks", async () => {
     const r = await cli(["message", "sara:", "from", "the", "terminal"], { PEERLINK_TEST_TTY: "1" });
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toMatch(/Sent|waits for your OK|Send it\?|shared/);
+    expect(r.out).toMatch(/Sent|Type yes or no|Type the number|shared/);
   }, 60_000);
 });

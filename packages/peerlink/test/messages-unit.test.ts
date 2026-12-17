@@ -179,12 +179,12 @@ describe("a list of people", () => {
   it("each person gets it in their own shared session; no shared session and changed keys are named, and the others still get it", async () => {
     const q = await app.sendToMany(["Sara", "Dan", "Omar", "Kay"].map((n) => ids[n]!.code), "standup in 5");
     expect(q).toMatchObject({ status: "needs_confirmation" });
-    expect(q.say).toContain("This message goes to 3 people: Sara, Dan, Omar.\n> standup in 5\nNot to Kay: they have new peerlink keys.");
+    expect(q.say).toContain("Send this to 3 people?\n\n  Sara, Dan, Omar\n\n> standup in 5\n\n  Not to Kay: they have new peerlink keys, and need a new invite.\n\n  Type yes or no");
     userTypes();
     const r = await app.confirmSend(String(q.confirm_id));
     expect(r).toMatchObject({ sent_to: 2, of: 3 });
-    expect(r.say).toContain("Sent to 2 of 3: Sara, Dan.");
-    expect(r.say).toContain("Not sent to Omar: Omar has not shared a session with you yet");
+    expect(r.say).toContain("✓ Sent to 2 of 3\n\n  Sent:       Sara, Dan");
+    expect(r.say).toMatch(/^✓ Sent to 2 of 3\n\n {2}Sent: +Sara, Dan\n {2}Not sent: +Omar: Omar shares no session with you yet$/);
     expect(sends().map((e) => [e.to, e.session])).toEqual([
       [ids.Sara!.code, END("a")],
       [ids.Dan!.code, END("b")],
@@ -207,7 +207,7 @@ describe("open questions", () => {
     await tick();
     userTypes();
     const r = await app.answerOpenQuestion(true);
-    expect(r.say).toMatch(/^Sent\. Dan's session got it\.[\s\S]*\nAn older open question ended too, and nothing was done for it: a message to Sara\./);
+    expect(r.say).toMatch(/^✓ Sent to dan\/web\n[\s\S]*\n {2}An older question ended, with nothing done: a message to Sara\./);
     expect(sends().map((e) => e.to)).toEqual([ids.Dan!.code]);
     expect((await app.answerOpenQuestion(true)).say).toContain("no open question");
   });
@@ -240,7 +240,7 @@ describe("replies and reading", () => {
     const id = ulid();
     await updateState((s) => void (s.sessions.main = { last_seq: 0, seen: {}, inbox: { [id]: entry(ids.Sara!.code) } }));
     await updateContacts((l) => void (l.find((c) => c.name === "Sara")!.blocked = true));
-    await expect(app.reply(id, "hi")).rejects.toThrow("Sara is blocked, so nothing was sent. To undo that, type: peerlink unblock sara");
+    await expect(app.reply(id, "hi")).rejects.toThrow("Sara is blocked, so nothing was sent. To undo that: peerlink unblock sara");
     await expect(app.reply(ulid(), "hi")).rejects.toThrow(/in the last 7 days/);
   });
 
@@ -371,7 +371,7 @@ describe("files", () => {
   it("no question for a file after the first one", async () => {
     vi.stubGlobal("fetch", async () => new Response("{}"));
     answer = async (op, a) => (op === "file_put_start" ? start(ulid()) : delivered(op, a));
-    expect((await sendAB()).say).toContain("Uploaded 2 files for Sara");
+    expect((await sendAB()).say).toContain("✓ a.md, b.md sent to Sara");
     expect(sends()).toHaveLength(1);
   });
 
@@ -432,11 +432,11 @@ describe("files", () => {
     const got: string[] = [];
     const download = vi.spyOn(inner, "downloadOne").mockImplementation(async (f: unknown) => (got.push((f as FileIn).name, (f as FileIn).id), { say: "saved" }));
     await app.getFile("report-2"); // at once: the person asked for it
-    expect((await app.listFiles()).say).toContain(`waiting (get #${older.id.slice(-8)})`);
+    expect((await app.listFiles()).say).toContain(`from Sara, get #${older.id.slice(-8)}`);
     await app.getFile(`#${older.id.slice(-8)}`);
     expect([got[0], got[3]]).toEqual(["report-2.md", older.id]);
     download.mockRestore();
-    await expect(app.getFile("plan.md")).rejects.toThrow('No file named "plan.md" was sent to this session. To see the files, type: peerlink files');
+    await expect(app.getFile("plan.md")).rejects.toThrow('No file named "plan.md" was sent to this session. To see the files: peerlink files');
     const ep = await endpointForDir(path.join(root, "payments"), null);
     await updateState((s) => void (s.files_in = [file("plan.md", { session: ep.id })]));
     await expect(app.getFile("plan.md")).rejects.toThrow(`It was sent to your session "${ep.name}": type the same command there.`);
@@ -485,8 +485,8 @@ describe("command words", () => {
   it("help lists the forms; an order to the agent after the colon goes to the model", async () => {
     expect((await app.runFromHook("peerlink help")).say).toContain("message sara: <text>");
     expect((await app.runFromHook("message sara: tell her the plan we discussed")).handled).toBe(false);
-    expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^Sent\./);
-    expect((await app.runFromHook("message sara: the plan is ready")).say).toContain("to do it again, wait 30 seconds");
+    expect((await app.runFromHook("message sara: the plan is ready")).say).toMatch(/^✓ Sent to /);
+    expect((await app.runFromHook("message sara: the plan is ready")).say).toContain("To do it again, wait 30 seconds");
   });
 
   it("a wrong clock is named once in a tool result and always in status", async () => {

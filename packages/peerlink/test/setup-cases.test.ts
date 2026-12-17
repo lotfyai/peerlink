@@ -345,7 +345,7 @@ describe("terminal commands", () => {
   it("a typo, -v, no command, no setup yet: one clear answer each", async () => {
     const env = envFor("cmds");
     const typo = await cli(["stauts"], env);
-    expect(typo).toEqual({ code: 2, out: "", err: 'peerlink: there is no command "stauts". To see every command, type: peerlink help\n' });
+    expect(typo).toEqual({ code: 2, out: "", err: 'peerlink: there is no command "stauts". To see every command: peerlink help\n' });
     expect((await cli(["-v"], env)).out).toBe(`${VERSION}\n`);
     // A person who types the command alone gets the help, not a silent MCP server.
     expect((await screen([], env)).out).toContain("npx -y peerlink-cli setup       set up peerlink on this computer (once)");
@@ -370,8 +370,8 @@ describe("terminal commands", () => {
     await own.dispose();
     const s = await cli(["status"], env);
     expect(s.code).toBe(0);
-    expect(s.out).toContain("peerlink: not connected.");
-    expect(s.out).toContain("Contacts: none yet.");
+    expect(s.out).toMatch(/peerlink {3}○ offline/);
+    expect(s.out).toContain("To connect with a person: peerlink invite");
     const i = await cli(["invite", "sara"], { ...env, PEERLINK_TEST_TTY: "1" });
     expect(i.code).toBe(1);
     expect(i.err).toContain("cannot be reached");

@@ -199,7 +199,7 @@ describe("two people, two sessions", () => {
     expect(bob.events.filter((x) => x.meta.from_code === carolCode || x.content.includes("secret plan"))).toHaveLength(0);
     // ... only one short line in the next peerlink tool result.
     const next = await bob.call("my_code");
-    expect(next.text).toContain("1 contact request is waiting. To see who, type: peerlink requests");
+    expect(next.text).toContain("1 contact request is waiting. To see who: peerlink requests");
     expect((await bob.call("my_code")).text).not.toContain("contact request");
     const reqs = (await bob.call("list_requests")).data.requests;
     expect(reqs).toEqual([expect.objectContaining({ from_code: carolCode, n: 1 })]);
