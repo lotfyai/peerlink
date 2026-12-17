@@ -187,8 +187,6 @@ describe("links between two sessions of one person", () => {
       const oldOne = await session(old, "old-one");
       await cmd(oldOne, `accept ${link}`);
       const st = (want: RegExp) => until(async () => String((await cmd(claude1, "status")).data.say), (t) => want.test(t));
-      await st(/You can send to: old\//i);
-      await cmd(oldOne, "unshare lotfy");
       await st(/Contacts: .*Old[\s\S]*You can send to: no sessions yet/);
       await cmd(claude1, "rename old to my-codex");
       expect((await cmd(claude1, "message my-codex: not for the old one")).data.status).toBe("delivered");

@@ -263,3 +263,16 @@ export async function nextBarNotice(home: string, want: RegExp | string = "accep
     await new Promise((r) => setTimeout(r, 30));
   }
 }
+
+/** Two contacts open one session each to the other ("peerlink share with ..."): an invite alone opens none. */
+export async function shareBoth(a: Peer, bName: string, b: Peer, aName: string): Promise<void> {
+  for (const [p, who] of [[a, bName], [b, aName]] as const) {
+    const end = Date.now() + 10_000;
+    for (;;) {
+      const r = await p.call("command", { args: `share with ${who}` });
+      if (/can now send to this session/.test(r.text) || /can now send to this session/.test(String(r.data?.say))) break;
+      if (Date.now() > end) throw new Error(`share with ${who}: ${r.text}`);
+      await new Promise((x) => setTimeout(x, 200));
+    }
+  }
+}

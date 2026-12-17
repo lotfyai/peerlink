@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, promises as fs, statSync } from "node:fs";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -60,6 +60,7 @@ beforeAll(async () => {
   omarApp = await session(omar, "omar-app");
   const inv = await cmd(aliApp, "add sara");
   await cmd(payments, `accept ${String(inv.data.link)}`);
+  await shareBoth(aliApp, "sara", payments, "ali");
   await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("You can send to: sara/payments"));
   const dir = projectOf(ali, "ali-app");
   await fs.writeFile(path.join(dir, "notes.md"), "# Release notes\nAll payment tests are green.\n");
@@ -193,6 +194,7 @@ describe("an expired file", () => {
     const sS = await session(s, "s-app");
     const inv = await cmd(aS, "add sara");
     await cmd(sS, `accept ${String(inv.data.link)}`);
+    await shareBoth(aS, "sara", sS, "ali");
     await until(() => cmd(aS, "status").then((r) => String(r.data.say)), (t) => t.includes("You can send to: sara/s-app"));
     await fs.writeFile(path.join(projectOf(a, "a-app"), "plan.txt"), "plan\n");
     await yes(aS, "file sara: plan.txt");

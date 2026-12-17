@@ -236,6 +236,8 @@ export interface OutgoingRecord {
   sent_at: number;
   /** Several recipients from one send share this id; each has its own record and timeline. */
   group?: string;
+  /** How many answers to this message came into a session that is not shared with that person. */
+  answers?: number;
   timeline?: TimelineEntry[];
   /** Files sent with this message, each with its own state. */
   files?: Array<{ id: string; name: string; size: number; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string }>;

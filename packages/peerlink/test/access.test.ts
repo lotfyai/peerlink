@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { CLI, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -86,17 +86,25 @@ afterAll(async () => {
 });
 
 describe("contacts vs session access", () => {
-  it("an invite shares only the two sessions where it was made and accepted; other sessions stay private and untouched", async () => {
+  it("an invite makes a contact and opens no session, on neither side; each side opens one session by itself; the others stay private", async () => {
     const inv = await cmd(aliApp, "add sara");
     const link = String(inv.data.link);
-    // The invite is about the person; the answer says which one session is shared.
     expect(inv.data.say.split("\n")).toEqual([
       "Send this line to Sara (it works once, for 24 hours):",
       `peerlink accept ${link}`,
-      expect.stringMatching(/^Sara can then send messages to this session \(".+"\)\. New to peerlink\? First run: npx -y peerlink-cli setup$/),
+      "New to peerlink? First run: npx -y peerlink-cli setup",
+      "Sara becomes your contact, and sees none of your sessions until you share one.",
     ]);
     const acc = await cmd(payments, `accept ${link}`);
-    expect(acc.data.say).toBe('Connected with Ali. To send Ali a message, type: peerlink message ali: <text>\nAli can send messages to this session ("payments") too.');
+    expect(acc.data.say).toBe('Connected with Ali. No session is shared yet.\nTo let Ali send to this session ("payments"), type: peerlink share with ali\nTo ask for one of Ali\'s sessions, type: peerlink ask ali for access');
+    await until(() => statusOf(aliApp), (s) => /Contacts: Sara/.test(s));
+    // Contacts, and nothing more: neither can send, and neither sees a session of the other.
+    for (const [p, who] of [[aliApp, "sara"], [payments, "ali"]] as const) {
+      expect((await cmd(p, `message ${who}: hello?`)).data.status).toBe("not_shared");
+      expect(await statusOf(p)).toMatch(/Who can send to this session: nobody yet[\s\S]*You can send to: no sessions yet/);
+    }
+    // Sara opens one session. That opens nothing of Ali's.
+    expect((await cmd(payments, "share with ali")).data.say).toContain('Ali can now send to this session ("payments")');
     await until(() => statusOf(aliApp), (s) => s.includes("You can send to: sara/payments"));
     // The plain words: a second "add" names the contact; "peerlink status" is the status.
     expect((await cmd(aliApp, "add sara")).data.say).toBe("Sara is already a contact. To send a message, type: peerlink message sara: <text>\nTo let Sara send to this session too, type in it: peerlink share with sara");
@@ -115,6 +123,9 @@ describe("contacts vs session access", () => {
     const back = await payments.reply(e.meta.msg_id, "yes, all green");
     expect(back.data.status, back.text).toBe("delivered");
     await aliApp.waitEvent((x) => x.content === "yes, all green");
+    // Ali wrote to Sara and shared nothing: Sara can answer that message, but she cannot start a new one.
+    expect(await statusOf(payments)).toContain("You can send to: no sessions yet");
+    expect((await cmd(payments, "message ali: a new topic")).data.status).toBe("not_shared");
     // The other sessions got nothing.
     expect(peerEvents(frontend)).toEqual([]);
     expect(peerEvents(private_)).toEqual([]);
@@ -178,14 +189,10 @@ describe("contacts vs session access", () => {
   }, 60_000);
 
   it("access requests: a notification only (never a session); allowed shares one session; denied says only denied", async () => {
-    // Omar becomes a contact from an invite made in Sara's private project, then Sara unshares it.
+    // Omar becomes a contact from an invite made in Sara's private project; the project stays private.
     const inv = await cmd(private_, "add omar");
     await cmd(omarApp, `accept ${String(inv.data.link)}`);
-    await until(() => statusOf(omarApp), (s) => s.includes("sara/secret-project"));
-    // Sara's side handles the acceptance too (it shares this session with Omar) before she unshares it.
-    await until(() => statusOf(private_), (s) => /Who can send to this session: .*Omar/.test(s));
-    await cmd(private_, "unshare omar");
-    await until(() => statusOf(omarApp), (s) => !s.includes("sara/secret-project"));
+    await until(() => statusOf(private_), (s) => /Contacts: .*Omar/.test(s));
     const none = await cmd(omarApp, "message sara: hello?");
     expect(none.data.status).toBe("not_shared");
     expect(none.data.say).toBe("Sara has not shared a session with you yet, so nothing was sent. To ask Sara for access, type: peerlink ask sara for access");
@@ -223,7 +230,6 @@ describe("a person with only a terminal", () => {
     const link = String((await cmd(omarApp, "invite nora")).data.link);
     expect(await cli("accept", link)).toContain("Connected with Omar");
     await until(() => statusOf(omarApp), (s) => /Contacts: .*Nora/.test(s));
-    await cmd(omarApp, "unshare nora");
     expect(await cli("status")).toContain("You can send to: no sessions yet");
     await cmd(omarApp, "share with nora");
     expect(await cli("status")).toContain("You can send to: omar/omar-app");

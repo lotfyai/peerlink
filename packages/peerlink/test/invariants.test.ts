@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import net from "node:net";
 import os from "node:os";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { barNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { barNotice, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 import { PeerApp, peerName } from "../src/app.ts";
 import { inboxFolder } from "../src/file-transfer.ts";
 import { decide, folderHoldsSecret, mentionsPersistent, mentionsSecret, persistentKind, isSecretPath, shellTouchesSecret } from "../../../plugin/hooks/guard.mjs";
@@ -67,6 +67,7 @@ beforeAll(async () => {
   saraApp = await session(sara, "payments");
   const inv = await cmd(aliApp, "add sara");
   await cmd(saraApp, `accept ${String(inv.data.link)}`);
+  await shareBoth(aliApp, "sara", saraApp, "ali");
   await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/payments"));
   fakeCodexLog = path.join(sara.home, "codex-calls.log");
 }, 120_000);
@@ -145,6 +146,7 @@ describe("rule 7: a yes counts only when the user types it in a new prompt", () 
     const omarApp = await session(omar, "o");
     const inv = await cmd(aliApp, "add omar");
     await cmd(omarApp, `accept ${String(inv.data.link)}`);
+    await shareBoth(aliApp, "omar", omarApp, "ali");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("omar/o"));
     await aliApp.userSays(); // the user types the message (after the "accepted" notice)
     const first = await cmd(aliApp, "message omar: hi");
@@ -361,6 +363,7 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
     await cmd(kimApp, `accept ${String(inv.data.link)}`);
     await barNotice(ali.home, "Kim accepted your invite");
     await aliApp.userSays();
+    await shareBoth(aliApp, "kim", kimApp, "ali");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (x) => x.includes("kim/k"));
     await aliApp.userSays();
     const q = await cmd(aliApp, "message kim: first hello");

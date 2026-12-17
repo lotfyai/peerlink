@@ -8,7 +8,7 @@ import { existsSync, promises as fs, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -60,6 +60,7 @@ describe("peer tasks, Claude Code receiver (one background subagent per task)", 
     await sara.p.signal({ event: "SessionStart", session_id: "sara-session", claude_pid: process.pid });
     const inv = await cmd(ali.p, "invite sara");
     expect((await cmd(sara.p, `accept ${String(inv.data.link)}`)).isError).toBe(false);
+    await shareBoth(ali.p, "sara", sara.p, "ali");
     await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
     // Sara lets Ali send tasks (her own turn).
     await sara.p.signal({ event: "UserPromptSubmit", user_typed: true });
@@ -126,6 +127,7 @@ describe("peer tasks, Claude Code receiver (one background subagent per task)", 
     await sara.p.signal({ event: "SessionStart", session_id: "sara-q", claude_pid: process.pid });
     const inv = await cmd(ali.p, "invite sara");
     await cmd(sara.p, `accept ${String(inv.data.link)}`);
+    await shareBoth(ali.p, "sara", sara.p, "ali");
     await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
     await sara.p.signal({ event: "UserPromptSubmit", user_typed: true });
     await cmd(sara.p, "tasks on ali");
@@ -156,6 +158,7 @@ describe("the sender in Claude Code: the task goes out on the fast path, and the
     const sara = await person("tw-sara", "Sara", "claude-code", { PEERLINK_DELIVERY: "monitor" });
     const inv = await cmd(ali.p, "invite sara");
     await cmd(sara.p, `accept ${String(inv.data.link)}`);
+    await shareBoth(ali.p, "sara", sara.p, "ali");
     await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
     // The first message to Sara asks once; after that a task goes at once.
     await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
@@ -187,6 +190,7 @@ describe("Claude Code cannot run a task in the background yet: it arrives as a n
     const sara = await person("tn-sara", "Sara", "claude-code", { PEERLINK_DELIVERY: "monitor" });
     const inv = await cmd(ali.p, "invite sara");
     await cmd(sara.p, `accept ${String(inv.data.link)}`);
+    await shareBoth(ali.p, "sara", sara.p, "ali");
     await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
     await sara.p.signal({ event: "UserPromptSubmit", user_typed: true });
     await cmd(sara.p, "tasks on ali");
@@ -218,6 +222,7 @@ describe("peer tasks, Codex receiver (the main thread does the task)", () => {
     await cx.p.signal({ event: "SessionStart", session_id: "thread-cx" });
     const inv = await cmd(ali.p, "invite sara");
     await cmd(cx.p, `accept ${String(inv.data.link)}`);
+    await shareBoth(ali.p, "sara", cx.p, "ali");
     await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /Codex Sara|sara\//i.test(s));
     await cx.p.signal({ event: "UserPromptSubmit", user_typed: true });
     await cmd(cx.p, "tasks on ali");

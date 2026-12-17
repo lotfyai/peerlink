@@ -1287,17 +1287,13 @@ export class PeerApp {
   /** Several sessions fit: the one in this folder, else the only one that is open, else the person chooses. */
   private async pickOwn(hits: Endpoint[], words: string): Promise<Endpoint | null> {
     if (hits.length < 2) return hits[0] ?? null;
-    const self = this.ownSession();
-    const dir = self ? (await endpointById(self))?.dir : undefined;
-    const here = hits.filter((e) => e.dir === dir);
-    if (here.length === 1) return here[0]!;
     const open: Endpoint[] = [];
     for (const e of hits) if (await findHelperFor(e.id)) open.push(e);
     if (open.length === 1) return open[0]!;
     const names = new Set(hits.map((e) => e.name));
     throw new UserError(
       names.size === hits.length
-        ? `You have ${hits.length} sessions that "${oneLine(words, 40)}" can mean. Nothing was sent. Type one of them: ${hits.slice(0, 8).map((e) => `peerlink message ${e.name}: <text>`).join(" or ")}`
+        ? `You have ${(open.length || hits.length)} ${open.length ? "open " : ""}sessions that "${oneLine(words, 40)}" can mean, so nothing was sent.\nType the one that you mean:\n${(open.length ? open : hits).slice(0, 8).map((e) => `  peerlink message ${e.name}: <text>`).join("\n")}`
         : `You have ${hits.length} sessions with the name "${hits[0]!.name}" (${hits.slice(0, 4).map((e) => e.dir).join(", ")}). Nothing was sent. Give one of them another name. Type in it: peerlink rename <new name>`,
     );
   }
@@ -1467,10 +1463,8 @@ export class PeerApp {
     const secret = randomBuf(16);
     const key = deriveKey(secret, "invite");
     const fp = this.identity.fingerprint();
-    // The session it was made in travels inside the sealed link: whoever accepts can send to it at once
-    // (no share notice to wait for, which a terminal command that ends at once would never see).
-    const here = isEndpointId(this.session) ? { endpoint: this.session, session_name: this.sessionLabel } : {};
-    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: this.identity.displayName, fp, code: this.identity.code, ...here })), key));
+    // Nothing about a session is in the link: a contact learns of one only when it is shared with them.
+    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: this.identity.displayName, fp, code: this.identity.code })), key));
     const wanted = inviteTokenFor(secret);
     const r = (await conn.request("create_invite", { payload, expires_in_hours: hours, token: wanted })) as { token: string; expires: number };
     const home = originOf(this.identity.relay!);
@@ -1593,23 +1587,12 @@ export class PeerApp {
     await this.storeContact({ name: savedName, code: r.code, relay, ...keys, verified: "invite", display_name: peerName(info.name, r.code) }, { linkChecked: true });
     await updateState((s) => {
       s.accepted_invites = [...(s.accepted_invites ?? []).filter((a) => a.h !== sha256hex(token)), { h: sha256hex(token), code: r.code }].slice(-50);
-      // The inviter's session (named inside the sealed link, so only the inviter could name it).
-      if (isEndpointId(info.endpoint)) {
-        addReachable(s, r.code, info.endpoint, cleanSessionName(String(info.session_name ?? "")) || "session");
-      }
     });
     if (originOf(this.identity.relay!) !== relay) await this.allowAtHome(r.code);
-    // The session where the link was accepted is shared with the inviter (and theirs with us).
-    let shared = false;
-    if (isEndpointId(this.session) && !this.openAccess) {
-      const nc = (await loadContacts()).find((x) => x.code === r.code);
-      if (nc) shared = (await this.shareWith([nc]).catch(() => [])).length > 0;
-    }
     const typed = shortName({ name: savedName });
     return {
-      say: shared
-        ? `Connected with ${savedName}. To send ${savedName} a message, type: peerlink message ${typed}: <text>\n${savedName} can send messages to this session ("${this.sessionLabel}") too.`
-        : `Connected with ${savedName}. To send ${savedName} a message, type: peerlink message ${typed}: <text>${this.openAccess ? "" : `\n${savedName} cannot send to you yet. Type in the session that you want to share: peerlink share with ${typed}`}`,
+      // A contact is trust between two people. It opens no session, on neither side.
+      say: `Connected with ${savedName}. No session is shared yet.\n${isEndpointId(this.session) ? `To let ${savedName} send to this session ("${this.sessionLabel}"), type: peerlink share with ${typed}` : `To let ${savedName} send to one of your sessions, type in that session: peerlink share with ${typed}`}\nTo ask for one of ${savedName}'s sessions, type: peerlink ask ${typed} for access`,
       connected: taken ? savedName : label({ name: savedName, code: r.code }),
       ...(taken
         ? { ask_user: `You already have a contact named "${wanted}" (${taken.code}). Ask the user for a different name for this new contact, then call rename_contact with contact_id ${r.code}.` }
@@ -1682,12 +1665,6 @@ export class PeerApp {
       return "Someone used your invite link, but the peerlink server address they gave is not valid, so peerlink did not connect them.";
     }
     await this.storeContact({ name, code: String(d.code), relay: theirRelay, ...keys, verified: "invite", display_name: peerName(info.name, String(d.code)) }, { linkChecked: true });
-    // The session the invite was made in is shared with the new contact (both sides acted in it).
-    let sharedHere = false;
-    if (inv.endpoint && !this.openAccess) {
-      const nc = (await loadContacts()).find((x) => x.code === String(d.code));
-      if (nc) sharedHere = (await this.shareWith([nc], inv.endpoint).catch((e) => (this.log(`invite share failed: ${(e as Error).message}`), []))).length > 0;
-    }
     const low = shortName({ name });
     // Another name than the one the invite was made for: maybe the link was forwarded to someone else.
     const self = peerName(info.name, "").replace(/\./g, "");
@@ -1695,7 +1672,7 @@ export class PeerApp {
     return taken
       ? `${label({ name, code: String(d.code) })} accepted your invite. You already have a contact named "${wanted}", so ask the user for a different name for this one (rename_contact).`
       : {
-          text: `${label({ name, code: String(d.code) })} accepted your invite${other}. To send ${name} a message, type: peerlink message ${low}: <text>${sharedHere ? `\n${name} can also send messages to the session where you made it. To stop that, type there: peerlink unshare ${low}` : ""}`,
+          text: `${label({ name, code: String(d.code) })} accepted your invite${other}. No session is shared yet.\nTo let ${name} send to this session, type: peerlink share with ${low}\nTo ask for one of ${name}'s sessions, type: peerlink ask ${low} for access`,
           // The notice belongs to the session where the invite was made.
           meta: (inv.endpoint ? { for_session: inv.endpoint } : {}) as Record<string, string>,
         };
@@ -2283,7 +2260,16 @@ export class PeerApp {
       // that is not shared with them).
       // Not for a message from before I stopped sharing this session with them.
       const since = Math.max(Date.now() - 24 * 3_600_000, ep?.unshared?.[c.code] ?? 0);
-      if ((st.outgoing ?? []).some((o) => o.id === plain.reply_to && o.to === c.code && o.from === this.session && o.sent_at > since)) return true;
+      // Only from the session that this message went to, and at most 20 answers to one message.
+      const back = typeof plain.from_session === "string" ? plain.from_session.split("~")[0] : null;
+      const mine = (st.outgoing ?? []).find((o) => o.id === plain.reply_to && o.to === c.code && o.from === this.session && o.sent_at > since);
+      if (mine && (mine.session ?? null)?.split("~")[0] === back && (mine.answers ?? 0) < 20) {
+        await updateState((s) => {
+          const o = (s.outgoing ?? []).find((x) => x.id === mine.id && x.to === c.code);
+          if (o) o.answers = (o.answers ?? 0) + 1;
+        });
+        return true;
+      }
     }
     return false;
   }
@@ -3070,7 +3056,7 @@ export class PeerApp {
     // A turn that handles a contact's or webhook's message: the other session sees who started it.
     const relayed = extra.relayed_from ?? (await this.relayedFrom());
     if (relayed) extra = { ...extra, relayed_from: relayed };
-    const guarded = this.guardedSendReason(text);
+    const guarded = this.guardedSendReason(text) ?? (relayed && !this.sharedWithSources(there) ? `this turn handles a message from ${relayed}, and "${link.name}" is not shared with them` : null);
     if (guarded) {
       const p = this.addPending(this.identity.code, text, link.to, { ...extra, session_name: link.name }, randomToken(48));
       return {
@@ -3084,6 +3070,17 @@ export class PeerApp {
       };
     }
     return this.deliverLocal(link, text, extra);
+  }
+
+  /** Is this session of mine shared with every outside sender of the current turn? (A webhook is never one.) */
+  private sharedWithSources(ep: Endpoint | null): boolean {
+    const outside = this.turn.sources.filter((s) => !(s.kind === "peer" && s.code === this.identity.code));
+    return outside.length > 0 && outside.every((s) => s.kind === "peer" && typeof s.code === "string" && ep?.shares.includes(s.code) === true);
+  }
+
+  /** This turn handles a message from somebody else: what I have (contacts, other sessions) is not for this turn. */
+  get outsideTurn(): boolean {
+    return this.turn.tainted && (!this.turn.sources.length || this.turn.sources.some((s) => !(s.kind === "peer" && s.code === this.identity.code)));
   }
 
   /**

@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { CLI, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 import { INSTRUCTIONS, instructionsFor } from "../src/server.ts";
 
 const run = promisify(execFile);
@@ -61,6 +61,7 @@ beforeAll(async () => {
   web = await session(sara, "web");
   const inv = await cmd(aliApp, "invite sara");
   expect((await cmd(payments, `accept ${String(inv.data.link)}`)).isError).toBe(false);
+  await shareBoth(aliApp, "sara", payments, "ali");
   await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/payments"));
 }, 120_000);
 

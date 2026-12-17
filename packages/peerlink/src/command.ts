@@ -542,12 +542,8 @@ async function invite(app: SessionApp, name: string): Promise<Record<string, unk
   // The one line to send: the whole accept command, so the other person pastes it as it is.
   const acceptLine = `peerlink accept ${String(inv.link)}`;
   const copied = await copyToClipboard(`Join me on peerlink:\n1. In a terminal: npx -y peerlink-cli setup\n2. In a terminal, or in a Claude Code or Codex session: ${acceptLine}`);
-  // The invite is about the person; what is shared is one session, the one where it was made.
-  const ep = await endpointById(app.session);
-  const low = typedName({ name: shown });
-  const after = ep ? `${shown} can then send messages to this session ("${ep.name}").` : `To get ${shown}'s messages, type in a session: peerlink share with ${low}`;
   return {
-    say: `Send this line to ${shown} (${copied ? "copied; " : ""}it works once, for 24 hours):\n${acceptLine}\n${after} New to peerlink? First run: npx -y peerlink-cli setup`,
+    say: `Send this line to ${shown} (${copied ? "copied; " : ""}it works once, for 24 hours):\n${acceptLine}\nNew to peerlink? First run: npx -y peerlink-cli setup\n${shown} becomes your contact, and sees none of your sessions until you share one.`,
     link: inv.link,
     ...(inv.note ? { note: inv.note } : {}),
   };
@@ -688,6 +684,8 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
         ? "You can send to: no sessions yet. To ask a contact, type: peerlink ask <name> for access"
         : "Contacts: none yet. To invite someone, type: peerlink invite <name>",
   );
+  // Somebody else's message started this turn: the answer must not be able to tell them what else I have.
+  if (app.outsideTurn) return { say: `${lines[0]}\nThis turn handles a message from another person, so peerlink does not show your contacts and sessions in it.` };
   const links = await app.otherSessions();
   if (links.length) lines.push(`Your other sessions: ${links.slice(0, 8).map((l) => (l.agent ? `${l.name} (${agentWord(l.agent)})` : l.name)).join(", ")}. To send one a message, type: peerlink message <name>: <text>`);
   if (app.session === "terminal")

@@ -773,20 +773,22 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(await invites()).toHaveLength(1);
     const acc = answer((await hook(sara, hookInput(line!, { session_id: "plain-2" }))).out);
     expect(acc.reason).toContain("Connected with Ali.");
-    expect(acc.reason).toContain("type: peerlink message ali: <text>");
-    expect(acc.reason).toContain('Ali can send messages to this session ("project") too');
-    expect((await endpoint(sara)).shares).toHaveLength(1);
-    // Sara writes from the session where peerlink is not loaded yet.
-    const sent = answer((await hook(sara, hookInput("peerlink message ali: hi from sara", { session_id: "plain-2" }))).out);
-    expect(sent.reason).toContain("Ali");
-    expect(sent.reason).not.toContain("has not shared");
-    // Ali's project loads peerlink: the message is there, and the answer reaches Sara's project session.
+    expect(acc.reason).toContain("No session is shared yet.");
+    expect([(await endpoint(sara)).shares, (await endpoint(ali)).shares]).toEqual([[], []]);
+    const early = answer((await hook(sara, hookInput("peerlink message ali: too early", { session_id: "plain-2" }))).out);
+    expect(early.reason).toContain("Ali has not shared a session with you yet, so nothing was sent.");
     const load = async (h: string) => {
       const p = await startPeer(h, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: project(h), PEERLINK_AGENT: "claude-code" });
       peers.push(p);
       return p;
     };
+    // Ali's project loads peerlink, and Ali opens it for Sara.
     const a = await load(ali);
+    const end = Date.now() + 10_000;
+    while (!/can now send/.test((await a.call("command", { args: "share with sara" })).text)) if (Date.now() > end) throw new Error("not shared");
+    // Sara writes from the session where peerlink is not loaded yet; the answer reaches that project's session.
+    const sent = answer((await hook(sara, hookInput("peerlink message ali: hi from sara", { session_id: "plain-2" }))).out);
+    expect(sent.reason).not.toContain("has not shared");
     const got = await a.waitEvent((x) => x.content === "hi from sara", 15_000);
     await a.signal({ event: "Stop" });
     await a.userSays();
