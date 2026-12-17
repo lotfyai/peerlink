@@ -125,7 +125,7 @@ async function version($, name) {
 async function load($) {
   if (home === null) {
     windows = (await $.env.get("OS")) === "Windows_NT";
-    home = (await $.env.get("PEERLINK_HOME")) || `${windows ? await $.env.get("USERPROFILE") : await $.env.get("HOME")}/.peerlink`;
+    home = (await $.env.get("PEERLINK_HOME")) || (windows ? `${await $.env.get("USERPROFILE")}\\.peerlink` : `${await $.env.get("HOME")}/.peerlink`);
   }
   const now = `${await version($, "contacts.json")}|${await version($, "state.json")}|${await version($, "endpoints.json")}`;
   if (names && now === stamp) return names;

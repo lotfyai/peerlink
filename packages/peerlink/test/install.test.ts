@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { envNumber, isHomeEntry, updateJson, withLock, writeFileAtomic } from "../src/fsutil.ts";
+import { envNumber, isHomeEntry, oneSpelling, updateJson, withLock, writeFileAtomic } from "../src/fsutil.ts";
 import { OsKeyStore } from "../src/keystore.ts";
 import {
   AGENT_CONFIG_SCRIPT,
@@ -235,6 +235,14 @@ describe("install.json", () => {
   it("parallel updates (agents connect at the same time) lose nothing", async () => {
     await Promise.all(["claude-code", "codex", "opencode", "gemini"].map((a) => updateRecord({ agents: [a] })));
     expect((await readRecord())?.agents.sort()).toEqual(["claude-code", "codex", "gemini", "opencode"]);
+  });
+});
+
+describe("the peerlink folder", () => {
+  it("Windows: each way to write it is one folder (the name of the keys in the password store is made from it); elsewhere it stays as typed", () => {
+    const want = "C:\\Users\\sara\\.peerlink";
+    for (const x of ["C:\\Users\\sara\\.peerlink", "C:\\Users\\sara/.peerlink", "C:/Users/sara/.peerlink", "c:\\Users\\sara\\.peerlink\\", "C:\\Users\\sara\\x\\..\\.peerlink"]) expect(oneSpelling(x, true), x).toBe(want);
+    expect(oneSpelling("/home/sara//.peerlink/", false)).toBe("/home/sara//.peerlink/");
   });
 });
 

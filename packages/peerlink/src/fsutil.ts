@@ -5,7 +5,17 @@ import path from "node:path";
 
 /** ~/.peerlink, or PEERLINK_HOME (useful for tests and for two identities on one machine). */
 export function peerlinkHome(): string {
-  return process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
+  return oneSpelling(process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink"));
+}
+
+/**
+ * Windows: "C:\\Users\\sara/.peerlink" and "c:\\Users\\sara\\.peerlink\\" are one folder, and the name of the keys in the password
+ * store is made from this text: it must always be the same. Elsewhere a full path stays as typed.
+ */
+export function oneSpelling(dir: string, windows = process.platform === "win32"): string {
+  if (!windows) return dir;
+  const full = path.win32.resolve(dir).replace(/(?<!:)\\+$/, "");
+  return /^[a-z]:/.test(full) ? full.charAt(0).toUpperCase() + full.slice(1) : full;
 }
 
 /**

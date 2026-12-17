@@ -4,6 +4,8 @@
 
 ## 0.3.0-rc.13
 
+- Windows: the first command in a Claude Code session finds your keys. Before, it answered that peerlink could not read the private keys.
+
 **Messages go without questions**
 
 - What you send goes out at once: the first message to a person too, also code, long text, files, and one message to several people whom you name. Before, each of these asked first.
