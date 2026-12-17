@@ -226,7 +226,7 @@ export async function runSetup(typed: string[]): Promise<void> {
       ["peerlink accept <link>", "use an invite link"],
       ["peerlink message", "choose a session from a list and write to it"],
     ]);
-    line(dim("Is a session open now? Start it again first."));
+    line(dim("Is a session open now? Type in it: /reload-plugins (if it does not know that, open it again)"));
     line();
   } else if (main.length) {
     // Without the prompt filter, peerlink cannot turn itself on in a project.

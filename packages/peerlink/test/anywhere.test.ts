@@ -690,14 +690,19 @@ describe("the runner (peerlink anywhere-hook)", () => {
     const dir = await tmpDir("load");
     const say = async (prompt: string, codex = false) =>
       answer((await hook(ali, hookInput(prompt, { cwd: dir, ...(codex ? { turn_id: "t-1" } : {}) }), codex ? ["--codex"] : [], codex ? { PEERLINK_TEST_CLAUDE_ARGS: "codex" } : {})).out).reason as string;
-    expect(await say("peerlink share with ali")).toBe("peerlink must load in this session first.\n1. Type: /reload-plugins\n2. Type again: peerlink share with ali");
-    expect(await say("peerlink tasks on sara", true)).toBe(
-      'peerlink must load in this session first.\n1. Start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".\n2. Type again: peerlink tasks on sara',
+    // Only what needs the running helper waits for the load.
+    expect(await say("peerlink get notes.md")).toBe("peerlink must load in this session first.\n1. Type: /reload-plugins\n2. Type again: peerlink get notes.md");
+    expect(await say("peerlink doctor", true)).toBe(
+      'peerlink must load in this session first.\n1. Start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".\n2. Type again: peerlink doctor',
     );
     // VS Code: /reload-plugins starts no helper in an open conversation there.
-    expect(answer((await hook(ali, hookInput("peerlink share with ali", { cwd: dir }), [], { CLAUDE_CODE_ENTRYPOINT: "claude-vscode" })).out).reason).toBe(
-      "peerlink must load in this session first.\n1. Open a new Claude Code conversation in this project.\n2. Type again: peerlink share with ali",
+    expect(answer((await hook(ali, hookInput("peerlink get notes.md", { cwd: dir }), [], { CLAUDE_CODE_ENTRYPOINT: "claude-vscode" })).out).reason).toBe(
+      "peerlink must load in this session first.\n1. Open a new Claude Code conversation in this project.\n2. Type again: peerlink get notes.md",
     );
+    // A command about this session is done at once, as this session: no second try.
+    expect(await say("peerlink share with nobodyhere")).toMatch(/^Nobodyhere is not a contact yet\./);
+    expect(await say("peerlink rename shop")).toMatch(/shop/);
+    expect(await say("peerlink status")).toContain('This session ("shop")');
     expect(await say("peerlink invite sara, omar")).toBe("One invite link is for one person. For each person, type: peerlink invite");
     expect(await say("peerlink message sara hi")).toBe("Type a name, then a colon, then the text: peerlink message <name>: <text>");
     expect(await say("peerlink")).toContain("peerlink invite  ");

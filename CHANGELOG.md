@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.3.0-rc.12
+
+- `peerlink share`, `peerlink mcp start`, `peerlink rename` and the other commands about a session work as the first command in it. Before, they asked to load peerlink and to type them again.
+- Setup: a Claude Code session that is open now gets peerlink with `/reload-plugins`. It does not need to be opened again.
+
 ## 0.3.0-rc.11
 
 - **peerlink works in coding sessions on Windows**, without WSL: the peerlink commands in Claude Code (in a terminal) and Codex, messages that wake a session, several windows, the bar and the guard. Before, only the terminal commands worked.

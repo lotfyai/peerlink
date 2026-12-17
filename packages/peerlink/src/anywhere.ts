@@ -382,7 +382,9 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
     : on === "bad-settings" ? `peerlink could not turn itself on in this project: ${codex ? ".codex/config.toml or .codex/hooks.json" : ".claude/settings.local.json"} cannot be read or changed. Check that it is yours and has no mistake, then type the command again.`
     : "peerlink could not turn itself on in this project. In a terminal, run: npx -y peerlink-cli setup";
   // An invite link works one time: in the home folder it stays good for the project folder.
-  if (form.kind === "load") return block(ready ? loadFirst(form.words, codex) : next);
+  // Commands about this session itself ("share with sara", "mcp start") are done now, as this session; peerlink loads after
+  // it. Only what needs the running helper (a file that waits there, its self-check) asks for the load first.
+  if (form.kind === "load" && (!ready || /^(?:doctor|get|read|send|file)\b/i.test(form.words))) return block(ready ? loadFirst(form.words, codex) : next);
   const text = form.kind === "help" ? ANYWHERE_HELP : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null } : null);
   // One next step, as the last line.
   return block(`${text.replace(`\n${inWindow(PLAIN_SESSION)}`, "")}\n${next}`);
