@@ -283,6 +283,8 @@ export function tasksOffLine(c: { name: string }): string {
 export type SendKind = "message" | "task";
 
 /** What the outgoing record of a sent message needs to know besides the envelope. */
+const LIST_KEEP_MS = process.env.VITEST ? 0 : 30_000;
+
 export interface SentInfo {
   /** Several recipients from one send share this id. */
   group?: string;
@@ -3062,12 +3064,27 @@ export class PeerApp {
     return out.length ? out : [{ status: "hidden" }];
   }
 
+  private keysAsked = new Map<string, number>();
+  private listed = new Map<string, { at: number; r: Promise<Array<Record<string, unknown>>> }>();
+  /** For the list of all contacts: good for 30 seconds (an agent often asks for the list several times in one turn). */
+  private stateForList(c: Contact): Promise<Array<Record<string, unknown>>> {
+    const had = this.listed.get(c.code);
+    if (had && Date.now() - had.at < LIST_KEEP_MS) return had.r;
+    const r = this.sessionsStatus(c);
+    this.listed.set(c.code, { at: Date.now(), r });
+    return r;
+  }
+
   async listContacts(): Promise<Array<Record<string, unknown>>> {
     const list = await loadContacts();
-    // Best effort: notice key changes at the relay (2 s max, in parallel).
-    await Promise.all(list.filter((c) => !c.blocked && !c.key_mismatch).map((c) => Promise.race([this.checkContactKeys(c), new Promise((r) => setTimeout(r, 2000))])));
+    // Best effort: notice key changes at the relay (2 s max, in parallel). Once a day for each contact: each question is a
+    // request to their mailbox, and a message with other keys shows a change at once.
+    const now = Date.now();
+    const due = list.filter((c) => !c.blocked && !c.key_mismatch && now - (this.keysAsked.get(c.code) ?? 0) > 24 * 3600_000);
+    for (const c of due) this.keysAsked.set(c.code, now);
+    await Promise.all(due.map((c) => Promise.race([this.checkContactKeys(c), new Promise((r) => setTimeout(r, 2000))])));
     const fresh = await loadContacts();
-    const live = new Map(await Promise.all(fresh.filter((c) => !c.blocked).map(async (c) => [c.code, await this.sessionsStatus(c)] as const)));
+    const live = new Map(await Promise.all(fresh.filter((c) => !c.blocked).map(async (c) => [c.code, await this.stateForList(c)] as const)));
     return fresh.map((c) => ({
       name: c.name,
       code: c.code,

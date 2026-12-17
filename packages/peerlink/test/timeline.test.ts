@@ -164,6 +164,7 @@ describe("message timeline", () => {
     const s = await me.p.send("Bob", "quick one");
     const e = await bob.p.waitEvent((x) => x.content === "quick one");
     await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
+    await quiet(300); // (a shorter turn sends no "started")
     await hook(bob.home, "Stop");
     await until(me.p, s.data.msg_id, "done");
     await hook(bob.home, "SessionEnd", { reason: "prompt_input_exit" });
@@ -203,6 +204,7 @@ describe("message timeline", () => {
     const s = await me.p.send("Bob", "first");
     const e = await bob.p.waitEvent((x) => x.content === "first");
     await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
+    await quiet(300);
     await hook(bob.home, "Notification", { notification_type: "permission_prompt" });
     await hook(bob.home, "Stop");
     const tl = await until(me.p, s.data.msg_id, "done");
