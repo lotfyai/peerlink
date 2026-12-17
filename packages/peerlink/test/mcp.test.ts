@@ -102,6 +102,8 @@ describe("start, connect, ask, answer, stop", () => {
     expect(await typed(shop, "mcp")).toContain(`The page shows ${a!.numbers[0]}`);
     const other = [...Array(90).keys()].map((n) => n + 10).find((n) => !a!.numbers.includes(n))!;
     expect(await typed(shop, `mcp ${other}`)).toContain("is not a number of the page");
+    // The same number again while a page waits is an answer, not a second Enter: a new page can show a number that was typed a moment ago.
+    expect(await typed(shop, `mcp ${other}`)).toMatch(/^\d+ is not a number of the page/);
     expect(await typed(shop, `mcp ${a!.numbers.find((n) => n !== page.number)}`)).toContain("was not connected");
     expect(await app.finish(page.next)).toBe(false);
     expect(Object.values((await file()).doors)[0].apps).toEqual({});

@@ -168,6 +168,12 @@ async function stopAll(app: SessionApp): Promise<Record<string, unknown>> {
   return { say: `The MCP of ${open.length === 1 ? "1 session is" : `${open.length} sessions is`} closed. No chat app can reach a session of yours now.` };
 }
 
+/** Does a page of a chat app wait for an answer now? Then the same number again is an answer to a new page, not a second Enter. */
+export async function pageWaits(session: string): Promise<boolean> {
+  const d = await mcpDoorOf(session);
+  return !!d && openAsks(d).length > 0;
+}
+
 /** The number on the chat app's page, typed by the person; null: none of them. The agent can never answer this. */
 async function answerAsk(app: SessionApp, number: number | null, typed: boolean): Promise<Record<string, unknown>> {
   if (!typed || !app.seesPrompts()) throw new UserError("Only the user can answer this, and you cannot do it for them. Ask the user to type in this session: peerlink mcp <the number on the page of the chat app>. Nothing was done.");
