@@ -4133,7 +4133,7 @@ export class PeerApp {
         to: label(c),
         msg_id: x.id,
         say: answer(waits(`Your ${extra.task ? "task" : "message"} to ${c.name} waits on this computer`), {
-          notes: ["peerlink is not connected now. It goes out by itself when the connection is back, in the next 24 hours, while a session with peerlink is open.", "Do not send it again."],
+          notes: ["There is no connection now. When it is back, it goes out by itself.", "That works for 24 hours, while a session is open. Do not send it again."],
         }),
       };
     };

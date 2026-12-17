@@ -57,7 +57,7 @@ it("a message typed while the connection is down waits, and arrives one time whe
   up = false;
   for (const s of sockets) s.destroy();
   const r = await a!.call("command", { args: "message ben: typed in the train" });
-  expect(String(r.data.say ?? r.text)).toContain("waits on this computer. It goes out by itself when the connection is back");
+  expect(String(r.data.say ?? r.text)).toContain("waits on this computer\n\n  There is no connection now. When it is back, it goes out by itself.");
   expect(b!.events.filter((e) => e.content.includes("typed in the train"))).toHaveLength(0);
   up = true;
   await b!.waitEvent((e) => e.content.includes("typed in the train"), 60_000);

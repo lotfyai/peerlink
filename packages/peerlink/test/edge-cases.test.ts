@@ -491,11 +491,11 @@ describe("a message while there is no connection", () => {
     const a = await ready("one", sara);
     online = false;
     expect(await say(a, "message sara: the first words")).toBe(
-      "peerlink is not connected now, so your message to Sara waits on this computer. It goes out by itself when the connection is back (within 24 hours, while a session with peerlink is open). Do not send it again.",
+      "○ Your message to Sara waits on this computer\n\n  There is no connection now. When it is back, it goes out by itself.\n  That works for 24 hours, while a session is open. Do not send it again.",
     );
     expect(await say(a, "message sara: the second words")).toContain("waits on this computer");
     await a.sendsSaved();
-    expect(await say(a, "status")).toContain("Waits on this computer until you are connected.");
+    expect(await say(a, "status")).toMatch(/Not read yet: +sara[^\n]*: waits on this computer until you are connected/);
     const kept = (await loadState()).waiting_out!;
     expect(kept).toHaveLength(2);
     expect(await fs.readFile(path.join(home, "state.json"), "utf8")).not.toContain("words");

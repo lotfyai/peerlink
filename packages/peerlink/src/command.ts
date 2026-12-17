@@ -721,7 +721,7 @@ async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>>
 }
 
 /** Sent, and not there: what the person waits for, or must send again. */
-const NOT_THERE = new Set(["waiting_open", "queued", "closed", "lost", "refused", "expired", "waiting_approval"]);
+const NOT_THERE = new Set(["waiting_connection", "waiting_open", "queued", "closed", "lost", "refused", "expired", "waiting_approval"]);
 
 async function statusReport(app: SessionApp, all: boolean): Promise<Record<string, unknown>> {
   await app.sendsSaved();
