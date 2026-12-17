@@ -311,7 +311,7 @@ describe("the OpenCode plugin with a fake OpenCode", () => {
     await fs.mkdir(path.join(home, "run"), { recursive: true });
     await fs.mkdir(dir, { recursive: true });
     process.env.PEERLINK_HOME = home;
-    const sock = path.join(os.tmpdir(), `ploc-${process.pid}.sock`); // short: socket paths have a limit
+    const sock = process.platform === "win32" ? `\\\\.\\pipe\\ploc-${process.pid}` : path.join(os.tmpdir(), `ploc-${process.pid}.sock`); // short: socket paths have a limit
     await fs.rm(sock, { force: true });
     const got: Array<Record<string, unknown>> = [];
     let plugin: net.Socket | null = null;
