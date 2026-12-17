@@ -14,6 +14,9 @@ Security (from an independent review)
 
 Other changes
 
+- Older agents: Claude Code 2.1.129 and newer (before: 2.1.348), and Codex 0.150.0 and newer (before: 0.178.0). Without the newest Claude Code, the list over the input box and "/pe" are missing; the numbered lists work in every version.
+- An agent that is too old or missing does not stop the setup of the others: setup connects the good ones and says what to run for the rest.
+- A message that names a file as `@path` cannot make an older Claude Code read that file.
 - In the terminal, `peerlink message` asks for the person (a number) and then for the text. A text typed there can have every sign; on the command line, a shell takes `i'm` as an open quote and waits.
 - Claude Code with the channel flag: a message that arrives while waiting messages go in is shown at once. Before, it could wait for the next event.
 

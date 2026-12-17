@@ -162,17 +162,17 @@ describe("setup options and agents", () => {
     expect((await identity(env)).display_name).toBe("Sara");
   }, 60_000);
 
-  it("a too old agent next to a good one is named; a list with a missing agent names each problem and the command for the good one", async () => {
+  it("a too old agent next to a good one is named; a list with a missing agent names each problem and connects the good one", async () => {
     const env = envFor("mix", { PEERLINK_CODEX_BIN: codex });
     const r = await cli(["setup"], { ...env, FAKE_CLAUDE_VERSION: "2.0.1" });
     expect(r.code).toBe(0);
     expect(r.out).toContain("Ready. In any Codex session");
     expect(r.out).toContain(`Claude Code 2.0.1 is too old for peerlink (it needs ${MIN_CLAUDE} or newer). Run: claude update. Then run setup again.\n`);
     const two = await cli(["setup", "--agent", "codex,opencode,gemini"], env);
-    expect(two.code).toBe(1);
+    expect(two.code, two.out).toBe(0);
+    expect(two.out).toContain("Ready. In any Codex session");
     expect(two.out).toContain("OpenCode is not installed.");
     expect(two.out).toContain("Gemini CLI is not installed.");
-    expect(two.out).toContain("To connect only Codex, run: npx -y peerlink-cli setup --agent codex\n");
   }, 60_000);
 
   it("a second setup keeps the server, and --name changes the name", async () => {

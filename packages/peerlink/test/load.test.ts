@@ -39,7 +39,7 @@ afterAll(async () => {
 describe("the guard's first step is plain shell", () => {
   it("hooks.json runs guard.sh; with no taint file a tool call is allowed with no Node process; with one the full guard decides", async () => {
     const hooks = JSON.parse(readFileSync(path.join(HOOKS, "hooks.json"), "utf8"));
-    expect(hooks.hooks.PreToolUse[0].hooks[0]).toMatchObject({ command: "sh", args: ["${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh"], onFailure: "block" });
+    expect(hooks.hooks.PreToolUse[0].hooks[0]).toMatchObject({ command: expect.stringMatching(/^sh "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/guard\.sh" \|\| exit 2$/), onFailure: "block" });
     const home = path.join(tmp, "g", ".peerlink");
     await fs.mkdir(path.join(home, "run"), { recursive: true });
     const read = JSON.stringify({ session_id: "s1", tool_name: "Read", tool_input: { file_path: path.join(os.homedir(), ".ssh", "id_rsa") }, cwd: tmp });

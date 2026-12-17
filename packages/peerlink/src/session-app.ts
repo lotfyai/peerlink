@@ -964,13 +964,17 @@ export class SessionApp extends PeerApp {
     // message or one with files ends with "…" and is read with read_held.
     if (meta.kind !== "peer" || typeof content !== "string" || !content.trim()) return base;
     const text = neutralize(content).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").replace(/"/g, "'").trim();
-    return `${base}: "${text.length > 200 || n > 0 ? `${text.slice(0, 199)}…` : text}"`;
+    const line = `${base}: "${text.length > 200 || n > 0 ? `${text.slice(0, 199)}…` : text}"`;
+    // Older Claude Code reads a file that an event names as "@path", with no tool call and so with no guard.
+    return line.replace(AT_FILE, "$1@\u2060");
   }
 
   /** The line shows the whole message: nothing more to read with read_held. */
   private static wholeInLine(meta: Record<string, string>, content?: string): boolean {
     // (A task's line has no text: the session reads the task with read_held.)
     if (meta.kind !== "peer" || meta.task === "true" || typeof content !== "string" || !content.trim() || Number(meta.files ?? 0) > 0) return false;
+    // Changed for the line (see AT_FILE): the agent reads the exact text.
+    if (new RegExp(AT_FILE.source).test(content)) return false;
     return neutralize(content).replace(/\s+/g, " ").trim().length <= 200;
   }
 
@@ -2378,6 +2382,9 @@ export function hooksOff(dir = projectDir()): boolean {
   }
   return false;
 }
+
+/** "@path" as Claude Code finds it in a prompt: at the start, or after a space, a quote or a bracket. (Not an email address.) */
+const AT_FILE = /(^|[\s"'`([{<,;:])@(?=\S)/g;
 
 /** The command line of the Claude Code process among the ancestors, or null. */
 async function claudeArgs(ancestors: number[], found?: (pid: number) => void): Promise<string | null> {

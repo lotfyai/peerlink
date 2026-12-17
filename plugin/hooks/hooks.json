@@ -6,11 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs",
-              "SessionStart"
-            ],
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs\" SessionStart",
             "timeout": 5
           }
         ]
@@ -21,11 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs",
-              "UserPromptSubmit"
-            ],
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs\" UserPromptSubmit",
             "timeout": 25
           }
         ]
@@ -37,10 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh"
-            ],
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\" || exit 2",
             "timeout": 5,
             "onFailure": "block"
           }
@@ -52,11 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs",
-              "Stop"
-            ],
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs\" Stop",
             "timeout": 5
           }
         ]
@@ -68,11 +53,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs",
-              "Notification"
-            ],
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs\" Notification",
             "timeout": 5,
             "async": true
           }
@@ -84,11 +65,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs",
-              "SessionEnd"
-            ],
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs\" SessionEnd",
             "timeout": 1
           }
         ]
@@ -99,11 +76,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs",
-              "SubagentStop"
-            ],
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs\" SubagentStop",
             "timeout": 5
           }
         ]
@@ -114,11 +87,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs",
-              "SubagentStart"
-            ],
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs\" SubagentStart",
             "timeout": 5
           }
         ]

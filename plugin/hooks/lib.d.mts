@@ -35,3 +35,5 @@ export const PREFIXED_COMMAND: RegExp;
 export function clearLines(say: string): string;
 /** A line (after the word peerlink) with a mail address or a mail code: never for the model. */
 export const PRIVATE_LINE: RegExp;
+/** The Claude Code process above pid, for a version that does not give CLAUDE_PID to its hooks. */
+export function claudeAmongParents(pid?: number, info?: (pid: number) => { ppid: number; args: string }): number | null;

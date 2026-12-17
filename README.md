@@ -21,7 +21,7 @@ Messages are end-to-end encrypted and **pushed** into the running session over o
 
 ## Quick start (under 2 minutes)
 
-You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands work), Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (signed in with a claude.ai account or a Console API key), Codex 0.178+, OpenCode 2.5.1+, or Gemini CLI 0.73+.
+You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands work), Node.js 20 or newer and a coding agent: Claude Code 2.1.129 or newer (signed in with a claude.ai account or a Console API key), Codex 0.150+, OpenCode 2.5.1+, or Gemini CLI 0.73+.
 
 1. Set up (once):
 
@@ -206,7 +206,7 @@ peerlink works with more than Claude Code. Each agent gets one of three tiers:
 | 2 | Gemini CLI | A message arrives with your next prompt (or after a tool call of a running turn): Gemini CLI has no way to add a message to an idle session. The guard blocks instead of asking. |
 | 3 | Any other MCP client | Send messages, manage contacts, and read new messages on request (`read_held`). Nothing wakes the session. |
 
-**Codex** (0.178.0 or newer):
+**Codex** (0.150.0 or newer):
 
 ```bash
 npx -y peerlink-cli setup

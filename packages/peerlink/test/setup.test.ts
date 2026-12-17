@@ -110,9 +110,9 @@ describe("one-command setup (Claude Code)", () => {
     const q = `'${env.PEERLINK_HOME}'`;
     expect(manifest.experimental.monitors).toEqual([{ name: "peerlink", command: `/usr/bin/env PEERLINK_HOME=${q} sh "\${CLAUDE_PLUGIN_ROOT}/hooks/monitor.sh"`, description: "peerlink inbox" }]);
     const hooks = await fs.readFile(path.join(app, "claude-plugin", "hooks", "hooks.json"), "utf8");
-    expect(hooks).not.toContain('"command": "node"');
-    for (const list of Object.values(JSON.parse(hooks).hooks) as Array<Array<{ hooks: Array<{ command: string; args: string[] }> }>>)
-      for (const h of list[0]!.hooks) expect([h.command, h.args[0]]).toEqual(["/usr/bin/env", `PEERLINK_HOME=${env.PEERLINK_HOME}`]);
+    expect(hooks).not.toMatch(/"command": "(?:PEERLINK_HOME=\S+ )?node /);
+    for (const list of Object.values(JSON.parse(hooks).hooks) as Array<Array<{ hooks: Array<{ command: string; args?: string[] }> }>>)
+      for (const h of list[0]!.hooks) expect([h.command.startsWith(`PEERLINK_HOME=${q} `), h.args]).toEqual([true, undefined]);
     expect(await fs.readFile(path.join(env.PEERLINK_HOME, "bin", "peerlink-hook"), "utf8")).toContain(`export PEERLINK_HOME=${q}\n`);
     expect(JSON.parse(await fs.readFile(path.join(app, "claude-settings.json"), "utf8")).permissions.allow).toContain("mcp__plugin_peerlink_peerlink__command");
     // The launcher: the peerlink command line only (Claude Code starts as usual); no development flag.

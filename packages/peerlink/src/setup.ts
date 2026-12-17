@@ -58,10 +58,11 @@ import { installCompletions, removeCompletions } from "./completion-install.ts";
 export const VERSION = "0.3.0-rc.9";
 const PKG_NAME = "peerlink-cli";
 /**
- * Oldest Claude Code with everything peerlink relies on: plugin monitors (they wake an idle session),
- * bare skill commands (/peerlink), CLAUDE_PID for hooks. Tested on 2.1.348.
+ * The oldest Claude Code that was tried with everything: typed commands, a message that wakes an idle session (plugin
+ * monitors), and the guard. What newer versions add is used when it is there: the process id for hooks (CLAUDE_PID), the
+ * block after a failed hook (2.1.295), and hooks modules (the list over the input box, "/pe", the clean answer).
  */
-export const MIN_CLAUDE = "2.1.348";
+export const MIN_CLAUDE = "2.1.129";
 /** Advanced mode only (channels): the plugin marketplace, pinned to this version's release tag. */
 export const DEFAULT_MARKETPLACE = `lotfyai/peerlink#v${VERSION}`;
 /** The public peerlink server. `--relay` or PEERLINK_RELAY picks another one; PEERLINK_DEFAULT_RELAY="" means none. */
@@ -70,8 +71,11 @@ export const PLUGIN_ID = "peerlink@peerlink";
 /** The OpenCode and Gemini CLI versions the adapters were tested with (scripts/e2e). */
 export const MIN_OPENCODE = "2.5.1";
 export const MIN_GEMINI = "0.73.0";
-/** Codex: `codex queue` wakes an idle session, hooks, profiles (tested on 0.178.0). */
-export const MIN_CODEX = "0.178.0";
+/**
+ * Codex: `codex queue` (an idle conversation takes a queued message within 10 seconds), and all hooks that peerlink uses.
+ * Tested on 0.178.0; for 0.150.0 read in its source (ext/queue, hooks/events).
+ */
+export const MIN_CODEX = "0.150.0";
 
 export type SetupAgent = "claude-code" | "opencode" | "gemini" | "codex";
 
@@ -287,6 +291,8 @@ interface SetupOptions {
   compact?: Step;
   anywhere?: boolean;
   versions?: Versions;
+  /** Agents that setup could not connect: what is wrong and what to run. */
+  left?: string[];
 }
 
 export async function setup(opts: SetupOptions): Promise<SetupResult> {
@@ -314,9 +320,10 @@ export async function setup(opts: SetupOptions): Promise<SetupResult> {
       else good.push(a);
     }
     if (problems.length === 1 && !good.length) throw new SetupError(problems[0]!.message, problems[0]!.fix);
-    if (problems.length)
-      throw new SetupError(problems.map((p) => `${p.message} ${p.fix}`).join(" "), good.length ? `To connect only ${good.map((a) => AGENT_NAMES[a]).join(" and ")}, run: ${AGAIN} --agent ${good.map((a) => AGENT_WORD[a]).join(",")}` : `Then run: ${AGAIN}`);
-    const agents: SetupAgent[] = [...opts.agents, ...again.filter((a, i) => againVersions[i] && compareVersions(againVersions[i]!, AGENT_MIN[a]) >= 0)];
+    if (problems.length && !good.length) throw new SetupError(problems.map((p) => `${p.message} ${p.fix}`).join(" "), `Then run: ${AGAIN}`);
+    // One agent that cannot be connected never stops the others: its fix is shown at the end.
+    opts = { ...opts, agents: good, left: problems.map((p) => `${p.message} ${p.fix}`) };
+    const agents: SetupAgent[] = [...good, ...again.filter((a, i) => againVersions[i] && compareVersions(againVersions[i]!, AGENT_MIN[a]) >= 0)];
     // One setup at a time (6 s: the lock of a setup that was stopped is free after 5 s).
     return await withLock("setup", () => connectAll(opts, before, agents), { waitMs: 6000, busy: "another peerlink setup is running on this computer. Wait until it ends" });
   } catch (e) {
@@ -330,7 +337,7 @@ export async function setup(opts: SetupOptions): Promise<SetupResult> {
 
 /** Steps 2 to 7 of setup: keys, sign-up, the app copy, the agents, the command. */
 async function connectAll(opts: SetupOptions, before: InstallRecord | null, agents: SetupAgent[]): Promise<SetupResult> {
-  const warnings: string[] = [];
+  const warnings: string[] = [...(opts.left ?? [])];
   const notes: string[] = [];
   // 2. Keys. The server of an earlier setup stays, unless --relay names another one.
   const saved = await readJson<{ relay?: unknown }>(identityPath()).catch(() => null);

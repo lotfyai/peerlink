@@ -446,6 +446,21 @@ async function copyDependency(name: string, from: string, toNodeModules: string)
 }
 
 /**
+ * One hook of the Claude Code plugin, with this Node.js (and the peerlink folder, when it is another one). macOS and
+ * Linux: one shell line, never `args`. A Claude Code before 2.1.139 does not know `args`: it would start `sh` with the
+ * hook's input, which holds other people's text, as the script. Windows has no sh: there Node starts directly.
+ */
+export function setHookCommand(h: { command: string; args?: string[] }, node: string, home?: string): void {
+  if (process.platform === "win32") {
+    const m = /^(?:node|sh) "([^"]+)"(?: (\w+))?/.exec(h.command);
+    if (m) [h.command, h.args] = [node, [m[1]!.replace(/guard\.sh$/, "guard.mjs"), ...(m[2] ? [m[2]] : [])]];
+    return;
+  }
+  h.command = h.command.replace(/^node /, () => `${shq(node)} `);
+  if (home) h.command = `PEERLINK_HOME=${shq(home)} ${h.command}`;
+}
+
+/**
  * Copy this package into ~/.peerlink/app/<version>/ and write the files that need absolute paths:
  * the Claude Code plugin's MCP server, hooks and monitor (this Node.js), and the session settings.
  */
@@ -472,11 +487,7 @@ export async function installApp(version: string): Promise<string> {
     // Hooks and the monitor run with this Node.js, not whatever `node` a session's PATH has.
     const hooksFile = path.join(plugin, "hooks", "hooks.json");
     const hooks = JSON.parse(await fs.readFile(hooksFile, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string; args?: string[] }> }>> };
-    for (const list of Object.values(hooks.hooks)) for (const m of list) for (const h of m.hooks) if (h.command === "node") h.command = node;
-    // Windows has no sh: there the guard runs in Node from its first step (a failing hook blocks every tool).
-    if (process.platform === "win32")
-      for (const m of hooks.hooks.PreToolUse ?? []) for (const h of m.hooks) if (h.command === "sh") [h.command, h.args] = [node, (h.args ?? []).map((a) => a.replace(/guard\.sh$/, "guard.mjs"))];
-    if (home) for (const list of Object.values(hooks.hooks)) for (const m of list) for (const h of m.hooks) [h.command, h.args] = ["/usr/bin/env", [`PEERLINK_HOME=${home}`, h.command, ...(h.args ?? [])]];
+    for (const list of Object.values(hooks.hooks)) for (const m of list) for (const h of m.hooks) setHookCommand(h, node, home);
     await fs.writeFile(hooksFile, `${JSON.stringify(hooks, null, 2)}\n`);
     const manifestFile = path.join(plugin, ".claude-plugin", "plugin.json");
     const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as { version?: string; experimental?: { monitors?: Array<{ command: string }> } };

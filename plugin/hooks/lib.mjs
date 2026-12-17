@@ -34,6 +34,24 @@ export function codexAmongParents(ps, pid) {
   return null;
 }
 
+const CLAUDE_PROCESS = /(^|\/)claude(\s|$)|\/claude\/versions\/|[\/@]claude-code[\/@]|@anthropic-ai\//;
+const SHELL = /^-?(?:\S*\/)?(?:ba|z|da|k|fi)?sh(\s|$)/;
+/** The Claude Code process above `pid` (its shells have peerlink's own paths in their command line: never one of them). */
+export function claudeAmongParents(pid = process.ppid, info = processInfo) {
+  if (process.platform === "win32") return null;
+  try {
+    for (let i = 0, at = pid; i < 8 && at > 1; i++) {
+      const p = info(at);
+      if (!SHELL.test(p.args) && CLAUDE_PROCESS.test(p.args)) return at;
+      at = p.ppid;
+    }
+  } catch {
+    /* the process is gone, or there is no ps */
+  }
+  return null;
+}
+
+let claudeFound;
 let codexPid;
 /**
  * The coding agent's process: Claude Code's CLAUDE_PID, or the Codex process above this hook (found
@@ -45,7 +63,10 @@ export const claudePid = () => {
   // terminal Codex runs in (it names that Claude Code process, not this Codex session).
   if (!isCodexHook()) {
     const n = Number(process.env.CLAUDE_PID);
-    return Number.isInteger(n) && n > 1 ? n : null;
+    if (Number.isInteger(n) && n > 1) return n;
+    // An older Claude Code does not give its process id: it is the nearest one above this hook.
+    if (claudeFound === undefined) claudeFound = claudeAmongParents();
+    return claudeFound;
   }
   if (codexPid === undefined) {
     let found = null;

@@ -51,6 +51,16 @@ esac
 case " $* " in
   *" --codex "*) ;;
   *)
+    # An older Claude Code does not give its process id: it is the first process above this script that is no shell.
+    if [ -z "$CLAUDE_PID" ]; then
+      CLAUDE_PID=$PPID
+      for _ in 1 2 3 4 5; do
+        case $(ps -o comm= -p "$CLAUDE_PID" 2>/dev/null) in
+          *sh) CLAUDE_PID=$(ps -o ppid= -p "$CLAUDE_PID" 2>/dev/null | tr -d ' ') ;;
+          *) break ;;
+        esac
+      done
+    fi
     if [ -n "$CLAUDE_PID" ]; then
       for f in $(grep -lsE "[[,]$CLAUDE_PID[],]" "$home"/run/h-*.json 2>/dev/null | tr ' ' '?'); do
         # A helper that was killed leaves its file: only a living one counts.
