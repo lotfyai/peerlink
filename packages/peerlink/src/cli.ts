@@ -35,8 +35,8 @@ Start:
 In any Claude Code or Codex session, type (the first time in a project, peerlink turns itself on there):
   peerlink invite sara         invite Sara (you get a link to send her)
   peerlink accept <link>       accept an invite link
-  message sara: <text>         send Sara a message
-  share with sara              let Sara send to this session (unshare sara: stop)
+  peerlink message sara: <text>   send Sara a message
+  peerlink share with sara     let Sara send to this session (peerlink unshare sara: stop)
   peerlink status              this session and your last messages
 
 OpenCode and Gemini CLI, for now:
@@ -55,7 +55,7 @@ In the terminal:
 
 Advanced:
   peerlink setup --agent claude-code,opencode,gemini [--relay <url>] [--name <you>] [--level ask|trusted|auto]
-  peerlink setup --anywhere    also catch "peerlink invite/accept/message/status" in every Claude Code and Codex session
+  peerlink setup --no-anywhere   do not add the peerlink commands to every Claude Code and Codex session
   peerlink serve               the MCP server (your coding agent starts it)
   peerlink status-line         one line about your last message (for Claude Code's statusLine)
 `);
@@ -243,7 +243,7 @@ async function statusLine(): Promise<void> {
 function needsPerson(what: string): boolean {
   const tty = (process.stdin.isTTY && process.stdout.isTTY) || (process.env.VITEST !== undefined && process.env.PEERLINK_TEST_TTY === "1");
   if (tty) return false;
-  process.stderr.write(`peerlink: "${what}" changes who can reach you or sends something, so a person must type it: run it in your own terminal, or type it in a Claude Code or Codex session.\n`);
+  process.stderr.write(`peerlink: "${what}" changes who can reach you or sends something, so a person must type it: run it in your own terminal. In a Claude Code session that was open before setup, first type /reload-plugins.\n`);
   process.exitCode = 2;
   return true;
 }

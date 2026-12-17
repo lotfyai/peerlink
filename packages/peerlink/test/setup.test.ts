@@ -94,7 +94,7 @@ describe("one-command setup (Claude Code)", () => {
     const env = envFor("u1", { CLAUDE_CONFIG_DIR: path.join(tmp, "u1", "claude-config") });
     await fs.mkdir(path.join(tmp, "u1"), { recursive: true });
     const r = await cli(["setup", "--relay", relay.url, "--name", "Mo"], env);
-    expect(r.out).toBe("Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, run setup again with --anywhere.\n");
+    expect(r.out).toBe("Ready. In any Claude Code session, type: peerlink invite <name> to invite someone, or peerlink accept <link> if you got an invite link. The first time in a project, peerlink turns itself on there.\n");
     expect(r.code).toBe(0);
     const id = JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "identity.json"), "utf8"));
     expect(id.display_name).toBe("Mo");
@@ -123,7 +123,7 @@ describe("one-command setup (Claude Code)", () => {
     await expect(fs.stat(env.PEERLINK_CLAUDE_SETTINGS)).rejects.toThrow();
     // Again: same identity, same line. A deleted launcher comes back.
     await fs.rm(path.join(env.PEERLINK_BIN_DIR, "peerlink"));
-    expect((await cli(["setup", "--relay", relay.url], env)).out).toBe("Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, run setup again with --anywhere.\n");
+    expect((await cli(["setup", "--relay", relay.url], env)).out).toBe("Ready. In any Claude Code session, type: peerlink invite <name> to invite someone, or peerlink accept <link> if you got an invite link. The first time in a project, peerlink turns itself on there.\n");
     expect(JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "identity.json"), "utf8")).code).toBe(id.code);
     const d = await cli(["doctor"], env);
     expect(d.out).toContain("ok    The peerlink command\n");
@@ -282,9 +282,10 @@ describe("setup for Codex", () => {
     const prof = path.join(codexHome, "peerlink.config.toml");
     await fs.writeFile(prof, `${CODEX_PROFILE_HEADER} Only sessions started with "peerlink codex" load it.\n[mcp_servers.peerlink]\n`);
     const r = await cli(["setup", "--agent", "codex", "--relay", relay.url, "--name", "Cody"], env);
-    expect(r.out).toBe("Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, run setup again with --anywhere.\n");
+    expect(r.out).toBe("Ready. In any Codex session, type: peerlink invite <name> to invite someone, or peerlink accept <link> if you got an invite link. The first time in a project, peerlink turns itself on there.\nCodex asks you to trust peerlink at its next start, and in each project where peerlink turns on: choose \"Trust all and continue\".\n");
     expect(existsSync(prof)).toBe(false);
-    expect(await fs.readdir(codexHome)).toEqual([]);
+    // Only peerlink's prompt filter (Codex's own hooks.json), added in setup's main step.
+    expect((await fs.readdir(codexHome)).sort()).toEqual(["hooks.json", "skills"]);
     // The shim (a path that never changes) can start the helper for a project that names it.
     const shim = path.join(env.PEERLINK_HOME, "bin", "peerlink-hook");
     const app = path.join(env.PEERLINK_HOME, "app", VERSION);

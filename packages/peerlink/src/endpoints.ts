@@ -16,6 +16,9 @@ export interface Endpoint {
   /** Contact codes that may reach this session. */
   shares: string[];
   created_at: number;
+  /** Named by the person from the terminal (`peerlink invite my-codex`, accepted here): their terminal and
+   * their other sessions can send it messages by that name. */
+  named?: number;
 }
 
 interface EndpointsFile {
@@ -67,6 +70,12 @@ export async function endpointForDir(dir: string, agent = otherAgent()): Promise
     out = f.byDir[key]!;
   });
   return out!;
+}
+
+/** Every session of this person on this computer. */
+export async function allEndpoints(): Promise<Endpoint[]> {
+  const f = await readJson<EndpointsFile>(homeFile("endpoints.json"));
+  return Object.values(f?.byDir ?? {});
 }
 
 export async function endpointById(id: string): Promise<Endpoint | null> {

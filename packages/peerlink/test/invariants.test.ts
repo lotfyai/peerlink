@@ -211,7 +211,7 @@ describe("rule 14: the check is inside each action", () => {
     await saraApp.userSays();
     const r = await cmd(saraApp, "zed");
     expect(r.text).not.toMatch(/peerlink-cli\.com\/i\//);
-    expect(String(r.data?.say ?? r.text)).toContain("type: add zed");
+    expect(String(r.data?.say ?? r.text)).toContain("type: peerlink invite zed");
   });
 });
 
@@ -399,11 +399,11 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     // "add <name>" and "invite <name>": an invite link in under a second, with no model.
     const known = await run("add sara");
     expect(known.handled).toBe(true);
-    expect(known.say).toBe("Sara is already a contact. To send a message, type: message sara: <text>");
+    expect(known.say).toBe("Sara is already a contact. To send a message, type: peerlink message sara: <text>");
     const t0 = Date.now();
     const inv = await run("invite omar2");
     expect(inv.handled).toBe(true);
-    expect(inv.say).toMatch(/^Invite for omar2\b[^\n]*It works once, for 24 hours:\nhttps:\/\/peerlink-cli\.com\/i\//);
+    expect(inv.say).toMatch(/^Invite for omar2 \(works once, for 24 hours\)\. Send omar2 this line:\npeerlink accept https:\/\/peerlink-cli\.com\/i\//i);
     expect(Date.now() - t0).toBeLessThan(1500);
     // Exact: runs at once and returns peerlink's own text.
     const st = await run("peerlink status");
@@ -438,7 +438,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     expect((await run("peerlink status")).handled).toBe(true);
     // "add <word>" asks before an invite link exists; yes makes it, no makes nothing.
     expect((await run("add omar3")).say).toBe("Invite Omar3? Type yes to make an invite link for Omar3, or no.\nIf you meant a coding task, press Enter again.");
-    expect((await run("yes")).say).toMatch(/^Invite for omar3\b[^\n]*\nhttps:\/\/peerlink-cli\.com\/i\//i);
+    expect((await run("yes")).say).toMatch(/^Invite for omar3\b[^\n]*\npeerlink accept https:\/\/peerlink-cli\.com\/i\//i);
     await run("add omar4");
     expect((await run("no")).say).toBe("No invite was made.");
     // A coding task ("add stripe"): Enter again on the same words sends it to the model.

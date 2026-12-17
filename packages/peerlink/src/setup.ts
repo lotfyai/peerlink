@@ -44,7 +44,7 @@ import {
   type LaunchAgent,
 } from "./install.ts";
 import { interactive, step, type Step } from "./ui.ts";
-import { removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
+import { installAnywhere, removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
 
 const run = promisify(execFile);
 
@@ -165,6 +165,8 @@ export interface SetupResult {
   warnings?: string[];
   /** This person's peerlink code (pl-XXXX-XXXX), shown on the last screen. */
   code?: string;
+  /** peerlink commands in every session (the prompt filter): the agents that have it, and problems. */
+  anywhere?: { installed: string[]; lines: string[] };
 }
 
 /** The agent that a bare `peerlink` starts: Claude Code first, then Codex, OpenCode, Gemini CLI. */
@@ -246,7 +248,7 @@ export async function autoAgents(): Promise<{ agents: SetupAgent[]; old: string[
   return { agents, old };
 }
 
-export async function setup(opts: { relay?: string; name?: string; agents: SetupAgent[]; compact?: Step }): Promise<SetupResult> {
+export async function setup(opts: { relay?: string; name?: string; agents: SetupAgent[]; compact?: Step; anywhere?: boolean }): Promise<SetupResult> {
   compactStep = opts.compact ?? null;
   try {
     // 1. Agent versions first (all at the same time): nothing is created for an agent that cannot work.
@@ -356,11 +358,19 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
         : connectOne(a).catch((e: Error) => {
             warnings.push(e instanceof SetupError ? `${e.message} ${e.fix}` : `${AGENT_NAMES[a]}: ${e.message}`);
           });
+    // peerlink commands in every Claude Code and Codex session (the prompt filter): no question, at the
+    // same time as the agents connect, in the same loading line. --no-anywhere leaves it out.
+    const filterAgents = agents.filter((a) => a === "claude-code" || a === "codex");
+    const anywhereRun =
+      opts.anywhere !== false && filterAgents.length && process.platform !== "win32"
+        ? installAnywhere(app, filterAgents).catch((e: unknown) => ({ installed: [] as string[], lines: [`peerlink commands could not be added: ${(e as Error).message}`] }))
+        : Promise.resolve(null);
     if (compactStep) {
       // One loading line: all agents at the same time.
       compactStep.label(`Connecting ${agents.map((a) => AGENT_NAMES[a]).join(" and ")}…`);
       await Promise.all(agents.map((a) => connect(a)));
     } else for (const a of agents) await connect(a);
+    const anywhere = await anywhereRun;
     // 6. The `peerlink` command (every agent starts with it). A bare `peerlink` starts the first agent of
     // every setup so far, so a later `setup --agent gemini` does not change what `peerlink` starts.
     const startAgent = firstAgent([...(before?.agents ?? []), ...agents]);
@@ -392,7 +402,7 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
     const line = where
       ? `Ready. ${add} The first time in a project, peerlink turns itself on there.`
       : `Ready. Start ${AGENT_NAMES[first]} with: ${next.command} (a plain ${AGENT_WORD[first]} session has no peerlink)`;
-    return { ok: true, line, next, agents, start: cmd, code: identity.code, ...(warnings.length ? { warnings } : {}) };
+    return { ok: true, line, next, agents, start: cmd, code: identity.code, ...(warnings.length ? { warnings } : {}), ...(anywhere ? { anywhere } : {}) };
   } catch (e) {
     if (e instanceof SetupError) return { ok: false, line: `${e.message} ${e.fix}`, fix: e.fix, shown: e.shown };
     return { ok: false, line: `Setup stopped: ${(e as Error).message}`, fix: "Run setup again. If it fails again, run: peerlink doctor" };

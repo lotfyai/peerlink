@@ -129,10 +129,12 @@ describe("the forms: fast path regex, prompt filter and runner", () => {
     expect(anywhereForm("peerlink task sara/payments: a\nb")).toEqual({ kind: "task", words: "task sara/payments: a\nb" });
     const pasted = anywhereForm(`peerlink task sara: \n\n<pasted_content id="1">\na\nb\n</pasted_content id="1">\n`);
     expect(pasted).toEqual({ kind: "task", words: "task sara:\n\na\nb" });
-    for (const no of ["peerlink task sara", "peerlink task sara:", "peerlink tasks", "peerlink tasks on sara", "task sara: hi", "peerlink task sara: <b>hi</b>"]) expect(anywhereForm(no), no).toBeNull();
+    for (const hint of ["peerlink task sara", "peerlink task sara:"]) expect(anywhereForm(hint)?.kind, hint).toBe("hint");
+    for (const load of ["peerlink tasks", "peerlink tasks on sara"]) expect(anywhereForm(load)?.kind, load).toBe("load");
+    for (const no of ["task sara: hi", "peerlink task sara: <b>hi</b>"]) expect(anywhereForm(no), no).toBeNull();
   });
 
-  it("filter.sh: peerlink task starts the runner (line breaks inside); tasks on does not", async () => {
+  it("filter.sh: peerlink task starts the runner (line breaks inside); the runner also answers tasks on", async () => {
     const home = await tmp("filter");
     const app = path.join(home, "app");
     await fs.mkdir(path.join(app, "dist"), { recursive: true });
@@ -149,8 +151,8 @@ describe("the forms: fast path regex, prompt filter and runner", () => {
       }).stdout;
     expect(sh("peerlink task sara: run the tests")).toBe("RAN");
     expect(sh("Peerlink Task sara: a\nb")).toBe("RAN");
-    expect(sh("peerlink tasks on sara")).toBe("");
-    expect(sh("peerlink taskx sara: hi")).toBe("");
+    expect(sh("peerlink tasks on sara")).toBe("RAN");
+    expect(sh("peerlink tasks on sara\nand more")).toBe("");
     await fs.rm(home, { recursive: true, force: true });
   });
 });
@@ -264,10 +266,10 @@ describe("tasks between two people, through the relay", () => {
   it("task <name>: <text> sends with the task flag and a task record; tasks are off, so it arrives as a message with one line first", async () => {
     const r = await fast(ali, "task sara/payments: run the payment tests");
     expect(r.handled, r.say).toBe(true);
-    expect(r.say).toMatch(/^Task sent\. Sara's session got it\. To see its state and result, type: tasks$/);
+    expect(r.say).toMatch(/^Task sent\. Sara's session got it\. To see its state and result, type: peerlink tasks$/);
     const e = await payments.waitEvent((x) => x.content.includes("run the payment tests"));
     expect(e.content).toBe(`${tasksOffLine({ name: "Ali" })}\nrun the payment tests`);
-    expect(e.content.split("\n")[0]).toBe("Ali sent a task. Tasks are off for Ali, so it came as a message. To let Ali send tasks, type: tasks on ali");
+    expect(e.content.split("\n")[0]).toBe("Ali sent a task. Tasks are off for Ali, so it came as a message. To let Ali send tasks, type: peerlink tasks on ali");
     expect(e.meta.task).toBeUndefined();
     expect(e.meta.kind).toBe("peer");
     const sent = await record(aliHome, e.meta.msg_id!);
@@ -310,7 +312,7 @@ describe("tasks between two people, through the relay", () => {
     const on = await fast(payments, "tasks on ali");
     expect(on.handled, on.say).toBe(true);
     expect(on.say).toContain("Tasks are on for Ali.");
-    expect(on.say).toContain("To allow one exact command, type: allow ali to run: <command>");
+    expect(on.say).toContain("To allow one exact command, type: peerlink allow ali to run: <command>");
     expect((await approval(saraHome)).tasks!.contacts[aliCode]).toEqual({ on: true, allow: [] });
     const allow = await fast(payments, "allow ali to run: npm test");
     expect(allow.handled, allow.say).toBe(true);
@@ -393,7 +395,7 @@ describe("tasks between two people, through the relay", () => {
     expect((await approval(saraHome)).tasks!.contacts[aliCode]).toEqual({ on: true, allow: ["npm  run lint"] });
     await cmd(payments, "disallow ali to run: npm  run lint");
     const off = await fast(payments, "tasks off ali");
-    expect(off.say).toBe("Tasks are off for Ali: Ali's tasks come as normal messages. To turn them on again, type: tasks on ali");
+    expect(off.say).toBe("Tasks are off for Ali: Ali's tasks come as normal messages. To turn them on again, type: peerlink tasks on ali");
     // Off, and no commands: nothing is kept for Ali.
     expect((await approval(saraHome)).tasks!.contacts[aliCode]).toBeUndefined();
     // Tasks from Ali come as messages again.

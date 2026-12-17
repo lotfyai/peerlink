@@ -71,7 +71,7 @@ async function main() {
         ? `${forms} A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (read_held with the id after #).`
         : forms;
       const first = input.source === "startup" || input.source === undefined;
-      const message = sharedLine ?? (first ? "peerlink is on. Type: add <name> to invite someone, or accept <link> if you got an invite link." : null);
+      const message = sharedLine ?? (first ? "peerlink is on in this session. Type: peerlink invite <name> to invite someone, or peerlink accept <link> if you got an invite link." : null);
       out({ ...(message ? { systemMessage: message } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       return;
     }
@@ -82,14 +82,15 @@ async function main() {
       // "peerlink invite sara" works here too (the form for sessions where peerlink is not on yet):
       // the word peerlink makes it clear, so "peerlink add sara" is an invite with no question.
       const said = typeof input.prompt === "string" ? input.prompt.trim() : "";
-      const prefixed = /^peerlink\s+(?=(?:invite|add|accept|message|reply|tasks?|share|unshare|send|files?|stop|allow|disallow|deny|ask|get|level)\b)/i;
+      const prefixed = /^peerlink\s+(?=(?:invite|add|accept|message|reply|tasks?|share|unshare|send|files?|stop|allow|disallow|deny|ask|get|level|yes|no)\b)/i;
       const typedPeerlink = prefixed.test(said);
       const fastArgs = typedPeerlink ? said.replace(prefixed, "").replace(/^add(?=\s+\S+$)/i, "invite") : said;
       // A pasted message or task (Claude Code wraps a paste; after "peerlink message" line breaks are the
       // text's) never goes on to the model: the model would have to copy all of it.
       const pastedMessage = /^(message|reply|task)\b/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
-      // Codex: only the peerlink form (the one the user learns), and never without a screen (codex exec).
-      const codexOk = !isCodexHook() || (/^peerlink\s/i.test(said) && !codexWithoutScreen());
+      // Codex: only the peerlink form (the one the user learns) and a plain yes or no (the helper takes it
+      // only for its own open question), and never without a screen (codex exec).
+      const codexOk = !isCodexHook() || (/^(?:peerlink\s|(?:yes|no)$)/i.test(said) && !codexWithoutScreen());
       if (codexOk && helper && fastArgs && FAST.test(fastArgs) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;

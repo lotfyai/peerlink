@@ -93,7 +93,7 @@ describe("files between contacts", () => {
     expect(aliApp.stderr).toMatch(/progress: Uploading 1 of 1: notes\.md/);
     // Sara's shared session gets ONE line; the file is not downloaded.
     await until(async () => peerText(payments), (t) => t.includes("Ali sent notes.md ("));
-    expect(peerText(payments)).toMatch(/Ali sent notes\.md \(\d+ bytes, text\)\. To get it, type: get notes\.md/);
+    expect(peerText(payments)).toMatch(/Ali sent notes\.md \(\d+ bytes, text\)\. To get it, type: peerlink get notes\.md/);
     expect(existsSync(path.join(sara.home, "inbox"))).toBe(false);
     // The first file from Ali in this session waits for Sara's OK.
     const ask = await cmd(payments, "get notes.md");

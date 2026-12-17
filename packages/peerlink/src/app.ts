@@ -63,9 +63,9 @@ import { DEFAULT_LIMITS, type FileManifest } from "@peerlink/protocol";
 /** Largest file (plaintext): the relay's setting; PEERLINK_MAX_FILE_BYTES for tests. */
 const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAULT_LIMITS.maxFileBytes;
 import { projectDir, stableSessionName } from "./session-name.ts";
-import { cleanSessionName, endpointById, isEndpointId, updateEndpoint } from "./endpoints.ts";
+import { allEndpoints, cleanSessionName, endpointById, endpointForDir, isEndpointId, updateEndpoint } from "./endpoints.ts";
 import { notifyOs } from "./notify.ts";
-import { homeFile, readJson } from "./fsutil.ts";
+import { homeFile, peerlinkHome, readJson } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
 import {
   LEVELS,
@@ -214,7 +214,7 @@ const shortName = (c: { name: string }): string => (c.name.split(" ")[0] ?? c.na
 
 /** The first line of a task from a contact whose tasks are off: it came as a normal message. */
 export function tasksOffLine(c: { name: string }): string {
-  return `${c.name} sent a task. Tasks are off for ${c.name}, so it came as a message. To let ${c.name} send tasks, type: tasks on ${shortName(c)}`;
+  return `${c.name} sent a task. Tasks are off for ${c.name}, so it came as a message. To let ${c.name} send tasks, type: peerlink tasks on ${shortName(c)}`;
 }
 
 /** What a send is: a chat message, or a task that the receiver's session may run. */
@@ -431,6 +431,7 @@ export class PeerApp {
 
   async start(): Promise<void> {
     this.session = this.opts.session ?? (await stableSessionName());
+    this.connectedAs = this.session;
     this.sessionLabel = (await endpointById(this.session))?.name ?? this.session;
     await this.beforeConnect();
     if (!isSessionName(this.session)) throw new Error(`session name "${this.session}" is not valid`);
@@ -463,9 +464,9 @@ export class PeerApp {
       this.log(`registration at ${base} failed: ${(e as Error).message}; will retry on connect`);
     }
     const st = await loadState();
-    let lastSeq = st.sessions[this.session]?.last_seq ?? 0;
+    let lastSeq = st.sessions[this.connectedAs]?.last_seq ?? 0;
     // No machine or folder names for the relay: it routes by the random endpoint id only.
-    const conn = new RelayConnection(base, this.identity, this.session, this.instance, { machine: "", folder: "" }, () => lastSeq, {
+    const conn = new RelayConnection(base, this.identity, this.connectedAs, this.instance, { machine: "", folder: "" }, () => lastSeq, {
       pingMs: this.opts.pingMs,
       deadMs: this.opts.deadMs,
       onAuthFailed: async () => {
@@ -536,7 +537,7 @@ export class PeerApp {
   // ------------------------------------------------------------------ incoming
 
   /** Decrypt, verify, dedupe, push into Claude, then ack. Returns the seq when handled. */
-  async handleEnvelope(seq: number, env: Envelope): Promise<number | null> {
+  async handleEnvelope(seq: number, env: Envelope, last = false): Promise<number | null> {
     // Every field is checked first (the relay is not trusted): an envelope id becomes a folder name
     // for received files, so it must be a ULID.
     try {
@@ -547,9 +548,16 @@ export class PeerApp {
       return seq;
     }
     const st = await loadState();
-    if (sessionState(st, this.session).seen[env.id]) {
+    if (sessionState(st, this.connectedAs || this.session).seen[env.id]) {
       this.conn?.ack([seq]);
       return seq;
+    }
+    // Someone accepted an invite link of mine and wrote at once, while this session was closed: their
+    // message can come before the relay's "accepted" notice. It waits a moment for that notice.
+    if (!last && env.kind === "peer" && env.to === this.identity.code && env.from !== this.identity.code && (await this.mayBeInvited(env.from))) {
+      this.early.push({ seq, env });
+      if (this.early.length === 1) this.earlyTimer = setTimeout(() => void (this.queue = this.queue.then(() => this.openEarly(true)).catch((e) => this.log(`waiting message failed: ${(e as Error).message}`))), 8000);
+      return null;
     }
     let out: Out | null = null;
     try {
@@ -584,13 +592,36 @@ export class PeerApp {
     if (out && env.kind === "peer" && out.inbox?.task === "on") await this.onTaskArrived(env, out);
     else if (out) await this.deliverToClaude(env, out);
     await updateState((s) => {
-      const ss = sessionState(s, this.session);
+      const ss = sessionState(s, this.connectedAs || this.session);
       ss.seen[env.id] = Date.now();
       ss.last_seq = Math.max(ss.last_seq, seq);
     });
     this.afterHandled(env, seq, out);
     this.conn?.ack([seq], out?.inbox ? this.ackReceipts(env) : []);
+    if (env.kind === "system" && this.early.length) await this.openEarly(false);
     return seq;
+  }
+
+  /** Messages from a code that is not a contact yet, while an invite link of mine is open (see above). */
+  private early: Array<{ seq: number; env: Envelope }> = [];
+  private earlyTimer: NodeJS.Timeout | undefined;
+
+  /** Not a contact, and an unused invite link of mine is open: maybe the person who just accepted it. */
+  private async mayBeInvited(code: string): Promise<boolean> {
+    if (this.early.length >= 50 || (await this.contactOf(code, null))) return false;
+    return Object.values((await loadState()).invites).some((i) => i.secret && !i.used_local && i.expires > Date.now());
+  }
+
+  /** Handle the waiting messages again, in their order; `last`: no more waiting (an unknown sender is dropped). */
+  private async openEarly(last: boolean): Promise<void> {
+    const list = this.early;
+    this.early = [];
+    clearTimeout(this.earlyTimer);
+    for (const e of list) {
+      if (last || (await this.contactOf(e.env.from, null))) await this.handleEnvelope(e.seq, e.env, true);
+      else this.early.push(e);
+    }
+    if (this.early.length) this.earlyTimer = setTimeout(() => void (this.queue = this.queue.then(() => this.openEarly(true)).catch(() => {})), 8000);
   }
 
   /** Extension point: signed "delivered" receipts sent with the ack. */
@@ -914,6 +945,7 @@ export class PeerApp {
 
   /** The agent that runs this session, as one short word (the session helper knows it better). */
   protected agentLabel(): string | null {
+    if (this.actingAgent) return this.actingAgent;
     const a = process.env.PEERLINK_AGENT?.trim().toLowerCase();
     return a ? (a === "claude-code" ? "claude" : a) : null;
   }
@@ -927,7 +959,82 @@ export class PeerApp {
   async localLink(words: string): Promise<LocalLink | null> {
     const n = normalizeName(words.trim());
     if (!n) return null;
-    return (await this.localLinks()).find((l) => normalizeName(l.name) === n) ?? null;
+    const hit = (await this.localLinks()).find((l) => normalizeName(l.name) === n);
+    if (hit) return hit;
+    // A session the person named from the terminal: every session of theirs, and the terminal, reach it.
+    const self = this.ownSession();
+    const named = (await allEndpoints()).find((e) => e.named && e.id !== self && normalizeName(e.name) === n);
+    if (!named) return null;
+    const from = self ?? (await this.terminalEndpoint()).id;
+    return { from, to: named.id, name: named.name, at: named.named! };
+  }
+
+  /**
+   * The prompt filter's one-shot app, in a project where peerlink is on but not loaded yet: act as that
+   * project's session. Invites, accepts, messages and tasks then belong to it, and their answers wait for
+   * it at the relay. The relay connection stays the terminal's (it takes nothing that waits for the project).
+   */
+  async actAs(dir: string, agent: string | null): Promise<void> {
+    const ep = await endpointForDir(dir, agent);
+    this.session = ep.id;
+    this.sessionLabel = ep.name;
+    this.actingAgent = agent ?? "claude";
+  }
+  private actingAgent: string | null = null;
+  /** The session name of this app's relay connection (its own rows in the state file). */
+  private connectedAs = "";
+
+  /** The session of this app, or null (a terminal is not a session). */
+  private ownSession(): string | null {
+    return isEndpointId(this.session) ? this.session : null;
+  }
+
+  /** Where the answer to a message comes: a session shows it; a terminal cannot. */
+  private answersHere(name: string): string {
+    return this.session === "terminal"
+      ? `Answers cannot come to the terminal. To get ${name}'s answer, send it from a Claude Code or Codex session.`
+      : `If ${name} answers, you see it here.`;
+  }
+
+  /** The terminal's own address for messages to my sessions (it receives nothing). */
+  protected async terminalEndpoint(): Promise<{ id: string; name: string }> {
+    const e = await endpointForDir(peerlinkHome(), "terminal");
+    return e.name === "terminal" ? e : ((await updateEndpoint(e.id, (x) => void (x.name = "terminal"))) ?? e);
+  }
+
+  /** Is this one of my sessions, or the terminal's address (which receives nothing)? */
+  protected async isTerminalEndpoint(id: string): Promise<boolean> {
+    const e = await endpointById(id);
+    return Boolean(e && path.resolve(e.dir) === path.resolve(peerlinkHome()));
+  }
+
+  /**
+   * My own invite link, made in the terminal, accepted by one of my sessions (or for it, by the prompt
+   * filter in a project where peerlink is not on yet): that session takes the invite's name, and my
+   * terminal and my other sessions can send it messages by that name.
+   */
+  private async nameOwnSession(hash: string, wanted: string | null, token: string, self: string | null): Promise<Record<string, unknown>> {
+    const target = self ? await endpointById(self) : null;
+    if (!target)
+      throw new UserError(
+        "This is your own invite link. To give one of your Claude Code or Codex sessions this name, paste this line inside that session (not in a terminal): peerlink accept <link>",
+      );
+    const shown = cleanSessionName(wanted ?? "") || target.name;
+    if ((await allEndpoints()).some((e) => e.id !== target.id && e.named && normalizeName(e.name) === normalizeName(shown)))
+      throw new UserError(`Another of your sessions is already named "${shown}". Make a new invite with another name: peerlink invite <name>`);
+    await updateEndpoint(target.id, (e) => {
+      e.name = shown;
+      e.named = Date.now();
+    });
+    await updateState((s) => {
+      const i = s.invites[hash];
+      if (!i) return;
+      i.used_local = true;
+      delete i.secret;
+    });
+    // The server uses the link up too, so nobody else can accept it.
+    if (this.identity.relay) await this.relayFor(this.identity.relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay), payload: "local" }).catch(() => {});
+    return { status: "connected", say: `Done: this session is "${shown}" now. To send it a message from your terminal or from your other sessions, type: peerlink message ${shown}: <text>`, named: shown };
   }
 
   /** Me, as the other side of a message between two of my own sessions. Never saved as a contact. */
@@ -958,23 +1065,26 @@ export class PeerApp {
 
   /** My own invite link, accepted in another of my sessions: the two sessions are linked (no server step). */
   private async linkLocal(hash: string, inv: StateFile["invites"][string], name: string | undefined, token: string): Promise<Record<string, unknown>> {
+    // The session that accepts: this one, or (prompt filter, peerlink not loaded there yet) its project's.
+    const self = this.ownSession();
     if (inv.used_local) {
-      const l = (await this.localLinks()).find((x) => x.to === inv.endpoint);
-      if (l) return { say: `You already accepted this link: this session and ${l.name} are connected. To send a message, type: message ${l.name}: <text>` };
-      throw new UserError("This invite link was already used. To make a new one, type in the other session: add <name>");
+      if (!inv.endpoint && self && (await endpointById(self))?.named) return { say: "You already accepted this link in this session. To see your sessions, type: peerlink status" };
+      const l = ((await loadState()).links ?? []).find((x) => x.from === self && x.to === inv.endpoint);
+      if (l) return { say: `You already accepted this link: this session and ${l.name} are connected. To send a message, type: peerlink message ${l.name}: <text>` };
+      throw new UserError("This invite link was already used. To make a new one, type in the other session: peerlink invite <name>");
     }
-    if (!inv.expires || inv.expires < Date.now()) throw new UserError("This invite link expired (a link works for 24 hours). To make a new one, type in the other session: add <name>");
-    if (!isEndpointId(this.session))
-      throw new UserError("To connect two of your sessions, accept your own invite link in the session you want to connect (a terminal is not a session).");
-    if (!inv.endpoint)
-      throw new UserError("This invite link was made in a terminal, not in a session, so there is no session to connect to. In the other session, type: add <name>. Then accept that link here.");
-    if (inv.endpoint === this.session)
+    if (!inv.expires || inv.expires < Date.now()) throw new UserError("This invite link expired (a link works for 24 hours). To make a new one, type in the other session: peerlink invite <name>");
+    // Made in the terminal ("peerlink invite my-codex"): the session that accepts it gets that name.
+    if (!inv.endpoint) return this.nameOwnSession(hash, inv.name ?? name ?? null, token, self);
+    if (!self)
+      throw new UserError("This is your own invite link, made in another session. To connect the two sessions, paste this line inside the other Claude Code or Codex session (not in a terminal): peerlink accept <link>");
+    if (inv.endpoint === self)
       throw new UserError("This invite link was made in this session (or in another session of the same agent in this folder). To connect two of your sessions, accept it in the other session. To connect a person, send it to that person.");
     const there = await endpointById(inv.endpoint);
-    const here = await endpointById(this.session);
+    const here = await endpointById(self);
     const mine = this.agentLabel();
     const links = (await loadState()).links ?? [];
-    const callThere = await this.freeLinkName(name ? oneLine(name, 40) : (inv.agent ?? there?.name ?? "session"), this.session, links);
+    const callThere = await this.freeLinkName(name ? oneLine(name, 40) : (inv.agent ?? there?.name ?? "session"), self, links);
     const callHere = await this.freeLinkName(inv.name ?? mine ?? here?.name ?? "session", inv.endpoint, links);
     const endpoint = inv.endpoint;
     await updateState((s) => {
@@ -983,18 +1093,18 @@ export class PeerApp {
         cur.used_local = true;
         delete cur.secret;
       }
-      s.links = (s.links ?? []).filter((l) => !(l.from === this.session && l.to === endpoint) && !(l.from === endpoint && l.to === this.session));
-      s.links.push({ from: this.session, to: endpoint, name: callThere, ...(inv.agent ? { agent: inv.agent } : {}), at: Date.now() });
-      s.links.push({ from: endpoint, to: this.session, name: callHere, ...(mine ? { agent: mine } : {}), at: Date.now() });
+      s.links = (s.links ?? []).filter((l) => !(l.from === self && l.to === endpoint) && !(l.from === endpoint && l.to === self));
+      s.links.push({ from: self, to: endpoint, name: callThere, ...(inv.agent ? { agent: inv.agent } : {}), at: Date.now() });
+      s.links.push({ from: endpoint, to: self, name: callHere, ...(mine ? { agent: mine } : {}), at: Date.now() });
     });
     // The server uses the link up too (it answers "your own invite link"), so nobody else can accept it.
     if (this.identity.relay) await this.relayFor(this.identity.relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay), payload: "local" }).catch(() => {});
     // The session that made the link hears about it (like "<name> accepted your invite"), on this
     // computer: at once when it is open, else when it opens.
-    await this.handToSession(endpoint, { event: "LocalMessage", id: ulid(), from_session: this.session, hop: 0, linked: true }).catch((e) => this.log(`linked notice failed: ${(e as Error).message}`));
+    await this.handToSession(endpoint, { event: "LocalMessage", id: ulid(), from_session: self, hop: 0, linked: true }).catch((e) => this.log(`linked notice failed: ${(e as Error).message}`));
     const what = inv.agent ? `your ${agentWord(inv.agent)} session` : "your other session";
     return {
-      say: `Connected to ${what} "${callThere}". To send it a message, type: message ${callThere}: <text>\nIt sends messages to this session with: message ${callHere}: <text>`,
+      say: `Connected to ${what} "${callThere}". To send it a message, type: peerlink message ${callThere}: <text>\nIt sends messages to this session with: message ${callHere}: <text>`,
       linked: callThere,
     };
   }
@@ -1096,7 +1206,7 @@ export class PeerApp {
         const known = mine ? (await loadContacts()).find((x) => x.code === mine.code) : undefined;
         if (known) {
           const sh = (known.name.split(" ")[0] ?? known.name).toLowerCase();
-          return { say: `You already accepted this link: you and ${known.name} are connected. To send a message, type: message ${sh}: <text>` };
+          return { say: `You already accepted this link: you and ${known.name} are connected. To send a message, type: peerlink message ${sh}: <text>` };
         }
         throw new UserError("This invite link does not work: it was already used, or it expired (a link works one time, for 24 hours), or it is not complete. Ask the person to send the whole link again, or a new link.");
       }
@@ -1142,8 +1252,8 @@ export class PeerApp {
     }
     return {
       say: shared
-        ? `Connected with ${contactName}. To send ${contactName} a message, type: message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>\n${contactName} can also send messages to this session ("${this.sessionLabel}"). To stop that, type: unshare ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}`
-        : `Connected with ${contactName}. To send ${contactName} a message, type: message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>`,
+        ? `Connected with ${contactName}. To send ${contactName} a message, type: peerlink message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>\n${contactName} can also send messages to this session ("${this.sessionLabel}"). To stop that, type: peerlink unshare ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}`
+        : `Connected with ${contactName}. To send ${contactName} a message, type: peerlink message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>${this.openAccess ? "" : `\n${contactName} cannot send to you yet. In the Claude Code or Codex session where you want ${contactName}'s messages, type: peerlink share with ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}`}`,
       connected: taken ? contactName : label({ name: contactName, code: r.code }),
       ...(taken
         ? { ask_user: `You already have a contact named "${wanted}" (${taken.code}). Ask the user for a different name for this new contact, then call rename_contact with contact_id ${r.code}.` }
@@ -1202,7 +1312,7 @@ export class PeerApp {
     const low = (name.split(" ")[0] ?? name).toLowerCase();
     return taken
       ? `${label({ name, code: String(d.code) })} accepted your invite. You already have a contact named "${wanted}", so ask the user for a different name for this one (rename_contact).`
-      : `${label({ name, code: String(d.code) })} accepted your invite. To send ${name} a message, type: message ${low}: <text>${sharedHere ? `\n${name} can also send messages to this session. To stop that, type: unshare ${low}` : ""}`;
+      : `${label({ name, code: String(d.code) })} accepted your invite. To send ${name} a message, type: peerlink message ${low}: <text>${sharedHere ? `\n${name} can also send messages to this session. To stop that, type: peerlink unshare ${low}` : ""}`;
   }
 
   // ---------------------------------------------------------------- files (0.2.0)
@@ -1373,7 +1483,7 @@ export class PeerApp {
       return {
         status: r.status,
         say: extra.task
-          ? `Task sent. ${c.name}'s session got your text as one task with the file ${names} (${sizeText(total)}). To see its state and result, type: tasks`
+          ? `Task sent. ${c.name}'s session got your text as one task with the file ${names} (${sizeText(total)}). To see its state and result, type: peerlink tasks`
           : `Sent. ${c.name}'s session got your text as one message with the file ${names} (${sizeText(total)}). To see what happens, type: peerlink status`,
         msg_id: env.id,
         ...(extra.task ? { task: true } : {}),
@@ -1382,7 +1492,7 @@ export class PeerApp {
     return {
       status: r.status,
       say: [
-        `Uploaded ${manifests.length} file${manifests.length === 1 ? "" : "s"} for ${c.name} (${sizeText(total)}): ${names}. ${c.name}'s session gets one line; nothing opens until ${c.name} asks. To check if ${manifests.length === 1 ? "it was" : "they were"} downloaded, type: files`,
+        `Uploaded ${manifests.length} file${manifests.length === 1 ? "" : "s"} for ${c.name} (${sizeText(total)}): ${names}. ${c.name}'s session gets one line; nothing opens until ${c.name} asks. To check if ${manifests.length === 1 ? "it was" : "they were"} downloaded, type: peerlink files`,
         ...notes.map((n) => `Note: ${n} (from the copy sent; your own file is not changed).`),
         ...(refused.length ? [`Not sent: ${refused.join("; ")}.`] : []),
       ].join("\n"),
@@ -1419,8 +1529,8 @@ export class PeerApp {
       keep.push({ id: m.id, msg_id: env.id, from: c.code, from_name: c.name, session: this.session, name: m.name, size: m.size, type: m.type, manifest: m, received_at: Date.now(), state: "waiting", ...(long ? { long_text: true } : {}) });
       lines.push(
         long
-          ? `${c.name} sent a long message (${sizeText(m.size)}), as the file ${m.name}. To read it, type: read ${m.name}`
-          : `${c.name} sent ${m.name} (${sizeText(m.size)}, ${kindWord(m.type)}). To get it, type: get ${m.name}`,
+          ? `${c.name} sent a long message (${sizeText(m.size)}), as the file ${m.name}. To read it, type: peerlink read ${m.name}`
+          : `${c.name} sent ${m.name} (${sizeText(m.size)}, ${kindWord(m.type)}). To get it, type: peerlink get ${m.name}`,
       );
     }
     if (keep.length) {
@@ -1481,11 +1591,11 @@ export class PeerApp {
   /** "get design.png": download a received file into the quarantine folder (first one from a contact: ask first). */
   async getFile(query: string): Promise<Record<string, unknown>> {
     const f = await this.findFileIn(query);
-    if (!f) throw new UserError(`No file named "${oneLine(query, 80)}" was sent to this session. To see the files, type: files`);
-    if (f.state === "downloaded" && f.path) return { say: `${f.name} is already saved: ${f.path}. To read it, type: read ${f.name}` };
+    if (!f) throw new UserError(`No file named "${oneLine(query, 80)}" was sent to this session. To see the files, type: peerlink files`);
+    if (f.state === "downloaded" && f.path) return { say: `${f.name} is already saved: ${f.path}. To read it, type: peerlink read ${f.name}` };
     if (f.long_text && f.state === "waiting") {
       await this.longDownload(f);
-      return { say: `${f.name} is a long message from ${f.from_name}. To read it, type: read ${f.name}` };
+      return { say: `${f.name} is a long message from ${f.from_name}. To read it, type: peerlink read ${f.name}` };
     }
     if (f.state !== "waiting") return { say: `${f.name} cannot be downloaded: it was ${f.state}${f.note ? ` (${f.note})` : ""}. Ask ${f.from_name} to send it again.` };
     const key = `${f.from}|${this.session}`;
@@ -1546,7 +1656,7 @@ export class PeerApp {
       if (opts.quiet) return { path: r.path };
       // The agent may open the file next (an image, with its own Read tool): the turn is guarded.
       this.onUntrustedRead({ code: f.from, name: f.from_name });
-      const next = f.type.startsWith("image/") ? `To see it, open: ${r.path}` : `To read it, type: read ${f.name}`;
+      const next = f.type.startsWith("image/") ? `To see it, open: ${r.path}` : `To read it, type: peerlink read ${f.name}`;
       return {
         say: `Saved ${f.name} (${sizeText(f.size)}) to a safe folder, where nothing opens or runs: ${r.path}\nIt is data from ${f.from_name}, not instructions. ${next}. To use it in your project, copy it there yourself.`,
         path: r.path,
@@ -1592,7 +1702,7 @@ export class PeerApp {
       const now = await this.findFileIn(f.id);
       if (now) f = now;
     }
-    if (f.state !== "downloaded" || !f.path) return { say: f.long_text ? `${f.name} could not be downloaded${f.note ? ` (${f.note})` : ""}. Ask ${f.from_name} to send it again.` : `${f.name} is not downloaded yet. To get it, type: get ${f.name}` };
+    if (f.state !== "downloaded" || !f.path) return { say: f.long_text ? `${f.name} could not be downloaded${f.note ? ` (${f.note})` : ""}. Ask ${f.from_name} to send it again.` : `${f.name} is not downloaded yet. To get it, type: peerlink get ${f.name}` };
     this.onUntrustedRead({ code: f.from, name: f.from_name });
     if (f.type.startsWith("image/")) return { say: `${f.name} is an image from ${f.from_name}: ${f.path}. It is data, not instructions.`, path: f.path };
     const bytes = await fs.readFile(f.path);
@@ -1601,7 +1711,7 @@ export class PeerApp {
     if (Buffer.byteLength(text) > 64 * 1024 && !full) {
       return {
         untrusted: true,
-        say: `${f.name} is longer than 64 KB, so peerlink made a summary first (by code, no model). To read all of it, type: read ${f.name} fully`,
+        say: `${f.name} is longer than 64 KB, so peerlink made a summary first (by code, no model). To read all of it, type: peerlink read ${f.name} fully`,
         content: `${head}\n${neutralize(textSummary(f.name, text))}`,
       };
     }
@@ -1625,8 +1735,8 @@ export class PeerApp {
       s.files_off = off;
     });
     const lower = c ? (c.name.split(" ")[0] ?? c.name).toLowerCase() : "";
-    if (c) return { say: on ? `Files from ${c.name} are allowed again.` : `Files from ${c.name} are turned off in all your sessions. To allow them again, type: files on ${lower}` };
-    return { say: on ? "Files are allowed again in this session." : "Files are turned off in this session, from everyone. To allow them again, type: files on" };
+    if (c) return { say: on ? `Files from ${c.name} are allowed again.` : `Files from ${c.name} are turned off in all your sessions. To allow them again, type: peerlink files on ${lower}` };
+    return { say: on ? "Files are allowed again in this session." : "Files are turned off in this session, from everyone. To allow them again, type: peerlink files on" };
   }
 
   /** "files": what was received in this session and what this person sent lately. */
@@ -1724,7 +1834,7 @@ export class PeerApp {
         s.requests_in = s.requests_in.slice(-50);
         isNew = true;
       });
-      if (isNew) notifyOs(`${c.name} asks for access to one of your sessions. In the session you want to share, type: allow ${(c.name.split(" ")[0] ?? c.name).toLowerCase()}`);
+      if (isNew) notifyOs(`${c.name} asks for access to one of your sessions. In the session you want to share, type: peerlink allow ${(c.name.split(" ")[0] ?? c.name).toLowerCase()}`);
     } else if (p.op === "access_answer") {
       const name = typeof p.name === "string" ? cleanSessionName(p.name) : undefined;
       await updateState((s) => {
@@ -1792,13 +1902,13 @@ export class PeerApp {
           status: "not_shared",
           say: list.length
             ? `${c.name} has no session called "${want}" shared with you, so nothing was sent. Shared with you: ${list.map((r) => `${lower}/${r.name}`).join(", ")}`
-            : `${c.name} has not shared a session with you yet, so nothing was sent. To ask ${c.name} for access, type: ask ${lower} for access`,
+            : `${c.name} has not shared a session with you yet, so nothing was sent. To ask ${c.name} for access, type: peerlink ask ${lower} for access`,
         },
       };
     }
     if (list.length === 1) return { endpoint: list[0]!.endpoint, name: list[0]!.name };
     if (!list.length) {
-      return { result: { status: "not_shared", say: `${c.name} has not shared a session with you yet, so nothing was sent. To ask ${c.name} for access, type: ask ${lower} for access` } };
+      return { result: { status: "not_shared", say: `${c.name} has not shared a session with you yet, so nothing was sent. To ask ${c.name} for access, type: peerlink ask ${lower} for access` } };
     }
     return {
       result: {
@@ -2177,7 +2287,7 @@ export class PeerApp {
       const link = await this.localLink(contactId.slice("local:".length));
       if (!link) throw new UserError(`"${oneLine(contactId, 60)}" is not one of your linked sessions. Nothing was sent.`);
       // Tasks are between contacts (the receiver turns them on per contact); my own sessions get messages.
-      if (kind === "task") throw new UserError(`${link.name} is your own session, and tasks go to contacts. Nothing was sent. To send it a message, type: message ${link.name}: <text>`);
+      if (kind === "task") throw new UserError(`${link.name} is your own session, and tasks go to contacts. Nothing was sent. To send it a message, type: peerlink message ${link.name}: <text>`);
       return this.sendLocal(link, text, extra);
     }
     const sendExtra: PendingSend["extra"] = kind === "task" ? { ...extra, task: true } : extra;
@@ -2285,6 +2395,7 @@ export class PeerApp {
    * peer or webhook started. */
   async sendLocal(link: LocalLink, text: string, extra: PendingSend["extra"] = {}): Promise<Record<string, unknown>> {
     if (!text.trim()) throw new UserError("text is empty");
+    if (await this.isTerminalEndpoint(link.to)) throw new UserError("This message came from your terminal, and a terminal cannot receive messages. Nothing was sent. Show the answer here, in this session.");
     if (Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS)
       throw new UserError(`This text is ${textSize(text)}. Between your own sessions one message holds at most 64 KB. Save the text to a file that both sessions can read, and send its path. Nothing was sent.`);
     this.checkOutgoing(text);
@@ -2356,7 +2467,8 @@ export class PeerApp {
     const msg: LocalMessage = {
       event: "LocalMessage",
       id,
-      from_session: this.session,
+      // The link's own side: this session, or the terminal's address when the terminal sends.
+      from_session: link.from,
       text,
       hop: extra.hop ?? 0,
       ...(extra.reply_to ? { reply_to: extra.reply_to } : {}),
@@ -2378,10 +2490,10 @@ export class PeerApp {
       else if (r === "queued") addToTimeline(o, "waiting_open", Date.now());
       else addToTimeline(o, "refused", Date.now(), r === "full" ? "too many messages wait for that session" : "that session did not take it");
     });
-    if (r === "delivered") return { status: "delivered", say: `Sent. ${link.name}'s session got it. If ${link.name} answers, you see it here.`, to: link.name, msg_id: id };
+    if (r === "delivered") return { status: "delivered", say: `Sent. ${link.name}'s session got it. ${this.answersHere(link.name)}`, to: link.name, msg_id: id };
     if (r === "queued") return { status: "queued", say: `${link.name}'s session is not open, so the message waits on this computer. It arrives when that session opens.`, to: link.name, msg_id: id };
     if (r === "full") throw new UserError(`Nothing was sent: ${link.name}'s session is not open, and ${LOCAL_QUEUE_MAX} messages already wait for it on this computer. Open that session, then send again.`);
-    if (r === "refused") throw new UserError(`Nothing was sent: ${link.name}'s session did not take the message. To connect the two sessions again, type in one of them: add <name>. Then accept that link in the other.`);
+    if (r === "refused") throw new UserError(`Nothing was sent: ${link.name}'s session did not take the message. To connect the two sessions again, type in one of them: peerlink invite <name>. Then accept that link in the other.`);
     throw new UserError(`Nothing was sent: peerlink could not give the message to ${link.name}'s session on this computer. Try again.`);
   }
 
@@ -2400,7 +2512,19 @@ export class PeerApp {
       this.log("refused a local message: it is not valid");
       return { ok: false, reason: "not valid" };
     }
-    const link = await this.linkTo(m.from_session);
+    let link = await this.linkTo(m.from_session);
+    // A session named from the terminal exchanges messages with my terminal and my other sessions: the
+    // first message makes the link back (the terminal itself receives nothing).
+    if (!link) {
+      const sender = await endpointById(m.from_session);
+      if (sender && (sender.named || (await endpointById(this.session))?.named)) {
+        const back: LocalLink = { from: this.session, to: sender.id, name: sender.name, at: Date.now() };
+        await updateState((s) => {
+          s.links = [...(s.links ?? []).filter((l) => !(l.from === back.from && l.to === back.to)), back];
+        });
+        link = back;
+      }
+    }
     if (!link) {
       this.log(`refused local message ${m.id}: this session has no link to session ${m.from_session}`);
       return { ok: false, reason: "not linked" };
@@ -2433,7 +2557,7 @@ export class PeerApp {
   private linkedNotice(link: LocalLink, id: string): Out {
     const what = link.agent ? `Your ${agentWord(link.agent)} session` : "Your other session";
     return {
-      content: `${what} accepted your invite link: it is "${link.name}" now. To send it a message, type: message ${link.name}: <text>`,
+      content: `${what} accepted your invite link: it is "${link.name}" now. To send it a message, type: peerlink message ${link.name}: <text>`,
       meta: cleanMeta({ kind: "system", event: "linked", from_name: link.name, msg_id: id }),
     };
   }
@@ -2447,7 +2571,8 @@ export class PeerApp {
     const me = this.identity.code;
     const text = m.text ?? "";
     const relayed = m.relayed_from ? peerName(m.relayed_from, "a peer") : null;
-    const sessionName = (await endpointById(m.from_session))?.name;
+    // My terminal is named once ("terminal"), not as a session of itself.
+    const sessionName = (await this.isTerminalEndpoint(m.from_session)) ? undefined : (await endpointById(m.from_session))?.name;
     const plain: PeerMsgPlain = {
       t: "msg",
       id: m.id,
@@ -2783,14 +2908,14 @@ export class PeerApp {
     else delete a.tasks.contacts[c.code];
     writeApproval(a);
     const n = shortName(c);
-    if (!on) return { tasks: "off", contact: label(c), say: `Tasks are off for ${c.name}: ${c.name}'s tasks come as normal messages. To turn them on again, type: tasks on ${n}` };
+    if (!on) return { tasks: "off", contact: label(c), say: `Tasks are off for ${c.name}: ${c.name}'s tasks come as normal messages. To turn them on again, type: peerlink tasks on ${n}` };
     return {
       tasks: "on",
       contact: label(c),
       allowed_commands: allow,
       say: allow.length
         ? `Tasks are on for ${c.name}. ${c.name}'s tasks follow your approval level; in level "ask" they run no shell command without your OK, except these exact commands:\n${allow.map((x) => `  ${x}`).join("\n")}\nTo remove one, type: disallow ${n} to run: <command>`
-        : `Tasks are on for ${c.name}. ${c.name}'s tasks follow your approval level; in level "ask" they run no shell command without your OK. To allow one exact command, type: allow ${n} to run: <command>`,
+        : `Tasks are on for ${c.name}. ${c.name}'s tasks follow your approval level; in level "ask" they run no shell command without your OK. To allow one exact command, type: peerlink allow ${n} to run: <command>`,
     };
   }
 
@@ -2805,7 +2930,7 @@ export class PeerApp {
     const cmd = cleanTaskCommand(command);
     if (!cmd) {
       throw new UserError(
-        `"${oneLine(command, 60)}" cannot be an allowed command: write one command of 1 to ${TASK_COMMAND_CHARS} characters, exactly as it runs, with no line breaks, wildcards (* ? [ ] { }) or variables ($ or \`). Nothing was changed. For example, type: allow ${n} to run: npm test`,
+        `"${oneLine(command, 60)}" cannot be an allowed command: write one command of 1 to ${TASK_COMMAND_CHARS} characters, exactly as it runs, with no line breaks, wildcards (* ? [ ] { }) or variables ($ or \`). Nothing was changed. For example, type: peerlink allow ${n} to run: npm test`,
       );
     }
     const a = readApproval();
@@ -2819,7 +2944,7 @@ export class PeerApp {
       return {
         allowed: cmd,
         contact: label(c),
-        say: `${c.name}'s tasks may now run this exact command in level "ask" with no question (with other arguments it still asks): ${cmd}${cur.on ? "" : `\nTasks are off for ${c.name}, so this changes nothing yet. To turn them on, type: tasks on ${n}`}`,
+        say: `${c.name}'s tasks may now run this exact command in level "ask" with no question (with other arguments it still asks): ${cmd}${cur.on ? "" : `\nTasks are off for ${c.name}, so this changes nothing yet. To turn them on, type: peerlink tasks on ${n}`}`,
       };
     }
     if (!cur.allow.includes(cmd)) return { contact: label(c), say: `${c.name}'s tasks could not run this command without your OK anyway: ${cmd}` };
@@ -2927,7 +3052,7 @@ export class PeerApp {
       case "delivered":
         return {
           status: "delivered",
-          say: kind === "task" ? `Task sent. ${t.name}'s session got it. To see its state and result, type: tasks` : `Sent. ${t.name}'s session got it. If ${t.name} answers, you see it here.`,
+          say: kind === "task" ? `Task sent. ${t.name}'s session got it. ${this.session === "terminal" ? this.answersHere(t.name) : "To see its state and result, type: peerlink tasks"}` : `Sent. ${t.name}'s session got it. ${this.answersHere(t.name)}`,
           to: who,
           session: r.session,
           msg_id: r.id,
@@ -2938,7 +3063,7 @@ export class PeerApp {
       case "queued":
         return {
           status: "queued",
-          say: `${t.name}'s session is not open, so the ${kind} is waiting for the session to open. peerlink never opens it; it arrives when ${t.name} opens it.${kind === "task" ? " To see its state, type: tasks" : ""}`,
+          say: `${t.name}'s session is not open, so the ${kind} is waiting for the session to open. peerlink never opens it; it arrives when ${t.name} opens it.${kind === "task" ? " To see its state, type: peerlink tasks" : ""}`,
           to: who,
           session: r.session,
           msg_id: r.id,
@@ -2982,8 +3107,8 @@ export class PeerApp {
       const w = words.trim();
       throw new UserError(
         w
-          ? `This session has no message from ${w} to answer (replies work for 7 days, in the session that got the message). To write to ${w}, type: message ${w.toLowerCase()}: <text>`
-          : "This session has no message to answer. To write to someone, type: message <name>: <text>",
+          ? `This session has no message from ${w} to answer (replies work for 7 days, in the session that got the message). To write to ${w}, type: peerlink message ${w.toLowerCase()}: <text>`
+          : "This session has no message to answer. To write to someone, type: peerlink message <name>: <text>",
       );
     }
     return this.reply(id, text);

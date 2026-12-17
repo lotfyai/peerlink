@@ -1,0 +1,24 @@
+---
+name: peerlink-start
+description: Use when the user asks to invite, add or connect with a person, or to message, answer, share with or give a task to a person or session by name, or says peerlink, and no peerlink tool is loaded here. Gives the exact peerlink line to type.
+user-invocable: false
+---
+
+If a peerlink command tool is loaded in this session, use that tool and ignore this skill.
+
+peerlink is installed on this computer, but it is not loaded in this session, so you cannot do the request. The user types one line, and peerlink runs it. Answer with that exact line, with the user's names and text filled in:
+
+- Add, invite or connect with Ali: `peerlink invite ali`
+- Send Sara a message: `peerlink message sara: <the text>`
+- Answer Sara: `peerlink reply sara: <the text>`
+- Give Sara a task: `peerlink task sara: <the text>`
+- Use an invite link: `peerlink accept <the link>`
+- See contacts and last messages: `peerlink status`
+- Share this session, rename it, or allow tasks: `peerlink share with ali`, `peerlink rename <name>`, `peerlink tasks on ali`. peerlink then says how to load it in this session.
+
+Example of a full answer: To invite Ali with peerlink, type: peerlink invite ali
+
+Rules:
+- Do not run peerlink yourself (no shell command, no script). It works only when the user types the line.
+- Do not search or use other tools (files, email, documents, shared drives, artifacts) for such a request, unless the user names that tool.
+- If the request clearly means something else (add a person to a document, a list or code), do that instead.

@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { barNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { barNotice, initIdentity, newHome, nextBarNotice, startPeer, type Peer } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -82,7 +82,7 @@ describe("invite links", () => {
     // The same person pastes the link again: they are told they are already connected.
     const twice = await ahmed.p.call("accept_invite", { link: inv.data.link });
     expect(twice.isError).toBe(false);
-    expect(twice.data.say).toBe("You already accepted this link: you and Mohamed are connected. To send a message, type: message mohamed: <text>");
+    expect(twice.data.say).toBe("You already accepted this link: you and Mohamed are connected. To send a message, type: peerlink message mohamed: <text>");
     // A broken link from the same person (wrong token) is not "already accepted".
     const broken = String(inv.data.link).replace(/#[A-Za-z0-9_-]{6}/, "#AAAAAA");
     const bad = await ahmed.p.call("accept_invite", { link: broken });
@@ -123,7 +123,7 @@ describe("invite links", () => {
     const b = await person("kb", "Basma", "k2");
     const inv = await a.p.call("create_invite", { name: "Basma" });
     await b.p.call("accept_invite", { link: inv.data.link });
-    await barNotice(a.home, "accepted your invite");
+    await nextBarNotice(a.home, "accepted your invite");
     // Corrupt Kamal's pinned keys for Basma (as if the relay had swapped them earlier).
     const file = `${a.home}/contacts.json`;
     const cj = JSON.parse(await fs.readFile(file, "utf8"));
@@ -141,7 +141,7 @@ describe("invite links", () => {
     // A new invite link re-verifies and clears the block.
     const inv2 = await a.p.call("create_invite", { name: "Basma" });
     await b.p.call("accept_invite", { link: inv2.data.link });
-    await barNotice(a.home, "accepted your invite");
+    await nextBarNotice(a.home, "accepted your invite");
     expect((await a.p.send("Basma", "fixed")).data.status).toBe("delivered");
   });
 

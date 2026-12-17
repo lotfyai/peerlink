@@ -416,7 +416,7 @@ export class SessionApp extends PeerApp {
 
   /** The words for a stopped monitor (shown only then). */
   static readonly MONITOR_STOPPED =
-    'New messages cannot wake this session: its "peerlink inbox" monitor stopped. To turn it on again, restart the session (type /exit, then start peerlink again).';
+    'New messages cannot wake this session: its "peerlink inbox" monitor stopped. To turn it on again, restart the session (type /exit, then start Claude Code again in this folder).';
   clientVersion: () => string | null = () => null;
   /** The agent that started this helper; known after the MCP handshake (adapters.ts). */
   agentKind: Promise<AgentKind> = Promise.resolve("claude-code");
@@ -660,7 +660,7 @@ export class SessionApp extends PeerApp {
         this.pauseAsked = true;
         const names = this.pausedFor.join(", ");
         await this.sendLine(
-          `peerlink: this session is "${this.sessionLabel}" again, and ${names} could reach it before. Their messages wait until you choose: type share again to keep sharing it, or unshare <name>.`,
+          `peerlink: this session is "${this.sessionLabel}" again, and ${names} could reach it before. Their messages wait until you choose: type: peerlink share again to keep sharing it, or peerlink unshare <name>.`,
         );
       }
       return;
@@ -740,7 +740,7 @@ export class SessionApp extends PeerApp {
     if (this.accessPaused && this.channelOn && !this.pauseAsked) {
       this.pauseAsked = true;
       await this.push(
-        `this session is "${this.sessionLabel}" again, and ${this.pausedFor.join(", ")} could reach it before. Their messages wait until you choose: type share again to keep sharing it, or unshare <name>.`,
+        `this session is "${this.sessionLabel}" again, and ${this.pausedFor.join(", ")} could reach it before. Their messages wait until you choose: type: peerlink share again to keep sharing it, or peerlink unshare <name>.`,
         { kind: "system", event: "share_paused" },
       ).catch(() => false);
     }
@@ -971,7 +971,7 @@ export class SessionApp extends PeerApp {
     // A pasted message or task to a name that is not exactly one contact: say so (the model would have to copy it all).
     else if (longOk && (m = /^(?:message|task)\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:/is.exec(a)))
       return { handled: true, say: `No contact is named exactly "${m[1]!.trim()}", so nothing was sent. To see your contacts, type: peerlink status` };
-    else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone, type: message <name>: <text>" };
+    else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone, type: peerlink message <name>: <text>" };
     // "invite sara" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
     else if ((m = /^(add|invite)\s+([\p{L}\p{N}][\p{L}\p{N}_.-]{0,39})$/iu.exec(a)) && (m[1]!.toLowerCase() === "invite" || addLooksLikeName(m[2]!))) {
       const word = m[2]!;
@@ -1522,9 +1522,9 @@ export class SessionApp extends PeerApp {
   /** Outgoing records are written in order; receipt handling waits for them. */
   private outgoingWrites: Promise<void> = Promise.resolve();
 
-  override async handleEnvelope(seq: number, env: Envelope): Promise<number | null> {
+  override async handleEnvelope(seq: number, env: Envelope, last = false): Promise<number | null> {
     if (env.kind === "receipt") await this.outgoingWrites;
-    return super.handleEnvelope(seq, env);
+    return super.handleEnvelope(seq, env, last);
   }
 
   async getStatus(query: string, session?: string): Promise<Record<string, unknown>> {

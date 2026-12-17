@@ -128,7 +128,7 @@ describe("big messages through the fast path", () => {
     const sent = await fast(ali, "yes");
     expect(sent.say).toContain(`got your text as one message with the file ${name}`);
     const e = await payments.waitEvent((x) => x.content.includes(name));
-    expect(e.content).toBe(`Ali sent a long message (80 KB), as the file ${name}. To read it, type: read ${name}`);
+    expect(e.content).toBe(`Ali sent a long message (80 KB), as the file ${name}. To read it, type: peerlink read ${name}`);
     // It downloads at once (no "get", no first-file question), and reads like a message.
     const read = await cmd(payments, `read ${name} fully`);
     expect(read.isError).toBe(false);

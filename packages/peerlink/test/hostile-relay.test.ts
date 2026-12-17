@@ -80,6 +80,19 @@ describe("a relay that lies", () => {
     expect(app.takeHint()).toContain("1 message was dropped: the sender is not a saved contact");
   });
 
+  it("a message from an unknown sender while an invite link is open waits for the accepted notice, then it is dropped (once, not again and again)", async () => {
+    const { updateState } = await import("../src/store.ts");
+    await updateState((x) => void (x.invites["h"] = { name: "Sara", created: Date.now(), expires: Date.now() + 60_000, secret: "c2VjcmV0" }));
+    const env: Envelope = { v: 1, id: ulid(), kind: "peer", from: "pl-WP0M-Z9BK", to: app.identity.code, session: "main", hop: 0, ts: Date.now(), nonce: toB64(new Uint8Array(24)), ciphertext: toB64(new Uint8Array(40)) };
+    expect(await deliver(env)).toEqual([]);
+    const inner = app as unknown as { early: unknown[]; openEarly: (last: boolean) => Promise<void> };
+    expect(inner.early).toHaveLength(1);
+    await inner.openEarly(true);
+    expect(inner.early).toHaveLength(0);
+    expect(events).toEqual([]);
+    await updateState((x) => void delete x.invites["h"]);
+  });
+
   it("a relay that asks for too much proof of work is refused (the helper does not hang)", async () => {
     const http = await import("node:http");
     const server = http.createServer((_req, res) => {

@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { CLI, initIdentity, newHome } from "./fixtures/peer.ts";
+import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 import { ANYWHERE_HELP, FULL_PLUGIN, RECEIVE_LINE, activateClaudeProject, activateCodexProject, anywhereForm, codexHookCommand, installAnywhere, removeAnywhere, runForm } from "../src/anywhere.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -17,7 +17,7 @@ const dirs: string[] = [];
 /** The test runner's environment without anything that would turn the filter off (or point it elsewhere). */
 function baseEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const e: NodeJS.ProcessEnv = { ...process.env };
-  for (const k of ["PEERLINK_LAUNCHER", "CODEX_TOOL_CALL_ID", "PEERLINK_HOME", "PEERLINK_NAME", "CLAUDE_CODE_ENTRYPOINT", "PEERLINK_TEST_CLAUDE_ARGS"]) delete e[k];
+  for (const k of ["PEERLINK_LAUNCHER", "CODEX_TOOL_CALL_ID", "PEERLINK_HOME", "PEERLINK_NAME", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_ENTRYPOINT", "PEERLINK_TEST_CLAUDE_ARGS"]) delete e[k];
   return { ...e, ...extra };
 }
 
@@ -52,6 +52,8 @@ afterAll(async () => {
   for (const d of dirs) await fs.rm(d, { recursive: true, force: true });
 });
 
+const peers: Peer[] = [];
+
 describe("the prompt filter (/bin/sh)", () => {
   let home: string;
   const sh = (input: string, env: Record<string, string> = {}, args: string[] = [], file = FILTER) =>
@@ -82,8 +84,12 @@ describe("the prompt filter (/bin/sh)", () => {
     expect(JSON.parse(sh(input).stdout).input).toBe(input);
   });
 
+  it("every other one-line prompt that starts with the word peerlink starts the runner too (it decides)", () => {
+    for (const p of ["peerlink", "PeerLink", "peerlink share with ali", "peerlink invite", "peerlink tasks on sara"]) expect(JSON.parse(sh(hookInput(p)).stdout).args, p).toEqual(["anywhere-hook"]);
+  });
+
   it("anything else: no output, exit 0 (Node.js never starts)", () => {
-    for (const p of ["fix the peerlink status line", "peerlink", "peerlinks status", "please peerlink status", "peerlink statusx", "peerlink invite", "peerlink delete all", "add sara", "status"]) {
+    for (const p of ["fix the peerlink status line", "peerlinks status", "peerlinked", "please peerlink status", "add sara", "status"]) {
       const r = sh(hookInput(p));
       expect(r.stdout, p).toBe("");
       expect(r.status, p).toBe(0);
@@ -210,7 +216,9 @@ exit 0
     expect(codexHookCommand()).toBe(`sh "${s.filter}" --codex`);
     expect(JSON.parse(await fs.readFile(s.hooks, "utf8"))).toEqual({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: `sh "${s.filter}" --codex`, timeout: 25 }] }] } });
     // Codex writes its own trust records when the user says so: peerlink writes nothing else there.
-    expect(await fs.readdir(s.codex)).toEqual(["hooks.json"]);
+    expect((await fs.readdir(s.codex)).sort()).toEqual(["hooks.json", "skills"]);
+    const skill = await fs.readFile(path.join(s.codex, "skills", "peerlink-start", "SKILL.md"), "utf8");
+    expect(skill).toMatch(/^---\nname: peerlink-start\ndescription: .+\n---\n/);
     expect((await fs.stat(s.filter)).mode & 0o777).toBe(0o755);
     expect(await fs.readFile(s.filter, "utf8")).toBe(await fs.readFile(FILTER, "utf8"));
     const env = await fs.readFile(path.join(s.home, "anywhere.env"), "utf8");
@@ -221,6 +229,7 @@ exit 0
     expect(JSON.parse(r.stdout)).toMatchObject({ args: ["anywhere-hook", "--codex"], home: s.home });
     expect(await removeAnywhere()).toEqual([]);
     expect(existsSync(s.hooks)).toBe(false);
+    expect(existsSync(path.join(s.codex, "skills"))).toBe(false);
     for (const f of [s.filter, path.join(s.home, "anywhere.env"), path.join(s.home, "anywhere.json")]) expect(existsSync(f), f).toBe(false);
   });
 
@@ -335,7 +344,7 @@ exit 0
     // Only the file that peerlink created is kept out of git (the project's own config.toml was there before).
     expect(await fs.readFile(path.join(proj, ".git", "info", "exclude"), "utf8")).toContain(".codex/hooks.json");
     expect(await fs.readFile(path.join(proj, ".git", "info", "exclude"), "utf8")).not.toContain(".codex/config.toml");
-    expect(await activateCodexProject(proj)).toBeNull();
+    expect(await activateCodexProject(proj)).toBe("already");
     // A project that shares its .codex settings through git: nothing written.
     const shared = await tmpDir("cxs");
     spawnSync("git", ["init", "-q", shared]);
@@ -369,7 +378,7 @@ exit 0
     await fs.mkdir(path.join(proj, ".git", "info"), { recursive: true });
     await fs.mkdir(path.join(proj, ".claude"), { recursive: true });
     await fs.writeFile(path.join(proj, ".claude", "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash(ls:*)"] }, theme: "dark" }));
-    expect(await activateClaudeProject(proj)).toBe(true);
+    expect(await activateClaudeProject(proj)).toBe("on");
     const local = JSON.parse(await fs.readFile(path.join(proj, ".claude", "settings.local.json"), "utf8"));
     expect(local.enabledPlugins).toEqual({ [FULL_PLUGIN]: true });
     expect(local.theme).toBe("dark");
@@ -378,7 +387,7 @@ exit 0
     expect(local.statusLine.refreshInterval).toBe(5);
     expect(await fs.readFile(path.join(proj, ".git", "info", "exclude"), "utf8")).toContain(".claude/settings.local.json");
     // Once only.
-    expect(await activateClaudeProject(proj)).toBe(false);
+    expect(await activateClaudeProject(proj)).toBe("already");
     // Uninstall: only peerlink's keys leave; the user's own stay.
     expect(await removeAnywhere()).toEqual([]);
     expect(JSON.parse(await fs.readFile(path.join(proj, ".claude", "settings.local.json"), "utf8"))).toEqual({ permissions: { allow: ["Bash(ls:*)"] }, theme: "dark" });
@@ -398,9 +407,11 @@ describe("the runner (peerlink anywhere-hook)", () => {
       let out = "";
       c.stdout.on("data", (d) => (out += d));
       c.on("close", (code) => resolve({ code, out }));
-      c.stdin.end(input);
+      // Each home has its own project folder (the first command turns peerlink on in it).
+      c.stdin.end(input.replace('"cwd":"/tmp"', `"cwd":${JSON.stringify(project(home))}`));
     });
   }
+  const project = (home: string): string => path.join(home, "project");
 
   beforeAll(async () => {
     relay = await startRelay();
@@ -409,9 +420,14 @@ describe("the runner (peerlink anywhere-hook)", () => {
     dirs.push(ali, sara);
     initIdentity(ali, relay.url, "Ali");
     initIdentity(sara, relay.url, "Sara");
+    for (const h of [ali, sara]) {
+      await fs.mkdir(project(h), { recursive: true });
+      await fs.writeFile(path.join(h, "anywhere.json"), JSON.stringify({ v: 1, claude: true, claudeFull: true, codex: { path: "/nonexistent", command: "x", created: false, backup: null, hash: "" } }));
+    }
   }, 120_000);
 
   afterAll(async () => {
+    for (const p of peers) await p.close().catch(() => {});
     await relay?.dispose();
   });
 
@@ -432,10 +448,23 @@ describe("the runner (peerlink anywhere-hook)", () => {
     }
   }, 60_000);
 
-  it("refuses a form that is not exact and every prompt a person did not type: no output, exit 0", async () => {
+  it("a command that needs peerlink loaded, or has a wrong form, never reaches the model: the answer is what to type", async () => {
+    const dir = await tmpDir("load");
+    const say = async (prompt: string, codex = false) =>
+      JSON.parse((await hook(ali, hookInput(prompt, { cwd: dir, ...(codex ? { turn_id: "t-1" } : {}) }), codex ? ["--codex"] : [], codex ? { PEERLINK_TEST_CLAUDE_ARGS: "codex" } : {})).out).reason as string;
+    expect(await say("peerlink share with ali")).toBe("peerlink must load in this session first.\n1. Clear the input box (Ctrl+U), then type: /reload-plugins\n2. Type again: peerlink share with ali");
+    expect(await say("peerlink tasks on sara", true)).toBe(
+      'peerlink must load in this session first.\n1. Start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".\n2. Type again: peerlink tasks on sara',
+    );
+    expect(await say("peerlink invite")).toBe("Type the person's name: peerlink invite <name>");
+    expect(await say("peerlink message sara hi")).toBe("Type a name, then a colon, then the text: peerlink message <name>: <text>");
+    expect(await say("peerlink")).toContain("peerlink invite sara");
+  }, 60_000);
+
+  it("refuses a sentence about peerlink and every prompt a person did not type: no output, exit 0", async () => {
     const cases: Array<[string, string[], Record<string, string>]> = [
       [hookInput("peerlink delete everything"), [], {}],
-      [hookInput("peerlink invite"), [], {}],
+      [hookInput("peerlink message delivery is slow in the relay, find out why it is slow"), [], {}],
       [hookInput("peerlink invite sara\nthere"), [], {}],
       [hookInput("peerlink message sara: <b>hi</b>"), [], {}],
       [hookInput("peerlink status", { hook_event_name: "Stop" }), [], {}],
@@ -459,40 +488,62 @@ describe("the runner (peerlink anywhere-hook)", () => {
 
   it("peerlink help: blocks the prompt with the help (Claude Code: suppressed; Codex: decision and reason only)", async () => {
     const c = JSON.parse((await hook(ali, hookInput("peerlink help"))).out);
-    expect(c).toEqual({ decision: "block", reason: ANYWHERE_HELP, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+    expect(c).toEqual({ decision: "block", reason: expect.stringMatching(/^peerlink in this session .*type: \/reload-plugins$/s), hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
     const x = JSON.parse((await hook(ali, hookInput("Peerlink Help", { turn_id: "t-1" }), ["--codex"], { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).out);
-    expect(x).toEqual({ decision: "block", reason: ANYWHERE_HELP });
+    expect(x).toEqual({ decision: "block", reason: expect.stringMatching(/^peerlink in this session .*start Codex again in this folder\./s) });
+    expect(x.reason).not.toContain("/reload-plugins");
   }, 60_000);
 
   it("peerlink status: blocks with the status text, which says this session cannot receive messages", async () => {
     const c = JSON.parse((await hook(ali, hookInput("peerlink status"))).out);
     expect(c.decision).toBe("block");
     expect(c.hookSpecificOutput).toEqual({ hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true });
-    expect(c.reason).toContain("peerlink is not on in this session yet, so it can send but cannot receive messages.");
+    expect(c.reason).toMatch(/^This session \("project"\): connected\./);
+    expect(c.reason.endsWith(RECEIVE_LINE), c.reason).toBe(true);
     expect(c.reason).toContain("type: peerlink invite <name>");
     const raw = (await hook(ali, hookInput("peerlink status", { turn_id: "t-1" }), ["--codex"], { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).out;
     expect(raw).not.toContain("additionalContext");
     expect(Object.keys(JSON.parse(raw))).toEqual(["decision", "reason"]);
   }, 60_000);
 
-  it("invite and accept from plain sessions share no session; the same prompt again does nothing", async () => {
+  it("invite and accept before peerlink loads belong to each project's session: both directions work, and an answer waits until it loads; the same prompt again does nothing", async () => {
     const inv = JSON.parse((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
     expect(inv.reason).toContain("Invite for Sara");
-    expect(inv.reason.endsWith(RECEIVE_LINE)).toBe(true);
-    const link = /(https?:\/\/\S+\/i\/\S+)/.exec(inv.reason)?.[1];
-    expect(link).toBeTruthy();
+    expect(inv.reason.endsWith(RECEIVE_LINE), inv.reason).toBe(true);
+    const line = /peerlink accept https?:\/\/\S+\/i\/\S+/.exec(inv.reason)?.[0];
+    expect(line).toBeTruthy();
+    const endpoint = async (h: string) => (JSON.parse(await fs.readFile(path.join(h, "endpoints.json"), "utf8")).byDir as Record<string, { id: string; shares: string[] }>)[project(h)]!;
     const invites = async () => Object.values(JSON.parse(await fs.readFile(path.join(ali, "state.json"), "utf8")).invites as Record<string, { endpoint?: string }>);
     expect(await invites()).toHaveLength(1);
-    expect((await invites())[0]!.endpoint).toBeUndefined();
+    expect((await invites())[0]!.endpoint).toBe((await endpoint(ali)).id);
     // A second Enter on the same words: nothing new.
     const again = JSON.parse((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
     expect(again.reason).toContain("Already done a moment ago, so nothing was done again.");
     expect(await invites()).toHaveLength(1);
-    const acc = JSON.parse((await hook(sara, hookInput(`peerlink accept ${link}`, { session_id: "plain-2" }))).out);
+    const acc = JSON.parse((await hook(sara, hookInput(line!, { session_id: "plain-2" }))).out);
     expect(acc.reason).toContain("Connected with Ali.");
     expect(acc.reason).toContain("type: peerlink message ali: <text>");
-    expect(acc.reason).not.toContain("can also send messages to this session");
-    expect(acc.reason.endsWith(RECEIVE_LINE)).toBe(true);
+    expect(acc.reason).toContain('Ali can also send messages to this session ("project")');
+    expect((await endpoint(sara)).shares).toHaveLength(1);
+    // Sara writes from the session where peerlink is not loaded yet.
+    const sent = JSON.parse((await hook(sara, hookInput("peerlink message ali: hi from sara", { session_id: "plain-2" }))).out);
+    expect(sent.reason).toContain("Ali");
+    expect(sent.reason).not.toContain("has not shared");
+    // Ali's project loads peerlink: the message is there, and the answer reaches Sara's project session.
+    const load = async (h: string) => {
+      const p = await startPeer(h, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: project(h), PEERLINK_AGENT: "claude-code" });
+      peers.push(p);
+      return p;
+    };
+    const a = await load(ali);
+    const got = await a.waitEvent((x) => x.content === "hi from sara", 15_000);
+    await a.signal({ event: "Stop" });
+    await a.userSays();
+    const r = await a.call("command", { args: "reply sara: hello sara" });
+    expect(r.isError, r.text).toBe(false);
+    expect(got.meta.from_name).toBe("Sara");
+    const s = await load(sara);
+    await s.waitEvent((x) => x.content === "hello sara", 15_000);
   }, 120_000);
 
   it("a question from the command is answered by the typed command itself; a choice is shown and nothing is sent", async () => {

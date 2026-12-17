@@ -119,7 +119,7 @@ async function oneContact(app: SessionApp, words: string): Promise<Contact> {
   const list = await loadContacts();
   if (r.exact.length === 1) return list.find((c) => c.code === r.exact[0]!.contact_id)!;
   if (r.exact.length > 1 || r.similar.length) throw new UserError(`"${words}" could mean more than one contact (${r.similar.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`);
-  throw new UserError(`${capital(words)} is not a contact yet. To invite ${capital(words)}, type: add ${words}`);
+  throw new UserError(`${capital(words)} is not a contact yet. To invite ${capital(words)}, type: peerlink invite ${words}`);
 }
 
 export async function runCommand(app: SessionApp, input: string): Promise<Record<string, unknown>> {
@@ -161,10 +161,10 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   if (first === "add" || first === "invite" || first === "connect") {
     if (!rest1) return { say: "Type the person's name: add <name>" };
     const link = await app.localLink(rest1);
-    if (link) return { say: `${link.name} is your other session, connected already. To send it a message, type: message ${link.name}: <text>` };
+    if (link) return { say: `${link.name} is your other session, connected already. To send it a message, type: peerlink message ${link.name}: <text>` };
     const r = (await app.findContact(rest1)) as { exact: Array<{ contact_id: string }> };
     const known = r.exact.length === 1 ? (await loadContacts()).find((c) => c.code === r.exact[0]!.contact_id) : undefined;
-    if (known) return { say: `${known.name} is already a contact. To send a message, type: message ${short(known)}: <text>` };
+    if (known) return { say: `${known.name} is already a contact. To send a message, type: peerlink message ${short(known)}: <text>` };
     return invite(app, rest1);
   }
   // Files (0.2.0): "file sara: a.png, notes.md", "get a.png", "read a.md [fully]", "files", "files off [name]", "files on [name]".
@@ -218,7 +218,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const [, who, text] = m as unknown as [string, string, string];
     const slashed = /^([^/\s]+)\/(.+)$/.exec(who.trim());
     const link = slashed ? null : await app.localLink(who.trim());
-    if (link) throw new UserError(`${link.name} is your own session, and tasks go to contacts. Nothing was sent. To send it a message, type: message ${link.name}: <text>`);
+    if (link) throw new UserError(`${link.name} is your own session, and tasks go to contacts. Nothing was sent. To send it a message, type: peerlink message ${link.name}: <text>`);
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     if (!text.trim()) return { ask: `What is the task for ${c.name}?`, next: `Then call the command tool with: task ${short(c)}: <text>` };
     return app.sendTask(c.code, c.name, text.trim(), slashed ? slashed[2]! : null, {});
@@ -233,7 +233,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
       if (!who) return { say: `Type the contact's name: tasks ${on ? "on" : "off"} <name>` };
       return app.setTasks(await oneContact(app, who), on);
     }
-    return { say: "Type: tasks, tasks on <name> or tasks off <name>" };
+    return { say: "Type: peerlink tasks, peerlink tasks on <name> or peerlink tasks off <name>" };
   }
   if (first === "allow" || first === "disallow") {
     // "allow sara to run: npm test": one exact command (spaces kept as typed) that Sara's tasks may run.
@@ -266,9 +266,9 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     if (!rest1) {
       const r = (await app.approvalLevel({})) as { level: string; contacts: Array<{ contact: string; level: string }>; hooks: Array<{ hook: string; level: string }> };
       const extra = [...r.contacts.map((c) => `${c.contact}: ${c.level}`), ...r.hooks.map((h) => `hook ${h.hook}: ${h.level}`)];
-      return { say: `Approval level: ${r.level}.${extra.length ? ` Overrides: ${extra.join(", ")}.` : ""}\nTo change it, type: level ask, level trusted or level auto (add "for <name>" for one contact).` };
+      return { say: `Approval level: ${r.level}.${extra.length ? ` Overrides: ${extra.join(", ")}.` : ""}\nTo change it, type: peerlink level ask, peerlink level trusted or peerlink level auto (add "for <name>" for one contact).` };
     }
-    if (!lm) return { say: "Type: level ask, level trusted or level auto (add \"for <name>\" for one contact)." };
+    if (!lm) return { say: "Type: peerlink level ask, peerlink level trusted or peerlink level auto (add \"for <name>\" for one contact)." };
     const r = await app.approvalLevel({ level: lm[1]!.toLowerCase(), ...(lm[2] ? { contact: lm[2].trim() } : {}) });
     if (r.status === "needs_confirmation") return { ...r, say: `${String(r.change)}. ${String(r.means ?? "")}\n\nChange it? (yes or no)` };
     return { ...r, say: `Done: ${String(r.changed)}` };
@@ -284,12 +284,12 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const had = await app.unshareWith(c);
     return {
       say: had
-        ? `${c.name} can no longer send to this session ("${app.sessionLabel}"). To share it again, type: share with ${short(c)}`
+        ? `${c.name} can no longer send to this session ("${app.sessionLabel}"). To share it again, type: peerlink share with ${short(c)}`
         : `${c.name} could not send to this session anyway.`,
     };
   }
   if (first === "name") {
-    if (!rest1) return { say: `This session is called "${app.sessionLabel}". To change it, type: rename this session to <new name>` };
+    if (!rest1) return { say: `This session is called "${app.sessionLabel}". To change it, type: peerlink rename this session to <new name>` };
     const n = await app.renameSession(rest1);
     return { say: `This session is now called "${n}".` };
   }
@@ -349,8 +349,8 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     }
     // Never an invite from a single unknown word: an invite needs the words "add", "invite" or "connect".
     const shown = capital(name);
-    if (rest) return { say: `${shown} is not a contact yet, so nothing was sent. To invite ${shown}, type: add ${name}` };
-    return { say: `${shown} is not a contact. To invite ${shown}, type: add ${name}` };
+    if (rest) return { say: `${shown} is not a contact yet, so nothing was sent. To invite ${shown}, type: peerlink invite ${name}` };
+    return { say: `${shown} is not a contact. To invite ${shown}, type: peerlink invite ${name}` };
   }
   if (!rest) return { ask: `What should I send to ${name}?`, contact_id: contactId, next: `Then call the command tool with: ${name} <message>` };
   return app.sendMessage(contactId, name, rest, null, {});
@@ -360,12 +360,13 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
 async function invite(app: SessionApp, name: string): Promise<Record<string, unknown>> {
   const shown = capital(name);
   const inv = await app.createInvite(shown);
-  const copied = await copyToClipboard(`Join me on peerlink:\n1. In a terminal: npx -y peerlink-cli setup\n2. Start your agent the way the setup says.\n3. In the agent, type: accept ${String(inv.link)}`);
+  // The one line to send: the whole accept command, so the other person pastes it as it is.
+  const acceptLine = `peerlink accept ${String(inv.link)}`;
+  const copied = await copyToClipboard(`Join me on peerlink:\n1. In a terminal: npx -y peerlink-cli setup\n2. In a terminal, or in a Claude Code or Codex session: ${acceptLine}`);
   return {
-    // Short: the link and one line. The join steps are in the copied text, which the other person gets.
     say: copied
-      ? `Invite for ${shown} copied (with join steps). Send it only to ${shown}, or accept it in another session of yours. It works once, for 24 hours:\n${String(inv.link)}`
-      : `Invite for ${shown}. Send it only to ${shown}, or accept it in another session of yours. It works once, for 24 hours:\n${String(inv.link)}\n${shown} joins with: npx -y peerlink-cli setup, then types: peerlink accept <link>`,
+      ? `Invite for ${shown} (works once, for 24 hours), copied with the first step. Send ${shown} this line:\n${acceptLine}\nOr accept it in another session of yours.`
+      : `Invite for ${shown} (works once, for 24 hours). Send ${shown} this line:\n${acceptLine}\n${shown} types it in a terminal or in a Claude Code or Codex session (new to peerlink: first npx -y peerlink-cli setup). Or accept it in another session of yours.`,
     link: inv.link,
     ...(inv.note ? { note: inv.note } : {}),
   };
@@ -383,7 +384,7 @@ async function share(app: SessionApp, names: string): Promise<Record<string, unk
       return { say: `This session ("${ep.name}") stays shared with ${who.join(", ")}. Messages that waited come in now.` };
     }
     const open = contacts.filter((c) => !ep.shares.includes(c.code));
-    if (!contacts.length) return { say: "You have no contacts yet. To invite someone, type: add <name>" };
+    if (!contacts.length) return { say: "You have no contacts yet. To invite someone, type: peerlink invite <name>" };
     if (!open.length) return { say: `This session is already shared with all your contacts: ${contacts.map((c) => c.name).join(", ")}.` };
     return {
       say: `Share this session ("${ep.name}") with whom?`,
@@ -394,7 +395,7 @@ async function share(app: SessionApp, names: string): Promise<Record<string, unk
   for (const part of names.split(/\s*,\s*|\s+and\s+/i).filter(Boolean)) picked.push(await oneContact(app, part));
   const shared = await app.shareWith(picked);
   if (app.accessPaused) await app.resumeSharing();
-  return { say: `${shared.join(", ")} can now send to this session ("${ep.name}"). To stop it, type: unshare ${short(picked[0]!)}` };
+  return { say: `${shared.join(", ")} can now send to this session ("${ep.name}"). To stop it, type: peerlink unshare ${short(picked[0]!)}` };
 }
 
 async function requests(): Promise<Record<string, unknown>> {
@@ -444,27 +445,30 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   const contacts = await loadContacts();
   const nameOf = (code: string) => contacts.find((c) => c.code === code)?.name ?? code;
   const ep = await endpointById(app.session);
-  lines.push(
+  // The terminal is not a session.
+  const me = app.session === "terminal" ? "peerlink" : "This session";
+  if (contacts.length) lines.push(`Contacts: ${contacts.filter((c) => !c.blocked).map((c) => c.name).join(", ")}.`);
+  lines.unshift(
     conn.connected
-      ? `This session${ep ? ` ("${ep.name}")` : ""}: connected.${app.monitorStopped ? ` ${SessionAppClass.MONITOR_STOPPED}` : ""}`
-      : `This session${ep ? ` ("${ep.name}")` : ""}: not connected. ${conn.cause}`,
+      ? `${me}${ep ? ` ("${ep.name}")` : ""}: connected.${app.monitorStopped ? ` ${SessionAppClass.MONITOR_STOPPED}` : ""}`
+      : `${me}${ep ? ` ("${ep.name}")` : ""}: not connected. ${conn.cause}`,
   );
   if (ep) {
     const who = ep.shares.map(nameOf);
-    lines.push(who.length ? `Who can send to this session: ${who.join(", ")}.${app.accessPaused ? " (waiting for you: type share again to keep it shared)" : ""}` : "Who can send to this session: nobody yet. To share it, type: share with <name>");
+    lines.push(who.length ? `Who can send to this session: ${who.join(", ")}.${app.accessPaused ? " (waiting for you: type: peerlink share again to keep it shared)" : ""}` : "Who can send to this session: nobody yet. To share it, type: peerlink share with <name>");
   }
   const reach = st.reachable ?? [];
   lines.push(
     reach.length
       ? `You can send to: ${reach.map((r) => `${short({ name: nameOf(r.code) })}/${r.name}`).join(", ")}`
       : contacts.length
-        ? "You can send to: no sessions yet. To ask a contact, type: ask <name> for access"
-        : "Contacts: none yet. To invite someone, type: add <name>",
+        ? "You can send to: no sessions yet. To ask a contact, type: peerlink ask <name> for access"
+        : "Contacts: none yet. To invite someone, type: peerlink invite <name>",
   );
   const links = await app.localLinks();
-  if (links.length) lines.push(`Your other sessions: ${links.map((l) => (l.agent ? `${l.name} (${agentWord(l.agent)})` : l.name)).join(", ")}. To send one a message, type: message <name>: <text>`);
+  if (links.length) lines.push(`Your other sessions: ${links.map((l) => (l.agent ? `${l.name} (${agentWord(l.agent)})` : l.name)).join(", ")}. To send one a message, type: peerlink message <name>: <text>`);
   const pending = (st.requests_in ?? []).filter((r) => r.state === "pending");
-  if (pending.length) lines.push(`Access requests: ${pending.map((r) => nameOf(r.from)).join(", ")}. To answer, type: allow <name> or deny <name>`);
+  if (pending.length) lines.push(`Access requests: ${pending.map((r) => nameOf(r.from)).join(", ")}. To answer, type: peerlink allow <name> or peerlink deny <name>`);
   const outReq = (st.requests_out ?? []).slice(-3);
   for (const r of outReq) {
     const n = nameOf(r.to);
@@ -499,7 +503,7 @@ async function tasksReport(app: SessionApp): Promise<Record<string, unknown>> {
   const got = inbox.filter(([, e]) => e.task).slice(0, 10);
   // "reply <name>: <text>" answers that person's newest message: a hint only when that is the task.
   const newestFrom = (code: string) => inbox.find(([, e]) => e.from === code)?.[0];
-  if (!sent.length && !got.length) return { say: "No tasks in this session yet. To send one, type: task <name>: <text>" };
+  if (!sent.length && !got.length) return { say: "No tasks in this session yet. To send one, type: peerlink task <name>: <text>" };
   // A result we sent: our reply to a task we got carries its id.
   const answered = new Set((st.outgoing ?? []).map((o) => o.result_for).filter((x): x is string => typeof x === "string"));
   const lines: string[] = [];
@@ -512,7 +516,7 @@ async function tasksReport(app: SessionApp): Promise<Record<string, unknown>> {
     for (const [id, e] of got) {
       const n = nameOf(e.from);
       const how = e.task_off ? ` It came as a message (tasks were off for ${n}).` : "";
-      const open = newestFrom(e.from) === id ? `No result sent yet. To send it, type: reply ${short({ name: n })}: <text>` : "No result sent yet.";
+      const open = newestFrom(e.from) === id ? `No result sent yet. To send it, type: peerlink reply ${short({ name: n })}: <text>` : "No result sent yet.";
       lines.push(`  From ${n}, ${ago(e.received_at)}.${how} ${answered.has(id) ? "Result sent." : open}`);
     }
   }

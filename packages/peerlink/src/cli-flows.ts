@@ -11,7 +11,6 @@ import { LEVELS, writeApproval, readApproval, type Level } from "../../../plugin
 import { SessionApp } from "./session-app.ts";
 import { runCommand } from "./command.ts";
 import { loadIdentity } from "./identity.ts";
-import { anywhereForSetup } from "./anywhere.ts"; // [commands anywhere]
 
 const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "opencode", "gemini"];
 
@@ -84,7 +83,10 @@ export async function runSetup(args: string[]): Promise<void> {
     line(`${green("✓")} Using ${agents.map((a) => AGENT_NAMES[a]).join(", ")}.`);
     stepTitle(2, 3, "Setting up");
   }
-  const r = await setup({ relay: flag(args, "relay"), name: flag(args, "name"), agents, compact });
+  const r = await setup({ relay: flag(args, "relay"), name: flag(args, "name"), agents, compact, anywhere: !args.includes("--no-anywhere") });
+  // peerlink commands in every Claude Code and Codex session: added in setup's main step (no question).
+  const filterOn = r.anywhere?.installed ?? [];
+  const codexTrust = filterOn.includes("codex") ? 'Codex asks you to trust peerlink at its next start, and in each project where peerlink turns on: choose "Trust all and continue".' : null;
   if (!r.ok) {
     if (tty) {
       // The one-line screen: stop its spinner with the failure (else the process never ends).
@@ -101,12 +103,12 @@ export async function runSetup(args: string[]): Promise<void> {
     return;
   }
   if (!tty) {
-    // [commands anywhere] Off a terminal: only with --anywhere (an earlier install is kept up to date).
-    const anywhere = await anywhereForSetup(agents, { tty: false, flag: args.includes("--anywhere") });
     // Without the prompt filter, peerlink cannot turn itself on in a project: say what works instead.
-    const inSessions = r.line.startsWith("Ready. In any ") && !anywhere.installed;
-    const text = inSessions ? "Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, run setup again with --anywhere." : r.line;
-    process.stdout.write(`${text}\n${anywhere.line ? `${anywhere.line}\n` : ""}`);
+    const inSessions = r.line.startsWith("Ready. In any ") && !filterOn.length;
+    const again = args.includes("--no-anywhere") ? "run setup again without --no-anywhere" : "run setup again";
+    const text = inSessions ? `Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, ${again}.` : r.line;
+    const extra = [...(codexTrust ? [codexTrust] : []), ...(r.anywhere?.lines ?? [])];
+    process.stdout.write(`${text}\n${extra.length ? `${extra.join(" ")}\n` : ""}`);
     for (const w of r.warnings ?? []) process.stdout.write(`${w}\n`);
     return;
   }
@@ -121,8 +123,13 @@ export async function runSetup(args: string[]): Promise<void> {
     line();
     line(`Your peerlink code   ${bold(r.code)}`);
   }
-  // [commands anywhere] One yes/no question, then the prompt filter for sessions not started with peerlink.
-  const anywhere = await anywhereForSetup(agents, { tty: true, flag: args.includes("--anywhere") });
+  // [commands anywhere] Added in setup's main step: one line here (and Codex's one-time trust step).
+  const anywhere = { installed: filterOn.length > 0 };
+  if (filterOn.length) {
+    line(`${green("✓")} peerlink commands work in every ${filterOn.map((a) => AGENT_NAMES[a as SetupAgent] ?? a).join(" and ")} session.`);
+    if (codexTrust) for (const l of wrap(codexTrust, 74)) line(`  ${l}`);
+  }
+  for (const l of r.anywhere?.lines ?? []) wrap(l, 74).forEach((x, i) => line(i ? `  ${x}` : `${red("✗")} ${x}`));
   line();
   // No start command: Claude Code and Codex start as usual; the first peerlink command in a project turns
   // peerlink on there (one restart, then the sharing bar and new messages).
@@ -141,6 +148,7 @@ export async function runSetup(args: string[]): Promise<void> {
     line(`  ${cmd("peerlink accept <link>")}    if you got an invite link`);
     line();
     for (const l of wrap("The first time in a project, peerlink turns itself on there.")) line(l);
+    for (const l of wrap(`Sessions that are open now: ${[main.includes("claude-code") ? "in Claude Code, type /reload-plugins" : "", main.includes("codex") ? "start Codex again" : ""].filter(Boolean).join("; ")}.`)) line(l);
     line();
   }
   // OpenCode and Gemini CLI: started with the peerlink command, for now.
@@ -273,7 +281,23 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
     } else if (kind === "status") text = String((await runCommand(app, "status")).say);
     else {
       const inv = await app.createInvite(name!);
-      text = `Send this link to ${name}. It works one time, for 24 hours:\n${String(inv.link)}\nWhen ${name} accepts it, ${name} is in your contacts.`;
+      // "ali" is shown as "Ali" (as in a session); a session name such as my-codex stays as typed.
+      const shown = /^\p{L}+( \p{L}+)*$/u.test(name!) ? name!.charAt(0).toUpperCase() + name!.slice(1) : name!;
+      // The whole accept command on its own line (highlighted), so the other person pastes it as it is.
+      text = [
+        `${green("✓")} Invite for ${shown} · works once, for 24 hours`,
+        "",
+        `  Send this line to ${shown}:`,
+        "",
+        `    ${cmd(`peerlink accept ${String(inv.link)}`)}`,
+        "",
+        `  ${dim("A person pastes it in Claude Code or Codex, in the project for your messages.")}`,
+        `  ${dim("New to peerlink? They first run: npx -y peerlink-cli setup")}`,
+        `  ${dim(`To get answers, type in your own session: peerlink share with ${name}`)}`,
+        "",
+        `  ${dim("Is it for your own session? Paste the line in that session.")}`,
+        `  ${dim(`Then the session has the name ${name}.`)}`,
+      ].join("\n");
     }
     process.stdout.write(`${text}\n`);
   } finally {

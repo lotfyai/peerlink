@@ -27,7 +27,7 @@ You need Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (s
    npx -y peerlink-cli setup
    ```
 
-   It copies one version of peerlink to `~/.peerlink/app/<version>`, creates your keys, signs you up with the peerlink server, shows your peerlink code, and adds the `peerlink` terminal command. It connects Claude Code and Codex if they are installed (no question: neither loads peerlink in a project until you type a `peerlink …` command there; OpenCode and Gemini CLI connect with `--agent opencode` or `--agent gemini`). It asks one question: "Also catch peerlink commands in every Claude Code and Codex session? Each prompt costs a few milliseconds." (see [Commands anywhere](#commands-in-any-session-commands-anywhere)).
+   It copies one version of peerlink to `~/.peerlink/app/<version>`, creates your keys, signs you up with the peerlink server, shows your peerlink code, and adds the `peerlink` terminal command. It connects Claude Code and Codex if they are installed (no question: neither loads peerlink in a project until you type a `peerlink …` command there; OpenCode and Gemini CLI connect with `--agent opencode` or `--agent gemini`). It also adds the peerlink commands to every Claude Code and Codex session (see [Commands anywhere](#commands-in-any-session-commands-anywhere)); `--no-anywhere` leaves them out. In sessions that are open now, type `/reload-plugins` (Claude Code) or start Codex again.
 
 2. Open Claude Code or Codex as usual in your project folder (`claude` or `codex`), and type:
 
@@ -35,7 +35,7 @@ You need Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (s
    peerlink status
    ```
 
-   The first `peerlink …` command in a project turns peerlink on in that project only ([details](#on-in-one-project-at-a-time)). Claude Code answers: "peerlink is on in this project now. To receive messages in this session, type: /reload-plugins". Type `/reload-plugins`. Codex answers that you start Codex again in that folder; at that start Codex asks once to trust peerlink: choose **Trust all and continue**. Other projects and other sessions on your computer are not touched. (OpenCode and Gemini CLI, for now: start them with `peerlink opencode` or `peerlink gemini`.)
+   The first `peerlink …` command in a project turns peerlink on in that project only ([details](#on-in-one-project-at-a-time)). Claude Code answers: "peerlink is on in this project now. To receive messages in this session, clear the input box (Ctrl+U), then type: /reload-plugins". Do that. Codex answers that you start Codex again in that folder; at that start Codex asks once to trust peerlink: choose **Trust all and continue**. Other projects and other sessions on your computer are not touched. (OpenCode and Gemini CLI, for now: start them with `peerlink opencode` or `peerlink gemini`.)
 
 3. Connect with someone:
 
@@ -43,7 +43,9 @@ You need Node.js 20 or newer and a coding agent: Claude Code 2.1.348 or newer (s
    peerlink invite sara
    ```
 
-   You get a short link (also copied to your clipboard). Send it to Sara in a private chat. She types `peerlink accept <link>` in her session. Now the session where you made the link and the session where she accepted it can send messages to each other. Each side can undo it with `unshare <name>`.
+   You get one line, `peerlink accept <link>`. Send it to Sara in a private chat. She pastes it in her session. Now the session where you made the link and the session where she accepted it can send messages to each other. Each side can undo it with `peerlink unshare <name>`.
+
+   To connect one of your own sessions, make the link in a terminal (`peerlink invite my-codex`) and paste the line in that session. The session then has the name `my-codex`, and your terminal and your other sessions can send it messages by that name. A terminal can send, but it cannot receive answers.
 
 4. Talk:
 
@@ -373,7 +375,7 @@ Type `add codex` in one session (for example Claude Code), and `accept <link>` i
 
 ### Commands in any session ("Commands anywhere")
 
-Setup asks once: "Also catch peerlink commands in every Claude Code and Codex session?" If you say yes, a session where peerlink is not on yet runs these exact commands as a script, in about a second, with no model: `peerlink invite <name>`, `peerlink accept <link>`, `peerlink message <name>: <text>`, `peerlink reply <name>: <text>`, `peerlink task <name>: <text>`, `peerlink status`, `peerlink help`. They need the word `peerlink` first, so a coding prompt never matches. A task's result comes back as a message, so that session gets it only after peerlink is on there (the answer says how). Only the text of a message, reply or task may have line breaks (a paste, also a big one: the filter passes the whole prompt on); every other command is one line. Any other prompt costs one short shell check (a few milliseconds). The filter is a tiny shell script in each prompt hook: in Claude Code the `peerlink-anywhere` plugin, in Codex one entry in `$CODEX_HOME/hooks.json`. The first such command in a project also turns peerlink on in that project ([On in one project at a time](#on-in-one-project-at-a-time)). Until then the session cannot receive messages; after it, type `/reload-plugins` (Claude Code) or start Codex again in that folder. In a Claude Code session where peerlink is on, the filter steps aside and the plugin runs the command. `peerlink uninstall` removes this filter and puts Codex's `hooks.json` back as it was.
+Setup adds this by itself (`--no-anywhere` leaves it out). A session where peerlink is not loaded yet runs these exact commands as a script, in about a second, with no model: `peerlink invite <name>`, `peerlink accept <link>`, `peerlink message <name>: <text>`, `peerlink reply <name>: <text>`, `peerlink task <name>: <text>`, `peerlink status`, `peerlink help`. They need the word `peerlink` first, so a coding prompt never matches. Another peerlink command (for example `peerlink share with sara`) gets an answer with the steps to load peerlink; a long sentence that starts with peerlink goes to the model. For plain words ("please add Ali") a small skill, `peerlink-start`, lets the model answer with the exact line to type. A task's result comes back as a message, so that session gets it only after peerlink is on there (the answer says how). Only the text of a message, reply or task may have line breaks (a paste, also a big one: the filter passes the whole prompt on); every other command is one line. Any other prompt costs one short shell check (a few milliseconds). The filter is a tiny shell script in each prompt hook: in Claude Code the `peerlink-anywhere` plugin, in Codex one entry in `$CODEX_HOME/hooks.json`. The first such command in a project also turns peerlink on in that project ([On in one project at a time](#on-in-one-project-at-a-time)). Until then the session cannot receive messages; after it, type `/reload-plugins` (Claude Code) or start Codex again in that folder. In a Claude Code session where peerlink is on, the filter steps aside and the plugin runs the command. `peerlink uninstall` removes this filter and puts Codex's `hooks.json` back as it was.
 
 ## How messages reach Claude Code
 
