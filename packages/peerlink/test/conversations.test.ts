@@ -189,6 +189,24 @@ describe("Claude Code: a session is one conversation", () => {
 });
 
 describe("the chat link and the webhooks of an earlier conversation", () => {
+  it("a share as the first prompt of a late conversation (Codex) is never overwritten by the closing of the earlier one", async () => {
+    for (let i = 1; i <= 5; i++) {
+      const n = `first-${i}`;
+      const a = await open(n);
+      await cmd(a, "share with sara");
+      await a.close();
+      const p = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder(n), CLAUDE_CODE_SESSION_ID: "" });
+      peers.push(p);
+      // The prompt names the conversation, and its command shares it, in the same moment.
+      await Promise.all([p.signal({ event: "SessionStart", source: "startup", session_id: `first-conversation-${i}` }), cmd(p, "share with sara")]);
+      await until(() => statusOf(sara), (s) => s.includes(`lotfy/${n}`));
+      await new Promise((r) => setTimeout(r, 400));
+      const r = await cmd(sara, `message lotfy/${n}: hello ${i}`);
+      expect(r.data.status, r.text).toBe("delivered");
+      await p.close();
+    }
+  }, 120_000);
+
   it("a webhook does not reach a new conversation; one command brings it here with the same URL", async () => {
     const a = await open("hooks");
     const made = await a.call("create_hook", { name: "deploy", provider: "hmac-sha256", instruction: "Say it." });
