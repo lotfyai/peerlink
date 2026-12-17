@@ -1,6 +1,6 @@
 // "Commands anywhere" (design review, phase 5): the /bin/sh prompt filter, the runner behind it
 // (peerlink anywhere-hook), and the install into Claude Code (its own plugin commands) and Codex (hooks.json).
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
@@ -137,7 +137,7 @@ describe("the prompt filter (/bin/sh)", () => {
   it("a session where peerlink is on (its helper names this Claude Code process): no output, the plugin runs the command", async () => {
     const home = path.join(await tmpDir("on"), ".peerlink");
     await fs.mkdir(path.join(home, "run"), { recursive: true });
-    await fs.writeFile(path.join(home, "run", "h-9001.json"), JSON.stringify({ pid: 9001, ancestors: [9100, 4242, 1], sock: "/x" }));
+    await fs.writeFile(path.join(home, "run", `h-${process.pid}.json`), JSON.stringify({ pid: process.pid, ancestors: [9100, 4242, 1], sock: "/x" }));
     const r = spawnSync("sh", [FILTER], { input: hookInput("peerlink status"), env: baseEnv({ PEERLINK_HOME: home, CLAUDE_PID: "4242" }), encoding: "utf8" });
     expect(r.status).toBe(0);
     expect(r.stdout).toBe("");
@@ -145,7 +145,39 @@ describe("the prompt filter (/bin/sh)", () => {
     const other = spawnSync("sh", [FILTER], { input: hookInput("peerlink status"), env: baseEnv({ PEERLINK_HOME: home, CLAUDE_PID: "424" }), encoding: "utf8" });
     expect(other.status).toBe(0);
     // A pid that only appears as part of another number never counts.
-    expect(spawnSync("grep", ["-qsE", "[[,]424[],]", path.join(home, "run", "h-9001.json")]).status).toBe(1);
+    expect(spawnSync("grep", ["-qsE", "[[,]424[],]", path.join(home, "run", `h-${process.pid}.json`)]).status).toBe(1);
+  });
+
+  it("a helper that was killed left its file: the filter answers (kill -9, no memory)", async () => {
+    const home = path.join(await tmpDir("dead home"), ".peerlink");
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    await fs.writeFile(path.join(home, "run", `h-${dead}.json`), JSON.stringify({ pid: dead, ancestors: [4242, 1] }));
+    await fs.writeFile(path.join(home, "anywhere.env"), `PEERLINK_NODE='${process.execPath}'\nPEERLINK_APP='${fakeApp}'\n`);
+    const run = () => spawnSync("sh", [FILTER], { input: hookInput("peerlink status"), env: baseEnv({ PEERLINK_HOME: home, CLAUDE_PID: "4242" }), encoding: "utf8" }).stdout;
+    expect(run()).toContain("anywhere-hook");
+    await fs.writeFile(path.join(home, "run", `h-${process.pid}.json`), JSON.stringify({ pid: process.pid, ancestors: [4242, 1] }));
+    expect(run()).toBe("");
+  });
+
+  it("spaces or line breaks before the word peerlink do not matter", () => {
+    for (const p of [" peerlink status", "\npeerlink status", "  \n peerlink status"]) expect(sh(hookInput(p)).stdout, JSON.stringify(p)).toContain("anywhere-hook");
+    expect(sh(hookInput("  please fix peerlink")).stdout).toBe("");
+  });
+
+  it("names as people write them, and links as they get pasted", () => {
+    const words = (p: string) => anywhereForm(`peerlink ${p}`);
+    for (const n of ["Sara Ali Hassan", "हिन्दी", "مُحَمَّد", "O’Brien", "Jose\u0301", "🦊 Fox"]) expect(words(`invite ${n}`), n).toEqual({ kind: "invite", words: `invite ${n}` });
+    expect(words('invite "Sara Ali"')).toEqual({ kind: "invite", words: "invite Sara Ali" });
+    expect(words("invite \u200fسارة")).toEqual({ kind: "invite", words: "invite سارة" });
+    expect(words("invite sara please")).toEqual({ kind: "invite", words: "invite sara" });
+    expect(words("connect with sara")).toEqual({ kind: "invite", words: "connect sara" });
+    const link = "https://peerlink-cli.com/i/#abc";
+    expect(words(`accept <${link}>`)).toEqual({ kind: "accept", words: `accept ${link}` });
+    expect(words(`accept ${link} as Sara Ali Hassan`)?.kind).toBe("accept");
+    expect(words("accept pl-ABCD-1234 as Sara")?.kind).toBe("load");
+    expect(words("status.")?.kind).toBe("status");
+    for (const h of ["invite sara, omar", "invite sara@x.com", "uninstall", "whoami", "mute sara", "off"]) expect(words(h)?.kind, h).toBe("hint");
   });
 
   it("a session started with peerlink (PEERLINK_LAUNCHER) or a Codex tool shell: no output", () => {
@@ -484,6 +516,47 @@ exit 0
     expect(await removeAnywhere()).toEqual([]);
   });
 
+  it("settings that peerlink must not write: shared with the team, not readable, or in a folder that git refuses", async () => {
+    const home = await tmpDir("keep");
+    vi.stubEnv("PEERLINK_HOME", home);
+    await fs.writeFile(path.join(home, "anywhere.json"), JSON.stringify({ v: 1, claude: true, claudeFull: true, codex: { path: "/nonexistent", command: "x", created: false, backup: null, hash: "" } }));
+    try {
+      const team = await tmpDir("team");
+      const git = (...a: string[]) => spawnSync("git", ["-C", team, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" });
+      git("init", "-q");
+      await fs.mkdir(path.join(team, ".claude"));
+      const file = path.join(team, ".claude", "settings.local.json");
+      await fs.writeFile(file, '{"model":"x"}');
+      git("add", "-f", ".");
+      expect(await activateClaudeProject(team)).toBe("shared");
+      expect(await fs.readFile(file, "utf8")).toBe('{"model":"x"}');
+
+      const inline = await tmpDir("inline");
+      await fs.mkdir(path.join(inline, ".codex"));
+      await fs.writeFile(path.join(inline, ".codex", "config.toml"), "mcp_servers = { a = { command = \"x\" } }\n");
+      expect(await activateCodexProject(inline)).toBe("bad-settings");
+
+      // Git gives no answer (missing, or "dubious ownership"): files that are there count as shared.
+      const odd = await tmpDir("odd");
+      await fs.mkdir(path.join(odd, ".git"));
+      await fs.mkdir(path.join(odd, ".codex"));
+      await fs.writeFile(path.join(odd, ".codex", "config.toml"), "model = \"x\"\n");
+      expect(await activateCodexProject(odd)).toBe("shared");
+
+      if (process.getuid?.() !== 0) {
+        const locked = await tmpDir("locked");
+        await fs.mkdir(path.join(locked, ".claude"));
+        const f = path.join(locked, ".claude", "settings.local.json");
+        await fs.writeFile(f, '{"model":"mine"}', { mode: 0o000 });
+        expect(await activateClaudeProject(locked)).toBe("bad-settings");
+        await fs.chmod(f, 0o600);
+        expect(await fs.readFile(f, "utf8")).toBe('{"model":"mine"}');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("the full plugin: installed for the user but off; the first peerlink command in a project turns it on there only; uninstall turns it off", async () => {
     const s = await sandbox("claude-full");
     const log = async () => (await fs.readFile(path.join(s.claude, "log"), "utf8")).trim().split("\n");
@@ -499,7 +572,7 @@ exit 0
     expect(mk.plugins).toEqual([expect.objectContaining({ name: "peerlink-anywhere" }), expect.objectContaining({ name: "peerlink", source: "./peerlink" })]);
     // A project (a git clone) with the user's own local settings.
     const proj = await tmpDir("proj");
-    await fs.mkdir(path.join(proj, ".git", "info"), { recursive: true });
+    expect(spawnSync("git", ["init", "-q", proj]).status).toBe(0);
     await fs.mkdir(path.join(proj, ".claude"), { recursive: true });
     await fs.writeFile(path.join(proj, ".claude", "settings.local.json"), JSON.stringify({ permissions: { allow: ["Bash(ls:*)"] }, theme: "dark" }));
     expect(await activateClaudeProject(proj)).toBe("on");
@@ -590,6 +663,10 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(await say("peerlink share with ali")).toBe("peerlink must load in this session first.\n1. Type: /reload-plugins\n2. Type again: peerlink share with ali");
     expect(await say("peerlink tasks on sara", true)).toBe(
       'peerlink must load in this session first.\n1. Start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".\n2. Type again: peerlink tasks on sara',
+    );
+    // VS Code: /reload-plugins starts no helper in an open conversation there.
+    expect(answer((await hook(ali, hookInput("peerlink share with ali", { cwd: dir }), [], { CLAUDE_CODE_ENTRYPOINT: "claude-vscode" })).out).reason).toBe(
+      "peerlink must load in this session first.\n1. Open a new Claude Code conversation in this project.\n2. Type again: peerlink share with ali",
     );
     expect(await say("peerlink invite")).toBe("Type the person's name: peerlink invite <name>");
     expect(await say("peerlink message sara hi")).toBe("Type a name, then a colon, then the text: peerlink message <name>: <text>");

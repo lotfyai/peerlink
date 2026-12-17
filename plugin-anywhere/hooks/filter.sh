@@ -20,6 +20,14 @@ input=$(cat)
 rest=${input#*\"prompt\":}
 [ "$rest" = "$input" ] && exit 0
 rest=${rest# }
+# Spaces or line breaks before the first word.
+while :; do
+  case $rest in
+    '" '*) rest="\"${rest#??}" ;;
+    '"\n'*) rest="\"${rest#???}" ;;
+    *) break ;;
+  esac
+done
 
 # The prompt starts with the word peerlink.
 p='"[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk] '
@@ -42,7 +50,14 @@ esac
 # the runner finds a Codex session's helper by the Codex process.)
 case " $* " in
   *" --codex "*) ;;
-  *) if [ -n "$CLAUDE_PID" ] && grep -qsE "[[,]$CLAUDE_PID[],]" "$home"/run/h-*.json; then exit 0; fi ;;
+  *)
+    if [ -n "$CLAUDE_PID" ]; then
+      for f in $(grep -lsE "[[,]$CLAUDE_PID[],]" "$home"/run/h-*.json 2>/dev/null | tr ' ' '?'); do
+        # A helper that was killed leaves its file: only a living one counts.
+        pid=${f##*/h-}
+        kill -0 "${pid%.json}" 2>/dev/null && exit 0
+      done
+    fi ;;
 esac
 env_file=$home/anywhere.env
 [ -f "$env_file" ] || exit 0

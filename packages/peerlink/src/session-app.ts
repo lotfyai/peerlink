@@ -1,5 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
-import { processInfo } from "../../../plugin/hooks/lib.mjs";
+import { processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
@@ -18,6 +18,7 @@ import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
+import { oneLineChoice } from "./ui.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
 import { projectDir } from "./session-name.ts";
@@ -1033,7 +1034,7 @@ export class SessionApp extends PeerApp {
     const args = test !== undefined ? test : await claudeArgs(this.ancestors, claudeFound);
     if (test !== undefined && Number(process.env.PEERLINK_TEST_AGENT_PID) > 1) claudeFound(Number(process.env.PEERLINK_TEST_AGENT_PID));
     known();
-    this.printMode = args !== null && PRINT_FLAG.test(` ${args}`);
+    this.printMode = args !== null && withoutScreen(args, "claude");
     this.claudeCommandLine = args;
     this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
     // The organization turned channels off: Claude Code would drop every channel event. The monitor line works.
@@ -1395,8 +1396,8 @@ export class SessionApp extends PeerApp {
     let say = typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r);
     // A choice (which of Sara's sessions): one line to type for each option.
     const options = (r.choose as { options?: Array<{ then?: unknown }> } | undefined)?.options ?? [];
-    const lines = options.map((o) => o.then).filter((t): t is string => typeof t === "string" && !t.includes("\n"));
-    if (lines.length) say = `${say}\nType one of:\n${lines.map((t) => `  ${t}`).join("\n")}`;
+    const lines = options.map((o) => o.then).filter((t): t is string => typeof t === "string").map(oneLineChoice);
+    if (lines.length) say = `${say}\nType one of:\n${lines.map((t) => `  peerlink ${t}`).join("\n")}`;
     this.lastHookRun = { args: a, at: Date.now(), say };
     // A task went out: Claude Code follows it with a task-watch subagent (the hook hands the model that one step).
     const sentLike = ["delivered", "queued", "waiting_open", "sent"].includes(String(r.status ?? ""));
@@ -2122,7 +2123,6 @@ export class SessionApp extends PeerApp {
 const run = promisify(execFile);
 
 /** Claude Code without a screen (scripts, or a model's Bash): nobody types its prompts. */
-const PRINT_FLAG = /\s(-p|--print)(\s|=|$)/;
 
 /** peerlink loaded as a development channel (advanced mode) on Claude Code's command line. */
 const CHANNEL_FLAG = /--(dangerously-load-development-)?channels[= ][^\n]*peerlink/;
@@ -2170,7 +2170,7 @@ export async function selfCheck(ancestors: number[], clientVersion: string | nul
   const issues: string[] = [];
   if (clientVersion && compareVersions(clientVersion, MIN_CLAUDE) < 0) issues.push(`Claude Code ${clientVersion} is too old for peerlink. Run: claude update`);
   const args = known !== undefined ? known : await claudeArgs(ancestors);
-  if (args !== null && PRINT_FLAG.test(` ${args}`)) issues.push("This session is non-interactive (-p), so peerlink cannot bring messages into it. Start an interactive session (claude) in this folder.");
+  if (args !== null && withoutScreen(args, "claude")) issues.push("This session is non-interactive (-p), so peerlink cannot bring messages into it. Start an interactive session (claude) in this folder.");
   if (args !== null && CHANNEL_FLAG.test(args) && (await orgBlocksChannels())) issues.push("Your organization turns Claude Code channels off. Start peerlink without the channel option: peerlink");
   return issues;
 }

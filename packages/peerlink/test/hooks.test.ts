@@ -189,7 +189,7 @@ describe("event URLs", () => {
     // The URL and the secret go through stdin, never as an argument (other users can read those).
     expect(log).not.toMatch(/[0-9a-f]{64}|\/h\//);
     const body = JSON.parse(await fs.readFile(`${ghLog}.body`, "utf8"));
-    expect(body).toMatchObject({ active: true, events: ["workflow_run", "check_run"], config: { url: r.data.url, content_type: "json" } });
+    expect(body).toMatchObject({ active: true, events: ["workflow_run"], config: { url: r.data.url, content_type: "json" } });
     expect(body.config.secret).toMatch(/^[0-9a-f]{64}$/);
   });
 

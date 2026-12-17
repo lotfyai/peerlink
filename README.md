@@ -233,7 +233,7 @@ Setup installs peerlink as a Gemini CLI extension (hooks, the MCP server and a s
 
 > give me a GitHub URL for this session
 
-Your agent asks one question: what to do when an event arrives (default: *"If a check or workflow fails on my branch, find the cause and fix it, then tell me."*), and which exact commands may run without asking you in those turns (for example `npm test`, `npm run lint`; none by default). If the GitHub CLI is logged in and the folder is a GitHub repository, the agent can create the webhook for you; otherwise it shows the URL, the signing secret and the setup steps.
+Your agent asks one question: what to do when an event arrives (default: *"Tell me which workflow failed and on which branch, and ask me if you should find the cause."*), and which exact commands may run without asking you in those turns (for example `npm test`, `npm run lint`; none by default). If the GitHub CLI is logged in and the folder is a GitHub repository, the agent can create the webhook for you; otherwise it shows the URL, the signing secret and the setup steps.
 
 peerlink checks the signatures of GitHub, Stripe, GitLab, Slack and Linear, and of any program that signs with `hmac-sha256`. Slack and Linear make the signing secret themselves: give it to the agent. For any other service, a URL without a signature works too, but then anyone who knows the URL can send events. (GitLab, Slack and Linear need a peerlink server newer than 0.2.6.)
 

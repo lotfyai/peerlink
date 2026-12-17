@@ -165,3 +165,6 @@ export async function confirm(question: string, defaultYes = false): Promise<boo
   rl.close();
   return a === "" ? defaultYes : a === "y" || a === "yes";
 }
+
+/** "message sara/api: <a long paste>": the text of a paste does not fit in a line to type. */
+export const oneLineChoice = (t: string): string => (t.includes("\n") ? t.replace(/^((?:message|task|reply)\s[^:]*:)[\s\S]*$/, "$1 <paste the text again>").split("\n")[0]! : t);

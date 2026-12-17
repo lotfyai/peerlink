@@ -9,7 +9,7 @@
 //
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
-import { codexFit, processInfo } from "../../../plugin/hooks/lib.mjs";
+import { codexFit, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
@@ -21,6 +21,7 @@ import { ensureHome, peerlinkHome, withLock, writeFileAtomic } from "./fsutil.ts
 import { claudeBin, codexHome, packageRoot, readRecord } from "./install.ts";
 import { confirm, line, red, step, wrap } from "./ui.ts";
 import type { SessionApp } from "./session-app.ts";
+import { oneLineChoice } from "./ui.ts";
 
 const run = promisify(execFile);
 
@@ -37,13 +38,17 @@ const LIMIT_MS = 20_000;
 const AGAIN_MS = 30_000;
 
 export const RECEIVE_LINE = "To receive messages in this session, type: /reload-plugins";
-const CODEX_RECEIVE_LINE = "To receive messages here, start Codex again in this folder.";
+const CODEX_RECEIVE_LINE = "To receive messages here, start Codex again in this folder. Then type: peerlink status";
+/** Windows with no terminal (VS Code, the desktop app): there /reload-plugins starts no helper in an open conversation. */
+const noReload = (): boolean => !["", "cli"].includes(process.env.CLAUDE_CODE_ENTRYPOINT ?? "");
+const NEW_WINDOW = "open a new Claude Code conversation in this project";
+const inWindow = (line: string): string => (noReload() ? line.replace("To receive messages in this session, type: /reload-plugins", `To receive messages, ${NEW_WINDOW}.`).replace("until you type: /reload-plugins", `until you ${NEW_WINDOW}.`) : line);
 /** Is peerlink on in a project: turned on now, before, not possible there ("shared", "home", "bad-settings"), or no (null). */
 export type Activation = "on" | "already" | "shared" | "home" | "bad-settings" | null;
 /** The first peerlink command in a project turned peerlink on there. */
 export const ACTIVATED_LINE = "peerlink is on in this project now. To receive messages in this session, type: /reload-plugins";
 /** Codex: the first peerlink command in a project turned peerlink on there (Codex loads it at its next start). */
-export const CODEX_ACTIVATED_LINE = 'peerlink is on in this project now. To receive messages here, start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".';
+export const CODEX_ACTIVATED_LINE = 'peerlink is on in this project now. To receive messages here, start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue". Then type: peerlink status';
 /** Codex in the home folder: its .codex holds the settings for every project. */
 const HOME_LINE = "peerlink turns on in one project at a time, and this is your home folder. Start Codex in a project folder, then type the command there.";
 /** The filter ran this with another Node.js, because the one of setup is gone (filter.sh). */
@@ -94,7 +99,7 @@ const firstLine = (e: unknown): string => {
 export type AnywhereKind = "invite" | "accept" | "message" | "reply" | "task" | "status" | "help" | "load" | "hint";
 
 /** Commands that need peerlink loaded in the session: the answer says how to load it. */
-const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|level|doctor|files?|get|read|webhook|send)\b/i;
+const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|level|doctor|files?|get|read|webhooks?|send|stop +files)\b/i;
 /** A command word with a wrong form: the answer is the line to type. */
 const HINTS: Record<string, string> = {
   invite: "Type the person's name: peerlink invite <name>",
@@ -106,10 +111,26 @@ const HINTS: Record<string, string> = {
   reply: "Type a name, then a colon, then the text: peerlink reply <name>: <text>",
   task: "Type a name, then a colon, then the task: peerlink task <name>: <text>",
 };
+/** The answer to a command word with a wrong form, or null. */
+function hintFor(words: string): string | null {
+  const first = /^[a-z]*/i.exec(words)![0].toLowerCase();
+  const rest = words.slice(first.length).trim();
+  if (/^(invite|add|connect)$/.test(first) && /[,،;@]|\sand\s/i.test(rest))
+    return "One invite link is for one person: type one name, with no comma and no email address: peerlink invite <name>";
+  if (/^(setup|uninstall|backup|restore|whoami|version|stats)$/.test(first)) return `"${first}" works only in a terminal. Run there: ${first === "setup" ? "npx -y peerlink-cli setup" : `peerlink ${first}`}`;
+  if (/^(mute|off|stop|pause|leave)$/.test(first))
+    return `To stop one person's messages to this session, type: peerlink unshare <name>. To stop them everywhere, type: peerlink block <name>. To remove peerlink from this computer, run in a terminal: peerlink uninstall`;
+  return HINTS[first] ?? null;
+}
+
 /** More words than this: a sentence about peerlink (for the model), not a command with a small mistake. */
 const MAX_COMMAND_WORDS = 8;
 
-const NAME = String.raw`[\p{L}\p{N}][\p{L}\p{N}_.'-]{0,39}`;
+/** A person's name: letters of every script with their marks, up to 4 words. What else is wrong, NAME_HINT says. */
+const WORD = String.raw`[\p{L}\p{N}\p{Extended_Pictographic}][\p{L}\p{M}\p{N}\p{Extended_Pictographic}_.'’-]{0,39}`;
+const NAME = `${WORD}(?: +${WORD}){0,3}`;
+/** Quotes around a name, and characters that nobody sees (direction marks), are no part of it. */
+const plainWords = (s: string): string => s.replace(/[\p{Cf}\uFE00-\uFE0F]/gu, "").replace(/(^|\s)["“”«»]+|["“”«»]+(?=\s|$)/gu, "$1");
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Any line break: CR, LF, NEL, LINE SEPARATOR, PARAGRAPH SEPARATOR. */
 const LINE_BREAK = new RegExp(`[\\r\\n${String.fromCharCode(0x85, 0x2028, 0x2029)}]`);
@@ -124,11 +145,13 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   if (typeof prompt !== "string") return null;
   // Pasted text (Claude Code wraps it): only the words the person typed must be one plain line.
   const u = unwrapPastes(prompt.trim());
-  const p = u.text.trim();
+  // The help writes <link>: a link that was typed with the < > around it.
+  const bareLink = (s: string): string => s.trim().replace(/^(peerlink +accept +)<(https:\/\/\S+?)>/i, "$1$2");
+  const p = bareLink(u.text);
   // "peerlink message sara: <text>" (or reply, or task): after the word peerlink, line breaks are the
   // text's (Codex gives a paste as raw text, with no wrapper): then only the first line is what was typed.
   const messageForm = /^peerlink +(message|reply|task)\b/i.test(p);
-  const typed = (messageForm && !u.pastes ? (u.typed.trim().split(LINE_BREAK)[0] ?? "") : u.typed).trim();
+  const typed = (messageForm && !u.pastes ? (u.typed.trim().split(LINE_BREAK)[0] ?? "") : bareLink(u.typed)).trim();
   if (!typed || typed.length > 4000) return null;
   if (LINE_BREAK.test(typed) || /<[A-Za-z/!?]/.test(typed)) return null;
   if (!messageForm && LINE_BREAK.test(p)) return null;
@@ -138,25 +161,25 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   const w = m[1]!.trim();
   // Everything but a message, a reply or a task is one line.
   if (LINE_BREAK.test(w) && !/^(message|reply|task)\b/i.test(w)) return null;
+  // A name or a link in quotes or < >, "please" at the end, "with" before the name.
+  const one = plainWords(w).replace(/<(\S+)>/, "$1").replace(/^(invite|add|connect) +(?:with|to) +/i, "$1 ").replace(/^((?:invite|add|connect) +\S.*?) +please[.!]?$/i, "$1").trim();
+  const bare = w.toLowerCase().replace(/(?: +please)?[.!?]*$/, "");
+  if (/^(status|help)$/.test(bare)) return { kind: bare as AnywhereKind, words: bare };
   if (/^(status|help)$/i.test(w)) return { kind: w.toLowerCase() as AnywhereKind, words: w.toLowerCase() };
-  if (new RegExp(`^(?:invite|add|connect) +${NAME}(?: ${NAME})?$`, "iu").test(w)) return { kind: "invite", words: w };
-  if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME}(?: ${NAME})?)?$`, "iu").test(w)) return { kind: "accept", words: w };
+  if (new RegExp(`^(?:invite|add|connect) +${NAME}$`, "iu").test(one)) return { kind: "invite", words: one };
+  if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME})?$`, "iu").test(one)) return { kind: "accept", words: one };
   if (/^(?:message|tell) +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
   if (/^send +(?!.*\bfiles?\b[^:]*:)[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
   if (/^task +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "task", words: w };
   if (/^reply(?: +[^:\n]{1,40}?)?\s*:\s*\S/i.test(w)) return { kind: "reply", words: w };
   if (LINE_BREAK.test(w) || w.split(/\s+/).length > MAX_COMMAND_WORDS) return null;
-  if (LOAD_WORDS.test(w)) return { kind: "load", words: w };
-  if (HINTS[/^[a-z]*/i.exec(w)![0].toLowerCase()]) return { kind: "hint", words: w };
+  if (LOAD_WORDS.test(w) || /^accept +<?pl-/i.test(w)) return { kind: "load", words: w };
+  if (hintFor(w)) return { kind: "hint", words: w };
   return null;
 }
 
 const CLAUDE_PROC = /(^|\/)claude(\s|$)|\/claude\/versions\/|claude-code|@anthropic-ai\//;
 const CODEX_PROC = /(^|\/)codex(-[A-Za-z0-9_.-]+)?(\s|$)/;
-/** Claude Code without a screen (scripts, a model's Bash): claude -p / --print. */
-const CLAUDE_NO_SCREEN = /\s(-p|--print)(\s|=|$)/;
-/** Codex without a screen: codex exec (e), or Codex as an MCP server for another agent. */
-const CODEX_NO_SCREEN = /\s(exec|e|mcp-server)(\s|$)/;
 
 const testArgs = (): string | undefined => (process.env.VITEST ? process.env.PEERLINK_TEST_CLAUDE_ARGS : undefined);
 
@@ -201,8 +224,8 @@ async function typedByPerson(input: Record<string, unknown>): Promise<boolean> {
   if (testArgs() === undefined && /^sdk/i.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? "")) return false;
   const args = await agentCommandLine();
   if (args === null) return false;
-  if (CODEX_PROC.test(args) && !CLAUDE_PROC.test(args)) return !CODEX_NO_SCREEN.test(` ${args}`);
-  return !CLAUDE_NO_SCREEN.test(` ${args}`);
+  if (CODEX_PROC.test(args) && !CLAUDE_PROC.test(args)) return !withoutScreen(args, "codex");
+  return !withoutScreen(args, "claude");
 }
 
 /** Is a live peerlink helper a child of this agent process (peerlink is on in this session)? */
@@ -238,6 +261,7 @@ async function seenRecently(session: string, words: string): Promise<boolean> {
   }
   const now = Date.now();
   if (prev?.key === key && typeof prev.at === "number" && now - prev.at >= 0 && now - prev.at < AGAIN_MS) return true;
+  // Marked before the command runs (a second Enter can come meanwhile); a command that failed is unmarked.
   await writeFileAtomic(lastFile(), JSON.stringify({ key, at: now })).catch(() => {});
   return false;
 }
@@ -245,7 +269,7 @@ async function seenRecently(session: string, words: string): Promise<boolean> {
 /** status: the first line says that this session does not receive messages yet. */
 function plainStatus(say: string): string {
   const [first = "", ...more] = say.split("\n");
-  return [first, PLAIN_SESSION, ...more].join("\n");
+  return [first, inWindow(PLAIN_SESSION), ...more].join("\n");
 }
 
 type RunCommand = (app: SessionApp, input: string, typed?: boolean) => Promise<Record<string, unknown>>;
@@ -267,7 +291,8 @@ export async function runForm(app: SessionApp, runCommand: RunCommand, form: { k
   // A choice (which of Sara's sessions): nothing was sent; one line to type for each option.
   const options = ((r.choose as { options?: Array<{ then?: unknown }> } | undefined)?.options ?? [])
     .map((o) => o.then)
-    .filter((t): t is string => typeof t === "string" && !t.includes("\n"));
+    .filter((t): t is string => typeof t === "string")
+    .map(oneLineChoice);
   if (options.length) say = `${say}\nType one of:\n${options.map((t) => `  peerlink ${t}`).join("\n")}`;
   if (form.kind === "status") say = plainStatus(say);
   return say;
@@ -285,7 +310,10 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }, project
     // The command belongs to this project's session: answers wait for it until peerlink loads there.
     if (project) await held.app.actAs(project.dir, project.agent);
     return runForm(held.app, runCommand, form);
-  })().catch((e: unknown) => String((e as Error)?.message ?? e));
+  })().catch(async (e: unknown) => {
+    await fs.rm(lastFile(), { force: true }).catch(() => {});
+    return String((e as Error)?.message ?? e);
+  });
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), LIMIT_MS)));
   const text = await Promise.race([work, late]);
@@ -298,13 +326,16 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }, project
     })();
     await Promise.race([stop, new Promise((r) => setTimeout(r, 2000))]);
   }
-  if (text === null) return STILL_WORKING;
+  if (text === null) {
+    await fs.rm(lastFile(), { force: true }).catch(() => {});
+    return STILL_WORKING;
+  }
   return text;
 }
 
 /** A command that needs peerlink loaded in this session (the project is on already): the two steps. */
 function loadFirst(words: string, codex: boolean): string {
-  const load = codex ? 'Start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".' : "Type: /reload-plugins";
+  const load = codex ? 'Start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".' : noReload() ? `${NEW_WINDOW.charAt(0).toUpperCase()}${NEW_WINDOW.slice(1)}.` : "Type: /reload-plugins";
   return `peerlink must load in this session first.\n1. ${load}\n2. Type again: peerlink ${words}`;
 }
 
@@ -335,7 +366,7 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
     // is blocked: a stopped prompt stays in the model's history.
     JSON.stringify(codex ? { decision: "block", reason } : String(input.prompt).length <= 2000 ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
   if (process.env.PEERLINK_REPAIR === "1") return block(REPAIR_LINE);
-  if (form.kind === "hint") return block(HINTS[/^[a-z]*/i.exec(form.words)![0].toLowerCase()]!);
+  if (form.kind === "hint") return block(hintFor(form.words)!);
   // The project's folder, as peerlink's helper will see it there (in Claude Code the model can change cwd).
   const at = typeof input.cwd === "string" ? input.cwd : null;
   const cwd = codex ? at && (await fs.realpath(at).catch(() => at)) : process.env.CLAUDE_PROJECT_DIR || at;
@@ -346,18 +377,18 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   const on: Activation = cwd ? await (codex ? activateCodexProject(cwd) : activateClaudeProject(cwd)).catch(() => null) : null;
   const ready = on === "on" || on === "already";
   const next =
-    on === "on" ? (codex ? CODEX_ACTIVATED_LINE : ACTIVATED_LINE)
-    : on === "already" ? (codex ? CODEX_RECEIVE_LINE : RECEIVE_LINE)
-    : on === "shared" ? "This project shares its .codex settings through git, so peerlink did not turn itself on here. You can still send messages from here. To receive messages, use peerlink in Claude Code or in another folder."
+    on === "on" ? (codex ? CODEX_ACTIVATED_LINE : inWindow(ACTIVATED_LINE))
+    : on === "already" ? (codex ? CODEX_RECEIVE_LINE : inWindow(RECEIVE_LINE))
+    : on === "shared" ? `This project shares its ${codex ? ".codex settings" : ".claude/settings.local.json"} through git, so peerlink did not turn itself on here. You can still send messages from here. To receive messages, use peerlink in ${codex ? "Claude Code" : "Codex"} or in another folder.${codex ? "" : " (That file is for one person: your team can take it out of git with: git rm --cached .claude/settings.local.json)"}`
     : on === "home" ? HOME_LINE
-    : on === "bad-settings" ? `peerlink could not turn itself on in this project: ${codex ? ".codex/hooks.json" : ".claude/settings.local.json"} is not valid JSON. Correct that file, then type the command again.`
+    : on === "bad-settings" ? `peerlink could not turn itself on in this project: ${codex ? ".codex/config.toml or .codex/hooks.json" : ".claude/settings.local.json"} cannot be read or changed. Check that it is yours and has no mistake, then type the command again.`
     : "peerlink could not turn itself on in this project. In a terminal, run: npx -y peerlink-cli setup";
   // An invite link works one time: in the home folder it stays good for the project folder.
   if (on === "home" && form.kind === "accept") return block(`Nothing was done, and the link still works.\n${HOME_LINE}`);
   if (form.kind === "load") return block(ready ? loadFirst(form.words, codex) : next);
   const text = form.kind === "help" ? ANYWHERE_HELP : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null } : null);
   // One next step, as the last line.
-  return block(`${text.replace(`\n${PLAIN_SESSION}`, "")}\n${next}`);
+  return block(`${text.replace(`\n${inWindow(PLAIN_SESSION)}`, "")}\n${next}`);
 }
 
 function readStdin(max: number, ms: number): Promise<string> {
@@ -638,7 +669,13 @@ export async function activateClaudeProject(project: string): Promise<Activation
   if (!rec?.claudeFull || !path.isAbsolute(project) || !existsSync(project)) return null;
   const file = localSettings(project);
   let settings: Record<string, unknown> = {};
-  const before = await fs.readFile(file, "utf8").catch(() => null);
+  // Only "no such file" means that there is none: a file that cannot be read is never replaced.
+  let before: string | null;
+  try {
+    before = (await readOrNull(file))?.toString("utf8") ?? null;
+  } catch {
+    return "bad-settings";
+  }
   if (before !== null && before.trim()) {
     try {
       const v: unknown = JSON.parse(before);
@@ -650,6 +687,7 @@ export async function activateClaudeProject(project: string): Promise<Activation
   }
   const enabled = isObj(settings.enabledPlugins) ? (settings.enabledPlugins as Record<string, unknown>) : {};
   if (enabled[FULL_PLUGIN] === true) return "already";
+  if (await tracked(project, ".claude/settings.local.json")) return "shared";
   settings.enabledPlugins = { ...enabled, [FULL_PLUGIN]: true };
   // The bar (the user's own status line first, then peerlink's part), through the path that never changes.
   const { hookShimPath, allowRules } = await import("./install.ts");
@@ -670,10 +708,17 @@ export async function activateClaudeProject(project: string): Promise<Activation
 
 /** Is this file in the project's git index (shared with the team)? Then peerlink must not write it. */
 async function tracked(project: string, rel: string): Promise<boolean> {
-  // (Also when the project is a folder inside a repository. No repository, or no git: not shared.)
+  // (Also when the project is a folder inside a repository.) Exit code 1: git knows that it is not shared. Any
+  // other failure (git is missing, or refuses a folder of another owner): a file that is there can be shared.
   return run("git", ["-C", project, "ls-files", "--error-unmatch", rel], { timeout: 3000 }).then(
     () => true,
-    () => false,
+    (e: { code?: unknown }) => {
+      if (e.code === 1 || !existsSync(path.join(project, rel))) return false;
+      for (let d = project; ; d = path.dirname(d)) {
+        if (existsSync(path.join(d, ".git"))) return true;
+        if (d === path.dirname(d)) return false;
+      }
+    },
   );
 }
 
@@ -699,6 +744,21 @@ async function excludeFromGit(project: string, rels: string[]): Promise<void> {
   if (add.length) await fs.appendFile(file, `${cur && !cur.endsWith("\n") ? "\n" : ""}${add.join("\n")}\n`);
 }
 
+/** Uninstall: the lines that peerlink added there. */
+async function includeInGit(project: string, rels: string[]): Promise<void> {
+  const out = await run("git", ["-C", project, "rev-parse", "--show-prefix", "--git-path", "info/exclude"], { timeout: 3000 }).then(
+    (r) => r.stdout.split("\n"),
+    () => [] as string[],
+  );
+  if (!out[1]) return;
+  const file = path.resolve(project, out[1]);
+  const cur = await fs.readFile(file, "utf8").catch(() => null);
+  if (cur === null) return;
+  const gone = new Set(rels.map((r) => `${out[0] ?? ""}${r}`));
+  const next = cur.split("\n").filter((l) => !gone.has(l)).join("\n");
+  if (next !== cur) await fs.writeFile(file, next);
+}
+
 /** Is `<project>/.codex` Codex's own folder (the user's settings for all projects)? */
 async function isCodexHome(project: string): Promise<boolean> {
   const real = (d: string): Promise<string> => fs.realpath(d).catch(() => path.resolve(d));
@@ -722,12 +782,20 @@ export async function activateCodexProject(project: string): Promise<Activation>
   const cfg = path.join(dir, "config.toml");
   const hooksFile = path.join(dir, "hooks.json");
   // The files decide, not the record: "git clean" or a new clone in the same folder removes them.
-  const cfgText = await fs.readFile(cfg, "utf8").catch(() => null);
-  const hooksText = await fs.readFile(hooksFile, "utf8").catch(() => null);
+  let cfgText: string | null;
+  let hooksText: string | null;
+  try {
+    cfgText = (await readOrNull(cfg))?.toString("utf8") ?? null;
+    hooksText = (await readOrNull(hooksFile))?.toString("utf8") ?? null;
+  } catch {
+    return "bad-settings";
+  }
   const hasTable = cfgText !== null && cfgText.includes(CODEX_PROJECT_BEGIN);
   const hasHooks = hooksText !== null && hooksText.includes("peerlink-hook");
   if (hasTable ? hasHooks : cfgText !== null && /^\s*\[mcp_servers\.peerlink\]/m.test(cfgText)) return "already";
   if ((await tracked(project, ".codex/config.toml")) || (await tracked(project, ".codex/hooks.json"))) return "shared";
+  // mcp_servers = { ... } in one line: a table after it would make the file invalid.
+  if (cfgText !== null && /^\s*mcp_servers\s*=/m.test(cfgText)) return "bad-settings";
   let hooks: Record<string, unknown> = {};
   if (hooksText !== null && hooksText.trim()) {
     try {
@@ -799,6 +867,7 @@ async function deactivateCodexProject(p: { dir: string; createdConfig: boolean; 
       /* not valid JSON: leave it */
     }
   }
+  await includeInGit(p.dir, [...(p.createdConfig ? [".codex/config.toml"] : []), ...(p.createdHooks ? [".codex/hooks.json"] : [])]);
 }
 
 /** Uninstall: remove only peerlink's keys from a project's settings.local.json (the file goes when it is empty then). */
@@ -830,6 +899,7 @@ async function deactivateClaudeProject(project: string): Promise<void> {
   }
   if (Object.keys(s).length) await fs.writeFile(file, json(s));
   else await fs.rm(file, { force: true });
+  await includeInGit(project, [".claude/settings.local.json"]);
 }
 
 /**

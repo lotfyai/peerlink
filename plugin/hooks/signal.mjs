@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { channelTags, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, writeTaint } from "./lib.mjs";
+import { channelTags, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 
 /**
  * Stop the prompt with peerlink's answer. `done` (Claude Code): the input box is empty after it. Else the prompt is
@@ -37,12 +37,12 @@ const event = process.argv[2];
 
 /** Codex without a screen (codex exec, or a parent that cannot be read): no fast path (fail closed). */
 function codexWithoutScreen() {
-  if (process.env.PEERLINK_TEST_CODEX_ARGS !== undefined && process.env.VITEST) return /\s(exec|e)(\s|$)/.test(` ${process.env.PEERLINK_TEST_CODEX_ARGS}`);
+  if (process.env.PEERLINK_TEST_CODEX_ARGS !== undefined && process.env.VITEST) return withoutScreen(process.env.PEERLINK_TEST_CODEX_ARGS, "codex");
   const agent = claudePid();
   if (process.platform === "win32" || !agent || agent <= 1) return true;
   try {
     const { args } = processInfo(agent);
-    return !args || /\s(exec|e)(\s|$)/.test(` ${args}`);
+    return !args || withoutScreen(args, "codex");
   } catch {
     return true;
   }

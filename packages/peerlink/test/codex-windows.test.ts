@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
-import { codexFit } from "../../../plugin/hooks/lib.mjs";
+import { codexFit, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { codexThreadOf } from "../src/server.ts";
 
 const hooksDir = fileURLToPath(new URL("../../../plugin/hooks/", import.meta.url));
@@ -97,5 +97,14 @@ describe("two Codex windows in two projects", () => {
     expect(codexThreadOf({ threadId: "T", "x-codex-turn-metadata": '{"session_id":"S"}' })).toBe("S");
     expect(codexThreadOf({ threadId: "T" })).toBe("T");
     expect(codexThreadOf({})).toBe(null);
+  });
+});
+
+describe("a session without a screen", () => {
+  it("is known by its options, not by the words of the first prompt", () => {
+    for (const a of ["claude -p fix it", "claude --model opus -p", "claude fix the tests -p", "claude fix it --print --model opus", "/x/claude --print=1 a"]) expect(withoutScreen(a, "claude"), a).toBe(true);
+    for (const a of ["claude", "claude add a -p flag to the CLI", "claude --model opus explain --print in node", "node /x/@anthropic-ai/claude-code/cli.js"]) expect(withoutScreen(a, "claude"), a).toBe(false);
+    for (const a of ["codex exec fix it", "codex -m gpt e fix", "codex --search exec x", "/x/codex mcp-server"]) expect(withoutScreen(a, "codex"), a).toBe(true);
+    for (const a of ["codex", "codex fix the exec command", "codex -m gpt fix e", "/x/codex app-server --listen unix://"]) expect(withoutScreen(a, "codex"), a).toBe(false);
   });
 });

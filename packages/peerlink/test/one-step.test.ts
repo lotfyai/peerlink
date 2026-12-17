@@ -111,7 +111,7 @@ describe("more actions as scripts", () => {
     expect(r.data.status).toBe("needs_session_choice");
     expect(r.data.choose.options.map((o: { then: string }) => o.then).sort()).toEqual(["message sara/payments: lunch at 1?", "message sara/web: lunch at 1?"]);
     const f = await fast(aliApp, "message sara: lunch at 1?");
-    expect(f.say).toContain("Type one of:\n  message sara/");
+    expect(f.say).toContain("Type one of:\n  peerlink message sara/");
   }, 60_000);
 
   it("send sara the file <file>: the plain form works, and runs with no model only when the file exists", async () => {

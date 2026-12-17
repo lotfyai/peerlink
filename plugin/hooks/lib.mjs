@@ -87,6 +87,28 @@ export function codexFit(r, thread, cwd) {
   return inside(a, b) || inside(b, a) ? 1 : 0;
 }
 
+/**
+ * Does this command line run the agent without a screen (claude -p, codex exec)? `ps` joins the words, so a prompt
+ * such as "add a -p flag" looks the same as options: only a flag in the place of an option counts.
+ */
+export function withoutScreen(args, agent) {
+  const all = String(args).trim().split(/\s+/);
+  const t = all.slice(all.findIndex((x) => (agent === "codex" ? /(^|\/)codex/ : /claude/).test(x)) + 1);
+  const option = (x) => /^-/.test(x ?? "");
+  if (agent === "codex") {
+    for (let i = 0; i < t.length; i++) {
+      if (/^(exec|e|mcp-server)$/.test(t[i])) return true;
+      // An option can have a value: one plain word after it.
+      if (!option(t[i]) && !option(t[i - 1])) return false;
+    }
+    return false;
+  }
+  const print = (x) => /^(-p|--print)(=|$)/.test(x ?? "");
+  for (let i = 0; i < t.length && (option(t[i]) || option(t[i - 1])); i++) if (print(t[i])) return true;
+  // claude "<prompt>" -p [options]: only options after it.
+  return t.some((x, i) => print(x) && t.slice(i + 1).every((y, j, rest) => option(y) || option(rest[j - 1])));
+}
+
 /** Read the hook's JSON input from stdin (bounded in time and size). null when it is missing or not JSON. */
 export function readInput(timeoutMs = 3000) {
   return new Promise((resolve) => {

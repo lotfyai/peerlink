@@ -25,3 +25,5 @@ export function lastTurnStopped(file: unknown): boolean;
 export function request(helper: { sock?: string } | null, msg: unknown, waitMs?: number, onTimeout?: unknown): Promise<unknown>;
 /** How well a helper fits a Codex conversation: 3 its own, 2 the same folder, 1 a folder inside the other, 0 not its helper. */
 export function codexFit(r: { thread?: unknown; cwd?: unknown }, thread: string | null | undefined, cwd: string | null | undefined): number;
+/** Does this command line run the agent without a screen (claude -p, codex exec)? */
+export function withoutScreen(args: string, agent: "claude" | "codex"): boolean;
