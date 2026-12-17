@@ -271,7 +271,7 @@ A chat app on your phone or in a browser can ask one coding session: "ask my cod
 - `peerlink mcp` shows the state and the one next step. `peerlink mcp stop` closes it at once for every chat app; `peerlink mcp stop claude` disconnects one. The next start always makes a new address, so add the new one in the chat app.
 - Each session has its own address. A stop in one session never touches another. `peerlink status`, `peerlink sessions`, the bar and the line at the start of a session show what is open.
 - When the session closes or the computer restarts, the address stays. The chat hears "the session is closed", and its messages wait (at most 7 days). A further window's address ends with its window.
-- The session answers a chat by itself, with no question to you, and it runs no command and changes no file for it. A web page or a file that the chat reads can steer the chat, so its questions are outside text, like a contact's message.
+- The session answers a chat by itself, with no question to you, and it can make and change normal files in its folder when the chat asks. It runs no command for a chat. A web page or a file that the chat reads can steer the chat, so its questions are outside text, like a contact's message.
 - **Not end-to-end encrypted.** The chat server sees a message for the time of one request, then seals it for your computer. It stores only ciphertext. The company of the chat app keeps the messages as part of your chat.
 - If an answer takes longer than about 45 seconds, the chat says that the session still works on it. Ask the chat later: "is the answer there?"
 

@@ -4,6 +4,7 @@
 
 ## 0.3.0-rc.13
 
+- A chat that you connected with `peerlink mcp` can ask your session to make or change normal files, and the session does it with no question. Commands, secret files and files outside its folder stay closed for a chat.
 - Windows: `peerlink setup` again while a session is open no longer stops with "this user has no permission".
 - Claude Code no longer runs a `/peerlink` command a second time when the next message wakes it: it is told that peerlink did it already.
 - Windows: the first command in a Claude Code session finds your keys. Before, it answered that peerlink could not read the private keys.

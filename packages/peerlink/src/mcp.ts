@@ -78,7 +78,7 @@ async function report(app: SessionApp, typed: boolean): Promise<Record<string, u
   }
   const who = names(d);
   return {
-    say: [`The MCP of this session ("${app.sessionLabel}") is open: ${d.url}`, who.length ? `Connected: ${and(who)}.` : "No chat app is connected yet. Add this address in the chat app as a connector (MCP server).", "This session answers its questions by itself, and runs no command and changes no file for it."].join("\n"),
+    say: [`The MCP of this session ("${app.sessionLabel}") is open: ${d.url}`, who.length ? `Connected: ${and(who)}.` : "No chat app is connected yet. Add this address in the chat app as a connector (MCP server).", "This session answers it by itself, and can make and change normal files in its folder for it. It runs no command for a chat."].join("\n"),
     choose: {
       question: "What do you want to do?",
       multi: false,
@@ -193,7 +193,7 @@ async function answerAsk(app: SessionApp, number: number | null, typed: boolean)
     if (!ok) await changeMcp((f) => void delete f.doors[app.session]?.apps[id]);
   }
   if (!ok) return { say: `${number} is not the number on the page, so ${ask.name} was not connected. In the chat app, connect again. (After 3 wrong numbers in an hour the MCP takes no new app: then type peerlink mcp stop and peerlink mcp start.)` };
-  return { say: `${ask.name} is connected to this session ("${app.sessionLabel}"). In the chat, ask for example: ask my coding session if the tests are green.\nThis session answers by itself, and runs no command and changes no file for a chat.\nTo stop it, type: peerlink mcp stop` };
+  return { say: `${ask.name} is connected to this session ("${app.sessionLabel}"). In the chat, ask for example: ask my coding session if the tests are green.\nThis session answers by itself, and can make and change normal files in its folder for this chat. It runs no command for a chat.\nTo stop it, type: peerlink mcp stop` };
 }
 
 // ---------------------------------------------------------------- from the relay

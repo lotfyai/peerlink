@@ -198,6 +198,10 @@ describe("normal project work stays with the user's own settings", () => {
   it("reads and edits of project files pass", () => {
     expect(decide("Read", { file_path: "src/app.ts" }, "Ahmed", cwd)).toBeNull();
     expect(decide("Edit", { file_path: path.join(cwd, "README.md") }, "Ahmed", cwd)).toBeNull();
+    // A chat asks for a new page: a new file in a new folder of this project goes through, also when the session runs in the home folder.
+    expect(decide("Write", { file_path: path.join(cwd, "pages", "index.html"), content: "x" }, "Claude chat", cwd)).toBeNull();
+    expect(decide("Write", { file_path: path.join(os.homedir(), "pl-new-folder", "index.html"), content: "x" }, "Claude chat", os.homedir())).toBeNull();
+    expect(decide("Bash", { command: "open index.html" }, "Claude chat", cwd)?.permissionDecision).toBe("deny");
     expect(isSecretPath("src/environment.ts", cwd)).toBe(false);
     expect(mentionsSecret("node scripts/env-check.js")).toBe(false);
   });
