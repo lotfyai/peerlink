@@ -31,7 +31,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { drivePath, windowsDanger, WINDOWS_SECRET_DIRS } from "./guard-windows.mjs";
+import { drivePath, windowsDanger, WINDOWS_AUTOSTART, WINDOWS_SECRET_DIRS } from "./guard-windows.mjs";
 import { WINDOWS } from "./windows.mjs";
 import { findHelpers, guardedSubagent, home, isCodexHook, out, readInput, readTaint, request, taskMarkers, turnStateOf, writeTaint } from "./lib.mjs";
 
@@ -98,14 +98,19 @@ export function realPath(p, cwd = process.cwd(), depth = 0) {
 /** The path without resolving symlinks (absolute, folded). */
 const plainPath = (p, cwd) => fold(dataVolume(path.resolve(cwd, expand(p))));
 
+/** A path of Windows with "/" only, for comparing texts. */
+const slashes = (s) => (WINDOWS ? s.replaceAll("\\", "/") : s);
+
 function globToRe(g) {
-  const s = fold(expand(g))
+  const p = slashes(g);
+  const s = slashes(fold(expand(p)))
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
     .replace(/\*\*/g, "\u0000")
     .replace(/\*/g, "[^/]*")
     .replace(/\?/g, "[^/]")
     .replace(/\u0000/g, ".*");
-  return new RegExp(g.includes("/") ? `^${s}$` : `(^|/)${s}$`);
+  // (Windows: "/work/**" names no drive, so it is that folder on each drive.)
+  return new RegExp(p.includes("/") ? `^${WINDOWS && p.startsWith("/") ? "(?:[a-z]:)?" : ""}${s}$` : `(^|/)${s}$`);
 }
 
 /** Folders and files under the home folder that hold credentials. */
@@ -123,7 +128,7 @@ const SECRET_FILES = [".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpas
 /** Agent config folders that the user moved with an environment variable (the hooks run with the agent's environment). */
 function movedAgentDirs() {
   const e = process.env;
-  const at = (v, ...more) => (typeof v === "string" && v ? [path.join(path.resolve(v), ...more)] : []);
+  const at = (v, ...more) => (typeof v === "string" && v ? [path.join(path.resolve(expand(v)), ...more)] : []);
   return {
     claude: at(e.CLAUDE_CONFIG_DIR),
     codex: at(e.CODEX_HOME),
@@ -178,7 +183,7 @@ function secretAbs(abs) {
   const { dirs, files } = roots();
   if (files.includes(abs)) return true;
   if (dirs.some((d) => abs === d || abs.startsWith(d + path.sep) || abs.startsWith(`${d}/`))) return true;
-  return userPatterns().some((g) => globToRe(g).test(abs));
+  return userPatterns().some((g) => globToRe(g).test(slashes(abs)));
 }
 
 /**
@@ -327,7 +332,7 @@ function holdsSecretRoot(dir, cwd) {
   const real = realPath(dir, cwd);
   if (!isFolder(real)) return false;
   const { dirs, files } = roots();
-  return [plainPath(dir, cwd), real].some((d) => [...dirs, ...files].some((r) => r === d || r.startsWith(d.endsWith("/") ? d : d + "/")));
+  return [plainPath(dir, cwd), real].some((d) => [...dirs, ...files].some((r) => under(r, d)));
 }
 
 /** Is this path (file, folder or glob) a secret location? Checked before and after symlinks. */
@@ -378,10 +383,11 @@ function mentionsSecretIn(t) {
   if (/(^|[\s'"/*])id_(rsa|ed25519|ecdsa|dsa)\b/.test(t)) return true;
   if (/(~|\$home|\$\{home\})\/(\.(ssh|aws|claude|peerlink|gnupg|kube|docker|azure|netrc|npmrc|pypirc|git-credentials|pgpass|password-store)|\.config\/(gcloud|gh)|library\/keychains)/.test(t)) return true;
   const { dirs, files } = roots();
-  if ([...dirs, ...files].some((d) => t.includes(d.toLowerCase()))) return true;
+  const text = slashes(t);
+  if ([...dirs, ...files].some((d) => text.includes(slashes(d.toLowerCase())))) return true;
   return userPatterns().some((g) => {
-    const stem = expand(g).replace(/\*.*$/, "").toLowerCase();
-    return stem.length > 3 && t.includes(stem);
+    const stem = slashes(expand(g)).replace(/\*.*$/, "").toLowerCase();
+    return stem.length > 3 && text.includes(stem);
   });
 }
 
@@ -425,7 +431,8 @@ export function persistentKind(p, cwd = process.cwd()) {
     const dirs = parts.slice(0, -1);
     if (dirs.some((d) => AGENT_DIRS.includes(d)) || AGENT_DIRS.includes(base) || AGENT_FILES.includes(base)) take("always");
     if (agentHomes.some((d) => abs.toLowerCase() === d || abs.toLowerCase().startsWith(d + path.sep))) take("always");
-    if (AUTOSTART.test(abs.toLowerCase().replace(/\\/g, "/"))) take("always");
+    const slashed = abs.toLowerCase().replace(/\\/g, "/");
+    if (AUTOSTART.test(slashed) || WINDOWS_AUTOSTART.test(slashed)) take("always");
     if (dirs.includes(".husky") || dirs.includes(".githooks") || base === ".husky" || base === ".githooks") take("always");
     if (SHELL_STARTUP.includes(base)) take("always");
     // Hooks and config under any .git folder (also .git/modules/<submodule>/hooks and /config).
@@ -507,7 +514,8 @@ export function outsideProject(p, cwd = process.cwd()) {
   let found = null;
   for (const abs of [plainPath(p, cwd), realPath(p, cwd)]) {
     if (roots.some((d) => !wide.includes(d) && under(abs, d))) continue;
-    const hidden = homes.some((h) => under(abs, h) && path.relative(h, abs).startsWith("."));
+    // (Windows: AppData is the hidden folder of the programs. The temporary folder is in it.)
+    const hidden = homes.some((h) => under(abs, h) && (path.relative(h, abs).startsWith(".") || (WINDOWS && /^appdata(\\|$)/i.test(path.relative(h, abs)) && !temps.some((d) => under(abs, d)))));
     if (hidden || programs.some((d) => under(abs, d)) || /^\/(usr|opt|etc|bin|sbin|lib|library|system|private\/etc)(\/|$)/i.test(abs) || /^[a-z]:\\(windows|program files|programdata)/i.test(abs)) return "runs";
     if (![...wide, ...temps].some((d) => under(abs, d))) found = "outside";
   }

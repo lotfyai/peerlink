@@ -5,6 +5,7 @@ import path from "node:path";
 import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
+import { loadsItself } from "./anywhere.ts";
 import { askLine, wrap, bold, cmd, confirm, dim, green, header, interactive, line, red, step, stepTitle } from "./ui.ts";
 import { askMissing, withNumbers } from "./pick.ts";
 import { peerName } from "./app.ts";
@@ -211,7 +212,9 @@ export async function runSetup(typed: string[]): Promise<void> {
       // (Codex keeps "/" for its own commands; its "$" list has peerlink's.)
       [[filterOn.includes("claude-code") ? "/peer" : "", filterOn.includes("codex") ? "$peer" : ""].filter(Boolean).join(" or "), "see every command in a list"],
     ]);
-    line(dim("Is a session open now? Type in it: /reload-plugins (if it does not know that, open it again)"));
+    const claude = found?.versions["claude-code"];
+    const reload = !claude || loadsItself(claude.split(".").map(Number));
+    line(dim(reload ? "Is a session open now? Type in it: /reload-plugins (if it does not know that, open it again)" : "Is a session open now? Start it again first."));
     line();
   } else if (main.length) {
     // Without the prompt filter, peerlink cannot turn itself on in a project.

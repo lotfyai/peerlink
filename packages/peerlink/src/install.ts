@@ -1010,7 +1010,7 @@ export async function installLauncher(app: string, first: LaunchAgent = "claude-
       await checkLauncherSlot(twin);
       await writeLauncher(twin, bashLauncher(app));
     }
-    return writeLauncher(target, cmdLauncher(app));
+    return writeLauncher(target, cmdLauncher(app, path.dirname(target)));
   }
   return writeLauncher(target, launcherScript(app));
 }
@@ -1018,11 +1018,18 @@ export async function installLauncher(app: string, first: LaunchAgent = "claude-
 /** The sh script beside peerlink.cmd, for Git Bash. */
 export const launcherTwin = (file: string): string | null => (/\.cmd$/i.test(file) ? file.slice(0, -4) : null);
 
-/** A path inside a .cmd file: cmd reads the file in an old code page, so a user name such as "José" stays in its variable. */
-export function cmdPath(file: string, env: NodeJS.ProcessEnv = process.env): string {
+/**
+ * A path inside a .cmd file: cmd reads the file in an old code page, so a user name such as "José" stays in its variable.
+ * Another path with such a letter is written from the folder of the .cmd file (`from`), which cmd knows as %~dp0.
+ */
+export function cmdPath(file: string, env: NodeJS.ProcessEnv = process.env, from?: string): string {
   for (const v of ["LOCALAPPDATA", "APPDATA", "USERPROFILE", "ProgramFiles"]) {
     const dir = env[v];
     if (dir && file.toLowerCase().startsWith(`${dir.toLowerCase()}\\`)) return `%${v}%${file.slice(dir.length).replaceAll("%", "%%")}`;
+  }
+  if (from && /[^\x20-\x7e]/.test(file)) {
+    const near = path.win32.relative(from, file);
+    if (!path.win32.isAbsolute(near) && /^[\x20-\x7e]+$/.test(near)) return `%~dp0${near.replaceAll("%", "%%")}`;
   }
   return file.replaceAll("%", "%%");
 }
@@ -1031,9 +1038,10 @@ export function cmdPath(file: string, env: NodeJS.ProcessEnv = process.env): str
  * peerlink.cmd. cmd reads such a file line by line while it runs, and "peerlink uninstall" deletes it: "goto" to a label
  * that is not there ends the reading first (npm's own .cmd files do the same), and the exit code is the program's.
  */
-export function cmdLauncher(app: string): string {
+export function cmdLauncher(app: string, dir?: string): string {
+  const at = (file: string): string => `"${cmdPath(file, process.env, dir)}"`;
   // Another peerlink folder: the shim in it sets PEERLINK_HOME for this one program.
-  const start = process.env.PEERLINK_HOME ? `"${cmdPath(process.execPath)}" "${cmdPath(path.win32.join(process.env.PEERLINK_HOME, "bin", "peerlink-hook.mjs"))}" --cli` : `"${cmdPath(process.execPath)}" "${cmdPath(path.win32.join(app, "dist", "cli.js"))}"`;
+  const start = `${at(process.execPath)} ${process.env.PEERLINK_HOME ? `${at(path.win32.join(process.env.PEERLINK_HOME, "bin", "peerlink-hook.mjs"))} --cli` : at(path.win32.join(app, "dist", "cli.js"))}`;
   return `@echo off\r\nREM ${LAUNCHER_MARKER}\r\nif "%~1"=="" (${start} help & exit /b)\r\ngoto #_peerlink_# 2>NUL || ${start} %*\r\n`;
 }
 

@@ -40,7 +40,7 @@ You need macOS, Linux or Windows ([what is different on Windows](#on-windows)), 
    peerlink status
    ```
 
-   The first `peerlink …` command in a project turns peerlink on in that project only ([details](#on-in-one-project-at-a-time)). Claude Code in a terminal loads it at once, and you type nothing more. (In VS Code and other windows without a terminal, open a new conversation in the project.) Codex answers that you start Codex again in that folder; at that start Codex asks to trust peerlink in this project: choose **Trust all and continue**, then type `peerlink status`: Codex takes no message before its first prompt. (Codex asks this also once after setup, for the filter.) Other projects and other sessions on your computer are not touched. (OpenCode and Gemini CLI, for now: start them with `peerlink opencode` or `peerlink gemini`.)
+   The first `peerlink …` command in a project turns peerlink on in that project only ([details](#on-in-one-project-at-a-time)). Claude Code in a terminal loads it at once, and you type nothing more. (Claude Code older than 2.1.345: start it again in that folder. In VS Code and other windows without a terminal, open a new conversation in the project.) Codex answers that you start Codex again in that folder; at that start Codex asks to trust peerlink in this project: choose **Trust all and continue**, then type `peerlink status`: Codex takes no message before its first prompt. (Codex asks this also once after setup, for the filter.) Other projects and other sessions on your computer are not touched. (OpenCode and Gemini CLI, for now: start them with `peerlink opencode` or `peerlink gemini`.)
 
 3. Connect with someone:
 

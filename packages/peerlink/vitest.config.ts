@@ -20,6 +20,8 @@ export default defineConfig({
       PEERLINK_ZSH_DIRS: "",
       XDG_DATA_HOME: path.join(os.tmpdir(), "peerlink-tests-no-data"),
       SHELL: "/bin/sh",
+      // Windows: the hooks look for the Codex window above them, and here there is none.
+      ...(process.platform === "win32" ? { PEERLINK_TEST_CODEX_ARGS: "codex" } : {}),
     },
     testTimeout: 60_000,
     hookTimeout: 120_000,

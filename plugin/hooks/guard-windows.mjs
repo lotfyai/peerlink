@@ -20,6 +20,9 @@ export function windowsDanger(text) {
   return SECRET.test(t) ? "secret" : LATER.test(t) ? "always" : HIDDEN.test(t) ? "hidden" : null;
 }
 
+/** Files that Windows or PowerShell runs by itself (a path in lower case, with "/"). */
+export const WINDOWS_AUTOSTART = /\/start menu\/programs\/startup(\/|$)|\/(windows)?powershell\/([^/]+\/)*[^/]*profile\.ps1$|\/system32\/(tasks|grouppolicy)(\/|$)/;
+
 /** Further places with secrets under the user's folder. */
 export const WINDOWS_SECRET_DIRS = [
   "AppData/Roaming/Microsoft/Credentials", "AppData/Local/Microsoft/Credentials", "AppData/Roaming/Microsoft/Protect", "AppData/Roaming/Microsoft/Crypto", "AppData/Local/Microsoft/Vault", "AppData/Roaming/Microsoft/Vault",

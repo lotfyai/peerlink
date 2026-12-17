@@ -36,7 +36,7 @@ export function codexAmongParents(ps, pid) {
 }
 
 const CLAUDE_PROCESS = /(^|\/)claude(\s|$)|\/claude\/versions\/|[\/@]claude-code[\/@]|@anthropic-ai\//;
-const SHELL = /^-?(?:\S*\/)?(?:ba|z|da|k|fi)?sh(\s|$)/;
+const SHELL = /^-?(?:\S*\/)?(?:(?:ba|z|da|k|fi|pw|power)?(?:sh|shell)|cmd)(\s|$)/i;
 /** The Claude Code process above `pid` (its shells have peerlink's own paths in their command line: never one of them). */
 export function claudeAmongParents(pid = process.ppid, info = processInfo) {
   try {

@@ -1,6 +1,9 @@
-// The guard's rules for PowerShell and cmd (level "auto"; in level "ask" a guarded turn runs none of them).
-import { describe, expect, it } from "vitest";
-import { decide } from "../../../plugin/hooks/guard.mjs";
+// The guard's rules for PowerShell and cmd (a guarded turn runs none of them without its user; these are refused for good).
+import { describe, expect, it, vi } from "vitest";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { decide, folderProblem, isSecretPath, mentionsSecret, persistentKind, shellTouchesSecret } from "../../../plugin/hooks/guard.mjs";
 import { drivePath, windowsDanger } from "../../../plugin/hooks/guard-windows.mjs";
 
 describe("PowerShell and cmd in a guarded turn", () => {
@@ -54,5 +57,27 @@ describe("PowerShell and cmd in a guarded turn", () => {
     expect(drivePath("/cygdrive/d/x")).toBe("d:/x");
     expect(drivePath("/c")).toBe("c:/");
     for (const p of ["C:\\Users\\me", "src/c/x", "/usr/bin/x", "/code/x"]) expect(drivePath(p)).toBe(p);
+  });
+
+  it("what Windows and PowerShell start by themselves is never changed", () => {
+    for (const p of ["C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\x.cmd", "C:\\Users\\me\\Documents\\PowerShell\\Microsoft.PowerShell_profile.ps1", "C:\\Users\\me\\OneDrive\\Documents\\WindowsPowerShell\\profile.ps1"])
+      expect(persistentKind(p, process.cwd()), p).toBe("always");
+    for (const p of ["src/startup/x.ts", "scripts/profile.ps1"]) expect(persistentKind(p, process.cwd()), p).toBeNull();
+  });
+
+  it.runIf(process.platform === "win32")("on Windows: the person's own secret paths, a folder over the home folder, and AppData", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-gw-"));
+    vi.stubEnv("PEERLINK_HOME", home);
+    await fs.writeFile(path.join(home, "guard.json"), JSON.stringify({ secret_paths: ["D:\\work\\private\\**", "~/plans/**", "/keys/**", "*.secret"] }));
+    for (const p of ["D:\\work\\private\\a.md", "d:/work/private/x/a.md", path.join(os.homedir(), "plans", "a.md"), "C:\\keys\\a", "src\\a.secret"]) expect(isSecretPath(p, process.cwd()), p).toBe(true);
+    for (const p of ["D:\\work\\a.md", "src\\a.ts"]) expect(isSecretPath(p, process.cwd()), p).toBe(false);
+    for (const c of ["type D:\\work\\private\\a.md", "cat d:/work/private/a.md"]) expect(mentionsSecret(c), c).toBe(true);
+    expect(shellTouchesSecret("cat /d/work/private/a.md", process.cwd())).toBe(true);
+    expect(folderProblem(path.dirname(os.homedir()), process.cwd())).not.toBeNull();
+    const write = (file_path: string) => decide("Write", { file_path, content: "" }, "Ahmed", process.cwd(), {} as never)?.permissionDecision ?? "allow";
+    expect(write(path.join(os.homedir(), "AppData", "Roaming", "x", "settings.json"))).toBe("deny");
+    expect(write(path.join(os.tmpdir(), "pl-x.txt"))).toBe("allow");
+    vi.unstubAllEnvs();
+    await fs.rm(home, { recursive: true, force: true });
   });
 });

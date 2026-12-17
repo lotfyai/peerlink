@@ -93,7 +93,7 @@ describe("writes in a guarded turn stay in the project", () => {
   });
 
   it("another project, and every place that runs later, are not", () => {
-    for (const p of [at(".oh-my-zsh/custom/x.zsh"), at(".local/bin/git"), at("tools/ls"), at(".vimrc"), at(".config/nvim/init.lua"), "/opt/homebrew/bin/git", "/usr/local/bin/git", "/etc/hosts"]) expect(write(ask, p)?.permissionDecision, p).toBe("deny");
+    for (const p of [at(".oh-my-zsh/custom/x.zsh"), at(".local/bin/git"), at("tools/ls"), at(".vimrc"), at(".config/nvim/init.lua"), ...(process.platform === "win32" ? ["C:\\Program Files\\Git\\cmd\\git.exe", "C:\\Windows\\System32\\drivers\\etc\\hosts"] : ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/etc/hosts"])]) expect(write(ask, p)?.permissionDecision, p).toBe("deny");
   });
 
   it("a link in the project that points outside does not help", async () => {

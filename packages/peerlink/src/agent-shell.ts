@@ -10,7 +10,7 @@ import { askHelper, runDir, type Registry } from "./bridge.ts";
 
 export type ShellAgent = "claude" | "codex" | "opencode" | "gemini";
 
-const SHELL = /^-?(?:\S*\/)?(?:ba|z|da|k|fi)?sh(\s|$)/;
+const SHELL = /^-?(?:\S*\/)?(?:(?:ba|z|da|k|fi|pw|power)?(?:sh|shell)|cmd)(\s|$)/i;
 const AGENTS: Array<[ShellAgent, RegExp]> = [
   ["claude", /(^|\/)claude(\s|$)|\/claude\/versions\/|[\/@]claude-code[\/@]|@anthropic-ai\//],
   ["codex", /(^|\/)codex(\.js)?(\s|$)/],
@@ -34,6 +34,21 @@ export function agentAbove(info: (pid: number) => { ppid: number; args: string }
     }
   } catch {
     /* the process is gone, or nothing lists the processes */
+  }
+  return null;
+}
+
+/**
+ * Windows: a program between this shell and the agent can be gone already (Git Bash starts programs in steps), and then
+ * the parents do not reach the agent. Claude Code names its session to its shells, and the helper knows that name.
+ */
+async function namedSession(): Promise<{ agent: ShellAgent; pid: number } | null> {
+  const id = process.env.CLAUDE_CODE_SESSION_ID;
+  if (!WINDOWS || process.env.CLAUDECODE !== "1" || !id) return null;
+  for (const f of await fs.readdir(runDir()).catch(() => [] as string[])) {
+    if (!/^h-\d+\.json$/.test(f)) continue;
+    const r = await fs.readFile(path.join(runDir(), f), "utf8").then((t) => JSON.parse(t) as Registry, () => null);
+    if (r?.claude_session_id === id && r.agent_pid && runs(r.agent_pid)) return { agent: "claude", pid: r.agent_pid };
   }
   return null;
 }
@@ -79,7 +94,7 @@ const NAMES: Record<ShellAgent, string> = { claude: "Claude Code", codex: "Codex
  * only reads runs as in any terminal (`reads`). ok: it was done, or asks the person.
  */
 export async function runInSession(words: string, reads: boolean): Promise<{ say: string; ok: boolean } | null> {
-  const a = agentAbove();
+  const a = agentAbove() ?? (await namedSession());
   if (!a) return null;
   const here = `peerlink ${words.split("\n")[0]!.slice(0, 120)}`;
   const h = await helperAbove(a);

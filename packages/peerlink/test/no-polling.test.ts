@@ -2,11 +2,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
-const PRELOAD = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/count-fetch.mjs");
+const PRELOAD = new URL("fixtures/count-fetch.mjs", import.meta.url).href;
 let relay: LocalRelay;
 const homes: string[] = [];
 const peers: Peer[] = [];

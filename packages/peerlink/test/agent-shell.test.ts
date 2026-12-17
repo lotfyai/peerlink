@@ -6,6 +6,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { shellScreen } from "../../../plugin/hooks/lib.mjs";
+import { plainCommand } from "../../../plugin/hooks/windows.mjs";
 import { agentAbove } from "../src/agent-shell.ts";
 import { wishes, type Act } from "../src/wish.ts";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
@@ -76,6 +77,19 @@ describe("which agent is around a shell", () => {
     expect(agentAbove(info, 20)).toBeNull();
     expect(agentAbove(info, 70)).toBeNull();
     expect(agentAbove(info, 999)).toBeNull();
+  });
+  it("Windows: the shells of Git Bash, PowerShell and cmd are no agents, also with an agent's name in their command", () => {
+    const win: Record<number, { ppid: number; args: string }> = {
+      30: { ppid: 2, args: plainCommand('"C:\\Users\\Sara Ali\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"') },
+      40: { ppid: 30, args: plainCommand('"C:\\Program Files\\Git\\bin\\bash.exe" -c "source /c/Users/x/.claude/shell-snapshots/a.sh && eval \'cd /d/codex && peerlink status\'"') },
+      50: { ppid: 2, args: plainCommand("C:\\npm\\@openai\\codex\\codex.exe") },
+      60: { ppid: 50, args: plainCommand('"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "cd C:/claude ; peerlink status"') },
+      70: { ppid: 2, args: plainCommand('C:\\Windows\\system32\\cmd.exe /c "cd /d C:\\claude && peerlink status"') },
+    };
+    const of = (pid: number) => win[pid] ?? { ppid: 0, args: "explorer" };
+    expect(agentAbove(of, 40)).toEqual({ agent: "claude", pid: 30 });
+    expect(agentAbove(of, 60)).toMatchObject({ agent: "codex" });
+    expect(agentAbove(of, 70)).toBeNull();
   });
 });
 

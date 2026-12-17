@@ -18,8 +18,11 @@ const QUERY =
 // By its full path: never another program with that name on PATH.
 const call = () => [path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", QUERY], { encoding: "utf8", windowsHide: true, timeout: 10_000, maxBuffer: 32 << 20 }];
 
-/** A command line as `ps` would show it: "C:\x\claude.exe" -p  is  C:/x/claude -p */
-export const plainCommand = (line) => String(line).replace(/\\/g, "/").replace(/"/g, "").replace(/\.(?:exe|cmd)(?=\s|$)/gi, "").trim();
+/**
+ * A command line as `ps` would show it: "C:\x\claude.exe" -p  is  C:/x/claude -p
+ * A space in the path of the program is "_" here ("C:\Program Files\Git\bin\bash.exe"): the first word is the program.
+ */
+export const plainCommand = (line) => String(line).replace(/^\s*"([^"]*)"/, (_, program) => program.replace(/\s/g, "_")).replace(/\\/g, "/").replace(/"/g, "").replace(/\.(?:exe|cmd)(?=\s|$)/gi, "").trim();
 
 /** The answer as a map: process id -> its parent, its start and its command line. */
 export function parseProcesses(text) {

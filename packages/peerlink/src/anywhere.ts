@@ -17,7 +17,7 @@ import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { INVITE_BASE } from "./app.ts";
 import { unwrapPastes } from "./paste.ts";
-import { ensureHome, peerlinkHome, withLock, writeFileAtomic, renameOver } from "./fsutil.ts";
+import { ensureHome, peerlinkHome, withLock, writeFileAtomic, oneSpelling, renameOver } from "./fsutil.ts";
 import { installCodexSkills, removeCodexSkills, syncCodexSkills } from "./codex-skills.ts";
 import { codexState } from "./codex-state.ts";
 import { endpointForDir } from "./endpoints.ts";
@@ -48,9 +48,22 @@ export const RECEIVE_LINE = "To receive messages in this session, type: /reload-
 const codexRestart = (session: unknown, then: string): string =>
   `1. Type: /quit\n2. Run: ${typeof session === "string" && /^[0-9a-f-]{36}$/i.test(session) ? `codex resume ${session}` : "the line that Codex shows then (codex resume ...)"}\n3. If Codex asks, choose "Trust and continue", then "Trust all and continue".\n4. Type: ${then}`;
 /** Windows with no terminal (VS Code, the desktop app): there /reload-plugins starts no helper in an open conversation. */
-const noReload = (): boolean => !["", "cli"].includes(process.env.CLAUDE_CODE_ENTRYPOINT ?? "");
-const NEW_WINDOW = "open a new Claude Code conversation in this project";
-const inWindow = (line: string): string => (noReload() ? line.replace("To receive messages in this session, type: /reload-plugins", `To receive messages, ${NEW_WINDOW}.`).replace("until you type: /reload-plugins", `until you ${NEW_WINDOW}.`) : line);
+const noTerminal = (): boolean => !["", "cli"].includes(process.env.CLAUDE_CODE_ENTRYPOINT ?? "");
+/**
+ * An older Claude Code (tried: 2.1.178 to 2.1.300): /reload-plugins refuses when tools change ("--force"), and up to
+ * 2.1.250 it does not see the settings of a project that had no .claude folder. 2.1.345 and newer load peerlink themselves.
+ * The version is in AI_AGENT ("claude-code_2-1-178_harness").
+ */
+function oldReload(): boolean {
+  const v = /^claude-code_(\d+)-(\d+)-(\d+)/.exec(process.env.AI_AGENT ?? "");
+  if (!v) return process.env.CLAUDE_CODE_ENTRYPOINT === "cli" && !process.env.CLAUDE_PID;
+  return !loadsItself(v.slice(1).map(Number));
+}
+/** Claude Code 2.1.345 and newer (for setup: the open sessions get peerlink with /reload-plugins). */
+export const loadsItself = ([a = 0, b = 0, c = 0]: number[]): boolean => a * 1e8 + b * 1e4 + c >= 200010345;
+const noReload = (): boolean => noTerminal() || oldReload();
+const newWindow = (): string => (noTerminal() ? "open a new Claude Code conversation in this project" : "start Claude Code again in this folder (claude --continue opens this conversation)");
+const inWindow = (line: string): string => (noReload() ? line.replace("To receive messages in this session, type: /reload-plugins", `To receive messages, ${newWindow()}.`).replace("until you type: /reload-plugins", `until you ${newWindow()}.`) : line);
 /** Is peerlink on in a project: turned on now, before, not possible there ("shared", "bad-settings"), or no (null). */
 export type Activation = "on" | "already" | "shared" | "bad-settings" | null;
 /** The first peerlink command in a project turned peerlink on there. */
@@ -341,7 +354,7 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }, project
 /** A command that needs peerlink loaded in this session (the project is on already): the two steps. */
 function loadFirst(words: string, codex: boolean, session?: unknown): string {
   if (codex) return `This needs peerlink in this session, and Codex loads it only when it starts:\n${codexRestart(session, `peerlink ${words}`)}`;
-  const load = noReload() ? `${NEW_WINDOW.charAt(0).toUpperCase()}${NEW_WINDOW.slice(1)}.` : "Type: /reload-plugins";
+  const load = noReload() ? `${newWindow().charAt(0).toUpperCase()}${newWindow().slice(1)}.` : "Type: /reload-plugins";
   return `peerlink must load in this session first.\n1. ${load}\n2. Type again: peerlink ${words}`;
 }
 
@@ -366,7 +379,7 @@ const NEEDS_HELPER = /^(?:doctor|get|read|send|file)\b/i;
  * line runs at once (anywhereHook); the shell cannot show that a person typed it.
  */
 export async function turnOnHere(words: string, codex: boolean): Promise<string> {
-  const { ready, next } = await turnOn(process.env.CLAUDE_PROJECT_DIR || process.cwd(), codex);
+  const { ready, next } = await turnOn(oneSpelling(process.env.CLAUDE_PROJECT_DIR || process.cwd()), codex);
   if (!ready) return next;
   return NEEDS_HELPER.test(words) ? loadFirst(words, codex) : `peerlink is on in this project now. In the chat box, without "!", type: peerlink ${words}`;
 }
@@ -405,7 +418,8 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   if (form.kind === "hint") return block(hintFor(form.words)!);
   // The project's folder, as peerlink's helper will see it there (in Claude Code the model can change cwd).
   const at = typeof input.cwd === "string" ? input.cwd : null;
-  const cwd = codex ? at && (await fs.realpath(at).catch(() => at)) : process.env.CLAUDE_PROJECT_DIR || at;
+  const here = process.env.CLAUDE_PROJECT_DIR || at;
+  const cwd = codex ? at && (await fs.realpath(at).catch(() => at)) : here && oneSpelling(here);
   if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && form.kind !== "email" && !/^(?:message|tell|task|sessions)$/i.test(form.words) && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
     return block("Already done a moment ago, so nothing was done again. The answer above still applies. To do it again, wait 30 seconds.");
   // The first peerlink command in this project: peerlink turns itself on here, in this agent. Then the

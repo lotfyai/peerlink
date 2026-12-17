@@ -66,7 +66,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @peerlink/protocol test
       - name: helper tests that need no Unix socket
-        run: pnpm --filter peerlink-cli exec vitest run test/guard.test.ts test/safety.test.ts test/secret-files.test.ts test/names.test.ts test/invite-page.test.ts test/wording.test.ts test/hostile-relay.test.ts test/kdf.test.ts test/program.test.ts test/guard-windows.test.ts test/guard-flow.test.ts test/edge-cases.test.ts test/messages-unit.test.ts
+        run: pnpm --filter peerlink-cli exec vitest run test/guard.test.ts test/safety.test.ts test/secret-files.test.ts test/names.test.ts test/invite-page.test.ts test/wording.test.ts test/hostile-relay.test.ts test/kdf.test.ts test/program.test.ts test/guard-windows.test.ts test/guard-attacks.test.ts test/guard-review.test.ts test/yes.test.ts test/edge-cases.test.ts test/messages-unit.test.ts
   secrets:
     # gitleaks over the whole history on every push to main and every pull request. Reviewed fake test values
     # are split in the source or marked `gitleaks:allow`; anything new fails the job.

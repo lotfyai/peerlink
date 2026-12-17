@@ -3,10 +3,12 @@
 import path from "node:path";
 import { CONTROL_SESSION, isSessionName } from "@peerlink/protocol";
 import { endpointForDir } from "./endpoints.ts";
+import { oneSpelling } from "./fsutil.ts";
 import { thisWindow } from "./window.ts";
 
 export function projectDir(): string {
-  return process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  // (Claude Code on Windows writes "C:/shop", Windows itself "C:\\shop".)
+  return oneSpelling(process.env.CLAUDE_PROJECT_DIR || process.cwd());
 }
 
 /**

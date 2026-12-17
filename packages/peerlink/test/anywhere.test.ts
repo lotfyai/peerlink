@@ -776,6 +776,12 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(c.reason).toMatch(/^This session \("project"\): connected\./);
     expect(c.reason.endsWith(RECEIVE_LINE), c.reason).toBe(true);
     expect(c.reason).toContain("type: peerlink invite");
+    // An older Claude Code: /reload-plugins does not load peerlink there, so no text names it.
+    const old = answer((await hook(ali, hookInput("peerlink status"), [], { AI_AGENT: "claude-code_2-1-178_harness", CLAUDE_CODE_ENTRYPOINT: "cli" })).out);
+    expect(old.reason).toMatch(/To receive messages, start Claude Code again in this folder \(claude --continue opens this conversation\)\.$/);
+    expect(old.reason).not.toContain("/reload-plugins");
+    const now = answer((await hook(ali, hookInput("peerlink status"), [], { AI_AGENT: "claude-code_2-1-345_harness", CLAUDE_CODE_ENTRYPOINT: "cli" })).out);
+    expect(now.reason.endsWith(RECEIVE_LINE), now.reason).toBe(true);
     const raw = (await hook(ali, hookInput("peerlink status", { turn_id: "t-1", session_id: "01a2837a-2bfe-7ea3-8526-9fbc8d02750e" }), ["--codex"], { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).out;
     expect(raw).not.toContain("additionalContext");
     expect(Object.keys(JSON.parse(raw))).toEqual(["continue", "stopReason"]);

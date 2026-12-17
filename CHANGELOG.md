@@ -6,6 +6,9 @@
 
 - Claude Code no longer runs a `/peerlink` command a second time when the next message wakes it: it is told that peerlink did it already.
 - Windows: the first command in a Claude Code session finds your keys. Before, it answered that peerlink could not read the private keys.
+- Windows: a project is the same one however a program writes its folder (`C:/shop`, `c:\shop`), and a peerlink command in a shell there finds its session through Git Bash, PowerShell and cmd.
+- Windows: the guard knows your own secret paths (`guard.json`) written with `\` or `/`, and never changes the Startup folder, PowerShell profiles and AppData in another person's turn.
+- Claude Code older than 2.1.345: after the first command in a project, peerlink says to start Claude Code again in that folder. Before, it said `/reload-plugins`, which does not load peerlink in those versions.
 
 **Messages go without questions**
 

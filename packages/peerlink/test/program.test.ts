@@ -71,6 +71,10 @@ describe("the peerlink command on Windows", () => {
     expect(cmdPath("C:\\Users\\José\\.peerlink\\app\\1\\dist\\cli.js", env)).toBe("%USERPROFILE%\\.peerlink\\app\\1\\dist\\cli.js");
     expect(cmdPath("C:\\Program Files\\nodejs\\node.exe", env)).toBe("%ProgramFiles%\\nodejs\\node.exe");
     expect(cmdPath("D:\\100%\\x", env)).toBe("D:\\100%%\\x");
+    // Outside those folders: from the folder of the .cmd file, when that part has no such letter.
+    expect(cmdPath("D:\\José\\peer 1%\\bin\\x.mjs", env, "D:\\José\\cmd")).toBe("%~dp0..\\peer 1%%\\bin\\x.mjs");
+    expect(cmdPath("D:\\José\\x.mjs", env, "C:\\cmd")).toBe("D:\\José\\x.mjs");
+    expect(cmdPath("D:\\plain\\x.mjs", env, "D:\\cmd")).toBe("D:\\plain\\x.mjs");
   });
   it.runIf(process.platform !== "win32")("the sh script passes every argument as it is", async () => {
     const f = path.join(tmp, "peerlink-sh");

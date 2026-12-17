@@ -11,7 +11,8 @@ import { AZURE, STATUS_COLORS, TASK_WORDS, lightBackground, paint } from "./colo
 
 const sameFolder = (a, real) => {
   try {
-    return realpathSync(a) === real;
+    // (The same folder as the system writes it: on Windows "c:\\Shop" is "C:\\shop".)
+    return realpathSync.native(a) === realpathSync.native(real);
   } catch {
     return false;
   }

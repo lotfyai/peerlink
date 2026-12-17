@@ -13,7 +13,7 @@ import { MIN_CODEX } from "../src/setup.ts";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome, nextBarNotice, shareBoth, startPeer, type Peer } from "./fixtures/peer.ts";
 
-const TTY = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/tty.mjs");
+const TTY = new URL("fixtures/tty.mjs", import.meta.url).href;
 let relay: LocalRelay;
 let tmp = "";
 const homes: string[] = [];

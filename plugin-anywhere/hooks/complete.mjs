@@ -76,7 +76,9 @@ const low = (s) => String(s ?? "").toLowerCase();
 
 /** This window's session in a folder: the one that its Claude Code process has, else the folder's. */
 export function hereIn(endpoints, dir, pid) {
-  const folder = endpoints?.byDir?.[dir];
+  // (Claude Code on Windows writes "C:/shop", and the file has "C:\\shop".)
+  const at = /^[a-z]:[\\/]/i.test(dir) ? dir.charAt(0).toUpperCase() + dir.slice(1).replaceAll("/", "\\") : dir;
+  const folder = endpoints?.byDir?.[at];
   // (The folder can be written in another way there, for example through a link: the process decides first.)
   const own = Object.values(endpoints?.byDir ?? {}).find((e) => e?.holder?.pid === pid && (!folder || e.dir === folder.dir));
   return (own ?? folder)?.id;

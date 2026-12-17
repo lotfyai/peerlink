@@ -163,14 +163,14 @@ export async function processAncestors(pid = process.pid): Promise<number[]> {
  * nobody can make a pipe with that name first. Windows lets other users of the computer read from it, not write to it, and
  * the helper says nothing to who did not ask.
  */
-const PIPE = `\\\\.\\pipe\\peerlink-${randomBytes(16).toString("hex")}`;
+const newPipe = (): string => `\\\\.\\pipe\\peerlink-${randomBytes(16).toString("hex")}`;
 
 export function runDir(): string {
   return path.join(peerlinkHome(), "run");
 }
 
 export function socketPath(pid = process.pid): string {
-  if (WINDOWS) return PIPE;
+  if (WINDOWS) return newPipe();
   const p = path.join(runDir(), `h-${pid}.sock`);
   // Unix socket paths are limited to about 104 bytes (not characters): then a private folder (0700) in the temp folder.
   return Buffer.byteLength(p) < 100 ? p : path.join(privateSockDir(), `h-${pid}.sock`);
