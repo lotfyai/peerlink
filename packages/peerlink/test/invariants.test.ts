@@ -425,6 +425,21 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     await aliApp.userSays(); // the user moves on: a prompt to the model
     await aliApp.signal({ event: "Stop" }); // that turn ends
     expect((await run("yes")).handled).toBe(false);
+    // The same when a message started the model's turn after the question: the yes may answer the model.
+    expect((await run(`message sara/payments: ${"other text ".repeat(220)}`)).say).toContain("Send it?");
+    await aliApp.peerTurn("Eve");
+    await aliApp.signal({ event: "Stop" });
+    expect((await run("yes")).handled).toBe(false);
+    await aliApp.userSays();
+    await aliApp.signal({ event: "Stop" });
+    // Enter twice while the first run still goes: sent once.
+    const both = await Promise.all([run("message sara/payments: only one time"), run("message sara/payments: only one time")]);
+    expect(both.filter((r) => /still working|Already done/.test(r.say ?? ""))).toHaveLength(1);
+    await until(async () => saraApp.events.map((e) => e.content).join("\n"), (t) => t.includes("only one time"));
+    await new Promise((r) => setTimeout(r, 500));
+    expect(saraApp.events.filter((e) => e.content.includes("only one time"))).toHaveLength(1);
+    // An edited text is a new message, not a second Enter.
+    expect((await run("message sara/payments: only one time more")).say).toMatch(/^Sent/);
   }, 60_000);
 
   it("never inside a running turn; add asks first; a question from the model path takes a typed yes", async () => {

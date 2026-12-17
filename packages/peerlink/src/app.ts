@@ -7,6 +7,7 @@ import {
   MAX_HOP,
   MAX_TEXT_CHARS,
   checkBinding,
+  deriveCode,
   fromB64,
   fromB64url,
   fromUtf8,
@@ -79,7 +80,7 @@ import {
   readContactList,
   tasksOn,
   turnLevel,
-  writeApproval,
+  updateApproval,
   type Level,
   type Source,
 } from "../../../plugin/hooks/approval.mjs";
@@ -151,6 +152,9 @@ export function relayFromInviteParam(r: string): string | null {
   }
   return null;
 }
+
+/** Is this relay a server on this same computer (localhost)? */
+const onThisComputer = (relay: string): boolean => /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/.test(new URL(relay).hostname);
 
 /** Hook names as the relay accepts them. */
 export const HOOK_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
@@ -1185,6 +1189,9 @@ export class PeerApp {
     const own = (await loadState()).invites[ownHash];
     if (own) return this.linkLocal(ownHash, own, name, token);
     const relay = normalizeRelay(relayOrigin);
+    // A link to a server on this computer: only for a peerlink that already uses one (a test server).
+    if (onThisComputer(relay) && !(this.identity.relay && onThisComputer(this.identity.relay)))
+      throw new UserError(`This link names a peerlink server on your own computer (${new URL(relay).host}), so it cannot come from another person, and peerlink did not connect. Ask the person for a new link.`);
     if (!this.identity.relay) {
       // First contact on a new install: use the inviter's relay as home.
       this.identity.file.relay = relay;
@@ -2040,6 +2047,10 @@ export class PeerApp {
       saved: label(saved),
       verified: false,
       safety_number: contactSafety(saved, this.identity.publicKeys),
+      // A code is made from the person's first keys. Other keys: they made new ones, or the server swapped them.
+      ...(deriveCode(keysFromB64(keys)) !== addr.code
+        ? { warning: `The keys from the server do not match the code ${addr.code}: ${saved.name} made new keys, or somebody changed them on the way. Compare the safety number with ${saved.name} before you send anything.` }
+        : {}),
       ask_user: `Compare this safety number with ${saved.name} by phone or in person. An invite link checks this automatically.`,
     };
   }
@@ -2206,13 +2217,17 @@ export class PeerApp {
 
   /** "ask" or "auto" for the current turn (a turn without a peer or webhook message: "auto"). */
   turnLevel(): "ask" | "auto" {
-    if (!this.turn.tainted) return "auto";
+    return this.turn.tainted ? this.levelOf(this.turn.sources) : "auto";
+  }
+
+  /** The approval level for messages from these senders. */
+  protected levelOf(sources: Source[]): "ask" | "auto" {
     // A message from my other session (a local link) follows the general level: my own code counts as
     // a verified contact with no level of its own. There is no separate level for own sessions.
     const me = this.identity?.code;
-    if (me && this.turn.sources.some((s) => s.kind === "peer" && s.code === me))
-      return turnLevel(this.turn.sources, readApproval(), [...readContactList(), { code: me, verified: "invite" }]);
-    return turnLevel(this.turn.sources);
+    if (me && sources.some((s) => s.kind === "peer" && s.code === me))
+      return turnLevel(sources, readApproval(), [...readContactList(), { code: me, verified: "invite" }]);
+    return turnLevel(sources);
   }
 
   /** A tool that shows local secrets (hook URLs, invite links) ran: in a guarded turn, later outgoing text needs the user's check. */
@@ -2870,30 +2885,35 @@ export class PeerApp {
     const said = this.userSaidSince(p.created_at);
     if (said === false) throw new UserError(`The user has not answered yet. Ask the user in the chat: ${p.text}? Call confirm_approval_level only after their yes. Nothing changed.`);
     this.pendingLevels.delete(confirmId);
+    // An agent without prompt signals: nobody can tell whether the user said yes, and this makes peerlink ask less.
+    if (said === null) {
+      const target = p.target.contact ? ` --contact ${p.target.contact}` : p.target.hook ? ` --hook ${p.target.hook}` : "";
+      throw new UserError(`This agent cannot show peerlink that the user said yes, so nothing changed. The user can run this in a terminal: peerlink level${p.ci ? "" : p.level === null ? " --clear" : ` ${p.level}`}${target}${p.ci ? " --allow-ci" : ""}`);
+    }
     if (p.ci) this.applyCi(p.target, true);
     else this.applyLevel(p.target, p.level);
-    return { changed: `${p.text}.`, ...(said === null ? { warning: "peerlink could not check that the user said yes: this agent gives no prompt signals." } : {}) };
+    return { changed: `${p.text}.` };
   }
 
   private applyCi(target: { contact?: string; hook?: string }, allow: boolean): void {
-    const a = readApproval();
-    const map = target.contact ? a.ci.contacts : a.ci.hooks;
-    const key = (target.contact ?? target.hook)!;
-    if (allow) map[key] = true;
-    else delete map[key];
-    writeApproval(a);
+    updateApproval((a) => {
+      const map = target.contact ? a.ci.contacts : a.ci.hooks;
+      const key = (target.contact ?? target.hook)!;
+      if (allow) map[key] = true;
+      else delete map[key];
+    });
   }
 
   private applyLevel(target: { contact?: string; hook?: string }, level: Level | null): void {
-    const a = readApproval();
-    if (target.contact) {
-      if (level === null) delete a.contacts[target.contact];
-      else a.contacts[target.contact] = level;
-    } else if (target.hook) {
-      if (level === null) delete a.hooks[target.hook];
-      else a.hooks[target.hook] = level;
-    } else if (level) a.level = level;
-    writeApproval(a);
+    updateApproval((a) => {
+      if (target.contact) {
+        if (level === null) delete a.contacts[target.contact];
+        else a.contacts[target.contact] = level;
+      } else if (target.hook) {
+        if (level === null) delete a.hooks[target.hook];
+        else a.hooks[target.hook] = level;
+      } else if (level) a.level = level;
+    });
   }
 
   /**
@@ -2902,11 +2922,12 @@ export class PeerApp {
    */
   async setTasks(c: Contact, on: boolean): Promise<Record<string, unknown>> {
     this.assertUserTurn(on ? "tasks on" : "tasks off");
-    const a = readApproval();
-    const allow = a.tasks.contacts[c.code]?.allow ?? [];
-    if (on || allow.length) a.tasks.contacts[c.code] = { on, allow };
-    else delete a.tasks.contacts[c.code];
-    writeApproval(a);
+    let allow: string[] = [];
+    updateApproval((a) => {
+      allow = a.tasks.contacts[c.code]?.allow ?? [];
+      if (on || allow.length) a.tasks.contacts[c.code] = { on, allow };
+      else delete a.tasks.contacts[c.code];
+    });
     const n = shortName(c);
     if (!on) return { tasks: "off", contact: label(c), say: `Tasks are off for ${c.name}: ${c.name}'s tasks come as normal messages. To turn them on again, type: peerlink tasks on ${n}` };
     return {
@@ -2939,8 +2960,7 @@ export class PeerApp {
       if (cur.allow.includes(cmd)) return { contact: label(c), say: `${c.name}'s tasks may already run this exact command: ${cmd}` };
       if (cur.allow.length >= TASK_COMMANDS_MAX)
         throw new UserError(`${c.name}'s tasks already have ${TASK_COMMANDS_MAX} allowed commands, the most. Nothing was changed. To remove one, type: disallow ${n} to run: <command>`);
-      a.tasks.contacts[c.code] = { on: cur.on, allow: [...cur.allow, cmd] };
-      writeApproval(a);
+      updateApproval((x) => void (x.tasks.contacts[c.code] = { on: cur.on, allow: [...cur.allow, cmd] }));
       return {
         allowed: cmd,
         contact: label(c),
@@ -2949,9 +2969,10 @@ export class PeerApp {
     }
     if (!cur.allow.includes(cmd)) return { contact: label(c), say: `${c.name}'s tasks could not run this command without your OK anyway: ${cmd}` };
     const rest = cur.allow.filter((x) => x !== cmd);
-    if (cur.on || rest.length) a.tasks.contacts[c.code] = { on: cur.on, allow: rest };
-    else delete a.tasks.contacts[c.code];
-    writeApproval(a);
+    updateApproval((x) => {
+      if (cur.on || rest.length) x.tasks.contacts[c.code] = { on: cur.on, allow: rest };
+      else delete x.tasks.contacts[c.code];
+    });
     return { removed: cmd, contact: label(c), say: `${c.name}'s tasks can no longer run this command without your OK: ${cmd}` };
   }
 
@@ -3192,6 +3213,12 @@ export class PeerApp {
     await updateContacts((l) => {
       const x = l.find((y) => y.code === code);
       if (x) x.blocked = true;
+    });
+    // Their own approval level, CI permission and tasks end with the block: an unblock starts from the general level.
+    updateApproval((a) => {
+      delete a.contacts[code];
+      delete a.ci.contacts[code];
+      delete a.tasks.contacts[code];
     });
     return { blocked: c ? label(c) : code };
   }

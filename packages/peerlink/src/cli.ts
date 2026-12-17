@@ -11,8 +11,8 @@ import { runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flo
 import { RelayHttp } from "./relay-client.ts";
 import { loadContacts, loadState, parseAddress, updateState } from "./store.ts";
 import { normalizeName } from "./names.ts";
-import { peerlinkHome } from "./fsutil.ts";
-import { LEVELS, LEVEL_HELP, readApproval, writeApproval, type Level } from "../../../plugin/hooks/approval.mjs";
+import { homeFile, peerlinkHome, readJson } from "./fsutil.ts";
+import { LEVELS, LEVEL_HELP, readApproval, updateApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import * as readline from "node:readline/promises";
 import path from "node:path";
 import * as nodeFs from "node:fs";
@@ -269,27 +269,36 @@ async function level(args: string[]): Promise<void> {
     process.stdout.write(`${Object.values(LEVEL_HELP).join("\n")}\n`);
     return;
   }
+  if (contactArg && hookArg) throw new Error("Give --contact or --hook, not both. Nothing was changed.");
+  let change: (x: typeof a) => void;
+  let note = "";
   if (contactArg) {
     const contacts = await loadContacts();
     const addr = parseAddress(contactArg);
     const m = addr ? contacts.filter((c) => c.code === addr.code) : contacts.filter((c) => normalizeName(c.name) === normalizeName(contactArg));
     if (m.length !== 1) throw new Error(`"${contactArg}" does not name exactly one contact.`);
     const code = m[0]!.code;
-    if (clear) delete a.contacts[code];
-    else if (lvl) a.contacts[code] = lvl;
-    if (ci === true) a.ci.contacts[code] = true;
-    if (ci === false || clear) delete a.ci.contacts[code];
+    change = (x) => {
+      if (clear) delete x.contacts[code];
+      else if (lvl) x.contacts[code] = lvl;
+      if (ci === true) x.ci.contacts[code] = true;
+      if (ci === false || clear) delete x.ci.contacts[code];
+    };
   } else if (hookArg) {
     if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(hookArg)) throw new Error("--hook must be a hook name.");
-    if (clear) delete a.hooks[hookArg];
-    else if (lvl) a.hooks[hookArg] = lvl;
-    if (ci === true) a.ci.hooks[hookArg] = true;
-    if (ci === false || clear) delete a.ci.hooks[hookArg];
+    change = (x) => {
+      if (clear) delete x.hooks[hookArg];
+      else if (lvl) x.hooks[hookArg] = lvl;
+      if (ci === true) x.ci.hooks[hookArg] = true;
+      if (ci === false || clear) delete x.ci.hooks[hookArg];
+    };
+    const known = (await readJson<{ hooks?: Record<string, unknown> }>(homeFile("hooks.json")))?.hooks ?? {};
+    if (!clear && !known[hookArg]) note = ` There is no webhook named "${hookArg}" on this computer${Object.keys(known).length ? ` (yours: ${Object.keys(known).join(", ")})` : ""}. Make the webhook first, then set its level.`;
   } else if (ci !== undefined) throw new Error("--allow-ci and --block-ci need --contact or --hook.");
-  else if (lvl) a.level = lvl;
+  else if (lvl) change = (x) => void (x.level = lvl);
   else throw new Error("--clear needs --contact or --hook.");
-  writeApproval(a);
-  process.stdout.write(`Saved.${lvl ? ` ${LEVEL_HELP[lvl]}` : ""}\n`);
+  updateApproval(change);
+  process.stdout.write(`Saved.${lvl ? ` ${LEVEL_HELP[lvl]}` : ""}${note}\n`);
 }
 
 async function main(): Promise<void> {

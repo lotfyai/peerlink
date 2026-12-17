@@ -159,7 +159,8 @@ export class SessionApp extends PeerApp {
       const thread = this.codexThread;
       return await new Promise<boolean>((resolve) => {
         execFile(codexBin(), ["queue", "--thread", thread, "--message", line], { timeout: 20_000, env: process.env }, (err) => {
-          if (err) this.log(`codex queue failed: ${err.message.split("\n")[0]}`);
+          // Never err.message: it repeats the whole command line, with the message text in it (rule 12).
+          if (err) this.log(`codex queue failed: ${String((err as { code?: unknown }).code ?? (err as { signal?: unknown }).signal ?? "no answer")}`);
           resolve(!err);
         });
       });
@@ -303,6 +304,9 @@ export class SessionApp extends PeerApp {
     const v = await waitTask(id, typeof after === "string" ? after : null);
     if (!v) throw new UserError(`No task #${id.replace(/^#/, "")} was sent from this computer.`);
     this.watched.add(v.id);
+    // The result is another person's text. In Claude Code a subagent reads it (or the guard sees the main
+    // thread read it); in other agents the session itself does: guard its turn.
+    if (v.result && (await this.agentKind) !== "claude-code") this.taintTurn(v.to, null, { kind: "unknown" });
     const words: Record<string, string> = { sent: "sent", delivered: "delivered", queued: "queued", waiting_open: "waiting for the session to open", started: "started the task", waiting_approval: "waiting for the user's OK", done: "finished; the result comes next", replied: "replied", refused: "refused", failed: "failed", expired: "expired", closed: "closed the session", lost: "lost the connection" };
     const place = v.state === "queued" && v.pos ? ` (${v.pos === 1 ? "next" : `${v.pos}${v.pos === 2 ? "nd" : v.pos === 3 ? "rd" : "th"} in line`}${v.eta_s ? `, about ${Math.max(1, Math.round(v.eta_s / 60))} min` : ""})` : "";
     const say = v.result ? `${v.to}'s result: ${v.result.preview}` : `${v.to}'s session: ${words[v.state] ?? v.state}${place}`;
@@ -459,6 +463,11 @@ export class SessionApp extends PeerApp {
     // Access-changing actions need a person: never in a session without a screen (claude -p).
     if (this.printMode)
       throw new UserError(`This session runs without a screen (claude -p), so nobody typed this request. ${what} works only in an interactive session. Nothing was changed.`);
+    // An agent with no hooks never reports a typed prompt: after it read a message, its turns stay guarded.
+    if (this.turn.tainted && this.agentNow && !ADAPTERS[this.agentNow].capabilities.statusHooks)
+      throw new UserError(
+        `This session read a message from ${this.turn.from || "a peer"}, and this agent cannot show peerlink what the user types, so ${what} does not work here any more. Nothing was changed. The user can do it in a terminal, for example: peerlink message <name>: <text>`,
+      );
     super.assertUserTurn(what);
     // confirm_* have their own, stricter check (a prompt typed after the question was asked).
     if (what.startsWith("confirm_")) return;
@@ -478,6 +487,8 @@ export class SessionApp extends PeerApp {
     const agent = await this.agentKind;
     if (agent === "claude-code") {
       if (this.channelOn) {
+        // No hook of this session has answered yet (or hooks are off): no guard, so no message from another person.
+        if ((meta.kind === "peer" || meta.kind === "hook") && !this.guardReady()) return false;
         const m: Meta = {};
         for (const [k, v] of Object.entries(meta)) m[k] = neutralize(v);
         await this.opts.notify(neutralize(content), m);
@@ -521,7 +532,7 @@ export class SessionApp extends PeerApp {
 
   /**
    * Tier 2 agents (Gemini CLI): a hook at a turn start or after a tool call takes the events that
-   * wait, oldest first (at most 10 or about 32 KB), already wrapped. Then the hook's own event
+   * wait, oldest first (at most 10 or about 32 KB; a bigger one comes alone), already wrapped. Then the hook's own event
    * applies: peer messages taken here count as started.
    */
   async pull(s: HookSignal): Promise<{ notices: string[]; events: Array<{ text: string; kind: string; from: string; msg_id: string | null; code: string | null; hook: string | null }> }> {
@@ -533,7 +544,7 @@ export class SessionApp extends PeerApp {
         // While sharing is paused (a reopened shared project before the owner's confirm), peer and
         // webhook messages stay held (rule 2).
         const paused = this.accessPaused && h.meta.kind !== "system";
-        if (!paused && h.why === "not_pushed" && h.session === this.session && taken.length < 10 && size + h.content.length < 32_000) {
+        if (!paused && h.why === "not_pushed" && h.session === this.session && taken.length < 10 && (taken.length === 0 || size + h.content.length < 32_000)) {
           taken.push(h);
           size += h.content.length;
         } else keep.push(h);
@@ -641,16 +652,36 @@ export class SessionApp extends PeerApp {
       else if ((await this.agentKind) === "codex" && !this.codexThread) this.sendReceipt(id, who, "waiting_open");
     }
     if (this.accessPaused || !(await this.canAnnounce())) return;
-    const withText = meta.kind === "peer" && typeof content === "string" && content.trim() !== "";
+    await this.showLine(id, meta, content);
+  }
+
+  /** The line of one kept message. Codex did not take it: tried again after 15 s, 1 min and 4 min, then the person is told. */
+  private async showLine(id: string, meta: Record<string, string>, content: string | undefined, tries = 0): Promise<void> {
+    // No hook of this session has answered yet, so no guard is sure: the line shows "…" and no text. The
+    // prompt that it starts runs the hook; then read_held gives the text in a guarded turn.
+    const ready = this.guardReady();
+    const hasText = meta.kind === "peer" && typeof content === "string" && content.trim() !== "";
+    const withText = hasText && ready;
     // The text enters the session with this line: guard the turn first (the taint file before the line).
     if (withText) this.taintTurn(meta.from_name ?? "a peer", null, sourceOfMeta(meta));
-    const shown = await this.sendLine(this.monitorLine(id, meta, content));
+    const shown = await this.sendLine(this.monitorLine(id, meta, hasText && !ready ? "…" : content));
     // The whole message is on the screen: it no longer waits for read_held (no second announcement).
     if (shown && withText && SessionApp.wholeInLine(meta, content)) {
       await updateState((s) => {
         s.held = (s.held ?? []).filter((h) => h.id !== id);
       });
     }
+    if (shown || (await this.agentKind) !== "codex") return;
+    if (tries >= 3) {
+      this.userNotice(`a message from ${oneLine(meta.from_name ?? "a webhook")} waits here, and Codex did not take it. To read it, ask: read my peerlink messages`);
+      return;
+    }
+    setTimeout(() => {
+      void (async () => {
+        // Read or announced in the meantime (a new thread): nothing to do.
+        if (((await loadState()).held ?? []).some((h) => h.id === id)) await this.showLine(id, meta, content, tries + 1);
+      })().catch((e) => this.log(`codex queue retry: ${(e as Error).message}`));
+    }, 15_000 * 4 ** tries).unref();
   }
 
   /** The monitor attached (session start, or it restarted): announce what waits for this session. */
@@ -727,7 +758,7 @@ export class SessionApp extends PeerApp {
     if (this.channelOn) void this.flushHeld();
     // Messages from my other sessions that waited on this computer while this session was closed.
     if (this.bridge) void this.drainLocalQueue();
-    this.selfIssues = await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine);
+    this.selfIssues = [...(await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine)), ...brokenSettings()];
     for (const i of this.selfIssues) this.log(`self-check: ${i}`);
     // Also as a system notice. "Cannot receive" means the channel is not registered, so Claude Code
     // would drop that notice: the SessionStart hook and the next tool result tell the user instead.
@@ -781,7 +812,7 @@ export class SessionApp extends PeerApp {
   async doctorTool(): Promise<Record<string, unknown>> {
     const agent = await this.agentKind;
     const info = ADAPTERS[agent];
-    const issues = await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine);
+    const issues = [...(await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine)), ...brokenSettings()];
     if (agent === "opencode" && !this.bridge?.isAttached) issues.push("The peerlink OpenCode plugin is not connected, so messages wait. Run: peerlink setup --agent opencode, then restart OpenCode.");
     const pushed = await this.push("peerlink doctor: this is a test event. If you can read it, tell the user in one sentence: peerlink delivery works.", {
       kind: "system",
@@ -862,9 +893,9 @@ export class SessionApp extends PeerApp {
 
   /** A new prompt: a peer or webhook message guards the turn; the user's own prompt ends the guard. */
   private updateTurn(s: HookSignal, midTurn: boolean): ReturnType<SessionApp["turnInfo"]> {
-    // A prompt that goes to the model means the user moved on: a later "yes" must not answer an old
-    // fast-path question (it may answer the model's own question).
-    if (s.user_typed) this.hookQuestion = null;
+    // A prompt that goes to the model (typed, or started by a message): a later "yes" must not answer an
+    // old fast-path question without the model, because it may answer the model's own question.
+    this.hookQuestion = null;
     // A new turn (not one that goes on): the task of the last turn no longer applies.
     if (!midTurn || s.user_typed) this.taskTurn = null;
     if (s.tainted === true) {
@@ -933,6 +964,25 @@ export class SessionApp extends PeerApp {
    * Checks first, then runs: { handled: false } means nothing was done.
    */
   async runFromHook(raw: string, opts: { prefixed?: boolean } = {}): Promise<{ handled: boolean; say?: string; watch?: string }> {
+    const key = raw.trim();
+    // Enter again while the same words still run: never a second send.
+    if (this.hookRuns.has(key)) return { handled: true, say: "peerlink is still working on this. In a moment, type: peerlink status" };
+    this.hookRuns.add(key);
+    const t0 = Date.now();
+    try {
+      const r = await this.runFastCommand(raw, opts);
+      // The hook stopped waiting after 20 s (signal.mjs), so nobody saw this answer: show it as a notice.
+      if (r.handled && r.say && Date.now() - t0 > 19_500) this.userNotice((r.say.split("\n")[0] ?? "").replace(/\.$/, "").slice(0, 160));
+      return r;
+    } finally {
+      this.hookRuns.delete(key);
+    }
+  }
+
+  /** Fast commands that run now (the typed words). */
+  private hookRuns = new Set<string>();
+
+  private async runFastCommand(raw: string, opts: { prefixed?: boolean }): Promise<{ handled: boolean; say?: string; watch?: string }> {
     // Pasted text: Claude Code wraps it (<pasted_content id="N">); the words the person typed stay outside.
     const u = unwrapPastes(raw.trim());
     const a = u.text.trim();
@@ -1067,7 +1117,10 @@ export class SessionApp extends PeerApp {
     // Another helper of this person (a linked session), not a hook of this session: hookSeen stays as it is.
     if (s.event === "LocalMessage") return this.onLocalMessage(s);
     if (s.event === "LocalQueue") return this.drainLocalQueue();
+    const firstHook = !this.hookSeen;
     this.hookSeen = true;
+    // Channel mode: messages that waited for the guard go in now.
+    if (firstHook && this.channelOn) void this.flushHeld();
     // Codex: the hooks name this session's thread; once it is known, waiting messages are announced.
     // Claude Code's session id (it changes after /clear): the file monitor is named by one of them.
     if (typeof s.session_id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(s.session_id) && this.claudeSessionIds[0] !== s.session_id)
@@ -1081,7 +1134,10 @@ export class SessionApp extends PeerApp {
       case "SessionStart": {
         this.setStatus("idle");
         const cp = Number((s as { claude_pid?: unknown }).claude_pid);
-        if (Number.isInteger(cp) && cp > 1) this.claudePid = cp;
+        if (Number.isInteger(cp) && cp > 1) {
+          this.claudePid = cp;
+          void this.bridge?.setAgentPid(cp);
+        }
         // Who can reach this session: the hook shows it, so a shared session is never forgotten.
         return this.reach();
       }
@@ -1116,6 +1172,11 @@ export class SessionApp extends PeerApp {
         if (finished.length) s = { ...s, tainted: true, from: finished[0]!.name, sources: finished.map((t) => ({ kind: "peer" as const, code: t.code })), hook: null };
         // A task-watch subagent's last message carries the other person's result: guarded too.
         else if ((s.agent_ids ?? []).some((id) => this.watchers.has(id))) s = { ...s, tainted: true, from: "a task result", hook: null };
+        else {
+          // The result of a subagent that a guarded turn started.
+          const subs = (s.agent_ids ?? []).map((id) => this.guardedAgents.get(id)).filter((g): g is { from: string; sources: Source[] } => g !== undefined);
+          if (subs.length) s = { ...s, tainted: true, from: subs[0]!.from, sources: subs.flatMap((g) => g.sources), hook: null };
+        }
         const turn = this.updateTurn(s, midTurn);
         // Once per stop: tell the user, at their next prompt, that messages cannot wake this session.
         if (this.monitorStopped && !this.monitorNoticeShown) {
@@ -1137,12 +1198,15 @@ export class SessionApp extends PeerApp {
         const r = this.board.turn(agentId, typeof s.agent_type === "string" ? s.agent_type : null, typeof s.tool === "string" ? s.tool : "", s.tool_input && typeof s.tool_input === "object" ? s.tool_input : {});
         const now = this.board.byAgent(agentId);
         if (!before && now && r.task) this.sendReceipt(now.msgId, this.taskOrigin(now), "started");
+        const g = r.task ? undefined : this.guardedAgents.get(agentId);
+        if (g) return { task: false, guarded: true, from: g.from, level: this.levelOf(g.sources), ci: turnCiAllowed(g.sources) };
         return r;
       }
       case "TaskUsed":
         if (typeof s.agent_id === "string") this.board.used(s.agent_id, s.exposed === true, s.wrote === true);
         return { ok: true };
       case "SubagentStop": {
+        if (typeof s.agent_id === "string" && this.guardedAgents.has(s.agent_id)) this.markGuardedAgent(s.agent_id, false);
         // A peer-task subagent ended: its task is done; the next waiting tasks start.
         const r = typeof s.agent_id === "string" ? this.board.finish(s.agent_id) : { task: null, next: [] };
         if (r.task) this.sendReceipt(r.task.msgId, this.taskOrigin(r.task), "done");
@@ -1156,8 +1220,19 @@ export class SessionApp extends PeerApp {
       case "SubagentStart": {
         // A task-watch subagent: its last message (the task's result) is another person's text.
         if (s.agent_type === "peerlink:task-watch" && typeof s.agent_id === "string") this.watchers.add(s.agent_id);
+        // Any other subagent of a guarded turn (level "auto") keeps that turn's guard until it ends, also
+        // after the user's next prompt ended the guard of the main thread.
+        else if (this.turn.tainted && s.agent_type !== "peerlink:peer-task" && typeof s.agent_id === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(s.agent_id)) {
+          this.guardedAgents.set(s.agent_id, { from: this.turn.from, sources: [...this.turn.sources] });
+          if (this.guardedAgents.size > 200) this.guardedAgents.delete(this.guardedAgents.keys().next().value!);
+          this.markGuardedAgent(s.agent_id, true);
+        }
         return { ok: true };
       }
+      case "FlushHeld":
+        // OpenCode: a session exists now; messages that came before it go in.
+        void this.flushHeld();
+        break;
       case "TakeNotices":
         // Codex: the plugin hook shows these to the user (systemMessage), never to the model.
         return { notices: this.takeUserNotices() };
@@ -1199,6 +1274,21 @@ export class SessionApp extends PeerApp {
         // /clear and /resume end a conversation, not the session.
         if (s.reason !== "clear" && s.reason !== "resume") void this.goodbye();
         break;
+    }
+  }
+
+  /** Subagents that a guarded turn started: who the turn's messages came from. */
+  private guardedAgents = new Map<string, { from: string; sources: Source[] }>();
+
+  /** run/sub-<agent pid>-<agent id>.json while such a subagent runs: the guard's shell step then starts the full guard. */
+  private markGuardedAgent(agentId: string, on: boolean): void {
+    if (!this.claudePid) return;
+    const f = path.join(peerlinkHome(), "run", `sub-${this.claudePid}-${agentId}.json`);
+    try {
+      if (on) writeFileSync(f, JSON.stringify({ at: Date.now() }), { mode: 0o600 });
+      else unlinkSync(f);
+    } catch {
+      /* the guard then decides as for the main thread */
     }
   }
 
@@ -1632,6 +1722,31 @@ export async function selfCheck(ancestors: number[], clientVersion: string | nul
   if (args !== null && PRINT_FLAG.test(` ${args}`)) issues.push("This session is non-interactive (-p), so peerlink cannot bring messages into it. Start an interactive session (claude) in this folder.");
   if (args !== null && CHANNEL_FLAG.test(args) && (await orgBlocksChannels())) issues.push("Your organization turns Claude Code channels off. Start peerlink without the channel option: peerlink");
   return issues;
+}
+
+/** The user's own safety settings that cannot be read: peerlink then uses the safe default, and says so. */
+export function brokenSettings(dir = peerlinkHome()): string[] {
+  const out: string[] = [];
+  for (const [file, effect] of [
+    ["approval.json", 'the approval level is "ask" for everyone. To write it again, type: peerlink level ask'],
+    ["guard.json", 'your own secret paths are not protected. It must look like this: {"secret_paths": ["~/work/secrets/**"]}'],
+  ] as const) {
+    let text: string;
+    try {
+      text = readFileSync(path.join(dir, file), "utf8");
+    } catch {
+      continue; // no such file: the defaults, nothing to say
+    }
+    let ok = false;
+    try {
+      const v = JSON.parse(text) as { secret_paths?: unknown } | null;
+      ok = v !== null && typeof v === "object" && !Array.isArray(v) && (file !== "guard.json" || Array.isArray(v.secret_paths));
+    } catch {
+      /* not JSON */
+    }
+    if (!ok) out.push(`${path.join(dir, file)} cannot be read, so ${effect}`);
+  }
+  return out;
 }
 
 /**

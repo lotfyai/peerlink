@@ -7,7 +7,7 @@ import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgents } from "./install.ts";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { wrap, bold, cmd, confirm, dim, green, header, interactive, line, multiSelect, red, step, stepTitle } from "./ui.ts";
-import { LEVELS, writeApproval, readApproval, type Level } from "../../../plugin/hooks/approval.mjs";
+import { LEVELS, updateApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import { SessionApp } from "./session-app.ts";
 import { runCommand } from "./command.ts";
 import { loadIdentity } from "./identity.ts";
@@ -46,7 +46,7 @@ export async function runSetup(args: string[]): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    writeApproval({ ...readApproval(), level: lvl as Level });
+    updateApproval((a) => void (a.level = lvl as Level));
   }
   let agents = agentsFlag(args);
   if (agents === false) return;

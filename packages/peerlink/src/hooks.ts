@@ -6,7 +6,7 @@ import { randomBuf, sealOpen } from "@peerlink/protocol/sodium";
 import { homeFile, readJson, updateJson } from "./fsutil.ts";
 import { projectDir } from "./session-name.ts";
 import { UserError, type PeerApp } from "./app.ts";
-import { readApproval } from "../../../plugin/hooks/approval.mjs";
+import { looser, readApproval, updateApproval } from "../../../plugin/hooks/approval.mjs";
 
 const run = promisify(execFile);
 
@@ -93,6 +93,18 @@ export async function githubRepo(dir = projectDir()): Promise<string | null> {
   }
 }
 
+/** Remove a webhook's own approval level and CI permission (`looserOnly`: keep a level that is stricter than the general one). */
+function forgetHookLevel(name: string, looserOnly = false): void {
+  const cur = readApproval();
+  const level = cur.hooks[name];
+  const drop = level !== undefined && (!looserOnly || looser(level, cur.level));
+  if (!drop && cur.ci.hooks[name] === undefined) return;
+  updateApproval((a) => {
+    if (drop) delete a.hooks[name];
+    delete a.ci.hooks[name];
+  });
+}
+
 export async function createHook(
   app: PeerApp,
   a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[] },
@@ -106,6 +118,8 @@ export async function createHook(
   const secret = provider === "none" ? null : (a.signing_secret ?? toHex(randomBuf(32)));
   const instruction = (a.instruction?.trim() || (provider === "github" ? DEFAULT_GITHUB_INSTRUCTION : "Tell me in one sentence what happened.")).slice(0, 2000);
   const allowed = checkAllowedCommands(a.allowed_commands);
+  // A new name here: a permission given earlier to a webhook of that name is not for this one (a stricter level stays).
+  if (!(await loadLocal()).hooks[name]) forgetHookLevel(name, true);
   // Saved before the hook exists at the relay, so the first event already finds it.
   await updateJson<LocalHooks>("hooks", () => ({ v: 1, hooks: {} }), (h) => {
     h.hooks[name] = { signing_secret: secret, provider, instruction, allowed_commands: allowed };
@@ -193,6 +207,8 @@ export async function revokeHook(app: PeerApp, name: string): Promise<Record<str
   await updateJson<LocalHooks>("hooks", () => ({ v: 1, hooks: {} }), (h) => {
     delete h.hooks[name];
   });
+  // A later webhook with the same name must not get this one's level or CI permission.
+  forgetHookLevel(name);
   return { revoked: name, ...(github ? { github } : {}) };
 }
 

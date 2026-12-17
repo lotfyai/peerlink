@@ -59,6 +59,18 @@ export async function startPeer(home, session, env = {}) {
     if (r.data?.connection === "online") break;
     await new Promise((r2) => setTimeout(r2, 100));
   }
+  // As Claude Code's SessionStart hook does: peerlink gives a session no message before its hooks answer.
+  await new Promise((resolve) => {
+    try {
+      const c = net.connect(JSON.parse(readFileSync(path.join(home, "run", `h-${transport.pid}.json`), "utf8")).sock);
+      c.on("connect", () => c.write(`${JSON.stringify({ event: "SessionStart", source: "startup" })}\n`));
+      c.on("data", () => c.end());
+      c.on("close", resolve);
+      c.on("error", resolve);
+    } catch {
+      resolve();
+    }
+  });
   return peer;
 }
 
