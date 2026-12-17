@@ -3,6 +3,7 @@
 // keeper does it: it repeats the agent's greeting to the new helper, and the agent notices nothing.
 //
 // It must never fail itself, so it does nothing else: no network, no keys, no file. (Only Node's own modules, and one file.)
+// It holds one note of the helper (which conversation and turn it serves) and gives it to the next one, without reading it.
 //
 // The one promise about calls: a call is given to a helper at most one time. A call that was open when a helper ended gets one
 // true answer, "it is not known if this was done", and no later helper ever sees it.
@@ -11,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 /** Keeper and helper say their version. A helper works with every keeper from 1 on. */
 export const KEEPER_VERSION = 1;
-const ms = (name: string, normal: number): number => (process.env.VITEST || process.env.PEERLINK_TEST_KEEPER ? Number(process.env[name]) || normal : normal);
+const ms = (name: string, normal: number): number => (process.env.VITEST ? Number(process.env[name]) || normal : normal);
 /** Waits before a new start: the 1st end, the 2nd in a row, ... */
 const FAST = ms("PEERLINK_KEEPER_WAIT_MS", 0);
 const WAITS = FAST ? Array<number>(5).fill(FAST) : [50, 1000, 5000, 15_000, 60_000];
@@ -48,6 +49,9 @@ const open = new Set<Id>();
 let waiting: Array<{ m: Line; line: string; until: number }> = [];
 const ends: number[] = [];
 let closed = false;
+const past = (globalThis as Record<symbol, unknown>)[Symbol.for("peerlink.keeper.start")] as { hello: string | null; lines: string[]; note: unknown } | undefined;
+let note: unknown = past?.note ?? null;
+let starts = 0;
 let sound = Date.now();
 let beat = Date.now();
 
@@ -60,7 +64,7 @@ function give(m: Line, line: string): void {
 }
 
 function start(): void {
-  const c = fork(helper, ["serve"], { stdio: ["pipe", "pipe", "inherit", "ipc"], env: { ...process.env, PEERLINK_AGENT_PID: String(process.ppid), PEERLINK_KEEPER: String(KEEPER_VERSION) }, execArgv: [] });
+  const c = fork(helper, ["serve"], { stdio: ["pipe", "pipe", "inherit", "ipc"], env: { ...process.env, PEERLINK_AGENT_PID: String(process.ppid), PEERLINK_KEEPER: String(KEEPER_VERSION), ...(starts++ || note ? { PEERLINK_AGAIN: JSON.stringify(note) } : {}) }, execArgv: [] });
   child = c;
   ready = hello === null;
   sound = Date.now();
@@ -74,8 +78,9 @@ function start(): void {
       if (line.trim()) fromHelper(c, line);
     }
   });
-  c.on("message", (m: { t?: string }) => {
+  c.on("message", (m: { t?: string; note?: unknown }) => {
     sound = Date.now();
+    if (m?.t === "note") note = m.note;
     // It said its goodbye: the window is closed, and nothing must start again.
     if (m?.t === "bye") process.exit(0);
   });
@@ -184,4 +189,11 @@ setInterval(() => {
   if (now - sound > ASK_MS && child.connected) child.send({ t: "ping" });
 }, Math.min(1000, ASK_MS));
 
+// Peerlink slept in this window and wakes now: the agent has its answer to the hello already.
+if (past?.hello) {
+  hello = JSON.parse(past.hello) as Line & { id: Id };
+  initialized = JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" });
+}
 start();
+for (const l of past?.lines ?? []) fromAgent(l);
+process.stdin.resume();

@@ -5,9 +5,10 @@ import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import type { Registry } from "./bridge.ts";
 import { homeFile } from "./fsutil.ts";
-import { agentPpid } from "./parent.ts";
+import { agentPpid, windowPid } from "./parent.ts";
 
-const WAIT_MS = process.env.PEERLINK_TEST_KEEPER ? Number(process.env.PEERLINK_KEPT_WAIT_MS) || 30_000 : 30_000;
+// (In tests the agent is the test runner, which never ends: no wait, if a test does not ask for one.)
+const WAIT_MS = process.env.VITEST ? Number(process.env.PEERLINK_KEPT_WAIT_MS ?? 1) : 30_000;
 const alive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
@@ -22,6 +23,8 @@ export interface Kept {
   windowEnded(): boolean;
   /** The name and the conversation that this helper serves. */
   session: string;
+  /** What the next helper of this window must know (the keeper holds it). */
+  noteForNext(): unknown;
 }
 
 /** Another helper, started after `since`, that serves the same session of the same agent. */
@@ -31,7 +34,7 @@ async function tookOver(session: string, since: number): Promise<boolean> {
     if (!/^h-\d+\.json$/.test(f)) continue;
     try {
       const r = JSON.parse(await readFile(path.join(dir, f), "utf8")) as Registry;
-      if (r.pid !== process.pid && r.session === session && r.started_at >= since && r.ancestors.includes(agentPpid()) && alive(r.pid)) return true;
+      if (r.pid !== windowPid() && r.session === session && r.started_at >= since && r.ancestors.includes(agentPpid()) && alive(r.pid)) return true;
     } catch {
       /* being written, or gone */
     }
@@ -52,6 +55,15 @@ export async function whyClosed(app: () => Kept | null, waitMs = WAIT_MS): Promi
 }
 
 export function behindKeeper(app: () => Kept | null, shutdown: (why: string) => Promise<void>): void {
+  let last = "";
+  const tell = (): void => {
+    const note = app()?.noteForNext();
+    const text = JSON.stringify(note ?? null);
+    if (text !== last && process.connected) process.send?.({ t: "note", note });
+    last = text;
+  };
+  tell();
+  setInterval(tell, 200).unref();
   process.on("message", (m: { t?: string }) => {
     if (m?.t === "ping") process.send?.({ t: "pong" });
     if (m?.t === "pipe-closed")

@@ -5,7 +5,7 @@ import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { helperOf, nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 
@@ -186,7 +186,7 @@ describe("guard on tainted turns", () => {
 
 describe("liveness", () => {
   it("a stopped helper (SIGSTOP): the sender hears within 20 s and the message stays queued; SIGCONT delivers it and says back online", async () => {
-    const pid = bob.p.pid!;
+    const pid = helperOf(bob.p);
     process.kill(pid, "SIGSTOP");
     try {
       const t0 = Date.now();
@@ -217,7 +217,7 @@ describe("liveness", () => {
   }, 90_000);
 
   it("get_status says lost for a stopped helper, within about 3 s", async () => {
-    const pid = bob.p.pid!;
+    const pid = helperOf(bob.p);
     process.kill(pid, "SIGSTOP");
     try {
       const t0 = Date.now();

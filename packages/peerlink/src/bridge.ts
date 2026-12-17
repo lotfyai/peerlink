@@ -7,7 +7,7 @@
 // ancestors contain its CLAUDE_PID, connects, sends one line, and exits.
 // The MCP server's own CLAUDE_PID variable is NOT used: it is inherited from
 // whatever started Claude Code and can name another process.
-import { agentPpid } from "./parent.ts";
+import { agentPpid, again, windowPid } from "./parent.ts";
 import { pidSpace, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS, parentsIn, processesSoon } from "../../../plugin/hooks/windows.mjs";
 import { execFile } from "node:child_process";
@@ -138,7 +138,7 @@ export function procAncestors(pid: number): number[] {
 }
 
 /** Ancestor process ids, nearest first (macOS and Linux via ps, Linux via /proc without ps; Windows: parent only). */
-export async function processAncestors(pid = process.pid): Promise<number[]> {
+export async function processAncestors(pid = windowPid()): Promise<number[]> {
   if (WINDOWS) {
     const up = await processesSoon().then((all) => parentsIn(all, pid), () => [] as number[]);
     return up.length ? up : [agentPpid()];
@@ -349,11 +349,17 @@ export class HookBridge {
     }
     if (process.platform !== "win32") await fs.chmod(sock, 0o600).catch(() => {});
     this.server.unref();
+    // The helper before this one was killed, so its socket is still there.
+    if (again && !WINDOWS)
+      for (const f of await fs.readdir(runDir()).catch(() => [] as string[])) {
+        const old = Number(/^h-(\d+)\.sock$/.exec(f)?.[1]);
+        if (old && old !== process.pid && !alive(old)) await fs.rm(path.join(runDir(), f), { force: true }).catch(() => {});
+      }
     const codex = process.env.PEERLINK_AGENT?.trim().toLowerCase() === "codex";
     // Windows: the parent at once, the others when Windows has answered (up to three seconds the first time).
     const all = WINDOWS && codex ? [agentPpid(), CODEX_ON_WINDOWS] : WINDOWS ? [agentPpid()] : await processAncestors();
     this.reg = {
-      pid: process.pid,
+      pid: windowPid(),
       ancestors: all,
       ...(WINDOWS ? { app: APP } : {}),
       ...(codex && codexOwnWindow() ? { own: true as const } : {}),
@@ -368,7 +374,7 @@ export class HookBridge {
       last_push_kind: null,
       last_push_from: null,
     };
-    this.file = path.join(runDir(), `h-${process.pid}.json`);
+    this.file = path.join(runDir(), `h-${windowPid()}.json`);
     if (info.thread) this.reg.thread = info.thread;
     markAwake(info.thread ?? null);
     await writeFileAtomic(this.file, JSON.stringify(this.reg));
@@ -393,7 +399,7 @@ export class HookBridge {
   /** Windows: all parents, and for Codex whether a person sees this window (not codex exec). */
   private async lookUp(codex: boolean): Promise<void> {
     const table = await processesSoon();
-    const up = parentsIn(table, process.pid);
+    const up = parentsIn(table, windowPid());
     if (!up.length) return;
     this.reg.ancestors = codex ? [...up, CODEX_ON_WINDOWS] : up;
     const agent = codex ? up.map((p) => table.get(p)!.args).find((a) => /(^|\/)codex(\.js)?(\s|$)/.test(a)) : undefined;
@@ -520,7 +526,7 @@ export async function findHelperFor(session: string, fits: (r: Registry) => bool
     const m = /^h-(\d+)\.json$/.exec(f);
     if (!m) continue;
     const pid = Number(m[1]);
-    if (pid === process.pid || !alive(pid)) continue;
+    if (pid === windowPid() || !alive(pid)) continue;
     let r: Registry;
     try {
       r = JSON.parse(await fs.readFile(path.join(runDir(), f), "utf8")) as Registry;

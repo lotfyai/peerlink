@@ -12,7 +12,6 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { z } from "zod";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-/** PEERLINK_TEST_KEEPER=1: every helper of the tests runs behind the keeper, as in the agents. */
 export const KEEPER = path.resolve(here, "../../dist/keeper.js");
 export const CLI = path.resolve(here, "../../dist/cli.js");
 
@@ -49,14 +48,6 @@ export class Peer {
   ) {}
 
   get pid(): number | null {
-    // (Behind the keeper, the helper is its child.)
-    if (process.env.PEERLINK_TEST_KEEPER && this.transport.pid) {
-      try {
-        return Number(execFileSync("pgrep", ["-P", String(this.transport.pid)], { encoding: "utf8" }).trim().split("\n")[0]);
-      } catch {
-        return null;
-      }
-    }
     return this.transport.pid;
   }
 
@@ -222,7 +213,7 @@ export async function startPeer(home: string, session: string, extraEnv: Record<
   const conv = extraEnv.CLAUDE_CODE_SESSION_ID ?? randomUUID();
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: process.env.PEERLINK_TEST_KEEPER ? [KEEPER] : [CLI, "serve"],
+    args: [CLI, "serve"],
     env: { ...(process.env as Record<string, string>), PEERLINK_HOME: home, PEERLINK_NAME: session, CLAUDE_CODE_SESSION_ID: conv, PEERLINK_AGENT: "claude-code", PEERLINK_DELIVERY: "channel", PEERLINK_TEST_OPEN_ACCESS: "1", PEERLINK_TEST_CLAUDE_ARGS: "", ...extraEnv },
     stderr: "pipe",
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
@@ -312,3 +303,6 @@ export async function shareBoth(a: Peer, bName: string, b: Peer, aName: string):
     }
   }
 }
+
+/** The real helper of a window: the child of its keeper (src/keeper.ts). */
+export const helperOf = (p: Peer): number => Number(execFileSync("pgrep", ["-P", String(p.pid)], { encoding: "utf8" }).trim().split("\n")[0]);

@@ -1,5 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
-import { agentPpid } from "./parent.ts";
+import { agentPpid, windowPid } from "./parent.ts";
 import { PREFIXED_COMMAND, PRIVATE_LINE, clearLines, lastTurnStopped, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
@@ -738,7 +738,7 @@ export class SessionApp extends PeerApp {
       const dir = path.join(peerlinkHome(), "run");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const notice = this.barNotice && Date.now() - this.barNotice.at < 10 * 60_000 ? { notice: this.barNotice } : {};
-      writeFileSync(path.join(dir, `state-${this.session}.json`), JSON.stringify({ state, pid: process.pid, at: Date.now(), ...notice }), { mode: 0o600 });
+      writeFileSync(path.join(dir, `state-${this.session}.json`), JSON.stringify({ state, pid: windowPid(), at: Date.now(), ...notice }), { mode: 0o600 });
       this.writtenState = state;
     } catch {
       /* the bar shows no status */
@@ -966,7 +966,7 @@ export class SessionApp extends PeerApp {
     await updateState((s) => {
       s.held ??= [];
       if (s.held.some((h) => h.id === id)) return;
-      s.held.push({ id, key, name, content: out.content, meta: out.meta, at: Date.now(), why: "not_pushed", session: this.session, by: process.pid });
+      s.held.push({ id, key, name, content: out.content, meta: out.meta, at: Date.now(), why: "not_pushed", session: this.session, by: windowPid() });
       const all = s.held;
       s.held = capHeld(all, key);
       gone.push(...all.filter((h) => !s.held!.includes(h)));
@@ -990,7 +990,7 @@ export class SessionApp extends PeerApp {
 
   /** Another open window of this project took this message and announced it: this window does not announce it too. */
   private heldByOther(h: { by?: number }): boolean {
-    return h.by !== undefined && h.by !== process.pid && pidAlive(h.by) && existsSync(path.join(runDir(), `h-${h.by}.json`));
+    return h.by !== undefined && h.by !== windowPid() && pidAlive(h.by) && existsSync(path.join(runDir(), `h-${h.by}.json`));
   }
 
   /**
@@ -1163,7 +1163,7 @@ export class SessionApp extends PeerApp {
       return true;
     }
     await updateState((s) => {
-      for (const h of s.held ?? []) if (h.id === id) h.by = process.pid;
+      for (const h of s.held ?? []) if (h.id === id) h.by = windowPid();
     });
     return false;
   }
@@ -1206,7 +1206,7 @@ export class SessionApp extends PeerApp {
     let waiting: Held[] = [];
     await updateState((s) => {
       waiting = (s.held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.taking.has(h.id) && (!onlyTasks || h.meta.task === "true"));
-      for (const h of waiting) h.by = process.pid;
+      for (const h of waiting) h.by = windowPid();
     });
     // And of two calls in this helper (a new conversation and the end of a turn, at the same moment) only one.
     waiting = waiting.filter((h) => !this.taking.has(h.id));
@@ -1352,7 +1352,7 @@ export class SessionApp extends PeerApp {
   private async watchFront(): Promise<void> {
     if (!codexOwnWindow() || !this.codexThread || !this.bridge) return;
     const dir = realpathSync(projectDir());
-    const front = new Front({ pid: process.pid, dir });
+    const front = new Front({ pid: windowPid(), dir });
     const found = (o: Other): void => void this.otherInFront(o).catch((e) => this.log(`conversation in front: ${(e as Error).message}`));
     watchStarts(agentPpid(), found, (pid) => void (this.awayFor === pid && this.toFront(false).catch(() => {})));
     const { asleep, awake } = await beside(agentPpid());
@@ -1362,7 +1362,7 @@ export class SessionApp extends PeerApp {
     this.front = front;
     for (const x of late) found({ pids: [x.pid], dir: x.dir, starts: true });
     // This conversation came to the front with its first command, or with "codex resume".
-    await nowInFront(agentPpid(), dir, [process.pid]);
+    await nowInFront(agentPpid(), dir, [windowPid()]);
   }
 
   private async otherInFront(o: Other): Promise<{ ok: true }> {
@@ -1400,7 +1400,7 @@ export class SessionApp extends PeerApp {
 
   /** `typed`: the person typed here, so the others of this window are not in front. */
   private async toFront(typed = true): Promise<void> {
-    if (typed) await nowInFront(agentPpid(), projectDir(), [process.pid]).catch(() => {});
+    if (typed) await nowInFront(agentPpid(), projectDir(), [windowPid()]).catch(() => {});
     if (!this.away) return this.moving;
     this.away = false;
     this.awayFor = null;
@@ -1506,6 +1506,7 @@ export class SessionApp extends PeerApp {
     const args = test !== undefined ? test : await claudeArgs(this.ancestors, claudeFound);
     if (test !== undefined && Number(process.env.PEERLINK_TEST_AGENT_PID) > 1) claudeFound(Number(process.env.PEERLINK_TEST_AGENT_PID));
     known();
+    this.guardFromFile();
     this.printMode = args !== null && withoutScreen(args, "claude");
     this.claudeCommandLine = args;
     this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
@@ -1601,7 +1602,7 @@ export class SessionApp extends PeerApp {
     if (!this.claudePid) return false;
     for (const f of readdirSync(runDir())) {
       const pid = Number(/^h-(\d+)\.json$/.exec(f)?.[1] ?? 0);
-      if (!pid || pid === process.pid || !pidAlive(pid)) continue;
+      if (!pid || pid === windowPid() || !pidAlive(pid)) continue;
       try {
         const r = JSON.parse(readFileSync(path.join(runDir(), f), "utf8")) as { ancestors?: unknown };
         if (Array.isArray(r.ancestors) && r.ancestors.slice(0, 2).includes(this.claudePid)) return true;
@@ -2599,6 +2600,50 @@ export class SessionApp extends PeerApp {
       return await super.reply(t.msgId, text, files);
     } finally {
       this.turn = saved;
+    }
+  }
+
+  /** For the next helper of this window, when this one is killed (kept.ts): which conversation and which turn it serves. */
+  noteForNext(): unknown {
+    return {
+      v: 1,
+      thread: this.codexThread,
+      sure: this.codexThreadSure,
+      agy: this.agy ? { ...this.agy } : null,
+      claudePid: this.claudePid,
+      status: this.status,
+      turn: this.turn.tainted ? { ...this.turn, asked: [] } : null,
+      reading: [...this.startedThisTurn],
+      waiting: [...this.pendingStart],
+      sources: [...this.announced].slice(-50),
+    };
+  }
+
+  /** Started again in the middle of a window's life. The guard never gets weaker by that: see guardFromFile. */
+  takeNote(n: unknown): void {
+    const x = (n && typeof n === "object" ? n : {}) as { v?: unknown; thread?: string | null; sure?: boolean; agy?: SessionApp["agy"]; claudePid?: number | null; status?: Status; turn?: SessionApp["turn"] | null; reading?: Array<[string, Origin]>; waiting?: Array<[string, Origin]>; sources?: Array<[string, Source]> };
+    this.startedAgain = true;
+    if (x.v !== 1) return;
+    if (x.thread) [this.codexThread, this.codexThreadSure] = [x.thread, x.sure === true];
+    if (x.agy) this.agy = x.agy;
+    if (x.claudePid) this.claudePid = x.claudePid;
+    if (x.status) this.status = x.status;
+    if (x.turn) this.turn = { ...x.turn, asked: new Set() };
+    for (const [id, o] of x.reading ?? []) this.startedThisTurn.set(id, o);
+    for (const [id, o] of x.waiting ?? []) this.pendingStart.set(id, o);
+    for (const [id, o] of x.sources ?? []) this.announced.set(id, o);
+  }
+  private startedAgain = false;
+
+  /** The helper before this one was killed in a turn, perhaps before its note went out: the guard's own file decides. */
+  private guardFromFile(): void {
+    if (!this.startedAgain || this.turn.tainted) return;
+    const pid = this.claudePid ?? agentPpid();
+    try {
+      const t = JSON.parse(readFileSync(path.join(peerlinkHome(), "run", `taint-${pid}${this.codexThread ? `-${this.codexThread}` : ""}.json`), "utf8")) as { tainted?: boolean; from?: string; hook?: string | null };
+      if (t.tainted) this.turn = { tainted: true, from: oneLine(String(t.from ?? "")), exposed: true, asked: new Set(), hook: null, sources: [{ kind: "unknown" }] };
+    } catch {
+      /* no guarded turn runs */
     }
   }
 

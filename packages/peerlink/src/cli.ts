@@ -1,6 +1,6 @@
 // peerlink CLI. With no command (or "serve") it runs the MCP channel server
 // on stdio; Claude Code starts one per session.
-import { agentPpid, kept } from "./parent.ts";
+import { again, agentPpid, kept, windowPid } from "./parent.ts";
 import { behindKeeper } from "./kept.ts";
 import "./complete-first.ts"; // stays the first import: "peerlink __complete" (the Tab key) ends there
 import { fetchUsername } from "./usernames.ts";
@@ -9,7 +9,7 @@ import { mailCodeOf } from "@peerlink/protocol";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgent, type AgentKind } from "./adapters.ts";
 import { ResumedTransport, callsFromOtherWindow, reachable } from "./codex-resume.ts";
-import { codexOwnWindow, takeWake, wakeCodex } from "./codex-sleeper.ts";
+import { codexOwnWindow, takeWake, wokenIn, wakeCodex } from "./codex-sleeper.ts";
 import { hooksTrusted } from "./codex-user.ts";
 import { WokenTransport } from "./antigravity-resume.ts";
 import { agyWake, awakeFile } from "./antigravity.ts";
@@ -115,15 +115,19 @@ async function serve(): Promise<void> {
     }
   };
   // Connect stdio first so Claude Code sees the server quickly. (Codex and agy said hello already, when this helper slept.)
-  const woken = takeWake();
-  const agy = agyWake();
-  const stdio = agy ? new WokenTransport(agy.hello) : codexOwnWindow() ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null, () => app?.notInFront === true) : new StdioServerTransport();
+  // (Behind the keeper: the keeper took what the sleeping server left, and its note has the rest.)
+  const before = (again?.note ?? null) as { woken?: boolean; thread?: string | null; agy?: { pid: number; dataDir: string | null; conversation: string | null; again?: boolean } | null } | null;
+  const woken = kept() ? (before && codexOwnWindow() ? { thread: before.thread ?? null, lines: [] } : null) : takeWake();
+  if (woken && kept()) wokenIn(woken.thread);
+  const agy = kept() ? (before?.agy ? { hello: "", agyPid: before.agy.pid, dataDir: before.agy.dataDir, conversation: before.agy.conversation, again: before.woken === true && before.agy.again === true } : null) : agyWake();
+  const stdio = agy && agy.hello ? new WokenTransport(agy.hello) : codexOwnWindow() ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null, () => app?.notInFront === true) : new StdioServerTransport();
   await mcp.connect(stdio);
   app = new SessionApp({ notify: (content, meta) => pushChannel(mcp, content, meta) });
   if (woken) {
     app.codexThread = woken.thread;
     app.rules = WOKEN_RULES;
   }
+  if (again) app.takeNote(again.note);
   app.forwardedCall = callsFromOtherWindow(() => createServer(() => app!));
   if (agy) {
     app.rules = WOKEN_RULES;
@@ -131,7 +135,7 @@ async function serve(): Promise<void> {
     const { mkdirSync, writeFileSync, unlinkSync } = require_fs();
     const mark = awakeFile(agy.agyPid);
     mkdirSync(homeFile("run"), { recursive: true, mode: 0o700 });
-    writeFileSync(mark, `${process.pid}\n`, { mode: 0o600 });
+    writeFileSync(mark, `${windowPid()}\n`, { mode: 0o600 });
     process.once("exit", () => {
       try {
         unlinkSync(mark);
