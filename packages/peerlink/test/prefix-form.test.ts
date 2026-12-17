@@ -72,6 +72,41 @@ describe("the peerlink form in a session where peerlink is on", () => {
     expect(await say("peerlink share is broken, please find out why it does not work")).toBeNull();
   });
 
+  it("a mail address and a mail code never stay in the model's history: the prompt is blocked and left out, in both agents; a server without mail says so", async () => {
+    await hook("Stop");
+    const no = "This peerlink server sends no mail, so your username works on one computer. To move it, run in a terminal: peerlink backup";
+    for (const prompt of ["peerlink email sara@mail.example", "/peerlink email sara@mail.example", "peerlink email off sara@mail.example", "peerlink 4821 7730", "peerlink 48217730"]) {
+      const v = JSON.parse(await hook("UserPromptSubmit", { prompt }));
+      expect(v, prompt).toMatchObject({ decision: "block", hookSpecificOutput: { suppressOriginalPrompt: true } });
+      expect(v.continue, prompt).toBeUndefined();
+      expect(JSON.stringify(v), prompt).not.toMatch(/sara@|4821/);
+    }
+    expect(reason(await hook("UserPromptSubmit", { prompt: "peerlink email" }))).toBe(no);
+    expect(reason(await hook("UserPromptSubmit", { prompt: "peerlink email sara@mail.example" }))).toBe(no);
+    const cx = JSON.parse(await hook("UserPromptSubmit", { prompt: "peerlink email sara@mail.example", turn_id: "t" }, "codex"));
+    expect(cx).toEqual({ decision: "block", reason: no });
+    // A sentence about mail, and a number in a message, are no such line.
+    const m = reason(await hook("UserPromptSubmit", { prompt: "peerlink message nobody: call 4821 7730" }));
+    expect(m).toContain("is not a contact");
+  });
+
+  it("the agent gets a refusal for an address, a code and off, with no question that a yes could answer; in another person's turn not even the state", async () => {
+    await ali.userSays();
+    for (const args of ["email sara@mail.example", "4821 7730", "email off", "email off later"]) {
+      const r = await ali.call("command", { args });
+      expect(r.data.say, args).toContain("Type the line yourself: peerlink email");
+      expect(r.data.status, args).toBeUndefined();
+    }
+    await ali.signal({ event: "Stop" });
+    await ali.peerTurn("Eve");
+    ali.userTurns = false;
+    expect((await ali.call("command", { args: "email" })).text).toContain("This turn handles a message from another person");
+    expect((await ali.call("command", { args: "email off later" })).text).toContain("works only in a turn the user started");
+    ali.userTurns = true;
+    await ali.signal({ event: "Stop" });
+    await hook("Stop");
+  });
+
   it("peerlink invite and peerlink add make an invite link at once; peerlink yes answers only a question of peerlink", async () => {
     await hook("Stop"); // the fast path runs only between turns
     const inv = reason(await hook("UserPromptSubmit", { prompt: "peerlink invite" }));

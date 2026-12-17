@@ -204,6 +204,8 @@ export interface StateFile {
   links?: LocalLink[];
   /** The last numbered list of each session (pick.ts): "peerlink 2: hello" takes a row of it. */
   picks?: Record<string, PickList>;
+  /** The verified email (email.ts), in its masked form only ("s···@gmail.com"). `open`: the one that waits for its code. */
+  email?: { hint?: string; open?: string };
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
   reachable?: Array<{ code: string; endpoint: string; name: string; at: number; since?: number }>;
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */

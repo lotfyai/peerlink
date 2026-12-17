@@ -9,6 +9,7 @@
 //   invite (add, connect)             an invite link; each side then gets the other one's username
 //   accept <link>                     accept an invite link
 //   username [<name>|off]             my username: show, choose or change it, give it up
+//   email [<address>|off], <8 digits>  the checked mail address of my username (typed only, email.ts)
 //   accept|deny <code>                answer a contact request
 //   block|unblock|remove <name>       stop a contact, undo it, delete a contact
 //   message <name>: <text>            send to the session they shared (one: there; several: choose)
@@ -24,6 +25,7 @@
 //   requests | allow <name> | deny <name>   answer access requests
 //   webhook <name>                    a signed URL that wakes this session
 // Older short forms for the hidden /peerlink fallback: "<name>" and "<name> <message>" ask first.
+import { mailCodeOf } from "@peerlink/protocol";
 import { addLooksLikeName, type SessionApp } from "./session-app.ts";
 import path from "node:path";
 import { UserError, agentNamed, agentWord, nameMatches, noAgentSession } from "./app.ts";
@@ -41,6 +43,7 @@ export const COMMAND_HELP = [
   "peerlink: type what you want in plain words (any language works). For example:",
   "  invite                      connect with a person (you get a link to send)",
   "  username sara               choose your username (people see it when you invite them)",
+  "  email                       check a mail address (for your username on another computer)",
   "  accept <link>               accept an invite link",
   "  reply sara: thanks          answer the last message from Sara",
   "  level / level auto          show or change the approval level",
@@ -236,6 +239,8 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
 
 /** `agreed`: the person typed it, or said yes to the question of rightsQuestion. */
 async function run(app: SessionApp, input: string, typed: boolean, agreed: boolean): Promise<Record<string, unknown>> {
+  // The 8 digits from a mail ("peerlink 4821 7730"), before the rows of a list ("peerlink 2").
+  if (mailCodeOf(input.replace(/^\s*peerlink\s+/i, ""))) return app.emailWords(input.replace(/^\s*peerlink\s+/i, ""), typed);
   if (typed) input = await fromNumber(app, input);
   // "reply: yes" (the newest message, no name): the colon is no part of the word.
   const args = input.trim().replace(/^reply:/i, "reply :");
@@ -449,6 +454,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     return app.acceptInvite(what.replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(what));
   }
   if (first === "uninvite") return uninvite(app, rest1);
+  if (first === "email") return app.emailWords(rawRest, typed);
   if (first === "username") return app.usernameCommand(rest1.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(rest1));
   if (first === "deny" && parseAddress(rest1)) return contactRequest(app, rest1, false);
   if (first === "block" || first === "unblock" || first === "remove") {

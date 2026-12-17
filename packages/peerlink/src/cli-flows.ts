@@ -14,6 +14,7 @@ import { SessionApp } from "./session-app.ts";
 import { runCommand } from "./command.ts";
 import { loadIdentity, loginName } from "./identity.ts";
 import { loadState } from "./store.ts";
+import { emailCode, emailNow, emailReport, emailStart } from "./email.ts";
 import { claimUsername, fetchUsername, usernameProblem, type Username } from "./usernames.ts";
 import { usernameLike } from "@peerlink/protocol";
 
@@ -307,8 +308,14 @@ export async function runDoctor(typed: string[]): Promise<void> {
 }
 
 export async function runUninstall(typed: string[]): Promise<void> {
-  const args = options("uninstall", typed, ["--agent"], ["--yes", "-y", "--local"]);
+  const args = options("uninstall", typed, ["--agent"], ["--yes", "-y", "--local", "--forget"]);
   if (!args) return;
+  // It ends what could give the username back one day: an agent's shell or a script must not say it for the person.
+  if (args.includes("--forget") && !(process.stdin.isTTY && process.stdout.isTTY) && !(process.env.VITEST && process.env.PEERLINK_TEST_TTY === "1")) {
+    process.stderr.write("--forget is for a person, so it does not run in an agent's shell or a script. Run it in your own terminal. Nothing was removed.\n");
+    process.exitCode = 2;
+    return;
+  }
   const tty = interactive();
   const only = agentsFlag(args);
   if (only === false) return;
@@ -336,12 +343,14 @@ export async function runUninstall(typed: string[]): Promise<void> {
     }
     header();
     line();
-    const username = (await loadState().catch(() => null))?.username;
+    const saved = await loadState().catch(() => null);
+    const username = saved?.username;
+    const email = Boolean(saved?.email?.hint);
     for (const l of wrap(
       `This removes peerlink from this computer: your keys, contacts and messages, the files you received (in ${path.join(peerlinkHome(), "inbox")}: copy the ones you want to keep first), the peerlink command, and peerlink in your coding agents. ${
         args.includes("--local")
           ? "Your peerlink account stays on the server (--local): peerlink does not contact the server."
-          : `Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.${username ? ` Nobody can use the name ${username} again, also not you.` : ""}`
+          : `Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.${username ? ` Nobody can use the name ${username} again, also not you.` : ""}${email && !args.includes("--forget") ? " The server keeps a coded form of your checked mail address; to delete that too, run: peerlink uninstall --forget" : ""}`
       }`,
     ))
       line(l);
@@ -354,7 +363,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
     line();
   }
   await sodiumReady();
-  const r = await uninstall({ localOnly: args.includes("--local") });
+  const r = await uninstall({ localOnly: args.includes("--local"), forget: args.includes("--forget") });
   if (tty) {
     if (r.stopped && r.shown && r.fix) {
       // The step line showed what happened; nothing was removed. Only the fix is left to say.
@@ -392,6 +401,57 @@ export async function terminalApp(opts: { offlineOk?: boolean } = {}): Promise<S
   // What waited at the server counts for this command too (Sara shared a session a moment ago).
   await app.caughtUp();
   return app;
+}
+
+/**
+ * `peerlink email` in a terminal: two questions, so that neither the address nor the code is in the shell's history.
+ * With words after it, or without a terminal, it is one command (runTerminalCommand).
+ */
+export async function emailScreen(): Promise<void> {
+  await sodiumReady();
+  const id = await loadIdentity();
+  if (!id?.relay) throw new Error("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup");
+  const { name } = await fetchUsername(id);
+  const now = await emailNow(id);
+  const show = (say: string) => say.split("\n").forEach((l) => wrap(l).forEach((x) => line(x)));
+  line();
+  if (!now?.can || now.email || !name) {
+    // Nothing to ask here: the state, or what is missing.
+    show((await emailReport(id, name)).say);
+    if (now?.email) show("To remove it, type: peerlink email off");
+    line();
+    return;
+  }
+  show(`Your email is for one thing: using ${name} on another computer. That comes in a later version; now you can check the address.`);
+  show("peerlink does not keep the address, and never sends news.");
+  for (let asked = 0; asked < 5; asked++) {
+    const address = await askLine("Email:");
+    if (!address) break;
+    const s = step("Asking for a code…");
+    let r = await emailStart(id, address).finally(() => s.clear());
+    if (!r.ok && r.typo) r = (await confirm(`Is ${r.typo} right?`)) ? await emailStart(id, address, undefined, true) : { ...r, say: "Nothing was sent. Type the address again." };
+    if (!r.sent) {
+      show(r.say);
+      if (r.ok || !r.again) break;
+      continue;
+    }
+    show("If this address can be used, a mail with a code is on its way. It can take a minute. Look in spam too.");
+    for (;;) {
+      const code = await askLine("Code (8 digits, or Enter to stop):");
+      if (!code) {
+        show("The code works for 15 minutes. To use it later, type: peerlink <the 8 digits>");
+        line();
+        return;
+      }
+      const c = await emailCode(id, code);
+      show(c.say);
+      if (c.ok || !c.again) {
+        line();
+        return;
+      }
+    }
+  }
+  line();
 }
 
 /** `peerlink invite` (always a new invite link) and `peerlink status`. */

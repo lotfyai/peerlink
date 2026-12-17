@@ -170,10 +170,16 @@ export function clearLines(say) {
 }
 
 /**
+ * A line (after the word peerlink) with a mail address or the code from the mail: "email sara@...", "4821 7730". The model
+ * must never read it, so its prompt is blocked and left out of the history, never only stopped.
+ */
+export const PRIVATE_LINE = /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu;
+
+/**
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
  * of two words). Not "read" (the agent must see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:rename|username|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|level|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:message|tell|task)$|\d{1,2}\s*(?::|$))/i;
+export const PREFIXED_COMMAND = /^(?:(?:rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|level|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:message|tell|task)$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /** The process id space: a container that shares ~/.peerlink with this computer has its own ids, with other meanings. */
 export function pidSpace() {

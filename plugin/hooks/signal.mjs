@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { PREFIXED_COMMAND, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { PREFIXED_COMMAND, PRIVATE_LINE, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 
 /**
  * Stop the prompt with peerlink's answer. `done` (Claude Code): the input box is empty after it. Else the prompt is
@@ -94,7 +94,7 @@ async function main() {
       // The user stopped the last turn with Esc (no Stop hook comes then) and types: that turn is over.
       if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
       const said = typeof input.prompt === "string" ? input.prompt.trim().replace(/^\/(?=peerlink\s)/i, "") : "";
-      const prefixed = /^peerlink\s+(?=(?:invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|level|yes|no|rename|remove|requests|webhooks?|connect|username|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b)/i;
+      const prefixed = /^peerlink\s+(?=(?:invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|level|yes|no|rename|remove|requests|webhooks?|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
       const typedPeerlink = prefixed.test(said);
       const fastArgs = typedPeerlink ? said.replace(prefixed, "").replace(/^add(?=\s+\S+$|$)/i, "invite") : said;
       // A pasted message or task (Claude Code wraps a paste; after "peerlink message" line breaks are the
@@ -135,7 +135,7 @@ async function main() {
           // Other people's messages (a window without the monitor) never go in a stopped prompt's text: the model can
           // read that later. A blocked prompt's text is only for the person.
           const waiting = isCodexHook() ? [] : await personNotices(helper);
-          block([r.say, ...waiting].join("\n"), !waiting.length && said.length <= 2000 && !/still in the input box/.test(r.say));
+          block([r.say, ...waiting].join("\n"), !waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say));
           return;
         }
         if (pastedMessage && !(r && typeof r === "object" && r.handled === false)) {

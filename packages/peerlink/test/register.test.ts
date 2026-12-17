@@ -12,6 +12,7 @@ let motion: { env?: string; reader?: boolean; config?: boolean } = {};
 let redraws = 0;
 let ran: string[][] = [];
 let registered: string[] = [];
+let notices: string[] = [];
 let answers = { filter: "", hook: "" };
 
 const $ = {
@@ -31,7 +32,7 @@ const $ = {
       return { stdout: argv[0] === "sh" ? answers.filter : answers.hook };
     },
   },
-  ui: { invalidate: () => void redraws++ },
+  ui: { invalidate: () => void redraws++, log: (t: string) => void notices.push(t) },
   clock: {
     sleep: async () => {},
     every: (ms: number, fn: () => void) => {
@@ -226,5 +227,22 @@ describe("peerlink ... and Enter", () => {
     answers = { filter: JSON.stringify({ continue: false, stopReason: "Contacts: Sara.\npeerlink is on in this project now.\nTo receive messages in this session, type: /reload-plugins" }), hook: "" };
     expect((await run("status")).text).toBe("Contacts: Sara.\npeerlink is on in this project and in this session now.");
     await vi.waitFor(() => expect(ran.at(-1)).toEqual(["/reload-plugins"]));
+  });
+
+  it("a mail address and a mail code never go into the conversation: the box is empty, no command runs, the answer is a notice", async () => {
+    for (const [line, words] of [["peerlink email sara@mail.example", "email sara@mail.example"], ["/peerlink-email sara@mail.example", "email sara@mail.example"], ["/peerlink 4821 7730", "4821 7730"]] as const) {
+      ran = [];
+      notices = [];
+      answers = { filter: JSON.stringify({ decision: "block", reason: "first line\nsecond line" }), hook: "" };
+      type(line);
+      let passed = false;
+      await hooks["ui.key return"]!($, { component: "Prompt", key: "return" }, async () => void (passed = true));
+      expect([passed, box.text], line).toEqual([false, ""]);
+      await vi.waitFor(() => expect(notices.at(-1)).toBe("peerlink: second line"));
+      expect(ran, line).toEqual([["sh peerlink-filter", `peerlink ${words}`]]);
+      expect(notices.join(), line).not.toMatch(/sara@|4821/);
+    }
+    // Without an address it is a command like the others.
+    expect(await enter("peerlink email")).toBe("/peerlink email");
   });
 });

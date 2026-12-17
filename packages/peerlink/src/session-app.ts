@@ -1,5 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
-import { PREFIXED_COMMAND, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PREFIXED_COMMAND, PRIVATE_LINE, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
@@ -1485,6 +1485,7 @@ export class SessionApp extends PeerApp {
     else if (opts.prefixed && (NUMBER.test(a) || /^(?:message|tell|task)$/i.test(a))) args = a;
     else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone, type: peerlink message <name>: <text>" };
     // "invite" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
+    else if (opts.prefixed && (/^email$/i.test(a) || PRIVATE_LINE.test(a))) args = a;
     else if (opts.prefixed && /^(?:invite|username(?:\s+\S{1,60}(?:\s+yes)?)?)$/i.test(a)) args = a;
     else if ((m = /^(add|invite)\s+([\p{L}\p{N}][\p{L}\p{N}_.-]{0,39})$/iu.exec(a)) && (m[1]!.toLowerCase() === "invite" || addLooksLikeName(m[2]!))) {
       const word = m[2]!;
@@ -1524,7 +1525,7 @@ export class SessionApp extends PeerApp {
     if (!args && opts.prefixed && !a.includes("\n") && a.split(/\s+/).length <= 8 && PREFIXED_COMMAND.test(a)) args = a;
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
-    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink (?:status|help)|tasks|sessions|message|tell|task)$/i.test(a);
+    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink (?:status|help)|tasks|sessions|message|tell|task)$/i.test(a) && !PRIVATE_LINE.test(a);
     if (again) return { handled: true, say: `Already done a moment ago, so nothing was done again (to do it again, wait 30 seconds):\n${this.lastHookRun!.say}` };
     // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows).
     this.turn = cleanTurn();

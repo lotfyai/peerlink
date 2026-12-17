@@ -36,6 +36,8 @@ Other changes
 - `peerlink invite` takes no name. The invite shows your username, and each side gets the other one's username as the contact's name.
 - A contact has no other name any more: `peerlink rename` changes only the session, and two contacts never have one name.
 - The server answers a status question about a session only to a contact that the session is shared with now. (server)
+- `peerlink email`: a username can have one checked mail address. A code goes to it; the server keeps only keyed hashes, your computer only a masked form, and your agent never sees the address or the code. It is the first step for using a username on a second computer; today it opens nothing else. A server without mail works as before. (server)
+- `peerlink uninstall --forget` also deletes the hashes of the checked address. (server)
 
 ## 0.3.0-rc.7
 

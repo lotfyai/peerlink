@@ -23,6 +23,7 @@ const COMMANDS = [
   ["tasks", "tasks that you sent and got"],
   ["rename ", "name this session"],
   ["username ", "choose or change your username"],
+  ["email ", "check a mail address for your username"],
   ["webhook ", "a URL that wakes this session"],
   ["level ", "how much peerlink asks"],
   ["block ", "stop all messages from a contact"],
@@ -164,6 +165,12 @@ export function complete(before, names, { terminal = false } = {}) {
 }
 
 /**
+ * A mail address, or the 8 digits from a mail ("email sara@...", "4821 7730"): the model must never read this line. (The
+ * same rule as PRIVATE_LINE in plugin/hooks/lib.mjs; this module has no imports.)
+ */
+export const secret = (words) => /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu.test(String(words ?? "").trim());
+
+/**
  * Is this line (after the word peerlink) one that peerlink answers by itself? Not "read" and "task": the agent has a
  * part in them. Not a sentence about peerlink ("peerlink share is broken, find out why").
  */
@@ -173,7 +180,7 @@ export function answers(words) {
   // ("2: hello": a row of the list that peerlink showed.)
   if (/^(?:(?:message|reply|tell)\b[^:\n]*|\d{1,2}\s*):\s*\S/i.test(w) || /^\d{1,2}$/.test(w)) return true;
   if (w.includes("\n") || w.split(/\s+/).length > 8 || /^remove\s+(?:the|this|it|from)\b/i.test(w)) return false;
-  return /^(?:message|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|send|get|files|tasks|rename|username|webhooks?|level|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
+  return /^(?:message|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|send|get|files|tasks|rename|username|email|webhooks?|level|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
 }
 
 /** The longest text that all rows start with (what Tab can write when several rows fit). */

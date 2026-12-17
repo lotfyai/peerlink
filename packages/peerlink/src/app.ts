@@ -68,6 +68,7 @@ import { DEFAULT_LIMITS, usernameOf, type FileManifest } from "@peerlink/protoco
 const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAULT_LIMITS.maxFileBytes;
 import { projectDir, stableSessionName } from "./session-name.ts";
 import { windowOf } from "./window.ts";
+import { emailCommand } from "./email.ts";
 import { CHOOSE_USERNAME, NO_USERNAMES, claimUsername, day, fetchUsername, releaseUsername, saveUsername, type Username } from "./usernames.ts";
 import { isPerson } from "./store.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
@@ -1286,6 +1287,9 @@ export class PeerApp {
     }
     if (s.event === "usage_alert") {
       const pct = Math.round(Number(s.data?.percent));
+      const mails = ({ mails_new: "mails to new addresses", mails_login: "mails for logins" } as Record<string, string>)[String(s.data?.metric)];
+      if (mails && Number.isFinite(pct) && pct >= 0 && pct <= 1000)
+        return { text: `The relay used ${pct}% of today's ${mails} (LIMITS mailsPerDay). At 100%, it sends no more of them until 00:00 UTC.`, meta: {} };
       const metric = ({ worker_requests: "worker requests", durable_object_requests: "Durable Object requests", rows_written: "rows written" } as Record<string, string>)[String(s.data?.metric)];
       if (!Number.isFinite(pct) || pct < 0 || pct > 100_000 || !metric) return false;
       return {
@@ -1333,6 +1337,14 @@ export class PeerApp {
     const now = await fetchUsername(this.identity).catch(() => null);
     if (!now || now.name === undefined || now.name === name || (now.name && !now.free)) return null;
     return { what: `Take the username ${name}? It is yours for ever, and the people you connect with see it.`, shows: ["username", name] };
+  }
+
+  /** "peerlink email", "... email <address>", "... email off", and the 8 digits from the mail (email.ts). */
+  async emailWords(words: string, typed: boolean): Promise<Record<string, unknown>> {
+    if (!this.identity.relay) return { say: "peerlink is not set up yet. Run in a terminal: npx -y peerlink-cli setup" };
+    if (words) this.assertUserTurn("email");
+    if (this.outsideTurn) return { say: "This turn handles a message from another person, so peerlink does not show your email in it." };
+    return { say: (await emailCommand(this.identity, words, (await fetchUsername(this.identity)).name, typed)).say };
   }
 
   /** "peerlink username", "... username sara", "... username off". `sure`: the person typed the yes with it. */

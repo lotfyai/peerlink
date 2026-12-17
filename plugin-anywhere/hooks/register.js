@@ -3,7 +3,7 @@
 // the left). And "peerlink ..." + Enter runs as a command of Claude Code, so the answer looks like an answer (not like
 // "Operation stopped by hook"), and the model never reads it. Where this module does not run (VS Code, an older
 // Claude Code), the normal hooks of peerlink answer.
-import { answers, complete, hereIn, namesFrom } from "./complete.mjs";
+import { answers, complete, hereIn, namesFrom, secret } from "./complete.mjs";
 
 const MINE = /^\/?peerlink\s/i;
 
@@ -175,7 +175,7 @@ function said(r) {
 }
 
 /** "/pe" in Claude Code's own list: every command, and every session to write to, is a slash command of its own. */
-const SLASH = { message: "Send a message: choose who gets it", sessions: "All sessions that are shared with you", status: "This session, contacts, last messages", invite: "Connect with a person: make an invite link", username: "Your username: see it, choose it", uninvite: "Take an invite link back", accept: "Use an invite link", share: "Let a contact write to this session", unshare: "Stop that", ask: "Ask a contact for access to a session", requests: "Who asks for access", reply: "Answer the last message", task: "Give a contact's agent a task", send: "Send a file", files: "Files that you sent and got", tasks: "Tasks that you sent and got", rename: "Name this session", webhook: "A URL that wakes this session", help: "All commands" };
+const SLASH = { message: "Send a message: choose who gets it", sessions: "All sessions that are shared with you", status: "This session, contacts, last messages", invite: "Connect with a person: make an invite link", username: "Your username: see it, choose it", uninvite: "Take an invite link back", email: "Check a mail address for your username", accept: "Use an invite link", share: "Let a contact write to this session", unshare: "Stop that", ask: "Ask a contact for access to a session", requests: "Who asks for access", reply: "Answer the last message", task: "Give a contact's agent a task", send: "Send a file", files: "Files that you sent and got", tasks: "Tasks that you sent and got", rename: "Name this session", webhook: "A URL that wakes this session", help: "All commands" };
 /** The slash commands for sessions: name -> the words of the line ("message sara/payments:"). */
 let direct = new Map();
 
@@ -201,6 +201,22 @@ async function ask($, words) {
   const text = `peerlink ${words}`;
   await $.prompt.fill({ text, cursor: text.length });
   await refresh($);
+}
+
+/** Run a line that must not be in the conversation, and show the answer as a notice of the screen (never sent to the model). */
+async function quietly($, words) {
+  $.ui.log("peerlink: one moment…");
+  let text = null;
+  try {
+    text = await answer($, words);
+  } catch {
+    /* said below */
+  }
+  if (text?.includes(RELOAD)) {
+    text = text.replace(new RegExp(`\\n?${RELOAD}`), "");
+    void reload($);
+  }
+  for (const line of (text ?? "peerlink did not answer. To check it, run in a terminal: peerlink doctor").split("\n")) $.ui.log(`peerlink: ${line}`);
 }
 
 export const register = (on) => {
@@ -238,6 +254,13 @@ export const register = (on) => {
         await refresh($);
         return {};
       }
+    }
+    // A mail address or its code never goes into the conversation: no command, no prompt, only a line for the person.
+    const hidden = /^\/?peerlink(?:\s+|-(?=email\s))([\s\S]+)$/i.exec(line)?.[1];
+    if (hidden && secret(hidden)) {
+      await $.prompt.fill({ text: "" });
+      void quietly($, hidden);
+      return {};
     }
     const mine = /^peerlink(?:\s+([\s\S]+))?$/i.exec(line);
     const words = mine ? (mine[1] ?? "") : asked && /^(?:yes|no)$/i.test(line) ? line : null;

@@ -23,3 +23,5 @@ export function answers(words: string): boolean;
 
 /** The id of this window's session in a folder. */
 export function hereIn(endpoints: unknown, dir: string, pid: number): string | undefined;
+/** A mail address or a mail code: the model must never read this line. */
+export function secret(words: string): boolean;

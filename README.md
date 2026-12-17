@@ -126,6 +126,7 @@ Each session is private until its owner shares it:
 | `peerlink unshare ali` | Ali loses access at once. |
 | `peerlink rename payments` | Give this session a new name. `peerlink rename` alone shows its name now (at first: the name of the project folder). |
 | `peerlink username sara` | Choose or change your username. `peerlink username` alone shows it; `peerlink username off` gives it up. |
+| `peerlink email` | Check one mail address for your username (optional). In a terminal it asks for the address and then for the code from the mail; in a session type `peerlink email <address>`, then `peerlink <the 8 digits>`. `peerlink email off` removes it. |
 | `peerlink block sara`, `peerlink unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
 | `peerlink remove sara` | Delete a contact. |
 | `peerlink message sara/payments: <text>` | Send to one of the sessions Sara shared with you. |
@@ -140,6 +141,8 @@ When a contact has new keys (a new computer, or new keys made by hand), nothing 
 A contact always has its own username as its name, so nobody types or changes the name of a contact, and two contacts never have one name.
 
 **A username belongs to one person for ever.** You can correct it on the first day, while nobody else has seen it. Later you can change it once a year (`peerlink username <new name>`; peerlink asks first). Nobody else ever gets a name that you left, also not after an uninstall. Your contacts stay connected, because a contact is a code and keys, not a name. They see a new username when you connect again with a new link. An uninstall deletes your keys, and only your keys can take the name back: make a backup first (`peerlink backup`).
+
+**The checked mail address is optional.** It is for using your username on another computer, which comes in a later version; today it opens nothing. The server does not keep the address: it uses it one time to send the code, and keeps a keyed hash to recognise it again. Your agent never sees the address or the code: peerlink takes these lines out of the conversation. (In a terminal, `peerlink email` without the address also keeps it out of the shell's history.) A server that sends no mail says so, and everything else works.
 
 A message never enters or wakes a session that is not shared with its sender. A shared session keeps its name and access list when you open the same project again, also after you move or rename the folder; the sharing bar or the start line says who can reach it. The peerlink server never sees session names: it routes by a random id, and names travel inside the encrypted messages.
 
@@ -369,6 +372,7 @@ npx wrangler r2 bucket create peerlink-files   # encrypted files; R2 must be on 
 npx wrangler r2 bucket lifecycle add peerlink-files expire-1-day --expire-days 1 --abort-multipart-days 1
 npx wrangler deploy
 openssl rand -base64 33 | npx wrangler secret put IP_HASH_KEY   # required: key of the daily IP hash
+# optional, for "peerlink email": EMAIL_KEY, MAIL_FROM and a mail company (docs/RELEASING.md, "Turn on mail")
 ```
 
 `wrangler.jsonc` turns off the `*.workers.dev` address (`"workers_dev": false`), because the public relay uses only its custom domain. For your own relay, attach a custom domain (see below), or set `"workers_dev": true` to get `https://peerlink-relay.<you>.workers.dev`. Then each person runs `npx -y peerlink-cli setup --relay https://<your relay>`.

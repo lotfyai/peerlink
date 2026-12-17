@@ -9,7 +9,7 @@
 //
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
-import { clearLines, codexFit, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PRIVATE_LINE, clearLines, codexFit, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
@@ -93,7 +93,7 @@ const firstLine = (e: unknown): string => {
 
 // ------------------------------------------------------------------ the runner (peerlink anywhere-hook)
 
-export type AnywhereKind = "invite" | "username" | "accept" | "message" | "reply" | "task" | "status" | "help" | "load" | "hint";
+export type AnywhereKind = "invite" | "username" | "email" | "accept" | "message" | "reply" | "task" | "status" | "help" | "load" | "hint";
 
 /** Commands that need peerlink loaded in the session: the answer says how to load it. */
 const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|level|doctor|files?|get|read|webhooks?|send|stop +files)\b/i;
@@ -165,6 +165,7 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   if (/^(status|help)$/.test(bare)) return { kind: bare as AnywhereKind, words: bare };
   if (/^(status|help)$/i.test(w)) return { kind: w.toLowerCase() as AnywhereKind, words: w.toLowerCase() };
   if (new RegExp(`^(?:invite|add|connect)(?: +${NAME})?$`, "iu").test(one)) return { kind: "invite", words: one };
+  if (/^email$/i.test(one) || PRIVATE_LINE.test(w)) return { kind: "email", words: w };
   if (/^username(?: +@?[\p{L}\p{N}._@-]{1,60}(?: +yes)?)?$/iu.test(one)) return { kind: "username", words: one };
   if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME}| +yes)?$`, "iu").test(one)) return { kind: "accept", words: one };
   if (/^(?:message|tell) +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
@@ -360,13 +361,13 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   const block = (say: string, reason = clearLines(say)): string =>
     // Claude Code: a stopped prompt leaves the input box empty (a blocked one comes back into it). A long text
     // is blocked: a stopped prompt stays in the model's history.
-    JSON.stringify(codex ? { decision: "block", reason } : String(input.prompt).length <= 2000 ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+    JSON.stringify(codex ? { decision: "block", reason } : String(input.prompt).length <= 2000 && !(form.kind === "email" && PRIVATE_LINE.test(form.words)) ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
   if (process.env.PEERLINK_REPAIR === "1") return block(REPAIR_LINE);
   if (form.kind === "hint") return block(hintFor(form.words)!);
   // The project's folder, as peerlink's helper will see it there (in Claude Code the model can change cwd).
   const at = typeof input.cwd === "string" ? input.cwd : null;
   const cwd = codex ? at && (await fs.realpath(at).catch(() => at)) : process.env.CLAUDE_PROJECT_DIR || at;
-  if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && !/^(?:message|tell|task|sessions)$/i.test(form.words) && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
+  if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && form.kind !== "email" && !/^(?:message|tell|task|sessions)$/i.test(form.words) && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
     return block("Already done a moment ago, so nothing was done again. The answer above still applies. To do it again, wait 30 seconds.");
   // The first peerlink command in this project: peerlink turns itself on here, in this agent. Then the
   // command acts as this project's session, so answers wait for it until peerlink loads.

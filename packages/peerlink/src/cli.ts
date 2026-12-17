@@ -3,13 +3,14 @@
 import "./complete-first.ts"; // stays the first import: "peerlink __complete" (the Tab key) ends there
 import { fetchUsername } from "./usernames.ts";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { mailCodeOf } from "@peerlink/protocol";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgent, type AgentKind } from "./adapters.ts";
 import { SessionApp } from "./session-app.ts";
 import { createServer, pushChannel, VERSION } from "./server.ts";
 import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
 import { MIN_PASSPHRASE, backup, restore } from "./backup.ts";
-import { runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
+import { emailScreen, runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
 import { RelayHttp } from "./relay-client.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState } from "./store.ts";
 import { normalizeName } from "./names.ts";
@@ -47,6 +48,7 @@ OpenCode and Gemini CLI, for now:
 
 In the terminal:
   peerlink username <name>     choose your username (people see it when you invite them)
+  peerlink email               check a mail address (for your username on another computer)
   peerlink invite              make an invite link
   peerlink accept <link>       accept an invite link (then share a session with that person, in the session)
   peerlink message sara: hi    the session words work here too (reply, files, ...); share and unshare: in the session;
@@ -262,7 +264,7 @@ function needsPerson(what: string): boolean {
 }
 
 /** The session command words that also work in the terminal (peerlink message sara: hi). */
-const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "sessions", "uninvite", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username"]);
+const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "sessions", "uninvite", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username", "email"]);
 
 async function level(typed: string[]): Promise<void> {
   // "level auto for sara": the form that peerlink teaches, the same as --contact sara.
@@ -384,10 +386,12 @@ async function main(): Promise<void> {
       return usage();
     default:
       // "peerlink 2: hello": a row of the list that "peerlink message" showed here.
-      if (SESSION_WORDS.has(cmd.toLowerCase()) || /^\d{1,2}:?$/.test(cmd)) {
+      // "peerlink 4821 7730": the code from a mail.
+      if (SESSION_WORDS.has(cmd.toLowerCase()) || /^\d{1,2}:?$/.test(cmd) || mailCodeOf([cmd, ...rest].join(" "))) {
         // The same words as in a session. Reading (requests, files) is fine from a script; the rest needs a person.
-        const readOnly = cmd === "requests" || (cmd === "username" && !rest.length) || cmd === "sessions" || (/^(?:message|task)$/i.test(cmd) && !rest.length) || ((cmd === "files" || cmd === "tasks") && !rest.length);
+        const readOnly = cmd === "requests" || ((cmd === "username" || cmd === "email") && !rest.length) || cmd === "sessions" || (/^(?:message|task)$/i.test(cmd) && !rest.length) || ((cmd === "files" || cmd === "tasks") && !rest.length);
         if (!readOnly && needsPerson(`peerlink ${cmd}`)) return;
+        if (cmd === "email" && !rest.length && process.stdin.isTTY && process.stdout.isTTY) return emailScreen();
         return runTerminalCommand("do", [cmd, ...rest].join(" "));
       }
       if (cmd === "claude" || cmd === "codex") {

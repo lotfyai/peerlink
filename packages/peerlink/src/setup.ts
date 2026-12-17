@@ -729,7 +729,7 @@ const NETWORK_ERROR = /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|
  * (without them the account could never be deleted later). `--local` removes only this computer's part and
  * never talks to the server. Without install.json, peerlink's entries are found by their markers.
  */
-export async function uninstall(opts: { localOnly?: boolean } = {}): Promise<UninstallResult> {
+export async function uninstall(opts: { localOnly?: boolean; /** The server also deletes the hashes of the checked mail address. */ forget?: boolean } = {}): Promise<UninstallResult> {
   const lines: string[] = [];
   const notes: string[] = [];
   const rec = await readRecord();
@@ -764,7 +764,7 @@ export async function uninstall(opts: { localOnly?: boolean } = {}): Promise<Uni
             // A server that takes the connection but never answers must not hang uninstall.
             let timer: NodeJS.Timeout | undefined;
             await Promise.race([
-              new RelayHttp(relay, ident).op("unregister", {}),
+              new RelayHttp(relay, ident).op("unregister", opts.forget ? { forget: true } : {}),
               new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("timed out")), 30_000))),
             ]).finally(() => clearTimeout(timer));
           } catch (e) {

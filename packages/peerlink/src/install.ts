@@ -690,7 +690,7 @@ export async function launcherHome(file: string): Promise<string | null> {
 const CLI_COMMANDS = [
   "setup", "doctor", "codex-check", "status", "invite", "level", "uninstall", "backup", "restore", "whoami", "stats", "version", "help", "--help", "-h", "init", "serve", "status-line",
   // The session words also work in the terminal (peerlink message sara: hi).
-  "add", "accept", "message", "tell", "send", "reply", "share", "unshare", "ask", "allow", "deny", "requests", "file", "get", "read", "files", "rename", "username", "yes", "no",
+  "add", "accept", "message", "tell", "send", "reply", "share", "unshare", "ask", "allow", "deny", "requests", "file", "get", "read", "files", "rename", "username", "email", "yes", "no",
 ];
 
 /** The agents that `peerlink <agent>` starts. */

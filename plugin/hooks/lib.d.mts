@@ -33,3 +33,5 @@ export function pidSpace(): string;
 export const PREFIXED_COMMAND: RegExp;
 /** What happened first; each thing to do on a line of its own. */
 export function clearLines(say: string): string;
+/** A line (after the word peerlink) with a mail address or a mail code: never for the model. */
+export const PRIVATE_LINE: RegExp;
