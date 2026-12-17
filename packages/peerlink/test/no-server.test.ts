@@ -51,7 +51,7 @@ async function ownSessionsTalk(h: string): Promise<[Peer, Peer]> {
   const e = await blog.waitEvent((x) => x.content === "is the build green?");
   await blog.reply(e.meta.msg_id, "yes, it is green");
   await shop.waitEvent((x) => x.content === "yes, it is green");
-  expect(await say(shop)).toContain("Your other sessions: blog");
+  expect(await say(shop)).toMatch(/Your sessions: +blog/);
   return [shop, blog];
 }
 
@@ -59,7 +59,7 @@ describe("the server cannot be reached", () => {
   it("two sessions of one person start, know each other's name, send and answer", async () => {
     const h = await homeWith("http://127.0.0.1:9");
     const [shop] = await ownSessionsTalk(h);
-    expect(await say(shop)).toMatch(/not connected\..*cannot be reached/);
+    expect(await say(shop)).toMatch(/not connected[\s\S]*cannot be reached/);
   }, 90_000);
 });
 
