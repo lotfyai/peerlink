@@ -1,6 +1,7 @@
 // MCP channel server over stdio. Declares experimental["claude/channel"] and
 // tools. It does NOT declare "claude/channel/permission": remote parties must
 // never approve tool use in the user's session.
+import { conversationOf } from "./codex-sleeper.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { UserError, type Meta } from "./app.ts";
@@ -142,20 +143,6 @@ async function withProgress<T>(a: SessionApp, extra: ToolExtra | undefined, fn: 
   }
 }
 
-/** The conversation that a Codex tool call belongs to (the same id as "session_id" in Codex's hooks), or null. */
-export function codexThreadOf(meta: Record<string, unknown>): string | null {
-  let turn = meta["x-codex-turn-metadata"];
-  if (typeof turn === "string") {
-    try {
-      turn = JSON.parse(turn) as unknown;
-    } catch {
-      turn = null;
-    }
-  }
-  const id = (turn as { session_id?: unknown } | null | undefined)?.session_id ?? meta.threadId;
-  return typeof id === "string" && id ? id : null;
-}
-
 export function wrapWith(hint: () => string | null, before?: () => Promise<void>, after?: (v: unknown) => void, seen?: (meta: Record<string, unknown>) => void) {
   return function wrap<A>(fn: (a: A, extra?: ToolExtra) => Promise<unknown> | unknown) {
     return async (a: A, extra?: ToolExtra) => {
@@ -209,7 +196,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
     },
     () => getApp().ensureConnected(),
     (v) => getApp().noteQuestion(v),
-    (meta) => getApp().noteCodexThread(codexThreadOf(meta), true),
+    (meta) => getApp().noteCodexThread(conversationOf(meta), true),
   );
 
   mcp.registerTool(

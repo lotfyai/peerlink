@@ -70,6 +70,7 @@ export const claudePid = () => {
     return claudeFound;
   }
   if (WINDOWS) return CODEX_ON_WINDOWS;
+  if (process.env.VITEST && process.env.PEERLINK_TEST_CODEX_PID) return Number(process.env.PEERLINK_TEST_CODEX_PID);
   if (codexPid === undefined) {
     let found = null;
     try {
@@ -267,6 +268,8 @@ export function findHelpers(sessionId) {
     if (!r || typeof r !== "object" || (r.space !== undefined && r.space !== pidSpace()) || !alive(r.pid)) continue;
     const depth = pid && Array.isArray(r.ancestors) ? r.ancestors.indexOf(pid) : -1;
     const other = Number.isInteger(r.agent_pid) && r.agent_pid !== pid;
+    // Codex: the hooks in the user's own settings belong to the helpers from there, a project's hooks to the others.
+    if (isCodexHook() && (r.own === true) !== (process.env.PEERLINK_CODEX_USER_HOOK === "1")) continue;
     const fit = isCodexHook() ? codexFit(r, sessionId, codexNow.cwd) : 2;
     if (!fit) continue;
     if (depth >= 0 && !other) mine.push({ r, depth, fit, exact: r.agent_pid === pid });

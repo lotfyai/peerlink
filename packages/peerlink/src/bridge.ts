@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { clearAwake, codexOwnWindow, markAwake } from "./codex-sleeper.ts";
 import { ensureHome, peerlinkHome, withLock, writeFileAtomic, readJson } from "./fsutil.ts";
 
 const run = promisify(execFile);
@@ -104,6 +105,8 @@ export interface Registry {
   app?: string;
   /** Codex on Windows: a person sees its window (not codex exec). */
   screen?: boolean;
+  /** Codex: started by the entry in the user's own settings (codex-sleeper.ts). Only the hooks there use it. */
+  own?: true;
   last_push_at: number | null;
   last_push_kind: string | null;
   last_push_from: string | null;
@@ -316,7 +319,7 @@ export class HookBridge {
     c.on("error", () => {});
   }
 
-  async start(info: { session: string; instance: string }): Promise<Registry> {
+  async start(info: { session: string; instance: string; thread?: string | null }): Promise<Registry> {
     await ensureHome();
     await fs.mkdir(runDir(), { recursive: true, mode: 0o700 });
     await this.cleanStale();
@@ -350,6 +353,7 @@ export class HookBridge {
       pid: process.pid,
       ancestors: all,
       ...(WINDOWS ? { app: APP } : {}),
+      ...(codex && codexOwnWindow() ? { own: true as const } : {}),
       space: pidSpace(),
       sock,
       session: info.session,
@@ -362,8 +366,11 @@ export class HookBridge {
       last_push_from: null,
     };
     this.file = path.join(runDir(), `h-${process.pid}.json`);
+    if (info.thread) this.reg.thread = info.thread;
+    markAwake(info.thread ?? null);
     await writeFileAtomic(this.file, JSON.stringify(this.reg));
     const cleanup = () => {
+      clearAwake(this.reg.thread ?? null);
       try {
         unlinkSync(this.file);
       } catch {
@@ -408,6 +415,7 @@ export class HookBridge {
   /** Codex: the conversation this helper serves. */
   async setThread(thread: string | null): Promise<void> {
     if (!this.file || (this.reg.thread ?? null) === thread) return;
+    if (codexOwnWindow()) return;
     this.reg = { ...this.reg };
     if (thread === null) delete this.reg.thread;
     else this.reg.thread = thread;
@@ -437,6 +445,9 @@ export class HookBridge {
         for (const x of [f, `monitor-${mon[1]}.log`]) await fs.unlink(path.join(runDir(), x)).catch(() => {});
         continue;
       }
+      // Codex: a sleeping helper that was killed, and the mark of an awake one (no guarded turn of it is open).
+      const left = /^[ziw]-(\d+)$/.exec(f)?.[1] ?? (/^t-/.test(f) && !foreign ? await fs.readFile(path.join(runDir(), f), "utf8").catch(() => "") : "");
+      if (Number(left) > 1 && !foreign && !alive(Number(left))) await fs.unlink(path.join(runDir(), f)).catch(() => {});
       const m = /^h-(\d+)\.json$/.exec(f) ?? /^taint-(\d+)(?:-[A-Za-z0-9_-]+)?\.json$/.exec(f) ?? /^sub-(\d+)-[A-Za-z0-9_-]+\.json$/.exec(f);
       if (!m) continue;
       const pid = Number(m[1]);

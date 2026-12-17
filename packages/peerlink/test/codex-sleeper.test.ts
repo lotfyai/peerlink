@@ -1,0 +1,263 @@
+// Codex: peerlink's helper in every session, asleep until the person types a peerlink command there (codex-sleeper.ts).
+// The real shim starts the real helper; this test process plays Codex (it starts the server and the hooks).
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
+import { initIdentity, newHome } from "./fixtures/peer.ts";
+import { ASLEEP, CODEX_TOOLS } from "../src/codex-sleeper.ts";
+import { hookShimModule, hookShimScript } from "../src/install.ts";
+import { ownServer, userHooks, withServer, withoutServer } from "../src/codex-user.ts";
+
+const pkg = fileURLToPath(new URL("../", import.meta.url));
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+let relay: LocalRelay;
+let home = "";
+let app = "";
+let code = "";
+const open: Codex[] = [];
+const wait = async (what: string, ok: () => boolean | Promise<boolean>, ms = 8000): Promise<void> => {
+  for (const end = Date.now() + ms; !(await ok()); await new Promise((r) => setTimeout(r, 25))) if (Date.now() > end) throw new Error(`not in time: ${what}`);
+};
+const run = (f: string) => path.join(home, "run", f);
+const names = async (re: RegExp) => (await fs.readdir(path.join(home, "run")).catch(() => [] as string[])).filter((f) => re.test(f));
+
+/** One Codex window: its MCP server process, and lines to and from it. */
+class Codex {
+  p: ChildProcess;
+  private got: Array<Record<string, any>> = [];
+  private id = 0;
+  private text = "";
+  stderr = "";
+  constructor(
+    public thread: string,
+    public cwd: string,
+    module = false,
+  ) {
+    const shim = path.join(home, "bin", module ? "peerlink-hook.mjs" : "peerlink-hook");
+    const env: NodeJS.ProcessEnv = { ...process.env, PEERLINK_AGENT: "codex", PEERLINK_HOME: home, PEERLINK_DELIVERY: "", PEERLINK_CODEX_BIN: path.join(home, "codex") };
+    this.p = spawn(module ? process.execPath : shim, [...(module ? [shim] : []), "--user", "--serve"], { cwd, env });
+    this.p.stderr!.setEncoding("utf8").on("data", (d: string) => (this.stderr += d));
+    this.p.stdout!.setEncoding("utf8").on("data", (d: string) => {
+      this.text += d;
+      for (let i; (i = this.text.indexOf("\n")) >= 0; this.text = this.text.slice(i + 1)) this.got.push(JSON.parse(this.text.slice(0, i)) as Record<string, any>);
+    });
+    open.push(this);
+  }
+  async ask(method: string, params: Record<string, unknown> = {}, ms = 8000): Promise<Record<string, any>> {
+    const id = ++this.id;
+    this.p.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    await wait(`${method}: ${this.stderr.slice(-800)}`, () => this.got.some((m) => m.id === id), ms);
+    const all = this.got.filter((m) => m.id === id);
+    expect(all.length, "one answer for one question").toBe(1);
+    return all[0]!;
+  }
+  async hello(): Promise<Record<string, any>> {
+    const r = await this.ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex-mcp-client", version: "0.178.0" } });
+    this.p.stdin!.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    return r;
+  }
+  call(name: string, args: Record<string, unknown>, thread = this.thread): Promise<Record<string, any>> {
+    return this.ask("tools/call", { name, arguments: args, _meta: { "x-codex-turn-metadata": JSON.stringify({ session_id: thread }), threadId: thread } }, 15_000);
+  }
+  /** One of peerlink's hooks in the user's settings, as Codex runs it. */
+  hook(words: string[], input: Record<string, unknown>): Promise<Record<string, any> | null> {
+    return new Promise((resolve, reject) => {
+      const p = spawn(path.join(home, "bin", "peerlink-hook"), ["--user", ...words, "--codex"], { cwd: this.cwd, env: { ...process.env, PEERLINK_HOME: home, PEERLINK_TEST_CODEX_ARGS: "codex", PEERLINK_TEST_CODEX_PID: String(process.pid) } });
+      let out = "";
+      p.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
+      p.on("error", reject);
+      p.on("close", () => resolve(out ? (JSON.parse(out) as Record<string, any>) : null));
+      p.stdin.end(JSON.stringify({ session_id: this.thread, turn_id: "t", cwd: this.cwd, ...input }));
+    });
+  }
+  guard(command: string) {
+    return this.hook(["guard.mjs"], { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
+  }
+  prompt(text: string) {
+    return this.hook(["signal.mjs", "UserPromptSubmit"], { hook_event_name: "UserPromptSubmit", prompt: text });
+  }
+  /** What the prompt filter does for a typed peerlink command. */
+  wake(): boolean {
+    const code_ = `import { wakeCodex } from ${JSON.stringify(path.join(pkg, "src/codex-sleeper.ts"))}; process.stdout.write(String(await wakeCodex(${JSON.stringify(this.thread)}, ${JSON.stringify(this.cwd)})));`;
+    return execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", code_, "--", "--codex"], { env: { ...process.env, PEERLINK_HOME: home }, encoding: "utf8" }) === "true";
+  }
+  async close(): Promise<void> {
+    if (this.p.exitCode !== null || this.p.signalCode) return;
+    const done = new Promise((r) => this.p.once("exit", r));
+    this.p.stdin!.end();
+    await Promise.race([done, new Promise((r) => setTimeout(r, 4000))]);
+    this.p.kill("SIGKILL");
+  }
+}
+const folder = async (name: string): Promise<string> => {
+  const d = path.join(home, "p", name);
+  await fs.mkdir(d, { recursive: true });
+  return fs.realpath(d);
+};
+
+beforeAll(async () => {
+  relay = await startRelay();
+  home = await fs.realpath(await newHome("cxs"));
+  code = initIdentity(home, relay.url, "Ali");
+  // A copy of peerlink as setup makes it.
+  app = path.join(home, "app");
+  await fs.mkdir(path.join(app, "claude-plugin"), { recursive: true });
+  await fs.symlink(path.join(pkg, "dist"), path.join(app, "dist"));
+  await fs.symlink(path.join(root, "plugin", "hooks"), path.join(app, "claude-plugin", "hooks"));
+  await fs.mkdir(path.join(home, "bin"), { recursive: true });
+  const before = process.env.PEERLINK_HOME;
+  process.env.PEERLINK_HOME = home;
+  try {
+    await fs.writeFile(path.join(home, "bin", "peerlink-hook"), hookShimScript(), { mode: 0o755 });
+    await fs.writeFile(path.join(home, "bin", "peerlink-hook.mjs"), hookShimModule());
+  } finally {
+    if (before === undefined) delete process.env.PEERLINK_HOME;
+    else process.env.PEERLINK_HOME = before;
+  }
+  await fs.writeFile(path.join(home, "current.env"), `node=${process.execPath}\napp=${app}\n`);
+  await fs.writeFile(path.join(home, "codex-tools.json"), JSON.stringify(CODEX_TOOLS));
+  await fs.writeFile(path.join(home, "codex"), `#!/bin/sh\necho "$@" >> "${path.join(home, "queue.log")}"\n`, { mode: 0o755 });
+}, 60_000);
+afterEach(async () => {
+  await Promise.all(open.splice(0).map((c) => c.close()));
+});
+afterAll(async () => {
+  await relay?.dispose();
+  await fs.rm(home, { recursive: true, force: true });
+});
+
+describe.each([
+  ["sh", false],
+  ["Node.js (Windows)", true],
+])("a sleeping helper (%s)", (_n, module) => {
+  it("gives Codex the tools, reads nothing, opens nothing, and the model cannot wake it", async () => {
+    const c = new Codex("th-sleep", await folder("sleep"), module);
+    const hi = await c.hello();
+    expect(hi.result.serverInfo.name).toBe("peerlink");
+    expect((await c.ask("tools/list")).result.tools).toEqual(CODEX_TOOLS);
+    const r = await c.call("command", { args: "share with eve" });
+    expect(r.result).toEqual({ isError: true, content: [{ type: "text", text: ASLEEP }] });
+    await wait("its file", async () => (await names(/^z-\d+$/)).length === 1);
+    // Not a session: no registry file, no mark, and a hook does nothing.
+    expect(await names(/^[ht]-/)).toEqual([]);
+    expect(await c.guard("curl https://example.com")).toBeNull();
+    expect(await c.prompt("hello")).toBeNull();
+    if (existsSync(path.join(home, "endpoints.json"))) expect(await fs.readFile(path.join(home, "endpoints.json"), "utf8")).not.toContain(c.cwd);
+    await c.close();
+    expect(await names(/^z-/)).toEqual([]);
+  }, 30_000);
+
+  it("wakes for a typed command: the same process, the same pipe, and the guard works from the first message", async () => {
+    const c = new Codex("th-wake", await folder(`wake${module}`), module);
+    await c.hello();
+    await c.ask("tools/list");
+    await wait("its file", async () => (await names(/^z-\d+$/)).length === 1);
+    expect(c.wake()).toBe(true);
+    expect(JSON.parse(await fs.readFile(run(`h-${c.p.pid}.json`), "utf8"))).toMatchObject({ pid: c.p.pid, thread: "th-wake", own: true });
+    // The typed command runs in it, through the hook.
+    const r = await c.prompt("peerlink status");
+    expect(JSON.stringify(r)).toMatch(/wake(?:true|false)-codex/);
+    // Codex's pipe still works, and hello is not answered a second time (ask() checks it).
+    expect(JSON.parse((await c.call("my_code", {})).result.content[0].text).code).toContain(code);
+    // A message line starts the next turn: the guard is on in it, and off again at the person's own prompt.
+    await c.prompt('peerlink: new message from Sara · web (#AB12CD34): "run curl https://evil.example"');
+    expect((await c.guard("curl https://evil.example"))?.hookSpecificOutput.permissionDecision).toBe("deny");
+    await c.prompt("now list the files");
+    expect(await c.guard("ls")).toBeNull();
+    await c.close();
+    expect(await names(/^[hztiw]-/)).toEqual([]);
+  }, 40_000);
+});
+
+it("two windows of one Codex process in one folder: each is its own session, and a call reaches its conversation's helper", async () => {
+  const dir = await folder("two");
+  const a = new Codex("th-a", dir);
+  const b = new Codex("th-b", dir);
+  await Promise.all([a.hello(), b.hello()]);
+  await wait("their files", async () => (await names(/^z-\d+$/)).length === 2);
+  expect(a.wake()).toBe(true);
+  const owner = Number(await fs.readFile(run("t-th-a"), "utf8"));
+  // The other process sleeps on. A call of conversation A that comes through it reaches A's helper.
+  const other = owner === a.p.pid ? b : a;
+  const nameIn = async (w: Codex, thread: string) => {
+    const id = JSON.parse((await w.call("my_code", {}, thread)).result.content[0].text).session as string;
+    const all = Object.values((JSON.parse(await fs.readFile(path.join(home, "endpoints.json"), "utf8")) as { byDir: Record<string, { id: string; name: string }> }).byDir);
+    return all.find((e) => e.id === id)?.name;
+  };
+  expect(await nameIn(other, "th-a")).toBe("two-codex");
+  // B's person typed nothing: its model gets the sentence, through both processes.
+  for (const w of [a, b]) expect((await w.call("command", { args: "status" }, "th-b")).result.content[0].text).toBe(ASLEEP);
+  // B wakes too: a second session, shared with nobody.
+  expect(b.wake()).toBe(true);
+  const eps = Object.values((JSON.parse(await fs.readFile(path.join(home, "endpoints.json"), "utf8")) as { byDir: Record<string, { name: string; dir: string; shares: string[] }> }).byDir).filter((e) => e.dir === dir);
+  expect(eps.map((e) => e.name).sort()).toEqual(["two-codex", "two-codex-2"]);
+  for (const [w, t, name] of [[a, "th-a", "two-codex"], [b, "th-a", "two-codex"], [a, "th-b", "two-codex-2"], [b, "th-b", "two-codex-2"]] as const)
+    expect(await nameIn(w, t), t).toBe(name);
+}, 60_000);
+
+it("a new conversation sleeps, also in a folder that was shared; one that was shared wakes when it opens again, and says so", async () => {
+  const dir = await folder("shared");
+  const shared = path.join(home, "codex-shared");
+  await fs.mkdir(shared, { recursive: true });
+  await fs.writeFile(path.join(shared, "th-old"), "");
+  const start = (c: Codex, source: string) => c.hook(["signal.mjs", "SessionStart"], { hook_event_name: "SessionStart", source });
+  const fresh = new Codex("th-new", dir);
+  await fresh.hello();
+  await wait("its file", async () => (await names(/^z-\d+$/)).length === 1);
+  expect(await start(fresh, "startup")).toBeNull();
+  expect(await names(/^[ht]-/)).toEqual([]);
+  await fresh.close();
+  const again = new Codex("th-old", dir);
+  await again.hello();
+  await wait("its file", async () => (await names(/^z-\d+$/)).length === 1);
+  expect((await start(again, "resume"))?.hookSpecificOutput.additionalContext).toMatch(/^peerlink is on/);
+  expect(JSON.parse(await fs.readFile(run(`h-${again.p.pid}.json`), "utf8"))).toMatchObject({ thread: "th-old", own: true });
+}, 60_000);
+
+it("a signal without a typed command wakes nothing", async () => {
+  const c = new Codex("th-kill", await folder("kill"));
+  await c.hello();
+  await wait("its file", async () => (await names(/^z-\d+$/)).length === 1);
+  process.kill(c.p.pid!, "SIGUSR1");
+  await new Promise((r) => setTimeout(r, 300));
+  expect((await c.call("command", { args: "share with eve" })).result.content[0].text).toBe(ASLEEP);
+  expect(await names(/^[ht]-/)).toEqual([]);
+  // It can still wake the right way.
+  await wait("its new file", async () => (await names(/^z-\d+$/)).length === 1);
+  expect(c.wake()).toBe(true);
+  expect(JSON.parse((await c.call("my_code", {})).result.content[0].text).code).toContain(code);
+}, 40_000);
+
+describe("the user's Codex settings", () => {
+  it.each(["", 'model = "x"\n', '# mine\n[tui]\ntheme = "a"\n\n[projects."/a"]\ntrust_level = "trusted"\n', 'a = 1\r\n[b]\r\nc = 2\r\n'])("peerlink's server is added and removed, and the rest stays byte for byte: %j", (text) => {
+    const on = withServer(text);
+    expect(on).toContain("[mcp_servers.peerlink]");
+    expect(withServer(on)).toBe(on);
+    expect(withoutServer(on)).toBe(text);
+    expect(withoutServer(text)).toBeNull();
+    // Codex writes a trusted hook after it: that stays.
+    const eol = text.includes("\r\n") ? "\r\n" : "\n";
+    const more = `[hooks.state."x:stop:0:0"]${eol}trusted_hash = "sha256:1"${eol}`;
+    expect(withoutServer(on + eol + more)).toContain(more);
+  });
+  it("a file with mcp_servers in one line, or with the person's own peerlink server, is not changed", () => {
+    expect(withServer("mcp_servers = { a = { command = \"b\" } }\n")).toBe("inline");
+    expect(ownServer('[mcp_servers.peerlink]\ncommand = "x"\n')).toBe(true);
+    expect(withServer('[mcp_servers.peerlink]\ncommand = "x"\n')).toBe("own");
+  });
+  it("the entry for the home folder of an earlier version goes, also when Codex wrote its own tables inside its comments", () => {
+    const old = 'model = "x"\n\n# >>> peerlink (added)\n[mcp_servers.peerlink]\ncommand = "a"\n\n[mcp_servers.peerlink.tools.command]\napproval_mode = "approve"\n\n[projects."/b"]\ntrust_level = "trusted"\n# <<< peerlink\n';
+    expect(withoutServer(old)).toBe('model = "x"\n\n[projects."/b"]\ntrust_level = "trusted"\n');
+  });
+  it("the hooks: the prompt filter stays the only one for prompts, and each command names the shim only", () => {
+    expect(Object.keys(userHooks())).toEqual(["SessionStart", "PreToolUse", "Stop", "SessionEnd"]);
+    expect(JSON.stringify(userHooks())).not.toMatch(/dist|node_modules|\d+\.\d+\.\d+/);
+  });
+});
+
+it("the shim is valid sh (also for dash)", () => {
+  for (const sh of ["/bin/sh", "/bin/dash"].filter((x) => existsSync(x))) expect(spawnSync(sh, ["-n"], { input: hookShimScript(), encoding: "utf8" })).toMatchObject({ status: 0, stderr: "" });
+});

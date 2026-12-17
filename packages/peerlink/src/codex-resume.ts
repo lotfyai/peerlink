@@ -1,0 +1,63 @@
+// Codex: the start of a helper that slept (codex-sleeper.ts).
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { CallToolResultSchema, type JSONRPCMessage, type RequestId } from "@modelcontextprotocol/sdk/types.js";
+import { callElsewhere, conversationOf } from "./codex-sleeper.ts";
+
+/**
+ * Codex, a helper for one window. Codex started this server while it slept, and got its answer to "initialize". The real server hears the same hello again,
+ * and its own answer goes nowhere. (`lines`: the initialize line.)
+ */
+export class ResumedTransport extends StdioServerTransport {
+  private hello: { id?: unknown } | null = null;
+  /** `lines`: see above. `mine`: the conversation that this helper serves. */
+  constructor(
+    private lines: string[],
+    private mine: () => string | null,
+  ) {
+    super();
+  }
+  override async start(): Promise<void> {
+    // One Codex process with several windows: a call of another window's conversation goes to the helper that has it.
+    const up = this.onmessage;
+    this.onmessage = (m) => {
+      const call = m as { id?: RequestId; method?: string; params?: Record<string, unknown> };
+      const thread = call.method === "tools/call" ? conversationOf((call.params?._meta ?? {}) as Record<string, unknown>) : null;
+      if (!thread || !this.mine() || thread === this.mine()) return up?.(m);
+      void callElsewhere(call.params).then((result) => super.send({ jsonrpc: "2.0", id: call.id!, result } as JSONRPCMessage));
+    };
+    const first = this.lines[0];
+    // Woken before Codex said hello: then it comes as usual.
+    if (!first) return super.start();
+    this.hello = JSON.parse(first) as { id?: unknown };
+    this.onmessage?.(this.hello as JSONRPCMessage);
+    this.onmessage?.({ jsonrpc: "2.0", method: "notifications/initialized" });
+    await super.start();
+    // The Node.js loop paused it while this server loaded.
+    process.stdin.resume();
+  }
+  override async send(m: JSONRPCMessage): Promise<void> {
+    if (this.hello && !("method" in m) && "id" in m && m.id === this.hello.id) return void (this.hello = null);
+    await super.send(m);
+  }
+}
+
+/** Tool calls from another window's sleeping helper (codex-sleep.ts): the same tools, through a second door to them. */
+export function callsFromOtherWindow(server: () => McpServer): (call: unknown) => Promise<unknown> {
+  let client: Promise<Client> | null = null;
+  const open = async (): Promise<Client> => {
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server().connect(b);
+    const c = new Client({ name: "codex", version: "0" });
+    await c.connect(a);
+    return c;
+  };
+  return async (call) => {
+    const { name, arguments: args, _meta } = (call ?? {}) as { name?: unknown; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
+    if (typeof name !== "string") return null;
+    const { progressToken: _p, ...meta } = _meta ?? {};
+    return (await (client ??= open())).request({ method: "tools/call", params: { name, arguments: args ?? {}, _meta: meta } }, CallToolResultSchema, { timeout: 600_000 });
+  };
+}

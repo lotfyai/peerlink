@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 import { codexFit, withoutScreen } from "../../../plugin/hooks/lib.mjs";
-import { codexThreadOf } from "../src/server.ts";
+import { conversationOf } from "../src/codex-sleeper.ts";
 
 const hooksDir = fileURLToPath(new URL("../../../plugin/hooks/", import.meta.url));
 let relay: LocalRelay;
@@ -145,9 +145,9 @@ describe("two Codex windows in two projects", () => {
     expect(codexFit({ cwd: webDir }, "b", webDir)).toBe(2);
     expect(codexFit({ cwd: webDir }, "b", path.join(webDir, "src"))).toBe(1);
     expect(codexFit({ cwd: webDir }, "b", `${webDir}-2`)).toBe(0);
-    expect(codexThreadOf({ threadId: "T", "x-codex-turn-metadata": '{"session_id":"S"}' })).toBe("S");
-    expect(codexThreadOf({ threadId: "T" })).toBe("T");
-    expect(codexThreadOf({})).toBe(null);
+    expect(conversationOf({ threadId: "T", "x-codex-turn-metadata": '{"session_id":"S"}' })).toBe("S");
+    expect(conversationOf({ threadId: "T" })).toBe("T");
+    expect(conversationOf({})).toBe(null);
   });
 });
 

@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic } from "./fsutil.ts";
+import { USER_SHIM_JS, USER_SHIM_SH } from "./codex-sleeper.ts";
 import { programVersion, runProgram as run, startable, whichBin } from "./program.ts";
 
 export { pidAlive, whichBin };
@@ -193,7 +194,9 @@ while IFS='=' read -r k v; do
 done < "$f"
 # The Node.js of setup is gone (an update, or a version switch): the one on PATH, until setup runs again.
 [ -n "$node" ] && [ -x "$node" ] || node=$(command -v node 2>/dev/null)
-# --only <folder>: an entry in the settings for every project (Codex opened in the home folder). It works in that
+# --user: an entry in the user's own Codex settings, for every session. The helper sleeps until the person types a
+# peerlink command there, and a hook ends at once where no helper is awake (codex-sleeper.ts).
+${USER_SHIM_SH}# --only <folder>: an entry in the settings for every project (Codex opened in the home folder). It works in that
 # folder only; in every other folder the helper is this small loop with no tools, and a hook does nothing.
 if [ "$1" = "--only" ]; then
   here=$(pwd -P)
@@ -273,7 +276,8 @@ try {
 } catch {
   /* peerlink is removed */
 }
-// --only <folder>: an entry in the settings for every project (Codex opened in the home folder). It works in that
+// --user: an entry in the user's own Codex settings, for every session: asleep until the person types a peerlink command.
+${USER_SHIM_JS}// --only <folder>: an entry in the settings for every project (Codex opened in the home folder). It works in that
 // folder only; in every other folder the helper is this small answer with no tools, and a hook does nothing.
 let off = false;
 if (args[0] === "--only") {

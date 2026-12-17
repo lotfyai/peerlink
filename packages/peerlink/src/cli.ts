@@ -6,6 +6,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { mailCodeOf } from "@peerlink/protocol";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgent, type AgentKind } from "./adapters.ts";
+import { ResumedTransport, callsFromOtherWindow } from "./codex-resume.ts";
+import { codexOwnWindow, takeWake, wakeCodex } from "./codex-sleeper.ts";
 import { SessionApp } from "./session-app.ts";
 import { createServer, pushChannel, VERSION } from "./server.ts";
 import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
@@ -106,9 +108,13 @@ async function serve(): Promise<void> {
       );
     }
   };
-  // Connect stdio first so Claude Code sees the server quickly.
-  await mcp.connect(new StdioServerTransport());
+  // Connect stdio first so Claude Code sees the server quickly. (Codex said hello already, when this helper slept.)
+  const woken = takeWake();
+  const stdio = codexOwnWindow() ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null) : new StdioServerTransport();
+  await mcp.connect(stdio);
   app = new SessionApp({ notify: (content, meta) => pushChannel(mcp, content, meta) });
+  if (woken) app.codexThread = woken.thread;
+  app.forwardedCall = callsFromOtherWindow(() => createServer(() => app!));
   app.agentKind = agentKind;
   // Only a real Claude Code client has a version worth checking.
   app.clientVersion = () => {
@@ -333,6 +339,10 @@ async function main(): Promise<void> {
       return stats();
     case "status-line":
       return statusLine();
+    case "codex-wake":
+      // The SessionStart hook of a Codex conversation that the person shared before (the shim in codex-sleeper.ts).
+      process.exitCode = (await wakeCodex(rest[0] ?? "", process.cwd())) ? 0 : 1;
+      return;
     case "backup":
       return cmdBackup(rest);
     case "restore":

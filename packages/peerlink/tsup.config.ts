@@ -3,7 +3,7 @@ import { defineConfig } from "tsup";
 export default defineConfig({
   // The OpenCode plugin is loaded by OpenCode itself; it finds cli.js next to it. opencode-tui is its part
   // of OpenCode's screen (package.json "exports"["./tui"]).
-  entry: { cli: "src/cli.ts", "opencode-plugin": "src/opencode-plugin.ts", "opencode-tui": "src/opencode-tui.ts", "gemini-hook": "src/gemini-hook.ts" },
+  entry: { cli: "src/cli.ts", "codex-sleep": "src/codex-sleep.ts", "opencode-plugin": "src/opencode-plugin.ts", "opencode-tui": "src/opencode-tui.ts", "gemini-hook": "src/gemini-hook.ts" },
   format: ["esm"],
   platform: "node",
   target: "node20",

@@ -43,3 +43,5 @@ export function typedCommand(prompt: unknown): { text: string; say?: string };
 export function claudeAmongParents(pid?: number, info?: (pid: number) => { ppid: number; args: string }): number | null;
 /** One JSON line for an agent (on Windows in plain ASCII). */
 export function hookJson(obj: unknown): string;
+/** The coding agent's process above this hook (Codex with "--codex"; Windows: one number for all Codex windows). */
+export function claudePid(): number | null;

@@ -28,6 +28,7 @@ import { helperWindow, projectDir } from "./session-name.ts";
 import { promisify } from "node:util";
 import os from "node:os";
 import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } from "./setup.ts";
+import { codexOwnWindow } from "./codex-sleeper.ts";
 import { codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
 import { typedName } from "./names.ts";
@@ -182,6 +183,8 @@ export class SessionApp extends PeerApp {
 
   /** Codex: this session's thread id (from its hooks); a line queued there wakes the session. */
   codexThread: string | null = null;
+  /** Codex: runs a tool call that another window's sleeping helper passed on (codex-sleep.ts). */
+  forwardedCall: ((call: unknown) => Promise<unknown>) | null = null;
   /** Codex itself named the conversation (in a tool call or the status bar), not a hook. */
   private codexThreadSure = false;
 
@@ -189,6 +192,8 @@ export class SessionApp extends PeerApp {
   noteCodexThread(thread: unknown, sure: boolean, source?: string): Promise<void> | null {
     if (this.agentNow !== "codex" || typeof thread !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(thread)) return null;
     if (this.codexThreadSure && !sure) return null;
+    // One helper for each window: its conversation came from the command that woke it.
+    if (codexOwnWindow() && this.codexThread) return null;
     // Codex said it: another window's helper that only guessed this conversation gives it back.
     if (sure && !this.codexThreadSure)
       void helpersFor(this.session, (r) => r.thread === thread)
@@ -1267,7 +1272,7 @@ export class SessionApp extends PeerApp {
     // Lines about messages wait until the process of Claude Code is known (the guard's file has its id).
     let known = (): void => {};
     this.processKnown = new Promise((r) => (known = r));
-    const reg = await this.bridge?.start({ session: this.session, instance: this.instance }).catch((e) => {
+    const reg = await this.bridge?.start({ session: this.session, instance: this.instance, thread: this.codexThread }).catch((e) => {
       this.log(`hook bridge failed: ${(e as Error).message}`);
       return null;
     });
@@ -1762,6 +1767,8 @@ export class SessionApp extends PeerApp {
     // Another helper of this person (a linked session), not a hook of this session: hookSeen stays as it is.
     if (s.event === "LocalMessage") return this.onLocalMessage(s);
     if (s.event === "LocalQueue") return this.drainLocalQueue();
+    // Codex: the window of this conversation has another helper process, which gives its calls to this one.
+    if ((s.event as string) === "ToolCall") return this.forwardedCall?.((s as { call?: unknown }).call);
     if (s.event === "UserNotice") {
       const text = (s as { text?: unknown }).text;
       if (typeof text !== "string" || !text.trim()) return { ok: false };
