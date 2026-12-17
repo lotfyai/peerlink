@@ -82,6 +82,8 @@ const envFor = (name: string, extra: Record<string, string> = {}) => ({
   // Uninstall looks for peerlink's entries in OpenCode's and Gemini CLI's folders: tests never see the
   // machine's real ones, and never run the real opencode or gemini.
   XDG_CONFIG_HOME: path.join(tmp, name, "xdg"),
+  XDG_DATA_HOME: path.join(tmp, name, "xdg-data"),
+  PEERLINK_ZSH_DIRS: path.join(tmp, name, "no-zsh"),
   GEMINI_CLI_HOME: path.join(tmp, name, "gemini-home"),
   PEERLINK_OPENCODE_BIN: path.join(tmp, name, "no-opencode"),
   PEERLINK_GEMINI_BIN: path.join(tmp, name, "no-gemini"),

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- An access request shows in the peerlink bar beside the sharing status until it is answered. Before, it was an alert of the operating system.
+- A contact with new keys: peerlink gives one way on, a new link (`peerlink invite <name>`). `peerlink verify` is gone.
+- `peerlink rename` alone, and the help, show the session's name.
+- Claude Code: the Tab key completes `peerlink` commands, contacts and their sessions, with a list under the prompt, and the dot of the mark moves when a message goes out or comes in.
+- The Tab key completes `peerlink` commands, contacts and sessions in zsh, bash and fish. Setup adds it, and uninstall removes it.
+
 ## 0.3.0-rc.3
 
 Some of these fixes are in the relay (the peerlink server). They work after the server you use has the new version; they are marked with (server).
@@ -60,7 +68,6 @@ Agents and settings
 ### Changed
 
 - New commands: `peerlink webhook list`, `peerlink webhook rotate <name>` and `peerlink webhook off <name>`.
-- New command: `peerlink verify <name>` shows the safety number, and `peerlink verify <name> same` confirms it after a contact changed keys.
 - A GitHub webhook listens to `workflow_run` only, and by default only runs that did not pass wake the session.
 - Invite links of your own server use `,r=` in place of `&r=`, so a terminal does not cut them. Old links still work; peerlink versions before this one cannot read the new form.
 - `peerlink status` shows open invites and messages that wait. In a terminal it lists every session that you share.

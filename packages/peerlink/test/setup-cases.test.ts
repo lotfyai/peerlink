@@ -50,6 +50,8 @@ const envFor = (name: string, extra: Record<string, string> = {}) => ({
   PEERLINK_CODEX_BIN: path.join(tmp, name, "no-codex"),
   CODEX_HOME: path.join(tmp, name, "codex-home"),
   XDG_CONFIG_HOME: path.join(tmp, name, "xdg"),
+  XDG_DATA_HOME: path.join(tmp, name, "xdg-data"),
+  PEERLINK_ZSH_DIRS: path.join(tmp, name, "no-zsh"),
   GEMINI_CLI_HOME: path.join(tmp, name, "gemini-home"),
   PEERLINK_OPENCODE_BIN: path.join(tmp, name, "no-opencode"),
   PEERLINK_GEMINI_BIN: path.join(tmp, name, "no-gemini"),

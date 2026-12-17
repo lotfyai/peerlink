@@ -349,6 +349,9 @@ exit 0
     const log = async () => (await fs.readFile(path.join(s.claude, "log"), "utf8")).trim().split("\n");
     expect(await installAnywhere(fakeApp, ["claude-code"])).toEqual({ installed: ["claude-code"], lines: [] });
     const market = path.join(s.home, "anywhere-marketplace");
+    // Tab completion and the moving dot come with it.
+    expect(JSON.parse(await fs.readFile(path.join(market, "plugin", "hooks", "hooks.json"), "utf8")).modules).toEqual(["./register.js"]);
+    for (const f of ["register.js", "complete.mjs"]) expect(existsSync(path.join(market, "plugin", "hooks", f)), f).toBe(true);
     expect(await log()).toEqual(expect.arrayContaining([`plugin marketplace add ${market}`, "plugin install peerlink-anywhere@peerlink-local --scope user"]));
     const hooks = JSON.parse(await fs.readFile(path.join(market, "plugin", "hooks", "hooks.json"), "utf8"));
     expect(Object.keys(hooks.hooks)).toEqual(["UserPromptSubmit"]);

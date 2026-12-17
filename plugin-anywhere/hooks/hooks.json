@@ -1,5 +1,8 @@
 {
   "description": "peerlink: an exact peerlink command typed in this session runs as a script, with no model turn. Every other prompt goes on unchanged. peerlink setup writes the real path of the filter here.",
+  "modules": [
+    "./register.js"
+  ],
   "hooks": {
     "UserPromptSubmit": [
       {

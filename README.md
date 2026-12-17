@@ -286,6 +286,10 @@ Good to know:
 | `peerlink whoami` | Your code and fingerprint (only needed for support). |
 | `peerlink stats` | Relay usage today (relay operator only). |
 
+In Claude Code (in a terminal), the Tab key completes commands, contacts and sessions after the word peerlink: `peerlink message sa` + Tab gives `sara/`, and Tab again gives one of her sessions. The names also show in a list under the prompt. When a message goes out or comes in, the dot in peerlink's status line moves for a second; `PEERLINK_MOTION=0`, a screen reader and Claude Code's reduced motion keep it still. In Codex do not press Tab to complete a name: there Tab sends the line.
+
+In the terminal, the Tab key completes commands, contacts and sessions: `peerlink message sa` + Tab. Setup adds this for the shells you use (zsh, bash with bash-completion, fish), and it works in new terminal windows. It reads only peerlink's files on your computer. Setup never edits `~/.zshrc`: if zsh needs a line there, the last screen of setup shows it. `peerlink uninstall` removes the completion files.
+
 Each device has its own code and keys. To use the same identity on a new device, use `backup` and `restore`, run setup on the new device, then run `peerlink uninstall --yes --local` on the old one: one identity works on one computer at a time.
 
 ### Lost computer

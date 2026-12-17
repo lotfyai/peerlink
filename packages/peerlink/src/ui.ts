@@ -96,11 +96,13 @@ export function step(label: string, opts: { logo?: boolean } = {}): Step {
     const room = Math.max(10, columns() - (opts.logo ? 23 : 12));
     const short = text.length > room ? `${text.slice(0, room - 1)}…` : text;
     const t = secs >= 3 ? `${short} ${dim(`${secs}s`)}` : short;
+    if (process.env.PEERLINK_MOTION === "0") i = 0;
     const spin = opts.logo ? `${logoFrame(i++)}  ` : `${paint("36", FRAMES[i++ % FRAMES.length]!)} `;
     process.stdout.write(`\r\x1b[2K  ${spin}${t}`);
   };
   draw();
-  const timer = setInterval(draw, opts.logo ? 110 : 80);
+  // PEERLINK_MOTION=0: the line stands still (it is drawn again once a second, for the time).
+  const timer = setInterval(draw, process.env.PEERLINK_MOTION === "0" ? 1000 : opts.logo ? 110 : 80);
   const end = (mark: string, t?: string) => {
     clearInterval(timer);
     const [first = "", ...more] = wrap(t ?? text, 74);

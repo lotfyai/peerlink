@@ -1,0 +1,144 @@
+// What can follow the words that the person typed so far, after "peerlink"? One pure function with no imports, for the
+// Tab key in Claude Code (register.js) and in the shell ("peerlink __complete"). It only reads what it is given.
+
+/** Commands in the order of use, with one short line each. TERMINAL: only there; a webhook: only in a session. */
+const COMMANDS = [
+  ["message ", "send a message"],
+  ["reply ", "answer the last message"],
+  ["invite ", "make an invite link"],
+  ["accept ", "use an invite link"],
+  ["status", "this session, contacts, last messages"],
+  ["share with ", "let a contact send to this session"],
+  ["unshare ", "stop that"],
+  ["ask ", "ask a contact for access"],
+  ["allow ", "answer a request for access: yes"],
+  ["deny ", "answer a request for access: no"],
+  ["requests", "open requests"],
+  ["send ", "send a file"],
+  ["get ", "save a file that you got"],
+  ["files", "files that you sent and got"],
+  ["task ", "give a contact's agent a task"],
+  ["tasks", "tasks that you sent and got"],
+  ["rename ", "name this session"],
+  ["webhook ", "a URL that wakes this session"],
+  ["level ", "how much peerlink asks"],
+  ["block ", "stop all messages from a contact"],
+  ["unblock ", "undo it"],
+  ["remove ", "delete a contact"],
+  ["help", "all commands"],
+];
+const TERMINAL = [
+  ["doctor", "check peerlink on this computer"],
+  ["setup", "connect peerlink to your agents"],
+  ["backup", "save your keys and contacts"],
+  ["restore ", "bring them back"],
+  ["whoami", "your code"],
+  ["uninstall", "remove peerlink"],
+];
+
+const list = (x) => (Array.isArray(x) ? x : []);
+const low = (s) => String(s ?? "").toLowerCase();
+
+/**
+ * The names that peerlink's own files hold. contacts: contacts.json; state: state.json; endpoints: endpoints.json.
+ * `here`: the id of this session, when it is known.
+ */
+export function namesFrom({ contacts, state, endpoints, here }) {
+  const people = list(contacts?.contacts).filter((c) => c && typeof c.name === "string");
+  const ends = Object.values(endpoints?.byDir ?? {}).filter((e) => e && typeof e.name === "string");
+  const me = ends.find((e) => e.id === here);
+  const pending = new Set(list(state?.requests_in).filter((r) => r?.state === "pending").map((r) => r.from));
+  return {
+    contacts: people.map((c) => ({
+      name: low(c.name),
+      blocked: c.blocked === true,
+      sessions: list(state?.reachable).filter((r) => r?.code === c.code && typeof r.name === "string").map((r) => low(r.name)),
+      shared: me ? list(me.shares).includes(c.code) : ends.some((e) => list(e.shares).includes(c.code)),
+      asks: pending.has(c.code),
+    })),
+    own: [...new Set([...ends.filter((e) => e.named && e.id !== here).map((e) => low(e.name)), ...list(state?.links).filter((l) => l?.from === here && typeof l.name === "string").map((l) => low(l.name))])],
+    hooks: [],
+  };
+}
+
+/**
+ * `before`: the text before the cursor, from the word peerlink on. null: nothing to complete. Else the place where the
+ * replaced part starts in `before`, and the rows: `text` goes there.
+ */
+export function complete(before, names, { terminal = false } = {}) {
+  const head = /^\/?peerlink +/i.exec(before);
+  if (!head) return null;
+  const typed = before.slice(head[0].length);
+  const at = (rest) => before.length - rest.length;
+  const rows = (rest, all) => {
+    const hit = all.filter((r) => low(r.text).startsWith(low(rest)) && low(r.text) !== low(rest));
+    return hit.length ? { start: at(rest), rows: hit } : null;
+  };
+  const m = /^([a-z]+) +([\s\S]*)$/i.exec(typed);
+  if (!m) return rows(typed, (terminal ? [...COMMANDS.filter(([text]) => text !== "webhook "), ...TERMINAL] : COMMANDS).map(([text, about]) => ({ text, about })));
+  const word = low(m[1]);
+  let rest = m[2];
+  const people = names.contacts.filter((c) => !c.blocked);
+  const plain = (cs, end = "") => cs.map((c) => ({ text: `${c.name}${end}`, about: "contact" }));
+  switch (word) {
+    case "message":
+    case "tell":
+    case "reply":
+    case "task": {
+      // After the colon comes the person's own text.
+      if (rest.includes(":") || rest.includes("\n")) return null;
+      const slash = rest.indexOf("/");
+      if (slash >= 0) {
+        const who = people.find((c) => c.name === low(rest.slice(0, slash)));
+        return who ? rows(rest.slice(slash + 1), who.sessions.map((s) => ({ text: `${s}: `, about: `${who.name}'s session` }))) : null;
+      }
+      const all = [
+        ...people.map((c) =>
+          word !== "reply" && c.sessions.length > 1
+            ? { text: `${c.name}/`, about: `${c.sessions.length} sessions: ${c.sessions.slice(0, 3).join(", ")}${c.sessions.length > 3 ? " ..." : ""}` }
+            : { text: `${c.name}: `, about: c.sessions[0] ? `contact, session ${c.sessions[0]}` : "contact" },
+        ),
+        ...(word === "task" ? [] : names.own.map((s) => ({ text: `${s}: `, about: "your session" }))),
+      ];
+      return rows(rest, all);
+    }
+    case "send":
+      return /\sthe\s+files?\s/i.test(rest) ? null : rows(rest, plain(people, " the file "));
+    case "share":
+      return /^with +/i.test(rest) ? rows(rest.replace(/^with +/i, ""), plain(people.filter((c) => !c.shared))) : rows(rest, [{ text: "with ", about: "a contact" }]);
+    case "unshare":
+      return rows(rest, plain(people.filter((c) => c.shared)));
+    case "ask":
+      return rows(rest, plain(people, " for access"));
+    case "allow":
+    case "deny":
+      return rows(rest, plain(people.filter((c) => c.asks)));
+    case "block":
+    case "remove":
+      return rows(rest, plain(word === "block" ? people : names.contacts));
+    case "unblock":
+      return rows(rest, plain(names.contacts.filter((c) => c.blocked)));
+    case "tasks":
+    case "files": {
+      const on = /^(on|off) +/i.exec(rest);
+      return on ? rows(rest.slice(on[0].length), plain(people)) : rows(rest, [{ text: "on ", about: "allow them" }, { text: "off ", about: "stop them" }]);
+    }
+    case "level": {
+      const lvl = /^(ask|trusted|auto) +/i.exec(rest);
+      if (!lvl) return rows(rest, [{ text: "ask", about: "peerlink asks before each action" }, { text: "trusted", about: "peerlink asks less" }, { text: "auto", about: "peerlink never asks" }]);
+      rest = rest.slice(lvl[0].length);
+      return /^for +/i.test(rest) ? rows(rest.replace(/^for +/i, ""), plain(people)) : rows(rest, [{ text: "for ", about: "one contact" }]);
+    }
+    case "webhook":
+      return terminal ? null : rows(rest, [{ text: "list", about: "your webhooks" }, { text: "rotate ", about: "a new URL" }, { text: "off ", about: "stop one" }]);
+    default:
+      return null;
+  }
+}
+
+/** The longest text that all rows start with (what Tab can write when several rows fit). */
+export function commonStart(rows) {
+  let s = rows[0]?.text ?? "";
+  for (const r of rows) while (!r.text.startsWith(s)) s = s.slice(0, -1);
+  return s;
+}

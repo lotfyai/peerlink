@@ -104,6 +104,8 @@ export interface InstallRecord {
   keychain?: { service: string; account: string } | null;
   /** The hook shim (its path stays the same across updates). */
   shim?: string | null;
+  /** The shell completion files that any setup wrote (full paths). */
+  completions?: string[];
 }
 
 export type RecordPatch = Partial<Omit<InstallRecord, "v">>;
@@ -590,7 +592,7 @@ export async function removeOldVersions(current: string): Promise<string[]> {
 
 const onPath = (dir: string): boolean => (process.env.PATH ?? "").split(path.delimiter).some((p) => p && path.resolve(p) === path.resolve(dir));
 
-async function writable(dir: string): Promise<boolean> {
+export async function writable(dir: string): Promise<boolean> {
   try {
     await fs.access(dir, fs.constants.W_OK);
     return true;

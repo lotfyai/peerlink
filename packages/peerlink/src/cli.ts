@@ -1,5 +1,6 @@
 // peerlink CLI. With no command (or "serve") it runs the MCP channel server
 // on stdio; Claude Code starts one per session.
+import "./complete-first.ts"; // stays the first import: "peerlink __complete" (the Tab key) ends there
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgent, type AgentKind } from "./adapters.ts";

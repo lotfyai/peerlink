@@ -1,3 +1,5 @@
+import os from "node:os";
+import path from "node:path";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
@@ -8,7 +10,17 @@ export default defineConfig({
     fileParallelism: false,
     globalSetup: ["./test/fixtures/global-setup.ts"],
     // Tests never touch the real OS keychain: keys go to an encrypted file with a cheap KDF.
-    env: { PEERLINK_KEYSTORE: "file", PEERLINK_PASSPHRASE: "test passphrase 123", PEERLINK_TEST_FAST_KDF: "1", PEERLINK_NO_CLIPBOARD: "1" },
+    // And setup never writes shell completions to this computer's real folders: no zsh folder, a data folder that
+    // does not exist, and a login shell that has no completions. Tests that need them set their own.
+    env: {
+      PEERLINK_KEYSTORE: "file",
+      PEERLINK_PASSPHRASE: "test passphrase 123",
+      PEERLINK_TEST_FAST_KDF: "1",
+      PEERLINK_NO_CLIPBOARD: "1",
+      PEERLINK_ZSH_DIRS: "",
+      XDG_DATA_HOME: path.join(os.tmpdir(), "peerlink-tests-no-data"),
+      SHELL: "/bin/sh",
+    },
     testTimeout: 60_000,
     hookTimeout: 120_000,
   },

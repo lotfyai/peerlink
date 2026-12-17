@@ -102,6 +102,8 @@ export const HOME_ENTRIES = [
   "secrets.enc", "current.env", "app", "run", "inbox", "bin",
   // Commands anywhere (anywhere.ts).
   "anywhere.env", "anywhere.json", "anywhere-codex-hooks.backup", "anywhere-marketplace", "anywhere-last.json",
+  // The Tab key in zsh, when no zsh folder fits (completion-install.ts).
+  "completions",
   // The files of an identity that "peerlink restore --force" replaced (backup.ts).
   "contacts.json.old", "state.json.old", "endpoints.json.old", "hooks.json.old",
 ];

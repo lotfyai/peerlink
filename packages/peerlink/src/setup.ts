@@ -50,6 +50,7 @@ import {
 } from "./install.ts";
 import { interactive, step, type Step } from "./ui.ts";
 import { anywhereChecks, installAnywhere, removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
+import { installCompletions, removeCompletions } from "./completion-install.ts";
 
 const run = promisify(execFile);
 
@@ -188,6 +189,8 @@ export interface SetupResult {
   nameIsLogin?: boolean;
   /** peerlink commands in every session (the prompt filter): the agents that have it, and problems. */
   anywhere?: { installed: string[]; lines: string[] };
+  /** The Tab key in zsh needs one line in a startup file that peerlink never edits: the file and the line. */
+  tab?: { file: string; line: string };
 }
 
 /** The agent that a bare `peerlink` starts: Claude Code first, then Codex, OpenCode, Gemini CLI. */
@@ -518,6 +521,8 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
     const first = otherCommandFirst(launcher);
     if (first) warnings.push(otherCommandFix(first));
   }
+  // The Tab key in the terminal: quiet, and never a reason for setup to fail.
+  const tab = await installCompletions().catch(() => null);
   // 7. The last screen. No start command: the agents start as usual; the first peerlink command in a
   // project turns peerlink on there.
   const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : (opts.agents[0] ?? "claude-code");
@@ -532,7 +537,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
     ? `Ready. ${add} The first time in a project, peerlink turns itself on there.`
     : `Ready. Start ${AGENT_NAMES[first]} with: ${next.command} (a plain ${AGENT_WORD[first]} session has no peerlink)`;
   const nameIsLogin = identity.displayName === loginName() && !opts.name;
-  return { ok: true, line, next, agents, start: cmd, code: identity.code, name: identity.displayName, nameIsLogin: created && nameIsLogin, notes, ...(warnings.length ? { warnings } : {}), ...(anywhere ? { anywhere } : {}) };
+  return { ok: true, line, next, agents, start: cmd, code: identity.code, name: identity.displayName, nameIsLogin: created && nameIsLogin, notes, ...(warnings.length ? { warnings } : {}), ...(anywhere ? { anywhere } : {}), ...(tab ? { tab } : {}) };
 }
 
 /**
@@ -843,6 +848,7 @@ export async function uninstall(opts: { localOnly?: boolean } = {}): Promise<Uni
     },
     () => "The peerlink command is removed.",
   );
+  notes.push(...(await removeCompletions(rec ? (rec.completions ?? []) : null)));
   if (removedFrom.length) step("").done(`peerlink is removed from ${removedFrom.join(", ")}.`);
   // 5. peerlink's own files: only the entries peerlink makes; the folder itself only when it is empty then.
   const home = peerlinkHome();

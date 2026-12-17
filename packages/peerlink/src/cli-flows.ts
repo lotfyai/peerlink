@@ -170,6 +170,7 @@ export async function runSetup(typed: string[]): Promise<void> {
     const extra = [...(codexTrust ? [codexTrust] : []), ...(r.anywhere?.lines ?? [])];
     process.stdout.write(`${text}\n${extra.length ? `${extra.join(" ")}\n` : ""}`);
     for (const w of [...warnings, ...notes]) process.stdout.write(`${w}\n`);
+    if (r.tab) process.stdout.write(`For the Tab key in zsh, add this line at the end of ${r.tab.file}: ${r.tab.line}\n`);
     return;
   }
   // Also OpenCode or Gemini CLI from an earlier setup, connected again.
@@ -217,6 +218,11 @@ export async function runSetup(typed: string[]): Promise<void> {
     line(`Start ${AGENT_NAMES[a]} with peerlink, in your project folder:`);
     line();
     line(`  ${cmd(`${start} ${AGENT_WORD[a]}`)}`);
+    line();
+  }
+  if (r.tab) {
+    line(`For the Tab key in zsh, add this line at the end of ${r.tab.file}:`);
+    line(`  ${cmd(r.tab.line)}`);
     line();
   }
   for (const n of notes) for (const l of wrap(n)) line(dim(l));
@@ -351,7 +357,7 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
     process.exitCode = 2;
     return;
   }
-  const s = step("Connecting to the peerlink server…");
+  const s = step("Connecting to the peerlink server…", { logo: true });
   const app = await terminalApp({ offlineOk: kind === "status" }).finally(() => s.clear());
   try {
     let text: string;

@@ -1,0 +1,15 @@
+// Types for complete.mjs (the helper bundles it for "peerlink __complete").
+export interface Names {
+  contacts: Array<{ name: string; blocked: boolean; sessions: string[]; shared: boolean; asks: boolean }>;
+  own: string[];
+  hooks: string[];
+}
+export interface Row {
+  text: string;
+  about: string;
+}
+/** The names in peerlink's own files (each one as parsed JSON, or null). */
+export function namesFrom(files: { contacts?: unknown; state?: unknown; endpoints?: unknown; here?: string }): Names;
+/** What can follow `before` (from the word peerlink on): where the replaced part starts, and the rows. null: nothing. */
+export function complete(before: string, names: Names, opts?: { terminal?: boolean }): { start: number; rows: Row[] } | null;
+export function commonStart(rows: Row[]): string;
