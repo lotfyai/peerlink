@@ -18,7 +18,7 @@ export function decide(
   input: Record<string, unknown> | null | undefined,
   from: string,
   cwd: string,
-  turn?: { exposed?: boolean; allowed?: string[]; level?: "ask" | "auto"; ci?: boolean },
+  turn?: { exposed?: boolean; allowed?: string[]; level?: "ask" | "auto"; ci?: boolean; task?: boolean },
 ): GuardDecision | null;
 /** The files a Codex apply_patch names. */
 export function patchPaths(input: unknown): string[];
@@ -28,3 +28,5 @@ export function folderHoldsSecret(dir: string, cwd?: string): boolean;
 export function shellTouchesSecret(cmd: string, cwd?: string): boolean;
 export function isInboxPath(p: string, cwd?: string): boolean;
 export function startsAgent(command: unknown): boolean;
+/** A shell command that publishes (push, release, deploy): never from a peer task. */
+export function publishes(cmd: unknown): boolean;

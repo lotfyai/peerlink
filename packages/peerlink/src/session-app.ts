@@ -2,7 +2,8 @@
 import { isSessionTarget, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, label, nameMatches, type AppOptions, type Meta, type Out } from "./app.ts";
-import { turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
+import { readApproval, readContactList, sourceLevel, turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
+import { TaskBoard, type PeerTask } from "./tasks.ts";
 
 /** The source of a pushed or held event (for the approval level of its turn). */
 function sourceOfMeta(meta: Record<string, string>): Source {
@@ -203,6 +204,60 @@ export class SessionApp extends PeerApp {
   }
   private wasOnline = false;
   private writtenState: string | null = null;
+
+  /** Peer tasks (Claude Code with peerlink's monitor): one background peer-task subagent per task. */
+  private board = new TaskBoard({ runDir: () => runDir(), agentPid: () => this.claudePid });
+  private boardTimer: NodeJS.Timeout | null = null;
+
+  /**
+   * A task arrived and tasks are on for its sender. Claude Code with peerlink's monitor: it runs in its
+   * own background subagent, like a local subagent; the main thread only gets a line with no task text
+   * ("peerlink: task from Ali (#AB12CD34)") and hands the id to a peer-task subagent. Waits when 2 tasks
+   * of this session (or 3 on this computer) run; the sender then sees "queued". false: not here (another
+   * agent, channels, or a 7th task from that contact in an hour): the caller handles it like a message.
+   */
+  protected async startPeerTask(env: Envelope, out: Out): Promise<boolean> {
+    if ((await this.agentKind) !== "claude-code" || this.channelOn || !this.claudePid || !out.inbox || env.kind !== "peer") return false;
+    const code = env.from;
+    if (this.board.overHourly(code)) return false;
+    const name = out.meta.from_name ?? code;
+    const who: Origin = { from: code, session: out.inbox.plain.from_session ?? null };
+    this.sendReceipt(env.id, who, "delivered");
+    await this.keep(env.id, code, name, { ...out, meta: { ...out.meta, task: "true" } });
+    const approval = readApproval(peerlinkHome()) as ReturnType<typeof readApproval> & { tasks?: { contacts?: Record<string, { allow?: unknown }> } };
+    const level = sourceLevel({ kind: "peer", code }, approval, readContactList(peerlinkHome())) === "auto" ? "auto" : "ask";
+    const allowRaw = approval.tasks?.contacts?.[code]?.allow;
+    const allow = Array.isArray(allowRaw) ? allowRaw.filter((c): c is string => typeof c === "string" && Boolean(c.trim())).map((c) => c.trim()) : [];
+    const r = this.board.add({ msgId: env.id, code, name, fromSession: who.session, level, allow });
+    if (r.startNow) await this.announceTask(env.id, name);
+    else this.sendReceipt(env.id, who, "queued");
+    if (!this.boardTimer) {
+      this.boardTimer = setInterval(() => void this.expireTasks(), 30_000);
+      this.boardTimer.unref();
+    }
+    return true;
+  }
+
+  private async announceTask(id: string, name: string): Promise<void> {
+    await this.sendLine(`peerlink: task from ${oneLine(name).replace(/[()"]/g, "").slice(0, 40)} (#${id.slice(-8)})`);
+  }
+
+  private taskOrigin(t: PeerTask): Origin {
+    return { from: t.code, session: t.fromSession };
+  }
+
+  /** Tasks whose subagent never came or never ended: closed by their deadline; the next ones start. */
+  private async expireTasks(): Promise<void> {
+    const r = this.board.expire();
+    for (const t of r.closed) this.sendReceipt(t.msgId, this.taskOrigin(t), "done");
+    for (const t of r.next) await this.announceTask(t.msgId, t.name);
+  }
+
+  /** The task (by its full id or the last 6+ characters) that this session runs or keeps. */
+  private taskFor(msgId: string): PeerTask | undefined {
+    const ref = msgId.replace(/^#/, "");
+    return this.board.get(ref) ?? this.board.list().find((t) => ref.length >= 6 && t.msgId.endsWith(ref));
+  }
 
   /** The newest notice for the person ("Sara accepted your invite"), shown in the bar for 10 minutes. */
   private barNotice: { text: string; at: number } | null = null;
@@ -969,6 +1024,10 @@ export class SessionApp extends PeerApp {
           this.startedThisTurn.set(id, m);
           this.sendReceipt(id, m, "started");
         }
+        // A peer-task subagent's result is in this prompt: it came from work on another person's task, so
+        // the main thread's turn is guarded (its sender's level), like a message from that person.
+        const finished = (s.agent_ids ?? []).map((id) => this.board.byAgent(id)).filter((t): t is PeerTask => Boolean(t));
+        if (finished.length) s = { ...s, tainted: true, from: finished[0]!.name, sources: finished.map((t) => ({ kind: "peer" as const, code: t.code })), hook: null };
         const turn = this.updateTurn(s, midTurn);
         // Once per stop: tell the user, at their next prompt, that messages cannot wake this session.
         if (this.monitorStopped && !this.monitorNoticeShown) {
@@ -982,6 +1041,28 @@ export class SessionApp extends PeerApp {
         return this.updateTurn(s, this.status === "busy");
       case "TurnState":
         return this.turnInfo();
+      case "TaskTurn": {
+        // The guard asks about one tool call of a subagent (a peer's task binds on its first read_held).
+        const agentId = typeof s.agent_id === "string" ? s.agent_id : "";
+        if (!agentId) return { task: false };
+        const before = this.board.byAgent(agentId);
+        const r = this.board.turn(agentId, typeof s.agent_type === "string" ? s.agent_type : null, typeof s.tool === "string" ? s.tool : "", s.tool_input && typeof s.tool_input === "object" ? s.tool_input : {});
+        const now = this.board.byAgent(agentId);
+        if (!before && now && r.task) this.sendReceipt(now.msgId, this.taskOrigin(now), "started");
+        return r;
+      }
+      case "TaskUsed":
+        if (typeof s.agent_id === "string") this.board.used(s.agent_id, s.exposed === true, s.wrote === true);
+        return { ok: true };
+      case "SubagentStop": {
+        // A peer-task subagent ended: its task is done; the next waiting tasks start.
+        const r = typeof s.agent_id === "string" ? this.board.finish(s.agent_id) : { task: null, next: [] };
+        if (r.task) this.sendReceipt(r.task.msgId, this.taskOrigin(r.task), "done");
+        return (async () => {
+          for (const t of r.next) await this.announceTask(t.msgId, t.name);
+          return { ok: true };
+        })();
+      }
       case "TakeNotices":
         // Codex: the plugin hook shows these to the user (systemMessage), never to the model.
         return { notices: this.takeUserNotices() };
@@ -1160,14 +1241,29 @@ export class SessionApp extends PeerApp {
     const ref = id?.replace(/^#/, "");
     // While sharing is paused (a reopened shared project before the owner's confirm), messages stay held (rule 2).
     if (this.accessPaused) throw new UserError("This project's sharing is paused until the user confirms it in this session (peerlink asked when the project opened). Nothing was read; the messages stay held.");
-    const mine = (h: { id: string; key: string; session?: string }) =>
-      (key === null || h.key === key) && (!ref || h.id === ref || (ref.length >= 6 && h.id.endsWith(ref))) && (!h.session || h.session === this.session);
+    // A peer's task is read only by its own peer-task subagent, once, with its id (never by the main
+    // thread, never by a generic read): the task text stays out of the main conversation.
+    const readable = new Set<string>();
+    let blockedTask: string | null = null;
+    for (const h of (await loadState()).held ?? []) {
+      if (h.meta?.task !== "true" || !ref || !(h.id === ref || (ref.length >= 6 && h.id.endsWith(ref)))) continue;
+      if (this.board.mayRead(h.id)) readable.add(h.id);
+      else blockedTask = h.name;
+    }
+    if (blockedTask && !readable.size)
+      throw new UserError(`This is a task from ${blockedTask}. Do not read it here: start it with the Agent tool (subagent_type "peerlink:peer-task", prompt "#${ref}"), in the background.`);
+    const mine = (h: { id: string; key: string; session?: string; meta?: Record<string, string> }) =>
+      (key === null || h.key === key) &&
+      (!ref || h.id === ref || (ref.length >= 6 && h.id.endsWith(ref))) &&
+      (!h.session || h.session === this.session) &&
+      (h.meta?.task !== "true" || readable.has(h.id));
     await updateState((s) => {
       const all = s.held ?? [];
       taken = all.filter(mine);
       s.held = all.filter((h) => !mine(h));
     });
-    const peerish = taken.filter((h) => h.meta.kind === "peer" || h.meta.kind === "hook");
+    // A task read by its subagent does not guard the main thread (the subagent has its own guard state).
+    const peerish = taken.filter((h) => (h.meta.kind === "peer" || h.meta.kind === "hook") && h.meta.task !== "true");
     for (const h of taken as Array<{ id?: string }>) if (h.id) this.announced.delete(h.id);
     if (peerish.length) {
       // Peer text enters this turn now: guard the rest of it (it may have read files already).
@@ -1182,8 +1278,28 @@ export class SessionApp extends PeerApp {
       ...(h.meta.msg_id ? { msg_id: h.meta.msg_id } : {}),
       text: neutralize(h.content),
       // The one next step, so that no agent invents its own question.
-      ...(h.meta.kind === "peer" ? { next: `Show the text. To answer, the user types: reply ${(h.name.split(" ")[0] ?? h.name).toLowerCase().replace(/[^\p{L}\p{N}._-]/gu, "")}: <text>` } : {}),
+      ...(h.meta.task === "true"
+        ? { next: "This is your task. Do it, then send one result with reply (this msg_id)." }
+        : h.meta.kind === "peer"
+          ? { next: `Show the text. To answer, the user types: reply ${(h.name.split(" ")[0] ?? h.name).toLowerCase().replace(/[^\p{L}\p{N}._-]/gu, "")}: <text>` }
+          : {}),
     }));
+  }
+
+  /**
+   * The result of a peer's task, sent by its subagent: the task sender's level decides (at "ask" it waits
+   * for the user's yes), not the main thread's turn, which never saw the task.
+   */
+  override async reply(msgId: string, text: string): Promise<Record<string, unknown>> {
+    const t = this.taskFor(msgId);
+    if (!t || t.state !== "running") return super.reply(msgId, text);
+    const saved = this.turn;
+    this.turn = { tainted: true, from: t.name, exposed: t.exposed, asked: new Set(), hook: null, sources: [{ kind: "peer", code: t.code }] };
+    try {
+      return await super.reply(t.msgId, text);
+    } finally {
+      this.turn = saved;
+    }
   }
 
   /** Normal end: say goodbye so the relay marks the session "closed", not "lost". */

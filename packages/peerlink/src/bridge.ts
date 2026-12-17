@@ -27,6 +27,17 @@ export interface HookSignal {
   args_file?: string;
   /** RunCommand: the user typed "peerlink" before the command (then line breaks in a message are the message's). */
   prefixed?: boolean;
+  /** TaskTurn / TaskUsed / SubagentStop: the subagent (Claude Code's agent_id and agent_type). */
+  agent_id?: string;
+  agent_type?: string | null;
+  /** TaskTurn: the tool call the guard checks. */
+  tool?: string;
+  tool_input?: Record<string, unknown>;
+  /** TaskUsed: the allowed call read data or ran a command (exposed), or wrote a file (wrote). */
+  exposed?: boolean;
+  wrote?: boolean;
+  /** UserPromptSubmit: background agents whose results are in this prompt (Claude Code's task-notifications). */
+  agent_ids?: string[];
   /** msg_id attributes of peerlink channel tags found in the prompt. */
   msg_ids?: string[];
   /** The prompt had text besides channel tags: the user typed it. */
