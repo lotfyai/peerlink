@@ -136,6 +136,8 @@ if (agy && sock) {
   server.listen(sock, () => {
     if (mask !== null) process.umask(mask);
     if (waking) return;
+    // (On a new computer nothing made this folder yet.)
+    mkdirSync(homeFile("run"), { recursive: true, mode: 0o700 });
     writeFileSync(`${mark}.new`, JSON.stringify({ pid: process.pid, agy: agy.pid, sock, app: path.dirname(path.dirname(fileURLToPath(import.meta.url))) }), { mode: 0o600 });
     renameSync(`${mark}.new`, mark);
   });

@@ -295,6 +295,18 @@ async function write(alice: Peer, text: string): Promise<string> {
   return r.data.msg_id as string;
 }
 
+it("the Node.js sleeper (Windows) says where it sleeps, also when peerlink's folder has no run folder yet", async () => {
+  const h = await dir("pl-agy-new-");
+  const child = spawn(process.execPath, [path.join(DIST, "antigravity-sleep.js")], { env: { ...process.env, PEERLINK_HOME: h, PEERLINK_TEST_AGENT_PID: String(process.pid) }, stdio: ["pipe", "ignore", "inherit"] });
+  const end = new Promise((r) => child.once("exit", r));
+  const file = path.join(h, "run", `agysleep-${child.pid}.json`);
+  for (let i = 0; i < 100 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 100));
+  expect(JSON.parse(await fs.readFile(file, "utf8"))).toMatchObject({ pid: child.pid, agy: process.pid });
+  child.stdin.end();
+  await end;
+  expect(existsSync(file)).toBe(false);
+}, 20_000);
+
 describe.skipIf(win)("a window of Antigravity CLI", () => {
   let relay: LocalRelay;
   let alice: Peer;
