@@ -101,7 +101,8 @@ describe("peer tasks, Claude Code receiver (one background subagent per task)", 
     expect(res.data.status).toBe("needs_confirmation");
     await sara.p.signal({ event: "SubagentStop", agent_id: "agentTask01", agent_type: "peerlink:peer-task" });
     expect(existsSync(marker)).toBe(false);
-    await until(() => states(ali.home, id), (s) => s.includes("done"));
+    // Ali sees that the result waits for Sara's OK, not that the task is over.
+    await until(() => states(ali.home, id), (s) => s.at(-1) === "waiting_approval");
     // Sara sees the subagent's end (its result guards the main turn), then types yes.
     const tn = (await sara.p.signal({ event: "UserPromptSubmit", agent_ids: ["agentTask01"], user_typed: false })) as { tainted: boolean; from: string };
     expect(tn).toMatchObject({ tainted: true, from: "Ali" });

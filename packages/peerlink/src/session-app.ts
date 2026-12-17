@@ -1469,7 +1469,7 @@ export class SessionApp extends PeerApp {
         if (typeof s.agent_id === "string" && this.guardedAgents.has(s.agent_id)) this.markGuardedAgent(s.agent_id, false);
         // A peer-task subagent ended: its task is done; the next waiting tasks start.
         const r = typeof s.agent_id === "string" ? this.board.finish(s.agent_id) : { task: null, next: [] };
-        if (r.task) this.sendReceipt(r.task.msgId, this.taskOrigin(r.task), "done");
+        if (r.task && !this.heldResults.has(r.task.msgId)) this.sendReceipt(r.task.msgId, this.taskOrigin(r.task), "done");
         return (async () => {
           for (const t of r.next) await this.announceTask(t.msgId, t.name);
           // The tasks still waiting moved up: their senders see the new place.
@@ -1774,13 +1774,29 @@ export class SessionApp extends PeerApp {
    * The result of a peer's task, sent by its subagent: the task sender's level decides (at "ask" it waits
    * for the user's yes), not the main thread's turn, which never saw the task.
    */
+  /** Task results that wait for this user's yes: the task's id and who sent it. */
+  private heldResults = new Map<string, Origin>();
+
+  protected override onResultDeclined(taskId: string): void {
+    const to = this.heldResults.get(taskId);
+    if (!to) return;
+    this.heldResults.delete(taskId);
+    this.sendReceipt(taskId, to, "done");
+  }
+
   override async reply(msgId: string, text: string): Promise<Record<string, unknown>> {
     const t = this.taskFor(msgId);
     if (!t || t.state !== "running") return super.reply(msgId, text);
     const saved = this.turn;
     this.turn = { tainted: true, from: t.name, exposed: t.exposed, asked: new Set(), hook: null, sources: [{ kind: "peer", code: t.code }] };
     try {
-      return await super.reply(t.msgId, text);
+      const r = await super.reply(t.msgId, text);
+      if (r.status === "needs_confirmation") {
+        // The sender sees that the result waits for a person here, not that the task is over.
+        this.heldResults.set(t.msgId, this.taskOrigin(t));
+        this.sendReceipt(t.msgId, this.taskOrigin(t), "waiting_approval");
+      }
+      return r;
     } finally {
       this.turn = saved;
     }

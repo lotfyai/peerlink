@@ -3164,10 +3164,14 @@ export class PeerApp {
       this.pendingFiles.delete(id);
       this.pending.delete(id);
       if (p?.group) for (const [k, v] of this.pending) if (v.group === p.group) this.pending.delete(k);
+      if (p?.extra.result_for) this.onResultDeclined(p.extra.result_for);
       return { say: "OK. Nothing was sent or downloaded." };
     }
     return this.confirmSend(id);
   }
+
+  /** Extension point: the user said no to the result of a task (its id). */
+  protected onResultDeclined(_taskId: string): void {}
 
   async confirmSend(confirmId: string): Promise<Record<string, unknown>> {
     this.assertUserTurn("confirm_send");
