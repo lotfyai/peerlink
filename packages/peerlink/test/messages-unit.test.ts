@@ -8,6 +8,7 @@ import { MAX_TEXT_BYTES, ulid, type Envelope } from "@peerlink/protocol";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { PeerApp, bigText, sendProblem, type AppOptions } from "../src/app.ts";
 import { runCommand, stateOf } from "../src/command.ts";
+import { endpointForDir } from "../src/endpoints.ts";
 import { loadOrCreateIdentity, type Identity } from "../src/identity.ts";
 import { RelayCallError } from "../src/relay-client.ts";
 import { SessionApp } from "../src/session-app.ts";
@@ -130,6 +131,15 @@ describe("the relay does not answer, or refuses", () => {
     };
     expect(await app.sendMessage(ids.Sara!.code, "Sara", "hello")).toMatchObject({ status: "delivered" });
     expect(new Set(sends().map((e) => e.id)).size).toBe(1);
+    // The same text again at once (a double Enter, any agent): not sent twice. Another text goes.
+    expect(await app.sendMessage(ids.Sara!.code, "Sara", "hello")).toMatchObject({ status: "already_sent" });
+    expect(await app.sendMessage(ids.Sara!.code, "Sara", "hello again")).toMatchObject({ status: "delivered" });
+  });
+
+  it("a long hash is refused as a possible secret, and the answer names the way for a real hash", async () => {
+    const hash = "0123456789abcdef".repeat(4);
+    await expect(app.sendMessage(ids.Sara!.code, "Sara", `the sha is ${hash}`)).rejects.toThrow(/possible key or token.*If it is no secret.*put the text in a file and type: peerlink send <name> the file <path>/);
+    expect(sends()).toEqual([]);
   });
 
   it("a refusal is one plain sentence with the next step, and the timeline has the reason; the text can be sent again at once", async () => {
@@ -389,6 +399,20 @@ describe("files", () => {
     }
   });
 
+  it("the server misses a part at the end: the missing part goes again, once, and the message is sent", async () => {
+    let puts = 0;
+    vi.stubGlobal("fetch", async () => (puts++, new Response("{}")));
+    let done = 0;
+    answer = async (op, a) => {
+      if (op === "file_put_start") return start(ulid());
+      if (op === "file_put_status") return { parts: [] };
+      if (op === "file_put_done" && ++done === 1) throw new RelayCallError(0, "incomplete", "part 1 of 1 is missing; upload it again");
+      return delivered(op, a);
+    };
+    await app.sendFiles(contact("Sara"), null, ["a.md"], "", dir);
+    expect([puts, done, sends().length]).toEqual([2, 2, 1]);
+  });
+
   const file = (name: string, over: Partial<FileIn> = {}): FileIn =>
     ({ id: ulid(), msg_id: ulid(), from: ids.Sara!.code, from_name: "Sara", session: "main", name, size: 3, type: "text/markdown", manifest: {}, received_at: 1, state: "waiting", ...over }) as FileIn;
 
@@ -401,7 +425,10 @@ describe("files", () => {
     const q = await app.getFile(`#${older.id.slice(-8)}`);
     expect(q.status).toBe("needs_confirmation");
     expect([...inner.pendingFiles.values()].map((p: { key: string }) => p.key)).toContain(`get|${older.id}`);
-    await expect(app.getFile("plan.md")).rejects.toThrow('No file named "plan.md" was sent to this session.');
+    await expect(app.getFile("plan.md")).rejects.toThrow('No file named "plan.md" was sent to this session. To see the files, type: peerlink files');
+    const ep = await endpointForDir(path.join(root, "payments"), null);
+    await updateState((s) => void (s.files_in = [file("plan.md", { session: ep.id })]));
+    await expect(app.getFile("plan.md")).rejects.toThrow(`It was sent to your session "${ep.name}": type the same command there.`);
   });
 
   it("a saved file that the 24-hour cleaning deleted: said so for get and read, never 'already saved'", async () => {
