@@ -39,6 +39,8 @@ export interface ReadResult {
   state: MessageState;
   answers: string[];
   session: "open" | "busy" | "waiting" | "closed";
+  /** A file of this message waits for its session until then (milliseconds); after that it is deleted. */
+  file_until?: number;
 }
 
 /** What the door needs from its mailbox. */
@@ -304,8 +306,8 @@ export class McpDoor {
   }
 
   /** A message that waits for its file. It goes to the session when the file came (file-links.ts). */
-  async openFile(hash: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number }> {
-    this.authed(hash, a);
+  async openFile(hash: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed: boolean }> {
+    const d = this.authed(hash, a);
     this.purge();
     if (!this.sql.exec("SELECT 1 FROM mcp_can WHERE k = 'files'").toArray().length) throw new RelayError(409, "old_helper", "the peerlink of this session is too old for files");
     const now = Date.now();
@@ -313,7 +315,7 @@ export class McpDoor {
     this.checkNew(a.app, m.ciphertext, now);
     const r = await this.h.links().openIn({ hash: link, id: file, door: hash, app: a.app, msg: id, env: m.ciphertext });
     this.sql.exec("INSERT INTO mcp_msgs (id, door, app, dedupe, state, at) VALUES (?, ?, ?, ?, 'upload', ?)", id, hash, a.app, link, now);
-    return r;
+    return { ...r, closed: this.session(d) === "closed" };
   }
 
   /** The limits of one app, and the size. */
@@ -345,7 +347,8 @@ export class McpDoor {
     if (!m) return null;
     const answers = this.sql.exec<{ box: string }>("SELECT box FROM mcp_answers WHERE msg = ? ORDER BY seq", m.id).toArray().map((x) => x.box);
     if (answers.length) this.sql.exec("UPDATE mcp_msgs SET read_at = ? WHERE id = ? AND read_at IS NULL", Date.now(), m.id);
-    return { id: m.id, state: m.state, answers, session: this.session(d) };
+    const until = this.h.links().waitsUntil(m.id);
+    return { id: m.id, state: m.state, answers, session: this.session(d), ...(until ? { file_until: until } : {}) };
   }
 
   /** Old messages, read answers, forgotten apps. Cheap when there is nothing to do. */

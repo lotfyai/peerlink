@@ -53,6 +53,7 @@ export interface LinkHost {
   free: (obj: string, size: number) => Promise<void>;
   deliver: (env: Envelope, session: string) => void;
   code: () => string;
+  closed: (session: string) => boolean;
   directory: { put: (hash: string) => Promise<void>; del: (hash: string) => Promise<void> };
   wake: () => Promise<void>;
 }
@@ -109,15 +110,21 @@ export class FileLinks {
   }
 
   /** It is stored: the message goes to the session, and the link is used. */
-  stored(hash: string): void {
+  stored(hash: string): { closed: boolean } {
     const r = this.row(hash);
     const session = r ? this.h.sessionOf(r.door) : null;
     if (!r || r.state !== "busy" || !session) throw gone();
     const now = Date.now();
     this.h.ready(r.id);
-    this.h.sql.exec("UPDATE mcp_links SET state = 'used', env = '' WHERE hash = ?", hash);
+    this.h.sql.exec("UPDATE mcp_links SET state = 'used', env = '', until = ? WHERE hash = ?", now + this.h.limits.fileTtlMs, hash);
     this.h.sql.exec("UPDATE mcp_msgs SET state = 'sent', at = ? WHERE id = ? AND state = 'upload'", now, r.msg);
     this.h.deliver({ v: 1, id: r.msg, kind: "mcp", from: `mcp:${r.app}`, to: this.h.code(), session, hop: 0, ts: now, ciphertext: r.env }, session);
+    return { closed: this.h.closed(session) };
+  }
+
+  /** Until when the file of this message waits for its session; null: it has none, or the session took it. */
+  waitsUntil(msg: string): number | null {
+    return this.h.sql.exec<{ expires: number }>("SELECT f.expires FROM mcp_links l JOIN files_in f ON f.id = l.id WHERE l.msg = ?", msg).toArray()[0]?.expires ?? null;
   }
 
   /** It did not work: nothing is stored, and the link waits again. */

@@ -43,6 +43,15 @@ const link = async (message: string) => {
 const curl = (to: string, body: Uint8Array | string) => fetch(to, { method: "PUT", body: body as BodyInit });
 const savedIn = (content: string): string => /runs: (.+)$/m.exec(content)![1]!;
 
+/** The chat app signs in, and the person types its number in the session. */
+async function connect(): Promise<void> {
+  claude = new ChatApp(/https?:\/\/\S+\/s\/[A-Za-z0-9_-]{22}/.exec(await typed("mcp start"))![0]);
+  const p = await claude.begin();
+  await until(async () => /"asks":\s*\[\s*\{/.test(await fs.readFile(path.join(home, "mcp.json"), "utf8")));
+  expect(await typed(`mcp ${p.number}`)).toContain("is connected");
+  expect(await claude.finish(p.next)).toBe(true);
+}
+
 beforeAll(async () => {
   relay = await startRelay({ chat: true, limits: { mcpMessagesPerHour: 200, outsideFilesPerDay: 14 } });
   home = await newHome("chat-files");
@@ -52,11 +61,7 @@ beforeAll(async () => {
   await fs.mkdir(dir, { recursive: true });
   shop = await startPeer(home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, PEERLINK_CHAT_URL: relay.url, PEERLINK_NO_CLIPBOARD: "1" });
   shop.userTurns = false;
-  claude = new ChatApp(/https?:\/\/\S+\/s\/[A-Za-z0-9_-]{22}/.exec(await typed("mcp start"))![0]);
-  const p = await claude.begin();
-  await until(async () => /"asks":\s*\[\s*\{/.test(await fs.readFile(path.join(home, "mcp.json"), "utf8")));
-  expect(await typed(`mcp ${p.number}`)).toContain("is connected");
-  expect(await claude.finish(p.next)).toBe(true);
+  await connect();
 }, 120_000);
 afterAll(async () => {
   await shop?.close().catch(() => {});
@@ -192,10 +197,52 @@ describe("a file for the chat", () => {
     await asked;
   }, 70_000);
 
+  it("a link, a waiting file and a file that came belong to one conversation: a new one in the folder gets none of them", async () => {
+    const start = (conv?: string) => startPeer(home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, PEERLINK_CHAT_URL: relay.url, PEERLINK_NO_CLIPBOARD: "1", ...(conv ? { CLAUDE_CODE_SESSION_ID: conv } : {}) });
+    const came = await link("the first");
+    await curl(`${came.link}/first.txt`, "1");
+    await question();
+    await ends();
+    const open = await link("sent later");
+    const first = shop;
+    await shop.close();
+    await until(async () => (await claude.tool("coding_session_state")).state === "closed");
+    // The session is closed: the chat hears how long the file waits.
+    expect(await (await curl(`${open.link}/later.txt`, "2")).text()).toContain("within 24 hours");
+    expect(await claude.tool("get_answer", { message_id: open.id })).toMatchObject({ state: "closed", text: expect.stringContaining("the file is deleted") });
+    // A new conversation in the same folder: no message, no file, and the files of the earlier one are not here.
+    shop = await start();
+    shop.userTurns = false;
+    expect(shop.conv).not.toBe(first.conv);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(shop.events.filter((e) => e.meta.chat_app === "true")).toEqual([]);
+    expect(await typed("files")).not.toMatch(/first\.txt|later\.txt/);
+    expect((await shop.call("command", { args: "save first.txt as a.txt" })).text).toMatch(/No file named "first\.txt" was sent to this session/);
+    expect((await claude.tool("coding_session_state")).state).toBe("closed");
+    await shop.close();
+    // The same conversation again: both are its own.
+    shop = await start(first.conv);
+    shop.userTurns = false;
+    expect((await question()).content).toContain("later.txt");
+    await ends();
+    expect(await typed("files")).toContain("first.txt");
+    // "mcp start" in a new conversation takes the address over: a link of the old one is dead then.
+    const old = await link("too late");
+    await shop.close();
+    shop = await start();
+    shop.userTurns = false;
+    expect(await typed("mcp start")).toContain("It is the address of your last session here");
+    expect((await curl(`${old.link}/a.txt`, "x")).status).toBe(410);
+    await shop.close();
+    shop = await start(first.conv);
+    shop.userTurns = false;
+  }, 60_000);
+
   it("the limit of one day for one app, and after 'mcp stop' no link works", async () => {
+    await connect();
     const open = await link("later");
     let status = 200;
-    for (let i = 0; i < 14 && status === 200; i++) {
+    for (let i = 0; i < 15 && status === 200; i++) {
       const l = await link(`n ${i}`);
       status = (await curl(`${l.link}/a.txt`, "x")).status;
       if (status === 200) {

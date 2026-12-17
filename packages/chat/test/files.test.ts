@@ -78,6 +78,15 @@ describe("send_file with a link", () => {
     expect(relay.files[0]!.name).toBe("x.png");
   });
 
+  it("a closed session: the tool, the upload and the answer all say that the file waits 24 hours only", async () => {
+    relay.session = "closed";
+    const a = (await app.tool("send_file", { message: "x" })).structuredContent;
+    const words = "Open it within 24 hours: after that the file is deleted.";
+    expect(a.tell_user).toContain(words);
+    expect(await (await put(`${a.link}/a.png`, photo)).text()).toContain(words);
+    expect((await app.tool("get_answer", { message_id: a.message_id })).structuredContent).toMatchObject({ state: "closed", tell_user: expect.stringContaining(words) });
+  });
+
   it("another web page cannot use a link through its visitor, and no answer is ever a page of this address", async () => {
     const { link } = await openLink();
     const pre = await app.fetch(link, { method: "OPTIONS", headers: { origin: "https://evil.example", "access-control-request-method": "PUT" } });

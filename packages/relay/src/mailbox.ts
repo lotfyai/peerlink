@@ -104,7 +104,7 @@ export type DeliverResult = SendResult & { choices?: SessionInfo[] };
 
 export interface HookResult {
   status: number;
-  body: { ok: boolean; error?: string; message?: string; duplicate?: boolean; ignored?: boolean; challenge?: string };
+  body: { ok: boolean; error?: string; message?: string; duplicate?: boolean; ignored?: boolean; challenge?: string; /** Of a file for a closed session. */ file_until?: string };
 }
 
 export interface DeliverOpts {
@@ -1070,6 +1070,7 @@ export class MailboxBase extends DurableObject<Env> {
       boxPk: () => this.requireKeys().box_pk,
       code: () => this.requireKeys().code,
       sessionOf: (door) => this.mcp.sessionOf(door),
+      closed: (session) => !this.sockets().some((x) => x.a.session === session),
       reserve: (from, session, size, id) => this.outsideReserve(from, session, size, id),
       ready: (id) => this.outsideReady(id),
       drop: (id) => this.outsideDrop(id),
@@ -1324,7 +1325,7 @@ export class MailboxBase extends DurableObject<Env> {
   mcpState(hash: string, a: AppAuth): ReadResult["session"] {
     return this.mcpRpc().state(hash, a);
   }
-  async mcpFileOpen(hash: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number }> {
+  async mcpFileOpen(hash: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed: boolean }> {
     return this.mcpRpc().openFile(hash, a, m);
   }
   private linkRpc(): FileLinks {
@@ -1337,8 +1338,8 @@ export class MailboxBase extends DurableObject<Env> {
   async mcpFileStart(hash: string, size: number): Promise<{ obj: string }> {
     return this.linkRpc().start(hash, size);
   }
-  mcpFileStored(hash: string): void {
-    this.linkRpc().stored(hash);
+  mcpFileStored(hash: string): { closed: boolean } {
+    return this.linkRpc().stored(hash);
   }
   async mcpFileBack(hash: string): Promise<void> {
     await this.linkRpc().back(hash);
@@ -1625,6 +1626,8 @@ export class MailboxBase extends DurableObject<Env> {
     const m = this.sockets().filter((x) => x.a.session === row.session);
     this.store(env, row.session, newestOf(m));
     this.sql.exec("UPDATE hooks SET last_event = ? WHERE name = ?", now, row.name);
+    // The sender must know: an event waits longer than its file.
+    if (fileId && !m.length) return { status: 200, body: { ok: true, message: "the session is closed: the file waits 24 hours for it and is then deleted. Send it again if the session opens later", file_until: new Date(now + this.limits.fileTtlMs).toISOString() } };
     return { status: 200, body: { ok: true } };
   }
 

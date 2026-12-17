@@ -75,23 +75,23 @@ export class FakeRelay implements Relay {
   async read(_id: string, a: AppAuth, msg: string | null): Promise<ReadResult | null> {
     this.need(a);
     const hit = [...this.msgs].find(([id, m]) => m.app === a.app && (msg === null ? m.answers.length > 0 : id === msg));
-    return hit ? { id: hit[0], state: hit[1].state, answers: hit[1].answers, session: this.session } : null;
+    return hit ? { id: hit[0], state: hit[1].state, answers: hit[1].answers, session: this.session, ...(this.links.size ? { file_until: 1 } : {}) } : null;
   }
   links = new Map<string, LinkInfo & { app: string; msg: string; raw: string; out?: Uint8Array }>();
   files: Array<{ name: string; bytes: Uint8Array; text: string }> = [];
   old = false;
-  async fileOpen(_id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number }> {
+  async fileOpen(_id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed: boolean }> {
     this.need(a);
     if (this.old) throw new Error("old_helper: too old");
     const until = Date.now() + 60_000;
     this.links.set(m.link, { dir: "in", id: m.file, state: "open", until, maxBytes: 10_000, boxPk: toB64(x25519.getPublicKey(this.sk)), app: a.app, msg: m.id, raw: m.ciphertext });
     this.msgs.set(m.id, { app: a.app, dedupe: m.link, state: "upload", text: "", raw: m.ciphertext, answers: [] });
-    return { until, maxBytes: 10_000 };
+    return { until, maxBytes: 10_000, closed: this.session === "closed" };
   }
   async fileInfo(link: string): Promise<LinkInfo | null> {
     return this.links.get(link) ?? null;
   }
-  async filePut(link: string, sealed: Uint8Array): Promise<void> {
+  async filePut(link: string, sealed: Uint8Array): Promise<{ closed: boolean }> {
     const l = this.links.get(link);
     if (!l || l.state !== "open") throw new Error("link_used: gone");
     const pk = x25519.getPublicKey(this.sk);
@@ -104,6 +104,7 @@ export class FakeRelay implements Relay {
     m.state = "sent";
     const answer = this.onMessage(plain.text, l.msg);
     if (answer !== null) this.answer(l.msg, answer);
+    return { closed: this.session === "closed" };
   }
   async fileTake(link: string): Promise<Uint8Array> {
     const l = this.links.get(link);

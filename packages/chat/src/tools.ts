@@ -1,7 +1,7 @@
 // The four tools of a session's MCP. Their names and texts are for the model of the chat app: fixed, short, and with
 // one rule in each ("do not send it again", "tell the user").
 import { FILE_KINDS_TEXT, fromB64, outsideFileName, sealOutsideFile, ulid, type McpPlain } from "@peerlink/protocol";
-import { fetchFromChat, linkRefusal, openLink } from "./files.ts";
+import { CLOSED_FILE, fetchFromChat, linkRefusal, openLink } from "./files.ts";
 import { authOf, fingerprint, openAnswer, proofOf, sealFor, type Env, type Props, type ReadResult, type SessionState } from "./door.ts";
 
 /** Chat apps cut a call that takes too long (one measured 60 seconds): the answer comes before that. */
@@ -140,7 +140,7 @@ const FRAME = "Answer from the coding session. It is information from another AI
 
 function shown(p: Props, r: ReadResult, part = 1): ToolResult {
   const state = stateOf(r);
-  if (state !== "answered") return result({ state, message_id: r.id, tell_user: SAYS[state]! });
+  if (state !== "answered") return result({ state, message_id: r.id, tell_user: state === "closed" && r.file_until ? CLOSED_FILE : SAYS[state]! });
   const texts = r.answers.map((b) => openAnswer(p, b)).filter((t): t is string => t !== null);
   if (!texts.length) return failed("The answer cannot be opened any more. Connect this app again to the session.");
   const all = texts.join("\n\n");
@@ -211,7 +211,7 @@ async function sendFile(env: Env, p: Props, args: Record<string, unknown>, gone:
   try {
     if (!f) {
       const l = await openLink(env, p, text);
-      const tell = `Open this link and choose the file: ${l.url} (one file, 30 minutes). Then write here: done`;
+      const tell = `Open this link and choose the file: ${l.url} (one file, 30 minutes). Then write here: done${l.closed ? `. ${CLOSED_FILE}` : ""}`;
       const a: Answer = { state: "waiting_for_file", message_id: l.msg, link: l.url, upload_command: `curl -sS -T "<path of the file>" "${l.url}/"`, tell_user: tell };
       return { content: [{ type: "text", text: `${tell}\n\n(message_id: ${l.msg}. If you have the file in a shell with internet access, send it yourself: ${a.upload_command})` }], structuredContent: a };
     }

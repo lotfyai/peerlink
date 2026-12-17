@@ -15,6 +15,8 @@ export interface ReadResult {
   state: "upload" | "sent" | "working" | "waiting" | "done" | "expired";
   answers: string[];
   session: SessionState;
+  /** A file of this message waits for its session until then; after that it is deleted. */
+  file_until?: number;
 }
 
 export interface Relay {
@@ -26,9 +28,9 @@ export interface Relay {
   read(id: string, a: AppAuth, msg: string | null): Promise<ReadResult | null>;
   state(id: string, a: AppAuth): Promise<SessionState>;
   // Links for one file (packages/relay/src/file-links.ts).
-  fileOpen(id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number }>;
+  fileOpen(id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed?: boolean }>;
   fileInfo(link: string): Promise<LinkInfo | null>;
-  filePut(link: string, sealed: Uint8Array): Promise<void>;
+  filePut(link: string, sealed: Uint8Array): Promise<{ closed: boolean }>;
   fileTake(link: string): Promise<Uint8Array>;
   fileTaken(link: string): Promise<void>;
 }

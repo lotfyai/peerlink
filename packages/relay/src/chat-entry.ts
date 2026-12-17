@@ -59,7 +59,7 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
 
   // Links for one file (file-links.ts). A link is an id of the same form; it opens nothing but its own file.
 
-  async fileOpen(id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number }> {
+  async fileOpen(id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed: boolean }> {
     const d = await this.need(id);
     return d.box.mcpFileOpen(d.hash, a, { ...m, link: await sha256Hex(m.link) });
   }
@@ -70,13 +70,13 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
   }
 
   /** The sealed file. Stored first, then its message goes to the session. */
-  async filePut(link: string, sealed: Uint8Array): Promise<void> {
+  async filePut(link: string, sealed: Uint8Array): Promise<{ closed: boolean }> {
     const d = await this.needLink(link);
     const { obj } = await d.box.mcpFileStart(d.hash, sealed.length);
     try {
       const r = await this.env.FILES!.put(obj, sealed);
       if (r?.size !== sealed.length) throw new Error("internal: not stored");
-      await d.box.mcpFileStored(d.hash);
+      return await d.box.mcpFileStored(d.hash);
     } catch (e) {
       await d.box.mcpFileBack(d.hash);
       throw e;

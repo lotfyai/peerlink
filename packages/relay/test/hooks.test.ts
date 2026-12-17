@@ -543,6 +543,22 @@ describe("a file with an event", () => {
     expect(await send(`${path}?file=shot.png`, PNG, await sign(PNG, String(Math.floor(Date.now() / 1000) - 600)))).toMatchObject({ status: 401 });
   });
 
+  it("a closed session: the sender hears that the file waits 24 hours only", async () => {
+    const { c, conn, path } = await hook();
+    conn.close();
+    await sleep(100);
+    const r = (await send(`${path}?file=a.png`, PNG, await sign(PNG))) as { status: number; message?: string; file_until?: string };
+    expect(r).toMatchObject({ status: 200, message: expect.stringContaining("waits 24 hours for it and is then deleted") });
+    expect(Date.parse(r.file_until!) - Date.now()).toBeGreaterThan(23 * 3600_000);
+    // An event with no file is answered as before.
+    const json = utf8('{"event":"x"}');
+    expect(await send(path, json, { ...(await sign(json)), "content-type": "application/json" })).toEqual({ status: 200, ok: true });
+    // Opened in time: both are there.
+    const back = await connect(c, "ci");
+    const p = open<HookPlain>(await back.next(isKind("hook")), c);
+    expect((await take(c, back, p.file!))!.name).toBe("a.png");
+  });
+
   it("a form: one file and short fields; the signature covers the whole form", async () => {
     const { c, conn, path } = await hook();
     const form = new FormData();

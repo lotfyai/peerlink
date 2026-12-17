@@ -100,7 +100,7 @@ async function go(f){
     const t=(await r.text()).trim();
     if(!r.ok){busy=false;return tell(t||"It did not work. Try again.")}
     d.hidden=true;$("p").hidden=true;
-    tell("✓ "+f.name+" is sent. Go back to the chat and write: done"+(body?"":" (This browser cannot encrypt: the peerlink server saw the file for a moment, and stored it encrypted.)"));
+    tell("✓ "+f.name+" is sent. "+(/closed/.test(t)?t.replace(/^Sent\\.\\s*/,"")+" ":"")+"Go back to the chat and write: done"+(body?"":" (This browser cannot encrypt: the peerlink server saw the file for a moment, and stored it encrypted.)"));
   }catch{busy=false;tell("The connection broke. Choose the file again.")}
 }
 $("f").onchange=e=>go(e.target.files[0]);

@@ -15,6 +15,8 @@ import { endPage, savePage, sendPage } from "./page.ts";
 export const LINK = /^\/f\/([A-Za-z0-9_-]{22})(?:\/([^/]*))?$/;
 
 const say = (text: string, status = 200): Response => new Response(`${text}\n`, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+/** A message waits 7 days for a closed session, its file only one. */
+export const CLOSED_FILE = "The coding session is closed now. Open it within 24 hours: after that the file is deleted.";
 const DEAD = "This link does not work any more. Ask in the chat for a new one.";
 const mb = (n: number): string => `${Math.round(n / 1_000_000)} MB`;
 
@@ -85,8 +87,8 @@ async function put(req: Request, env: Env, link: string, info: LinkInfo, rawName
   const body = await readUpTo(req, info.maxBytes + (sealed ? OUTSIDE_FILE_EXTRA : 0));
   if (!body) return say(`A file can be at most ${mb(info.maxBytes)}. Nothing was sent.`, 413);
   if (!body.length || (sealed && (body[0] !== 1 || body.length < 51))) return say("The file is empty. Nothing was sent.", 400);
-  await env.RELAY.filePut(link, sealed ? body : await sealOutsideFile({ name, bytes: body }, fromB64(info.boxPk), info.id));
-  return say("Sent. The coding session has the file now.");
+  const { closed } = await env.RELAY.filePut(link, sealed ? body : await sealOutsideFile({ name, bytes: body }, fromB64(info.boxPk), info.id));
+  return say(`Sent. ${closed ? CLOSED_FILE : "The coding session has the file now."}`);
 }
 
 export async function fileRoute(req: Request, env: Env, link: string, rest: string | undefined): Promise<Response> {
@@ -122,6 +124,7 @@ export interface OpenLink {
   url: string;
   info: { id: string; maxBytes: number };
   boxPk: string;
+  closed: boolean;
 }
 
 /** The message goes to the relay now, and to the session with the file. */
@@ -131,7 +134,7 @@ export async function openLink(env: Env, p: Props, text: string): Promise<OpenLi
   const [msg, file, link] = [ulid(), ulid(), toB64url(randomBytes(16))];
   const plain: McpPlain = { t: "mcp", id: msg, app: p.app, text, at: Date.now(), proof: await proofOf(p, msg, text, file), file };
   const r = await env.RELAY.fileOpen(p.door, auth, { id: msg, file, link, ciphertext: await sealFor(boxPk, JSON.stringify(plain)) });
-  return { msg, link, url: `${env.ISSUER}/f/${link}`, info: { id: file, maxBytes: r.maxBytes }, boxPk };
+  return { msg, link, url: `${env.ISSUER}/f/${link}`, info: { id: file, maxBytes: r.maxBytes }, boxPk, closed: r.closed === true };
 }
 
 /** ChatGPT gives an address of its own file store. This Worker asks no other server. */
