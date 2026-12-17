@@ -38,13 +38,13 @@ export const CODEX_TOOLS = [
   {
     name: "command",
     description:
-      'peerlink: messages between coding sessions. Only when the user asks for it. args: "message <name>: <text>", "reply <name>: <text>", "share <name>", "invite", "accept <link>", "status" or "help". Show the "say" text of the result exactly.',
+      'peerlink: messages between coding sessions. Only when the user asks for it. args: "message <name>: <text>", "reply <name>: <text>", "share <name>", "invite", "accept <link>", "save <received file> as <path>", "status" or "help". Show the "say" text of the result exactly.',
     inputSchema: { type: "object", properties: { args: { type: "string" } }, required: ["args"] },
   },
   {
     name: "reply",
     description: 'Answer a "peerlink: new message from X (#id)" line. msg_id: the id after #.',
-    inputSchema: { type: "object", properties: { msg_id: { type: "string" }, text: { type: "string" } }, required: ["msg_id", "text"] },
+    inputSchema: { type: "object", properties: { msg_id: { type: "string" }, text: { type: "string" }, files: { type: "array", items: { type: "string" }, description: "Only for a chat app: files of this project." } }, required: ["msg_id", "text"] },
   },
   {
     name: "read_held",
