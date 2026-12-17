@@ -178,6 +178,7 @@ describe("a chat app and one session, through both Workers", () => {
     const n = new ChatApp(x.url, door());
     expect((await n.press(await n.begin())).status).toBe(409);
     const back = new (Owner as any)(x.c, await connect(x.c, "sleepy"), "sleepy") as Owner;
+    back.keys = x.keys;
     expect((await back.message()).text).toBe("are you there?");
   }, 30_000);
 

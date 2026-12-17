@@ -3,7 +3,7 @@
 import { fromUtf8, fromHex, fromB64, toHex, utf8 } from "@peerlink/protocol";
 import { hmacSha256, sha256Hex, timingSafeEqual } from "./util.ts";
 
-export const SIGNING_KINDS = ["none", "github", "stripe", "hmac-sha256", "gitlab", "slack", "linear"] as const;
+export const SIGNING_KINDS = ["github", "stripe", "hmac-sha256", "gitlab", "slack", "linear", "github-actions"] as const;
 export type SigningKind = (typeof SIGNING_KINDS)[number];
 
 export interface SigningConfig {
@@ -46,7 +46,6 @@ function decodeSig(value: string): Uint8Array[] {
  * Runs before anything else touches the request.
  */
 export async function verifyHookSignature(cfg: SigningConfig, headers: HookHeaders, body: Uint8Array, nowMs: number): Promise<string | null> {
-  if (cfg.kind === "none") return null;
   if (!cfg.secret) return "hook has no signing secret";
   if (cfg.kind === "github") {
     const h = headers["x-hub-signature-256"];
@@ -135,7 +134,11 @@ export function githubNoise(headers: HookHeaders, parsed: unknown): boolean {
 }
 
 /** Why a signature check failed, as one fixed word for the owner's notice. */
-export function refusalKind(why: string, headers: HookHeaders = {}): "old_timestamp" | "no_timestamp" | "no_signature" | "bad_signature" | `other_${SigningKind}` {
+export function refusalKind(why: string, headers: HookHeaders = {}): "old_timestamp" | "no_timestamp" | "no_signature" | "bad_signature" | "wrong_repository" | "wrong_branch" | "wrong_audience" | `other_${SigningKind}` {
+  // GitHub Actions (oidc.ts).
+  if (why.includes("another repository")) return "wrong_repository";
+  if (why.includes("another branch") || why.includes("another workflow")) return "wrong_branch";
+  if (why.includes("audience")) return "wrong_audience";
   // The sender did sign, in the way of another provider: the webhook has the wrong kind, the secret is not the problem.
   if (why.startsWith("missing") || why.startsWith("malformed"))
     for (const [header, kind] of PROVIDER_HEADERS) if (headers[header] && !why.includes(header) && !why.toLowerCase().includes(header)) return `other_${kind}`;
@@ -190,7 +193,7 @@ const DAY_MS = 24 * 3600 * 1000;
  *  - hmac-sha256: the SHA-256 of the signed "<timestamp>.<body>", 15 minutes (the timestamp
  *    window is 5 minutes, so a repeat can never pass);
  *  - linear: the SHA-256 of the body (Linear signs only the body), 30 days;
- *  - slack, gitlab, none: the SHA-256 of the body, 24 hours.
+ *  - slack, gitlab: the SHA-256 of the body, 24 hours.
  */
 export async function dedupeKeys(kind: SigningKind, headers: HookHeaders, parsed: unknown, body: Uint8Array, tsHeader: string | null): Promise<DedupeKey[]> {
   if (kind === "hmac-sha256") {
@@ -483,7 +486,8 @@ export function hookHeaders(req: Request): HookHeaders {
   let n = 0;
   for (const [k, v] of req.headers) {
     if (++n > 100) break;
-    out[k.toLowerCase()] = v.slice(0, 2000);
+    // (A GitHub Actions token has about 2000 characters.)
+    out[k.toLowerCase()] = v.slice(0, k.toLowerCase() === "authorization" ? 8000 : 2000);
   }
   return out;
 }

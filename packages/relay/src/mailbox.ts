@@ -48,8 +48,10 @@ import {
   urlChallenge,
   verifyHookSignature,
   type HookHeaders,
+  quarantine,
   type SigningKind,
 } from "./hooks.ts";
+import { actionsFields, actionsRule, checkActionsToken, type ActionsClaims, type ActionsRule } from "./oidc.ts";
 import { McpDoor, type AppAuth, type ReadResult } from "./mcp-door.ts";
 import type { HookPlain } from "@peerlink/protocol";
 
@@ -830,6 +832,7 @@ export class MailboxBase extends DurableObject<Env> {
     await dir.codeLeft(me.code, await keysHash(me));
     await dir.emailLeft(me.code, forget);
     await this.mcp.closeAll();
+    this.mcpDoor = undefined; // (its tables go with the rest)
     // Files: waiting files to me are deleted (their senders learn it); my uploads are aborted.
     for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in").toArray()) await this.fileFinish(f.id, "refused", "the recipient left peerlink").catch(() => {});
     for (const f of this.sql.exec<{ id: string; to_code: string; obj: string; upload_id: string; state: string }>("SELECT id, to_code, obj, upload_id, state FROM files_out").toArray()) {
@@ -1225,17 +1228,21 @@ export class MailboxBase extends DurableObject<Env> {
   private hookRate = new Map<string, { bucket: number; count: number; overSince: number | null; lastBucketOver: boolean }>();
   private hookTotal = { minute: 0, n: 0 };
 
-  private async createHook(args: Record<string, unknown>, att: Attachment | null): Promise<{ url_path: string; name: string; session: string; signing: string; warning?: string }> {
+  private async createHook(args: Record<string, unknown>, att: Attachment | null): Promise<{ url_path: string; name: string; session: string; signing: string }> {
     const me = this.requireKeys();
     const name = str(args.name, "name", 40);
     if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) throw new RelayError(400, "bad_request", "hook name: lowercase letters, digits, - and _");
     const session = typeof args.session === "string" && isSessionName(args.session) ? args.session : att?.session;
     if (!session) throw new RelayError(400, "bad_request", "session is required");
-    const signing = String(args.signing ?? "none") as SigningKind;
+    // (There is no kind without a check: an event that nobody signed never enters.)
+    const signing = String(args.signing ?? "") as SigningKind;
     if (!SIGNING_KINDS.includes(signing)) throw new RelayError(400, "bad_request", `signing must be one of: ${SIGNING_KINDS.join(", ")}`);
-    const signingSecret = typeof args.signing_secret === "string" ? args.signing_secret : null;
+    // GitHub Actions: no secret, but a rule (which repository, and maybe which branch and workflow).
+    const rule = signing === "github-actions" ? actionsRule(args) : null;
+    if (signing === "github-actions" && !rule) throw new RelayError(400, "bad_request", "repository is required (owner/name), with an optional branch and workflow file");
+    const signingSecret = rule ? JSON.stringify(rule) : typeof args.signing_secret === "string" ? args.signing_secret : null;
     // Providers that sign deliveries need a secret: the URL is only a routing id.
-    if (signing !== "none" && (!signingSecret || signingSecret.length < 16)) throw new RelayError(400, "bad_request", "a signing secret of at least 16 characters is required");
+    if (!signingSecret || signingSecret.length < 16) throw new RelayError(400, "bad_request", "a signing secret of at least 16 characters is required");
     const count = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM hooks").one().n;
     if (count >= 20 && !this.sql.exec("SELECT 1 FROM hooks WHERE name = ?", name).toArray().length) throw new RelayError(429, "rate_limited", "max 20 hooks per code");
     const old = this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks WHERE name = ?", name).toArray()[0];
@@ -1275,7 +1282,6 @@ export class MailboxBase extends DurableObject<Env> {
       name,
       session,
       signing,
-      ...(signing === "none" ? { warning: "This hook has no signature check: anyone who learns the URL can send events. Use a signed kind when the sender supports it." } : {}),
     };
   }
 
@@ -1296,7 +1302,6 @@ export class MailboxBase extends DurableObject<Env> {
         allow_text: r.allow_text === 1,
         secret_sealed: r.secret_sealed,
         ...(r.prev_until && r.prev_until > Date.now() ? { old_url_valid_until: r.prev_until } : {}),
-        ...(r.signing === "none" ? { warning: "no signature check" } : {}),
         ...this.refusedInfo(r.name),
       })),
     };
@@ -1351,7 +1356,7 @@ export class MailboxBase extends DurableObject<Env> {
    * POST /h/<secret>: verify the signature before anything else, then rate
    * limit, dedupe, summarize, seal to the owner, and queue for the bound session.
    */
-  async hookIn(hash: string, headers: HookHeaders, body: ArrayBuffer | Uint8Array): Promise<HookResult> {
+  async hookIn(hash: string, headers: HookHeaders, body: ArrayBuffer | Uint8Array, origin = ""): Promise<HookResult> {
     this.req();
     const me = this.keys();
     if (!me) return { status: 404, body: { ok: false, error: "not_found" } };
@@ -1368,7 +1373,17 @@ export class MailboxBase extends DurableObject<Env> {
       return { status: 404, body: { ok: false, error: "not_found" } };
     }
     const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
-    const bad = await verifyHookSignature({ kind: row.signing as SigningKind, secret: row.signing_secret, header: row.header, tsHeader: row.ts_header }, headers, bytes, now);
+    let claims: ActionsClaims | null = null;
+    let bad: string | null;
+    if (row.signing === "github-actions") {
+      const rule = JSON.parse(row.signing_secret ?? "{}") as ActionsRule;
+      const got = await checkActionsToken(headers.authorization, rule, hash, origin, now);
+      if (typeof got === "string") bad = got;
+      else {
+        [claims, bad] = [got, null];
+        if (!rule.repo_id) this.sql.exec("UPDATE hooks SET signing_secret = ? WHERE name = ?", JSON.stringify({ ...rule, repo_id: got.repository_id }), row.name);
+      }
+    } else bad = await verifyHookSignature({ kind: row.signing as SigningKind, secret: row.signing_secret, header: row.header, tsHeader: row.ts_header }, headers, bytes, now);
     if (bad) {
       if (row.enabled) await this.hookRefused(row.name, row.session, bad, headers, now);
       return { status: 401, body: { ok: false, error: "unauthorized", message: bad } };
@@ -1381,8 +1396,8 @@ export class MailboxBase extends DurableObject<Env> {
     this.sql.exec("DELETE FROM meta WHERE k = ?", `hook_refused:${row.name}`);
     const challenge = urlChallenge(parsed);
     if (challenge !== null) return { status: 200, body: { ok: true, challenge } };
-    if (githubNoise(headers, parsed)) return { status: 200, body: { ok: true, ignored: true, message: "only finished checks and workflows are delivered" } };
-    const keys = (await dedupeKeys(row.signing as SigningKind, headers, parsed, bytes, row.ts_header)).map((x) => ({ k: `${row.name}:${x.k}`, ttlMs: x.ttlMs }));
+    if (!claims && githubNoise(headers, parsed)) return { status: 200, body: { ok: true, ignored: true, message: "only finished checks and workflows are delivered" } };
+    const keys = (claims ? [{ k: `oidc:${claims.jti}`, ttlMs: DAY_MS }] : await dedupeKeys(row.signing as SigningKind, headers, parsed, bytes, row.ts_header)).map((x) => ({ k: `${row.name}:${x.k}`, ttlMs: x.ttlMs }));
     this.sql.exec("DELETE FROM hook_dedupe WHERE exp < ?", now);
     for (const x of keys) {
       if (this.sql.exec("SELECT 1 FROM hook_dedupe WHERE k = ?", x.k).toArray().length) {
@@ -1432,11 +1447,11 @@ export class MailboxBase extends DurableObject<Env> {
       return { status: 429, body: { ok: false, error: "rate_limited" } };
     }
 
-    const event = eventType(headers, parsed);
+    const event = claims ? `github-actions:${claims.event_name}` : eventType(headers, parsed);
     for (const x of keys) this.sql.exec("INSERT OR IGNORE INTO hook_dedupe (k, exp) VALUES (?, ?)", x.k, now + x.ttlMs);
     const did = visibleDeliveryId(keys);
 
-    const { summary, truncated } = summarizePayload(event, parsed, bytes, this.limits.hookSummaryBytes, {
+    const { summary, truncated } = claims ? { summary: JSON.stringify(quarantine(actionsFields(claims, parsed)), null, 1), truncated: false } : summarizePayload(event, parsed, bytes, this.limits.hookSummaryBytes, {
       allowText: row.allow_text === 1,
       extraFields: row.extra_fields ? (JSON.parse(row.extra_fields) as string[]) : [],
     });

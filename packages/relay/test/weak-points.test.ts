@@ -392,8 +392,8 @@ describe("webhooks: a repeat stays a repeat", () => {
   it("a GitHub header on a webhook of another kind changes nothing", async () => {
     const a = await person();
     const ac = await connect(a, "main");
-    const url = ((await ac.req("create_hook", { name: "plain", signing: "none" })).data as { url_path: string }).url_path;
-    const post = async (headers: Record<string, string>) => ((await (await call(url, { method: "POST", body: '{"a":1}', headers })).json()) as { duplicate?: boolean }).duplicate ?? false;
+    const url = ((await ac.req("create_hook", { name: "plain", signing: "gitlab", signing_secret: "a-test-secret-of-32-characters-00" })).data as { url_path: string }).url_path;
+    const post = async (headers: Record<string, string>) => ((await (await call(url, { method: "POST", body: '{"a":1}', headers: { "x-gitlab-token": "a-test-secret-of-32-characters-00", ...headers } })).json()) as { duplicate?: boolean }).duplicate ?? false;
     expect([await post({}), await post({}), await post({ "x-github-delivery": "new-1" }), await post({ "x-github-delivery": "new-2" })]).toEqual([false, true, true, true]);
     ac.close();
   });

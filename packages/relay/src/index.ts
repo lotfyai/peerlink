@@ -282,7 +282,7 @@ export default {
           if (CHALLENGE.test(challenge)) return new Response(challenge, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
           return json({ ok: true, message: "this webhook URL works; send events with POST" });
         }
-        const r = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body);
+        const r = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body, url.origin);
         return json(r.body, r.status, r.status === 429 ? { "retry-after": "60" } : {});
       }
 

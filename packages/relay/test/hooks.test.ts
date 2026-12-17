@@ -246,14 +246,11 @@ describe("public hooks", () => {
     conn.close();
   });
 
-  it("requires a signing secret for signed providers and warns for 'none'", async () => {
+  it("requires a signing secret, and makes no webhook without a signature check", async () => {
     const { conn } = await owner();
     const noSecret = await conn.req("create_hook", { name: "x", signing: "github" });
     expect(noSecret.error).toBe("bad_request");
-    const none = await conn.req("create_hook", { name: "open", signing: "none" });
-    expect((none.data as { warning: string }).warning).toContain("no signature check");
-    const list = await conn.req("list_hooks");
-    expect((list.data as { hooks: Array<{ name: string; warning?: string }> }).hooks.find((h) => h.name === "open")?.warning).toBe("no signature check");
+    for (const signing of ["none", "", undefined]) expect((await conn.req("create_hook", { name: "open", signing, signing_secret: SECRET })).error).toBe("bad_request");
     conn.close();
   });
 
@@ -395,10 +392,10 @@ describe("public hooks", () => {
 
   it("a closed session: the event waits and arrives when it opens; a big payload is cut to 8 KB and marked", async () => {
     const { c, conn } = await owner();
-    const path = ((await conn.req("create_hook", { name: "open", signing: "none" })).data as { url_path: string }).url_path;
+    const path = ((await conn.req("create_hook", { name: "open", signing: "gitlab", signing_secret: SECRET })).data as { url_path: string }).url_path;
     conn.close();
     await sleep(50);
-    expect((await call(path, { method: "POST", body: JSON.stringify({ text: "y".repeat(20_000) }) })).status).toBe(200);
+    expect((await call(path, { method: "POST", body: JSON.stringify({ text: "y".repeat(20_000) }), headers: { "x-gitlab-token": SECRET } })).status).toBe(200);
     const again = await connect(c, "ci");
     const h = open<HookPlain>(await again.next(isKind("hook")), c);
     expect(h.truncated).toBe(true);
@@ -411,7 +408,7 @@ describe("public hooks", () => {
     const friend = newClient();
     await register(friend);
     await conn.req("allow", { code: friend.code });
-    const path = ((await conn.req("create_hook", { name: "open", signing: "none" })).data as { url_path: string }).url_path;
+    const path = ((await conn.req("create_hook", { name: "open", signing: "gitlab", signing_secret: SECRET })).data as { url_path: string }).url_path;
     conn.close();
     await sleep(50);
     await runInDurableObject(env.MAILBOX.getByName(c.code), async (inst: Mailbox) => {
@@ -419,7 +416,7 @@ describe("public hooks", () => {
       i.limits = { ...i.limits, maxQueued: 6 };
     });
     const status: number[] = [];
-    for (let i = 0; i < 5; i++) status.push((await call(path, { method: "POST", body: JSON.stringify({ i }) })).status);
+    for (let i = 0; i < 5; i++) status.push((await call(path, { method: "POST", body: JSON.stringify({ i }), headers: { "x-gitlab-token": SECRET } })).status);
     expect(status).toEqual([200, 200, 200, 429, 429]);
     const fc = await connect(friend, "main");
     expect((await fc.req("send", { env: peerEnvelope(friend, c, "hi", "ci") })).data).toMatchObject({ status: "queued" });
@@ -430,7 +427,7 @@ describe("public hooks", () => {
       const i = inst as unknown as { limits: Record<string, number> };
       i.limits = { ...i.limits, hookEventsPerDay: 3 };
     });
-    expect((await call(path, { method: "POST", body: '{"i":99}' })).status).toBe(429);
+    expect((await call(path, { method: "POST", body: '{"i":99}', headers: { "x-gitlab-token": SECRET } })).status).toBe(429);
     fc.close();
   });
 
