@@ -11,6 +11,7 @@ import { FREE_PLAN, PAID_PLAN, SKELETON_RULE, normalizeCode, usernameSkeleton } 
 import { GLOBAL, codeShard, global, keyShard, nameShard, names } from "./shards.ts";
 import type { Env } from "./util.ts";
 import { limitsFromEnv, netFactor, utcDay } from "./util.ts";
+import { dayOf, learn, levelOf, modeOf, periodOf, type Level } from "./month.ts";
 import { reservedUsername } from "./usernames.ts";
 import type { EmailPlace, EmailState } from "./email.ts";
 
@@ -31,19 +32,29 @@ export interface Stats {
   plan: Plan;
   /** Of one day: the Free plan's hard limits, or a day's share of what the Paid plan includes. */
   percent_of_plan: { worker_requests: number; durable_object_requests: number; rows_written: number };
+  /** The soft stop (month.ts): where the month (Free plan: the day) is now. */
+  budget: Level;
   note: string;
 }
 
 export type Plan = "free" | "paid";
-const planOf = (env: { PLAN?: string }): Plan => (env.PLAN === "paid" ? "paid" : "free");
-/** Free: before everything stops. Paid: nothing stops, so the operator hears about a day that costs more, and about one far above that. */
-const ALERT_LEVELS: Record<Plan, number[]> = { free: [70, 90], paid: [100, 500] };
+const planOf = (env: Env): Plan => (modeOf(env) === "free" ? "free" : "paid");
+/** One day far above its share of the month: an early word about a flood. (The steps of the month are in month.ts.) */
+const DAY_ALERTS = [500];
 
-/** The operator's alert. Also in the client (onSystemEvent), which never shows a sentence that a relay wrote. */
-export const usageText = (plan: Plan, percent: number, metric: string): string =>
-  plan === "paid"
-    ? `The relay used ${percent}% of one day's share of what the Workers Paid plan includes for ${metric}. Nothing stops; Cloudflare charges for what is above the month's amount.`
-    : `The relay used ${percent}% of today's Workers Free plan limit for ${metric}. Above 100%, requests fail until 00:00 UTC.`;
+/** The operator's alerts. Also in the client (onSystemEvent), which never shows a sentence that a relay wrote. */
+export const usageText = (percent: number, metric: string): string =>
+  `The relay used ${percent}% of one day's share of the month for ${metric} today. If nobody expected that, look who sends so much.`;
+export const METRIC_WORDS: Record<Level["metric"], string> = { worker_requests: "Worker requests", object_requests: "Durable Object requests", gb_seconds: "Durable Object time", rows_written: "rows written", dollars: "dollars of EXTRA_USD" };
+const ENDS: Record<number, string> = {
+  50: "Nothing changes for people yet.",
+  70: "Now strangers cannot write to people, and few new people of one network can sign up.",
+  85: "Now nobody new can sign up, files stop, and one person has a quarter of the daily amounts.",
+  95: "Now webhook events and messages of chat apps stop too.",
+  98: "Now new messages and new connections stop.",
+};
+export const monthText = (l: Level, full: string | null): string =>
+  `The relay used ${Math.floor(l.percent)}% of the ${l.per} (${METRIC_WORDS[l.metric]}). ${ENDS[l.step]} The ${l.per} starts again on ${dayOf(l)}, 00:00 UTC.${full ? ` At this pace it is full on ${full}.` : ""} To give it more room: EXTRA_USD (docs/CAPACITY.md).`;
 /** What else the operator hears about early. The client has its own words for each (app.ts, usage_alert). */
 export const WATCH = {
   /** Requests that failed because one object had too much work, moved or restarted. Some a day are normal. */
@@ -370,8 +381,9 @@ export class Directory extends DurableObject<Env> {
    * Count a NEW code for these networks today. "limit": too many today. "work": the work was for a moment with fewer
    * sign-ups (many challenges asked at once): a new challenge names the work of now.
    */
-  allowNewCode(nets: string, work: number): "ok" | "limit" | "work" {
-    const l = limitsFromEnv(this.env);
+  allowNewCode(nets: string, work: number, few = false): "ok" | "limit" | "work" {
+    const all = limitsFromEnv(this.env);
+    const l = few ? { ...all, newCodesPerIpDay: Math.ceil(all.newCodesPerIpDay / 10) } : all;
     if (!this.countNets("", nets, l.newCodesPerIpDay, false)) return "limit";
     if (work < l.powBits + powExtraBits(Math.max(0, this.codesToday(nets) - POW_SLACK_CODES), l)) return "work";
     this.countNets("", nets, l.newCodesPerIpDay);
@@ -632,26 +644,55 @@ export class Directory extends DurableObject<Env> {
     if (level !== undefined && this.countToday(`alert:${metric}:${level}`, 1)) await this.tellOperator(WATCH[metric].text(Math.floor(n)), { percent: Math.floor(n), metric, level });
   }
 
-  /** Add batched counter deltas (one row per day, so one row written per flush). */
-  async addCounters(day: string, deltas: Counters): Promise<void> {
+  /** Add batched counter deltas (one row per day, so one row written per flush). The answer: where the month is. */
+  async addCounters(day: string, deltas: Counters): Promise<Level> {
     const row = this.sql.exec<{ data: string; alerted: number }>("SELECT data, alerted FROM usage WHERE day = ?", day).toArray()[0];
     const data: Counters = row ? (JSON.parse(row.data) as Counters) : {};
     for (const [k, n] of Object.entries(deltas)) if (n) data[k] = (data[k] ?? 0) + n;
-    const plan = planOf(this.env);
-    const pct = percentages(data, plan);
-    const max = Math.max(pct.worker_requests, pct.durable_object_requests, pct.rows_written);
+    const paid = modeOf(this.env) !== "free";
+    const pct = percentages(data, "paid");
+    const max = paid ? Math.max(pct.worker_requests, pct.durable_object_requests, pct.rows_written) : 0;
     let alerted = row?.alerted ?? 0;
-    const crossed = ALERT_LEVELS[plan].filter((l) => max >= l && alerted < l).pop();
+    const crossed = DAY_ALERTS.filter((l) => max >= l && alerted < l).pop();
     if (crossed) alerted = crossed;
     this.sql.exec("INSERT INTO usage (day, data, alerted) VALUES (?, ?, ?) ON CONFLICT(day) DO UPDATE SET data = excluded.data, alerted = excluded.alerted", day, JSON.stringify(data), alerted);
-    if (!row) this.sql.exec("DELETE FROM usage WHERE day < ?", utcDay(Date.now() - 14 * 24 * 3600 * 1000));
+    // (The sum of the month needs 31 days.)
+    if (!row) this.sql.exec("DELETE FROM usage WHERE day < ?", utcDay(Date.now() - 62 * DAY_MS));
     if (crossed) {
       const which = Object.entries(pct).sort((a, b) => b[1] - a[1])[0]!;
-      const text = usageText(plan, Math.floor(which[1]), which[0].replace(/_/g, " "));
-      await this.tellOperator(text, { percent: Math.floor(which[1]), metric: which[0], level: crossed, plan });
+      await this.tellOperator(usageText(Math.floor(which[1]), which[0].replace(/_/g, " ")), { percent: Math.floor(which[1]), metric: which[0], level: crossed, plan: "paid" });
     }
+    const level = this.level();
+    await this.tellMonth(level);
     await this.watch("busy", data.busy ?? 0);
     await this.watch("sign_ups", data.sign_ups ?? 0);
+    return level;
+  }
+
+  /** Where the month (Free plan: the UTC day) is now. */
+  level(): Level {
+    const sum: Counters = {};
+    for (const r of this.sql.exec<{ data: string }>("SELECT data FROM usage WHERE day >= ?", utcDay(periodOf(this.env).start)))
+      for (const [k, n] of Object.entries(JSON.parse(r.data) as Counters)) sum[k] = (sum[k] ?? 0) + n;
+    const l = levelOf(this.env, sum);
+    learn(l);
+    return l;
+  }
+
+  /** The operator hears each step one time in a period. */
+  private async tellMonth(l: Level): Promise<void> {
+    if (!l.step) return;
+    const { start, end } = periodOf(this.env);
+    const key = `month:${utcDay(start)}`;
+    if (this.countOfKey(key) >= l.step) return;
+    this.sql.exec("INSERT INTO ip_codes (k, n, day) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = excluded.n", key, l.step, utcDay(end));
+    const at = Date.now() + ((Date.now() - start) * (100 - l.percent)) / l.percent;
+    const full = l.percent < 100 && at < end ? utcDay(at) : null;
+    await this.tellOperator(monthText(l, full), { percent: Math.floor(l.percent), metric: "month", which: l.metric, level: l.step, per: l.per, until: dayOf(l), ...(full ? { full } : {}) });
+  }
+
+  private countOfKey(k: string): number {
+    return this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", k).toArray()[0]?.n ?? 0;
   }
 
   stats(day: string): Stats {
@@ -662,7 +703,8 @@ export class Directory extends DurableObject<Env> {
       counters,
       plan: planOf(this.env),
       percent_of_plan: percentages(counters, planOf(this.env)),
-      note: "Approximate: the Durable Objects report only a sample of what they do (1 of STATS_EVERY), and each Worker isolate sends its counts about once a minute.",
+      budget: this.level(),
+      note: "Approximate: the Durable Objects report only a sample of what they do (1 of STATS_EVERY), and so does the Worker.",
     };
   }
 }

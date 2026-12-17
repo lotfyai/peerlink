@@ -19,25 +19,11 @@ import {
 } from "@peerlink/protocol";
 import { Mailbox } from "./presence.ts";
 import { Directory, powExtraBits } from "./directory.ts";
-import { countRequest } from "./budget.ts";
-import { again, keys as addresses, nets as networks, stats } from "./shards.ts";
-import { RelayError, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readChallenge, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
+import { countRequest, countWorker, levelFor, refuseSocket } from "./budget.ts";
+import { ALL, NEW_PEOPLE, OUTSIDE, sentence } from "./month.ts";
+import { again, keys as addresses, nets as networks } from "./shards.ts";
+import { RelayError, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readChallenge, sha256Hex, verifyEd25519, type Env } from "./util.ts";
 import { fileRequest, hookHeaders } from "./hooks.ts";
-
-/** Per-isolate request counters, sent to the Directory about once a minute. */
-const noCounts = (): Record<string, number> => ({ worker_requests: 0, rejected_early: 0, rate_limited: 0, busy: 0 });
-let counts = noCounts();
-let lastFlush = Date.now();
-
-function countAndMaybeFlush(env: Env, ctx: ExecutionContext): void {
-  counts.worker_requests! += 1;
-  // Isolates live long; flush once a minute, or after 100 requests.
-  if (Date.now() - lastFlush < 60_000 && counts.worker_requests! < 100) return;
-  lastFlush = Date.now();
-  const deltas = { ...counts, do_requests: 1 };
-  counts = noCounts();
-  ctx.waitUntil(Promise.resolve(stats(env).addCounters(utcDay(), deltas)).catch(() => {}));
-}
 
 let limiterWarned = false;
 
@@ -104,7 +90,7 @@ export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const p = url.pathname;
-    countAndMaybeFlush(env, ctx);
+    countWorker(env, ctx, "worker_requests");
     const ip = req.headers.get("cf-connecting-ip") ?? "unknown";
     const nets = networksOf(ip);
     const net = nets[0]!;
@@ -114,7 +100,7 @@ export default {
       // serves the page that holds the secret after "#".
       const known = /^\/(register(\/verify)?|ws|send|op|stats|invite(\/accept)?|keys\/[^/]+|h\/[A-Za-z0-9_-]{22}\/?|f\/[^/]+\/[A-Za-z0-9_-]{20,80})?$/.test(p);
       if (!known) {
-        counts.rejected_early! += 1;
+        countWorker(env, ctx, "rejected_early");
         const message = p.startsWith("/h/") ? "this webhook URL is not complete: after /h/ it has exactly 22 characters. Copy the whole URL again" : "no such route";
         return json({ ok: false, error: "not_found", message }, 404);
       }
@@ -138,13 +124,13 @@ export default {
           (!people && !knownHook && nets[1] !== undefined && env.RL_IP56 !== undefined && (await limited(env.RL_IP56, `ip:${nets[1]}`))) ||
           (!people && !knownHook && nets[2] !== undefined && env.RL_IP48 !== undefined && (await limited(env.RL_IP48, `ip:${nets[2]}`))))
       ) {
-        counts.rate_limited! += 1;
+        countWorker(env, ctx, "rate_limited");
         return json({ ok: false, error: "rate_limited", message: "too many requests from this network" }, 429, { "retry-after": "60" });
       }
       // Per code AND network, on the normalized code: requests that only name a code (before any
       // signature check) cannot use up that code's budget for its owner on another network.
       if (signed && codeKey && (await limited(env.RL_CODE, `code:${codeKey}:${net}`))) {
-        counts.rate_limited! += 1;
+        countWorker(env, ctx, "rate_limited");
         return json({ ok: false, error: "rate_limited", message: "too many requests for this code" }, 429, { "retry-after": "60" });
       }
 
@@ -154,7 +140,7 @@ export default {
       if (p !== "/" && !knownHook) {
         const over = countRequest(env, ctx, ip, nets, passed || (signUp && limits.unknownRequestsPerDay === 0), limits);
         if (over) {
-          counts.rate_limited! += 1;
+          countWorker(env, ctx, "rate_limited");
           const message =
             over === "unknown" && limits.unknownRequestsPerDay === 0
               ? "this peerlink server needs a newer peerlink. To update it, run in a terminal: npx -y peerlink-cli setup"
@@ -166,6 +152,17 @@ export default {
       if (req.method === "GET" && p === "/") {
         return new Response(`peerlink relay ${VERSION}\nhttps://github.com/lotfyai/peerlink\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
       }
+
+      // Near the end of the month (month.ts) the Worker answers alone, so a refused request costs no object. What closes or ends
+      // something, and /stats, always goes on.
+      const month = await levelFor(env, ctx);
+      const refuse = (what: string): Response =>
+        json({ ok: false, error: "server_limit", message: sentence(what, month) }, 503, { "retry-after": String(Math.min(86_400, Math.max(60, Math.ceil((month.until - Date.now()) / 1000)))) });
+      if (month.step >= ALL && p === "/ws") return req.headers.get("upgrade")?.toLowerCase() === "websocket" ? refuseSocket() : refuse("new connections");
+      // (Not /register/verify: that sign-up began before the step.)
+      if (month.step >= NEW_PEOPLE && p === "/register" && !passed) return refuse("new people");
+      if (month.step >= OUTSIDE && hookMatch && req.method === "POST") return refuse("webhook events");
+      if (month.step >= ALL && (p === "/send" || p.startsWith("/invite") || p.startsWith("/keys/") || (p.startsWith("/f/") && req.method === "PUT"))) return refuse("new messages");
 
       if (req.method === "POST" && p === "/register") {
         const { data } = await readJsonBody(req, 4096);
@@ -208,6 +205,7 @@ export default {
         // The mailbox learns the network as a daily hash (for contact requests) and gives the pass at the login.
         const headers = new Headers(req.headers);
         headers.set("x-relay-net", await ipHash(env, ip).catch(() => ""));
+        headers.set("x-relay-month", JSON.stringify(month));
         return mailbox(env, code).fetch(new Request(req, { headers }));
       }
 
@@ -306,8 +304,8 @@ export default {
 
       return json({ ok: false, error: "not_found", message: "no such route" }, 404);
     } catch (e) {
-      // (For the operator: an object had too much work. The next flush says it.)
-      if (parseRelayError(e).code === "busy") counts.busy! += 1;
+      // (For the operator: an object had too much work.)
+      if (parseRelayError(e).code === "busy") countWorker(env, ctx, "busy");
       return errorResponse(e);
     }
   },

@@ -11,6 +11,7 @@
 import { FILE_KINDS, FILE_KINDS_TEXT, OUTSIDE_FILE_EXTRA, fromB64, outsideFileName, randomBytes, sealOutsideFile, toB64url, ulid, type McpPlain } from "@peerlink/protocol";
 import { authOf, proofOf, sealFor, type Env, type LinkInfo, type Props } from "./door.ts";
 import { endPage, savePage, sendPage } from "./page.ts";
+import { limitText } from "./mcp.ts";
 
 export const LINK = /^\/f\/([A-Za-z0-9_-]{22})(?:\/([^/]*))?$/;
 
@@ -22,7 +23,7 @@ const mb = (n: number): string => `${Math.round(n / 1_000_000)} MB`;
 
 /** Why a link refused, in words for a person. Null: a problem of the server. */
 export function linkRefusal(e: unknown): { text: string; status: number } | null {
-  const m = /(?:^|: )(link_used|link_busy|not_found|unknown_code|file_too_big|files_limit|session_full|bucket_full|files_off): ([^]*)/.exec(e instanceof Error ? e.message : String(e));
+  const m = /(?:^|: )(link_used|link_busy|not_found|unknown_code|file_too_big|files_limit|session_full|bucket_full|files_off|server_limit): ([^]*)/.exec(e instanceof Error ? e.message : String(e));
   switch (m?.[1]) {
     case "link_used":
     case "not_found":
@@ -37,6 +38,8 @@ export function linkRefusal(e: unknown): { text: string; status: number } | null
     case "session_full":
     case "bucket_full":
       return { text: "There is no room for more files now. Try again later.", status: 429 };
+    case "server_limit":
+      return { text: limitText(e), status: 503 };
     case "files_off":
       return { text: "This peerlink server takes no files.", status: 501 };
     default:

@@ -43,8 +43,13 @@
   "vars": {
     // OPERATOR_CODE, the code (pl-XXXX-XXXX) of the person who gets the alerts and can read GET /stats, is not here: set it with
     // "wrangler secret put OPERATOR_CODE" (a var with the same name would take its place). Without it nobody hears an alert.
-    // Your Cloudflare Workers plan, "paid" or "free": only for the numbers and sentences of /stats and the alerts.
-    "PLAN": "paid",
+    // The soft stop (src/month.ts): the relay slows down in steps before the amounts of your Cloudflare plan end.
+    // "paid-included": Workers Paid, by the month. "free": Workers Free, by the UTC day. "off": never.
+    "BUDGET": "paid-included",
+    // The day on which your paid month starts (Cloudflare dashboard > Manage Account > Billing).
+    "BILLING_DAY": "25",
+    // Dollars above the plan that the relay may use before it slows down. 1 dollar is about 6.7 million more object requests.
+    "EXTRA_USD": "0",
     // "on": usernames, webhooks, invites and MCP addresses are also written in the one object of the older relay, so that
     // "wrangler rollback" loses nothing. Needed only for some weeks after the first deploy of src/shards.ts (docs/CAPACITY.md).
     "DIRECTORY_MIRROR": "on",

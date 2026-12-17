@@ -1,6 +1,8 @@
 // What the chat Worker (packages/chat) can do at the relay: a named entrypoint, reached through a service binding
 // inside Cloudflare. It has no public route. Each call names one address by its hash; nothing here lists or looks up.
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { levelFor } from "./budget.ts";
+import { FILES, OUTSIDE, sentence, type Step } from "./month.ts";
 import { again, keys as addresses } from "./shards.ts";
 import { sha256Hex, type Env } from "./util.ts";
 import type { LinkInfo } from "./file-links.ts";
@@ -49,6 +51,11 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
     return d ? d.box.mcpLook(d.hash).catch(gone) : null;
   }
 
+  /** Near the end of the month nothing new comes from a chat app; what is there already can still be read. */
+  private async monthAllows(from: Step, what: string): Promise<void> {
+    if ((await levelFor(this.env, this.ctx)).step >= from) throw new Error(`server_limit: ${sentence(what)}`);
+  }
+
   async ownerPk(id: string): Promise<string> {
     const d = await this.need(id);
     return d.box.mcpOwnerPk(d.hash);
@@ -65,6 +72,7 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
   }
 
   async send(id: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): Promise<{ id: string; repeated: boolean }> {
+    await this.monthAllows(OUTSIDE, "messages of chat apps");
     const d = await this.need(id);
     return d.box.mcpSend(d.hash, a, m);
   }
@@ -82,6 +90,7 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
   // Links for one file (file-links.ts). A link is an id of the same form; it opens nothing but its own file.
 
   async fileOpen(id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed: boolean }> {
+    await this.monthAllows(FILES, "files");
     const d = await this.need(id);
     return d.box.mcpFileOpen(d.hash, a, { ...m, link: await sha256Hex(m.link) });
   }

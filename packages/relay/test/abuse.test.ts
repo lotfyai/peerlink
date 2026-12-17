@@ -159,7 +159,7 @@ describe("relay-wide protection", () => {
 });
 
 describe("/stats", () => {
-  it("only the operator can read it; it shows counters and percent of the Free plan; alerts at 70% and 90% once each", async () => {
+  it("only the operator can read it; it shows counters, percent of the plan, and where the month is", async () => {
     const op = newClient({ signSk: OP_SIGN_SK, boxSk: OP_BOX_SK });
     expect(op.code).toBe(OP_CODE);
     await register(op);
@@ -168,26 +168,13 @@ describe("/stats", () => {
     expect((await call("/stats")).status).toBe(401);
     expect((await signedGet(other, "/stats")).status).toBe(403);
     const dir = env.DIRECTORY.getByName("stats");
-    const day = utcDayForTest();
-    await dir.addCounters(day, { worker_requests: 1000, do_requests: 500, ws_messages: 2000, rows_written: 300, probes_sent: 4, probes_failed: 1, alarms: 6 });
-    const s = (await (await signedGet(op, "/stats")).json()) as { counters: Record<string, number>; plan: string; percent_of_plan: Record<string, number>; note: string };
+    await dir.addCounters(utcDayForTest(), { worker_requests: 1000, do_requests: 500, ws_messages: 2000, rows_written: 300, probes_sent: 4, probes_failed: 1, alarms: 6 });
+    const s = (await (await signedGet(op, "/stats")).json()) as { counters: Record<string, number>; plan: string; percent_of_plan: Record<string, number>; budget: Record<string, unknown>; note: string };
     expect(s.note).toContain("Approximate");
     expect(s.counters).toMatchObject({ worker_requests: expect.any(Number), probes_sent: 4, probes_failed: 1, alarms: 6 });
-    expect(s.plan).toBe("free");
+    expect(s.plan).toBe("paid");
     expect(s.percent_of_plan.durable_object_requests).toBeGreaterThan(0);
-    const oc = await connect(op, "ops");
-    await dir.addCounters(day, { worker_requests: 70_000 });
-    const n1 = await oc.next((f) => f.t === "env");
-    const p1 = JSON.parse(fromUtf8(openSealBox(fromB64((n1.env as { ciphertext: string }).ciphertext), op.boxPk, op.boxSk))) as SystemPlain;
-    expect(p1.event).toBe("usage_alert");
-    expect(p1.text).toContain("71% of today's Workers Free plan limit");
-    await dir.addCounters(day, { worker_requests: 5_000 });
-    await new Promise((r) => setTimeout(r, 100));
-    expect(oc.frames.filter((f) => f.t === "env")).toHaveLength(0);
-    await dir.addCounters(day, { worker_requests: 15_000 });
-    const n2 = await oc.next((f) => f.t === "env");
-    expect((JSON.parse(fromUtf8(openSealBox(fromB64((n2.env as { ciphertext: string }).ciphertext), op.boxPk, op.boxSk))) as SystemPlain).data).toMatchObject({ level: 90 });
-    oc.close();
+    expect(s.budget).toMatchObject({ step: 0, per: "month", usd: 0 });
     // OPERATOR_CODE names a code that never signed up: nobody is told, and the Directory learns it (it writes a log line).
     expect(await env.MAILBOX.getByName(newClient().code).operatorNotice("usage_alert", "x", {})).toBe(false);
   });
@@ -196,7 +183,6 @@ describe("/stats", () => {
     const day = { worker_requests: 100_000, do_requests: 100_000, rows_written: 100_000 };
     expect(percentages(day, "free")).toEqual({ worker_requests: 100, durable_object_requests: 100, rows_written: 100 });
     expect(percentages(day, "paid")).toEqual({ worker_requests: 30, durable_object_requests: 300, rows_written: 6 });
-    expect(usageText("paid", 300, "durable object requests")).not.toContain("00:00");
-    expect(usageText("free", 90, "rows written")).toContain("requests fail until 00:00 UTC");
+    expect(usageText(500, "durable object requests")).not.toContain("00:00");
   });
 });

@@ -1,8 +1,9 @@
 // Requests per network and day, counted before any mailbox opens. Each isolate counts in memory and tells the Directory a
 // sum now and then (about 50 times before a limit is reached), so a normal request costs nothing extra. One address goes to
 // one Cloudflare location with few isolates: a flood meets its limit there, a little late at worst.
-import type { Limits } from "@peerlink/protocol";
-import { nets as networks } from "./shards.ts";
+import { CLOSE, type Limits } from "@peerlink/protocol";
+import { closeReason, learn, levelNow, modeOf, stepNow, type Level } from "./month.ts";
+import { nets as networks, stats } from "./shards.ts";
 import { ipHash, netFactor, utcDay, type Env } from "./util.ts";
 
 interface Count {
@@ -56,4 +57,65 @@ export function countRequest(env: Env, ctx: ExecutionContext, ip: string, nets: 
       })().catch(() => {}),
     );
   return over;
+}
+
+// ---------------------------------------------------------------- the Worker's own counts, and where the month is
+
+/**
+ * A sample, as in the mailboxes: 1 of `every` goes to the counters, with that weight. (A sum in memory would be lost with the
+ * isolate, or cost one call for each request of a quiet one.) The answer says where the month is.
+ */
+export function countWorker(env: Env, ctx: ExecutionContext, kind: "worker_requests" | "rejected_early" | "rate_limited" | "busy"): void {
+  if (env.STATS === "off") return;
+  const every = Math.max(1, Number(env.STATS_EVERY) || (modeOf(env) === "free" ? 20 : 500)) / (kind === "busy" ? 50 : 1);
+  if (Math.random() * every >= 1) return;
+  ctx.waitUntil(
+    Promise.resolve(stats(env).addCounters(utcDay(), { [kind]: every, do_requests: 1 }))
+      .then(learn)
+      .catch(() => {}),
+  );
+}
+
+/** One answer for all isolates of a Cloudflare location (the Cache API does nothing on a *.workers.dev address). */
+export const LEVEL_URL = "https://month.peerlink.invalid/level";
+let asking: Promise<void> | null = null;
+
+/**
+ * Where the month is. From memory; an old answer is used once more while a new one is asked. It fails open: when the counters do
+ * not answer, everything goes on.
+ */
+export async function levelFor(env: Env, ctx: ExecutionContext): Promise<Level> {
+  if (modeOf(env) === "off") return { ...levelNow(), step: 0 };
+  const old = levelNow();
+  if (Date.now() < old.fresh) return old;
+  asking ??= ask(env).finally(() => (asking = null));
+  if (old.fresh && Date.now() < old.until) ctx.waitUntil(asking);
+  else await asking;
+  return Date.now() < levelNow().until ? levelNow() : { ...levelNow(), step: 0 };
+}
+
+async function ask(env: Env): Promise<void> {
+  const cache = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
+  try {
+    const hit = (await (await cache?.match(LEVEL_URL))?.json()) as Level | undefined;
+    if (hit && Date.now() < hit.fresh) return learn(hit);
+  } catch {
+    /* ask the counters */
+  }
+  try {
+    const l = (await stats(env).level()) as Level;
+    learn(l);
+    await cache?.put(LEVEL_URL, Response.json(l, { headers: { "cache-control": `max-age=${Math.max(1, Math.floor((l.fresh - Date.now()) / 1000))}` } }));
+  } catch {
+    // (Not for each request again: once a minute.)
+    learn({ ...levelNow(), step: stepNow(), until: Math.max(levelNow().until, Date.now() + 60_000), fresh: Date.now() + 60_000 });
+  }
+}
+
+/** A connection that the Worker answers alone, so it costs no object: the helper gets the reason as the close of a WebSocket. */
+export function refuseSocket(): Response {
+  const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+  server.accept();
+  server.close(CLOSE.RATE_LIMITED, closeReason());
+  return new Response(null, { status: 101, webSocket: client });
 }

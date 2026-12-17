@@ -17,7 +17,13 @@ export interface Env {
   DIRECTORY_MIRROR?: string;
   /** Another word than before: every object of the Directory takes its rows from "global" again (after a way back, docs/CAPACITY.md). */
   DIRECTORY_EPOCH?: string;
-  /** The Cloudflare plan of this relay: "paid", or "free" (also when it is missing). For /stats and the alerts only. */
+  /** The soft stop (month.ts): "paid-included", "free" (also when it is missing) or "off". */
+  BUDGET?: string;
+  /** The day on which the paid month starts. Default: 1. */
+  BILLING_DAY?: string;
+  /** Dollars above the paid plan that the relay may use before it slows down. Default: 0. */
+  EXTRA_USD?: string;
+  /** From before BUDGET: "paid" or "free". */
   PLAN?: string;
   RL_IP?: RateLimit;
   /** The same per IPv6 /56 and /48 (optional). */
@@ -112,6 +118,7 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     bad_range: 416,
     not_configured: 503,
     busy: 503,
+    server_limit: 503,
     // Usernames
     name_unavailable: 409,
     name_final: 409,
@@ -150,7 +157,7 @@ export function json(data: unknown, status = 200, headers: Record<string, string
 
 export function errorResponse(e: unknown): Response {
   const { status, code, message } = parseRelayError(e);
-  if (status === 500 || (status === 503 && code !== "busy")) console.error("relay error", e instanceof Error ? e.stack : e);
+  if (status === 500 || (status === 503 && code !== "busy" && code !== "server_limit")) console.error("relay error", e instanceof Error ? e.stack : e);
   return json({ ok: false, error: code, message }, status, code === "busy" ? { "retry-after": String(2 + Math.floor(Math.random() * 8)) } : {});
 }
 

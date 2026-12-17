@@ -60,6 +60,7 @@ import {
 import { actionsFields, actionsRule, checkActionsToken, type ActionsClaims, type ActionsRule } from "./oidc.ts";
 import { FileLinks, type LinkInfo } from "./file-links.ts";
 import { McpDoor, type AppAuth, type DoorInfo, type ReadResult } from "./mcp-door.ts";
+import { ALL, FILES, LESS_FOR_ONE, STRANGERS, learn, levelNow, modeOf, sentence, stepNow, type Level, type Step } from "./month.ts";
 import type { HookPlain } from "@peerlink/protocol";
 
 export interface Attachment {
@@ -320,7 +321,7 @@ export class MailboxBase extends DurableObject<Env> {
   protected count(kind: string, n: number, weight?: number): void {
     // (A made-up code counts nothing: a flood of them would reach the shared object.)
     if (!this.open || this.env.STATS === "off") return;
-    const every = weight ?? Math.max(1, Number(this.env.STATS_EVERY) || (this.env.PLAN === "paid" ? 500 : 20));
+    const every = weight ?? Math.max(1, Number(this.env.STATS_EVERY) || (modeOf(this.env) === "free" ? 20 : 500));
     if (Math.random() * every >= 1) return;
     this.sample[kind] = (this.sample[kind] ?? 0) + n * every;
     if (this.sampleGoes) return;
@@ -328,7 +329,7 @@ export class MailboxBase extends DurableObject<Env> {
     this.soon(() => {
       const deltas = { ...this.sample, do_requests: (this.sample.do_requests ?? 0) + 1 };
       [this.sample, this.sampleGoes] = [{}, false];
-      this.ctx.waitUntil(Promise.resolve(stats(this.env).addCounters(utcDay(), deltas)).catch(() => {}));
+      this.ctx.waitUntil(Promise.resolve(stats(this.env).addCounters(utcDay(), deltas)).then(learn).catch(() => {}));
     });
   }
   private sample: Record<string, number> = {};
@@ -353,10 +354,22 @@ export class MailboxBase extends DurableObject<Env> {
   /** Count `n` for today. An error with one sentence when the day is used up (then nothing is counted). */
   protected spend(kind: DayKind, n: number, max: number): void {
     const day = this.today();
+    // Near the end of the month (month.ts) one person gets a quarter, so that it is enough for everybody. (Coming in stays possible.)
+    if (n > 0 && kind !== "logins" && stepNow() >= LESS_FOR_ONE) max = Math.ceil(max / 4);
     const used = day.n[kind] ?? 0;
     if (used + n > max) throw new RelayError(429, "rate_limited", `you reached the most ${DAY_WORDS[kind]} for today (${max.toLocaleString("en-US")}). It starts again at 00:00 UTC`);
     day.n[kind] = Math.max(0, used + n);
     this.dayChanged();
+  }
+
+  /**
+   * Stops what does not go any more at this point of the month. This isolate hears the step with each login and with each report
+   * of its counts; one that heard nothing for hours asks at 1 of 50 of these moments.
+   */
+  private async month(from: Step, what: string): Promise<void> {
+    if (modeOf(this.env) === "off") return;
+    if (Date.now() >= levelNow().fresh && Math.random() < 0.02) learn(await Promise.resolve(stats(this.env).level()).catch(() => null));
+    if (stepNow() >= from) throw new RelayError(503, "server_limit", sentence(what));
   }
 
   private today(): NonNullable<MailboxBase["day"]> {
@@ -453,7 +466,7 @@ export class MailboxBase extends DurableObject<Env> {
     if (known) return known;
     const hash = await keysHash({ sign_pk, box_pk });
     if (!(await again(async () => codes(this.env, code).keysFit(code, hash)))) throw new RelayError(409, "conflict", "this code belonged to other keys on this server, and nobody else can get it. Make new keys");
-    const r = await networks(this.env, nets).allowNewCode(nets, work);
+    const r = await networks(this.env, nets).allowNewCode(nets, work, stepNow() >= STRANGERS);
     if (r === "limit") throw new RelayError(429, "rate_limited", `max ${this.limits.newCodesPerIpDay} new codes per network per day`);
     if (r === "work") throw new RelayError(401, "unauthorized", "unknown or expired challenge: many people of this network sign up now, so the work is larger");
     // (The same sign-up can run two times at the same moment.)
@@ -474,6 +487,7 @@ export class MailboxBase extends DurableObject<Env> {
 
   override async fetch(req: Request): Promise<Response> {
     this.req();
+    learn(JSON.parse(req.headers.get("x-relay-month") ?? "null") as Level | null);
     const url = new URL(req.url);
     if (url.pathname !== "/ws") return new Response("not found", { status: 404 });
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected websocket", { status: 426 });
@@ -603,6 +617,16 @@ export class MailboxBase extends DurableObject<Env> {
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     this.req("ws_messages");
+    const t = Date.now();
+    try {
+      await this.onMessage(ws, message);
+    } finally {
+      // (The clock of a Worker stands still while it computes, so 2 ms for that.)
+      this.count("do_ms", Date.now() - t + 2);
+    }
+  }
+
+  private async onMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return ws.close(CLOSE.PROTOCOL, "text frames only");
     // Hard cap per frame. Envelopes over the limit get a "too_large" reply instead.
     if (message.length > Math.max(this.limits.maxEnvelopeBytes * 4, 256 * 1024)) return ws.close(CLOSE.PROTOCOL, "frame too large");
@@ -990,6 +1014,7 @@ export class MailboxBase extends DurableObject<Env> {
 
   /** Sender: reserve room at the recipient and in the bucket, start a multipart upload, return an upload token. */
   private async filePutStart(args: Record<string, unknown>, att: Attachment | null): Promise<unknown> {
+    await this.month(FILES, "new files");
     const me = this.requireKeys();
     const bucket = this.bucket();
     // A file for the person of a chat app ("mcp:<app>"), from one session: no other mailbox is asked.
@@ -1140,6 +1165,7 @@ export class MailboxBase extends DurableObject<Env> {
   // the helper takes it like a file of a contact. Nothing is reserved before the sender proved who it is.
 
   private async outsideReserve(from: string, session: string, size: number, id: string): Promise<string> {
+    await this.month(FILES, "new files");
     this.bucket();
     if (size > this.limits.maxFileBytes + OUTSIDE_FILE_EXTRA) throw new RelayError(413, "file_too_big", `a file can be at most ${Math.round(this.limits.maxFileBytes / 1_000_000)} MB`);
     await this.dropUnfinished();
@@ -1650,7 +1676,7 @@ export class MailboxBase extends DurableObject<Env> {
     const minute = Math.floor(now / 60_000);
     if (this.hookTotal.minute !== minute) this.hookTotal = { minute, n: 0 };
     const today = this.today().n.hooks ?? 0;
-    if (this.hookTotal.n >= this.limits.hookEventsPerMinuteTotal || today >= this.limits.hookEventsPerDay) {
+    if (this.hookTotal.n >= this.limits.hookEventsPerMinuteTotal || today >= this.limits.hookEventsPerDay / (stepNow() >= LESS_FOR_ONE ? 4 : 1)) {
       return { status: 429, body: { ok: false, error: "rate_limited" } };
     }
     const queued = this.queuedCount();
@@ -1990,6 +2016,7 @@ export class MailboxBase extends DurableObject<Env> {
     }
     if (env.kind !== "peer" && env.kind !== "receipt") throw new RelayError(400, "bad_request", "clients send only peer and receipt envelopes");
     if (env.from !== me.code) throw new RelayError(403, "forbidden", "from must be your own code");
+    await this.month(ALL, "new messages");
     if (env.kind === "receipt") return this.sendReceipt(env);
     if (envelopeBytes(env) > this.limits.maxEnvelopeBytes) throw new RelayError(413, "too_large", `envelope over ${this.limits.maxEnvelopeBytes} bytes`);
 
@@ -2321,6 +2348,7 @@ export class MailboxBase extends DurableObject<Env> {
    * nobody can close this way for honest people. `drop`: the sender is blocked; the answers stay the same, and nothing waits.
    */
   private async storeRequest(env: Envelope, opts: DeliverOpts, drop = false): Promise<DeliverResult> {
+    await this.month(STRANGERS, "messages to people who did not accept you yet");
     const now = Date.now();
     const row = this.sql.exec<{ ts: number }>("SELECT ts FROM strangers WHERE code = ?", env.from).toArray()[0];
     // (ts 0: blocked before the first message, or again after its request ended.)
@@ -2405,6 +2433,11 @@ export class MailboxBase extends DurableObject<Env> {
   // ---------------------------------------------------------------- expiry and alarms
 
   protected purgeExpired(): void {
+    // While nobody can connect, nothing that waits ends; after that, people have 2 days to open their sessions.
+    if (stepNow() >= ALL) this.setMeta("paused", String(levelNow().until + 2 * DAY_MS));
+    const paused = Number(this.getMeta("paused") ?? 0);
+    if (Date.now() < paused) return;
+    if (paused) this.sql.exec("DELETE FROM meta WHERE k = 'paused'");
     const cutoff = Date.now() - this.limits.envelopeTtlMs;
     this.onExpire(cutoff);
     this.sql.exec("DELETE FROM envelopes WHERE ts < ?", cutoff);
@@ -2433,7 +2466,8 @@ export class MailboxBase extends DurableObject<Env> {
     const fileExpiry = fileT === null ? null : fileT + 1000;
     const codeT = this.desk.nextEnd();
     const linkT = this.links.nextEnd();
-    const all = [envExpiry, fileExpiry, linkT === null ? null : linkT + 1000, codeT === null ? null : codeT + 1000, this.nextExtraDeadline()].filter((t): t is number => t !== null);
+    const paused = Number(this.getMeta("paused") ?? 0);
+    const all = [envExpiry === null ? null : Math.max(envExpiry, paused + 1000), fileExpiry, linkT === null ? null : linkT + 1000, codeT === null ? null : codeT + 1000, this.nextExtraDeadline()].filter((t): t is number => t !== null);
     return all.length ? Math.min(...all) : null;
   }
 
@@ -2465,6 +2499,8 @@ export class MailboxBase extends DurableObject<Env> {
     if (!this.open) return;
     this.alarmAt = null;
     this.countAlarm();
+    // (Alarms are few: something waited. Before it ends, ask if people could come at all.)
+    if (modeOf(this.env) !== "off" && Date.now() >= levelNow().fresh) learn(await Promise.resolve(stats(this.env).level()).catch(() => null));
     this.purgeExpired();
     await this.expireFiles();
     await this.onAlarm();
