@@ -56,6 +56,23 @@ afterAll(async () => {
 });
 
 describe("the peerlink form in a session where peerlink is on", () => {
+  it("every command of the help runs after the word peerlink, with no model; a sentence about peerlink goes to the model", async () => {
+    await hook("Stop");
+    const say = async (prompt: string) => {
+      const r = reason(await hook("UserPromptSubmit", { prompt }));
+      if (r === null) await hook("Stop");
+      return r;
+    };
+    expect(await say("peerlink verify nobody")).toMatch(/^Nobody is not a contact yet/);
+    expect(await say("peerlink rename my app")).toContain("cannot be shared");
+    expect(await say("peerlink webhook list")).toContain("You have no webhooks");
+    expect(await say("peerlink requests")).not.toBeNull();
+    expect(await say("peerlink whoami")).toContain("works only in a terminal");
+    expect(await say("peerlink reply: yes, all green")).toContain("no message to answer");
+    expect(await say("peerlink remove the plugin from this project")).toBeNull();
+    expect(await say("peerlink share is broken, please find out why it does not work")).toBeNull();
+  });
+
   it("peerlink invite <name> and peerlink add <name> make an invite link at once; peerlink yes is not a command", async () => {
     await hook("Stop"); // the fast path runs only between turns
     const inv = reason(await hook("UserPromptSubmit", { prompt: "peerlink invite omar" }));

@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { channelTags, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { PREFIXED_COMMAND, channelTags, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 
 /**
  * Stop the prompt with peerlink's answer. `done` (Claude Code): the input box is empty after it. Else the prompt is
@@ -94,7 +94,7 @@ async function main() {
       // The user stopped the last turn with Esc (no Stop hook comes then) and types: that turn is over.
       if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
       const said = typeof input.prompt === "string" ? input.prompt.trim().replace(/^\/(?=peerlink\s)/i, "") : "";
-      const prefixed = /^peerlink\s+(?=(?:invite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|level|yes|no)\b)/i;
+      const prefixed = /^peerlink\s+(?=(?:invite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|level|yes|no|verify|rename|remove|requests|webhooks?|connect|whoami|uninstall|setup|backup|restore|version)\b)/i;
       const typedPeerlink = prefixed.test(said);
       const fastArgs = typedPeerlink ? said.replace(prefixed, "").replace(/^add(?=\s+\S+$)/i, "invite") : said;
       // A pasted message or task (Claude Code wraps a paste; after "peerlink message" line breaks are the
@@ -103,7 +103,7 @@ async function main() {
       // Codex: only the peerlink form (the one the user learns) and a plain yes or no (the helper takes it
       // only for its own open question), and never without a screen (codex exec).
       const codexOk = !isCodexHook() || (/^(?:peerlink\s|(?:yes|no)$)/i.test(said) && !codexWithoutScreen());
-      if (codexOk && helper && fastArgs && FAST.test(fastArgs) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
+      if (codexOk && helper && fastArgs && (FAST.test(fastArgs) || (typedPeerlink && PREFIXED_COMMAND.test(fastArgs))) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;
         try {

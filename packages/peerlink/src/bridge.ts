@@ -355,9 +355,11 @@ export class HookBridge {
   }
 
   /** Codex: the conversation this helper serves. */
-  async setThread(thread: string): Promise<void> {
-    if (!this.file || this.reg.thread === thread) return;
-    this.reg = { ...this.reg, thread };
+  async setThread(thread: string | null): Promise<void> {
+    if (!this.file || (this.reg.thread ?? null) === thread) return;
+    this.reg = { ...this.reg };
+    if (thread === null) delete this.reg.thread;
+    else this.reg.thread = thread;
     await writeFileAtomic(this.file, JSON.stringify(this.reg)).catch(() => {});
   }
 
@@ -442,7 +444,7 @@ export function localQueueFile(endpoint: string): string {
 }
 
 /** The newest live helper (not this process) that serves `session`, or null when that session is not open. */
-export async function findHelperFor(session: string): Promise<Registry | null> {
+export async function findHelperFor(session: string, fits: (r: Registry) => boolean = () => true): Promise<Registry | null> {
   let best: Registry | null = null;
   for (const f of await fs.readdir(runDir()).catch(() => [] as string[])) {
     const m = /^h-(\d+)\.json$/.exec(f);
@@ -456,9 +458,20 @@ export async function findHelperFor(session: string): Promise<Registry | null> {
       continue;
     }
     if (r?.session !== session || (r.space !== undefined && r.space !== pidSpace()) || r.pid !== pid || typeof r.sock !== "string") continue;
+    if (!fits(r)) continue;
     if (!best || (r.started_at ?? 0) > (best.started_at ?? 0)) best = r;
   }
   return best;
+}
+
+/** The other live helpers of `session` that fit. */
+export async function helpersFor(session: string, fits: (r: Registry) => boolean): Promise<Registry[]> {
+  const out: Registry[] = [];
+  await findHelperFor(session, (r) => {
+    if (fits(r)) out.push(r);
+    return false;
+  });
+  return out;
 }
 
 /** Write one JSON line to a helper's socket and read its one-line answer. null: no answer in `ms`, or no connection. */

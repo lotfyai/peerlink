@@ -29,3 +29,5 @@ export function codexFit(r: { thread?: unknown; cwd?: unknown }, thread: string 
 export function withoutScreen(args: string, agent: "claude" | "codex"): boolean;
 /** The process id space of this computer or container. */
 export function pidSpace(): string;
+/** Commands that run with no model after the word peerlink. */
+export const PREFIXED_COMMAND: RegExp;

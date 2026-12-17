@@ -1,5 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
-import { processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PREFIXED_COMMAND, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
@@ -13,7 +13,7 @@ function sourceOfMeta(meta: Record<string, string>): Source {
   if (meta.kind === "peer" && meta.from_code) return { kind: "peer", code: meta.from_code };
   return { kind: "unknown" };
 }
-import { HookBridge, askHelper, findHelperFor, runDir, type HookSignal } from "./bridge.ts";
+import { HookBridge, askHelper, findHelperFor, helpersFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
@@ -27,7 +27,7 @@ import os from "node:os";
 import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } from "./setup.ts";
 import { codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
-import { REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile } from "./store.ts";
+import { REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { endpointById, isEndpointId } from "./endpoints.ts";
 
 /** The outgoing record's fields from a send: its group, and whether it is a task or a task's result. */
@@ -183,6 +183,11 @@ export class SessionApp extends PeerApp {
   noteCodexThread(thread: unknown, sure: boolean): void {
     if (this.agentNow !== "codex" || typeof thread !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(thread)) return;
     if (this.codexThreadSure && !sure) return;
+    // Codex said it: another window's helper that only guessed this conversation gives it back.
+    if (sure && !this.codexThreadSure)
+      void helpersFor(this.session, (r) => r.thread === thread)
+        .then((list) => Promise.all(list.map((r) => askHelper(r.sock, { event: "ReleaseThread", thread }, 2000))))
+        .catch((e) => this.log(`conversation not released: ${(e as Error).message}`));
     this.codexThreadSure ||= sure;
     if (thread === this.codexThread) return;
     this.codexThread = thread;
@@ -950,10 +955,34 @@ export class SessionApp extends PeerApp {
       this.pendingStart.set(id, who);
       if (this.status === "busy" || this.status === "waiting_permission") this.sendReceipt(id, who, "queued");
       // Codex: a session that has had no prompt yet has no thread to wake (rule 2): it waits.
-      else if ((await this.agentKind) === "codex" && !this.codexThread) this.sendReceipt(id, who, "waiting_open");
+      else if ((await this.agentKind) === "codex" && !this.codexThread) {
+        if (await this.giveToReadyWindow(id)) return;
+        this.sendReceipt(id, who, "waiting_open");
+      }
     }
     if (this.accessPaused || !(await this.canAnnounce())) return;
     await this.showLine(id, meta, content);
+  }
+
+  /**
+   * Codex, one project in two windows: this one had no prompt yet, so it can show nothing. The message goes to a
+   * window of the same session that is ready.
+   */
+  private async giveToReadyWindow(id: string): Promise<boolean> {
+    const other = await findHelperFor(this.session, (r) => typeof r.thread === "string");
+    if (!other) return false;
+    await updateState((s) => {
+      for (const h of s.held ?? []) if (h.id === id) h.by = other.pid;
+    });
+    const r = await askHelper(other.sock, { event: "TakeHeld" }, 3000);
+    if (r?.ok === true) {
+      this.pendingStart.delete(id);
+      return true;
+    }
+    await updateState((s) => {
+      for (const h of s.held ?? []) if (h.id === id) h.by = process.pid;
+    });
+    return false;
   }
 
   /** The line of one kept message. Codex did not take it: tried again after 15 s, 1 min and 4 min, then the person is told. */
@@ -996,7 +1025,12 @@ export class SessionApp extends PeerApp {
       }
       return;
     }
-    const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && (!onlyTasks || h.meta.task === "true"));
+    // Taken in one step: of two windows (or two helpers) of this session, exactly one shows a message.
+    let waiting: Held[] = [];
+    await updateState((s) => {
+      waiting = (s.held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && (!onlyTasks || h.meta.task === "true"));
+      for (const h of waiting) h.by = process.pid;
+    });
     for (const h of waiting) {
       if (h.meta.task === "true" && (await this.heldTask(h))) continue;
       if (h.meta.kind === "system") {
@@ -1414,6 +1448,8 @@ export class SessionApp extends PeerApp {
     else if ((m = /^get\s+(.{1,120})$/i.exec(a)) && (await this.waitingFile(m[1]!.replace(/^the\s+file\s+/i, "")))) args = a;
     // "level auto", "level ask for sara" (a less strict level asks first).
     else if ((m = /^level\s+(?:ask|trusted|auto)(?:\s+for\s+(\S{1,40}))?$/i.exec(a)) && (!m[1] || (await contact(m[1])))) args = a;
+    // After the word peerlink, every command of the help runs here: nothing is left for the model to guess.
+    if (!args && opts.prefixed && !a.includes("\n") && a.split(/\s+/).length <= 8 && PREFIXED_COMMAND.test(a)) args = a;
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
     const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(peerlink (status|help)|tasks)$/i.test(a);
@@ -1488,6 +1524,18 @@ export class SessionApp extends PeerApp {
       const text = (s as { text?: unknown }).text;
       if (typeof text !== "string" || !text.trim()) return { ok: false };
       this.userNotice(text.replace(/[\u0000-\u001f\u007f<>]/g, " ").trim().slice(0, 120));
+      return { ok: true };
+    }
+    if ((s.event as string) === "ReleaseThread") {
+      if (!this.codexThreadSure && this.codexThread && (s as { thread?: unknown }).thread === this.codexThread) {
+        this.codexThread = null;
+        void this.bridge?.setThread(null);
+      }
+      return { ok: true };
+    }
+    // Another window of this project got a message that it cannot show yet: it waits for this one now.
+    if ((s.event as string) === "TakeHeld") {
+      void this.announceHeld().catch((e) => this.log(`message not taken over: ${(e as Error).message}`));
       return { ok: true };
     }
     const firstHook = !this.hookSeen;
@@ -2026,6 +2074,23 @@ export class SessionApp extends PeerApp {
 
   /** Receipts that came before the message's own record was saved (a very fast recipient). */
   private earlyReceipts = new Map<string, Array<{ state: ReceiptState; at: number; why?: DropReason }>>();
+
+  /** The first receipt says if the session took the message; it comes in a fraction of a second, or we go on. */
+  protected override async firstReceipt(id: string): Promise<TimelineState | null> {
+    let got: TimelineState | null = null;
+    for (let i = 0; i < 16; i++) {
+      const o = ((await loadState()).outgoing ?? []).find((x) => x.id === id);
+      const last = o?.timeline?.at(-1)?.state;
+      if (last && last !== "sent") {
+        // "delivered" comes first; what the session can do with it follows at once.
+        if (last !== "delivered" || got) return last;
+        got = last;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return got;
+  }
 
   protected override receiptBeforeRecord(code: string, forId: string, state: ReceiptState, at: number, why?: DropReason): void {
     const k = `${code}|${forId}`;

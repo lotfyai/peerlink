@@ -156,6 +156,12 @@ function alive(pid) {
   }
 }
 
+/**
+ * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
+ * of two words). Not "read" (the agent must see the text), and not a sentence such as "remove the plugin".
+ */
+export const PREFIXED_COMMAND = /^(?:verify|rename|remove(?!\s+(?:the|this|it|from)\b)|requests|webhooks?|level|connect|invite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|doctor|whoami|uninstall|setup|backup|restore|version)\b/i;
+
 /** The process id space: a container that shares ~/.peerlink with this computer has its own ids, with other meanings. */
 export function pidSpace() {
   let ns = "";
@@ -204,6 +210,8 @@ export function findHelpers(sessionId) {
   mine = mine.filter((x) => x.fit === fit);
   mine.sort((a, b) => Number(b.exact) - Number(a.exact) || a.depth - b.depth || (b.r.started_at ?? 0) - (a.r.started_at ?? 0));
   const best = mine[0].r;
+  // Codex, and no helper knows this conversation yet: one takes it, and the others stay free for the other windows.
+  if (isCodexHook() && fit < 3) return [best];
   return mine.map((x) => x.r).filter((r) => r === best || (typeof r.session === "string" && r.session === best.session)).slice(0, 3);
 }
 

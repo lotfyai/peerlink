@@ -207,7 +207,8 @@ const later = (app: SessionApp, who: string): string => (app.noticeWaits ? `\npe
  * name is similar (Sara and Sarah). Words from the agent can hold its own spelling: then peerlink asks.
  */
 export async function runCommand(app: SessionApp, input: string, typed = false): Promise<Record<string, unknown>> {
-  const args = input.trim();
+  // "reply: yes" (the newest message, no name): the colon is no part of the word.
+  const args = input.trim().replace(/^reply:/i, "reply :");
   const words = args.split(/\s+/).filter(Boolean);
   if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) return { say: COMMAND_HELP };
   let first = words[0]!.toLowerCase();

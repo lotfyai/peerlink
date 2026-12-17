@@ -3713,6 +3713,11 @@ export class PeerApp {
       });
     }
     this.afterSent(t, env, r, info);
+    const first = r.status === "delivered" ? await this.firstReceipt(r.id) : null;
+    if (first === "waiting_open")
+      return { ...this.describeSend(t, r, auto, extra.task ? "task" : "message"), say: `Sent. ${t.name}'s Codex window is open, but Codex shows nothing in it before the first prompt there. It shows then.` };
+    if (first === "refused")
+      return { status: "not_shared", to: label(t), msg_id: r.id, say: `${t.name} did not get it: that session is not shared with you any more. To ask for it, type: peerlink ask ${shortName(t)} for access` };
     return this.describeSend(t, r, auto, extra.task ? "task" : "message");
   }
 
@@ -3721,6 +3726,11 @@ export class PeerApp {
 
   /** Extension point (timeline): the relay refused this message (`note`: why), or gave no answer (`unsure`). */
   protected afterRefused(_t: { code: string; name: string; relay: string }, _env: Envelope, _note: string, _info: SentInfo = {}, _unsure = false): void {}
+
+  /** Extension point (receipts): what the other helper said about this message in the first moment, or null. */
+  protected async firstReceipt(_id: string): Promise<TimelineState | null> {
+    return null;
+  }
 
   protected describeSend(t: { name: string; code: string; contact: Contact | null }, r: SendResult, auto: string | null, kind: SendKind = "message"): Record<string, unknown> {
     const who = label(t);
@@ -3879,7 +3889,7 @@ export class PeerApp {
       if (x) x.blocked = true;
     });
     await this.atServer(code, "block");
-    await this.forgetAccess(code);
+    await this.forgetAccess(code, true);
     // Their own approval level, CI permission and tasks end with the block: an unblock starts from the general level.
     updateApproval((a) => {
       delete a.contacts[code];
@@ -3956,10 +3966,11 @@ export class PeerApp {
   }
 
   /** A blocked or removed contact reaches nothing: no share, no waiting message, no access request. */
-  private async forgetAccess(code: string): Promise<void> {
+  private async forgetAccess(code: string, blockOnly = false): Promise<void> {
     await unshareEverywhere(code);
     await updateState((s) => {
-      s.reachable = (s.reachable ?? []).filter((x) => x.code !== code);
+      // (What they share with me stays known after a block: an unblock brings it back.)
+      if (!blockOnly) s.reachable = (s.reachable ?? []).filter((x) => x.code !== code);
       s.requests_in = (s.requests_in ?? []).filter((x) => x.from !== code);
       s.held = (s.held ?? []).filter((x) => x.key !== code);
       s.control_out = (s.control_out ?? []).filter((x) => x.code !== code);

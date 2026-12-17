@@ -188,7 +188,9 @@ export function createServer(getApp: () => SessionApp): McpServer {
     { name: SERVER_NAME, version: VERSION },
     {
       capabilities: {
-        experimental: { "claude/channel": {} },
+        // Codex keeps a server's tool list for 30 minutes and then starts the server only at a tool call. peerlink
+        // must run from the start of every window: without it no message can arrive.
+        experimental: { "claude/channel": {}, "codex/tool-catalog-cache": { cacheable: false } },
         tools: {},
       },
       instructions: instructionsFor(process.env.PEERLINK_AGENT),

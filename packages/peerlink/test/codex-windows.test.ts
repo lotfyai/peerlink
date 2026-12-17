@@ -12,6 +12,7 @@ import { codexThreadOf } from "../src/server.ts";
 
 const hooksDir = fileURLToPath(new URL("../../../plugin/hooks/", import.meta.url));
 let relay: LocalRelay;
+const env: Record<string, string> = { PEERLINK_AGENT: "codex", PEERLINK_DELIVERY: "" };
 let home = "";
 let web: Peer;
 let api: Peer;
@@ -46,7 +47,9 @@ beforeAll(async () => {
   apiDir = path.join(home, "p", "api");
   await fs.mkdir(path.join(webDir, "src"), { recursive: true });
   await fs.mkdir(apiDir, { recursive: true });
-  const env = { PEERLINK_AGENT: "codex", PEERLINK_DELIVERY: "" };
+  // A stand-in for "codex queue --thread <id> --message <line>": writes what it got.
+  await fs.writeFile(path.join(home, "codex"), `#!/bin/sh\necho "$@" >> "${path.join(home, "queue.log")}"\n`, { mode: 0o755 });
+  Object.assign(env, { PEERLINK_CODEX_BIN: path.join(home, "codex") });
   web = await startPeer(home, "web", env, { cwd: webDir });
   api = await startPeer(home, "api", env, { cwd: apiDir });
 }, 60_000);
@@ -58,6 +61,10 @@ afterAll(async () => {
 });
 
 describe("two Codex windows in two projects", () => {
+  it("the helper tells Codex not to store its tool list: else Codex starts it only at a tool call, and no message can arrive", () => {
+    expect(web.client.getServerCapabilities()?.experimental?.["codex/tool-catalog-cache"]).toEqual({ cacheable: false });
+  });
+
   it("a typed command runs in its own project, also in the window that opened first", async () => {
     expect((await prompt("T-web", webDir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
     expect((await prompt("T-api", apiDir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
@@ -87,6 +94,50 @@ describe("two Codex windows in two projects", () => {
     await hook("signal.mjs", ["Stop"], { session_id: "T-web2", cwd: webDir, hook_event_name: "Stop" });
     expect((await prompt("T-web2", webDir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
   });
+
+  it("a second window of the project had no prompt yet: the message goes to the window that can show it", async () => {
+    const other = await newHome("cxw-sara");
+    const code = initIdentity(other, relay.url, "Sara");
+    const sara = await startPeer(other, "laptop");
+    const second = await startPeer(home, "web", env, { cwd: webDir });
+    try {
+      await web.call("save_contact", { name: "Sara", code });
+      await sara.call("save_contact", { name: "Ali", code: (await web.call("my_code")).data.code });
+      const r = await sara.send("Ali", "hello web", { session: "web" });
+      expect(r.data.say).toMatch(/^Sent\. Ali's session got it/);
+      const log = () => fs.readFile(path.join(home, "queue.log"), "utf8").catch(() => "");
+      for (let i = 0; i < 60 && !(await log()).includes("hello web"); i++) await new Promise((x) => setTimeout(x, 50));
+      expect((await log()).match(/queue --thread (\S+) --message .*hello web/)?.[1]).toBe("T-web2");
+      expect((await log()).match(/hello web/g)).toHaveLength(1);
+    } finally {
+      await second.close();
+      await sara.close();
+      await fs.rm(other, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("two new windows of one project: each gets its own helper, and a wrong first guess is given back", async () => {
+    const dir = path.join(home, "p", "shop");
+    await fs.mkdir(dir);
+    const one = await startPeer(home, "shop", env, { cwd: dir });
+    const two = await startPeer(home, "shop", env, { cwd: dir });
+    try {
+      // The first prompt comes from the OLDER window: the guess (the newest helper) is wrong.
+      expect((await prompt("T-one", dir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
+      expect(await threadOf(two, "T-one")).toBe("T-one");
+      expect((await reg(one)).thread).toBeUndefined();
+      // Its own tool call tells the truth.
+      await one.client.callTool({ name: "my_code", arguments: {}, _meta: { threadId: "T-one" } });
+      expect(await threadOf(one, "T-one")).toBe("T-one");
+      for (let i = 0; i < 60 && (await reg(two)).thread; i++) await new Promise((r) => setTimeout(r, 50));
+      expect((await reg(two)).thread).toBeUndefined();
+      expect((await prompt("T-two", dir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
+      expect(await threadOf(two, "T-two")).toBe("T-two");
+    } finally {
+      await one.close();
+      await two.close();
+    }
+  }, 30_000);
 
   it("the rules for one helper", () => {
     expect(codexFit({ thread: "a", cwd: "/x" }, "a", "/y")).toBe(3);
