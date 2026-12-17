@@ -449,4 +449,37 @@ describe("markers and keys", () => {
     await expect(new OsKeyStore(mod("No matching entry found in secure storage"), "pl-TEST").remove()).resolves.toBeUndefined();
     await expect(new OsKeyStore(mod(null), "pl-TEST").remove()).resolves.toBeUndefined();
   });
+
+  it("Windows: keys that are longer than one item of the password store are in several items; remove deletes all of them", async () => {
+    const items = new Map<string, string>();
+    class Entry {
+      constructor(
+        _s: string,
+        private a: string,
+      ) {}
+      getPassword() {
+        return items.get(this.a) ?? null;
+      }
+      setPassword(p: string) {
+        if (p.length > 1280) throw new Error("Attribute 'password' is longer than platform limit of 2560 chars");
+        items.set(this.a, p);
+      }
+      deletePassword() {
+        if (!items.delete(this.a)) throw new Error("No matching entry found in secure storage");
+        return true;
+      }
+    }
+    const store = new OsKeyStore({ Entry } as never, "pl-TEST", 1200);
+    const keys = (n: number) => ({ sign: "s".repeat(n) }) as never;
+    for (const n of [100, 3000, 5000, 2000, 50, 4000]) {
+      await store.save(keys(n));
+      expect(await store.load()).toEqual(keys(n));
+      expect(items.size).toBe(n > 1200 ? 1 + Math.ceil((n + 11) / 1200) : 1);
+    }
+    // A part is gone: an error, never "there are no keys" (peerlink would make new ones).
+    items.delete([...items.keys()].find((k) => /:[ab]2$/.test(k))!);
+    await expect(store.load()).rejects.toThrow("a part of them is missing");
+    await store.remove();
+    expect(items.size).toBe(0);
+  });
 });

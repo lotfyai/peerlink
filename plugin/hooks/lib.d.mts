@@ -37,3 +37,5 @@ export function clearLines(say: string): string;
 export const PRIVATE_LINE: RegExp;
 /** The Claude Code process above pid, for a version that does not give CLAUDE_PID to its hooks. */
 export function claudeAmongParents(pid?: number, info?: (pid: number) => { ppid: number; args: string }): number | null;
+/** One JSON line for an agent (on Windows in plain ASCII). */
+export function hookJson(obj: unknown): string;

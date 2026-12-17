@@ -13,6 +13,7 @@
 // No network. Outside a guarded turn every error ends in silence (exit 0, no
 // output), so a broken helper never blocks Gemini CLI. In a guarded turn a tool
 // call the hook cannot read, or an error, is denied (fail closed).
+import { WINDOWS, parentsIn, processes } from "../../../plugin/hooks/windows.mjs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -42,7 +43,12 @@ function alive(pid: number): boolean {
 
 /** This process's ancestors, nearest first. */
 function myAncestors(): number[] {
-  if (process.platform === "win32") return [process.ppid];
+  if (WINDOWS)
+    try {
+      return parentsIn(processes(), process.pid);
+    } catch {
+      return [process.ppid];
+    }
   if (process.platform === "linux" && existsSync("/proc/self/stat")) {
     const viaProc = procAncestors(process.pid);
     if (viaProc.length) return viaProc;

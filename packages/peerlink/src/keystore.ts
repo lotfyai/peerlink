@@ -47,6 +47,7 @@ export async function removeKeychainItem(acct: string): Promise<void> {
   const mod = await keyring();
   if (!mod) throw new Error("peerlink cannot open the system password store from here");
   try {
+    deleteParts(mod, acct);
     new mod.Entry(SERVICE, acct).deletePassword();
   } catch (e) {
     if (!noEntry(e)) throw new Error((e as Error).message || String(e));
@@ -63,19 +64,73 @@ async function keyring(): Promise<KeyringModule | null> {
   }
 }
 
+/**
+ * Windows Credential Manager holds at most 1,280 characters in one item, and keys that were changed some times are longer.
+ * Then the text is in several items ("<account>:a1", ":a2", ...) and the main item names them: "#parts:a:2". The new parts
+ * are written before the main item changes (letters a and b take turns), so a stop in the middle loses nothing.
+ */
+const PART = 1200;
+const isParts = (v: string | null): { turn: string; n: number } | null => {
+  const m = /^#parts:([ab]):(\d{1,2})$/.exec(v ?? "");
+  return m ? { turn: m[1]!, n: Number(m[2]) } : null;
+};
+const partNames = (acct: string, p: { turn: string; n: number } | null): string[] => (p ? Array.from({ length: p.n }, (_, i) => `${acct}:${p.turn}${i + 1}`) : []);
+
+/** The further items of one account (Windows only; there a read asks nobody anything). */
+function partsOf(mod: KeyringModule, acct: string): string[] {
+  try {
+    return partNames(acct, isParts(new mod.Entry(SERVICE, acct).getPassword()));
+  } catch (e) {
+    if (noEntry(e)) return [];
+    throw e;
+  }
+}
+
+/** Delete the further items first: the main item names them, so a run that stopped can be done again. */
+function deleteParts(mod: KeyringModule, acct: string, split = process.platform === "win32"): void {
+  if (!split) return;
+  for (const a of partsOf(mod, acct))
+    try {
+      new mod.Entry(SERVICE, a).deletePassword();
+    } catch (e) {
+      if (!noEntry(e)) throw e;
+    }
+}
+
 export class OsKeyStore implements KeyStore {
   kind = "os" as const;
   constructor(
     private mod: KeyringModule,
     private code: string,
+    private max = process.platform === "win32" ? PART : Infinity,
   ) {}
   private entry() {
     return new this.mod.Entry(SERVICE, account(this.code));
+  }
+  /** The text of all parts that a main item names; null when one is not there. */
+  private joined(main: string | null): string | null {
+    try {
+      const all = partNames(account(this.code), isParts(main)).map((a) => new this.mod.Entry(SERVICE, a).getPassword());
+      return all.every((x) => x !== null) ? all.join("") : null;
+    } catch (e) {
+      if (noEntry(e)) return null;
+      throw e;
+    }
   }
   async load(): Promise<Secrets | null> {
     let v: string | null;
     try {
       v = this.entry().getPassword();
+      // Another peerlink process can save in the same moment: then the named parts are gone, and the main item names new ones.
+      for (let i = 0; isParts(v); i++) {
+        const whole = this.joined(v);
+        if (whole !== null) v = whole;
+        else if (i >= 5) throw new Error("a part of them is missing");
+        else {
+          await new Promise((done) => setTimeout(done, 50));
+          v = this.entry().getPassword();
+        }
+      }
     } catch (e) {
       if (noEntry(e)) return null;
       throw new Error(`The system password store did not give peerlink its keys (${(e as Error).message}). Unlock it, then try again. In a sandbox or a remote session, use a normal terminal of this computer.`);
@@ -83,11 +138,29 @@ export class OsKeyStore implements KeyStore {
     return v ? (JSON.parse(v) as Secrets) : null;
   }
   async save(s: Secrets): Promise<void> {
-    this.entry().setPassword(JSON.stringify(s));
+    const text = JSON.stringify(s);
+    if (this.max === Infinity) return void this.entry().setPassword(text);
+    const acct = account(this.code);
+    let old: ReturnType<typeof isParts> = null;
+    try {
+      old = isParts(this.entry().getPassword());
+    } catch {
+      /* no item yet */
+    }
+    const p = text.length > this.max ? { turn: old?.turn === "a" ? "b" : "a", n: Math.ceil(text.length / this.max) } : null;
+    partNames(acct, p).forEach((a, i) => new this.mod.Entry(SERVICE, a).setPassword(text.slice(i * this.max, (i + 1) * this.max)));
+    this.entry().setPassword(p ? `#parts:${p.turn}:${p.n}` : text);
+    for (const a of partNames(acct, old))
+      try {
+        new this.mod.Entry(SERVICE, a).deletePassword();
+      } catch {
+        /* it was gone */
+      }
   }
   /** An item that is already gone is fine; any other error is thrown (it must not be hidden: KEY-021). */
   async remove(): Promise<void> {
     try {
+      deleteParts(this.mod, account(this.code), this.max !== Infinity);
       this.entry().deletePassword();
     } catch (e) {
       if (!noEntry(e)) throw new Error(`The system password store refused to delete peerlink's keys: ${(e as Error).message}`);

@@ -22,7 +22,7 @@ Messages are end-to-end encrypted and **pushed** into the running session over o
 
 ## Quick start (under 2 minutes)
 
-You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands work), Node.js 20 or newer and a coding agent: Claude Code 2.1.129 or newer (Windows: 2.1.139) (signed in with a claude.ai account or a Console API key), Codex 0.150+, OpenCode 2.5.1+, or Gemini CLI 0.73+.
+You need macOS, Linux or Windows ([what is different on Windows](#on-windows)), Node.js 20 or newer and a coding agent: Claude Code 2.1.129 or newer (Windows: 2.1.139) (signed in with a claude.ai account or a Console API key), Codex 0.150+, OpenCode 2.5.1+, or Gemini CLI 0.73+.
 
 1. Set up (once):
 
@@ -73,6 +73,15 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
    You get a URL, a signing secret, and a test command that sends one signed event. When an event arrives, the session wakes up and tells you what happened. In a turn that a webhook event starts, the agent cannot run shell commands unless you allowed exact commands for that webhook.
 
 `peerlink help` shows every command. To update peerlink, run `npx -y peerlink-cli@latest setup`; open sessions keep their version until you close them. To remove peerlink, run `peerlink uninstall` in a terminal. It first deletes your account at the peerlink server; if the server cannot be reached, it stops and removes nothing, so you can run it again later (`peerlink uninstall --yes --local` removes only this computer's part and does not contact the server).
+
+### On Windows
+
+peerlink works on Windows 10 and 11 without WSL, with Claude Code in a terminal and with Codex. Use Git Bash, PowerShell or cmd: `peerlink` works in all of them.
+
+- If setup says that the terminal does not find `peerlink` yet, open a new terminal. Until then, the line that setup shows works.
+- Your keys are in the Windows Credential Manager. peerlink's folder is `.peerlink` in your user folder, and only you, Windows and the administrators of the computer can open it.
+- At approval level "ask" (the default), a turn that handles another person's message runs no PowerShell command. At level "auto", commands that read secrets, change what runs later or hide what they do are blocked.
+- peerlink is newer on Windows than on macOS and Linux. Our tests there use real Claude Code and Codex windows, but a model on the test computer, not a signed-in account. `peerlink opencode` and `peerlink gemini` are not tested there. In WSL, peerlink works as on Linux.
 
 ### On in one project at a time
 
@@ -321,7 +330,7 @@ Good to know:
 
 You do not need to type a name. In Claude Code (in a terminal), a list opens over the input box while you type `peerlink ...`: first the commands, then the people and the sessions they shared with you (`sara/payments`). Move with the arrow keys, take a row with Enter or Tab, close the list with Esc. `/pe` also lists every command and every session you can write to. In every other window, `peerlink message` shows the same list with numbers, and `peerlink 2: hello` writes to row 2 (the list is good for 10 minutes, in that session). When a message goes out or comes in, the dot in peerlink's status line moves for a second; `PEERLINK_MOTION=0`, a screen reader and Claude Code's reduced motion keep it still. In Codex do not press Tab to complete a name: there Tab sends the line.
 
-In the terminal, the Tab key completes commands, contacts and sessions: `peerlink message sa` + Tab. Setup adds this for the shells you use (zsh, bash with bash-completion, fish), and it works in new terminal windows. It reads only peerlink's files on your computer. Setup never edits `~/.zshrc`: if zsh needs a line there, the last screen of setup shows it. `peerlink uninstall` removes the completion files.
+In the terminal, the Tab key completes commands, contacts and sessions: `peerlink message sa` + Tab. Setup adds this for the shells you use (zsh, bash with bash-completion, fish; not PowerShell and cmd), and it works in new terminal windows. It reads only peerlink's files on your computer. Setup never edits `~/.zshrc`: if zsh needs a line there, the last screen of setup shows it. `peerlink uninstall` removes the completion files.
 
 Each device has its own code and keys. To use the same identity on a new device, use `backup` and `restore`, run setup on the new device, then run `peerlink uninstall --yes --local` on the old one: one identity works on one computer at a time.
 

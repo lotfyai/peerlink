@@ -78,6 +78,21 @@ function agentsFlag(args: string[]): SetupAgent[] | null | false {
   return [...new Set(vals as SetupAgent[])];
 }
 
+/** The problems that stop setup. Several: each on its own lines, what is wrong and then the one command. */
+function failScreen(compact: ReturnType<typeof step> | undefined, text: string): void {
+  if (!text.includes("\n")) {
+    if (compact) return compact.fail(text);
+    return wrap(text, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
+  }
+  compact?.clear();
+  for (const [n, problem] of text.split("\n\n").entries()) {
+    const [what = "", ...todo] = problem.split("\n");
+    if (n) line();
+    wrap(what, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
+    for (const t of todo) wrap(t, 74).forEach((l) => line(`  ${l}`));
+  }
+}
+
 export async function runSetup(typed: string[]): Promise<void> {
   const args = options("setup", typed, ["--agent", "--relay", "--username", "--name", "--level"], ["--no-anywhere", "--yes", "-y"]);
   if (!args) return;
@@ -131,10 +146,11 @@ export async function runSetup(typed: string[]): Promise<void> {
     compact = tty ? step("Getting peerlink ready…", { logo: true }) : undefined;
     const auto = (found = await autoAgents());
     if (!auto.agents.length) {
-      const msg = auto.old.length ? auto.old.join(". ") : "peerlink found neither Claude Code nor Codex on this computer.";
+      // Two problems: each on its own lines, first what is wrong, then the one command.
+      const msg = auto.old.length > 1 ? auto.old.map((o) => o.replace(". Run: ", ".\n  Run: ")).join("\n\n") : auto.old.length ? auto.old[0]! : "peerlink found neither Claude Code nor Codex on this computer.";
       const fix = auto.old.length ? "" : "Install Claude Code or Codex, then run setup again. If one is installed, this terminal does not find it: check with claude --version or codex --version. For OpenCode or Gemini CLI, run: npx -y peerlink-cli setup --agent opencode (or --agent gemini)";
       if (tty) {
-        compact?.fail(msg);
+        failScreen(compact, msg);
         if (fix) {
           line();
           for (const l of wrap(fix)) line(l);
@@ -166,10 +182,10 @@ export async function runSetup(typed: string[]): Promise<void> {
     if (tty) {
       // The one-line screen: stop its spinner with the failure (else the process never ends).
       if (compact) {
-        compact.fail(r.line.replace(` ${r.fix ?? ""}`, ""));
+        failScreen(compact, r.line.replace(r.fix ?? "", "").trimEnd());
         r.shown = true;
       }
-      if (!r.shown) wrap(r.line.replace(` ${r.fix ?? ""}`, ""), 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
+      if (!r.shown) failScreen(undefined, r.line.replace(r.fix ?? "", "").trimEnd());
       line();
       for (const l of wrap(r.fix ?? "")) line(l);
       line();
@@ -181,7 +197,7 @@ export async function runSetup(typed: string[]): Promise<void> {
     // Without the prompt filter, peerlink cannot turn itself on in a project: say what works instead.
     const inSessions = r.line.startsWith("Ready. In any ") && !filterOn.length;
     const again = args.includes("--no-anywhere") ? "run setup again without --no-anywhere" : "run setup again";
-    const text = !inSessions ? r.line : process.platform === "win32" ? `Ready. ${WINDOWS}` : `Ready. peerlink works in the terminal: peerlink invite, peerlink accept <link>. To use it in your coding sessions too, ${again}.`;
+    const text = !inSessions ? r.line : `Ready. peerlink works in the terminal: peerlink invite, peerlink accept <link>. To use it in your coding sessions too, ${again}.`;
     const extra = r.anywhere?.lines ?? [];
     process.stdout.write(`${text}\n${extra.length ? `${extra.join(" ")}\n` : ""}`);
     for (const w of [...warnings, ...notes]) process.stdout.write(`${w}\n`);
@@ -219,7 +235,7 @@ export async function runSetup(typed: string[]): Promise<void> {
       [`${start} invite`, "connect with a person"],
       [`${start} accept <link>`, "use an invite link"],
     ]);
-    for (const l of wrap(process.platform === "win32" ? WINDOWS : "peerlink does not catch commands in your coding sessions, so it cannot turn itself on in your projects. To change it, run setup again.")) line(dim(l));
+    for (const l of wrap("peerlink does not catch commands in your coding sessions, so it cannot turn itself on in your projects. To change it, run setup again.")) line(dim(l));
     line();
   }
   // OpenCode and Gemini CLI: started with the peerlink command, for now.
@@ -277,7 +293,6 @@ async function chooseUsername(wanted: string | undefined, tty: boolean): Promise
   return later;
 }
 
-const WINDOWS = "On Windows, peerlink works only in the terminal for now: peerlink invite, peerlink accept <link>, peerlink message <name>: <text>. To use it in your coding sessions, run your agent and peerlink in WSL.";
 
 export async function runDoctor(typed: string[]): Promise<void> {
   const args = options("doctor", typed, ["--agent"], []);

@@ -358,6 +358,15 @@ async function main(): Promise<void> {
     }
     case "uninstall":
       return runUninstall(rest);
+    case "opencode":
+    case "gemini": {
+      // (macOS and Linux: the peerlink command itself starts them.)
+      if (process.platform !== "win32") break;
+      const r = await (await import("./install.ts")).startOnWindows(cmd, rest);
+      if (typeof r === "string") process.stderr.write(`${r}\n`);
+      process.exitCode = typeof r === "number" ? r : 2;
+      return;
+    }
     case "invite":
       if (needsPerson("peerlink invite")) return;
       return runTerminalCommand("invite", rest.join(" ").trim() || undefined);

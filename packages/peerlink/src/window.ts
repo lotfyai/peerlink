@@ -3,6 +3,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pidSpace, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { WINDOWS, processes } from "../../../plugin/hooks/windows.mjs";
+import { pidAlive } from "./fsutil.ts";
 
 /** The window that has a session now (saved in endpoints.json). */
 export interface Holder {
@@ -23,6 +25,8 @@ export interface AgentWindow extends Holder {
 /** When a process started, as one text; null: no such process. */
 export function startedAt(pid: number): string | null {
   try {
+    // (A window that closed needs no question to Windows; the answer for one that runs stays good for a minute.)
+    if (WINDOWS) return pidAlive(pid) ? (processes(60_000, pid).get(pid)?.started ?? null) : null;
     if (process.platform === "linux") {
       const s = readFileSync(`/proc/${pid}/stat`, "utf8");
       return s.slice(s.lastIndexOf(")") + 2).split(" ")[19] ?? null;
@@ -36,7 +40,12 @@ export function startedAt(pid: number): string | null {
 export const sameWindow = (a: Holder | undefined, b: Holder): boolean => a !== undefined && a.pid === b.pid && a.started === b.started && a.space === b.space;
 
 /** Is the window that has this session still open? */
-export const windowOpen = (h: Holder | undefined): boolean => h !== undefined && h.space === pidSpace() && startedAt(h.pid) === h.started;
+export function windowOpen(h: Holder | undefined): boolean {
+  if (h === undefined || h.space !== pidSpace()) return false;
+  const started = startedAt(h.pid);
+  // (Windows gave no answer: a process with that number runs, so its window counts as open and keeps its session.)
+  return started === h.started || (WINDOWS && started === null && pidAlive(h.pid));
+}
 
 /** One agent's window with this process id. */
 export function windowOf(pid: number, screen = true): AgentWindow {
@@ -56,7 +65,7 @@ const AGENTS: Record<string, { proc: RegExp; noScreen: (args: string) => boolean
  */
 export function thisWindow(agent = process.env.PEERLINK_AGENT?.trim().toLowerCase()): AgentWindow | null {
   const kind = AGENTS[agent === "claude" ? "claude-code" : (agent ?? "")];
-  if (!kind || process.platform === "win32") return null;
+  if (!kind) return null;
   if (process.env.VITEST) {
     const pid = Number(process.env.PEERLINK_TEST_AGENT_PID);
     return pid > 1 ? windowOf(pid, !kind.noScreen(process.env.PEERLINK_TEST_CLAUDE_ARGS ?? "")) : null;

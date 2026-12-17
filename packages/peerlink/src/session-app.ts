@@ -1,5 +1,6 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
 import { PREFIXED_COMMAND, PRIVATE_LINE, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
@@ -1399,10 +1400,10 @@ export class SessionApp extends PeerApp {
 
   /** The guard file for this turn (the same format as the hooks' writeTaint). Best effort, synchronous. */
   private writeTaintFile(from: string, hook: string | null): void {
-    const pid = this.claudePid ?? (process.ppid > 1 ? process.ppid : null);
     // Codex: all windows share one process, so the file names the conversation too. Not known yet: the guard
     // asks this helper (TurnState) instead.
     const codex = this.agentNow === "codex";
+    const pid = WINDOWS && codex ? CODEX_ON_WINDOWS : (this.claudePid ?? (process.ppid > 1 ? process.ppid : null));
     if (!pid || (codex && !this.codexThread)) return;
     try {
       const dir = path.join(peerlinkHome(), "run");
@@ -2431,7 +2432,6 @@ const AT_FILE = /(^|[\s"'`([{<,;:])@(?=\S)/g;
 
 /** The command line of the Claude Code process among the ancestors, or null. */
 async function claudeArgs(ancestors: number[], found?: (pid: number) => void): Promise<string | null> {
-  if (process.platform === "win32") return null;
   for (const pid of ancestors.slice(0, 6)) {
     try {
       const { args } = processInfo(pid);

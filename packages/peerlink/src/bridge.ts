@@ -7,17 +7,21 @@
 // ancestors contain its CLAUDE_PID, connects, sends one line, and exits.
 // The MCP server's own CLAUDE_PID variable is NOT used: it is inherited from
 // whatever started Claude Code and can name another process.
-import { pidSpace } from "../../../plugin/hooks/lib.mjs";
+import { pidSpace, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { CODEX_ON_WINDOWS, WINDOWS, parentsIn, processesSoon } from "../../../plugin/hooks/windows.mjs";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs, readFileSync, unlinkSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { ensureHome, peerlinkHome, withLock, writeFileAtomic, readJson } from "./fsutil.ts";
 
 const run = promisify(execFile);
+/** The peerlink copy that this helper runs from (dist/cli.js is in it). */
+const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export interface HookSignal {
   event: "SessionStart" | "UserPromptSubmit" | "Stop" | "Notification" | "SessionEnd" | string;
@@ -92,6 +96,10 @@ export interface Registry {
   /** Working folder: an agent's plugin that serves many folders (OpenCode) picks its helper by it. */
   cwd: string;
   started_at: number;
+  /** Windows: the peerlink copy that this helper runs from. */
+  app?: string;
+  /** Codex on Windows: a person sees its window (not codex exec). */
+  screen?: boolean;
   last_push_at: number | null;
   last_push_kind: string | null;
   last_push_from: string | null;
@@ -121,7 +129,10 @@ export function procAncestors(pid: number): number[] {
 
 /** Ancestor process ids, nearest first (macOS and Linux via ps, Linux via /proc without ps; Windows: parent only). */
 export async function processAncestors(pid = process.pid): Promise<number[]> {
-  if (process.platform === "win32") return [process.ppid];
+  if (WINDOWS) {
+    const up = await processesSoon().then((all) => parentsIn(all, pid), () => [] as number[]);
+    return up.length ? up : [process.ppid];
+  }
   if (process.platform === "linux" && existsSync("/proc/self/stat")) {
     const viaProc = procAncestors(pid);
     if (viaProc.length) return viaProc;
@@ -145,12 +156,19 @@ export async function processAncestors(pid = process.pid): Promise<number[]> {
   }
 }
 
+/**
+ * Windows: a named pipe. Its name is in this user's private folder only (run/h-<pid>.json), and it is new in every helper:
+ * nobody can make a pipe with that name first. Windows lets other users of the computer read from it, not write to it, and
+ * the helper says nothing to who did not ask.
+ */
+const PIPE = `\\\\.\\pipe\\peerlink-${randomBytes(16).toString("hex")}`;
+
 export function runDir(): string {
   return path.join(peerlinkHome(), "run");
 }
 
 export function socketPath(pid = process.pid): string {
-  if (process.platform === "win32") return `\\\\.\\pipe\\peerlink-${createHash("sha256").update(peerlinkHome()).digest("hex").slice(0, 8)}-${pid}`;
+  if (WINDOWS) return PIPE;
   const p = path.join(runDir(), `h-${pid}.sock`);
   // Unix socket paths are limited to about 104 bytes (not characters): then a private folder (0700) in the temp folder.
   return Buffer.byteLength(p) < 100 ? p : path.join(privateSockDir(), `h-${pid}.sock`);
@@ -321,9 +339,13 @@ export class HookBridge {
     }
     if (process.platform !== "win32") await fs.chmod(sock, 0o600).catch(() => {});
     this.server.unref();
+    const codex = process.env.PEERLINK_AGENT?.trim().toLowerCase() === "codex";
+    // Windows: the parent at once, the others when Windows has answered (up to three seconds the first time).
+    const all = WINDOWS && codex ? [process.ppid, CODEX_ON_WINDOWS] : WINDOWS ? [process.ppid] : await processAncestors();
     this.reg = {
       pid: process.pid,
-      ancestors: await processAncestors(),
+      ancestors: all,
+      ...(WINDOWS ? { app: APP } : {}),
       space: pidSpace(),
       sock,
       session: info.session,
@@ -350,7 +372,19 @@ export class HookBridge {
       }
     };
     process.once("exit", cleanup);
+    if (WINDOWS) void this.lookUp(codex).catch(() => {});
     return this.reg;
+  }
+
+  /** Windows: all parents, and for Codex whether a person sees this window (not codex exec). */
+  private async lookUp(codex: boolean): Promise<void> {
+    const table = await processesSoon();
+    const up = parentsIn(table, process.pid);
+    if (!up.length) return;
+    this.reg.ancestors = codex ? [...up, CODEX_ON_WINDOWS] : up;
+    const agent = codex ? up.map((p) => table.get(p)!.args).find((a) => /(^|\/)codex(\.js)?(\s|$)/.test(a)) : undefined;
+    if (agent) this.reg.screen = !withoutScreen(agent, "codex");
+    await writeFileAtomic(this.file, JSON.stringify(this.reg));
   }
 
   /** The agent process named itself (its SessionStart hook): the hooks of another agent around it leave this helper alone. */
@@ -400,7 +434,9 @@ export class HookBridge {
         if (r?.space !== undefined && r.space !== pidSpace()) continue;
       }
       else if (foreign) continue;
-      if (!alive(pid)) {
+      // Codex on Windows has one number for all its windows, and it always runs: a guard file of yesterday is nobody's.
+      const old = pid === CODEX_ON_WINDOWS && Date.now() - (await fs.stat(path.join(runDir(), f)).catch(() => ({ mtimeMs: Date.now() }))).mtimeMs > 24 * 3_600_000;
+      if (old || !alive(pid)) {
         await fs.unlink(path.join(runDir(), f)).catch(() => {});
         if (f.startsWith("h-")) await fs.unlink(path.join(runDir(), `h-${pid}.sock`)).catch(() => {});
       }

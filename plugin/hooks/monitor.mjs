@@ -9,10 +9,13 @@ import { findHelper } from "./lib.mjs";
 
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID ?? null;
 let wait = 500;
+/** The process of this Claude Code window: when it is gone (a window that was killed), this program ends too. */
+let agent = Number(process.env.CLAUDE_PID) || 0;
 
 function attach() {
   const helper = findHelper(sessionId);
   if (!helper?.sock) return retry();
+  agent ||= helper.agent_pid ?? 0;
   const c = net.connect(helper.sock);
   c.setEncoding("utf8");
   let buf = "";
@@ -48,6 +51,11 @@ function attach() {
 }
 
 function retry() {
+  try {
+    if (agent) process.kill(agent, 0);
+  } catch (e) {
+    if (e.code === "ESRCH") return process.exit(0);
+  }
   // The helper starts with the session and restarts if it crashes: look for it again, slowly.
   setTimeout(attach, wait);
   wait = Math.min(wait * 2, 5000);

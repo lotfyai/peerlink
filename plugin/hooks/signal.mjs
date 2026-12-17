@@ -6,6 +6,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
 import { PREFIXED_COMMAND, PRIVATE_LINE, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
  * Stop the prompt with peerlink's answer. `done` (Claude Code): the input box is empty after it. Else the prompt is
@@ -36,11 +37,18 @@ function runCommandRequest(args, prefixed) {
 const event = process.argv[2];
 
 /** Codex without a screen (codex exec, or a parent that cannot be read): no fast path (fail closed). */
-function codexWithoutScreen() {
+function codexWithoutScreen(helper) {
   if (process.env.PEERLINK_TEST_CODEX_ARGS !== undefined && process.env.VITEST) return withoutScreen(process.env.PEERLINK_TEST_CODEX_ARGS, "codex");
   const agent = claudePid();
-  if (process.platform === "win32" || !agent || agent <= 1) return true;
+  if (!agent || agent <= 1) return true;
   try {
+    if (WINDOWS) {
+      // The helper looked at its Codex process when it started.
+      if (typeof helper?.screen === "boolean") return !helper.screen;
+      const all = processes();
+      const codex = parentsIn(all, process.pid).map((p) => all.get(p).args).find((a) => /(^|\/)codex(\.js)?(\s|$)/.test(a));
+      return !codex || withoutScreen(codex, "codex");
+    }
     const { args } = processInfo(agent);
     return !args || withoutScreen(args, "codex");
   } catch {
@@ -104,7 +112,7 @@ async function main() {
       const pastedMessage = /^(?:(?:message|reply|task)\b|\d{1,2}\s*:)/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
       // Codex: only the peerlink form (the one the user learns) and a plain yes or no (the helper takes it
       // only for its own open question), and never without a screen (codex exec).
-      const codexOk = !isCodexHook() || (/^(?:peerlink\s|(?:yes|no)$)/i.test(said) && !codexWithoutScreen());
+      const codexOk = !isCodexHook() || (/^(?:peerlink\s|(?:yes|no)$)/i.test(said) && !codexWithoutScreen(helper));
       if (codexOk && helper && fastArgs && (FAST.test(fastArgs) || (typedPeerlink && PREFIXED_COMMAND.test(fastArgs))) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;

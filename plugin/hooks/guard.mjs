@@ -31,6 +31,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { drivePath, windowsDanger, WINDOWS_SECRET_DIRS } from "./guard-windows.mjs";
+import { WINDOWS } from "./windows.mjs";
 import { findHelpers, guardedSubagent, home, isCodexHook, out, readInput, readTaint, request, taskMarkers, turnStateOf, writeTaint } from "./lib.mjs";
 
 const HOME = os.homedir();
@@ -54,7 +56,7 @@ function userPatterns() {
   return list;
 }
 
-const expand = (p) => (p === "~" ? HOME : /^~[\\/]/.test(p) ? path.join(HOME, p.slice(2)) : p);
+const expand = (p) => (p === "~" ? HOME : /^~[\\/]/.test(p) ? path.join(HOME, p.slice(2)) : WINDOWS ? drivePath(p) : p);
 /** macOS exposes the same files under /System/Volumes/Data. */
 const dataVolume = (p) => p.replace(/^\/System\/Volumes\/Data(?=\/)/i, "");
 
@@ -113,7 +115,7 @@ const SECRET_DIRS = [".ssh", ".aws", ".config/gcloud", ".claude", ".gnupg", ".ku
   "Library/Application Support/1Password", "Library/Application Support/Google/Chrome", "Library/Application Support/Chromium", "Library/Application Support/BraveSoftware",
   "Library/Application Support/Microsoft Edge", "Library/Application Support/Firefox", "Library/Application Support/Arc", "Library/Cookies", "Library/Safari", "Library/Messages", "Library/Mail",
   ".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge",
-  "AppData/Local/Google/Chrome", "AppData/Local/Microsoft/Edge", "AppData/Roaming/Mozilla", "AppData/Roaming/gnupg"];
+  "AppData/Local/Google/Chrome", "AppData/Local/Microsoft/Edge", "AppData/Roaming/Mozilla", "AppData/Roaming/gnupg", ...WINDOWS_SECRET_DIRS];
 const SECRET_FILES = [".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass", ".claude.json", ".vault-token", ".cargo/credentials.toml", ".cargo/credentials", ".bash_history", ".zsh_history", ".histfile", ".python_history", ".node_repl_history", ".psql_history", ".mysql_history", ".local/share/fish/fish_history",
   ".codex/auth.json", ".codex/history.jsonl", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".local/share/opencode/auth.json",
   ".s3cfg", ".boto", ".my.cnf", ".m2/settings.xml", ".gradle/gradle.properties", ".gem/credentials", ".composer/auth.json", ".config/composer/auth.json", ".terraformrc"];
@@ -191,7 +193,7 @@ export function shellTouchesSecret(cmd, cwd = process.cwd()) {
     const words = homeForm(seg.replace(/["'`\\]/g, "")).replace(/[<>()=]/g, " ").trim().split(/\s+/).filter(Boolean);
     if (!words.length) continue;
     if (words[0] === "cd") {
-      dir = path.resolve(dir, words.slice(1).find((w) => !w.startsWith("-")) ?? HOME);
+      dir = path.resolve(dir, expand(words.slice(1).find((w) => !w.startsWith("-")) ?? HOME));
       continue;
     }
     const args = words.slice(1).filter((w) => !w.startsWith("-"));
@@ -199,7 +201,7 @@ export function shellTouchesSecret(cmd, cwd = process.cwd()) {
     const gitGrep = words[0] === "git" && words.includes("grep") && words.some((w) => /^--(untracked|no-index|no-exclude-standard)$/.test(w));
     const recursive = gitGrep || /^(rg|ag|ack|find|tar|zip|7z|rsync|du)$/.test(words[0]) || words.slice(1).some((w) => /^-[a-z]*[rR]|^--recursive$|^-a$/.test(w));
     if ((gitGrep || SEARCHERS.test(words[0])) && recursive) {
-      const folders = args.filter((a) => isFolder(path.resolve(dir, a)));
+      const folders = args.filter((a) => isFolder(path.resolve(dir, expand(a))));
       for (const f of folders.length ? folders : [dir]) if (folderHoldsSecret(f, dir)) return true;
     }
   }
@@ -243,7 +245,7 @@ function globReachesSecret(arg, cwd) {
   if (/[*?[]/.test(dir) || base.includes("**")) return SECRET_NAMES.some((n) => globName(base).test(n)) && folderHoldsSecret(dir.split(/[*?[]/)[0].replace(/[^/]*$/, "") || ".", cwd);
   const re = globName(base);
   try {
-    const abs = path.resolve(cwd, dir);
+    const abs = path.resolve(cwd, expand(dir));
     // The shell's * does not match names that start with a dot.
     return readdirSync(abs).slice(0, 5000).some((n) => (n.startsWith(".") ? base.startsWith(".") : true) && re.test(fold(n)) && isSecretPath(path.join(abs, n), cwd));
   } catch {
@@ -856,13 +858,21 @@ export function decide(tool, input, from, cwd, turn = {}) {
     // No command text to check: blocked in every level.
     if (typeof i.command !== "string") return reason(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
     if (mentionsSecret(i.command)) return secret;
-    if (shellTouchesSecret(i.command, cwd)) return secret;
+    if (shellTouchesSecret(i.command, cwd) || (WINDOWS && shellTouchesSecret(i.command.replaceAll("\\", "/"), cwd))) return secret;
     if (!auto) {
       if (tool === "Bash" && typeof i.command === "string" && Array.isArray(turn.allowed) && turn.allowed.includes(i.command.trim())) return null;
-      if (tool === "Bash" && isSafeCommand(i.command, cwd)) return null;
+      // Codex on Windows runs PowerShell under this name: there only words and paths, no sign that PowerShell reads.
+      const simple = !(WINDOWS && isCodexHook()) || (/^[\w\s./\\:@=,-]+$/.test(i.command) && !windowsDanger(i.command));
+      if (tool === "Bash" && simple && isSafeCommand(i.command, cwd)) return null;
       return reason(`${needsUser.permissionDecisionReason} Only reading needs no OK: use one plain command without if, loops, variables or redirects (cat, head, sed -n '1,200p', ls, rg, find -name) on normal project files.`);
     }
     // Level "auto": commands run freely, but not on files that must never change in such a turn.
+    if (tool === "PowerShell" || WINDOWS) {
+      const d = windowsDanger(i.command);
+      if (d === "secret") return secret;
+      if (d === "always") return always;
+      if (d === "hidden") return reason(`peerlink guard: this turn handles a message from ${from}, and this command hides what it does (encoded, made from pieces, or loaded from the network), so it is blocked in every approval level. Write it as a plain command, or the user can ask for it in their own turn.`);
+    }
     const pk = mentionsPersistent(i.command);
     if (pk === "always") return always;
     if (pk === "ci" && !turn.ci) return ci;

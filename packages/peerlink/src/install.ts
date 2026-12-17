@@ -8,13 +8,14 @@
 // `peerlink gemini` load peerlink for that run only. `uninstall` removes every file, the keychain item
 // and the identity at the server.
 import { processInfo } from "../../../plugin/hooks/lib.mjs";
+import { spawn } from "node:child_process";
 import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic } from "./fsutil.ts";
-import { programVersion, runProgram as run, whichBin } from "./program.ts";
+import { programVersion, runProgram as run, startable, whichBin } from "./program.ts";
 
 export { pidAlive, whichBin };
 
@@ -159,8 +160,8 @@ export async function recordKeychain(keychain: InstallRecord["keychain"]): Promi
 // ------------------------------------------------------------------ the hook shim (a stable path)
 
 export const binDir = (): string => path.join(peerlinkHome(), "bin");
-/** `<PEERLINK_HOME>/bin/peerlink-hook`: the only path the Codex profile's hooks name. */
-export const hookShimPath = (): string => path.join(binDir(), "peerlink-hook");
+/** `<PEERLINK_HOME>/bin/peerlink-hook`: the only path the Codex profile's hooks name. (Windows: a Node.js script.) */
+export const hookShimPath = (): string => path.join(binDir(), process.platform === "win32" ? "peerlink-hook.mjs" : "peerlink-hook");
 /** Which Node.js and which peerlink copy the shim runs (written at each setup). */
 export const currentEnvPath = (): string => path.join(peerlinkHome(), "current.env");
 /** The Node.js that setup wrote there, or null. */
@@ -241,11 +242,105 @@ exec "$node" "$app/claude-plugin/hooks/$script" "$@"
 `;
 }
 
+/**
+ * The hook shim for Windows: the same steps in Node.js. Every shell there (Git Bash, PowerShell, cmd) starts it with one
+ * line: node "C:/Users/me/.peerlink/bin/peerlink-hook.mjs" signal.mjs Stop --codex
+ */
+export function hookShimModule(): string {
+  return `// peerlink hook shim (written by "peerlink setup"). It runs one hook script of the current peerlink copy.
+// Its path never changes, so Codex keeps its trust in peerlink's hooks across peerlink and Node.js updates.
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const home = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+${process.env.PEERLINK_HOME ? `process.env.PEERLINK_HOME = ${JSON.stringify(process.env.PEERLINK_HOME)};\n` : ""}const args = process.argv.slice(2);
+const run = async (file, rest) => {
+  process.argv = [process.execPath, file, ...rest];
+  await import(pathToFileURL(file).href);
+};
+const real = (d) => {
+  try {
+    return realpathSync.native(d).toLowerCase();
+  } catch {
+    return null;
+  }
+};
+let app = "";
+try {
+  app = /^app=(.+)$/m.exec(readFileSync(path.join(home, "current.env"), "utf8"))?.[1]?.trim() ?? "";
+} catch {
+  /* peerlink is removed */
+}
+// --only <folder>: an entry in the settings for every project (Codex opened in the home folder). It works in that
+// folder only; in every other folder the helper is this small answer with no tools, and a hook does nothing.
+let off = false;
+if (args[0] === "--only") {
+  off = real(process.cwd()) !== real(args[1]);
+  args.splice(0, 2);
+}
+if (off && args[0] === "--serve") {
+  const say = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+  createInterface({ input: process.stdin }).on("line", (line) => {
+    let m;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (m?.id === undefined || typeof m.method !== "string") return;
+    if (m.method === "initialize") say(m.id, { protocolVersion: m.params?.protocolVersion, capabilities: { tools: {}, experimental: { "codex/tool-catalog-cache": { cacheable: false } } }, serverInfo: { name: "peerlink", version: "off" } });
+    else say(m.id, m.method === "tools/list" ? { tools: [] } : {});
+  });
+} else if (args[0] === "--cli") {
+  // The peerlink command, for a peerlink folder other than the usual one (peerlink.cmd).
+  await run(path.join(app, "dist", "cli.js"), args.slice(1));
+} else if (!off && args[0] === "--serve") {
+  // peerlink's helper (an MCP server) for a project that names this path (Codex .codex/config.toml).
+  if (!existsSync(path.join(app, "dist", "cli.js"))) process.exit(1);
+  await run(path.join(app, "dist", "cli.js"), ["serve", ...args.slice(1)]);
+} else if (!off && /^[A-Za-z0-9._-]+$/.test(args[0] ?? "")) {
+  const file = path.join(app, "claude-plugin", "hooks", args[0]);
+  let failed = !app || !existsSync(file);
+  if (!failed)
+    try {
+      await run(file, args.slice(1));
+    } catch {
+      failed = true;
+    }
+  // The guard cannot run (peerlink's files moved). While a message from another person is in a turn (a taint file), the
+  // tool call is blocked; else there is nothing to guard.
+  if (failed && args[0] === "guard.mjs") {
+    let files = [];
+    try {
+      files = readdirSync(path.join(home, "run"));
+    } catch {
+      /* peerlink is removed */
+    }
+    if (files.some((f) => /^taint-.*\\.json$/.test(f)))
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "peerlink guard: a turn may handle a message from another person, and the guard cannot start, so this tool call is blocked. The user can repair peerlink in a terminal: npx -y peerlink-cli setup" } }));
+  }
+}
+`;
+}
+
+/**
+ * Windows: one path inside a command line that Git Bash, PowerShell and cmd read in the same way: double quotes and
+ * forward slashes. A folder name with a sign that one of them changes cannot be written there.
+ */
+export function anyShell(file: string): string {
+  if (/["$\x60%\u201c-\u201f]/.test(file)) throw new InstallError(`The path ${file} has a sign (", $, %, or a back quote) that Windows shells change, so peerlink cannot put it in a command.`, "Use another folder for peerlink: set PEERLINK_HOME, then run setup again.");
+  return `"${file.replaceAll("\\", "/")}"`;
+}
+/** The shim with these words, as one command line for the agents' hooks and status line. */
+export const shimCommand = (words: string): string => (process.platform === "win32" ? `node ${anyShell(hookShimPath())} ${words}` : `${shq(hookShimPath())} ${words}`);
+
 /** Write the shim and current.env (this Node.js, this app copy). */
 export async function writeCurrent(app: string): Promise<void> {
   if (/[\r\n]/.test(process.execPath + app)) throw new Error("The path of Node.js or of peerlink's folder has a line break; peerlink cannot use it.");
   await fs.mkdir(binDir(), { recursive: true, mode: 0o700 });
-  await writeFileAtomic(hookShimPath(), hookShimScript(), { mode: 0o755 });
+  await writeFileAtomic(hookShimPath(), process.platform === "win32" ? hookShimModule() : hookShimScript(), { mode: 0o755 });
   await writeFileAtomic(currentEnvPath(), `node=${process.execPath}\napp=${app}\n`);
 }
 
@@ -355,8 +450,9 @@ export function codexProjectToml(only?: string): string {
   return [
     CODEX_PROJECT_BEGIN,
     "[mcp_servers.peerlink]",
-    `command = ${t(hookShimPath())}`,
-    `args = [${[...(only ? ["--only", only] : []), "--serve"].map(t).join(", ")}]`,
+    // (Windows starts no script by its name: Node.js from PATH runs the shim.)
+    `command = ${t(process.platform === "win32" ? "node" : hookShimPath())}`,
+    `args = [${[...(process.platform === "win32" ? [hookShimPath()] : []), ...(only ? ["--only", only] : []), "--serve"].map(t).join(", ")}]`,
     `env = { ${Object.entries(env).map(([k, v]) => `${k} = ${t(v)}`).join(", ")} }`,
     // PEERLINK_PASSPHRASE opens the key file on a computer with no password store (the name only, never the value).
     'env_vars = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "PEERLINK_PASSPHRASE", "PEERLINK_KEYSTORE", "PEERLINK_NO_CLIPBOARD", "PEERLINK_RELAY"]',
@@ -372,8 +468,11 @@ export function codexProjectToml(only?: string): string {
 export function codexProjectHooks(only?: string): Record<string, Array<{ hooks: Array<{ type: "command"; command: string; timeout: number }> }>> {
   const sh = shq;
   const hookEnv = `/usr/bin/env ${process.env.PEERLINK_HOME ? `PEERLINK_HOME=${sh(process.env.PEERLINK_HOME)} ` : ""}CODEX_HOME=${sh(codexHome())} `;
+  // (On Windows the shim knows its own peerlink folder, and Codex gives its hooks CODEX_HOME when it is set.)
+  const win = process.platform === "win32";
+  const line = (words: string) => (win ? shimCommand(`${only ? `--only ${anyShell(only)} ` : ""}${words}`) : `${hookEnv}${sh(hookShimPath())} ${only ? `--only ${sh(only)} ` : ""}${words}`);
   const one = (event: string, script = "signal.mjs", arg = event) => [
-    { hooks: [{ type: "command" as const, command: `${hookEnv}${sh(hookShimPath())} ${only ? `--only ${sh(only)} ` : ""}${script}${arg ? ` ${arg}` : ""} --codex`, timeout: event === "SessionEnd" ? 3 : event === "UserPromptSubmit" ? 25 : 10 }] },
+    { hooks: [{ type: "command" as const, command: line(`${script}${arg ? ` ${arg}` : ""} --codex`), timeout: event === "SessionEnd" ? 3 : event === "UserPromptSubmit" ? 25 : 10 }] },
   ];
   return { SessionStart: one("SessionStart"), UserPromptSubmit: one("UserPromptSubmit"), PreToolUse: one("PreToolUse", "guard.mjs", ""), Stop: one("Stop"), SessionEnd: one("SessionEnd") };
 }
@@ -453,7 +552,10 @@ async function copyDependency(name: string, from: string, toNodeModules: string)
 export function setHookCommand(h: { command: string; args?: string[] }, node: string, home?: string): void {
   if (process.platform === "win32") {
     const m = /^(?:node|sh) "([^"]+)"(?: (\w+))?/.exec(h.command);
-    if (m) [h.command, h.args] = [node, [m[1]!.replace(/guard\.sh$/, "guard.mjs"), ...(m[2] ? [m[2]] : [])]];
+    if (!m) return;
+    const script = m[1]!.replace(/guard\.sh$/, "guard.mjs");
+    // (Windows has no /usr/bin/env: for another peerlink folder the shim in it, which knows that folder, starts the script.)
+    [h.command, h.args] = [node, [...(home ? [hookShimPath(), path.posix.basename(script)] : [script]), ...(m[2] ? [m[2]] : [])]];
     return;
   }
   h.command = h.command.replace(/^node /, () => `${shq(node)} `);
@@ -482,7 +584,8 @@ export async function installApp(version: string): Promise<string> {
   if (existsSync(plugin)) {
     // A peerlink folder other than ~/.peerlink (PEERLINK_HOME at setup) is written into the plugin: no
     // launcher passes it any more, and the plugin must never fall back to another person's ~/.peerlink.
-    const home = process.platform === "win32" ? undefined : process.env.PEERLINK_HOME;
+    const home = process.env.PEERLINK_HOME;
+    const win = process.platform === "win32";
     await fs.writeFile(path.join(plugin, ".mcp.json"), `${JSON.stringify({ mcpServers: { peerlink: { command: node, args: [cli, "serve"], env: { PEERLINK_AGENT: "claude-code", ...(home ? { PEERLINK_HOME: home } : {}) } } } }, null, 2)}\n`);
     // Hooks and the monitor run with this Node.js, not whatever `node` a session's PATH has.
     const hooksFile = path.join(plugin, "hooks", "hooks.json");
@@ -493,17 +596,20 @@ export async function installApp(version: string): Promise<string> {
     const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8")) as { version?: string; experimental?: { monitors?: Array<{ command: string }> } };
     manifest.version = version;
     const sh = (v: string) => `'${v.replace(/'/g, "'\\''")}'`;
-    for (const m of manifest.experimental?.monitors ?? []) m.command = m.command.replace(/^node /, `${sh(node)} `);
-    if (home) for (const m of manifest.experimental?.monitors ?? []) m.command = `/usr/bin/env PEERLINK_HOME=${sh(home)} ${m.command}`;
-    // Windows has no sh: there the monitor stays the Node one.
-    if (process.platform === "win32") for (const m of manifest.experimental?.monitors ?? []) m.command = m.command.replace(/^sh "(.*)monitor\.sh"$/, `${sh(node)} "$1monitor.mjs"`);
+    if (win) {
+      // Windows has no sh: there the monitor stays the Node one, in a line that every shell reads in the same way.
+      for (const m of manifest.experimental?.monitors ?? []) m.command = home ? shimCommand("monitor.mjs") : 'node "${CLAUDE_PLUGIN_ROOT}/hooks/monitor.mjs"';
+    } else {
+      for (const m of manifest.experimental?.monitors ?? []) m.command = m.command.replace(/^node /, `${sh(node)} `);
+      if (home) for (const m of manifest.experimental?.monitors ?? []) m.command = `/usr/bin/env PEERLINK_HOME=${sh(home)} ${m.command}`;
+    }
     await fs.writeFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
     // The status line of sessions started with peerlink: the user's own status line, then who can reach
     // this session ("status-line" runs the user's own command first and adds peerlink's part).
     // A small script with Node's own modules only: Claude Code runs it on almost every update.
     // refreshInterval: Claude Code redraws the bar only on chat events; a command peerlink runs with no model
     // turn, or a notice, adds none. Every 5 s the bar shows the current state (one small script run).
-    const statusLine = { type: "command", command: `${sh(node)} ${sh(path.join(dst, "claude-plugin", "hooks", "status-line.mjs"))}`, padding: 0, refreshInterval: 5 };
+    const statusLine = { type: "command", command: win ? shimCommand("status-line.mjs") : `${sh(node)} ${sh(path.join(dst, "claude-plugin", "hooks", "status-line.mjs"))}`, padding: 0, refreshInterval: 5 };
     await fs.writeFile(path.join(tmp, "claude-settings.json"), `${JSON.stringify({ permissions: { allow: allowRules() }, statusLine }, null, 2)}\n`);
   }
   // The Gemini CLI extension (this folder) runs this copy too.
@@ -525,7 +631,16 @@ export async function installApp(version: string): Promise<string> {
     await fs.rename(dst, old);
     hadOld = true;
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    const code = (e as NodeJS.ErrnoException).code ?? "";
+    // Windows: an open session uses a file of this copy, so the folder keeps its name. The new files go over the old
+    // ones; only a library that is loaded now stays (it is the same version).
+    if (process.platform === "win32" && /^(EPERM|EACCES|EBUSY)$/.test(code)) {
+      await copyOver(tmp, dst);
+      await fs.rm(tmp, { recursive: true, force: true });
+      await writeCurrent(dst);
+      return dst;
+    }
+    if (code !== "ENOENT") throw e;
   }
   try {
     await fs.rename(tmp, dst);
@@ -537,6 +652,19 @@ export async function installApp(version: string): Promise<string> {
   await writeCurrent(dst);
   await removeOldVersions(version);
   return dst;
+}
+
+/** Copy a folder over another one, file by file; a library (.node) that a running program holds stays as it is. */
+async function copyOver(from: string, to: string): Promise<void> {
+  await fs.mkdir(to, { recursive: true });
+  for (const e of await fs.readdir(from, { withFileTypes: true })) {
+    const [a, b] = [path.join(from, e.name), path.join(to, e.name)];
+    if (e.isDirectory()) await copyOver(a, b);
+    else
+      await fs.copyFile(a, b).catch((err: NodeJS.ErrnoException) => {
+        if (!/\.node$/i.test(b) || !existsSync(b)) throw err;
+      });
+  }
 }
 
 /** The app copy a running helper uses, from its command line; "none" when it runs from somewhere else (npx, a dev build); null when unknown. */
@@ -604,7 +732,11 @@ export async function removeOldVersions(current: string): Promise<string[]> {
       kept.push(d);
       continue;
     }
-    await fs.rm(full, { recursive: true, force: true });
+    // (Windows: a file of it can be open for a moment more. A later setup deletes it then.)
+    await fs.rm(full, { recursive: true, force: true, maxRetries: 3 }).catch((e: unknown) => {
+      if (process.platform !== "win32") throw e;
+      kept.push(d);
+    });
   }
   return kept;
 }
@@ -652,6 +784,23 @@ export async function shellFinds(launcher: string): Promise<boolean> {
   return run(shell, ["-c", "command -v peerlink"], { timeout: 10_000, env: { ...process.env, PATH: own.join(path.delimiter) } }).then((r) => r.stdout.trim() !== "", () => false);
 }
 
+/**
+ * Windows: a peerlink folder outside this user's own folder (PEERLINK_HOME on another disk) can be open to everybody, and
+ * file modes such as 0600 do nothing there. It is given to this user, to Windows and to the administrators alone.
+ */
+export async function closeFolderToOthers(dir: string): Promise<boolean> {
+  const own = process.env.USERPROFILE;
+  if (process.platform !== "win32" || (own && path.resolve(dir).toLowerCase().startsWith(`${path.resolve(own).toLowerCase()}\\`))) return true;
+  const sys = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
+  try {
+    const sid = /S-1-[0-9-]+/.exec((await run(path.join(sys, "whoami.exe"), ["/user", "/fo", "csv", "/nh"])).stdout)![0];
+    await run(path.join(sys, "icacls.exe"), [dir, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"], { timeout: 60_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Windows: put a folder on this user's PATH (new terminals find it). Variables such as %APPDATA% in it stay as they are. */
 export async function addToUserPath(dir: string): Promise<boolean> {
   return userPath(dir, "$p=(@($old -split ';' | ?{$_ -and $_ -ne $d}) + $d) -join ';'");
@@ -661,7 +810,7 @@ export async function removeFromUserPath(dir: string): Promise<boolean> {
   return userPath(dir, "$p=@($old -split ';' | ?{$_ -and $_ -ne $d}) -join ';'");
 }
 async function userPath(dir: string, change: string): Promise<boolean> {
-  const script = `$ErrorActionPreference='Stop';$d=$env:PEERLINK_PATH_DIR;$k=Get-Item 'HKCU:\\Environment';$old=[string]$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);${change};if($p -ne $old){Set-ItemProperty 'HKCU:\\Environment' Path $p -Type ExpandString;[Environment]::SetEnvironmentVariable('PEERLINK_PATH_DIR',$null,'User')}`;
+  const script = `$ErrorActionPreference='Stop';$d=$env:PEERLINK_PATH_DIR;$k=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment');$old=[string]$k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);${change};if($p -ne $old){$k.SetValue('Path',$p,[Microsoft.Win32.RegistryValueKind]::ExpandString);[Environment]::SetEnvironmentVariable('PEERLINK_PATH_DIR',$null,'User')}`;
   // (The last step tells Windows that the variables changed; without it only a new sign-in would see them.)
   return run(powershell(), ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 20_000, env: { ...process.env, PEERLINK_PATH_DIR: dir } }).then(() => true, () => false);
 }
@@ -824,6 +973,29 @@ exec ${node} "$APP/dist/cli.js" "$@"
 }
 
 /**
+ * Windows: "peerlink opencode" and "peerlink gemini" (the launcher script does it on macOS and Linux, see launcherScript
+ * for the reasons of each setting). The exit code of the agent, or a sentence that says why it did not start.
+ */
+export async function startOnWindows(agent: "opencode" | "gemini", args: string[], app = packageRoot()): Promise<number | string> {
+  const script = args.some((a) => /^(?:-p|--print|--prompt|exec|e|run)$/.test(a));
+  if (!script && !(process.stdin.isTTY && process.stdout.isTTY)) return "peerlink starts a coding session, so it needs a terminal. Terminal commands: peerlink help";
+  const ask = (words: string[]) => run(process.execPath, [path.join(app, "agent-config.mjs"), ...words]).then((r) => r.stdout.trim());
+  const env = { ...process.env };
+  let all: string[];
+  if (agent === "opencode") {
+    const own = JSON.stringify(opencodeRunConfig(app));
+    env.OPENCODE_CONFIG_CONTENT = env.OPENCODE_CONFIG_CONTENT ? await ask(["opencode", own]) : own;
+    all = ["--standalone", ...args];
+  } else all = ["--extensions", (await ask(["gemini"]).catch(() => "")) || "peerlink", ...args];
+  const s = startable(agent === "opencode" ? opencodeBin() : geminiBin(), all);
+  return new Promise((resolve) => {
+    spawn(s.file, s.args, { stdio: "inherit", env })
+      .on("error", (e) => resolve(`${agent === "opencode" ? "OpenCode" : "Gemini CLI"} did not start (${e.message}).`))
+      .on("close", (code) => resolve(code ?? 1));
+  });
+}
+
+/**
  * Write the `peerlink` command: through a temp file and a rename (never through a symlink), and only where
  * nothing is or where peerlink's own launcher is (checkLauncherSlot).
  */
@@ -855,10 +1027,14 @@ export function cmdPath(file: string, env: NodeJS.ProcessEnv = process.env): str
   return file.replaceAll("%", "%%");
 }
 
+/**
+ * peerlink.cmd. cmd reads such a file line by line while it runs, and "peerlink uninstall" deletes it: "goto" to a label
+ * that is not there ends the reading first (npm's own .cmd files do the same), and the exit code is the program's.
+ */
 export function cmdLauncher(app: string): string {
-  const start = `"${cmdPath(process.execPath)}" "${cmdPath(path.win32.join(app, "dist", "cli.js"))}"`;
-  const home = process.env.PEERLINK_HOME ? `set "PEERLINK_HOME=${cmdPath(process.env.PEERLINK_HOME)}"\r\n` : "";
-  return `@echo off\r\nREM ${LAUNCHER_MARKER}\r\nsetlocal\r\n${home}if "%~1"=="" (${start} help & exit /b)\r\n${start} %*\r\n`;
+  // Another peerlink folder: the shim in it sets PEERLINK_HOME for this one program.
+  const start = process.env.PEERLINK_HOME ? `"${cmdPath(process.execPath)}" "${cmdPath(path.win32.join(process.env.PEERLINK_HOME, "bin", "peerlink-hook.mjs"))}" --cli` : `"${cmdPath(process.execPath)}" "${cmdPath(path.win32.join(app, "dist", "cli.js"))}"`;
+  return `@echo off\r\nREM ${LAUNCHER_MARKER}\r\nif "%~1"=="" (${start} help & exit /b)\r\ngoto #_peerlink_# 2>NUL || ${start} %*\r\n`;
 }
 
 export function bashLauncher(app: string): string {

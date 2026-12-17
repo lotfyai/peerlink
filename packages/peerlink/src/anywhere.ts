@@ -9,13 +9,15 @@
 //
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
-import { PRIVATE_LINE, clearLines, codexFit, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PRIVATE_LINE, clearLines, codexFit, hookJson, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
+import { anyShell, shimCommand } from "./install.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { INVITE_BASE } from "./app.ts";
 import { unwrapPastes } from "./paste.ts";
-import { ensureHome, peerlinkHome, withLock, writeFileAtomic } from "./fsutil.ts";
+import { ensureHome, peerlinkHome, withLock, writeFileAtomic, renameOver } from "./fsutil.ts";
 import { claudeBin, codexHome, packageRoot, readRecord } from "./install.ts";
 import { confirm, line, red, step, wrap } from "./ui.ts";
 import type { SessionApp } from "./session-app.ts";
@@ -68,7 +70,7 @@ export const ANYWHERE_HELP = [
 
 const envFile = (): string => path.join(peerlinkHome(), "anywhere.env");
 /** The filter's stable path: the hook commands point here and never change between versions. */
-export const filterPath = (): string => path.join(peerlinkHome(), "bin", "peerlink-filter");
+export const filterPath = (): string => path.join(peerlinkHome(), "bin", WINDOWS ? "peerlink-filter.mjs" : "peerlink-filter");
 const recordFile = (): string => path.join(peerlinkHome(), "anywhere.json");
 const backupFile = (): string => path.join(peerlinkHome(), "anywhere-codex-hooks.backup");
 const marketplaceDir = (): string => path.join(peerlinkHome(), "anywhere-marketplace");
@@ -81,7 +83,7 @@ const sq = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`;
 // (Without the file, for example after its folder was deleted by hand, the hook does nothing: no error at each prompt.)
 export const claudeHookCommand = (): string => `[ ! -f ${dq(filterPath())} ] || sh ${dq(filterPath())}`;
 /** Peerlink's entry in Codex's hooks.json is known by this exact command string. */
-export const codexHookCommand = (): string => `[ ! -f ${dq(filterPath())} ] || sh ${dq(filterPath())} --codex`;
+export const codexHookCommand = (): string => (WINDOWS ? `node ${anyShell(filterPath())} --codex` : `[ ! -f ${dq(filterPath())} ] || sh ${dq(filterPath())} --codex`);
 
 const json = (v: unknown): string => `${JSON.stringify(v, null, 2)}\n`;
 const sha = (b: string | Buffer): string => createHash("sha256").update(b).digest("hex");
@@ -196,7 +198,6 @@ async function agentCommandLine(): Promise<string | null> {
     agentPid = Number.isInteger(n) && n > 1 ? n : null;
     return t;
   }
-  if (process.platform === "win32") return null;
   let pid = process.ppid;
   for (let i = 0; i < 6 && pid > 1; i++) {
     let p: { ppid: number; args: string };
@@ -206,7 +207,8 @@ async function agentCommandLine(): Promise<string | null> {
       return null;
     }
     if (CLAUDE_PROC.test(p.args) || CODEX_PROC.test(p.args)) {
-      agentPid = pid;
+      // (Codex on Windows: one number for all its windows, see windows.mjs.)
+      agentPid = WINDOWS && !CLAUDE_PROC.test(p.args) ? CODEX_ON_WINDOWS : pid;
       return p.args;
     }
     pid = p.ppid;
@@ -361,7 +363,7 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   const block = (say: string, reason = clearLines(say)): string =>
     // Claude Code: a stopped prompt leaves the input box empty (a blocked one comes back into it). A long text
     // is blocked: a stopped prompt stays in the model's history.
-    JSON.stringify(codex ? { decision: "block", reason } : String(input.prompt).length <= 2000 && !(form.kind === "email" && PRIVATE_LINE.test(form.words)) ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+    hookJson(codex ? { decision: "block", reason } : String(input.prompt).length <= 2000 && !(form.kind === "email" && PRIVATE_LINE.test(form.words)) ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
   if (process.env.PEERLINK_REPAIR === "1") return block(REPAIR_LINE);
   if (form.kind === "hint") return block(hintFor(form.words)!);
   // The project's folder, as peerlink's helper will see it there (in Claude Code the model can change cwd).
@@ -508,7 +510,7 @@ async function replaceFile(file: string, data: string | Buffer, mode: number, be
         return false;
       }
     }
-    await fs.rename(tmp, file);
+    await renameOver(tmp, file);
     return true;
   } catch (e) {
     await fs.rm(tmp, { force: true }).catch(() => {});
@@ -685,9 +687,9 @@ export async function activateClaudeProject(project: string): Promise<Activation
   if (await tracked(project, ".claude/settings.local.json")) return "shared";
   settings.enabledPlugins = { ...enabled, [FULL_PLUGIN]: true };
   // The bar (the user's own status line first, then peerlink's part), through the path that never changes.
-  const { hookShimPath, allowRules } = await import("./install.ts");
+  const { allowRules } = await import("./install.ts");
   // refreshInterval: the bar redraws every 5 s (fast commands and notices add no chat event that would redraw it).
-  if (!settings.statusLine) settings.statusLine = { type: "command", command: `${sq(hookShimPath())} status-line.mjs`, padding: 0, refreshInterval: 5 };
+  if (!settings.statusLine) settings.statusLine = { type: "command", command: shimCommand("status-line.mjs"), padding: 0, refreshInterval: 5 };
   const perms = isObj(settings.permissions) ? (settings.permissions as Record<string, unknown>) : {};
   const allow = Array.isArray(perms.allow) ? (perms.allow as unknown[]).filter((x): x is string => typeof x === "string") : [];
   settings.permissions = { ...perms, allow: [...new Set([...allow, ...allowRules()])] };
@@ -933,7 +935,8 @@ async function installClaude(src: string, version: string, app: string, fullVers
   manifest.version = version;
   await fs.writeFile(path.join(plugin, ".claude-plugin", "plugin.json"), json(manifest));
   const hooks = JSON.parse(await fs.readFile(path.join(src, "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
-  for (const g of hooks.hooks.UserPromptSubmit ?? []) for (const h of g.hooks) h.command = claudeHookCommand();
+  // (Windows: Node.js itself, with no shell, so it works with and without Git Bash.)
+  for (const g of hooks.hooks.UserPromptSubmit ?? []) for (const h of g.hooks) Object.assign(h, WINDOWS ? { command: "node", args: [filterPath()] } : { command: claudeHookCommand() });
   // Tab completion and the moving dot (a module that runs inside Claude Code).
   for (const f of ["register.js", "complete.mjs"]) await fs.copyFile(path.join(src, "hooks", f), path.join(plugin, "hooks", f));
   await fs.writeFile(path.join(plugin, "hooks", "hooks.json"), json(hooks));
@@ -1055,13 +1058,12 @@ async function appVersion(app: string): Promise<string> {
 export async function installAnywhere(app: string, agents: string[]): Promise<{ installed: string[]; lines: string[] }> {
   const installed: string[] = [];
   const lines: string[] = [];
-  if (process.platform === "win32") return { installed, lines: ["peerlink commands in every session do not work on Windows yet."] };
   const src = anywhereSource(app);
   if (!src) return { installed, lines: ["This copy of peerlink has no prompt filter (plugin-anywhere is missing). Run: npx -y peerlink-cli setup"] };
   await ensureHome();
-  await writeFileAtomic(envFile(), `# peerlink "commands anywhere": the Node.js and the peerlink copy that the prompt filter starts (written by peerlink setup).\nPEERLINK_NODE=${sq(process.execPath)}\nPEERLINK_APP=${sq(app)}\n`);
+  await writeFileAtomic(envFile(), `# peerlink "commands anywhere": the Node.js and the peerlink copy that the prompt filter starts (written by peerlink setup).\nPEERLINK_NODE=${sq(process.execPath)}\nPEERLINK_APP=${sq(app)}\n${WINDOWS && process.env.PEERLINK_HOME ? `PEERLINK_OWN_HOME=${sq(process.env.PEERLINK_HOME)}\n` : ""}`);
   await fs.mkdir(path.dirname(filterPath()), { recursive: true, mode: 0o700 });
-  await replaceFile(filterPath(), await fs.readFile(path.join(src, "hooks", "filter.sh")), 0o755, undefined);
+  await replaceFile(filterPath(), await fs.readFile(path.join(src, "hooks", WINDOWS ? "filter.mjs" : "filter.sh")), 0o755, undefined);
   const rec: AnywhereRecord = (await readAnywhereRecord()) ?? { v: 1 };
   for (const p of rec.codexProjects ?? []) await refreshCodexProject(p.dir).catch(() => {});
   // CODEX_HOME changed since the last setup: peerlink's entry leaves the old folder first.

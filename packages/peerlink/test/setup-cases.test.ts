@@ -87,7 +87,7 @@ exit 0
     { mode: 0o755 },
   );
   codex = path.join(tmp, "codex");
-  await fs.writeFile(codex, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "codex-cli ${MIN_CODEX}"; exit 0; }\nexit 1\n`, { mode: 0o755 });
+  await fs.writeFile(codex, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "codex-cli \${FAKE_CODEX_VERSION:-${MIN_CODEX}}"; exit 0; }\nexit 1\n`, { mode: 0o755 });
 }, 120_000);
 
 afterAll(async () => {
@@ -173,6 +173,10 @@ describe("setup options and agents", () => {
     expect(two.out).toContain("Ready. In any Codex session");
     expect(two.out).toContain("OpenCode is not installed.");
     expect(two.out).toContain("Gemini CLI is not installed.");
+    // Both agents too old: two problems, each with its own command on its own line.
+    const both = await cli(["setup"], { ...env, FAKE_CLAUDE_VERSION: "2.0.1", FAKE_CODEX_VERSION: "0.1.0" });
+    expect(both.code).toBe(1);
+    expect(both.out).toMatch(/^Claude Code 2\.0\.1 is too old for peerlink \([^)]+\)\.\n  Run: claude update\n\nCodex 0\.1\.0 is too old for peerlink \([^)]+\)\.\n  Run: codex update\n$/);
   }, 60_000);
 
   it("a second setup keeps the server, and --name changes the name", async () => {

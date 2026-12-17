@@ -7,6 +7,7 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, read
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { CODEX_ON_WINDOWS, WINDOWS, processes } from "./windows.mjs";
 
 export const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
 export const runDir = () => path.join(home(), "run");
@@ -38,7 +39,6 @@ const CLAUDE_PROCESS = /(^|\/)claude(\s|$)|\/claude\/versions\/|[\/@]claude-code
 const SHELL = /^-?(?:\S*\/)?(?:ba|z|da|k|fi)?sh(\s|$)/;
 /** The Claude Code process above `pid` (its shells have peerlink's own paths in their command line: never one of them). */
 export function claudeAmongParents(pid = process.ppid, info = processInfo) {
-  if (process.platform === "win32") return null;
   try {
     for (let i = 0, at = pid; i < 8 && at > 1; i++) {
       const p = info(at);
@@ -65,17 +65,17 @@ export const claudePid = () => {
     const n = Number(process.env.CLAUDE_PID);
     if (Number.isInteger(n) && n > 1) return n;
     // An older Claude Code does not give its process id: it is the nearest one above this hook.
-    if (claudeFound === undefined) claudeFound = claudeAmongParents();
+    // (Windows: it started this hook itself, with no shell in between, see setHookCommand.)
+    if (claudeFound === undefined) claudeFound = WINDOWS ? process.ppid : claudeAmongParents();
     return claudeFound;
   }
+  if (WINDOWS) return CODEX_ON_WINDOWS;
   if (codexPid === undefined) {
     let found = null;
-    if (process.platform !== "win32") {
-      try {
-        found = codexAmongParents(processList(), process.ppid);
-      } catch {
-        /* no ps: the parent below */
-      }
+    try {
+      found = codexAmongParents(processList(), process.ppid);
+    } catch {
+      /* no ps: the parent below */
     }
     codexPid = found ?? (process.ppid > 1 ? process.ppid : null);
   }
@@ -91,11 +91,13 @@ const codexNow = { thread: null, cwd: null };
 const THREAD = /^[A-Za-z0-9_-]{1,100}$/;
 
 const realDir = (d) => {
+  let real;
   try {
-    return realpathSync(d);
+    real = realpathSync(d);
   } catch {
-    return path.resolve(d);
+    real = path.resolve(d);
   }
+  return WINDOWS ? real.toLowerCase() : real;
 };
 
 /** How well a helper fits a Codex conversation: 3 its own, 2 the same folder, 1 a folder inside the other, 0 not its helper. */
@@ -345,6 +347,18 @@ export function readTaint() {
   }
 }
 
+/** Rename over a file. Windows refuses it for a moment while another program reads that file: try again (up to 0.4 s). */
+function replaceWith(tmp, file) {
+  for (let i = 0; ; i++) {
+    try {
+      return renameSync(tmp, file);
+    } catch (e) {
+      if (!WINDOWS || i >= 20 || !/^(EPERM|EACCES|EBUSY)$/.test(e?.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+}
+
 export function writeTaint(t) {
   const f = taintFile();
   if (!f) return;
@@ -352,7 +366,7 @@ export function writeTaint(t) {
     mkdirSync(runDir(), { recursive: true, mode: 0o700 });
     const tmp = `${f}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     writeFileSync(tmp, JSON.stringify(t), { mode: 0o600 });
-    renameSync(tmp, f);
+    replaceWith(tmp, f);
   } catch {
     /* ignore */
   }
@@ -475,6 +489,11 @@ export function userTyped(prompt) {
  */
 export function processInfo(pid) {
   if (!Number.isInteger(pid) || pid < 1) throw new Error("no such process");
+  if (WINDOWS) {
+    const p = processes(3000, pid).get(pid);
+    if (!p) throw new Error("no such process");
+    return { ppid: p.ppid, args: p.args };
+  }
   if (process.platform === "linux" && existsSync("/proc/self/stat")) {
     const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0+$/, "").replace(/\0/g, " ");
     return { ppid: statOf(pid).ppid, args };
@@ -552,7 +571,7 @@ export function lastTurnStopped(file) {
 /** Was Claude Code started with peerlink enabled as a channel? (reads its own command line) */
 export function launchedWithChannel() {
   const pid = claudePid();
-  if (!pid || process.platform === "win32") return null;
+  if (!pid) return null;
   try {
     const { args } = processInfo(pid);
     if (/--dangerously-load-development-channels\b[^-]*peerlink/.test(args)) return true;
@@ -563,9 +582,11 @@ export function launchedWithChannel() {
   }
 }
 
+/** The answer of a hook. On Windows in plain ASCII (other letters as \\uXXXX): a shell in between can have an old code page. */
 export function out(obj) {
-  process.stdout.write(JSON.stringify(obj));
+  process.stdout.write(hookJson(obj));
 }
+export const hookJson = (obj) => (WINDOWS ? JSON.stringify(obj).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) : JSON.stringify(obj));
 
 /**
  * Task subagents of this Claude Code process: a marker file run/task-<pid>-<msg id>.json exists while a

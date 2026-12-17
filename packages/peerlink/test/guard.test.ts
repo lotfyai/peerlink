@@ -258,7 +258,7 @@ describe("guard.mjs entry", () => {
   it("runs from a path with spaces and fails closed on a tool call it cannot read", async () => {
     const { execFileSync } = await import("node:child_process");
     const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
-    for (const f of ["guard.mjs", "lib.mjs"]) await fs.copyFile(path.join(src, f), path.join(dir, f));
+    for (const f of ["guard.mjs", "guard-windows.mjs", "lib.mjs", "windows.mjs"]) await fs.copyFile(path.join(src, f), path.join(dir, f));
     const home = path.join(dir, "home");
     await fs.mkdir(path.join(home, "run"), { recursive: true });
     await fs.writeFile(path.join(home, "run", "taint-424242.json"), JSON.stringify({ tainted: true, from: "Ahmed", exposed: false }));

@@ -3,13 +3,15 @@
 // chosen coding agents, and the `peerlink` command. It never writes to Claude Code's settings (only removes
 // what peerlink 0.1.0 put there). In a terminal each step shows a spinner and a live label (ui.ts); in
 // scripts the result is one line.
+import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { finishKeyChange, identityPath, keystoreWarnings, loadIdentity, loadOrCreateIdentity, loginName, normalizeRelay, saveIdentity } from "./identity.ts";
 import { KEYCHAIN_SERVICE, keychainAccount, removeKeychainItem } from "./keystore.ts";
 import { RelayHttp } from "./relay-client.ts";
 import { loadContacts, updateState } from "./store.ts";
-import { isHomeEntry, peerlinkHome, readJson, withLock } from "./fsutil.ts";
+import { ensureHome, isHomeEntry, peerlinkHome, readJson, withLock } from "./fsutil.ts";
 import {
   CODEX_PROFILE_HEADER,
   InstallError,
@@ -31,6 +33,7 @@ import {
   launcherFile,
   launcherHome,
   addToUserPath,
+  closeFolderToOthers,
   launcherOnPath,
   removeFromUserPath,
   shellFinds,
@@ -185,6 +188,13 @@ export function firstAgent(agents: readonly string[]): LaunchAgent {
 /** The word after `peerlink` that starts each agent. */
 export const AGENT_WORD: Record<SetupAgent, string> = { "claude-code": "claude", codex: "codex", opencode: "opencode", gemini: "gemini" };
 
+/** Windows: delete a folder of peerlink when this process ended, then the folder around it when it is empty. */
+function removeAfterExit(dir: string, parent: string): void {
+  // (No maxRetries here: Node.js repeats them at each folder level, and one locked file would take minutes.)
+  const script = `const fs=require("fs"),[,pid,dir,up]=process.argv;let n=0;const t=setInterval(()=>{if(n++<600){try{process.kill(+pid,0);return}catch{}try{fs.rmSync(dir,{recursive:true,force:true})}catch{return}}try{fs.rmdirSync(up)}catch{}clearInterval(t)},200)`;
+  spawn(process.execPath, ["-e", script, String(process.pid), dir, parent], { detached: true, stdio: "ignore", windowsHide: true, cwd: tmpdir() }).unref();
+}
+
 /** Run an agent's own command; a failure that only says "it is not there" counts as done. */
 async function runQuiet(bin: string, args: string[], timeout: number): Promise<{ ok: boolean; out: string }> {
   try {
@@ -321,14 +331,14 @@ export async function setup(opts: SetupOptions): Promise<SetupResult> {
       else good.push(a);
     }
     if (problems.length === 1 && !good.length) throw new SetupError(problems[0]!.message, problems[0]!.fix);
-    if (problems.length && !good.length) throw new SetupError(problems.map((p) => `${p.message} ${p.fix}`).join(" "), `Then run: ${AGAIN}`);
+    if (problems.length && !good.length) throw new SetupError(problems.map((p) => `${p.message}\n  ${p.fix}`).join("\n\n"), `Then run: ${AGAIN}`);
     // One agent that cannot be connected never stops the others: its fix is shown at the end.
     opts = { ...opts, agents: good, left: problems.map((p) => `${p.message} ${p.fix}`) };
     const agents: SetupAgent[] = [...good, ...again.filter((a, i) => againVersions[i] && compareVersions(againVersions[i]!, AGENT_MIN[a]) >= 0)];
     // One setup at a time (6 s: the lock of a setup that was stopped is free after 5 s).
     return await withLock("setup", () => connectAll(opts, before, agents), { waitMs: 6000, busy: "another peerlink setup is running on this computer. Wait until it ends" });
   } catch (e) {
-    if (e instanceof SetupError) return { ok: false, line: `${e.message} ${e.fix}`, fix: e.fix, shown: e.shown };
+    if (e instanceof SetupError) return { ok: false, line: `${e.message}${e.message.includes("\n") ? "\n\n" : " "}${e.fix}`, fix: e.fix, shown: e.shown };
     const disk = diskProblem(e);
     if (disk) return { ok: false, line: `${disk.message} ${disk.fix}`, fix: disk.fix };
     const fix = "Run setup again. If it fails again, run: peerlink doctor";
@@ -348,6 +358,8 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   } catch {
     throw new SetupError(`"${relayArg}" is not the address of a peerlink server (it must start with https://).`, `${opts.relay ? "Correct --relay" : "Correct or unset PEERLINK_RELAY"}, then run setup again: ${AGAIN}${opts.relay ? " --relay https://<server>" : ""}`);
   }
+  await ensureHome();
+  if (!(await closeFolderToOthers(peerlinkHome()))) warnings.push(`peerlink could not close ${peerlinkHome()} to other users of this computer. Use a folder in your own user folder, or check who can open it.`);
   const { identity, created } = await withStep(
     "Creating your private keys…",
     async () => {
@@ -470,7 +482,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   // same time as the agents connect, in the same loading line. --no-anywhere leaves it out.
   const filterAgents = agents.filter((a) => a === "claude-code" || a === "codex");
   const anywhereRun =
-    opts.anywhere !== false && filterAgents.length && process.platform !== "win32"
+    opts.anywhere !== false && filterAgents.length
       ? installAnywhere(app, filterAgents).catch((e: unknown) => ({ installed: [] as string[], lines: [`peerlink commands could not be added: ${(e as Error).message}`] }))
       : Promise.resolve(null);
   if (compactStep) {
@@ -849,13 +861,21 @@ export async function uninstall(opts: { localOnly?: boolean; /** The server also
   // 5. peerlink's own files: only the entries peerlink makes; the folder itself only when it is empty then.
   const home = peerlinkHome();
   let left = false;
+  let later = false;
   await withStep(
     "Removing peerlink's files…",
     async () => {
-      for (const name of await fs.readdir(home).catch(() => [] as string[])) {
-        if (isHomeEntry(name)) await fs.rm(path.join(home, name), { recursive: true, force: true });
-      }
+      // What is about this person first (the key file too), peerlink's own program last.
+      const names = (await fs.readdir(home).catch(() => [] as string[])).filter(isHomeEntry);
+      for (const name of names.sort((a, b) => Number(a === "app") - Number(b === "app")))
+        await fs.rm(path.join(home, name), { recursive: true, force: true }).catch((e: NodeJS.ErrnoException) => {
+          // Windows keeps a library that this command itself uses (the password store). It goes when this command ends.
+          if (process.platform !== "win32" || name !== "app" || !/^(EPERM|EACCES|EBUSY)$/.test(e.code ?? "")) throw e;
+          removeAfterExit(path.join(home, name), home);
+          later = true;
+        });
       await fs.rmdir(home).catch((e: NodeJS.ErrnoException) => {
+        if (later) return;
         if (e.code === "ENOTEMPTY" || e.code === "EEXIST") left = true;
         else if (e.code !== "ENOENT") throw e;
       });

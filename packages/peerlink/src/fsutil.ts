@@ -65,6 +65,21 @@ const insideHome = (file: string): boolean => {
 };
 
 /**
+ * Rename over a file. Windows refuses it for a moment while another program (a hook, a virus scanner) has that file
+ * open: then again, for up to two seconds.
+ */
+export async function renameOver(tmp: string, target: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fs.rename(tmp, target);
+    } catch (e) {
+      if (process.platform !== "win32" || i >= 40 || !/^(EPERM|EACCES|EBUSY)$/.test((e as NodeJS.ErrnoException).code ?? "")) throw e;
+      await new Promise((r) => setTimeout(r, 20 + Math.random() * 60));
+    }
+  }
+}
+
+/**
  * Write a file through a temp file and rename (atomic on POSIX).
  * - A symlink stays a symlink: the file it points to gets the new content.
  * - Mode: `mode` when given; else peerlink's own files (in PEERLINK_HOME) are always 600; else an existing
@@ -86,7 +101,7 @@ export async function writeFileAtomic(file: string, data: string, opts: { mode?:
     }
     // open() applies the umask: set the exact mode before the file appears under its name.
     await fs.chmod(tmp, mode).catch(() => {});
-    await fs.rename(tmp, target);
+    await renameOver(tmp, target);
   } catch (e) {
     await fs.unlink(tmp).catch(() => {});
     throw e;
@@ -161,7 +176,9 @@ export async function withLock<T>(name: string, fn: () => Promise<T>, opts: { wa
       }
       break;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      const code = (e as NodeJS.ErrnoException).code;
+      // (Windows: EPERM while the lock file of another process is being deleted.)
+      if (code !== "EEXIST" && !(process.platform === "win32" && (code === "EPERM" || code === "EACCES") && Date.now() - start < 3000)) throw e;
       // Break a stale lock: the holder crashed, or (after a minute) its process id belongs to another program.
       const holder = await fs.readFile(lock, "utf8").catch(() => null);
       const st = await fs.stat(lock).catch(() => null);

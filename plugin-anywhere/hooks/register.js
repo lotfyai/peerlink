@@ -8,6 +8,7 @@ import { answers, complete, hereIn, namesFrom, secret } from "./complete.mjs";
 const MINE = /^\/?peerlink\s/i;
 
 let home = null;
+let windows = false;
 let names = null;
 let stamp = "";
 /**
@@ -122,7 +123,10 @@ async function version($, name) {
 
 /** The names, read again only when one of the files changed. */
 async function load($) {
-  if (home === null) home = (await $.env.get("PEERLINK_HOME")) || `${await $.env.get("HOME")}/.peerlink`;
+  if (home === null) {
+    windows = (await $.env.get("OS")) === "Windows_NT";
+    home = (await $.env.get("PEERLINK_HOME")) || `${windows ? await $.env.get("USERPROFILE") : await $.env.get("HOME")}/.peerlink`;
+  }
   const now = `${await version($, "contacts.json")}|${await version($, "state.json")}|${await version($, "endpoints.json")}`;
   if (names && now === stamp) return names;
   const contacts = await json($, "contacts.json");
@@ -145,10 +149,10 @@ async function answer($, words) {
   const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, transcript_path: info.transcriptPath, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "UserPromptSubmit", prompt: `peerlink ${words}`.trim() });
   const init = { env, stdin: input, timeoutMs: 25_000 };
   // A session where peerlink is not loaded yet, then one where it is: exactly one of them answers.
-  const plain = /^(?:yes|no)$/i.test(words) ? null : said(await $.process.run(["sh", `${home}/bin/peerlink-filter`], init));
+  const plain = /^(?:yes|no)$/i.test(words) ? null : said(await $.process.run(windows ? ["node", `${home}/bin/peerlink-filter.mjs`] : ["sh", `${home}/bin/peerlink-filter`], init));
   if (plain !== null) return plain;
   // ("peerlink yes" is always for peerlink; a plain yes could be for the agent.)
-  return said(await $.process.run([`${home}/bin/peerlink-hook`, "signal.mjs", "UserPromptSubmit"], init));
+  return said(await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "UserPromptSubmit"], init));
 }
 
 /** The step after the first command in a project (anywhere.ts RECEIVE_LINE). */

@@ -19,10 +19,17 @@ Security (from an independent review)
 - An event of a webhook that was not made on this computer, or for another session, is dropped.
 - A person who accepts your link can no longer name a server on your own computer.
 
+Windows
+
+- **peerlink works in coding sessions on Windows**, without WSL: the peerlink commands in Claude Code (in a terminal) and Codex, messages that wake a session, several windows, the bar and the guard. Before, only the terminal commands worked.
+- The guard knows PowerShell and cmd: in a turn that handles another person's message, they cannot read secrets, change what runs later, or hide what they do.
+- `peerlink uninstall` removes everything, also the files that Windows keeps while the command runs. Keys and settings go first.
+- Long keys are kept in several items of the Windows Credential Manager (one item holds 1,280 characters).
+
 Other changes
 
 - Older agents: Claude Code 2.1.129 and newer (before: 2.1.348), and Codex 0.150.0 and newer (before: 0.178.0). Without the newest Claude Code, the list over the input box and "/pe" are missing; the numbered lists work in every version.
-- An agent that is too old or missing does not stop the setup of the others: setup connects the good ones and says what to run for the rest.
+- An agent that is too old or missing does not stop the setup of the others: setup connects the good ones and says what to run for the rest. Several problems stand on their own lines: first what is wrong, then the one command.
 - A message that names a file as `@path` cannot make an older Claude Code read that file.
 - In the terminal, `peerlink message` asks for the person (a number) and then for the text. A text typed there can have every sign; on the command line, a shell takes `i'm` as an open quote and waits.
 - Claude Code with the channel flag: a message that arrives while waiting messages go in is shown at once. Before, it could wait for the next event.
