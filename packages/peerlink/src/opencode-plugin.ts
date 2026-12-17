@@ -357,6 +357,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     const h = findHelper(home, dir);
     if (!h) return;
     const c = net.connect(h.sock);
+    c.setEncoding("utf8");
     sock = c;
     let buf = "";
     c.on("connect", () => {
@@ -366,7 +367,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       if (busy.size) send({ event: "UserPromptSubmit", exact: true, msg_ids: [] });
     });
     c.on("data", (d) => {
-      buf += d.toString();
+      buf += d;
       let i: number;
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i);

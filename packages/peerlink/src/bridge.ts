@@ -141,8 +141,8 @@ export function runDir(): string {
 export function socketPath(pid = process.pid): string {
   if (process.platform === "win32") return `\\\\.\\pipe\\peerlink-${createHash("sha256").update(peerlinkHome()).digest("hex").slice(0, 8)}-${pid}`;
   const p = path.join(runDir(), `h-${pid}.sock`);
-  // Unix socket paths are limited to about 104 bytes: then a private folder (0700) in the temp folder.
-  return p.length < 100 ? p : path.join(privateSockDir(), `h-${pid}.sock`);
+  // Unix socket paths are limited to about 104 bytes (not characters): then a private folder (0700) in the temp folder.
+  return Buffer.byteLength(p) < 100 ? p : path.join(privateSockDir(), `h-${pid}.sock`);
 }
 
 /** A folder only this OS user can open, for sockets whose normal path is too long. */
@@ -211,11 +211,13 @@ export class HookBridge {
     let buf = "";
     let first = true;
     let persistent = false;
+    // A letter outside ASCII can be cut in two between two pieces: the decoder keeps the first half.
+    c.setEncoding("utf8");
     c.setTimeout(2000, () => {
       if (!persistent) c.destroy();
     });
     c.on("data", (d) => {
-      buf += d.toString();
+      buf += d;
       if (buf.length > 1024 * 1024) return c.destroy();
       let i: number;
       while ((i = buf.indexOf("\n")) >= 0) {
@@ -251,6 +253,8 @@ export class HookBridge {
           continue;
         }
         first = false;
+        // The whole request is here: the answer may take long (an upload, a slow network). The hook has its own limit.
+        c.setTimeout(0);
         let r: unknown;
         try {
           r = this.onSignal(msg as unknown as HookSignal);
@@ -349,6 +353,14 @@ export class HookBridge {
 
   private async cleanStale(): Promise<void> {
     for (const f of await fs.readdir(runDir()).catch(() => [] as string[])) {
+      // A monitor that ended: its file holds the text of short messages.
+      const mon = /^monitor-([A-Za-z0-9_-]+)\.pid$/.exec(f);
+      if (mon) {
+        const pid = Number(await fs.readFile(path.join(runDir(), f), "utf8").catch(() => ""));
+        if (!Number.isInteger(pid) || pid < 2 || alive(pid)) continue;
+        for (const x of [f, `monitor-${mon[1]}.log`]) await fs.unlink(path.join(runDir(), x)).catch(() => {});
+        continue;
+      }
       const m = /^h-(\d+)\.json$/.exec(f) ?? /^taint-(\d+)\.json$/.exec(f) ?? /^sub-(\d+)-[A-Za-z0-9_-]+\.json$/.exec(f);
       if (!m) continue;
       const pid = Number(m[1]);
@@ -427,6 +439,7 @@ export function askHelper(sock: string, msg: unknown, ms = 5000): Promise<Record
     let buf = "";
     let done = false;
     const c = net.connect(sock);
+    c.setEncoding("utf8");
     const finish = (v: Record<string, unknown> | null) => {
       if (done) return;
       done = true;
@@ -437,7 +450,7 @@ export function askHelper(sock: string, msg: unknown, ms = 5000): Promise<Record
     const t = setTimeout(() => finish(null), ms);
     c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
     c.on("data", (d) => {
-      buf += d.toString();
+      buf += d;
       if (buf.length > 64 * 1024) return finish(null);
       const i = buf.indexOf("\n");
       if (i < 0) return;

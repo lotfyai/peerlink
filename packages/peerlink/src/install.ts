@@ -363,7 +363,7 @@ export function codexProjectHooks(): Record<string, Array<{ hooks: Array<{ type:
   const sh = shq;
   const hookEnv = `/usr/bin/env ${process.env.PEERLINK_HOME ? `PEERLINK_HOME=${sh(process.env.PEERLINK_HOME)} ` : ""}CODEX_HOME=${sh(codexHome())} `;
   const one = (event: string, script = "signal.mjs", arg = event) => [
-    { hooks: [{ type: "command" as const, command: `${hookEnv}${sh(hookShimPath())} ${script}${arg ? ` ${arg}` : ""} --codex`, timeout: event === "SessionEnd" ? 3 : 10 }] },
+    { hooks: [{ type: "command" as const, command: `${hookEnv}${sh(hookShimPath())} ${script}${arg ? ` ${arg}` : ""} --codex`, timeout: event === "SessionEnd" ? 3 : event === "UserPromptSubmit" ? 25 : 10 }] },
   ];
   return { SessionStart: one("SessionStart"), UserPromptSubmit: one("UserPromptSubmit"), PreToolUse: one("PreToolUse", "guard.mjs", ""), Stop: one("Stop"), SessionEnd: one("SessionEnd") };
 }
@@ -379,7 +379,7 @@ export function codexProfile(app: string): string {
   const hookEnv = `/usr/bin/env ${process.env.PEERLINK_HOME ? `PEERLINK_HOME=${sh(process.env.PEERLINK_HOME)} ` : ""}CODEX_HOME=${sh(codexHome())} `;
   // Codex allows at most 3 seconds for SessionEnd (it warns and clamps a longer value).
   const hook = (event: string, script = "signal.mjs", arg = event) =>
-    `[[hooks.${event}]]\n[[hooks.${event}.hooks]]\ntype = "command"\ncommand = ${t(`${hookEnv}${sh(hookShimPath())} ${script}${arg ? ` ${arg}` : ""} --codex`)}\ntimeout = ${event === "SessionEnd" ? 3 : 10}\n`;
+    `[[hooks.${event}]]\n[[hooks.${event}.hooks]]\ntype = "command"\ncommand = ${t(`${hookEnv}${sh(hookShimPath())} ${script}${arg ? ` ${arg}` : ""} --codex`)}\ntimeout = ${event === "SessionEnd" ? 3 : event === "UserPromptSubmit" ? 25 : 10}\n`;
   return [
     `${CODEX_PROFILE_HEADER} Only sessions started with "peerlink codex" load it.`,
     "",

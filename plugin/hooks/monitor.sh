@@ -16,5 +16,7 @@ mkdir -p "$dir" 2>/dev/null && chmod 700 "$dir" 2>/dev/null
 f="$dir/monitor-$id.log"
 : >> "$f" && chmod 600 "$f" 2>/dev/null
 # The helper writes to this file only while this process lives (exec keeps the process id).
+# Count first: a line that comes between the count and tail is printed, not skipped.
+n=$(($(wc -l < "$f") + 1))
 printf '%s\n' "$$" > "$dir/monitor-$id.pid"
-exec tail -n0 -F "$f" 2>/dev/null
+exec tail -n "+$n" -F "$f" 2>/dev/null

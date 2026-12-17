@@ -14,11 +14,12 @@ function attach() {
   const helper = findHelper(sessionId);
   if (!helper?.sock) return retry();
   const c = net.connect(helper.sock);
+  c.setEncoding("utf8");
   let buf = "";
   let attached = false;
   c.on("connect", () => c.write(`${JSON.stringify({ event: "AdapterAttach", agent: "claude-monitor" })}\n`));
   c.on("data", (d) => {
-    buf += d.toString();
+    buf += d;
     if (buf.length > 1024 * 1024) return c.destroy();
     let i;
     while ((i = buf.indexOf("\n")) >= 0) {

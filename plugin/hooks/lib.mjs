@@ -76,6 +76,8 @@ export function readInput(timeoutMs = 3000) {
       }
     };
     const t = setTimeout(done, timeoutMs);
+    // A letter outside ASCII can be cut in two between two pieces: the decoder keeps the first half.
+    process.stdin.setEncoding("utf8");
     process.stdin.on("data", (d) => {
       buf += d;
       // A big paste reaches the hook whole (seen: 1.2 MB); a message file can be 10 MB.
@@ -167,6 +169,7 @@ export function request(helper, msg, waitMs = 60, onTimeout = null) {
   return new Promise((resolve) => {
     if (!helper?.sock) return resolve(null);
     const c = net.connect(helper.sock);
+    c.setEncoding("utf8");
     let buf = "";
     const t = setTimeout(() => {
       c.destroy();
@@ -187,10 +190,12 @@ export function request(helper, msg, waitMs = 60, onTimeout = null) {
         resolve(true);
       }
     });
-    c.on("error", () => {
-      clearTimeout(t);
-      resolve(null);
-    });
+    // Closed with no answer (the helper ended): do not wait for the time limit.
+    for (const end of ["error", "close"])
+      c.on(end, () => {
+        clearTimeout(t);
+        resolve(null);
+      });
   });
 }
 

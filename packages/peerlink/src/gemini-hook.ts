@@ -97,6 +97,7 @@ export function findHelper(cwd: string | undefined, mine = myAncestors()): Regis
 function request(h: Registry, msg: Record<string, unknown>, waitMs = 1500, onTimeout: Record<string, unknown> | null = null): Promise<Record<string, unknown> | null> {
   return new Promise((resolve) => {
     const c = net.connect(h.sock);
+    c.setEncoding("utf8");
     let buf = "";
     const t = setTimeout(() => {
       c.destroy();
@@ -104,7 +105,7 @@ function request(h: Registry, msg: Record<string, unknown>, waitMs = 1500, onTim
     }, waitMs);
     c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
     c.on("data", (d) => {
-      buf += d.toString();
+      buf += d;
       const i = buf.indexOf("\n");
       if (i < 0) return;
       clearTimeout(t);
