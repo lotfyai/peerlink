@@ -27,6 +27,7 @@ import os from "node:os";
 import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } from "./setup.ts";
 import { codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
+import { typedName } from "./names.ts";
 import { REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { endpointById, isEndpointId } from "./endpoints.ts";
 
@@ -552,6 +553,10 @@ export class SessionApp extends PeerApp {
     // Claude Code's bar reads open requests itself (status-line.mjs); a window with no bar shows this line.
     if (this.agentNow === "claude-code") this.userNotices = [...this.userNotices, text].slice(-10);
     else this.userNotice(text);
+  }
+
+  protected override onSharedWithMe(c: Contact, session: string): void {
+    if (this.bridge) this.userNotice(`${oneLine(c.name)} shared "${session}" with you: peerlink message ${typedName(c)}/${session}: <text>`);
   }
 
   private localProblemAt = 0;

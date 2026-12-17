@@ -183,7 +183,7 @@ export interface StateFile {
    * writes its receipts into the sender's outgoing record here. */
   links?: LocalLink[];
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
-  reachable?: Array<{ code: string; endpoint: string; name: string; at: number }>;
+  reachable?: Array<{ code: string; endpoint: string; name: string; at: number; since?: number }>;
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */
   requests_in?: Array<{ id: string; from: string; name: string; at: number; state: "pending" | "allowed" | "denied"; session_name?: string; /** Asked again within a day after a deny: only status and "requests" list it. */ quiet?: boolean }>;
   /** Access requests this identity sent, and the answer. */
@@ -267,11 +267,12 @@ export function addToTimeline(o: OutgoingRecord, state: TimelineState, at: numbe
 
 /** Save a session that a contact shared with me. Two sessions of one contact never have one name here ("web", "web-2"). */
 export function addReachable(s: StateFile, code: string, endpoint: string, name: string): void {
-  const rest = (s.reachable ?? []).filter((r) => !(r.code === code && r.endpoint === endpoint));
+  const before = (s.reachable ?? []).find((r) => r.code === code && r.endpoint === endpoint);
+  const rest = (s.reachable ?? []).filter((r) => r !== before);
   const taken = new Set(rest.filter((r) => r.code === code).map((r) => r.name.toLowerCase()));
   let free = name;
   for (let i = 2; taken.has(free.toLowerCase()); i++) free = `${name}-${i}`;
-  s.reachable = [...rest, { code, endpoint, name: free, at: Date.now() }];
+  s.reachable = [...rest, { code, endpoint, name: free, at: Date.now(), since: before ? (before.since ?? before.at) : Date.now() }];
 }
 
 /** The note of a message that went to someone who has not accepted me yet. */

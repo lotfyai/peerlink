@@ -180,6 +180,11 @@ describe("links between two sessions of one person", () => {
       // Another project: the only Codex session that is open is meant.
       const claude2 = await session(h, "blog");
       expect((await cmd(claude2, "message codex: from the blog")).data.status).toBe("delivered");
+      // Two open Codex sessions: never a guess, also not the one in the same folder.
+      await session(h, "blog", "codex", { PEERLINK_CODEX_BIN: fake, PEERLINK_DELIVERY: "" });
+      const which = await cmd(claude2, "message codex: which one?");
+      expect(which.isError).toBe(true);
+      expect(which.text).toMatch(/^You have 2 open sessions that "codex" can mean, so nothing was sent\.\nType the one that you mean:\n {2}peerlink message (shop|blog)-codex: <text>\n {2}peerlink message (shop|blog)-codex: <text>$/);
       // An old contact with the agent's name, which shares nothing: "codex" is still my own agent.
       const old = await newHome("old");
       initIdentity(old, relay.url, "codex");
@@ -189,14 +194,14 @@ describe("links between two sessions of one person", () => {
       const st = (want: RegExp) => until(async () => String((await cmd(claude1, "status")).data.say), (t) => want.test(t));
       await st(/Contacts: .*Old[\s\S]*You can send to: no sessions yet/);
       await cmd(claude1, "rename old to my-codex");
-      expect((await cmd(claude1, "message my-codex: not for the old one")).data.status).toBe("delivered");
+      expect((await cmd(claude1, "message my-codex: not for the old one")).text).toContain("You have 2 open sessions");
       // A contact with the name of a folder is still that contact.
       const inv = String((await cmd(claude1, "invite blog")).data.link);
       const sara = await session(otherHome, "sara-blog");
       await cmd(sara, `accept ${inv}`);
       await until(async () => String((await cmd(claude1, "status")).data.say), (t) => /Contacts: .*Blog/.test(t));
       const to = await cmd(claude1, "message blog: for the person");
-      expect(JSON.stringify(to.data)).toMatch(/Blog \(pl-/);
+      expect(to.data.say).toMatch(/^Blog has not shared a session with you yet, so nothing was sent\./);
     } finally {
       await fs.rm(h, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
     }

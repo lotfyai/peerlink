@@ -573,6 +573,8 @@ async function share(app: SessionApp, names: string): Promise<Record<string, unk
   const picked = await contactsIn(app, names);
   if (!picked.length) return { say: "Type the contact's name: peerlink share with <name>" };
   const shared = await app.shareWith(picked);
+  // Somebody asked for access before: this is the yes.
+  for (const c of picked) await closeRequest(app, c, true);
   if (app.accessPaused) await app.resumeSharing();
   return { say: `${shared.join(", ")} can now send to this session ("${ep.name}"). To stop it, type: peerlink unshare ${short(picked[0]!)}${later(app, shared.join(", "))}` };
 }
@@ -625,22 +627,26 @@ async function requests(app: SessionApp): Promise<Record<string, unknown>> {
   };
 }
 
+/** The open access request of this contact gets its answer (none: nothing happens). */
+async function closeRequest(app: SessionApp, c: Contact, allow: boolean): Promise<void> {
+  const open = (r: { from: string; state: string }) => r.from === c.code && r.state === "pending";
+  if (!(await loadState()).requests_in?.some(open)) return;
+  await app.tellContact(c, "access_answer", allow ? { allowed: true, endpoint: app.session, name: app.sessionLabel } : { allowed: false });
+  await updateState((s) => {
+    const x = (s.requests_in ?? []).find(open);
+    if (!x) return;
+    x.state = allow ? "allowed" : "denied";
+    if (allow) x.session_name = app.sessionLabel;
+  });
+}
+
 async function answer(app: SessionApp, allow: boolean, who: string): Promise<Record<string, unknown>> {
   const c = await oneContact(app, who);
   const st = await loadState();
   const r = (st.requests_in ?? []).find((x) => x.from === c.code && x.state === "pending");
   if (!r) return { say: `${c.name} has no open request.` };
-  if (allow) {
-    await app.shareWith([c]);
-    await app.tellContact(c, "access_answer", { allowed: true, endpoint: app.session, name: app.sessionLabel });
-  } else await app.tellContact(c, "access_answer", { allowed: false });
-  await updateState((s) => {
-    const x = (s.requests_in ?? []).find((y) => y.id === r.id);
-    if (x) {
-      x.state = allow ? "allowed" : "denied";
-      if (allow) x.session_name = app.sessionLabel;
-    }
-  });
+  if (allow) await app.shareWith([c]);
+  await closeRequest(app, c, allow);
   return { say: allow ? `${c.name} can now send to this session ("${app.sessionLabel}").` : `Denied. ${c.name} sees only that the request was denied.` };
 }
 

@@ -47,7 +47,7 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
    peerlink invite sara
    ```
 
-   You get one line, `peerlink accept <link>`. Send it to Sara in a private chat. She pastes it in her session or in a terminal. The page behind the link shows the steps for a person who has no peerlink yet. Now the session where you made the link and the session where she accepted it can send messages to each other. Each side can undo it with `peerlink unshare <name>`.
+   You get one line, `peerlink accept <link>`. Send it to Sara in a private chat. She pastes it in her session or in a terminal. The page behind the link shows the steps for a person who has no peerlink yet. Now you are contacts, and no session is open yet. To let Sara write to a session, type in that session: `peerlink share with sara`. Sara does the same for you in hers. Each side can undo it with `peerlink unshare <name>`.
 
    **Your own agents need no invite.** After one `peerlink` command in each of them, type in Claude Code: `peerlink message codex: <text>`, and in Codex: `peerlink message claude: <text>`. With several sessions, type the name that `peerlink status` shows. Two windows of the same agent in the same folder are one session. A terminal can send, but it cannot receive answers.
 
@@ -116,7 +116,9 @@ Claude Code shows a long paste as "[Pasted text #1 +1027 lines]", but gives its 
 
 ### Sessions are private
 
-A contact is trust between two people. It gives **no** access to any session. Each session is private until its owner shares it:
+A contact is trust between two people. It gives **no** access to any session, and shows none: a contact does not see which sessions you have, or how many. Access is one session and one direction. If Sara shares a session with you, you can write to it from any of your sessions and from the terminal (your bar tells you when she shares one); she cannot write to yours until you share it. She can only answer a message that you sent her: from the session you wrote to, for 24 hours.
+
+Each session is private until its owner shares it:
 
 | You type | What happens |
 | --- | --- |
@@ -233,7 +235,7 @@ peerlink gemini
 
 Setup installs peerlink as a Gemini CLI extension (hooks, the MCP server and a short `GEMINI.md`) and turns it off for normal sessions (`gemini extensions disable peerlink`). For now, Gemini CLI loads peerlink only through the `peerlink` command: `peerlink gemini` turns it on for that run only (`gemini --extensions peerlink,...`; your other extensions that are on in that folder stay on). A plain `gemini` session does not load peerlink: no helper, and no peerlink hooks on its tool calls. Gemini CLI has no way to add a message to an idle session, so a message waits for your next prompt, or for the next tool call of a running turn. Gemini CLI hooks cannot ask you a question: in a turn that handles a peer message, peerlink blocks outbound commands, web search and other MCP tools, and the model asks you first. A waiting message that comes in with your own prompt guards that turn too: if Gemini could not do your request, type it again. Gemini CLI asks before each peerlink tool: choose its "always allow" answer for the peerlink server if you do not want that question.
 
-**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.4 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal), and a less strict approval level is set only in a terminal (`peerlink level <level>`).
+**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.5 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal), and a less strict approval level is set only in a terminal (`peerlink level <level>`).
 
 ### Event URLs (webhooks)
 
@@ -429,7 +431,7 @@ In `peerlink opencode`, the session sidebar has a "peerlink tasks" section with 
 
 ### Your own sessions talk to each other
 
-Type `peerlink invite codex` in one session (for example Claude Code), and `peerlink accept <link>` in your other session (for example Codex in the same folder). The two sessions are linked: `peerlink message codex: <text>` in the first, `peerlink message claude: <text>` in the second. Messages between your own sessions stay on this computer (helper to helper, or a waiting file while the other session is closed); they never go through the peerlink server. The link uses your own invite link once; the server uses it up, so nobody else can accept it.
+Your own sessions need no invite and no share, because they are all yours: type `peerlink message codex: <text>` in Claude Code, or `peerlink message claude: <text>` in Codex. With more than one open Codex session, nothing is sent, and peerlink lists them: type the name of the one that you mean. `peerlink status` shows the names. These messages stay on this computer (helper to helper, or a waiting file while the other session is closed); they never go through the peerlink server. When a message from another person started the turn, peerlink asks you before anything goes to another of your sessions, unless that session is shared with the same person.
 
 ### Commands in any session ("Commands anywhere")
 
@@ -439,7 +441,7 @@ Setup adds this by itself (`--no-anywhere` leaves it out). A session where peerl
 
 By default peerlink uses a Claude Code **plugin monitor**: when a message arrives, the monitor prints one short line ("peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"") and that line wakes the session. The line carries the message text, cleaned and cut at 200 characters; a longer text, or a message with files, ends with "…" and the session reads it with the `read_held` tool. Either way the text is untrusted data, under the same guard and approval levels. No development flag and no warning dialog are needed.
 
-Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.3.0-rc.4 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
+Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.3.0-rc.5 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
 
 ### MCP protocol version (advanced mode only)
 

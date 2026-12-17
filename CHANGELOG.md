@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.3.0-rc.5
+
+- **Access is now one session, one direction, and only after you share it.** An invite and its accept make a contact and open no session, on neither side. Before, both sessions were opened by themselves.
+- If a person shared a session with you, you can write to it. That person can only answer your message: from that session, for 24 hours, at most 20 times.
+- A turn that another person's message started gets no list of your contacts and sessions. It needs your yes before it writes to another of your sessions, at every approval level.
+- When a person shares a session with you, you see it in the bar (or as one line), with the command to write to it. You can write to it from any of your sessions and from the terminal.
+- `peerlink share with sara` also answers an open access request of Sara.
+- `peerlink message codex: ...` with more than one open Codex session sends nothing and lists them.
+
 ## 0.3.0-rc.4
 
 - Your own agents need no invite: in Claude Code type `peerlink message codex: <text>`, and in Codex `peerlink message claude: <text>`.

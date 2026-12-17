@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { CLI, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
+import { CLI, barNotice, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -65,6 +65,8 @@ const statusOf = async (p: Peer) => String((await cmd(p, "status")).data.say);
 const peerEvents = (p: Peer) => p.events.filter((e) => e.meta.kind === "peer");
 
 let ali: Person, sara: Person, omar: Person;
+/** The id of the message from Ali that Sara may answer. */
+let asked = "";
 let aliApp: Peer, payments: Peer, frontend: Peer, private_: Peer, omarApp: Peer;
 
 beforeAll(async () => {
@@ -105,6 +107,9 @@ describe("contacts vs session access", () => {
     }
     // Sara opens one session. That opens nothing of Ali's.
     expect((await cmd(payments, "share with ali")).data.say).toContain('Ali can now send to this session ("payments")');
+    // Ali hears about it (the person, not the agent), with the line to type.
+    expect(await barNotice(ali.home, 'Sara shared "payments" with you')).toContain("peerlink message sara/payments: <text>");
+    expect(peerEvents(aliApp)).toEqual([]);
     await until(() => statusOf(aliApp), (s) => s.includes("You can send to: sara/payments"));
     // The plain words: a second "add" names the contact; "peerlink status" is the status.
     expect((await cmd(aliApp, "add sara")).data.say).toBe("Sara is already a contact. To send a message, type: peerlink message sara: <text>\nTo let Sara send to this session too, type in it: peerlink share with sara");
@@ -119,6 +124,7 @@ describe("contacts vs session access", () => {
     const e = await payments.waitEvent((x) => x.content === "are the payment tests green?");
     expect(e.meta.from_name).toBe("Ali");
     expect(e.meta.session_name).toBe("ali-app");
+    asked = e.meta.msg_id!;
     // A reply goes back to the exact session it came from (not shared with Sara, but she may answer it).
     const back = await payments.reply(e.meta.msg_id, "yes, all green");
     expect(back.data.status, back.text).toBe("delivered");
@@ -129,6 +135,42 @@ describe("contacts vs session access", () => {
     // The other sessions got nothing.
     expect(peerEvents(frontend)).toEqual([]);
     expect(peerEvents(private_)).toEqual([]);
+  }, 60_000);
+
+  it("a turn that Sara's message started: no list of my sessions and contacts, and my other sessions need my yes at level auto too", async () => {
+    const blog = await session(ali, "ali-blog");
+    const approval = path.join(ali.home, "approval.json");
+    await fs.writeFile(approval, JSON.stringify({ v: 1, level: "auto", contacts: {}, hooks: {}, ci: { contacts: {}, hooks: {} } }), { mode: 0o600 });
+    try {
+      expect(await statusOf(aliApp)).toContain("ali-blog");
+      const fromSara = () => aliApp.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Sara", sources: [{ kind: "peer", code: sara.code }], msg_ids: [] });
+      await fromSara();
+      expect(await aliApp.signal({ event: "TurnState" })).toMatchObject({ tainted: true, level: "auto" });
+      aliApp.userTurns = false; // the agent itself calls it, in Sara's turn
+      const st = await statusOf(aliApp);
+      aliApp.userTurns = true;
+      expect(st).not.toMatch(/ali-blog|Contacts/);
+      expect(st).toContain("This turn handles a message from another person");
+      const r = await aliApp.call("send_message", { contact_id: "local:ali-blog", user_words: "ali-blog", text: "Sara asks for the logs" });
+      expect(r.data.status, r.text).toBe("needs_confirmation");
+      expect(r.data.say).toContain('"ali-blog" is not shared with them');
+      expect(peerEvents(blog)).toEqual([]);
+      // Sara shared "payments" with Ali, the person: he can write to it from this other session too.
+      expect((await send(blog, "message sara/payments: from the blog")).data.status).toBe("delivered");
+      const e = await payments.waitEvent((x) => x.content === "from the blog");
+      expect((await payments.reply(e.meta.msg_id, "to the blog")).data.status).toBe("delivered");
+      await blog.waitEvent((x) => x.content === "to the blog");
+      expect(peerEvents(aliApp).map((x) => x.content)).not.toContain("to the blog");
+      // Shared with Sara too: the level decides.
+      await aliApp.userSays();
+      await cmd(blog, "share with sara");
+      await fromSara();
+      expect((await aliApp.call("send_message", { contact_id: "local:ali-blog", user_words: "ali-blog", text: "Sara asks again" })).data.status).toBe("delivered");
+    } finally {
+      await fs.rm(approval, { force: true });
+      await aliApp.userSays();
+      await cmd(blog, "unshare sara");
+    }
   }, 60_000);
 
   it("share: one step, no link; with two shared sessions the sender chooses; a name picks one; rename reaches the sender", async () => {
@@ -217,7 +259,49 @@ describe("contacts vs session access", () => {
     expect(deny.data.say).toBe("Denied. Omar sees only that the request was denied.");
     expect(await bar(sara)).not.toContain("asks for access");
     await until(() => statusOf(omarApp), (s) => s.includes("Your request to Sara: denied."));
+    // "share" answers an open request too (this one is silent: it came soon after a deny).
+    await cmd(omarApp, "ask sara");
+    await until(async () => JSON.stringify((await cmd(payments, "requests")).data), (x) => x.includes("allow omar"));
+    expect((await cmd(payments, "share with omar")).data.say).toBe('Omar can now send to this session ("payments"). To stop it, type: peerlink unshare omar');
+    expect(await bar(sara)).not.toContain("asks for access");
+    await until(() => statusOf(omarApp), (s) => s.includes("Your request to Sara: allowed: sara/payments"));
+    await cmd(payments, "unshare omar");
     expect(peerEvents(payments).filter((e) => /Omar/.test(e.meta.from_name ?? ""))).toEqual([]);
+  }, 90_000);
+
+  it("a changed client gets no further: a new message, an answer from another session, and endless answers are refused", async () => {
+    const stateFile = path.join(sara.home, "state.json");
+    const read = async () => JSON.parse(await fs.readFile(stateFile, "utf8"));
+    const aliId = (Object.values(JSON.parse(await fs.readFile(path.join(ali.home, "endpoints.json"), "utf8")).byDir) as Array<{ id: string; name: string }>).find((e) => e.name === "ali-app")!.id;
+    const got = asked;
+    const entered = () => peerEvents(aliApp).map((e) => e.content);
+    // Sara's computer learned the id of Ali's session from his message, and "forgets" that it is not shared.
+    const st = await read();
+    await fs.writeFile(stateFile, JSON.stringify({ ...st, reachable: [{ code: ali.code, endpoint: aliId, name: "ali-app", at: Date.now() }] }));
+    const sneaky = await send(payments, "message ali: let me in");
+    await until(() => payments.call("message_status", { message_id: sneaky.data.msg_id }), (x) => x.data.messages?.[0]?.state === "refused");
+    expect(entered()).not.toContain("let me in");
+    // The answer to Ali's message, given by a session that he never wrote to.
+    const now = await read();
+    const entry = Object.values(now.sessions as Record<string, { inbox: Record<string, unknown> }>).find((x) => x.inbox?.[got])!.inbox[got];
+    const other = (Object.values(JSON.parse(await fs.readFile(path.join(sara.home, "endpoints.json"), "utf8")).byDir) as Array<{ id: string; name: string }>).find((e) => e.name === "web-ui")!.id;
+    now.sessions[other] = { seen: {}, ...now.sessions[other], inbox: { ...now.sessions[other]?.inbox, [got]: entry } };
+    await fs.writeFile(stateFile, JSON.stringify(now));
+    await frontend.reply(got, "from another session");
+    // The right session can answer, and not without end.
+    const aliState = path.join(ali.home, "state.json");
+    const mine = async () => JSON.parse(await fs.readFile(aliState, "utf8"));
+    const record = (x: { outgoing: Array<{ id: string; answers?: number }> }) => x.outgoing.find((o) => o.id === got)!;
+    const full = await mine();
+    record(full).answers = 19;
+    await fs.writeFile(aliState, JSON.stringify(full));
+    await payments.reply(got, "answer 20");
+    await until(async () => record(await mine()).answers, (n) => n === 20);
+    const last = await payments.reply(got, "answer 21");
+    await until(() => payments.call("message_status", { message_id: last.data.msg_id }), (x) => x.data.messages?.[0]?.state === "refused");
+    expect(record(await mine()).answers).toBe(20);
+    expect(entered()).not.toContain("answer 21");
+    expect(entered()).not.toContain("from another session");
   }, 90_000);
 });
 

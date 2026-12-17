@@ -2379,15 +2379,32 @@ export class PeerApp {
   /** Extension point: someone asks for access. It never enters a session: the bar shows it until it is answered. */
   protected onAccessRequest(_c: Contact): void {}
 
+  /** Extension point: a contact shared a session with this person (for the person only, never the model). */
+  protected onSharedWithMe(_c: Contact, _session: string): void {}
+  private sharesShown = new Set<string>();
+
   private async onControl(c: Contact, p: ControlPlain, env: Envelope): Promise<void> {
     const now = Date.now();
     if (p.op === "share" && isEndpointId(p.endpoint) && typeof p.name === "string") {
       const name = cleanSessionName(p.name) || "session";
-      await updateState((s) => addReachable(s, c.code, p.endpoint!, name));
+      let since = 0;
+      let shown = name;
+      await updateState((s) => {
+        addReachable(s, c.code, p.endpoint!, name);
+        const r = s.reachable!.find((x) => x.code === c.code && x.endpoint === p.endpoint)!;
+        since = r.since!;
+        shown = r.name;
+      });
+      // Every open window of this person gets this: each one shows it (not for a new name, not for an old share).
+      if (now - since < 15_000 && !this.sharesShown.has(p.endpoint)) {
+        this.sharesShown.add(p.endpoint);
+        this.onSharedWithMe(c, shown);
+      }
     } else if (p.op === "unshare" && isEndpointId(p.endpoint)) {
       await updateState((s) => {
         s.reachable = (s.reachable ?? []).filter((r) => !(r.code === c.code && r.endpoint === p.endpoint));
       });
+      this.sharesShown.delete(p.endpoint);
     } else if (p.op === "access_request") {
       // Every helper of this person gets it; the first one records it and shows one notification.
       let isNew = false;
