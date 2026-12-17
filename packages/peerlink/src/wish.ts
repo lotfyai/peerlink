@@ -60,7 +60,7 @@ const NEXT = /^(?:then|so|because|ثم|عشان|علشان)$/u;
 
 export function wishes(said: string, wish: Wish, people: readonly string[] = []): boolean {
   let line = (unwrapPastes(said).typed.trim().split("\n")[0] ?? "").trim();
-  line = line.replace(/^\/?peerlink(?:[\s:]+|-(?=\p{L}))/iu, "");
+  line = line.replace(/^[/$]?peerlink(?:[\s:]+|-(?=\p{L}))/iu, "");
   const { act, who } = wish;
   // "لو سمحت" is "please"; "لو" alone is "if".
   line = line.replace(/لو سمحت[ي]?/g, " ");

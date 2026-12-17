@@ -135,7 +135,7 @@ describe("files between contacts", () => {
     const notShared = await cmd(aliApp, "file sara/secret-project: notes.md");
     expect(JSON.stringify(notShared)).toMatch(/not shared|cannot reach|no session/i);
     const stranger = await cmd(omarApp, "file sara: notes.md");
-    expect(stranger.text).toContain("Sara is not a contact yet");
+    expect(stranger.text).toContain("sara is not a contact yet");
     expect((await cmd(payments, "files off ali")).data.say).toContain("Files from Ali are turned off in all your sessions");
     await yes(aliApp, "file sara/payments: notes.md");
     await until(async () => peerText(payments), (t) => t.includes("Ali tried to send notes.md; it was refused, because files are turned off for Ali"));

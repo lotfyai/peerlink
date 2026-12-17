@@ -66,8 +66,8 @@ describe("words that are no names", () => {
       const r = await ali.p.call("command", { args });
       return String(r.data?.say ?? r.text);
     };
-    expect(await say("ask sara about the tests")).toBe("Nothing was sent. To ask Sara something, type: peerlink message sara: <text>\nTo ask for access to one of their sessions, type: peerlink ask sara for access");
-    expect(await say("ask omar about the tests")).toBe("Omar is not a contact yet. To connect with a person, type: peerlink invite");
+    expect(await say("ask sara about the tests")).toBe("Nothing was sent. To ask sara something, type: peerlink message sara: <text>\nTo ask for access to one of their sessions, type: peerlink ask sara for access");
+    expect(await say("ask omar about the tests")).toBe("omar is not a contact yet. To connect with a person, type: peerlink invite");
     expect(await say("uninstall")).toBe('"uninstall" works only in a terminal. Run there: peerlink uninstall');
     expect(await say("backup my keys")).toBe('"backup" works only in a terminal. Run there: peerlink backup');
     expect(await say("status sara")).toContain("Type: peerlink status");

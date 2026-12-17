@@ -32,7 +32,7 @@ export const plainWords = (said: string): string[] =>
 /** "yes" or "no" when the prompt says that and nothing else (at most 6 words, no question mark). */
 export function answerOf(said: string): Answer {
   if (said.length > 80 || /[?؟？\n]/.test(said.trim())) return null;
-  const w = plainWords(said.trim().replace(/^\/?peerlink\s+/i, ""));
+  const w = plainWords(said.trim().replace(/^[/$]?peerlink\s+/i, ""));
   if (!w.length || w.length > 6) return null;
   const no = w.filter((x) => NO.has(x));
   if (no.length) return w.every((x) => NO.has(x) || BESIDE.has(x)) ? "no" : null;

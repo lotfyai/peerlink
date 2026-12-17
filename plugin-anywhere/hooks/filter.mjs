@@ -34,7 +34,8 @@ const setting = (text, name) => new RegExp(`^${name}='(.*)'$`, "m").exec(text)?.
 function main(input) {
   // Sessions of peerlink 0.2.x have their own fast path; a shell that Codex started for the model: nobody typed this.
   if (process.env.PEERLINK_LAUNCHER || process.env.CODEX_TOOL_CALL_ID) return;
-  if (!/^\s*peerlink(?:\s|$)/i.test(String(JSON.parse(input).prompt ?? ""))) return;
+  // ("$peerlink-message" is a row of Codex's "$" list.)
+  if (!/^\s*(?:peerlink(?:\s|$)|[/$]peerlink(?:[\s:-]|$))/i.test(String(JSON.parse(input).prompt ?? ""))) return;
   try {
     if (loadedHere()) return;
   } catch {

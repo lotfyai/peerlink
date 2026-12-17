@@ -29,6 +29,17 @@ while :; do
   esac
 done
 
+# "/peerlink status", and Codex's "$" list: "$peerlink status", "$peerlink-share with sara" (only with the sign: the words
+# "peerlink-cli is slow" are no command).
+case $rest in
+  '"/'[Pp]* | '"$'[Pp]*)
+    rest="\"${rest#??}"
+    case $rest in
+      '"'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]-[Tt][Oo]-*) rest="\"peerlink message ${rest#??????????}" ;;
+      '"'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]-*) rest="\"peerlink ${rest#??????????}" ;;
+    esac
+    ;;
+esac
 # The prompt starts with the word peerlink.
 p='"[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk] '
 # A message, reply or task may carry line breaks (a paste); every other command is one line.

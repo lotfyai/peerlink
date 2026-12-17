@@ -1,4 +1,6 @@
 // Types for complete.mjs (the helper bundles it for "peerlink __complete").
+/** The commands with an entry of their own in an agent's list -> one short line. */
+export const SLASH: Record<string, string>;
 export interface Names {
   contacts: Array<{ name: string; blocked: boolean; sessions: string[]; shared: boolean; asks: boolean }>;
   own: string[];

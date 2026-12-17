@@ -108,7 +108,7 @@ describe("links between two sessions of one person", () => {
         c.stdin.end(input);
       });
     const typed = async (prompt: string) =>
-      JSON.parse(await cli(["anywhere-hook", "--codex"], JSON.stringify({ session_id: "cx-1", turn_id: "t-1", cwd: dir, hook_event_name: "UserPromptSubmit", prompt }), { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).reason as string;
+      JSON.parse(await cli(["anywhere-hook", "--codex"], JSON.stringify({ session_id: "cx-1", turn_id: "t-1", cwd: dir, hook_event_name: "UserPromptSubmit", prompt }), { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).stopReason as string;
 
     const inv = await cli(["invite"]);
     const line = /peerlink accept https:\/\/\S+/.exec(inv)?.[0] ?? "";
@@ -357,7 +357,7 @@ describe("links between two sessions of one person", () => {
     await until(async () => alive(pid), (a) => !a);
     const r = await cmd(claude, "message codex: are you there?");
     expect(r.data.status, r.text).toBe("queued");
-    expect(r.data.say).toBe("codex's session is not open, so the message waits on this computer. It arrives when that session opens.");
+    expect(r.data.say).toBe("codex's session cannot show it yet: it is closed, or peerlink is not loaded in it. The message waits on this computer, and arrives when that session is on.");
     // The waiting file is only for this user.
     const q = path.join(home, "run", `queue-${codexEndpoint}.jsonl`);
     if (process.platform !== "win32") expect((await fs.stat(q)).mode & 0o777).toBe(0o600);

@@ -92,7 +92,7 @@ describe("notices for the person only", () => {
     expect(JSON.stringify(await run(GEMINI_HOOK, ["SessionStart"], ali.home, { hook_event_name: "SessionStart" }))).not.toContain("shared with");
     await ali.p.call("command", { args: "share with sara" });
     const start = await run(GEMINI_HOOK, ["SessionStart"], ali.home, { hook_event_name: "SessionStart" });
-    expect(start).toEqual({ systemMessage: "peerlink: this session is shared with Sara. They can send messages to it. To stop: peerlink unshare <name>." });
+    expect(start).toEqual({ systemMessage: "peerlink: this session is shared with Sara. Sara can send messages to it. To stop: peerlink unshare sara." });
   }, 60_000);
 
   it("Claude Code: the bar shows it for 10 minutes (and no line reaches the agent)", async () => {

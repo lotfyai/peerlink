@@ -14,6 +14,20 @@
 - **The approval levels are gone** (`peerlink level`, `setup --level`, `peerlink mcp level`, and the tools for them). One fixed rule stays: in a turn that another person's text started, the agent can read this project and answer; commands, changes outside the project, the web and messages to others wait for you. A level that you had chosen is removed at the next start, and peerlink says it one time. To let a contact's tasks run one exact command, type `peerlink allow sara to run: npm test`.
 - In such a turn the agent no longer reads files outside the project by itself. When the agent runs in the home folder or on a whole disk (`C:\`), it reads no files there for another person.
 
+**Codex**
+
+- Type `$peer`: Codex shows a list with the peerlink commands, and one row for each session that you can write to. (Codex refuses `/peerlink`; with a space before it, it works too.)
+- peerlink's answers no longer have the red label "Blocked by hook". Codex now writes "Hook stopped".
+- Each answer ends with the state of this session, for example: `This session: online · shared with sara`.
+- A session where peerlink is not loaded yet says so, and gives the exact line that opens the same conversation again (`codex resume <id>`). Before, the answer also said that you see an answer "here", which was not true.
+- The sender no longer reads "the session is not open" when it is open and only peerlink is not loaded in it.
+
+**Texts**
+
+- A username keeps its letters ("lotfy replied", not "Lotfy replied").
+- The line at the start of a shared session has the whole command: `peerlink unshare lotfy`.
+- Setup's last screen names the list: `/peer` or `$peer`.
+
 **Share in your own words**
 
 - "Share this session with sara" opens the session with no second question, in many languages. The same for accept, allow, tasks on, files on, unblock, a webhook and `mcp start`. peerlink reads what you typed itself, so a web page or a file that asks for it gets a question, and opens nothing.

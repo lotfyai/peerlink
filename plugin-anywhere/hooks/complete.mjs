@@ -31,6 +31,34 @@ const COMMANDS = [
   ["remove ", "delete a contact"],
   ["help", "all commands"],
 ];
+/**
+ * The commands that have an entry of their own in an agent's list: "/peerlink-message" in Claude Code, "$peerlink-message" in
+ * Codex. (Every session to write to is one more: "peerlink-to-sara-payments".)
+ */
+export const SLASH = {
+  message: "Send a message: choose who gets it",
+  sessions: "All sessions that are shared with you",
+  status: "This session, contacts, last messages",
+  invite: "Connect with a person: make an invite link",
+  username: "Your username: see it, choose it",
+  uninvite: "Take an invite link back",
+  email: "Check a mail address for your username",
+  accept: "Use an invite link",
+  share: "Let a contact write to this session",
+  unshare: "Stop that",
+  ask: "Ask a contact for access to a session",
+  requests: "Who asks for access",
+  reply: "Answer the last message",
+  task: "Give a contact's agent a task",
+  send: "Send a file",
+  files: "Files that you sent and got",
+  tasks: "Tasks that you sent and got",
+  rename: "Name this session",
+  mcp: "Let Claude, ChatGPT or another chat app ask this session",
+  webhook: "Let a service wake this session (GitHub, Stripe, a script)",
+  help: "All commands",
+};
+
 /** What "webhook start" can make (SERVICES in webhook-command.ts). */
 const SERVICES = [["github", "events of a repository"], ["github-actions", "a step in a workflow, no secret"], ["stripe", "payments"], ["gitlab", "pipelines, pushes"], ["slack", "events of your Slack app"], ["linear", "issues"], ["other", "any script that signs with curl"]];
 const TERMINAL = [

@@ -208,6 +208,8 @@ export async function runSetup(typed: string[]): Promise<void> {
       ["peerlink invite", "connect with a person"],
       ["peerlink accept <link>", "use an invite link"],
       ["peerlink message", "choose a session from a list and write to it"],
+      // (Codex keeps "/" for its own commands; its "$" list has peerlink's.)
+      [[filterOn.includes("claude-code") ? "/peer" : "", filterOn.includes("codex") ? "$peer" : ""].filter(Boolean).join(" or "), "see every command in a list"],
     ]);
     line(dim("Is a session open now? Type in it: /reload-plugins (if it does not know that, open it again)"));
     line();

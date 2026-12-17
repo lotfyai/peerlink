@@ -75,6 +75,7 @@ import { isPerson } from "./store.ts";
 import { chatApp, forgetAllMcp } from "./mcp-store.ts";
 import { checkQuestion, onAsk, sendAnswer, syncMcp } from "./mcp.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
+import { flushCodexSkills, keepCodexSkills } from "./codex-skills.ts";
 import { homeFile, isLocalProblem, peerlinkHome, readJson, withLock } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
 import {
@@ -575,6 +576,7 @@ export class PeerApp {
   }
 
   async start(): Promise<void> {
+    keepCodexSkills();
     this.session = this.opts.session ?? (await stableSessionName());
     this.connectedAs = this.session;
     this.sessionLabel = (await endpointById(this.session))?.name ?? this.session;
@@ -678,6 +680,7 @@ export class PeerApp {
     clearTimeout(this.earlyTimer);
     await this.queue.catch(() => {});
     await this.conn?.stop();
+    await flushCodexSkills();
   }
 
   async ensureRegistered(base: string, force = false): Promise<void> {
@@ -1515,7 +1518,9 @@ export class PeerApp {
   private answersHere(name: string): string {
     return this.session === "terminal"
       ? `Answers cannot come to the terminal. To get ${name}'s answer, send it from a Claude Code or Codex session.`
-      : `If ${name} answers, you see it here.`;
+      : this.actingAgent === "codex"
+        ? `${name}'s answer waits until Codex starts again (see below).`
+        : `If ${name} answers, you see it here.`;
   }
 
   /** The terminal's own address for messages to my sessions (it receives nothing). */
@@ -3190,7 +3195,7 @@ export class PeerApp {
     }
     const yes = said !== undefined && answerOf(said) === "yes";
     // "peerlink yes" where no hook takes it (OpenCode, Gemini CLI): the newest question that the person saw.
-    const direct = yes && /^\/?peerlink\s/i.test(said!.trim());
+    const direct = yes && /^[/$]?peerlink\s/i.test(said!.trim());
     const answered = yes ? open.filter((q, i) => rows(q).length === 1 && ((this.justShown(q) && (this.agentSaid !== null || i === 0)) || (direct && i === 0 && (q.shown || !this.tellsAnswers)))) : [];
     for (const q of answered) q.yes = true;
     for (const q of open) if (!q.yes) q.passed = true;
@@ -3215,7 +3220,7 @@ export class PeerApp {
     const same = (s: string) =>
       s
         .trim()
-        .replace(/^\/?peerlink\s+/i, "")
+        .replace(/^[/$]?peerlink(?:\s+|-(?=[a-z]))/i, "")
         .replace(/\s+/g, " ")
         .replace(/(?: please)?[.!]*$/i, "")
         .replace(/^share with /i, "share ")
@@ -3529,8 +3534,8 @@ export class PeerApp {
       else addToTimeline(o, "refused", Date.now(), r === "full" ? "too many messages wait for that session" : "that session did not take it");
     });
     if (r === "delivered") return { status: "delivered", say: `Sent. Your ${link.agent ? `${agentWord(link.agent)} session` : "session"} "${link.name}" got it. ${this.answersHere("it")}`, to: link.name, msg_id: id };
-    if (r === "queued") return { status: "queued", say: `${link.name}'s session is not open, so the message waits on this computer. It arrives when that session opens.`, to: link.name, msg_id: id };
-    if (r === "full") throw new UserError(`Nothing was sent: ${link.name}'s session is not open, and ${LOCAL_QUEUE_MAX} messages already wait for it on this computer. Open that session, then send again.`);
+    if (r === "queued") return { status: "queued", say: `${link.name}'s session cannot show it yet: it is closed, or peerlink is not loaded in it. The message waits on this computer, and arrives when that session is on.`, to: link.name, msg_id: id };
+    if (r === "full") throw new UserError(`Nothing was sent: ${link.name}'s session is closed, or peerlink is not loaded in it, and ${LOCAL_QUEUE_MAX} messages already wait for it on this computer. Open that session, type there: peerlink status, then send again.`);
     if (r === "refused") throw new UserError(`Nothing was sent: ${link.name}'s session did not take the message.`);
     throw new UserError(`Nothing was sent: peerlink could not give the message to ${link.name}'s session on this computer. Try again.`);
   }
@@ -4073,7 +4078,7 @@ export class PeerApp {
           };
         return {
           status: "queued",
-          say: `${t.name}'s session is not open, so the ${kind} is waiting for the session to open. peerlink never opens it; it arrives when ${t.name} opens it.${kind === "task" ? " To see its state, type: peerlink tasks" : ""}`,
+          say: `Sent. ${t.name}'s session cannot show it yet: it is closed, or peerlink is not loaded in it. The ${kind} waits, and arrives when that session is on.${kind === "task" ? " To see its state, type: peerlink tasks" : ""}`,
           to: who,
           session: r.session,
           msg_id: r.id,

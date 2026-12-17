@@ -20,7 +20,7 @@ import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
-import { NUMBER, withNumbers } from "./pick.ts";
+import { NUMBER, OPEN_QUESTION, withNumbers } from "./pick.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
 import { projectDir } from "./session-name.ts";
@@ -32,6 +32,7 @@ import { splitPaths } from "./files.ts";
 import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
 import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
+import { codexState } from "./codex-state.ts";
 import { endWindow, endpointById, isEndpointId } from "./endpoints.ts";
 import { mcpLine } from "./mcp-store.ts";
 import { thisWindow } from "./window.ts";
@@ -533,7 +534,7 @@ export class SessionApp extends PeerApp {
     const r = await this.reach();
     const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : (xs[0] ?? ""));
     const people = r.shared_with.length
-      ? `this session is shared with ${and(r.shared_with)}${r.linked_with.length ? ` and linked with your session ${and(r.linked_with)}` : ""}. They can send messages to it. To stop: peerlink unshare <name>`
+      ? `this session is shared with ${and(r.shared_with)}${r.linked_with.length ? ` and linked with your session ${and(r.linked_with)}` : ""}. ${r.shared_with.length > 1 ? "They" : r.shared_with[0]} can send messages to it. To stop: peerlink unshare ${r.shared_with.length > 1 ? "<name>" : r.shared_with[0]!.toLowerCase()}`
       : r.linked_with.length
         ? `this session is linked with your session ${and(r.linked_with)}`
         : null;
@@ -1459,6 +1460,13 @@ export class SessionApp extends PeerApp {
     }
   }
 
+  /** Codex: the state of this session under the answer (Claude Code has its bar). A question stays the last line. */
+  private async withState(r: { handled: boolean; say?: string; watch?: string }): Promise<{ handled: boolean; say?: string; watch?: string }> {
+    if (!r.handled || !r.say || this.agentLabel() !== "codex" || OPEN_QUESTION.test(r.say) || /^This session \(/m.test(r.say)) return r;
+    const line = await codexState(this.session, this.connectionInfo().connected).catch(() => null);
+    return line ? { ...r, say: `${r.say}\n${line}` } : r;
+  }
+
   /** Fast commands that run now (the typed words). */
   private hookRuns = new Set<string>();
 
@@ -1817,7 +1825,7 @@ export class SessionApp extends PeerApp {
         // The UserPromptSubmit hook found an exact peerlink command that the user typed: run it
         // without the model (under 1 second). Anything not exact goes to the model as usual.
         if (typeof s.screen === "string") this.noteScreen(s.screen);
-        return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true });
+        return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true }).then((r) => this.withState(r));
       case "ShellCommand":
         return this.runFromShell(hookArgs(s));
       case "UntrustedRead":

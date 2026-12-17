@@ -5,15 +5,17 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { PREFIXED_COMMAND, PRIVATE_LINE, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { PREFIXED_COMMAND, PRIVATE_LINE, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
- * Stop the prompt with peerlink's answer. `done` (Claude Code): the input box is empty after it. Else the prompt is
- * blocked: it comes back into the input box, and the model never sees it.
+ * Stop the prompt with peerlink's answer. `done`: the input box is empty after it. Else the prompt is blocked: in Claude
+ * Code it comes back into the input box, and the model never sees it.
+ * Codex: the box is empty both ways, and the model sees neither. A stopped prompt has the plain label "Hook stopped", a
+ * blocked one the red "Blocked by hook": that is for what went wrong.
  */
-const block = (say, done = false, reason = clearLines(say)) =>
-  out(isCodexHook() ? { decision: "block", reason } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+const block = (say, done = false, reason = clearLines(isCodexHook() ? say.replace("Your text is still in the input box: press Enter to try again", "To try again, press the up arrow, then Enter").replace("press Enter again (your text is still in the input box)", "press the up arrow, then Enter") : say)) =>
+  out(isCodexHook() && !done ? { decision: "block", reason } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
 
 /**
  * Lines for the person at the next hook, never for the model: in Codex the notices (it has no bar), in a Claude
@@ -76,7 +78,7 @@ async function main() {
       const linked = Array.isArray(reach?.linked_with) ? reach.linked_with.filter((x) => typeof x === "string").map((x) => x.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40)) : [];
       const and = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0]);
       const sharedLine = shared.length
-        ? `peerlink: this session is shared with ${and(shared)}${linked.length ? ` and linked with your session ${and(linked)}` : ""}. They can send messages to it. To stop: peerlink unshare <name>.`
+        ? `peerlink: this session is shared with ${and(shared)}${linked.length ? ` and linked with your session ${and(linked)}` : ""}. ${shared.length > 1 ? "They" : shared[0]} can send messages to it. To stop: peerlink unshare ${shared.length > 1 ? "<name>" : shared[0].toLowerCase()}.`
         : linked.length
           ? `peerlink: this session is linked with your session ${and(linked)}.`
           : null;
@@ -103,7 +105,8 @@ async function main() {
       // "/peerlink status" is the same command, typed as a slash command.
       // The user stopped the last turn with Esc (no Stop hook comes then) and types: that turn is over.
       if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
-      const said = typeof input.prompt === "string" ? input.prompt.trim().replace(/^\/(?=peerlink\s)/i, "") : "";
+      const form = typedCommand(input.prompt);
+      const said = form.text;
       const prefixed = /^peerlink\s+(?=(?:invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
       const typedPeerlink = prefixed.test(said);
       const fastArgs = typedPeerlink ? said.replace(prefixed, "").replace(/^add(?=\s+\S+$|$)/i, "invite") : said;
@@ -115,7 +118,11 @@ async function main() {
       const pastedMessage = /^(?:(?:message|reply|task)\b|\d{1,2}\s*:)/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
       // Codex: only the peerlink form (the one the user learns) and a plain yes or no (the helper takes it
       // only for its own open question), and never without a screen (codex exec).
-      const codexOk = !isCodexHook() || (/^(?:peerlink\s|(?:yes|no)$)/i.test(said) && !codexWithoutScreen(helper));
+      const codexOk = !isCodexHook() || (/^(?:[/$]?peerlink(?=\s|-to-)|(?:yes|no)$)/i.test(said) && !codexWithoutScreen(helper));
+      if (codexOk && helper && form.say && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
+        block(form.say, true);
+        return;
+      }
       if (codexOk && helper && fastArgs && (FAST.test(fastArgs) || (typedPeerlink && PREFIXED_COMMAND.test(fastArgs))) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;
@@ -126,7 +133,7 @@ async function main() {
         }
         const r = req ? await request(helper, { ...req, session_id: input.session_id }, 20000, "timeout") : null;
         if (r === "timeout") {
-          block("peerlink is still working on this. In a moment, type: peerlink status");
+          block("peerlink is still working on this. In a moment, type: peerlink status", isCodexHook());
           return;
         }
         if (r && typeof r === "object" && r.handled === true && typeof r.say === "string") {
@@ -148,7 +155,7 @@ async function main() {
           // Other people's messages (a window without the monitor) never go in a stopped prompt's text: the model can
           // read that later. A blocked prompt's text is only for the person.
           const waiting = isCodexHook() ? [] : await personNotices(helper);
-          block([r.say, ...waiting].join("\n"), !waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say));
+          block([r.say, ...waiting].join("\n"), isCodexHook() ? !PRIVATE_LINE.test(fastArgs) : (!waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say)));
           return;
         }
         if (pastedMessage && !(r && typeof r === "object" && r.handled === false)) {

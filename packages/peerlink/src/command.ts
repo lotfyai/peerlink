@@ -38,12 +38,14 @@ import { mcpLine, openMcps } from "./mcp-store.ts";
 import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
-import { typedName } from "./names.ts";
+import { normalizeName, typedName } from "./names.ts";
 import { fromNumber, recipients } from "./pick.ts";
 import type { Wish } from "./wish.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
 
+/** Codex refuses "/peerlink" itself (no hook sees it); its "$" list shows peerlink's skills (codex-skills.ts). */
+export const CODEX_LIST = "To choose from a list in Codex, type: $peer";
 export const COMMAND_HELP = [
   "peerlink: type what you want in plain words (any language works). For example:",
   "  invite                      connect with a person (you get a link to send)",
@@ -124,8 +126,8 @@ function placeOf(o: OutgoingRecord): string {
   const parts = [last.pos !== undefined ? `place ${last.pos} in the queue` : "", last.eta_s !== undefined ? `starts in about ${wait(last.eta_s)}` : ""].filter(Boolean);
   return ` ${capFirst(parts.join(", "))}.`;
 }
-/** "sara" -> "Sara": a name typed in lower case is saved with a capital letter. */
-const capital = (name: string): string => (/^[a-z]+$/.test(name) ? name[0]!.toUpperCase() + name.slice(1) : name);
+/** The state as a sentence. A name at its start keeps its letters: "lotfy replied". */
+const stateLine = (o: OutgoingRecord): string => ((t) => (t.startsWith(o.name) ? t : capFirst(t)))(stateOf(o));
 
 /** Split "sara ali hello there" into the longest leading words that name exactly one contact, and the rest. */
 async function splitName(app: SessionApp, words: string[], typed: boolean): Promise<{ name: string; contactId: string | null; rest: string; candidates: string[] }> {
@@ -165,7 +167,7 @@ async function oneContact(app: SessionApp, words: string): Promise<Contact> {
   const part = words.split(/\s*[,،;]\s*|\s+(?:and|و)\s+|\s+/)[0]!;
   if (part !== words && nameMatches(list, part).exact.length === 1)
     throw new UserError(`"${words}" is not one contact, so nothing was done. Type one name: peerlink message ${short(nameMatches(list, part).exact[0]!)}: <text>${/[,،;]|\sand\s/.test(words) ? " (then the same for the next person)" : ""}`);
-  throw new UserError(`${capital(words)} is not a contact yet. To connect with a person, type: peerlink invite`);
+  throw new UserError(`${words} is not a contact yet. To connect with a person, type: peerlink invite`);
 }
 
 /** "message" with no name: everyone I can write to now. */
@@ -193,6 +195,7 @@ async function ownSession(app: SessionApp, words: string): Promise<LocalLink | n
   if (!link) {
     const agent = own ? agentNamed(words) : null;
     if (agent) throw new UserError(noAgentSession(agent));
+    if (!c && app.session !== "terminal" && normalizeName(words) === normalizeName(app.sessionLabel)) throw new UserError(`"${app.sessionLabel}" is this session itself, so nothing was sent. To see who you can write to, type: peerlink message`);
     return null;
   }
   // A folder with the name of a contact: the words mean the person.
@@ -237,7 +240,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) {
     await app.freshLabel();
     const now = app.session === "terminal" ? "" : ` (now: ${app.sessionLabel})`;
-    return { say: COMMAND_HELP.replace("give this session a new name", (x) => `${x}${now}`) };
+    const list = process.env.PEERLINK_AGENT === "codex" ? `\n${CODEX_LIST}` : "";
+    return { say: `${COMMAND_HELP.replace("give this session a new name", (x) => `${x}${now}`)}${list}` };
   }
   let first = words[0]!.toLowerCase();
   let rest1 = words.slice(1).join(" ");
@@ -465,7 +469,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       const n = await splitName(app, words.slice(1), typed);
       // Not one contact: the sentence that says why (with the name only, not the whole question).
       if (!n.contactId) await oneContact(app, n.name);
-      if (n.contactId && n.rest) return { say: `Nothing was sent. To ask ${capital(n.name)} something, type: peerlink message ${n.name.toLowerCase()}: <text>\nTo ask for access to one of their sessions, type: peerlink ask ${n.name.toLowerCase()} for access` };
+      if (n.contactId && n.rest) return { say: `Nothing was sent. To ask ${n.name} something, type: peerlink message ${n.name.toLowerCase()}: <text>\nTo ask for access to one of their sessions, type: peerlink ask ${n.name.toLowerCase()} for access` };
     }
     const c = await oneContact(app, rest1);
     const sent = await app.sendControl(c, "access_request");
@@ -511,9 +515,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       return app.sendLocal(link, rest);
     }
     // Never an invite from a single unknown word: an invite needs the words "add", "invite" or "connect".
-    const shown = capital(name);
-    if (rest) return { say: `${shown} is not a contact yet, so nothing was sent. To connect with a person, type: peerlink invite` };
-    return { say: `${shown} is not a contact. To connect with a person, type: peerlink invite` };
+    if (rest) return { say: `${name} is not a contact yet, so nothing was sent. To connect with a person, type: peerlink invite` };
+    return { say: `${name} is not a contact. To connect with a person, type: peerlink invite` };
   }
   if (!rest) return { ask: `What should I send to ${name}?`, contact_id: contactId, next: `Then call the command tool with: message ${name}: <message>` };
   // "sara the build broke" can be a sentence to the agent: ask, and send nothing yet.
@@ -825,7 +828,7 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   const out = [...(st.outgoing ?? [])].filter((o) => !o.from || o.from === app.session).reverse().slice(0, 5);
   if (out.length) {
     lines.push("Last messages:");
-    for (const o of out) lines.push(`  ${o.task ? "Task to" : "To"} ${whereOf(o)}, ${ago(o.sent_at)}. ${capFirst(stateOf(o))}.`);
+    for (const o of out) lines.push(`  ${o.task ? "Task to" : "To"} ${whereOf(o)}, ${ago(o.sent_at)}. ${stateLine(o)}.`);
   }
   const sentFiles = (st.files_sent ?? []).slice(-3).reverse();
   if (sentFiles.length) {
@@ -855,7 +858,7 @@ async function tasksReport(app: SessionApp): Promise<Record<string, unknown>> {
   const lines: string[] = [];
   if (sent.length) {
     lines.push("Tasks you sent from this session:");
-    for (const o of sent) lines.push(`  To ${whereOf(o)}, ${ago(o.sent_at)}. ${capFirst(stateOf(o))}.${placeOf(o)} Result: ${o.result ? `yes, ${ago(o.result.at)}` : "not yet"}.`);
+    for (const o of sent) lines.push(`  To ${whereOf(o)}, ${ago(o.sent_at)}. ${stateLine(o)}.${placeOf(o)} Result: ${o.result ? `yes, ${ago(o.result.at)}` : "not yet"}.`);
   }
   if (got.length) {
     lines.push("Tasks you got in this session:");

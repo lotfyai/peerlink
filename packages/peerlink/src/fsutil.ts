@@ -127,6 +127,7 @@ export const HOME_ENTRIES = [
   "secrets.enc", "current.env", "app", "run", "inbox", "bin",
   // Commands anywhere (anywhere.ts).
   "anywhere.env", "anywhere.json", "anywhere-codex-hooks.backup", "anywhere-marketplace", "anywhere-last.json",
+  "codex-skills.json",
   // The Tab key in zsh, when no zsh folder fits (completion-install.ts).
   "completions",
   // The files of an identity that "peerlink restore --force" replaced (backup.ts).
@@ -222,6 +223,11 @@ export async function updateJson<T>(name: string, empty: () => T, fn: (v: T) => 
     const next = (fn(cur) ?? cur) as T;
     // state.json is rewritten on every message: compact. Other files stay readable.
     await writeFileAtomic(file, name === "state" ? JSON.stringify(next) : JSON.stringify(next, null, 2));
+    updated?.(name);
     return next;
   });
 }
+
+let updated: ((name: string) => void) | null = null;
+/** Hear about each change that this process writes (codex-skills.ts). */
+export const onUpdate = (fn: (name: string) => void): void => void (updated = fn);

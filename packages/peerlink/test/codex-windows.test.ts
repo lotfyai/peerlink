@@ -66,8 +66,8 @@ describe("two Codex windows in two projects", () => {
   });
 
   it("a typed command runs in its own project, also in the window that opened first", async () => {
-    expect((await prompt("T-web", webDir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
-    expect((await prompt("T-api", apiDir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
+    expect((await prompt("T-web", webDir, "peerlink status"))?.stopReason).toMatch(/^This session: connected/);
+    expect((await prompt("T-api", apiDir, "peerlink status"))?.stopReason).toMatch(/^This session: connected/);
     expect(await threadOf(web, "T-web")).toBe("T-web");
     expect(await threadOf(api, "T-api")).toBe("T-api");
   });
@@ -92,7 +92,7 @@ describe("two Codex windows in two projects", () => {
     await web.client.callTool({ name: "my_code", arguments: {}, _meta: { threadId: "T-child", "x-codex-turn-metadata": { session_id: "T-web2" } } });
     expect(await threadOf(web, "T-web2")).toBe("T-web2");
     await hook("signal.mjs", ["Stop"], { session_id: "T-web2", cwd: webDir, hook_event_name: "Stop" });
-    expect((await prompt("T-web2", webDir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
+    expect((await prompt("T-web2", webDir, "peerlink status"))?.stopReason).toMatch(/^This session: connected/);
   });
 
   it("a second window of the project had no prompt yet: the message goes to the window that can show it", async () => {
@@ -123,7 +123,7 @@ describe("two Codex windows in two projects", () => {
     const two = await startPeer(home, "shop", env, { cwd: dir });
     try {
       // The first prompt comes from the OLDER window: the guess (the newest helper) is wrong.
-      expect((await prompt("T-one", dir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
+      expect((await prompt("T-one", dir, "peerlink status"))?.stopReason).toMatch(/^This session: connected/);
       expect(await threadOf(two, "T-one")).toBe("T-one");
       expect((await reg(one)).thread).toBeUndefined();
       // Its own tool call tells the truth.
@@ -131,7 +131,7 @@ describe("two Codex windows in two projects", () => {
       expect(await threadOf(one, "T-one")).toBe("T-one");
       for (let i = 0; i < 60 && (await reg(two)).thread; i++) await new Promise((r) => setTimeout(r, 50));
       expect((await reg(two)).thread).toBeUndefined();
-      expect((await prompt("T-two", dir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
+      expect((await prompt("T-two", dir, "peerlink status"))?.stopReason).toMatch(/^This session: connected/);
       expect(await threadOf(two, "T-two")).toBe("T-two");
     } finally {
       await one.close();

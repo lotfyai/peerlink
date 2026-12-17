@@ -199,6 +199,31 @@ export function clearLines(say) {
 export const PRIVATE_LINE = /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu;
 
 /**
+ * A typed command in every form that a person can give it, as "peerlink <words>": "/peerlink status" (a slash command), and
+ * from Codex's "$" list "$peerlink status", "$peerlink-share with sara" and "$peerlink-to-sara-payments hello" (the words of
+ * such a name are in codex-skills.json, codex-skills.ts). `say`: no command can run; this is the answer. Other text stays as
+ * it is. ("peerlink-cli is slow" is no command: only a line with the sign has the form with "-".)
+ */
+export function typedCommand(prompt) {
+  const text = typeof prompt === "string" ? prompt.trim() : "";
+  const m = /^[/$]peerlink(?:-([a-z0-9][a-z0-9-]{0,63}))?(?=[\s:]|$)([\s\S]*)$/i.exec(text);
+  if (!m) return { text };
+  const name = (m[1] ?? "").toLowerCase();
+  if (!name.startsWith("to-")) return { text: `peerlink${name ? ` ${name}` : ""}${m[2]}`.trim() };
+  let words = null;
+  try {
+    const skills = JSON.parse(readFileSync(path.join(home(), "codex-skills.json"), "utf8")).skills;
+    const hit = Object.hasOwn(skills, `peerlink-${name}`) ? skills[`peerlink-${name}`]?.words : null;
+    if (typeof hit === "string" && /^message [^:\n]{1,80}: $/.test(hit)) words = hit;
+  } catch {
+    /* no list */
+  }
+  if (!words) return { text, say: "That session is not shared with you now, so nothing was sent. To see the sessions, type: peerlink sessions" };
+  const said = m[2].replace(/^\s*:?\s*/, "");
+  return said ? { text: `peerlink ${words}${said}` } : { text, say: `Type your text in the same line: $peerlink-${name} <text>` };
+}
+
+/**
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
  * of two words). Not "read" (the agent must see the text), and not a sentence such as "remove the plugin".
  */
