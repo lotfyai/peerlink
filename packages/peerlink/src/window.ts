@@ -1,5 +1,6 @@
 // The window that a session belongs to: the coding agent's own process. A helper can end and start again in the
 // same window (/reload-plugins), so the helper never counts; the agent's process does.
+import { agentPpid } from "./parent.ts";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pidSpace, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
@@ -71,7 +72,7 @@ export function thisWindow(agent = process.env.PEERLINK_AGENT?.trim().toLowerCas
     const pid = Number(process.env.PEERLINK_TEST_AGENT_PID);
     return pid > 1 ? windowOf(pid, !kind.noScreen(process.env.PEERLINK_TEST_CLAUDE_ARGS ?? "")) : null;
   }
-  let pid = process.ppid;
+  let pid = agentPpid();
   for (let i = 0; i < 6 && pid > 1; i++) {
     try {
       const p = processInfo(pid);

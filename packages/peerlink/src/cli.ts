@@ -1,5 +1,7 @@
 // peerlink CLI. With no command (or "serve") it runs the MCP channel server
 // on stdio; Claude Code starts one per session.
+import { agentPpid, kept } from "./parent.ts";
+import { behindKeeper } from "./kept.ts";
 import "./complete-first.ts"; // stays the first import: "peerlink __complete" (the Tab key) ends there
 import { fetchUsername } from "./usernames.ts";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -104,7 +106,7 @@ async function serve(): Promise<void> {
           t: Date.now(),
           event: "initialized",
           pid: process.pid,
-          ppid: process.ppid,
+          ppid: agentPpid(),
           client: mcp.server.getClientVersion(),
           clientCapabilities: mcp.server.getClientCapabilities(),
           env: { CLAUDE_PID: process.env.CLAUDE_PID ?? null, CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID ?? null, CLAUDECODE: process.env.CLAUDECODE ?? null },
@@ -154,8 +156,11 @@ async function serve(): Promise<void> {
     // Claude Code exited without a SessionEnd signal: say "closed" if we still can. (agy has no such signal at all.)
     await (agy ? app?.windowCloses() : app?.goodbye())?.catch(() => {});
     await app?.stop().catch(() => {});
+    // (The keeper starts a helper again that ends without this word.)
+    if (kept()) await new Promise<void>((r) => process.send!({ t: "bye" }, () => r()));
     process.exit(0);
   };
+  if (kept()) behindKeeper(() => app, shutdown);
   // Claude Code closes our stdin when it exits.
   process.stdin.on("end", () => void shutdown("stdin closed"));
   process.stdin.on("close", () => void shutdown("stdin closed"));

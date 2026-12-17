@@ -3,6 +3,7 @@
 // - The conversation of this window has an awake helper, but another window's loop became it (one Codex process can have
 //   several windows, and a hook does not say which window's helper is its own). This one gives its calls to that helper.
 // It loads nothing more than it needs: one such process runs in every Codex window on Windows.
+import { agentPpid } from "./parent.ts";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync, promises as fs, readFileSync, realpathSync, unlinkSync } from "node:fs";
@@ -96,7 +97,7 @@ async function wakeResumed(): Promise<void> {
   // (Listing the processes takes a moment: only for a person who shared something.)
   if (!/"shares":\s*\[\s*"/.test(known)) return;
   const all = await processesSoon();
-  const id = /\sresume\s+(?:-\S+\s+)*([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=\s|$)/i.exec(all.get(process.ppid)?.args ?? "")?.[1];
+  const id = /\sresume\s+(?:-\S+\s+)*([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=\s|$)/i.exec(all.get(agentPpid())?.args ?? "")?.[1];
   if (!id || !known.includes(`"${id}"`)) return;
   // Its helper is awake in another window? A closed terminal ends a helper at once: then its file stays, and Windows gives
   // the number to another program soon.
@@ -120,6 +121,6 @@ for (const l of before?.lines ?? []) {
 process.stdin.on("data", onData);
 process.stdin.on("end", onEnd);
 await new Promise<void>((r) => pipe.listen(sock, r));
-await fs.writeFile(`${z}.new`, `${process.ppid}\n${realpathSync.native(process.cwd())}\n${sock}\n`, { mode: 0o600 });
+await fs.writeFile(`${z}.new`, `${agentPpid()}\n${realpathSync.native(process.cwd())}\n${sock}\n`, { mode: 0o600 });
 await fs.rename(`${z}.new`, z);
 if (WINDOWS && !before) void wakeResumed().catch(() => {});

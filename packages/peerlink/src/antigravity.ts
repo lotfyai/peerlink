@@ -9,6 +9,7 @@
 // "agentapi send-message", which starts a turn. The line has no word of another person, because Antigravity gives it to
 // the model as a system message. Then peerlink's hook, which runs before the model, turns the guard on, shows the message
 // to the person, and gives it to the model as another person's text (antigravity-hook.ts).
+import { agentPpid } from "./parent.ts";
 import { existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,7 +34,7 @@ export function agyWithoutScreen(args: string): boolean {
 }
 
 /** The agy process above this one (a hook, or the server that agy started), with its command line. */
-export function agyAbove(from = process.ppid, info: (pid: number) => { ppid: number; args: string } = processInfo): { pid: number; args: string } | null {
+export function agyAbove(from = agentPpid(), info: (pid: number) => { ppid: number; args: string } = processInfo): { pid: number; args: string } | null {
   if (process.env.VITEST && info === processInfo) {
     const pid = Number(process.env.PEERLINK_TEST_AGENT_PID);
     return pid > 1 ? { pid, args: process.env.PEERLINK_TEST_AGY_ARGS ?? "agy" } : null;

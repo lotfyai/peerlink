@@ -1,4 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
+import { agentPpid } from "./parent.ts";
 import { PREFIXED_COMMAND, PRIVATE_LINE, clearLines, lastTurnStopped, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
@@ -858,7 +859,7 @@ export class SessionApp extends PeerApp {
   clientVersion: () => string | null = () => null;
   /** The agent that started this helper; known after the MCP handshake (adapters.ts). */
   agentKind: Promise<AgentKind> = Promise.resolve("claude-code");
-  private ancestors: number[] = [process.ppid];
+  private ancestors: number[] = [agentPpid()];
 
   constructor(opts: AppOptions & { bridge?: boolean }) {
     super(opts);
@@ -1353,15 +1354,15 @@ export class SessionApp extends PeerApp {
     const dir = realpathSync(projectDir());
     const front = new Front({ pid: process.pid, dir });
     const found = (o: Other): void => void this.otherInFront(o).catch((e) => this.log(`conversation in front: ${(e as Error).message}`));
-    watchStarts(process.ppid, found, (pid) => void (this.awayFor === pid && this.toFront(false).catch(() => {})));
-    const { asleep, awake } = await beside(process.ppid);
+    watchStarts(agentPpid(), found, (pid) => void (this.awayFor === pid && this.toFront(false).catch(() => {})));
+    const { asleep, awake } = await beside(agentPpid());
     // One that started while this helper did.
     const late = asleep.filter((x) => x.at > performance.timeOrigin);
     front.begin(await codexWindows().catch(() => null), [...asleep.filter((x) => !late.includes(x)), ...awake].map((x) => x.pid));
     this.front = front;
     for (const x of late) found({ pids: [x.pid], dir: x.dir, starts: true });
     // This conversation came to the front with its first command, or with "codex resume".
-    await nowInFront(process.ppid, dir, [process.pid]);
+    await nowInFront(agentPpid(), dir, [process.pid]);
   }
 
   private async otherInFront(o: Other): Promise<{ ok: true }> {
@@ -1399,7 +1400,7 @@ export class SessionApp extends PeerApp {
 
   /** `typed`: the person typed here, so the others of this window are not in front. */
   private async toFront(typed = true): Promise<void> {
-    if (typed) await nowInFront(process.ppid, projectDir(), [process.pid]).catch(() => {});
+    if (typed) await nowInFront(agentPpid(), projectDir(), [process.pid]).catch(() => {});
     if (!this.away) return this.moving;
     this.away = false;
     this.awayFor = null;
@@ -1479,7 +1480,7 @@ export class SessionApp extends PeerApp {
       this.log(`hook bridge failed: ${(e as Error).message}`);
       return null;
     });
-    this.ancestors = reg?.ancestors ?? [process.ppid];
+    this.ancestors = reg?.ancestors ?? [agentPpid()];
     await this.watchFront().catch((e) => this.log(`conversation in front: ${(e as Error).message}`));
     // Lines that were on the screen when the last session closed, before their turn started: they wait again.
     if (this.bridge)
@@ -1703,7 +1704,7 @@ export class SessionApp extends PeerApp {
     // Codex: all windows share one process, so the file names the conversation too. Not known yet: the guard
     // asks this helper (TurnState) instead.
     const codex = this.agentNow === "codex";
-    const pid = WINDOWS && codex ? CODEX_ON_WINDOWS : (this.claudePid ?? (process.ppid > 1 ? process.ppid : null));
+    const pid = WINDOWS && codex ? CODEX_ON_WINDOWS : (this.claudePid ?? (agentPpid() > 1 ? agentPpid() : null));
     if (!pid || (codex && !this.codexThread)) return;
     try {
       const dir = path.join(peerlinkHome(), "run");
@@ -2599,6 +2600,11 @@ export class SessionApp extends PeerApp {
     } finally {
       this.turn = saved;
     }
+  }
+
+  /** The agent's SessionEnd hook came (kept.ts). */
+  windowEnded(): boolean {
+    return this.windowEnd !== null;
   }
 
   /** The window closes: a further window's session ends with it, and the people who could reach it are told. */

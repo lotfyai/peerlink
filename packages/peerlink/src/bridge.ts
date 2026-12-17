@@ -7,6 +7,7 @@
 // ancestors contain its CLAUDE_PID, connects, sends one line, and exits.
 // The MCP server's own CLAUDE_PID variable is NOT used: it is inherited from
 // whatever started Claude Code and can name another process.
+import { agentPpid } from "./parent.ts";
 import { pidSpace, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS, parentsIn, processesSoon } from "../../../plugin/hooks/windows.mjs";
 import { execFile } from "node:child_process";
@@ -140,7 +141,7 @@ export function procAncestors(pid: number): number[] {
 export async function processAncestors(pid = process.pid): Promise<number[]> {
   if (WINDOWS) {
     const up = await processesSoon().then((all) => parentsIn(all, pid), () => [] as number[]);
-    return up.length ? up : [process.ppid];
+    return up.length ? up : [agentPpid()];
   }
   if (process.platform === "linux" && existsSync("/proc/self/stat")) {
     const viaProc = procAncestors(pid);
@@ -154,14 +155,14 @@ export async function processAncestors(pid = process.pid): Promise<number[]> {
       if (m) parent.set(Number(m[1]), Number(m[2]));
     }
     const out: number[] = [];
-    let p = parent.get(pid) ?? process.ppid;
+    let p = parent.get(pid) ?? agentPpid();
     while (p && p > 1 && out.length < 16 && !out.includes(p)) {
       out.push(p);
       p = parent.get(p) ?? 0;
     }
     return out;
   } catch {
-    return [process.ppid];
+    return [agentPpid()];
   }
 }
 
@@ -350,7 +351,7 @@ export class HookBridge {
     this.server.unref();
     const codex = process.env.PEERLINK_AGENT?.trim().toLowerCase() === "codex";
     // Windows: the parent at once, the others when Windows has answered (up to three seconds the first time).
-    const all = WINDOWS && codex ? [process.ppid, CODEX_ON_WINDOWS] : WINDOWS ? [process.ppid] : await processAncestors();
+    const all = WINDOWS && codex ? [agentPpid(), CODEX_ON_WINDOWS] : WINDOWS ? [agentPpid()] : await processAncestors();
     this.reg = {
       pid: process.pid,
       ancestors: all,

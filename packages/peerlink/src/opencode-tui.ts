@@ -12,6 +12,7 @@
 // One row per task, newest first, at most 8:   ● started · Sara · run the payment tests · 2m
 // A dot in one of the five session status colors and a word, never color alone (TASK_STATUS in
 // plugin/hooks/colors.mjs says which state gets which color).
+import { agentPpid } from "./parent.ts";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -202,7 +203,7 @@ export function taskToasts(state: unknown): TaskToast[] {
 }
 
 /** The endpoint id of a project folder: OpenCode's own session there (`<dir>#opencode`), else the folder's. */
-export function endpointFor(endpoints: unknown, dir: string | null, real: (d: string) => string = (d) => d, pids = [process.pid, process.ppid]): string | null {
+export function endpointFor(endpoints: unknown, dir: string | null, real: (d: string) => string = (d) => d, pids = [process.pid, agentPpid()]): string | null {
   if (!dir) return null;
   const by = (endpoints as { byDir?: unknown } | null | undefined)?.byDir;
   if (!by || typeof by !== "object") return null;
@@ -224,7 +225,7 @@ export function endpointFor(endpoints: unknown, dir: string | null, real: (d: st
 
 /** The processes of this OpenCode window: this one, and those between it and peerlink's helpers (its private server). */
 export function windowPids(home: string, pid = process.pid): number[] {
-  const out = [pid, process.ppid];
+  const out = [pid, agentPpid()];
   try {
     for (const f of readdirSync(path.join(home, "run")).filter((x) => /^h-\d+\.json$/.test(x))) {
       const up = (JSON.parse(readFileSync(path.join(home, "run", f), "utf8")) as { ancestors?: unknown }).ancestors;
