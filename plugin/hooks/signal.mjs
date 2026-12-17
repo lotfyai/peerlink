@@ -104,6 +104,19 @@ async function main() {
           return;
         }
         if (r && typeof r === "object" && r.handled === true && typeof r.say === "string") {
+          // Claude Code: a task was sent; the prompt goes on to the model for ONE step, to start the
+          // task-watch subagent (the task's row with its status panel, like a local subagent).
+          if (!isCodexHook() && typeof r.watch === "string" && /^[0-9A-Za-z]{6,40}$/.test(r.watch)) {
+            const ref = r.watch.slice(-8);
+            out({
+              systemMessage: r.say,
+              hookSpecificOutput: {
+                hookEventName: "UserPromptSubmit",
+                additionalContext: `peerlink already sent this task (#${ref}); never send it again. Call the Agent tool once: subagent_type "peerlink:task-watch", description "peerlink: task #${ref}", prompt "#${ref}", in the background. Then say in one short line that the task was sent and is followed.`,
+              },
+            });
+            return;
+          }
           block(r.say);
           return;
         }
@@ -178,6 +191,10 @@ async function main() {
       if (lines.length) out({ systemMessage: lines.join("\n") });
       return;
     }
+    case "SubagentStart":
+      // A task-watch subagent starts: the helper marks its result (another person's text) as guarded.
+      if (typeof input.agent_id === "string" && input.agent_type === "peerlink:task-watch") await request(helper, { ...base, agent_id: input.agent_id, agent_type: input.agent_type }, 1500);
+      return;
     case "SubagentStop":
       // A subagent ended: if it ran a peer's task, the helper closes that task (receipt, next task).
       if (typeof input.agent_id === "string") await request(helper, { ...base, agent_id: input.agent_id, agent_type: typeof input.agent_type === "string" ? input.agent_type : null }, 1500);

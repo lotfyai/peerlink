@@ -798,10 +798,12 @@ export class PeerApp {
     if (bad) throw new Error(`receipt rejected: ${bad}`);
     if (r.t !== "receipt" || r.to !== this.identity.code || typeof r.for !== "string" || !ULID_RE.test(r.for) || !RECEIPT_STATES.includes(r.state)) throw new Error("bad receipt");
     let found = false;
+    let task: { id: string; name: string } | null = null;
     await updateState((s) => {
       const o = (s.outgoing ?? []).find((x) => x.id === r.for && x.to === c.code);
       if (!o) return;
       found = true;
+      if ((o as { task?: boolean }).task === true) task = { id: o.id, name: (o as { name?: string }).name ?? c.name };
       // The recipient's clock: kept between our send time and now.
       const at = Math.min(Math.max(Number(r.at) || Date.now(), o.sent_at), Date.now());
       // "not_shared": the session it went to is not shared with us (any more): nothing entered it.
@@ -813,7 +815,12 @@ export class PeerApp {
       }
     });
     if (!found) this.receiptBeforeRecord(c.code, r.for, r.state, Math.min(Number(r.at) || Date.now(), Date.now()));
+    const t = task as { id: string; name: string } | null;
+    if (t) this.onTaskReceipt(t.id, t.name, r.state, { ...(typeof r.pos === "number" ? { pos: r.pos } : {}), ...(typeof r.eta_s === "number" ? { eta_s: r.eta_s } : {}) });
   }
+
+  /** Extension point: a receipt about a task this person sent (its state, place in line, estimate). */
+  protected onTaskReceipt(_id: string, _name: string, _state: ReceiptState, _place: { pos?: number; eta_s?: number }): void {}
 
   /** Extension point: a receipt arrived before the message's own record was saved. */
   protected receiptBeforeRecord(_code: string, _forId: string, _state: ReceiptState, _at: number): void {}

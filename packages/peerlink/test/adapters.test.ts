@@ -15,6 +15,26 @@ import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
+describe("a task the session does itself (OpenCode, Gemini CLI)", () => {
+  it("no publishing, no other agents, only read_held and reply of peerlink's tools; the sender's allowed commands at ask", () => {
+    expect(guardDecision("shell", ["git push origin main"], "Ali", process.cwd(), [], "auto", false, true)?.effect).toBe("deny");
+    expect(guardDecision("task", [], "Ali", process.cwd(), [], "auto", false, true)?.effect).toBe("deny");
+    expect(guardDecision("peerlink_send_message", [], "Ali", process.cwd(), [], "auto", false, true)?.effect).toBe("deny");
+    expect(guardDecision("peerlink_reply", [], "Ali", process.cwd(), [], "ask", false, true)).toBeNull();
+    expect(guardDecision("shell", ["npm test"], "Ali", process.cwd(), ["npm test"], "ask", false, true)).toBeNull();
+    expect(guardDecision("shell", ["npm run build"], "Ali", process.cwd(), ["npm test"], "ask", false, true)?.effect).toBe("deny");
+    expect(geminiGuard("run_shell_command", { command: "npm publish" }, "Ali", process.cwd(), [], "auto", false, true)?.decision).toBe("deny");
+    expect(geminiGuard("mcp_peerlink_send_message", { text: "x" }, "Ali", process.cwd(), [], "auto", false, true)?.decision).toBe("deny");
+    expect(geminiGuard("run_shell_command", { command: "npm test" }, "Ali", process.cwd(), ["npm test"], "ask", false, true)).toBeNull();
+  });
+
+  it("the wrapper other agents read says it is a task and how to send the one result", () => {
+    const w = wrapForAgent("run the tests", { kind: "peer", task: "true", from_name: "Ali", msg_id: "01ABC" });
+    expect(w).toMatch(/^\[peerlink\] Task from Ali\. Your user lets this person send tasks: do the task below/);
+    expect(w).toContain("ONE short result with the peerlink reply tool (msg_id 01ABC)");
+  });
+});
+
 describe("agent detection and the wrapper", () => {
   it("PEERLINK_AGENT wins; MCP client names map to agents; anything else is tier 3", () => {
     expect(detectAgent("whatever", { PEERLINK_AGENT: "opencode" })).toBe("opencode");

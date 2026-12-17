@@ -2,7 +2,8 @@
 import { isSessionTarget, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
-import { readApproval, readContactList, sourceLevel, turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
+import { readApproval, readContactList, sourceLevel, taskCommands, turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
+import { viewKey, waitTask } from "./task-wait.ts";
 import { TaskBoard, type PeerTask } from "./tasks.ts";
 
 /** The source of a pushed or held event (for the approval level of its turn). */
@@ -233,7 +234,7 @@ export class SessionApp extends PeerApp {
     const allow = SessionApp.taskCommandsFor(code);
     const r = this.board.add({ msgId: env.id, code, name, fromSession: who.session, level, allow });
     if (r.startNow) await this.announceTask(env.id, name);
-    else this.sendReceipt(env.id, who, "queued");
+    else this.sendReceipt(env.id, who, "queued", { pos: r.pos, ...(r.eta_s !== null ? { eta_s: r.eta_s } : {}) });
     if (!this.boardTimer) {
       this.boardTimer = setInterval(() => void this.expireTasks(), 30_000);
       this.boardTimer.unref();
@@ -273,10 +274,38 @@ export class SessionApp extends PeerApp {
 
   /** Tasks on for this contact: the exact commands its tasks may run at "ask" (approval.json). */
   static taskCommandsFor(code: string): string[] {
-    const a = readApproval(peerlinkHome()) as ReturnType<typeof readApproval> & { tasks?: { contacts?: Record<string, { on?: unknown; allow?: unknown }> } };
-    const c = a.tasks?.contacts?.[code];
-    if (!c || c.on !== true || !Array.isArray(c.allow)) return [];
-    return c.allow.filter((x): x is string => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim());
+    return taskCommands(code, readApproval(peerlinkHome()));
+  }
+
+  /** A task from a contact whose tasks are on: Claude Code runs it in a peer-task subagent; else like a message. */
+  protected override async onTaskArrived(env: Envelope, out: Out): Promise<void> {
+    if (await this.startPeerTask(env, out)) return;
+    await this.deliverToClaude(env, out);
+  }
+
+  /** Sessions that follow a sent task (Claude Code's task-watch subagent): their ids, and the tasks they follow. */
+  private watchers = new Set<string>();
+  private watched = new Set<string>();
+
+  /** wait_task (the task-watch subagent): the next change of a task this session sent. */
+  async waitTaskTool(id: string, after?: string): Promise<Record<string, unknown>> {
+    const v = await waitTask(id, typeof after === "string" ? after : null);
+    if (!v) throw new UserError(`No task #${id.replace(/^#/, "")} was sent from this computer.`);
+    this.watched.add(v.id);
+    const words: Record<string, string> = { sent: "sent", delivered: "delivered", queued: "queued", waiting_open: "waiting for the session to open", started: "started the task", waiting_approval: "waiting for the user's OK", done: "finished; the result comes next", replied: "replied", refused: "refused", failed: "failed", expired: "expired", closed: "closed the session", lost: "lost the connection" };
+    const place = v.state === "queued" && v.pos ? ` (${v.pos === 1 ? "next" : `${v.pos}${v.pos === 2 ? "nd" : v.pos === 3 ? "rd" : "th"} in line`}${v.eta_s ? `, about ${Math.max(1, Math.round(v.eta_s / 60))} min` : ""})` : "";
+    const say = v.result ? `${v.to}'s result: ${v.result.preview}` : `${v.to}'s session: ${words[v.state] ?? v.state}${place}`;
+    return { say, state: v.state, done: v.done, after: viewKey(v), ...(v.result ? { result: v.result.preview, untrusted: true } : {}) };
+  }
+
+  /** Codex and Gemini CLI have no task row: a sent task's changes come as lines for the user at the next hook. */
+  protected override onTaskReceipt(id: string, name: string, state: ReceiptState, place: { pos?: number; eta_s?: number }): void {
+    if (this.watched.has(id)) return; // a task-watch subagent shows it
+    const agent = this.agentNow;
+    if (!agent || agent === "claude-code") return;
+    const words: Partial<Record<ReceiptState, string>> = { queued: `queued${place.pos ? ` (${place.pos} in line)` : ""}`, started: "started", done: "finished" };
+    const w = words[state];
+    if (w) this.userNotices = [...this.userNotices, `task to ${name}: ${w}`].slice(-10);
   }
 
   /** The task (by its full id or the last 6+ characters) that this session runs or keeps. */
@@ -554,6 +583,8 @@ export class SessionApp extends PeerApp {
     const ref = id.slice(-8);
     if (meta.kind === "hook") return `peerlink: new webhook event "${meta.hook_name ?? "event"}" (#${ref})`;
     const who = oneLine(meta.from_name ?? meta.from_code ?? "a contact").replace(/[()"]/g, "").slice(0, 40);
+    // A task (tasks are on for that person): no text in the line; the session reads it with read_held.
+    if (meta.kind === "peer" && meta.task === "true") return `peerlink: task from ${who} (#${ref})`;
     const where = meta.session_name ? ` · ${oneLine(meta.session_name).replace(/[()"]/g, "").slice(0, 40)}` : "";
     // A message that carries files says so in its one line (the files never enter the session).
     const n = Number(meta.files ?? 0);
@@ -890,7 +921,7 @@ export class SessionApp extends PeerApp {
    * and yes/no to a question the user saw. "add <name>" asks first ("add stripe" may be a coding task); "invite <name>" runs.
    * Checks first, then runs: { handled: false } means nothing was done.
    */
-  async runFromHook(raw: string, opts: { prefixed?: boolean } = {}): Promise<{ handled: boolean; say?: string }> {
+  async runFromHook(raw: string, opts: { prefixed?: boolean } = {}): Promise<{ handled: boolean; say?: string; watch?: string }> {
     // Pasted text: Claude Code wraps it (<pasted_content id="N">); the words the person typed stay outside.
     const u = unwrapPastes(raw.trim());
     const a = u.text.trim();
@@ -988,6 +1019,9 @@ export class SessionApp extends PeerApp {
     const lines = options.map((o) => o.then).filter((t): t is string => typeof t === "string" && !t.includes("\n"));
     if (lines.length) say = `${say}\nType one of:\n${lines.map((t) => `  ${t}`).join("\n")}`;
     this.lastHookRun = { args: a, at: Date.now(), say };
+    // A task went out: Claude Code follows it with a task-watch subagent (the hook hands the model that one step).
+    const sentLike = ["delivered", "queued", "waiting_open", "sent"].includes(String(r.status ?? ""));
+    if (/^task\b/i.test(args) && sentLike && typeof r.msg_id === "string" && (await this.agentKind) === "claude-code") return { handled: true, say, watch: r.msg_id };
     return { handled: true, say };
   }
 
@@ -1069,6 +1103,8 @@ export class SessionApp extends PeerApp {
         // the main thread's turn is guarded (its sender's level), like a message from that person.
         const finished = (s.agent_ids ?? []).map((id) => this.board.byAgent(id)).filter((t): t is PeerTask => Boolean(t));
         if (finished.length) s = { ...s, tainted: true, from: finished[0]!.name, sources: finished.map((t) => ({ kind: "peer" as const, code: t.code })), hook: null };
+        // A task-watch subagent's last message carries the other person's result: guarded too.
+        else if ((s.agent_ids ?? []).some((id) => this.watchers.has(id))) s = { ...s, tainted: true, from: "a task result", hook: null };
         const turn = this.updateTurn(s, midTurn);
         // Once per stop: tell the user, at their next prompt, that messages cannot wake this session.
         if (this.monitorStopped && !this.monitorNoticeShown) {
@@ -1101,8 +1137,15 @@ export class SessionApp extends PeerApp {
         if (r.task) this.sendReceipt(r.task.msgId, this.taskOrigin(r.task), "done");
         return (async () => {
           for (const t of r.next) await this.announceTask(t.msgId, t.name);
+          // The tasks still waiting moved up: their senders see the new place.
+          if (r.task) for (const p of this.board.positions()) this.sendReceipt(p.task.msgId, this.taskOrigin(p.task), "queued", { pos: p.pos, ...(p.eta_s !== null ? { eta_s: p.eta_s } : {}) });
           return { ok: true };
         })();
+      }
+      case "SubagentStart": {
+        // A task-watch subagent: its last message (the task's result) is another person's text.
+        if (s.agent_type === "peerlink:task-watch" && typeof s.agent_id === "string") this.watchers.add(s.agent_id);
+        return { ok: true };
       }
       case "TakeNotices":
         // Codex: the plugin hook shows these to the user (systemMessage), never to the model.
@@ -1173,7 +1216,7 @@ export class SessionApp extends PeerApp {
    * An end-to-end encrypted receipt to the sender of message `id`. The relay sees only that a
    * receipt exists. Invisible: only "delivered". Sent in order, best effort.
    */
-  private sendReceipt(id: string, to: Origin, state: ReceiptState): void {
+  private sendReceipt(id: string, to: Origin, state: ReceiptState, place: { pos?: number; eta_s?: number } = {}): void {
     // A message from my other session (a local link): the receipt goes into its record on this computer.
     if (to.from === this.identity?.code) {
       this.receiptChain = this.receiptChain
@@ -1187,7 +1230,7 @@ export class SessionApp extends PeerApp {
         const c = await this.contactOf(to.from, to.session);
         if (!c || c.blocked || c.key_mismatch || c.key_confirm) return;
         const session = to.session && isSessionTarget(to.session) ? to.session : null;
-        const env = this.buildReceipt(c, id, state, session);
+        const env = this.buildReceipt(c, id, state, session, place);
         // Right after a reconnect the relay connection may not be online yet: wait and try again.
         for (let attempt = 1; ; attempt++) {
           try {
@@ -1204,6 +1247,13 @@ export class SessionApp extends PeerApp {
   }
 
   protected override async deliverToClaude(env: Envelope, out: Out): Promise<void> {
+    // The result of a task that a task-watch subagent follows: the watcher shows it (one row, no second line).
+    const resultFor = env.kind === "peer" ? out.inbox?.plain.result_for : undefined;
+    if (typeof resultFor === "string" && this.watched.has(resultFor) && out.inbox) {
+      this.sendReceipt(env.id, { from: env.from, session: out.inbox.plain.from_session ?? null }, "delivered");
+      await this.keep(env.id, env.from, out.meta.from_name ?? env.from, out);
+      return;
+    }
     // "Sara accepted your invite": for the person only. It never starts a model turn (owner's rule):
     // the bar shows it; an agent with no bar gets it at its next hook, as a line for the user.
     if (env.kind === "system" && (out.meta.event === "invite_accepted" || out.meta.event === "linked") && !/already have a contact/.test(out.content)) {

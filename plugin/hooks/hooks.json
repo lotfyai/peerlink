@@ -108,6 +108,21 @@
           }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/signal.mjs",
+              "SubagentStart"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

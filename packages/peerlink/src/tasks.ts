@@ -183,7 +183,8 @@ export class TaskBoard {
       if (agentType !== TASK_AGENT) return { task: false };
       const id = typeof toolInput.id === "string" ? toolInput.id.trim().replace(/^#/, "") : "";
       const own = /^mcp__(?:plugin_peerlink_peerlink|peerlink)__read_held$/.test(tool);
-      const cand = own && ID.test(id) ? this.tasks.get(id) : undefined;
+      // The line shows the last 8 characters of the id ("#AB12CD34"): find the task by its end too.
+      const cand = own && ID.test(id) ? (this.tasks.get(id) ?? this.list().find((x) => id.length >= 6 && x.msgId.endsWith(id))) : undefined;
       if (!cand || cand.state !== "announced")
         return { task: false, reason: "peerlink guard: this peer-task agent has no task yet. Its first step must be read_held with the id from a \"peerlink: task from\" line." };
       t = cand;
