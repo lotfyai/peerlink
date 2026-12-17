@@ -128,6 +128,18 @@ describe("one-command setup (Claude Code)", () => {
     const d = await cli(["doctor"], env);
     expect(d.out).toContain("ok    The peerlink command\n");
     expect(d.code).toBe(0);
+    // Problems: each one is named, with its fix. Every agent of --agent is checked.
+    await fs.rm(path.join(app, "claude-plugin", "hooks", "guard.mjs"));
+    await fs.writeFile(path.join(env.PEERLINK_HOME, "current.env"), `node=/no/such/node\napp=${app}\n`);
+    await fs.rm(path.join(env.PEERLINK_HOME, "bin", "peerlink-filter"));
+    await fs.writeFile(path.join(env.PEERLINK_HOME, "contacts.json"), "{");
+    const bad = await cli(["doctor", "--agent", "claude,codex"], env);
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain("FIX   Codex installed: Codex is not installed.");
+    expect(bad.out).toContain(`FIX   peerlink installed: Some of peerlink's files are missing in ${app}.`);
+    expect(bad.out).toContain("FIX   The Node.js that peerlink uses: /no/such/node does not exist any more");
+    expect(bad.out).toContain("FIX   peerlink commands in your sessions: peerlink's prompt filter");
+    expect(bad.out).toContain("FIX   contacts.json: peerlink cannot read");
   }, 120_000);
 
   it("removes what peerlink 0.1.0 put into Claude Code (plugin and allow rules), inside CLAUDE_CONFIG_DIR", async () => {
@@ -510,14 +522,18 @@ describe("broken setups print exactly one sentence with the real cause and the f
     const cfg = path.join(tmp, "sl-claude");
     await fs.mkdir(cfg, { recursive: true });
     await fs.writeFile(path.join(cfg, "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo my-own-line" } }));
-    const out = await new Promise<string>((resolve) => {
+    const bar = () => new Promise<string>((resolve) => {
       const c = spawn(process.execPath, [CLI, "status-line"], { env: { ...process.env, ...env, CLAUDE_CONFIG_DIR: cfg, NO_COLOR: "1" } });
       let o = "";
       c.stdout.on("data", (d) => (o += d));
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
     });
-    expect(out.trim()).toBe("my-own-line · peer>●<link  shared with Ali");
+    expect((await bar()).trim()).toBe("my-own-line · peer>●<link  shared with Ali");
+    // The project's shared status line comes before the user's own (as in Claude Code), also when its name has "status-line" in it.
+    await fs.mkdir(path.join(proj, ".claude"), { recursive: true });
+    await fs.writeFile(path.join(proj, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: "echo team-status-line" } }));
+    expect((await bar()).trim()).toBe("team-status-line · peer>●<link  shared with Ali");
   });
 
   it("uninstall when the keys cannot be read: removes nothing and says why; --local removes this computer's part", async () => {

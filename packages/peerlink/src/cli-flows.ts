@@ -175,7 +175,7 @@ export async function runDoctor(args: string[]): Promise<void> {
     line();
   }
   const s = step("Checking peerlink…");
-  const checks = await doctor(agents ? { agent: agents[0]! } : {});
+  const checks = await doctor(agents ? { agents } : {});
   const bad = checks.filter((c) => !c.ok);
   if (!tty) {
     for (const c of checks) process.stdout.write(c.ok ? `ok    ${c.name}\n` : `FIX   ${c.name}: ${c.fix}\n`);
@@ -267,7 +267,7 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
     let text: string;
     if (kind === "do") {
       // A session command typed in the terminal: the same words, the same checks.
-      let r = await runCommand(app, name ?? "help");
+      let r = await runCommand(app, name ? `peerlink ${name}` : "help");
       if (r.status === "needs_confirmation" && interactive()) {
         // The question itself comes once, as the terminal prompt below.
         process.stdout.write(`${String(r.say ?? "").replace(/\n*(Send it\?|Change it\?) \(yes or no\)\s*$/, "")}\n`);
@@ -297,6 +297,7 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
         "",
         `  ${dim("Is it for your own session? Paste the line in that session.")}`,
         `  ${dim(`Then the session has the name ${name}.`)}`,
+        ...(inv.note ? ["", `  ${dim(`You already have a contact named ${shown}. If another person accepts, peerlink adds a code to the new name.`)}`] : []),
       ].join("\n");
     }
     process.stdout.write(`${text}\n`);

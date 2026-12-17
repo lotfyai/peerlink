@@ -4,7 +4,7 @@
 // the user's own status line first, then adds who can reach this session and one recent item (a notice, the
 // last message, or this session's newest task).
 import { execSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AZURE, STATUS_COLORS, TASK_WORDS, lightBackground, paint } from "./colors.mjs";
@@ -47,13 +47,18 @@ export async function main() {
   } catch {
     /* no input */
   }
-  // 1. The user's own status line, if they have one (never peerlink's own: no loop).
+  const dir = info.workspace?.project_dir || info.workspace?.current_dir || info.cwd || process.cwd();
+  // 1. The project's shared status line (peerlink's setting replaced it here), else the user's own one
+  // (never peerlink's own: no loop).
   let own = "";
   try {
     const cfg = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-    const s = readJson(path.join(cfg, "settings.json"));
-    const c = s?.statusLine?.type === "command" && typeof s.statusLine.command === "string" ? s.statusLine.command : "";
-    if (c && !c.includes("status-line")) own = execSync(c, { input, encoding: "utf8", timeout: 2000, stdio: ["pipe", "pipe", "ignore"] }).split("\n")[0].trimEnd();
+    const commandIn = (f) => {
+      const l = readJson(f)?.statusLine;
+      return l?.type === "command" && typeof l.command === "string" && !/(peerlink|cli\.js)\S*\s+status-line|hooks\/status-line\.mjs/.test(l.command) ? l.command : "";
+    };
+    const c = commandIn(path.join(dir, ".claude", "settings.json")) || commandIn(path.join(cfg, "settings.json"));
+    if (c) own = execSync(c, { input, encoding: "utf8", timeout: 2000, stdio: ["pipe", "pipe", "ignore"] }).split("\n")[0].trimEnd();
   } catch {
     /* their command failed: peerlink's part only */
   }
@@ -65,11 +70,16 @@ export async function main() {
   const dot = (hex) => (color ? paint(hex, "●") : "●");
   const palette = STATUS_COLORS[lightBackground() ? "light" : "dark"];
   const list = (xs) => `${xs.slice(0, 3).join(", ")}${xs.length > 3 ? ` +${xs.length - 3}` : ""}`;
-  const dir = info.workspace?.project_dir || info.workspace?.current_dir || info.cwd || process.cwd();
-  const ep = readJson(path.join(home(), "endpoints.json"))?.byDir?.[path.resolve(dir)];
+  const byDir = readJson(path.join(home(), "endpoints.json"))?.byDir;
+  let ep = byDir?.[path.resolve(dir)];
+  try {
+    ep ??= byDir?.[realpathSync(dir)];
+  } catch {
+    /* the folder is gone */
+  }
   const contacts = readJson(path.join(home(), "contacts.json"))?.contacts ?? [];
   const state = readJson(path.join(home(), "state.json"));
-  const names = (ep?.shares ?? []).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code));
+  const names = (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code));
   const linked = (state?.links ?? []).filter((l) => ep?.id && l.from === ep.id).map((l) => clean(l.name));
   const reach = [names.length ? `shared with ${list(names)}` : "", linked.length ? `linked with ${list(linked)}` : ""].filter(Boolean);
   // The helper writes run/state-<session>.json (online, working, lost, failed); a helper that is gone: closed.

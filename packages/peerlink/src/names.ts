@@ -71,6 +71,9 @@ export function nameScore(query: string, name: string): number {
   return sim * 0.85;
 }
 
+/** What a person types for a contact: the whole name ("Sara Ali" -> "sara ali"), so it is always an exact match. */
+export const typedName = (c: { name: string }): string => c.name.toLowerCase();
+
 export interface Match<T> {
   best: T | null;
   /** Several candidates are about equally good: ask the user. */

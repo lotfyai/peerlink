@@ -51,7 +51,7 @@ import {
 } from "@peerlink/protocol/sodium";
 import { Identity, applyRotation, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
 import { RelayCallError, RelayConnection, RelayHttp } from "./relay-client.ts";
-import { matchName, nameScore, normalizeName, pickSession } from "./names.ts";
+import { matchName, nameScore, normalizeName, pickSession, typedName } from "./names.ts";
 import { findSecret, findSecretPattern, neutralize, relaySafe } from "./safety.ts";
 import { FileRefused, agentInstructionLines, pdfText, prepareFile, sizeText, textAsFile, textSummary, type CheckedFile } from "./files.ts";
 import { textSize } from "./paste.ts";
@@ -63,7 +63,7 @@ import { DEFAULT_LIMITS, type FileManifest } from "@peerlink/protocol";
 /** Largest file (plaintext): the relay's setting; PEERLINK_MAX_FILE_BYTES for tests. */
 const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAULT_LIMITS.maxFileBytes;
 import { projectDir, stableSessionName } from "./session-name.ts";
-import { allEndpoints, cleanSessionName, endpointById, endpointForDir, isEndpointId, updateEndpoint } from "./endpoints.ts";
+import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { notifyOs } from "./notify.ts";
 import { homeFile, peerlinkHome, readJson } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
@@ -85,6 +85,7 @@ import {
 } from "../../../plugin/hooks/approval.mjs";
 import { LOCAL_QUEUE_MAX, addToLocalQueue, askHelper, findHelperFor, takeLocalQueue, type LocalMessage } from "./bridge.ts";
 import {
+  addReachable,
   addToTimeline,
   contactSafety,
   loadContacts,
@@ -209,8 +210,14 @@ export function peerName(s: unknown, fallback: string): string {
 /** How a contact is shown everywhere: "Ahmed (pl-XXXX-XXXX)". */
 export const label = (c: { name: string; code: string }): string => `${c.name} (${c.code})`;
 
-/** The word a person types for a contact in a command: "Sara Ali" -> "sara". */
-const shortName = (c: { name: string }): string => (c.name.split(" ")[0] ?? c.name).toLowerCase();
+/** What a person types for a contact in a command. */
+const shortName = typedName;
+
+/** A contact's name as it is saved: one line, at most 40 characters, without ":" and "/" (they end a name in a command). */
+const contactName = (s: string): string => oneLine(s.replace(/[:/]/g, " ").replace(/\s+/g, " "), 40);
+
+/** The server of a link or a contact gave no answer. */
+const UNREACHABLE = /fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN/i;
 
 /** The first line of a task from a contact whose tasks are off: it came as a normal message. */
 export function tasksOffLine(c: { name: string }): string {
@@ -389,7 +396,7 @@ export class PeerApp {
   readonly folder = path.basename(projectDir()).slice(0, 64);
   conn: RelayConnection | null = null;
   private http = new Map<string, RelayHttp>();
-  private queue: Promise<void> = Promise.resolve();
+  protected queue: Promise<void> = Promise.resolve();
   private allowedHome = new Set<string>();
   /** crypto_box_beforenm keys per contact code (fast repeated sends). */
   private shared = new Map<string, { box_pk: string; key: Uint8Array }>();
@@ -466,7 +473,7 @@ export class PeerApp {
     const st = await loadState();
     let lastSeq = st.sessions[this.connectedAs]?.last_seq ?? 0;
     // No machine or folder names for the relay: it routes by the random endpoint id only.
-    const conn = new RelayConnection(base, this.identity, this.connectedAs, this.instance, { machine: "", folder: "" }, () => lastSeq, {
+    const conn = new RelayConnection(base, this.identity, this.connectedAs, this.instance, { machine: "", folder: "" }, () => this.heldBack(lastSeq), {
       pingMs: this.opts.pingMs,
       deadMs: this.opts.deadMs,
       onAuthFailed: async () => {
@@ -483,6 +490,7 @@ export class PeerApp {
     });
     conn.on("ready", (info) => {
       if (info.requests > 0) this.requestHint = info.requests;
+      void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
     });
     conn.on("frame", (f) => {
       if (f.t === "requests" && typeof f.n === "number") this.requestHint = f.n;
@@ -497,6 +505,7 @@ export class PeerApp {
   protected onFrame(_f: Record<string, unknown>): void {}
 
   async stop(): Promise<void> {
+    clearTimeout(this.earlyTimer);
     await this.queue.catch(() => {});
     await this.conn?.stop();
   }
@@ -556,7 +565,7 @@ export class PeerApp {
     // message can come before the relay's "accepted" notice. It waits a moment for that notice.
     if (!last && env.kind === "peer" && env.to === this.identity.code && env.from !== this.identity.code && (await this.mayBeInvited(env.from))) {
       this.early.push({ seq, env });
-      if (this.early.length === 1) this.earlyTimer = setTimeout(() => void (this.queue = this.queue.then(() => this.openEarly(true)).catch((e) => this.log(`waiting message failed: ${(e as Error).message}`))), 8000);
+      if (this.early.length === 1) this.waitForNotice();
       return null;
     }
     let out: Out | null = null;
@@ -594,7 +603,7 @@ export class PeerApp {
     await updateState((s) => {
       const ss = sessionState(s, this.connectedAs || this.session);
       ss.seen[env.id] = Date.now();
-      ss.last_seq = Math.max(ss.last_seq, seq);
+      ss.last_seq = Math.max(ss.last_seq, this.heldBack(seq));
     });
     this.afterHandled(env, seq, out);
     this.conn?.ack([seq], out?.inbox ? this.ackReceipts(env) : []);
@@ -612,16 +621,29 @@ export class PeerApp {
     return Object.values((await loadState()).invites).some((i) => i.secret && !i.used_local && i.expires > Date.now());
   }
 
+  private waitForNotice(): void {
+    this.earlyTimer = setTimeout(() => void (this.queue = this.queue.then(() => this.openEarly(true)).catch((e) => this.log(`waiting message failed: ${(e as Error).message}`))), 8000);
+    this.earlyTimer.unref();
+  }
+
+  /** The last seq that the server may forget: never past a message that still waits for its notice. */
+  private heldBack(seq: number): number {
+    return Math.min(seq, ...this.early.map((e) => e.seq - 1));
+  }
+
   /** Handle the waiting messages again, in their order; `last`: no more waiting (an unknown sender is dropped). */
   private async openEarly(last: boolean): Promise<void> {
-    const list = this.early;
-    this.early = [];
+    const keep: typeof this.early = [];
     clearTimeout(this.earlyTimer);
-    for (const e of list) {
-      if (last || (await this.contactOf(e.env.from, null))) await this.handleEnvelope(e.seq, e.env, true);
-      else this.early.push(e);
+    try {
+      for (let e = this.early.shift(); e; e = this.early.shift()) {
+        if (last || (await this.contactOf(e.env.from, null))) await this.handleEnvelope(e.seq, e.env, true);
+        else keep.push(e);
+      }
+    } finally {
+      this.early = [...keep, ...this.early];
+      if (this.early.length) this.waitForNotice();
     }
-    if (this.early.length) this.earlyTimer = setTimeout(() => void (this.queue = this.queue.then(() => this.openEarly(true)).catch(() => {})), 8000);
   }
 
   /** Extension point: signed "delivered" receipts sent with the ack. */
@@ -838,8 +860,10 @@ export class PeerApp {
       // The recipient's clock: kept between our send time and now.
       const at = Math.min(Math.max(Number(r.at) || Date.now(), o.sent_at), Date.now());
       // "not_shared": the session it went to is not shared with us (any more): nothing entered it.
-      if (r.state === "not_shared") addToTimeline(o, "refused", at, "that session is not shared with you");
-      else {
+      if (r.state === "not_shared") {
+        addToTimeline(o, "refused", at, "that session is not shared with you");
+        this.forgetReachable(s, o);
+      } else {
         addToTimeline(o, r.state, at);
         // Its place in the recipient's queue and the wait, when the receipt carries them.
         notePlace(o, r.state, r);
@@ -848,6 +872,11 @@ export class PeerApp {
     if (!found) this.receiptBeforeRecord(c.code, r.for, r.state, Math.min(Number(r.at) || Date.now(), Date.now()));
     const t = task as { id: string; name: string } | null;
     if (t) this.onTaskReceipt(t.id, t.name, r.state, { ...(typeof r.pos === "number" ? { pos: r.pos } : {}), ...(typeof r.eta_s === "number" ? { eta_s: r.eta_s } : {}) });
+  }
+
+  /** A session that refused my message leaves my list (its "unshare" notice was lost), unless it was shared again since. */
+  protected forgetReachable(s: StateFile, o: OutgoingRecord): void {
+    s.reachable = (s.reachable ?? []).filter((x) => !(x.code === o.to && x.endpoint === o.session && x.at <= o.sent_at));
   }
 
   /** Extension point: a receipt about a task this person sent (its state, place in line, estimate). */
@@ -995,6 +1024,12 @@ export class PeerApp {
   /** The session name of this app's relay connection (its own rows in the state file). */
   private connectedAs = "";
 
+  /** This session's name as saved now: another window of the project, or an invite link, can change it. */
+  async freshLabel(): Promise<void> {
+    const ep = this.ownSession() ? await endpointById(this.session) : null;
+    if (ep) this.sessionLabel = ep.name;
+  }
+
   /** The session of this app, or null (a terminal is not a session). */
   private ownSession(): string | null {
     return isEndpointId(this.session) ? this.session : null;
@@ -1031,21 +1066,38 @@ export class PeerApp {
         "This is your own invite link. To give one of your Claude Code or Codex sessions this name, paste this line inside that session (not in a terminal): peerlink accept <link>",
       );
     const shown = cleanSessionName(wanted ?? "") || target.name;
-    if ((await allEndpoints()).some((e) => e.id !== target.id && e.named && normalizeName(e.name) === normalizeName(shown)))
+    // One name, one meaning: "message sara" must never go to my session when it means the person.
+    if (await this.nameOwner(shown))
+      throw new UserError(`You have a contact named "${shown}", so your session cannot have that name too. The link still works for another person. For your session, make a new invite with another name: peerlink invite <name>`);
+    const inv = await this.claimOwnInvite(hash, target.id);
+    if (!inv) throw new UserError("This invite link was just used in another of your sessions. To name this session too, make a new invite with another name: peerlink invite <name>");
+    if ((await nameEndpoint(target.id, shown)) === "taken") {
+      await updateState((s) => void (s.invites[hash] = inv)); // not used: the link still works
       throw new UserError(`Another of your sessions is already named "${shown}". Make a new invite with another name: peerlink invite <name>`);
-    await updateEndpoint(target.id, (e) => {
-      e.name = shown;
-      e.named = Date.now();
-    });
-    await updateState((s) => {
-      const i = s.invites[hash];
-      if (!i) return;
-      i.used_local = true;
-      delete i.secret;
-    });
+    }
+    if (target.id === this.session) this.sessionLabel = shown;
+    await this.tellShares({ ...target, name: shown });
     // The server uses the link up too, so nobody else can accept it.
     if (this.identity.relay) await this.relayFor(this.identity.relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay), payload: "local" }).catch(() => {});
     return { status: "connected", say: `Done: this session is "${shown}" now. To send it a message from your terminal or from your other sessions, type: peerlink message ${shown}: <text>`, named: shown };
+  }
+
+  /**
+   * Use up my own invite link for one of my sessions, in one locked step: two sessions that accept it at the
+   * same time never both get it. Returns the invite as it was, or null when it was used already.
+   */
+  private async claimOwnInvite(hash: string, by: string, then?: (s: StateFile) => void): Promise<StateFile["invites"][string] | null> {
+    const got: Array<StateFile["invites"][string]> = [];
+    await updateState((s) => {
+      const i = s.invites[hash];
+      if (!i || i.used_local) return;
+      got.push({ ...i });
+      i.used_local = true;
+      i.used_by = by;
+      delete i.secret;
+      then?.(s);
+    });
+    return got[0] ?? null;
   }
 
   /** Me, as the other side of a message between two of my own sessions. Never saved as a contact. */
@@ -1079,7 +1131,7 @@ export class PeerApp {
     // The session that accepts: this one, or (prompt filter, peerlink not loaded there yet) its project's.
     const self = this.ownSession();
     if (inv.used_local) {
-      if (!inv.endpoint && self && (await endpointById(self))?.named) return { say: "You already accepted this link in this session. To see your sessions, type: peerlink status" };
+      if (!inv.endpoint && self && (inv.used_by ? inv.used_by === self : (await endpointById(self))?.named)) return { say: "You already accepted this link in this session. To see your sessions, type: peerlink status" };
       const l = ((await loadState()).links ?? []).find((x) => x.from === self && x.to === inv.endpoint);
       if (l) return { say: `You already accepted this link: this session and ${l.name} are connected. To send a message, type: peerlink message ${l.name}: <text>` };
       throw new UserError("This invite link was already used. To make a new one, type in the other session: peerlink invite <name>");
@@ -1098,16 +1150,12 @@ export class PeerApp {
     const callThere = await this.freeLinkName(name ? oneLine(name, 40) : (inv.agent ?? there?.name ?? "session"), self, links);
     const callHere = await this.freeLinkName(inv.name ?? mine ?? here?.name ?? "session", inv.endpoint, links);
     const endpoint = inv.endpoint;
-    await updateState((s) => {
-      const cur = s.invites[hash];
-      if (cur) {
-        cur.used_local = true;
-        delete cur.secret;
-      }
+    const claimed = await this.claimOwnInvite(hash, self, (s) => {
       s.links = (s.links ?? []).filter((l) => !(l.from === self && l.to === endpoint) && !(l.from === endpoint && l.to === self));
       s.links.push({ from: self, to: endpoint, name: callThere, ...(inv.agent ? { agent: inv.agent } : {}), at: Date.now() });
       s.links.push({ from: endpoint, to: self, name: callHere, ...(mine ? { agent: mine } : {}), at: Date.now() });
     });
+    if (!claimed) throw new UserError("This invite link was just used in another of your sessions. To make a new one, type in the other session: peerlink invite <name>");
     // The server uses the link up too (it answers "your own invite link"), so nobody else can accept it.
     if (this.identity.relay) await this.relayFor(this.identity.relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay), payload: "local" }).catch(() => {});
     // The session that made the link hears about it (like "<name> accepted your invite"), on this
@@ -1140,7 +1188,7 @@ export class PeerApp {
       r.token === wanted
         ? `${INVITE_BASE}/i/#${toB64url(secret)}${home === PUBLIC_RELAY ? "" : `&r=${relayParam}`}`
         : `${INVITE_BASE}/i/${r.token}#k=${fp}.${toB64url(secret)}&r=${relayParam}`;
-    const name = forName ? oneLine(forName, 40) : null;
+    const name = (forName && contactName(forName)) || null;
     // The name is checked when the contact is saved: the same person (same code) keeps it; another
     // person gets "name (code)" and the user is asked for a different name.
     const existing = name ? await this.nameOwner(name) : null;
@@ -1163,8 +1211,10 @@ export class PeerApp {
     this.assertUserTurn("accepting an invite");
     let url: URL;
     try {
-      // A link copied from a terminal can come with line breaks and spaces where the screen wrapped it.
-      url = new URL(link.replace(/\s+/g, ""));
+      // A link copied from a terminal can come with line breaks and spaces where the screen wrapped it; from a
+      // chat with the words before it, or with a bracket, a quote or a full stop around it.
+      const text = link.replace(/\s+/g, "");
+      url = new URL(text.slice(Math.max(0, text.search(/https?:\/\//i))).replace(/[>)\]}"'`.,;:!?]+$/, ""));
     } catch {
       throw new UserError("That is not an invite link. Ask the person to send the whole link again (it starts with https://peerlink-cli.com/i/).");
     }
@@ -1196,6 +1246,8 @@ export class PeerApp {
     const own = (await loadState()).invites[ownHash];
     if (own) return this.linkLocal(ownHash, own, name, token);
     const relay = normalizeRelay(relayOrigin);
+    const down = (e: unknown): unknown =>
+      UNREACHABLE.test((e as Error).message) ? new UserError(`The peerlink server of this link (${new URL(relay).host}) cannot be reached. Check the internet connection, then accept the link again.`) : e;
     if (!this.identity.relay) {
       // First contact on a new install: use the inviter's relay as home.
       this.identity.file.relay = relay;
@@ -1203,7 +1255,9 @@ export class PeerApp {
       await this.connectHome();
       await this.conn!.waitOnline(15_000).catch(() => {});
     }
-    await this.ensureRegistered(relay);
+    await this.ensureRegistered(relay).catch((e) => {
+      throw down(e);
+    });
     const key = deriveKey(secret, "invite");
     const myPayload = toB64(secretSeal(utf8(JSON.stringify({ name: this.identity.displayName, fp: this.identity.fingerprint(), code: this.identity.code })), key));
     let r: { code: string; sign_pk: string; box_pk: string; payload: string };
@@ -1216,16 +1270,14 @@ export class PeerApp {
         const mine = ((await loadState()).accepted_invites ?? []).find((a) => a.h === sha256hex(token));
         const known = mine ? (await loadContacts()).find((x) => x.code === mine.code) : undefined;
         if (known) {
-          const sh = (known.name.split(" ")[0] ?? known.name).toLowerCase();
+          const sh = shortName(known);
           return { say: `You already accepted this link: you and ${known.name} are connected. To send a message, type: peerlink message ${sh}: <text>` };
         }
         throw new UserError("This invite link does not work: it was already used, or it expired (a link works one time, for 24 hours), or it is not complete. Ask the person to send the whole link again, or a new link.");
       }
       if (/your own invite link/i.test(m))
-        throw new UserError("This is your own invite link, made on another computer with the same peerlink keys. Accept it on that computer, or make a new link here: add <name>");
-      if (/fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN/i.test(m))
-        throw new UserError(`The peerlink server of this link (${new URL(relay).host}) cannot be reached. Check the internet connection, then accept the link again.`);
-      throw e;
+        throw new UserError("This is your own invite link, made on another computer with the same peerlink keys. Accept it on that computer, or make a new link here: peerlink invite <name>");
+      throw down(e);
     }
     const keys = { sign_pk: r.sign_pk, box_pk: r.box_pk };
     const inner = secretOpen(fromB64(r.payload), key);
@@ -1235,9 +1287,9 @@ export class PeerApp {
     if (!info?.fp || keyFingerprint(keysFromB64(keys)) !== info.fp || (fp !== null && info.fp !== fp) || (info.code !== undefined && info.code !== r.code)) {
       throw new UserError("This invite link does not match the keys of the person who made it, so peerlink did not connect. Ask the person for a new link.");
     }
-    const wanted = name ? oneLine(name, 40) : peerName(info.name, r.code);
+    const wanted = (name && contactName(name)) || peerName(info.name, r.code);
     const taken = await this.nameOwner(wanted, r.code);
-    const contactName = taken ? `${wanted} (${r.code})` : wanted;
+    const savedName = taken ? `${wanted} (${r.code})` : wanted;
     const had = (await loadContacts()).find((x) => x.code === r.code);
     // New keys for a saved contact only through that contact's own relay (a link that names another
     // relay could claim any code: codes are public). Then the link re-checks the keys, as intended.
@@ -1245,13 +1297,12 @@ export class PeerApp {
       throw new UserError(
         `This link names the code of your contact ${label(had)}, but with different keys, so peerlink did not connect and changed nothing. If ${had.name} made new keys, compare the safety number with ${had.name} by phone or in person.`,
       );
-    await this.storeContact({ name: contactName, code: r.code, relay, ...keys, verified: "invite", display_name: peerName(info.name, r.code) }, { linkChecked: true });
+    await this.storeContact({ name: savedName, code: r.code, relay, ...keys, verified: "invite", display_name: peerName(info.name, r.code) }, { linkChecked: true });
     await updateState((s) => {
       s.accepted_invites = [...(s.accepted_invites ?? []).filter((a) => a.h !== sha256hex(token)), { h: sha256hex(token), code: r.code }].slice(-50);
       // The inviter's session (named inside the sealed link, so only the inviter could name it).
       if (isEndpointId(info.endpoint)) {
-        const ep = info.endpoint;
-        s.reachable = [...(s.reachable ?? []).filter((x) => !(x.code === r.code && x.endpoint === ep)), { code: r.code, endpoint: ep, name: cleanSessionName(String(info.session_name ?? "")) || "session", at: Date.now() }];
+        addReachable(s, r.code, info.endpoint, cleanSessionName(String(info.session_name ?? "")) || "session");
       }
     });
     if (originOf(this.identity.relay!) !== relay) await this.allowAtHome(r.code);
@@ -1261,18 +1312,19 @@ export class PeerApp {
       const nc = (await loadContacts()).find((x) => x.code === r.code);
       if (nc) shared = (await this.shareWith([nc]).catch(() => [])).length > 0;
     }
+    const typed = shortName({ name: savedName });
     return {
       say: shared
-        ? `Connected with ${contactName}. To send ${contactName} a message, type: peerlink message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>\n${contactName} can also send messages to this session ("${this.sessionLabel}"). To stop that, type: peerlink unshare ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}`
-        : `Connected with ${contactName}. To send ${contactName} a message, type: peerlink message ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}: <text>${this.openAccess ? "" : `\n${contactName} cannot send to you yet. In the Claude Code or Codex session where you want ${contactName}'s messages, type: peerlink share with ${(contactName.split(" ")[0] ?? contactName).toLowerCase()}`}`,
-      connected: taken ? contactName : label({ name: contactName, code: r.code }),
+        ? `Connected with ${savedName}. To send ${savedName} a message, type: peerlink message ${typed}: <text>\n${savedName} can also send messages to this session ("${this.sessionLabel}"). To stop that, type: peerlink unshare ${typed}`
+        : `Connected with ${savedName}. To send ${savedName} a message, type: peerlink message ${typed}: <text>${this.openAccess ? "" : `\n${savedName} cannot send to you yet. In the Claude Code or Codex session where you want ${savedName}'s messages, type: peerlink share with ${typed}`}`,
+      connected: taken ? savedName : label({ name: savedName, code: r.code }),
       ...(taken
         ? { ask_user: `You already have a contact named "${wanted}" (${taken.code}). Ask the user for a different name for this new contact, then call rename_contact with contact_id ${r.code}.` }
-        : { note: `Connected with ${label({ name: contactName, code: r.code })}.` }),
+        : { note: `Connected with ${label({ name: savedName, code: r.code })}.` }),
     };
   }
 
-  private async onInviteAccepted(s: SystemPlain): Promise<string | false> {
+  private async onInviteAccepted(s: SystemPlain): Promise<string | false | { text: string; meta: Record<string, string> }> {
     const d = s.data ?? {};
     // Every open session of this person gets the notice: the first helper claims the invite (one
     // locked step), so the contact is saved and the session is shared exactly once.
@@ -1320,10 +1372,17 @@ export class PeerApp {
       const nc = (await loadContacts()).find((x) => x.code === String(d.code));
       if (nc) sharedHere = (await this.shareWith([nc], inv.endpoint).catch((e) => (this.log(`invite share failed: ${(e as Error).message}`), []))).length > 0;
     }
-    const low = (name.split(" ")[0] ?? name).toLowerCase();
+    const low = shortName({ name });
+    // Another name than the one the invite was made for: maybe the link was forwarded to someone else.
+    const self = peerName(info.name, "").replace(/\./g, "");
+    const other = inv.name && self && nameScore(inv.name, self) < 0.75 ? ` (their own name: "${self}")` : "";
     return taken
       ? `${label({ name, code: String(d.code) })} accepted your invite. You already have a contact named "${wanted}", so ask the user for a different name for this one (rename_contact).`
-      : `${label({ name, code: String(d.code) })} accepted your invite. To send ${name} a message, type: peerlink message ${low}: <text>${sharedHere ? `\n${name} can also send messages to this session. To stop that, type: peerlink unshare ${low}` : ""}`;
+      : {
+          text: `${label({ name, code: String(d.code) })} accepted your invite${other}. To send ${name} a message, type: peerlink message ${low}: <text>${sharedHere ? `\n${name} can also send messages to the session where you made it. To stop that, type there: peerlink unshare ${low}` : ""}`,
+          // The notice belongs to the session where the invite was made.
+          meta: (inv.endpoint ? { for_session: inv.endpoint } : {}) as Record<string, string>,
+        };
   }
 
   // ---------------------------------------------------------------- files (0.2.0)
@@ -1519,7 +1578,7 @@ export class PeerApp {
     const conn = this.conn;
     const st = await loadState();
     const off = st.files_off ?? { contacts: [], sessions: [] };
-    const lower = (c.name.split(" ")[0] ?? c.name).toLowerCase();
+    const lower = shortName(c);
     const lines: string[] = [];
     const keep: FileIn[] = [];
     const max = fileMaxBytes();
@@ -1745,7 +1804,7 @@ export class PeerApp {
       else off.sessions = on ? off.sessions.filter((x) => x !== this.session) : [...new Set([...off.sessions, this.session])];
       s.files_off = off;
     });
-    const lower = c ? (c.name.split(" ")[0] ?? c.name).toLowerCase() : "";
+    const lower = c ? shortName(c) : "";
     if (c) return { say: on ? `Files from ${c.name} are allowed again.` : `Files from ${c.name} are turned off in all your sessions. To allow them again, type: peerlink files on ${lower}` };
     return { say: on ? "Files are allowed again in this session." : "Files are turned off in this session, from everyone. To allow them again, type: peerlink files on" };
   }
@@ -1803,7 +1862,9 @@ export class PeerApp {
       const st = await loadState();
       // A reply to a message this session sent them: only for 24 hours (not a lasting way into a session
       // that is not shared with them).
-      if ((st.outgoing ?? []).some((o) => o.id === plain.reply_to && o.to === c.code && o.from === this.session && Date.now() - o.sent_at < 24 * 3_600_000)) return true;
+      // Not for a message from before I stopped sharing this session with them.
+      const since = Math.max(Date.now() - 24 * 3_600_000, ep?.unshared?.[c.code] ?? 0);
+      if ((st.outgoing ?? []).some((o) => o.id === plain.reply_to && o.to === c.code && o.from === this.session && o.sent_at > since)) return true;
     }
     return false;
   }
@@ -1823,14 +1884,67 @@ export class PeerApp {
     await this.sendEnvelope(env, c.relay);
   }
 
+  /** A share, unshare or answer could not go out now: it waits (the last tellContact calls). */
+  noticeWaits = false;
+
+  /**
+   * Tell a contact about a share, an unshare or an answer. What is true on this computer applies at once; a
+   * notice that cannot go now (no connection, or their keys changed and are not confirmed) waits for later.
+   */
+  async tellContact(c: Contact, op: "share" | "unshare" | "access_answer", extra: { endpoint?: string; name?: string; allowed?: boolean }): Promise<void> {
+    try {
+      if (c.key_mismatch || c.key_confirm) throw new Error("their keys changed");
+      await this.conn?.waitOnline(3000);
+      await this.sendControl(c, op, extra);
+    } catch (e) {
+      this.log(`${op} notice to ${c.code} waits: ${(e as Error).message}`);
+      this.noticeWaits = true;
+      await updateState((s) => {
+        const same = (x: { code: string; op: string; endpoint?: string }) => x.code === c.code && x.endpoint === extra.endpoint && (x.op === "access_answer") === (op === "access_answer");
+        s.control_out = [...(s.control_out ?? []).filter((x) => !same(x)), { code: c.code, op, ...extra, at: Date.now() }].slice(-200);
+      });
+    }
+  }
+
+  /** Connected (again): send the notices that waited. A share or unshare says what is true now. */
+  async sendWaitingControls(): Promise<void> {
+    for (const x of (await loadState()).control_out ?? []) {
+      const c = (await loadContacts()).find((y) => y.code === x.code);
+      if (c && !c.blocked && Date.now() - x.at < 7 * 24 * 3_600_000) {
+        if (c.key_mismatch || c.key_confirm) continue;
+        if (x.op === "access_answer") await this.sendControl(c, x.op, { ...(x.endpoint ? { endpoint: x.endpoint } : {}), ...(x.name ? { name: x.name } : {}), allowed: x.allowed === true });
+        else if (x.endpoint) {
+          const ep = await endpointById(x.endpoint);
+          if (ep?.shares.includes(c.code)) await this.sendControl(c, "share", { endpoint: ep.id, name: ep.name });
+          else await this.sendControl(c, "unshare", { endpoint: x.endpoint });
+        }
+      }
+      await updateState((s) => {
+        s.control_out = (s.control_out ?? []).filter((y) => !(y.code === x.code && y.op === x.op && y.endpoint === x.endpoint && y.at === x.at));
+      });
+    }
+  }
+
+  /** The contacts that a session is shared with learn its name. */
+  private async tellShares(ep: Endpoint): Promise<void> {
+    const contacts = (await loadContacts()).filter((c) => ep.shares.includes(c.code) && !c.blocked);
+    await Promise.all(contacts.map((c) => this.tellContact(c, "share", { endpoint: ep.id, name: ep.name })));
+  }
+
+  /** "share", "unshare" or "rename" where there is no session: where to type it. */
+  private notASession(line: string): UserError {
+    return new UserError(
+      this.session === "terminal"
+        ? `A terminal is not a session. Type this line in the Claude Code or Codex session that you mean: ${line}`
+        : "This session cannot be shared: peerlink is not on in it. Type a peerlink command in it first (the first time in a project, peerlink turns itself on there).",
+    );
+  }
+
   private async onControl(c: Contact, p: ControlPlain, env: Envelope): Promise<void> {
     const now = Date.now();
     if (p.op === "share" && isEndpointId(p.endpoint) && typeof p.name === "string") {
       const name = cleanSessionName(p.name) || "session";
-      await updateState((s) => {
-        s.reachable = (s.reachable ?? []).filter((r) => !(r.code === c.code && r.endpoint === p.endpoint));
-        s.reachable.push({ code: c.code, endpoint: p.endpoint!, name, at: now });
-      });
+      await updateState((s) => addReachable(s, c.code, p.endpoint!, name));
     } else if (p.op === "unshare" && isEndpointId(p.endpoint)) {
       await updateState((s) => {
         s.reachable = (s.reachable ?? []).filter((r) => !(r.code === c.code && r.endpoint === p.endpoint));
@@ -1840,12 +1954,24 @@ export class PeerApp {
       let isNew = false;
       await updateState((s) => {
         s.requests_in ??= [];
-        if (s.requests_in.some((r) => r.id === env.id || (r.from === c.code && r.state === "pending"))) return;
+        const day = 24 * 3_600_000;
+        if (s.requests_in.some((r) => r.id === env.id)) return;
+        const open = s.requests_in.find((r) => r.from === c.code && r.state === "pending");
+        if (open) {
+          // Asked again while the first one waits: a second notification only after a day.
+          if (now - open.at < day) return;
+          open.at = now;
+          open.id = env.id;
+          isNew = true;
+          return;
+        }
+        // Denied in the last 24 hours: asking again shows nothing (status and "peerlink requests" list it).
+        const denied = s.requests_in.some((r) => r.from === c.code && r.state === "denied" && now - r.at < day);
         s.requests_in.push({ id: env.id, from: c.code, name: c.name, at: now, state: "pending" });
         s.requests_in = s.requests_in.slice(-50);
-        isNew = true;
+        isNew = !denied;
       });
-      if (isNew) notifyOs(`${c.name} asks for access to one of your sessions. In the session you want to share, type: peerlink allow ${(c.name.split(" ")[0] ?? c.name).toLowerCase()}`);
+      if (isNew) notifyOs(`${c.name} asks for access to one of your sessions. In the session you want to share, type: peerlink allow ${shortName(c)}`);
     } else if (p.op === "access_answer") {
       const name = typeof p.name === "string" ? cleanSessionName(p.name) : undefined;
       await updateState((s) => {
@@ -1854,10 +1980,7 @@ export class PeerApp {
           r.state = p.allowed ? "allowed" : "denied";
           if (name) r.session_name = name;
         }
-        if (p.allowed && isEndpointId(p.endpoint) && name) {
-          s.reachable = (s.reachable ?? []).filter((x) => !(x.code === c.code && x.endpoint === p.endpoint));
-          s.reachable.push({ code: c.code, endpoint: p.endpoint!, name, at: now });
-        }
+        if (p.allowed && isEndpointId(p.endpoint) && name) addReachable(s, c.code, p.endpoint, name);
       });
     }
   }
@@ -1865,10 +1988,14 @@ export class PeerApp {
   /** Share this session (its endpoint) with contacts: they can reach it at once. */
   async shareWith(contacts: Contact[], endpointId = this.session): Promise<string[]> {
     const ep = await updateEndpoint(endpointId, (e) => {
-      for (const c of contacts) if (!e.shares.includes(c.code)) e.shares.push(c.code);
+      for (const c of contacts) {
+        if (!e.shares.includes(c.code)) e.shares.push(c.code);
+        delete e.unshared?.[c.code];
+      }
     });
-    if (!ep) throw new UserError("This session cannot be shared: peerlink is not on in it. Type a peerlink command in it first (the first time in a project, peerlink turns itself on there).");
-    for (const c of contacts) await this.sendControl(c, "share", { endpoint: ep.id, name: ep.name }).catch((e) => this.log(`share notice to ${c.code} not sent: ${(e as Error).message}`));
+    if (!ep) throw this.notASession(`peerlink share with ${contacts[0] ? shortName(contacts[0]) : "<name>"}`);
+    this.noticeWaits = false;
+    await Promise.all(contacts.map((c) => this.tellContact(c, "share", { endpoint: ep.id, name: ep.name })));
     return contacts.map((c) => c.name);
   }
 
@@ -1877,9 +2004,11 @@ export class PeerApp {
     const ep = await updateEndpoint(this.session, (e) => {
       had = e.shares.includes(c.code);
       e.shares = e.shares.filter((x) => x !== c.code);
+      e.unshared = { ...e.unshared, [c.code]: Date.now() };
     });
-    if (!ep) throw new UserError("This session is not a peerlink session.");
-    await this.sendControl(c, "unshare", { endpoint: ep.id }).catch((e) => this.log(`unshare notice to ${c.code} not sent: ${(e as Error).message}`));
+    if (!ep) throw this.notASession(`peerlink unshare ${shortName(c)}`);
+    this.noticeWaits = false;
+    if (!c.blocked) await this.tellContact(c, "unshare", { endpoint: ep.id });
     return had;
   }
 
@@ -1888,13 +2017,18 @@ export class PeerApp {
     this.assertUserTurn("renaming the session");
     const clean = cleanSessionName(name);
     if (!clean) throw new UserError("Type the new name, for example: rename this session to payments");
+    // My terminal and my other sessions call a named session by its name: no contact and no other named session has it.
+    if ((await endpointById(this.session))?.named) {
+      const owner = await this.nameOwner(clean);
+      if (owner) throw new UserError(`You have a contact named "${owner.name}", so this session cannot have that name too. Nothing was changed. Choose another name.`);
+      if ((await nameEndpoint(this.session, clean)) === "taken") throw new UserError(`Another of your sessions is already named "${clean}". Nothing was changed. Choose another name.`);
+    }
     const ep = await updateEndpoint(this.session, (e) => {
       e.name = clean;
     });
-    if (!ep) throw new UserError("This session is not a peerlink session.");
+    if (!ep) throw this.notASession(`peerlink rename ${clean}`);
     this.sessionLabel = clean;
-    const contacts = (await loadContacts()).filter((c) => ep.shares.includes(c.code));
-    for (const c of contacts) await this.sendControl(c, "share", { endpoint: ep.id, name: clean }).catch(() => {});
+    await this.tellShares(ep);
     return clean;
   }
 
@@ -1904,7 +2038,7 @@ export class PeerApp {
    */
   protected async reachableTarget(c: Contact, want: string | null, again?: (target: string) => string): Promise<{ endpoint: string; name: string } | { result: Record<string, unknown> }> {
     const list = ((await loadState()).reachable ?? []).filter((r) => r.code === c.code);
-    const lower = (c.name.split(" ")[0] ?? c.name).toLowerCase();
+    const lower = shortName(c);
     if (want) {
       const hit = list.find((r) => r.endpoint === want || r.name.toLowerCase() === want.toLowerCase());
       if (hit) return { endpoint: hit.endpoint, name: hit.name };
@@ -1945,7 +2079,7 @@ export class PeerApp {
 
   async renameContact(contactId: string, name: string): Promise<Record<string, unknown>> {
     this.assertUserTurn("renaming a contact");
-    const clean = oneLine(name, 40);
+    const clean = contactName(name);
     if (!clean) throw new UserError("name must not be empty");
     const c = (await loadContacts()).find((x) => x.code === parseAddress(contactId)?.code);
     if (!c) throw new UserError(`No saved contact has the ID "${contactId}".`);
@@ -2018,7 +2152,7 @@ export class PeerApp {
   /** Advanced path: add a contact by raw code. The only path that shows a safety number. */
   async saveContact(name: string, codeInput: string, acceptNewKeys = false): Promise<Record<string, unknown>> {
     this.assertUserTurn("saving a contact");
-    const cleanName = oneLine(name, 40);
+    const cleanName = contactName(name);
     if (!cleanName) throw new UserError("name must not be empty");
     const addr = parseAddress(codeInput);
     if (!addr) throw new UserError(`"${codeInput}" is not a code like pl-XXXX-XXXX`);
@@ -2065,8 +2199,15 @@ export class PeerApp {
    * approval, closed or lost (with last seen), or hidden (they are invisible, or not reachable).
    */
   async sessionsStatus(c: Contact): Promise<Array<Record<string, unknown>>> {
+    // The server answers only about a session that the asker names: the ones this contact shared with me.
+    const known = ((await loadState()).reachable ?? []).filter((x) => x.code === c.code).slice(0, 10);
+    if (known.length) return (await Promise.all(known.map(async (k) => (await this.statusOf(c, k.endpoint)).map((x) => ({ ...x, session: k.name }))))).flat();
+    return this.statusOf(c, null);
+  }
+
+  private async statusOf(c: Contact, session: string | null): Promise<Array<Record<string, unknown>>> {
     const r = (await Promise.race([
-      this.relayOp(c.relay, "get_status", { code: c.code }),
+      this.relayOp(c.relay, "get_status", { code: c.code, ...(session ? { session } : {}) }),
       new Promise((resolve) => setTimeout(() => resolve(null), 5000)),
     ]).catch(() => null)) as { sessions: Array<{ target: string; status: string; since: number | null }> } | null;
     if (!r) return [{ status: "hidden", note: "no answer from their relay" }];
@@ -2118,6 +2259,17 @@ export class PeerApp {
   }
 
   async sendEnvelope(env: Envelope, relay: string, prefer: string | null = null): Promise<SendResult & { choices?: Array<Record<string, unknown>> }> {
+    try {
+      return await this.sendNow(env, relay, prefer);
+    } catch (e) {
+      if (!(e instanceof RelayCallError) || e.code !== "unknown_code") throw e;
+      const c = (await loadContacts()).find((x) => x.code === env.to);
+      const n = c ? shortName(c) : env.to;
+      throw new UserError(`${c?.name ?? env.to} is not on the peerlink server any more (they removed peerlink, or made a new account), so nothing was sent. To connect again, type: peerlink remove ${n}, then: peerlink invite ${n}`);
+    }
+  }
+
+  private async sendNow(env: Envelope, relay: string, prefer: string | null): Promise<SendResult & { choices?: Array<Record<string, unknown>> }> {
     const conn = this.requireConn();
     if (normalizeRelay(relay) === this.identity.relay) return (await conn.request("send", { env, ...(prefer ? { prefer } : {}) })) as SendResult;
     await this.ensureRegistered(relay);
@@ -2290,9 +2442,11 @@ export class PeerApp {
     kind: SendKind = "message",
   ): Promise<Record<string, unknown>> {
     if (!text.trim()) throw new UserError("text is empty");
+    await this.freshLabel();
     // Over 64 KB (bytes: every limit on the way counts bytes) the text goes as one file, never as parts.
     const big = Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS;
-    if (session && !isSessionTarget(session)) throw new UserError("session must be a session name like my-project");
+    // (A shared session is found by its visible name, which can have spaces and capital letters.)
+    if (session && this.openAccess && !isSessionTarget(session)) throw new UserError("session must be a session name like my-project");
     this.checkOutgoing(text);
     if (contactId.startsWith("local:")) {
       const link = await this.localLink(contactId.slice("local:".length));
@@ -2410,6 +2564,9 @@ export class PeerApp {
     if (Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS)
       throw new UserError(`This text is ${textSize(text)}. Between your own sessions one message holds at most 64 KB. Save the text to a file that both sessions can read, and send its path. Nothing was sent.`);
     this.checkOutgoing(text);
+    const there = await endpointById(link.to);
+    if (there && folderGone(there))
+      throw new UserError(`The folder of ${link.name}'s session is gone (${there.dir}), so nothing was sent. If you moved the folder, open a session in its new place first. To give another session this name, type: peerlink invite ${link.name}`);
     // A turn that handles a contact's or webhook's message: the other session sees who started it.
     const relayed = extra.relayed_from ?? (await this.relayedFrom());
     if (relayed) extra = { ...extra, relayed_from: relayed };
@@ -2529,7 +2686,8 @@ export class PeerApp {
     if (!link) {
       const sender = await endpointById(m.from_session);
       if (sender && (sender.named || (await endpointById(this.session))?.named)) {
-        const back: LocalLink = { from: this.session, to: sender.id, name: sender.name, at: Date.now() };
+        // Its folder can have the name of a contact, or of another linked session: then it gets another name here.
+        const back: LocalLink = { from: this.session, to: sender.id, name: await this.freeLinkName(sender.name, this.session, (await loadState()).links ?? []), at: Date.now() };
         await updateState((s) => {
           s.links = [...(s.links ?? []).filter((l) => !(l.from === back.from && l.to === back.to)), back];
         });
@@ -2726,6 +2884,13 @@ export class PeerApp {
     return this.confirmSend(id);
   }
 
+  /** The open questions are no longer on the screen (/clear). */
+  protected dropOpenQuestions(): void {
+    this.pending.clear();
+    this.pendingFiles.clear();
+    this.pendingLevels.clear();
+  }
+
   async confirmSend(confirmId: string): Promise<Record<string, unknown>> {
     this.assertUserTurn("confirm_send");
     const pf = this.pendingFiles.get(confirmId);
@@ -2768,7 +2933,7 @@ export class PeerApp {
           // still checks access, rule 3). Several: that person needs their own send.
           const known = ((await loadState()).reachable ?? []).filter((r) => r.code === x.code);
           if (known.length > 1) {
-            results.push({ status: "not_sent", to: label(x), reason: `${x.name} shared ${known.length} sessions with you; send to them on their own: message ${(x.name.split(" ")[0] ?? x.name).toLowerCase()}/<session>: <text>` });
+            results.push({ status: "not_sent", to: label(x), reason: `${x.name} shared ${known.length} sessions with you; send to them on their own: message ${shortName(x)}/<session>: <text>` });
             continue;
           }
           const t = known.length === 1 ? await this.reachableTarget(x, null) : null;
@@ -2989,6 +3154,7 @@ export class PeerApp {
       delete x.key_confirm;
     });
     this.shared.delete(c.code);
+    void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
     return { contact: label(c), safety_number: sn, note: `Confirmed. Sending to ${c.name} works again.`, ...(said === null ? { warning: "peerlink could not check that the user confirmed: this agent gives no prompt signals." } : {}) };
   }
 
@@ -3098,12 +3264,11 @@ export class PeerApp {
     const w = words.trim();
     if (w) {
       const link = await this.localLink(w);
-      if (link) from = (e) => e.from === this.identity.code && (e.from_session ?? "").split("~")[0] === link.to;
-      else {
-        const r = (await this.findContact(w)) as { exact: Array<{ contact_id: string }>; similar: unknown[] };
-        const code = r.exact.length === 1 && !r.similar.length ? r.exact[0]!.contact_id : null;
-        from = code ? (e) => e.from === code : null;
-      }
+      const r = (await this.findContact(w)) as { exact: Array<{ contact_id: string }>; similar: unknown[] };
+      const exact = r.exact.filter((x) => !x.contact_id.startsWith("local:"));
+      const code = exact.length === 1 && !r.similar.length ? exact[0]!.contact_id : null;
+      // A contact and a session of mine with one name: the newest message from either.
+      from = link || code ? (e) => e.from === code || (link !== null && e.from === this.identity.code && (e.from_session ?? "").split("~")[0] === link.to) : null;
     }
     if (!from) return null;
     const pick = from;
@@ -3126,6 +3291,7 @@ export class PeerApp {
   }
 
   async reply(msgId: string, text: string): Promise<Record<string, unknown>> {
+    await this.freshLabel();
     const st = await loadState();
     const entry = st.sessions[this.session]?.inbox[msgId];
     if (!entry) throw new UserError(`unknown msg_id ${msgId}: reply works for messages this session received in the last 7 days. Use send_message instead.`);
@@ -3204,7 +3370,61 @@ export class PeerApp {
       const x = l.find((y) => y.code === code);
       if (x) x.blocked = true;
     });
-    return { blocked: c ? label(c) : code };
+    await this.forgetAccess(code);
+    const n = c?.name ?? code;
+    return { blocked: c ? label(c) : code, say: `${n} is blocked: ${n}'s messages do not reach you, and no session of yours is shared with ${n} any more.${c ? ` To undo it, type: peerlink unblock ${shortName(c)}` : ""}` };
+  }
+
+  /** "unblock <name>": their messages can come again. Sessions stay private until they are shared again. */
+  async unblock(c: Contact): Promise<Record<string, unknown>> {
+    this.assertUserTurn("unblocking a contact");
+    if (!c.blocked) return { say: `${c.name} is not blocked.` };
+    await this.requireConn().request("allow", { code: c.code });
+    await updateContacts((l) => {
+      const x = l.find((y) => y.code === c.code);
+      if (x) x.blocked = false;
+    });
+    return { say: `${c.name} is not blocked any more. No session is shared with ${c.name}. To share this one, type: peerlink share with ${shortName(c)}` };
+  }
+
+  /** "remove <name>": delete a contact. The server forgets the code too: a new message from it is a contact request again. */
+  async removeContact(c: Contact): Promise<Record<string, unknown>> {
+    this.assertUserTurn("removing a contact");
+    const conn = this.requireConn();
+    if (!c.blocked) for (const e of (await allEndpoints()).filter((x) => x.shares.includes(c.code))) await this.sendControl(c, "unshare", { endpoint: e.id }).catch(() => {});
+    await this.forgetRequest(c.code, conn);
+    await this.forgetAccess(c.code);
+    await updateContacts((l) => l.filter((x) => x.code !== c.code));
+    const a = readApproval();
+    delete a.contacts[c.code];
+    delete a.ci.contacts[c.code];
+    delete a.tasks.contacts[c.code];
+    writeApproval(a);
+    this.shared.delete(c.code);
+    return { removed: label(c), say: `${c.name} is not a contact any more, and no session of yours is shared with ${c.name}. To connect again, type: peerlink invite ${shortName(c)}` };
+  }
+
+  /** Delete a code's contact requests at the server. "block" deletes them; "unblock" then leaves no trace of the code. */
+  private async forgetRequest(code: string, conn: RelayConnection): Promise<void> {
+    await conn.request("block", { code });
+    await conn.request("unblock", { code });
+  }
+
+  /** "deny <code>": delete a contact request (they can ask again; "block" stops them). */
+  async denyRequest(code: string): Promise<void> {
+    this.assertUserTurn("denying a contact request");
+    await this.forgetRequest(code, this.requireConn());
+  }
+
+  /** A blocked or removed contact reaches nothing: no share, no waiting message, no access request. */
+  private async forgetAccess(code: string): Promise<void> {
+    await unshareEverywhere(code);
+    await updateState((s) => {
+      s.reachable = (s.reachable ?? []).filter((x) => x.code !== code);
+      s.requests_in = (s.requests_in ?? []).filter((x) => x.from !== code);
+      s.held = (s.held ?? []).filter((x) => x.key !== code);
+      s.control_out = (s.control_out ?? []).filter((x) => x.code !== code);
+    });
   }
 
   /** Key rotation: notify contacts (signed with the old key), then switch keys at each relay. */

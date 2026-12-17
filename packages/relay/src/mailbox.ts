@@ -1257,10 +1257,13 @@ export class MailboxBase extends DurableObject<Env> {
     return (r?.state as "allowed" | "blocked" | undefined) ?? null;
   }
 
+  /** Is there room for this code in the contact list (it is there already, or the list is not full)? */
+  private hasRoomFor(code: string): boolean {
+    return this.contactCount() < this.limits.maxContacts || this.sql.exec("SELECT 1 FROM contacts WHERE code = ?", code).toArray().length > 0;
+  }
+
   protected setContact(code: string, state: "allowed" | "blocked"): void {
-    if (state === "allowed" && !this.sql.exec("SELECT 1 FROM contacts WHERE code = ?", code).toArray().length && this.contactCount() >= this.limits.maxContacts) {
-      throw new RelayError(429, "rate_limited", `max ${this.limits.maxContacts} contacts per code`);
-    }
+    if (state === "allowed" && !this.hasRoomFor(code)) throw new RelayError(429, "rate_limited", `max ${this.limits.maxContacts} contacts per code`);
     this.sql.exec("INSERT INTO contacts (code, state, ts) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET state = excluded.state, ts = excluded.ts", code, state, Date.now());
   }
 
@@ -1360,6 +1363,8 @@ export class MailboxBase extends DurableObject<Env> {
       await this.env.DIRECTORY.getByName("global").deleteInvite(hash);
       throw new RelayError(400, "bad_request", "this is your own invite link");
     }
+    // Before the link is used up: a full contact list here would leave the inviter with a one-sided contact.
+    if (!this.hasRoomFor(inv.code)) throw new RelayError(429, "rate_limited", `you have ${this.limits.maxContacts} contacts, the most for one person. Remove one, then accept the link again`);
     const owner = (await this.env.MAILBOX.getByName(inv.code).acceptInvite(hash, me, relay, payload)) as { code: string; sign_pk: string; box_pk: string; payload: string };
     // Messages from the inviter must not land in "requests".
     this.setContact(owner.code, "allowed");
@@ -1371,6 +1376,8 @@ export class MailboxBase extends DurableObject<Env> {
     this.req();
     const me = this.requireKeys();
     const row = this.sql.exec<{ expires: number; payload: string }>("SELECT expires, payload FROM invites WHERE hash = ?", hash).toArray()[0];
+    if (row && row.expires >= Date.now() && !this.hasRoomFor(accepter.code))
+      throw new RelayError(429, "rate_limited", `the person who made this link has ${this.limits.maxContacts} contacts, the most for one person. The link still works after they remove one`);
     this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
     await this.env.DIRECTORY.getByName("global").deleteInvite(hash);
     if (!row || row.expires < Date.now()) throw new RelayError(410, "gone", "this invite link is used, expired or unknown");

@@ -4,6 +4,8 @@ import { spawn } from "node:child_process";
 
 export async function copyToClipboard(text: string): Promise<boolean> {
   if (process.env.PEERLINK_NO_CLIPBOARD === "1") return false;
+  // Over SSH these commands fill the clipboard of the other computer, not the one the person pastes from.
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY) return false;
   const tries: Array<[string, string[]]> =
     process.platform === "darwin" ? [["pbcopy", []]] : process.platform === "win32" ? [["clip", []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]], ["xsel", ["--clipboard", "--input"]]];
   for (const [cmd, args] of tries) {

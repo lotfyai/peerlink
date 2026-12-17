@@ -249,7 +249,7 @@ function needsPerson(what: string): boolean {
 }
 
 /** The session command words that also work in the terminal (peerlink message sara: hi). */
-const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "file", "get", "read", "files", "rename", "yes", "no"]);
+const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "yes", "no"]);
 
 async function level(args: string[]): Promise<void> {
   const a = readApproval();

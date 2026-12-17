@@ -23,6 +23,7 @@ import {
   codexHome,
   codexProfile,
   codexProfilePath,
+  currentEnvPath,
   codexHooksTrusted,
   geminiExtensionInstalled,
   hookShimPath,
@@ -44,7 +45,7 @@ import {
   type LaunchAgent,
 } from "./install.ts";
 import { interactive, step, type Step } from "./ui.ts";
-import { installAnywhere, removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
+import { anywhereMissing, installAnywhere, removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
 
 const run = promisify(execFile);
 
@@ -459,12 +460,14 @@ async function connectGemini(app: string): Promise<void> {
 }
 
 /** Every check, each with a one-sentence fix. */
-export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]> {
+export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Check[]> {
   const checks: Check[] = [];
   const node = Number(process.versions.node.split(".")[0]);
   checks.push({ name: `Node.js ${process.versions.node}`, ok: node >= 20, fix: `Node.js ${process.versions.node} is too old. Install Node.js 20 or newer from https://nodejs.org.` });
   const rec = await readRecord();
-  const agents: SetupAgent[] = opts.agent ? [opts.agent] : ((rec?.agents as SetupAgent[] | undefined) ?? ["claude-code"]);
+  // No setup record (setup never ran, or install.json is gone): the agents that setup would connect.
+  const found = opts.agents || rec ? [] : (await autoAgents()).agents;
+  const agents: SetupAgent[] = opts.agents ?? (rec?.agents as SetupAgent[] | undefined) ?? (found.length ? found : ["claude-code"]);
   for (const a of agents) {
     const v = await AGENT_VERSION[a]();
     const min = AGENT_MIN[a];
@@ -480,7 +483,15 @@ export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]
   }
   checks.push(...(await identityChecks()));
   const app = rec?.app ?? appDir(VERSION);
-  checks.push({ name: "peerlink installed", ok: existsSync(path.join(app, "dist", "cli.js")), fix: `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });
+  const cli = existsSync(path.join(app, "dist", "cli.js"));
+  const whole = cli && ["signal.mjs", "guard.mjs", "hooks.json"].every((f) => existsSync(path.join(app, "claude-plugin", "hooks", f)));
+  checks.push({ name: "peerlink installed", ok: whole, fix: cli ? `Some of peerlink's files are missing in ${app}. Run: npx -y ${PKG_NAME} setup` : `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });
+  // Hooks and sessions run the Node.js that setup saved: it can be gone after a Node.js update.
+  const savedNode = /^node=(.+)$/m.exec(await fs.readFile(currentEnvPath(), "utf8").catch(() => ""))?.[1];
+  if (savedNode) checks.push({ name: "The Node.js that peerlink uses", ok: existsSync(savedNode), fix: `${savedNode} does not exist any more (Node.js was updated or removed), so peerlink does not work in your sessions. Run: npx -y ${PKG_NAME} setup` });
+  if (agents.includes("gemini")) checks.push({ name: "The peerlink extension in Gemini CLI", ok: await geminiExtensionInstalled(), fix: `Gemini CLI has no peerlink extension. Run: npx -y ${PKG_NAME} setup --agent gemini` });
+  const lost = await anywhereMissing();
+  if (lost !== null) checks.push({ name: "peerlink commands in your sessions", ok: !lost, fix: `${lost}, so peerlink commands do not work in new sessions. Run: npx -y ${PKG_NAME} setup` });
   // Every agent starts with the peerlink command (peerlink, peerlink codex, peerlink opencode, peerlink gemini).
   if (agents.length) {
     const launcher = rec?.launcher ?? (await launcherFile());
@@ -496,6 +507,9 @@ export async function doctor(opts: { agent?: SetupAgent } = {}): Promise<Check[]
 
 async function identityChecks(): Promise<Check[]> {
   const checks: Check[] = [];
+  for (const f of ["contacts.json", "state.json", "endpoints.json"]) {
+    await readJson(path.join(peerlinkHome(), f)).catch((e: Error) => checks.push({ name: f, ok: false, fix: e.message }));
+  }
   let id = null;
   try {
     id = await loadIdentity();
@@ -512,7 +526,9 @@ async function identityChecks(): Promise<Check[]> {
       fix:
         keys === undefined
           ? `The peerlink server (${host}) cannot be reached. Check the internet connection, then run: peerlink doctor`
-          : `This computer is not signed up with ${host}. Run: npx -y ${PKG_NAME} setup`,
+          : keys
+            ? `${host} has other keys for your code ${id.code}: you made new keys on another computer, or this computer has an old backup. Restore your newest backup here: peerlink restore <file> --force. If you have none, run: peerlink uninstall --yes --local, then setup again (you get a new code)`
+            : `This computer is not signed up with ${host}. Run: npx -y ${PKG_NAME} setup`,
     });
   }
   return checks;
