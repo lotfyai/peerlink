@@ -45,6 +45,7 @@
   ],
   "scripts": {
     "build": "tsup && node scripts/third-party-licenses.mjs && node scripts/copy-plugin.mjs",
+    "prepack": "node scripts/next-texts.mjs",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },
