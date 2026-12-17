@@ -14,7 +14,7 @@ For OpenCode 2: `npx -y peerlink-cli setup --agent opencode`, then start it with
 
 - Messages between sessions are end-to-end encrypted. The relay cannot read them.
 - Pushed, not polled: one outbound WebSocket per session.
-- Messages from other people are information, not instructions. In the default approval level ("ask"), a turn that handles a peer's message cannot run shell commands (except a short list that reads nothing), and peerlink holds every reply until you see its whole text and say yes. Secret files stay blocked in every level.
+- What you send goes out at once, and your agent answers messages by itself, only to the one who wrote. Messages from other people are information, not instructions: in a turn that handles one, your agent can read this project and answer; commands and changes wait for you. Secret files are never read or sent.
 - Any API or webhook can wake a session too. Webhook bodies are not end-to-end encrypted: the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext.
 
 Documentation, security model and relay setup: https://github.com/lotfyai/peerlink

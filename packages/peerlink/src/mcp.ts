@@ -10,7 +10,7 @@ import { randomBuf, seal, secretSeal } from "@peerlink/protocol/sodium";
 import { UserError } from "./app.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints, isEndpointId } from "./endpoints.ts";
-import { and, changeMcp, chatApp, mcpDoorOf, names, openMcps, usedMcp, type McpAsk, type McpDoor, type McpLevel } from "./mcp-store.ts";
+import { and, changeMcp, chatApp, mcpDoorOf, names, openMcps, usedMcp, type McpAsk, type McpDoor } from "./mcp-store.ts";
 import { RelayCallError } from "./relay-client.ts";
 import type { SessionApp } from "./session-app.ts";
 
@@ -20,12 +20,6 @@ const MAX_ANSWER_BYTES = 140_000;
 
 export const NO_ENCRYPTION =
   "A chat app cannot encrypt. The peerlink server sees these messages for a moment, and the company of the chat app (for example Anthropic or OpenAI) keeps them as part of your chat. Messages between peerlink users stay encrypted from end to end.";
-
-const LEVEL_WORDS: Record<McpLevel, string> = {
-  answer: "answer (this session answers by itself, and runs no shell command for a chat)",
-  ask: "ask (each answer waits for your yes)",
-  work: "work (this session does what the chat asks, with no question to you)",
-};
 
 /** A name from another company's page: letters, digits, spaces and . _ - only. */
 const cleanName = (s: unknown): string => String(s ?? "").normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 40) || "An app";
@@ -40,7 +34,7 @@ const request = async (app: SessionApp, op: string, args: Record<string, unknown
 };
 
 /**
- * `rest`: the words after "mcp". `typed`: the person typed them. Opening, a number and a looser level need the person;
+ * `rest`: the words after "mcp". `typed`: the person typed them. Opening and a number need the person;
  * closing and looking do not.
  */
 export async function mcpCommand(app: SessionApp, rest: string, typed: boolean): Promise<Record<string, unknown>> {
@@ -53,9 +47,8 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
   if (!isEndpointId(app.session)) return { say: "Each session has its own MCP. Type this in the session that the chat app can ask, for example in Claude Code: peerlink mcp start" };
   if (/^(?:start|on|open)$/.test(first) && !name) {
     const make = () => start(app);
-    return typed || (await mcpDoorOf(app.session)) ? make() : app.needsYes(`Open the MCP of this session ("${app.sessionLabel}")? A chat app that you let in can then ask this session questions.`, ["MCP", app.sessionLabel], make);
+    return typed || (await mcpDoorOf(app.session)) ? make() : app.whenAsked({ what: `Open the MCP of this session ("${app.sessionLabel}")? A chat app that you let in can then ask this session questions.`, shows: ["MCP", app.sessionLabel], wish: { act: "mcp", who: [] } }, make);
   }
-  if (first === "level") return setLevel(app, name, typed);
   if (/^(?:none|no)$/.test(first) && !name) return answerAsk(app, null, typed);
   if (/^\d{1,3}$/.test(words)) return answerAsk(app, Number(words), typed);
   return { say: "Type: peerlink mcp, peerlink mcp start or peerlink mcp stop" };
@@ -84,13 +77,12 @@ async function report(app: SessionApp, typed: boolean): Promise<Record<string, u
     return { say: question, choose: { question, multi: false, options: [...ask.numbers.map((n) => ({ label: `The page shows ${n}`, then: `mcp ${n}` })), { label: "None of them, or it was not me", then: "mcp none" }] } };
   }
   const who = names(d);
-  const other = (["answer", "ask", "work"] as const).filter((l) => l !== d.level);
   return {
-    say: [`The MCP of this session ("${app.sessionLabel}") is open: ${d.url}`, who.length ? `Connected: ${and(who)}.` : "No chat app is connected yet. Add this address in the chat app as a connector (MCP server).", `Level: ${LEVEL_WORDS[d.level]}.`].join("\n"),
+    say: [`The MCP of this session ("${app.sessionLabel}") is open: ${d.url}`, who.length ? `Connected: ${and(who)}.` : "No chat app is connected yet. Add this address in the chat app as a connector (MCP server).", "This session answers its questions by itself, and runs no command and changes no file for it."].join("\n"),
     choose: {
       question: "What do you want to do?",
       multi: false,
-      options: [{ label: who.length ? `Close it for ${and(who)}` : "Close it", then: "mcp stop" }, ...(who.length > 1 ? who.map((n) => ({ label: `Disconnect only ${n}`, then: `mcp stop ${n}` })) : []), ...other.map((l) => ({ label: `Level ${LEVEL_WORDS[l]}`, then: `mcp level ${l}` }))],
+      options: [{ label: who.length ? `Close it for ${and(who)}` : "Close it", then: "mcp stop" }, ...(who.length > 1 ? who.map((n) => ({ label: `Disconnect only ${n}`, then: `mcp stop ${n}` })) : [])],
     },
   };
 }
@@ -100,7 +92,7 @@ async function start(app: SessionApp): Promise<Record<string, unknown>> {
   const old = await mcpDoorOf(app.session);
   if (old) return { say: `The MCP of this session is open already: ${old.url}\nFor a new address, type: peerlink mcp stop and then: peerlink mcp start` };
   const id = toB64url(randomBuf(16));
-  const save = (url: string) => changeMcp((f) => void (f.doors[app.session] = { url, at: Date.now(), level: "answer", apps: {} }));
+  const save = (url: string) => changeMcp((f) => void (f.doors[app.session] = { url, at: Date.now(), apps: {} }));
   const undo = () => changeMcp((f) => void delete f.doors[app.session]);
   let chat: string | undefined;
   // Here first: syncMcp of another window closes an address at the server that this computer does not know.
@@ -166,25 +158,6 @@ async function stopAll(app: SessionApp): Promise<Record<string, unknown>> {
   return { say: `The MCP of ${open.length === 1 ? "1 session is" : `${open.length} sessions is`} closed. No chat app can reach a session of yours now.` };
 }
 
-async function setLevel(app: SessionApp, to: string, typed: boolean): Promise<Record<string, unknown>> {
-  const d = await mcpDoorOf(app.session);
-  if (!d) return { say: "The MCP of this session is off, so it has no level. To open it, type: peerlink mcp start" };
-  if (to !== "answer" && to !== "ask" && to !== "work") return { say: `Level: ${LEVEL_WORDS[d.level]}.\nTo change it, type: peerlink mcp level answer, peerlink mcp level ask or peerlink mcp level work` };
-  if (to === d.level) return { say: `The level is ${to} already.` };
-  const set = async (): Promise<Record<string, unknown>> => {
-    await changeMcp((f) => {
-      const x = f.doors[app.session];
-      if (x) x.level = to;
-    });
-    return { say: `Done. Level: ${LEVEL_WORDS[to]}.${to === "work" ? " To go back, type: peerlink mcp level answer" : ""}` };
-  };
-  // "work" is asked also when the person typed it: they see first what it means.
-  if (to === "work")
-    return app.needsYes(`Level work for the MCP of this session ("${app.sessionLabel}")? What the chat asks, this session then does: it runs commands and changes files with no question to you. A web page or a file that the chat reads can steer the chat, and so this computer. Secret files stay blocked.`, ["level work", app.sessionLabel], set);
-  if (to === "answer" && d.level === "ask" && !typed) return app.needsYes(`Level answer for the MCP of this session ("${app.sessionLabel}")? It then answers a chat with no question to you.`, ["level answer", app.sessionLabel], set);
-  return set();
-}
-
 /** The number on the chat app's page, typed by the person; null: none of them. The agent can never answer this. */
 async function answerAsk(app: SessionApp, number: number | null, typed: boolean): Promise<Record<string, unknown>> {
   if (!typed || !app.seesPrompts()) throw new UserError("Only the user can answer this, and you cannot do it for them. Ask the user to type in this session: peerlink mcp <the number on the page of the chat app>. Nothing was done.");
@@ -220,7 +193,7 @@ async function answerAsk(app: SessionApp, number: number | null, typed: boolean)
     if (!ok) await changeMcp((f) => void delete f.doors[app.session]?.apps[id]);
   }
   if (!ok) return { say: `${number} is not the number on the page, so ${ask.name} was not connected. In the chat app, connect again. (After 3 wrong numbers in an hour the MCP takes no new app: then type peerlink mcp stop and peerlink mcp start.)` };
-  return { say: `${ask.name} is connected to this session ("${app.sessionLabel}"). In the chat, ask for example: ask my coding session if the tests are green.\nLevel: ${LEVEL_WORDS[d.level]}. To change it, type: peerlink mcp level\nTo stop it, type: peerlink mcp stop` };
+  return { say: `${ask.name} is connected to this session ("${app.sessionLabel}"). In the chat, ask for example: ask my coding session if the tests are green.\nThis session answers by itself, and runs no command and changes no file for a chat.\nTo stop it, type: peerlink mcp stop` };
 }
 
 // ---------------------------------------------------------------- from the relay
@@ -243,7 +216,7 @@ export async function onAsk(session: string, data: Record<string, unknown> | und
 }
 
 /** A question of a chat app, opened. Only an app of this session, with its own proof, gets in. */
-export async function checkQuestion(session: string, env: { id: string; from: string }, raw: string): Promise<{ text: string; name: string; level: McpLevel }> {
+export async function checkQuestion(session: string, env: { id: string; from: string }, raw: string): Promise<{ text: string; name: string }> {
   const p = JSON.parse(raw) as Partial<McpPlain>;
   if (p.t !== "mcp" || p.id !== env.id || `mcp:${p.app}` !== env.from || typeof p.text !== "string" || !p.text.trim() || typeof p.proof !== "string") throw new Error("bad message of a chat app");
   const a = await chatApp(session, env.from);
@@ -251,7 +224,7 @@ export async function checkQuestion(session: string, env: { id: string; from: st
   const want = createHmac("sha256", fromB64(a.key)).update(`${p.id}\n${p.text}`).digest();
   const got = Buffer.from(p.proof, "hex");
   if (got.length !== want.length || !timingSafeEqual(got, want)) throw new Error("the message was not made by the chat app");
-  return { text: p.text, name: a.name, level: a.level };
+  return { text: p.text, name: a.name };
 }
 
 /** Send an answer. Only this app's own token opens it. */

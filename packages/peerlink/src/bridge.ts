@@ -66,7 +66,9 @@ export interface HookSignal {
   monitor?: boolean;
   /** Who that message came from. */
   from?: string;
-  /** Who the messages of this turn came from (contact codes, hook names), for the approval level. */
+  /** A prompt that says yes: what the person's last "!" command printed (Claude Code). */
+  screen?: string;
+  /** Who the messages of this turn came from (contact codes, hook names): an answer goes out only to them. */
   sources?: Array<{ kind: string; code?: string; name?: string }>;
   /** The guarded turn handles only this webhook's events (null: a peer message or several hooks). */
   hook?: string | null;

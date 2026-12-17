@@ -346,7 +346,7 @@ describe("the terminal", () => {
     // An agent's shell cannot change it.
     const agent = await cli(["username", "other-name"], env);
     expect(agent.code).toBe(2);
-    expect(agent.out).toContain("is for a person");
+    expect(agent.out).toContain("it needs a person.\nIn your own terminal, or in the chat box of Claude Code or Codex, type: peerlink username other-name");
     // A session where peerlink is not loaded: the same commands.
     const plain = await new Promise<string>((resolve) => {
       const c = spawn(process.execPath, [CLI, "anywhere-hook"], { env: { ...(process.env as Record<string, string>), ...env, PEERLINK_TEST_CLAUDE_ARGS: "claude" } });

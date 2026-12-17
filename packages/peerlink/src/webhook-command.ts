@@ -3,7 +3,7 @@
 import { UserError } from "./app.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints } from "./endpoints.ts";
-import { actionsYaml, commandsSentence, createHook, hmacTestCommand, listHooks, revokeHook, rotateHook, type Provider } from "./hooks.ts";
+import { actionsYaml, COMMANDS_SENTENCE, createHook, hmacTestCommand, listHooks, revokeHook, rotateHook, type Provider } from "./hooks.ts";
 import type { SessionApp } from "./session-app.ts";
 
 type Say = Record<string, unknown>;
@@ -93,7 +93,7 @@ async function start(app: SessionApp, word: string, rest: string): Promise<Say> 
       `Webhook "${name}" is ready${h.repository ? ` for runs of ${String(h.repository)}, and of no other repository` : ""}. ${wakes(app)}`,
       ...(h.setup as string[]),
       ...(s.provider === "github-actions" ? [...(copied ? ["The step is copied."] : []), "No GitHub repository? Any script can sign with curl: peerlink webhook start other"] : []),
-      commandsSentence(name),
+      COMMANDS_SENTENCE,
       `To stop it, type: peerlink webhook stop ${name}`,
     ].join("\n"),
   };
@@ -115,7 +115,7 @@ async function signed(app: SessionApp, name: string): Promise<Say> {
       "Test it now in a terminal (copy all 6 lines):",
       hmacTestCommand(url, secret),
       "GitHub, GitHub Actions, Stripe, GitLab, Slack and Linear sign their own way. For them, type: peerlink webhook start",
-      commandsSentence(String(h.name)),
+      COMMANDS_SENTENCE,
     ].join("\n"),
   };
 }

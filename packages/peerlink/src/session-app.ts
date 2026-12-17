@@ -4,16 +4,17 @@ import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
-import { CHAT_CODE, readApproval, readContactList, sourceLevel, taskCommands, tasksOn, turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
+import { CHAT_CODE, dropOldLevels, readApproval, readContactList, taskCommands, tasksOn, type Source } from "../../../plugin/hooks/approval.mjs";
 import { taskView, viewKey, waitTask } from "./task-wait.ts";
 import { TaskBoard, type PeerTask } from "./tasks.ts";
 
-/** The source of a pushed or held event (for the approval level of its turn). */
+/** The source of a pushed or held event. */
 function sourceOfMeta(meta: Record<string, string>): Source {
   if (meta.kind === "hook" && meta.hook_name) return { kind: "hook", name: meta.hook_name };
   if (meta.kind === "peer" && meta.from_code) return { kind: "peer", code: meta.from_code };
   return { kind: "unknown" };
 }
+import { decide } from "../../../plugin/hooks/guard.mjs";
 import { HookBridge, askHelper, findHelperFor, helpersFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
@@ -164,7 +165,7 @@ export class SessionApp extends PeerApp {
    * channel tags. Otherwise (the default) peerlink's plugin monitor announces each event in one line.
    */
   private channelOn = false;
-  /** Messages announced through the monitor and not read yet: where each came from (approval level). */
+  /** Messages announced through the monitor and not read yet: where each came from. */
   private announced = new Map<string, Source>();
   /**
    * A shared project session that was opened again: messages from its contacts wait until the owner
@@ -299,9 +300,8 @@ export class SessionApp extends PeerApp {
   /** A kept task goes on the board: its line now when a place is free, else its sender sees its place in line. */
   private async putOnBoard(id: string, code: string, name: string, fromSession: string | null): Promise<void> {
     if (this.board.get(id)) return;
-    const level = sourceLevel({ kind: "peer", code }, readApproval(peerlinkHome()), readContactList(peerlinkHome())) === "auto" ? "auto" : "ask";
     const allow = SessionApp.taskCommandsFor(code);
-    const r = this.board.add({ msgId: id, code, name, fromSession, level, allow });
+    const r = this.board.add({ msgId: id, code, name, fromSession, allow });
     if (r.startNow) await this.announceTask(id, name);
     else this.sendReceipt(id, { from: code, session: fromSession }, "queued", { pos: r.pos, ...(r.eta_s !== null ? { eta_s: r.eta_s } : {}) });
     if (!this.boardTimer) {
@@ -399,7 +399,7 @@ export class SessionApp extends PeerApp {
     return only ? t.allow : [];
   }
 
-  /** Tasks on for this contact: the exact commands its tasks may run at "ask" (approval.json). */
+  /** Tasks on for this contact: the exact commands its tasks may run (approval.json). */
   static taskCommandsFor(code: string): string[] {
     return taskCommands(code, readApproval(peerlinkHome()));
   }
@@ -971,7 +971,7 @@ export class SessionApp extends PeerApp {
     // A message that carries files says so in its one line (the files never enter the session).
     const n = Number(meta.files ?? 0);
     const files = n > 0 ? ` · ${n} file${n === 1 ? "" : "s"}` : "";
-    const base = `peerlink: ${meta.chat_app === "true" ? "question" : "new message"} from ${who}${meta.may_act === "true" ? ", which may give you work" : ""}${where}${files} (#${ref})`;
+    const base = `peerlink: ${meta.chat_app === "true" ? "question" : "new message"} from ${who}${where}${files} (#${ref})`;
     // The message itself, so the person reads it at once (the model's turn comes after and must not
     // repeat it). Cleaned like every peer text (no tags, one line), at most 200 characters; a longer
     // message or one with files ends with "…" and is read with read_held.
@@ -1212,6 +1212,8 @@ export class SessionApp extends PeerApp {
     if (this.channelOn) void this.flushHeld();
     // Messages from my other sessions that waited on this computer while this session was closed.
     if (this.bridge) void this.drainLocalQueue();
+    if (this.bridge && dropOldLevels(peerlinkHome()))
+      void this.agentKind.then(() => this.userNotice("no approval levels now: the agent answers messages, commands wait for you"));
     if (this.bridge) void this.agentKind.then(() => this.takeSavedNotices()).catch((e) => this.log(`notices not read: ${(e as Error).message}`));
     this.selfIssues = [...(await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine)), ...brokenSettings()];
     for (const i of this.selfIssues) this.log(`self-check: ${i}`);
@@ -1349,7 +1351,7 @@ export class SessionApp extends PeerApp {
     this.turn.sources = addSources(this.turn.sources, [source]);
   }
 
-  private turnInfo(): { tainted: boolean; from: string; exposed: boolean; hook: string | null; level: "ask" | "auto"; ci: boolean; notice: boolean; task: boolean; allow: string[] } {
+  private turnInfo(): { tainted: boolean; from: string; exposed: boolean; hook: string | null; notice: boolean; task: boolean; allow: string[] } {
     return {
       task: this.turn.tainted && this.taskTurn !== null,
       allow: this.taskAllow(),
@@ -1357,8 +1359,6 @@ export class SessionApp extends PeerApp {
       from: this.turn.from,
       exposed: this.turn.exposed,
       hook: this.turn.tainted ? this.turn.hook : null,
-      level: this.turnLevel(),
-      ci: this.turn.tainted && turnCiAllowed(this.turn.sources),
       notice: this.noticeIsNewer,
     };
   }
@@ -1384,7 +1384,7 @@ export class SessionApp extends PeerApp {
           exposed: midTurn,
           asked: new Set(),
           hook: hook === undefined ? known : hook,
-          // No source named at all: unknown, so the turn counts as "ask".
+          // No source named at all: unknown, so no answer goes out without the person's yes.
           sources: addSources(before, sources.length ? sources : before.length ? [] : [{ kind: "unknown" }]),
         };
       } else {
@@ -1408,7 +1408,7 @@ export class SessionApp extends PeerApp {
     try {
       const dir = path.join(peerlinkHome(), "run");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const t = { tainted: true, from, exposed: this.status === "busy", hook, level: this.turnLevel(), since: Date.now(), ...(this.taskTurn ? { task: true, allow: this.taskAllow() } : {}) };
+      const t = { tainted: true, from, exposed: this.status === "busy", hook, since: Date.now(), ...(this.taskTurn ? { task: true, allow: this.taskAllow() } : {}) };
       writeFileSync(path.join(dir, `taint-${pid}${codex ? `-${this.codexThread}` : ""}.json`), JSON.stringify(t), { mode: 0o600 });
     } catch (e) {
       this.log(`taint file not written: ${(e as Error).message}`);
@@ -1545,8 +1545,6 @@ export class SessionApp extends PeerApp {
     else if ((m = /^(?:allow|deny)\s+(\S{1,40})$/i.exec(a)) && (await this.waitingRequestFrom(m[1]!))) args = a;
     // "get <file>": only a file that someone sent to this session and that waits here.
     else if ((m = /^get\s+(.{1,120})$/i.exec(a)) && (await this.waitingFile(m[1]!.replace(/^the\s+file\s+/i, "")))) args = a;
-    // "level auto", "level ask for sara" (a less strict level asks first).
-    else if ((m = /^level\s+(?:ask|trusted|auto)(?:\s+for\s+(\S{1,40}))?$/i.exec(a)) && (!m[1] || (await contact(m[1])))) args = a;
     // After the word peerlink, every command of the help runs here: nothing is left for the model to guess.
     if (!args && opts.prefixed && !a.includes("\n") && a.split(/\s+/).length <= 8 && PREFIXED_COMMAND.test(a)) args = a;
     if (!args) return { handled: false };
@@ -1583,6 +1581,41 @@ export class SessionApp extends PeerApp {
     const sentLike = ["delivered", "queued", "waiting_open", "sent"].includes(String(r.status ?? ""));
     if (/^task\b/i.test(args) && sentLike && typeof r.msg_id === "string" && (await this.agentKind) === "claude-code") return { handled: true, say, watch: r.msg_id };
     return { handled: true, say };
+  }
+
+  /**
+   * A peerlink command in this session's shell (agent-shell.ts): the agent's own, or a line that the person started with
+   * "!". Nobody can tell them apart, so it runs as if the agent called the command tool.
+   */
+  private async runFromShell(words: string): Promise<{ ok: boolean; say: string }> {
+    const raw = words.trim().replace(/^peerlink\s+/i, "");
+    await this.processKnown;
+    // No turn runs: the guard of the last one is over (the next prompt would end it), and what opens something asks.
+    const saved = { turn: this.turn, notice: this.noticeIsNewer };
+    const idle = this.status !== "busy" && this.status !== "waiting_permission" ? cleanTurn() : null;
+    if (idle) (this.turn = idle), (this.noticeIsNewer = false);
+    try {
+      if (this.turn.tainted) {
+        const d = decide("mcp__peerlink__command", { args: raw }, this.turn.from, process.cwd(), { task: this.taskTurn !== null });
+        if (d) return { ok: false, say: d.permissionDecisionReason };
+      }
+      await this.ensureConnected().catch(() => {});
+      this.markExposed();
+      const { runCommand } = await import("./command.ts");
+      const r = await runCommand(this, raw, false);
+      this.noteQuestion(r);
+      const say = (await withNumbers(this, r, typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r))).say;
+      const hint = this.takeHint();
+      const asks = r.status === "needs_confirmation" ? "\nTo answer, the user types yes or no in the chat. (Agent: show this question and stop. After their yes, run: peerlink yes)" : "";
+      return { ok: true, say: `${say}${asks}${hint ? `\n${hint}` : ""}` };
+    } catch (e) {
+      if (!(e instanceof UserError)) this.log(`shell command: ${(e as Error).stack ?? String(e)}`);
+      return { ok: false, say: (e as Error).message };
+    } finally {
+      // (A message that came meanwhile made a turn of its own.)
+      if (idle && this.turn === idle) this.turn = saved.turn;
+      if (idle) this.noticeIsNewer ||= saved.notice;
+    }
   }
 
   /** Sara asked for access and waits for an answer (so "allow sara" is not a coding request). */
@@ -1686,8 +1719,10 @@ export class SessionApp extends PeerApp {
           this.lastUserPromptAt = Date.now();
           this.noticeIsNewer = false;
           if (s.tells_last === true) this.agentTellsAnswers();
-          unanswered = s.tainted === true ? null : this.notePrompt(typeof s.said === "string" ? s.said : undefined);
+          if (typeof s.screen === "string") this.noteScreen(s.screen);
         }
+        if (s.user_typed && s.tainted !== true) unanswered = this.notePrompt(typeof s.said === "string" ? s.said : undefined);
+        else if (!midTurn) this.forgetPrompt();
         this.forgetAgentAnswer();
         // Exact: the prompt names the msg_ids it carries. Fallback: every message pushed but not started.
         // Monitor lines carry the last 8 characters of the id ("#AB12CD34").
@@ -1708,7 +1743,7 @@ export class SessionApp extends PeerApp {
         }
         if (ids.length) void updateState((x) => void (x.shown = x.shown?.filter((h) => !ids.includes(h.id)))).catch(() => {});
         // A peer-task subagent's result is in this prompt: it came from work on another person's task, so
-        // the main thread's turn is guarded (its sender's level), like a message from that person.
+        // the main thread's turn is guarded, like a message from that person.
         const finished = (s.agent_ids ?? []).map((id) => this.board.byAgent(id)).filter((t): t is PeerTask => Boolean(t));
         if (finished.length) s = { ...s, tainted: true, from: finished[0]!.name, sources: finished.map((t) => ({ kind: "peer" as const, code: t.code })), hook: null };
         // A task-watch subagent's last message carries the other person's result: guarded too.
@@ -1741,7 +1776,7 @@ export class SessionApp extends PeerApp {
         const now = this.board.byAgent(agentId);
         if (!before && now && r.task) this.sendReceipt(now.msgId, this.taskOrigin(now), "started");
         const g = r.task ? undefined : this.guardedAgents.get(agentId);
-        if (g) return { task: false, guarded: true, from: g.from, level: this.levelOf(g.sources), ci: turnCiAllowed(g.sources) };
+        if (g) return { task: false, guarded: true, from: g.from };
         return r;
       }
       case "TaskUsed":
@@ -1751,7 +1786,7 @@ export class SessionApp extends PeerApp {
         if (typeof s.agent_id === "string" && this.guardedAgents.has(s.agent_id)) this.markGuardedAgent(s.agent_id, false);
         // A peer-task subagent ended: its task is done; the next waiting tasks start.
         const r = typeof s.agent_id === "string" ? this.board.finish(s.agent_id) : { task: null, next: [] };
-        if (r.task && !this.heldResults.has(r.task.msgId)) this.sendReceipt(r.task.msgId, this.taskOrigin(r.task), "done");
+        if (r.task) this.sendReceipt(r.task.msgId, this.taskOrigin(r.task), "done");
         return (async () => {
           for (const t of r.next) await this.announceTask(t.msgId, t.name);
           // The tasks still waiting moved up: their senders see the new place.
@@ -1762,7 +1797,7 @@ export class SessionApp extends PeerApp {
       case "SubagentStart": {
         // A task-watch subagent: its last message (the task's result) is another person's text.
         if (s.agent_type === "peerlink:task-watch" && typeof s.agent_id === "string") this.watchers.add(s.agent_id);
-        // Any other subagent of a guarded turn (level "auto") keeps that turn's guard until it ends, also
+        // Any other subagent of a guarded turn keeps that turn's guard until it ends, also
         // after the user's next prompt ended the guard of the main thread.
         else if (this.turn.tainted && s.agent_type !== "peerlink:peer-task" && typeof s.agent_id === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(s.agent_id)) {
           this.guardedAgents.set(s.agent_id, { from: this.turn.from, sources: [...this.turn.sources] });
@@ -1781,7 +1816,10 @@ export class SessionApp extends PeerApp {
       case "RunCommand":
         // The UserPromptSubmit hook found an exact peerlink command that the user typed: run it
         // without the model (under 1 second). Anything not exact goes to the model as usual.
+        if (typeof s.screen === "string") this.noteScreen(s.screen);
         return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true });
+      case "ShellCommand":
+        return this.runFromShell(hookArgs(s));
       case "UntrustedRead":
         // The agent's guard saw a read of a received file: the rest of the turn is guarded.
         this.taintTurn(typeof s.from === "string" && s.from ? s.from : "a received file", null, { kind: "unknown" });
@@ -1820,6 +1858,7 @@ export class SessionApp extends PeerApp {
   /** "done": the turn that held the message ended (not: the task worked). */
   private endTurn(): void {
     this.setStatus("idle");
+    this.forgetPrompt();
     for (const [id, m] of this.startedThisTurn) this.sendReceipt(id, m, "done");
     this.startedThisTurn.clear();
     this.approvalTold.clear();
@@ -2091,33 +2130,14 @@ export class SessionApp extends PeerApp {
     }));
   }
 
-  /**
-   * The result of a peer's task, sent by its subagent: the task sender's level decides (at "ask" it waits
-   * for the user's yes), not the main thread's turn, which never saw the task.
-   */
-  /** Task results that wait for this user's yes: the task's id and who sent it. */
-  private heldResults = new Map<string, Origin>();
-
-  protected override onResultDeclined(taskId: string): void {
-    const to = this.heldResults.get(taskId);
-    if (!to) return;
-    this.heldResults.delete(taskId);
-    this.sendReceipt(taskId, to, "done");
-  }
-
+  /** The result of a peer's task, sent by its subagent: an answer to the task's sender, not part of the main thread's turn. */
   override async reply(msgId: string, text: string): Promise<Record<string, unknown>> {
     const t = this.taskFor(msgId);
     if (!t || t.state !== "running") return super.reply(msgId, text);
     const saved = this.turn;
     this.turn = { tainted: true, from: t.name, exposed: t.exposed, asked: new Set(), hook: null, sources: [{ kind: "peer", code: t.code }] };
     try {
-      const r = await super.reply(t.msgId, text);
-      if (r.status === "needs_confirmation") {
-        // The sender sees that the result waits for a person here, not that the task is over.
-        this.heldResults.set(t.msgId, this.taskOrigin(t));
-        this.sendReceipt(t.msgId, this.taskOrigin(t), "waiting_approval");
-      }
-      return r;
+      return await super.reply(t.msgId, text);
     } finally {
       this.turn = saved;
     }
@@ -2460,7 +2480,7 @@ export async function selfCheck(ancestors: number[], clientVersion: string | nul
 export function brokenSettings(dir = peerlinkHome()): string[] {
   const out: string[] = [];
   for (const [file, effect] of [
-    ["approval.json", 'the approval level is "ask" for everyone. To write it again, type: peerlink level ask'],
+    ["approval.json", "tasks are off for everyone. To allow them again, type: peerlink tasks on <name>"],
     ["guard.json", 'your own secret paths are not protected. It must look like this: {"secret_paths": ["~/work/secrets/**"]}'],
   ] as const) {
     let text: string;

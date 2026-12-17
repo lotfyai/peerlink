@@ -144,7 +144,7 @@ describe("setup options and agents", () => {
       [["setup", "--name", "--relay", relay.url], "--name needs a value, for example: --name Sara."],
       [["setup", "--name", ""], "--name needs a value"],
       [["setup", "--name", "🚀"], "--name needs letters or digits"],
-      [["setup", "--level", "auto"], "a person must type it in a terminal"],
+      [["setup", "--level", "auto"], 'peerlink setup does not know "--level".'],
       [["uninstall", "--yes", "--dry-run"], 'peerlink uninstall does not know "--dry-run".'],
       [["setup", "--relay", "http://example.com"], '"http://example.com" is not the address of a peerlink server (it must start with https://). Correct --relay'],
       [["setup", "--relay", "relay"], '"relay" is not the address of a peerlink server'],

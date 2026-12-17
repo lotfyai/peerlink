@@ -80,15 +80,8 @@ afterAll(async () => {
 });
 
 describe("files between contacts", () => {
-  it("send, first-file questions on both sides, one line only, download with resume, quarantine, read as data, timeline", async () => {
-    const first = await cmd(aliApp, "file sara: notes.md");
-    expect(first.data.status).toBe("needs_confirmation");
-    expect(first.data.say).toContain("This is your first file to Sara, so it waits for your OK: notes.md");
-    await aliApp.userSays();
-    // An agent may repeat the request after the yes: the same question comes back, and the yes counts.
-    const again = await cmd(aliApp, "file sara: notes.md");
-    expect(again.data.confirm_id).toBe(first.data.confirm_id);
-    const sent = await aliApp.call("confirm_send", { confirm_id: again.data.confirm_id });
+  it("send and get at once, one line only, download with resume, quarantine, read as data, timeline", async () => {
+    const sent = await cmd(aliApp, "file sara: notes.md");
     expect(sent.data.say, sent.text).toContain("Uploaded 1 file for Sara");
     expect(aliApp.stderr).toContain("file upload: part 1 failed");
     expect(aliApp.stderr).toMatch(/progress: Uploading 1 of 1: notes\.md/);
@@ -96,11 +89,7 @@ describe("files between contacts", () => {
     await until(async () => peerText(payments), (t) => t.includes("Ali sent notes.md ("));
     expect(peerText(payments)).toMatch(/Ali sent notes\.md \(\d+ bytes, text\)\. To get it, type: peerlink get notes\.md/);
     expect(existsSync(path.join(sara.home, "inbox"))).toBe(false);
-    // The first file from Ali in this session waits for Sara's OK.
-    const ask = await cmd(payments, "get notes.md");
-    expect(ask.data.say).toContain("This is the first file from Ali in this session: notes.md");
-    await payments.userSays();
-    const got = await payments.call("confirm_send", { confirm_id: ask.data.confirm_id });
+    const got = await cmd(payments, "get notes.md");
     expect(got.data.say, got.text).toContain("Saved notes.md");
     expect(payments.stderr).toContain("file download: test: connection dropped during the download; resuming");
     const saved = String(got.data.path);
@@ -155,9 +144,9 @@ describe("files between contacts", () => {
     expect(private_.events.filter((e) => e.meta.kind === "peer")).toEqual([]);
   }, 60_000);
 
-  it("text over 64 KB is not sent as a message: peerlink offers to send it as one file", async () => {
+  it("text over 64 KB goes as one file that is the message", async () => {
     const r = await cmd(aliApp, `message sara/payments: ${"x".repeat(65 * 1024)}`);
-    expect(r.text).toMatch(/This text is 67 KB, 1 line, more than one message can carry \(64 KB\)\. Send it to Sara as one file, long-message-[a-z0-9]{6}\.txt\?/);
+    expect(r.text).toMatch(/Sent\. Sara's session got your text as one message with the file long-message-[a-z0-9]{6}\.txt/);
   });
 
   it("the receiver is offline for a while: the file waits, then she gets it", async () => {

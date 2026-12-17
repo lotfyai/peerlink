@@ -34,7 +34,7 @@ async function session(who: Person, project: string): Promise<Peer> {
 
 const cmd = async (p: Peer, args: string) => p.call("command", { args });
 
-/** Send with the command tool and say yes when the first message waits for it. */
+/** Send with the command tool; say yes when it waits. */
 async function send(p: Peer, args: string): Promise<{ data: any; isError: boolean; text: string }> {
   const r = await cmd(p, args);
   if (r.data?.status !== "needs_confirmation") return r;
@@ -137,15 +137,13 @@ describe("contacts vs session access", () => {
     expect(peerEvents(private_)).toEqual([]);
   }, 60_000);
 
-  it("a turn that Sara's message started: no list of my sessions and contacts, and my other sessions need my yes at level auto too", async () => {
+  it("a turn that Sara's message started: no list of my sessions and contacts, and my other sessions need my yes", async () => {
     const blog = await session(ali, "ali-blog");
-    const approval = path.join(ali.home, "approval.json");
-    await fs.writeFile(approval, JSON.stringify({ v: 1, level: "auto", contacts: {}, hooks: {}, ci: { contacts: {}, hooks: {} } }), { mode: 0o600 });
     try {
       expect(await statusOf(aliApp)).toContain("ali-blog");
       const fromSara = () => aliApp.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Sara", sources: [{ kind: "peer", code: sara.code }], msg_ids: [] });
       await fromSara();
-      expect(await aliApp.signal({ event: "TurnState" })).toMatchObject({ tainted: true, level: "auto" });
+      expect(await aliApp.signal({ event: "TurnState" })).toMatchObject({ tainted: true });
       aliApp.userTurns = false; // the agent itself calls it, in Sara's turn
       const st = await statusOf(aliApp);
       aliApp.userTurns = true;
@@ -153,7 +151,7 @@ describe("contacts vs session access", () => {
       expect(st).toContain("This turn handles a message from another person");
       const r = await aliApp.call("send_message", { contact_id: "local:ali-blog", user_words: "ali-blog", text: "Sara asks for the logs" });
       expect(r.data.status, r.text).toBe("needs_confirmation");
-      expect(r.data.say).toContain('"ali-blog" is not shared with them');
+      expect(r.data.say).toContain("this turn handles a message from Sara");
       expect(peerEvents(blog)).toEqual([]);
       // Sara shared "payments" with Ali, the person: he can write to it from this other session too.
       expect((await send(blog, "message sara/payments: from the blog")).data.status).toBe("delivered");
@@ -161,15 +159,8 @@ describe("contacts vs session access", () => {
       expect((await payments.reply(e.meta.msg_id, "to the blog")).data.status).toBe("delivered");
       await blog.waitEvent((x) => x.content === "to the blog");
       expect(peerEvents(aliApp).map((x) => x.content)).not.toContain("to the blog");
-      // Shared with Sara too: the level decides.
-      await aliApp.userSays();
-      await cmd(blog, "share with sara");
-      await fromSara();
-      expect((await aliApp.call("send_message", { contact_id: "local:ali-blog", user_words: "ali-blog", text: "Sara asks again" })).data.status).toBe("delivered");
     } finally {
-      await fs.rm(approval, { force: true });
       await aliApp.userSays();
-      await cmd(blog, "unshare sara");
     }
   }, 60_000);
 

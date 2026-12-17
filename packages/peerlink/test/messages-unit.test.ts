@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { MAX_TEXT_BYTES, ulid, type Envelope } from "@peerlink/protocol";
 import { sodiumReady } from "@peerlink/protocol/sodium";
-import { PeerApp, bigText, sendProblem, type AppOptions } from "../src/app.ts";
+import { PeerApp, bigText, sendProblem, type AppOptions, cleanTurn } from "../src/app.ts";
 import { runCommand, stateOf } from "../src/command.ts";
 import { endpointForDir } from "../src/endpoints.ts";
 import { loadOrCreateIdentity, type Identity } from "../src/identity.ts";
@@ -40,8 +40,6 @@ const contact = (name: string, over: Partial<Contact> = {}): Contact => ({
   ...ids[name]!.publicKeysB64,
   added_at: 1,
   verified: "invite",
-  first_sent_at: 1,
-  first_file_at: 1,
   ...over,
 });
 const sends = () => ops.filter((o) => o.op === "send").map((o) => o.args.env as Env).filter((e) => e.kind === "peer");
@@ -49,7 +47,9 @@ const outgoing = async (): Promise<OutgoingRecord[]> => {
   await inner.outgoingWrites;
   return (await loadState()).outgoing ?? [];
 };
-const userTypes = () => void ((app.lastUserPromptAt = Date.now()), app.notePrompt("yes"));
+const userTypes = () => void ((inner.turn = cleanTurn()), (app.lastUserPromptAt = Date.now()), app.notePrompt("yes"));
+/** The rest of the turn handles somebody else's text: what it sends waits. */
+const guarded = () => void (inner.turn = { ...cleanTurn(), tainted: true, from: "a received file", sources: [{ kind: "unknown" }] });
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
 async function identity(name: string): Promise<Identity> {
@@ -197,9 +197,8 @@ describe("a list of people", () => {
 });
 
 describe("open questions", () => {
-  beforeEach(async () => {
-    await updateContacts((l) => void l.forEach((c) => delete c.first_sent_at));
-  });
+  // Messages wait in a turn that somebody else's text started.
+  beforeEach(guarded);
 
   it("yes answers the newest question; the answer names the older one that ended", async () => {
     await app.sendMessage(ids.Sara!.code, "Sara", "first");
@@ -223,6 +222,7 @@ describe("open questions", () => {
 
   it("/clear and /resume end the open questions: a yes in the new conversation sends nothing", async () => {
     for (const signal of [{ event: "SessionEnd", reason: "clear" }, { event: "SessionStart", source: "resume" }]) {
+      guarded();
       const q = await app.sendMessage(ids.Sara!.code, "Sara", `old text ${signal.event}`);
       app.onHookSignal(signal);
       userTypes();
@@ -420,11 +420,13 @@ describe("files", () => {
     const older = file("report.md");
     await updateState((s) => void (s.files_in = [older, file("report.md"), file("report-2.md"), file("plan.md", { session: "other" })]));
     await expect(app.getFile("rep")).rejects.toThrow('"rep" is in the name of 2 files: report-2.md, report.md. Nothing was done. Type the full name.');
-    expect((await app.getFile("report-2")).say).toContain("report-2.md");
+    const got: string[] = [];
+    const download = vi.spyOn(inner, "downloadOne").mockImplementation(async (f: unknown) => (got.push((f as FileIn).name, (f as FileIn).id), { say: "saved" }));
+    await app.getFile("report-2"); // at once: the person asked for it
     expect((await app.listFiles()).say).toContain(`waiting (get #${older.id.slice(-8)})`);
-    const q = await app.getFile(`#${older.id.slice(-8)}`);
-    expect(q.status).toBe("needs_confirmation");
-    expect([...inner.pendingFiles.values()].map((p: { key: string }) => p.key)).toContain(`get|${older.id}`);
+    await app.getFile(`#${older.id.slice(-8)}`);
+    expect([got[0], got[3]]).toEqual(["report-2.md", older.id]);
+    download.mockRestore();
     await expect(app.getFile("plan.md")).rejects.toThrow('No file named "plan.md" was sent to this session. To see the files, type: peerlink files');
     const ep = await endpointForDir(path.join(root, "payments"), null);
     await updateState((s) => void (s.files_in = [file("plan.md", { session: ep.id })]));
@@ -442,10 +444,7 @@ describe("files", () => {
   it("the server lost the stored bytes (410): no more tries, the file is expired, and the sender is told", async () => {
     vi.stubGlobal("fetch", async () => new Response("gone", { status: 410 }));
     answer = async (op) => (op === "file_get" ? { download: "/f/pl-AAAA-AAAA/tokentokentokentoken1" } : {});
-    await updateState((s) => {
-      s.files_in = [file("lost.md", { manifest: { id: "x", name: "lost.md", csize: 10 } as FileIn["manifest"] })];
-      s.files_ok = [`${ids.Sara!.code}|main`];
-    });
+    await updateState((s) => void (s.files_in = [file("lost.md", { manifest: { id: "x", name: "lost.md", csize: 10 } as FileIn["manifest"] })]));
     await expect(app.getFile("lost.md")).rejects.toThrow(/lost\.md was not saved: this file is no longer on the peerlink server; ask the sender to send it again/);
     expect(ops.map((o) => o.op)).toEqual(["file_get", "file_reject"]);
     expect((await loadState()).files_in![0]!.state).toBe("expired");

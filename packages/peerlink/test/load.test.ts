@@ -47,7 +47,7 @@ describe("the guard's first step is plain shell", () => {
     const free = await sh(path.join(HOOKS, "guard.sh"), [], { PEERLINK_HOME: home, CLAUDE_PID: "424242" }, read);
     expect(free).toMatchObject({ code: 0, out: "" });
     // A peer's turn (the taint file of this Claude Code process): the full guard runs and denies.
-    await fs.writeFile(path.join(home, "run", "taint-424242.json"), JSON.stringify({ tainted: true, from: "Eve", exposed: true, hook: null, level: "ask", since: Date.now() }));
+    await fs.writeFile(path.join(home, "run", "taint-424242.json"), JSON.stringify({ tainted: true, from: "Eve", exposed: true, hook: null, since: Date.now() }));
     const guarded = await sh(path.join(HOOKS, "guard.sh"), [], { PEERLINK_HOME: home, CLAUDE_PID: "424242" }, read, 10_000);
     expect(guarded.code).toBe(0);
     expect(JSON.parse(guarded.out).hookSpecificOutput.permissionDecision).toBe("deny");

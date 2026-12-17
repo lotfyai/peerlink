@@ -1,4 +1,4 @@
-// Always on, in every approval level: the contents of secret files on this machine are never sent
+// Always on: the contents of secret files on this machine are never sent
 // to anyone. Before a message goes out, the helper reads the secret files it knows (small files
 // only) and blocks the message when it contains one of their secret values.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";

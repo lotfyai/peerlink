@@ -1,4 +1,4 @@
-// Always on, in every approval level: the contents of secret files are never sent.
+// Always on: the contents of secret files are never sent.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import os from "node:os";

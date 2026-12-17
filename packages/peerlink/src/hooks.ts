@@ -9,7 +9,6 @@ import { normalizeName } from "./names.ts";
 import { projectDir } from "./session-name.ts";
 import { UserError, type PeerApp } from "./app.ts";
 import { RelayCallError } from "./relay-client.ts";
-import { looser, readApproval, updateApproval } from "../../../plugin/hooks/approval.mjs";
 
 const run = promisify(execFile);
 
@@ -156,18 +155,6 @@ async function setLocal(name: string, entry: LocalHook | undefined): Promise<voi
   });
 }
 
-/** Remove a webhook's own approval level and CI permission (`looserOnly`: keep a level that is stricter than the general one). */
-function forgetHookLevel(name: string, looserOnly = false): void {
-  const cur = readApproval();
-  const level = cur.hooks[name];
-  const drop = level !== undefined && (!looserOnly || looser(level, cur.level));
-  if (!drop && cur.ci.hooks[name] === undefined) return;
-  updateApproval((a) => {
-    if (drop) delete a.hooks[name];
-    delete a.ci.hooks[name];
-  });
-}
-
 /** Webhooks are tied to a session's id; people say its name. */
 async function ownSessionId(words: string, self: string): Promise<string> {
   if (words === self) return self;
@@ -178,13 +165,8 @@ async function ownSessionId(words: string, self: string): Promise<string> {
   throw new UserError(`${hit.length ? `More than one of your sessions is named "${words}"` : `You have no session named "${words}"`}${names ? ` (yours: ${names})` : ""}. Nothing was made. Ask for the webhook in the session that it should wake.`);
 }
 
-/** What the agent may do by itself when an event of this webhook wakes it. */
-export function commandsSentence(name: string): string {
-  const a = readApproval();
-  return (a.hooks[name] ?? a.level) === "auto"
-    ? "Your approval level is auto: when an event of this webhook wakes the session, the agent can run commands without asking you."
-    : "When an event of this webhook wakes the session, the agent cannot run shell commands by itself.";
-}
+/** What the agent may do by itself when an event of a webhook wakes it. */
+export const COMMANDS_SENTENCE = "When an event of this webhook wakes the session, the agent cannot run shell commands by itself.";
 
 export async function createHook(
   app: PeerApp,
@@ -228,8 +210,6 @@ export async function createHook(
       `You already have a webhook "${name}". Nothing changed. For a new URL, ask: rotate the webhook ${name} (the old URL works for 24 more hours). To start again, first ask: turn off the webhook ${name}. Or use another name.`,
     );
   const before = (await loadLocal()).hooks[name];
-  // A new name here: a permission given earlier to a webhook of that name is not for this one (a stricter level stays).
-  if (!before) forgetHookLevel(name, true);
   // Saved before the hook exists at the relay, so the first event already finds it.
   await setLocal(name, local);
   let r: { url_path: string; session: string };
@@ -260,7 +240,7 @@ export async function createHook(
     instruction,
     allowed_commands: allowed.length
       ? allowed
-      : `none. ${commandsSentence(name)} The user can allow exact commands for this webhook.`,
+      : `none. ${COMMANDS_SENTENCE} The user can allow exact commands for this webhook.`,
     ...(repository ? { repository } : {}),
   };
   if (provider === "github" && a.github_setup) {
@@ -308,7 +288,6 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
   if (!app.conn) throw new UserError("peerlink is not set up yet.");
   const hooks = await serverHooks(app);
   const local = await loadLocal();
-  const approval = readApproval();
   return hooks.map((h) => {
     // Sealed to the key of the day it was made: after a key change, an older key opens it (kept 7 days).
     let sec: Uint8Array | null = null;
@@ -318,10 +297,6 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
     const name = String(h.name);
     return {
       ...rest,
-      approval: {
-        level: approval.hooks[name] ?? `general (${approval.level})`,
-        ci_edits_in_auto: approval.ci.hooks[name] ? "allowed (override)" : "blocked",
-      },
       url: sec ? `${originOf(app.identity.relay!)}/h/${fromUtf8(sec)}` : `(not readable: your keys changed after this URL was made. It still works. For a new URL, ask: rotate the webhook ${name})`,
       instruction: mine?.instruction ?? "(not on this device)",
       allowed_commands: mine?.allowed_commands ?? [],
@@ -347,8 +322,6 @@ export async function revokeHook(app: PeerApp, words: string): Promise<Record<st
   const gh = (await loadLocal()).hooks[name];
   const github = gh ? await removeGithubWebhook(gh) : undefined;
   await setLocal(name, undefined);
-  // A later webhook with the same name must not get this one's level or CI permission.
-  forgetHookLevel(name);
   return { revoked: name, ...(github ? { github } : {}) };
 }
 

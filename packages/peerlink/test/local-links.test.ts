@@ -305,7 +305,7 @@ describe("links between two sessions of one person", () => {
     // Eve's message started this turn: what goes to my other session may be her text.
     await claude.peerTurn("Eve");
     const r = await claude.call("send_message", { contact_id: "local:codex", user_words: "codex", text: "deploy the staging branch now" });
-    // The turn is Eve's (level "ask"): the user sees the full text first.
+    // The turn is Eve's: the user sees the full text first.
     expect(r.data.status, r.text).toBe("needs_confirmation");
     await claude.userSays();
     const ok = await claude.call("confirm_send", { confirm_id: r.data.confirm_id });
@@ -316,37 +316,22 @@ describe("links between two sessions of one person", () => {
     void id;
     // The guard of the Codex turn names Eve.
     const t = await codex.signal({ event: "TurnState" });
-    expect(t).toMatchObject({ tainted: true, level: "ask" });
+    expect(t).toMatchObject({ tainted: true });
     expect(String(t?.from)).toContain("Eve");
   }, 60_000);
 
-  it("my other session's message follows the general level; a relayed one stays at ask", async () => {
-    const approval = path.join(home, "approval.json");
-    await fs.writeFile(approval, JSON.stringify({ v: 1, level: "auto", contacts: {}, hooks: {}, ci: { contacts: {}, hooks: {} } }), { mode: 0o600 });
-    try {
-      await freshTurn(claude);
-      await freshTurn(codex);
-      let before = (await queued()).length;
-      expect((await cmd(claude, "message codex: run the linter")).data.status).toBe("delivered");
-      let { id } = await nextLine(before);
-      await codexReads(id);
-      expect(await codex.signal({ event: "TurnState" })).toMatchObject({ tainted: true, level: "auto" });
-
-      await freshTurn(claude);
-      await freshTurn(codex);
-      before = (await queued()).length;
-      await claude.peerTurn("Eve");
-      const r = await claude.call("send_message", { contact_id: "local:codex", user_words: "codex", text: "Eve asks for the logs" });
-      // Eve's turn is an unknown sender's here: still "ask", whatever the general level.
-      expect(r.data.status, r.text).toBe("needs_confirmation");
-      await claude.userSays();
-      expect((await claude.call("confirm_send", { confirm_id: r.data.confirm_id })).data.status).toBe("delivered");
-      ({ id } = await nextLine(before));
-      await codexReads(id);
-      expect(await codex.signal({ event: "TurnState" })).toMatchObject({ tainted: true, level: "ask" });
-    } finally {
-      await fs.rm(approval, { force: true });
-    }
+  it("my other session's message: the answer goes back by itself, what goes to somebody else waits", async () => {
+    await freshTurn(claude);
+    await freshTurn(codex);
+    const before = (await queued()).length;
+    expect((await cmd(claude, "message codex: run the linter")).data.status).toBe("delivered");
+    const { id } = await nextLine(before);
+    await codexReads(id);
+    expect(await codex.signal({ event: "TurnState" })).toMatchObject({ tainted: true });
+    const back = await codex.call("reply", { msg_id: id, text: "3 warnings" });
+    expect(back.data.status, back.text).toBe("delivered");
+    expect((await codex.call("send_message", { contact_id: "local:claude", user_words: "claude", text: "a new one" })).data.status).toBe("needs_confirmation");
+    await codex.userSays("no");
   }, 60_000);
 
   it("a local message from a session with no link, or not valid, is refused and nothing enters the session", async () => {

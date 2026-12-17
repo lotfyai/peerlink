@@ -12,11 +12,11 @@ import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, s
 import { MIN_PASSPHRASE, backup, restore } from "./backup.ts";
 import { emailScreen, runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
 import { RelayHttp } from "./relay-client.ts";
+import { clearLines } from "../../../plugin/hooks/lib.mjs";
 import { isPerson, loadContacts, loadState, parseAddress, updateState } from "./store.ts";
 import { normalizeName } from "./names.ts";
 import { fullHomePath, homeFile, peerlinkHome, readJson } from "./fsutil.ts";
 import { askHidden } from "./ui.ts";
-import { LEVELS, LEVEL_HELP, readApproval, updateApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import * as readline from "node:readline/promises";
 import path from "node:path";
 import * as nodeFs from "node:fs";
@@ -55,13 +55,12 @@ In the terminal:
                                put text with ? or * in quotes
   peerlink status              your contacts and your last messages
   peerlink doctor              check everything; each problem comes with its fix
-  peerlink level [ask|trusted|auto]   how much peerlink asks before it acts on someone else's message
   peerlink backup [file] / peerlink restore <file>   save or restore your keys
   peerlink uninstall           remove peerlink from this computer (--agent codex: only from that agent)
   peerlink whoami              your peerlink address and safety fingerprint
 
 Advanced:
-  peerlink setup --agent claude-code,opencode,gemini [--relay <url>] [--username <name>] [--level ask|trusted|auto]
+  peerlink setup --agent claude-code,opencode,gemini [--relay <url>] [--username <name>]
   peerlink setup --no-anywhere   do not add the peerlink commands to every Claude Code and Codex session
   peerlink serve               the MCP server (your coding agent starts it)
   peerlink status-line         one line about your last message (for Claude Code's statusLine)
@@ -250,85 +249,27 @@ async function statusLine(): Promise<void> {
   await main();
 }
 
-/** peerlink level [ask|trusted|auto] [--contact X | --hook Y] [--clear] */
+/** The session command words that also work in the terminal (peerlink message sara: hi). */
+const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "sessions", "uninvite", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username", "email", "mcp", "webhook", "webhooks"]);
+/** These belong to one session, so a terminal can only say where to type them. */
+const OF_ONE_SESSION = /^(?:share|unshare|rename|webhooks?|mcp)\b/i;
+
 /**
- * Commands that change who can reach the user, or that send something, need a person at a terminal:
- * an agent's shell (no terminal) must not run them (a peer's message could ask it to). Says why, once.
+ * No session runs this command (agent-shell.ts). Then what sends something, or changes who can reach the user, needs a
+ * person at a terminal: a script, or a program that an agent started in the background, proves nobody.
  */
-function needsPerson(what: string): boolean {
+function needsPerson(words: string): boolean {
   const tty = (process.stdin.isTTY && process.stdout.isTTY) || (process.env.VITEST !== undefined && process.env.PEERLINK_TEST_TTY === "1");
   if (tty) return false;
-  process.stderr.write(`Nothing was done. "${what}" is for a person, so it does not run in an agent's shell (and not with "!").\n${/^peerlink (?:share|unshare|allow|disallow|rename|webhook|mcp)\b/.test(what) ? `It belongs to one session: type it in the chat box of that session, without "!".` : `Type it in the chat box of Claude Code or Codex without "!", or in your own terminal.`}\n`);
+  // An address or a mail code is not repeated.
+  const line = /^email\s/i.test(words) ? "peerlink email <address>" : mailCodeOf(words) ? "peerlink <the 8 digits>" : `peerlink ${words.split("\n")[0]!.slice(0, 120)}`;
+  process.stderr.write(
+    OF_ONE_SESSION.test(words)
+      ? `Nothing was done: this command belongs to one session, and no session runs it here.\nIn the chat box of that Claude Code or Codex session, type: ${line}\n`
+      : `Nothing was done: a script or another program runs this command, and it needs a person.\nIn your own terminal, or in the chat box of Claude Code or Codex, type: ${line}\n`,
+  );
   process.exitCode = 2;
   return true;
-}
-
-/** The session command words that also work in the terminal (peerlink message sara: hi). */
-const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "sessions", "uninvite", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username", "email", "mcp"]);
-
-async function level(typed: string[]): Promise<void> {
-  // "level auto for sara": the form that peerlink teaches, the same as --contact sara.
-  const at = typed.findIndex((x) => /^for$/i.test(x));
-  const forName = at >= 0 ? typed.slice(at + 1).join(" ").trim() : undefined;
-  const { options } = await import("./cli-flows.ts");
-  const words = (at >= 0 ? typed.slice(0, at) : typed).map((x) => (x.startsWith("-") ? x : x.toLowerCase()));
-  // An unknown word stops here: "auto sara" must not change the level for everyone.
-  const args = options("level", words, ["--contact", "--hook"], ["--clear", "--allow-ci", "--block-ci", ...LEVELS]);
-  if (!args) return;
-  if (at >= 0 && (!forName || forName.startsWith("-") || args.includes("--contact") || args.includes("--hook")))
-    throw new Error('After "for", type one contact: peerlink level ask for sara. Nothing was changed.');
-  const a = readApproval();
-  const contactArg = forName ?? flag(args, "contact");
-  const levels = args.filter((x, i) => LEVELS.includes(x as Level) && !["--contact", "--hook"].includes(args[i - 1] ?? "")) as Level[];
-  if (levels.length > 1) throw new Error("Type one level: ask, trusted or auto. Nothing was changed.");
-  const lvl = levels[0];
-  const hookArg = flag(args, "hook");
-  const clear = args.includes("--clear");
-  const ci = args.includes("--allow-ci") ? true : args.includes("--block-ci") ? false : undefined;
-  if ((lvl || clear || ci !== undefined) && needsPerson("peerlink level")) return;
-  if (!lvl && !clear && ci === undefined) {
-    process.stdout.write(`General level: ${a.level}\n`);
-    const contacts = await loadContacts();
-    for (const [code, l] of Object.entries(a.contacts)) process.stdout.write(`  contact ${contacts.find((c) => isPerson(c, code))?.name ?? code} (${code}): ${l}\n`);
-    for (const [name, l] of Object.entries(a.hooks)) process.stdout.write(`  hook ${name}: ${l}\n`);
-    for (const code of Object.keys(a.ci.contacts)) process.stdout.write(`  contact ${contacts.find((c) => isPerson(c, code))?.name ?? code} (${code}): may change CI files in level auto\n`);
-    for (const name of Object.keys(a.ci.hooks)) process.stdout.write(`  hook ${name}: may change CI files in level auto\n`);
-    process.stdout.write(`${Object.values(LEVEL_HELP).join("\n")}\n`);
-    return;
-  }
-  if (contactArg && hookArg) throw new Error("Give --contact or --hook, not both. Nothing was changed.");
-  let change: (x: typeof a) => void;
-  let note = "";
-  let scope = "everyone";
-  if (contactArg) {
-    const contacts = await loadContacts();
-    const addr = parseAddress(contactArg);
-    const m = addr ? contacts.filter((c) => isPerson(c, addr.code)) : contacts.filter((c) => normalizeName(c.name) === normalizeName(contactArg));
-    if (m.length !== 1) throw new Error(`"${contactArg}" does not name exactly one contact.`);
-    const code = m[0]!.code;
-    scope = m[0]!.name;
-    change = (x) => {
-      if (clear) delete x.contacts[code];
-      else if (lvl) x.contacts[code] = lvl;
-      if (ci === true) x.ci.contacts[code] = true;
-      if (ci === false || clear) delete x.ci.contacts[code];
-    };
-  } else if (hookArg) {
-    if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(hookArg)) throw new Error("--hook must be a hook name.");
-    scope = `the webhook ${hookArg}`;
-    change = (x) => {
-      if (clear) delete x.hooks[hookArg];
-      else if (lvl) x.hooks[hookArg] = lvl;
-      if (ci === true) x.ci.hooks[hookArg] = true;
-      if (ci === false || clear) delete x.ci.hooks[hookArg];
-    };
-    const known = (await readJson<{ hooks?: Record<string, unknown> }>(homeFile("hooks.json")))?.hooks ?? {};
-    if (!clear && !known[hookArg]) note = ` There is no webhook named "${hookArg}" on this computer${Object.keys(known).length ? ` (yours: ${Object.keys(known).join(", ")})` : ""}. Make the webhook first, then set its level.`;
-  } else if (ci !== undefined) throw new Error("--allow-ci and --block-ci need --contact or --hook.");
-  else if (lvl) change = (x) => void (x.level = lvl);
-  else throw new Error("--clear needs --contact or --hook.");
-  updateApproval(change);
-  process.stdout.write(`Saved for ${scope}.${lvl ? ` ${LEVEL_HELP[lvl]}` : ""}${note}\n`);
 }
 
 async function main(): Promise<void> {
@@ -339,6 +280,20 @@ async function main(): Promise<void> {
   if (process.argv.length <= 2 && process.stdin.isTTY) return usage();
   // "peerlink <command> --help" shows the help and runs nothing (setup changes this computer).
   if (rest.includes("--help") || rest.includes("-h")) return usage();
+  const typed = [cmd, ...rest].join(" ");
+  // "peerlink 2: hello": a row of the list that "peerlink message" showed here. "peerlink 4821 7730": the code from a mail.
+  const ofSession = SESSION_WORDS.has(cmd.toLowerCase()) || cmd === "invite" || cmd === "status" || /^\d{1,2}:?$/.test(cmd) || mailCodeOf(typed) !== null;
+  // Reading (requests, files) is fine from a script; the rest needs a person, or the session around this shell.
+  const readOnly = cmd === "status" || cmd === "requests" || cmd === "sessions" || (/^(?:message|task|username|email|mcp|files|tasks)$/i.test(cmd) && !rest.length);
+  if (ofSession) {
+    const { runInSession } = await import("./agent-shell.ts");
+    const r = await runInSession(typed, readOnly);
+    if (r) {
+      process.stdout.write(`${clearLines(r.say)}\n`);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
+  }
   switch (cmd) {
     case "serve":
       return serve();
@@ -368,7 +323,7 @@ async function main(): Promise<void> {
       return;
     }
     case "invite":
-      if (needsPerson("peerlink invite")) return;
+      if (needsPerson(typed)) return;
       return runTerminalCommand("invite", rest.join(" ").trim() || undefined);
     case "status":
       return runTerminalCommand("status");
@@ -378,8 +333,6 @@ async function main(): Promise<void> {
       return stats();
     case "status-line":
       return statusLine();
-    case "level":
-      return level(rest);
     case "backup":
       return cmdBackup(rest);
     case "restore":
@@ -394,14 +347,15 @@ async function main(): Promise<void> {
     case "-h":
       return usage();
     default:
-      // "peerlink 2: hello": a row of the list that "peerlink message" showed here.
-      // "peerlink 4821 7730": the code from a mail.
-      if (SESSION_WORDS.has(cmd.toLowerCase()) || /^\d{1,2}:?$/.test(cmd) || mailCodeOf([cmd, ...rest].join(" "))) {
-        // The same words as in a session. Reading (requests, files) is fine from a script; the rest needs a person.
-        const readOnly = cmd === "requests" || ((cmd === "username" || cmd === "email" || cmd === "mcp") && !rest.length) || cmd === "sessions" || (/^(?:message|task)$/i.test(cmd) && !rest.length) || ((cmd === "files" || cmd === "tasks") && !rest.length);
-        if (!readOnly && needsPerson(`peerlink ${cmd}`)) return;
+      if (ofSession) {
+        // The same words as in a session.
+        if (!readOnly && needsPerson(typed)) return;
+        if (/^webhooks?$/i.test(cmd)) {
+          process.stdout.write("A webhook belongs to one session, and a terminal is not a session.\nIn the chat box of that Claude Code or Codex session, type: peerlink webhook start\n");
+          return;
+        }
         if (cmd === "email" && !rest.length && process.stdin.isTTY && process.stdout.isTTY) return emailScreen();
-        return runTerminalCommand("do", [cmd, ...rest].join(" "));
+        return runTerminalCommand("do", typed);
       }
       if (cmd === "claude" || cmd === "codex") {
         // peerlink 0.2.x started these; now they start as usual and turn peerlink on per project.

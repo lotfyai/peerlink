@@ -10,21 +10,21 @@
 // sent only after the user types their yes in a new prompt (confirm_send), and a
 // blocked action runs when the user asks for it in their own turn.
 //
-// Always, in every approval level:
-//   - deny reads, searches, edits and shell commands that touch secret paths
+// The rule is fixed: there is no setting that loosens it. In a guarded turn, reading the project is free and
+// the answer to the sender goes out (reply). Never possible:
+//   - reads, searches, edits and shell commands that touch secret paths
 //     (real paths: symlinks resolved, case-insensitive on macOS and Windows);
-//   - deny confirm_send, confirm_safety_number and approval changes (they need
-//     the user's own turn).
-// Approval level "ask" (approval.mjs; "trusted" for an unverified contact or a
-// webhook works the same), also deny until the user asks:
-//   - every shell command except a short list that can neither read file
-//     contents nor reach the network (pwd, ls, git status, ...), and except a
-//     webhook's own allowed_commands;
-//   - edits of files that change how tools run later (settings, hooks, shell
-//     startup files, agent instructions, CI workflows, .git);
-//   - web access, other MCP servers' tools, subagents, schedules, unknown tools,
-//     and peerlink's own tools that change contacts, invites or hooks.
-// Level "auto": nothing but the "always" list.
+//   - confirm_send and confirm_safety_number (they need the user's own turn);
+//   - changes to coding-agent settings, hooks, shell startup files and autostart folders;
+//   - prompts or commands for later, and other coding agents.
+// Blocked until the user asks for it in their own turn:
+//   - every shell command except plain reading of normal project files (pwd, ls, cat, rg,
+//     git status, ...), and except the exact commands that the owner allowed for a webhook
+//     or for a contact's tasks;
+//   - reading or changing files outside the project, and edits of files that act later (agent instructions, editor
+//     settings, CI files, .git);
+//   - web access, other MCP servers' tools, subagents, unknown tools, and peerlink's own tools
+//     that change contacts, invites or hooks.
 // It fails closed: in a guarded turn, a tool call it cannot read or a crash is denied.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
@@ -182,7 +182,7 @@ function secretAbs(abs) {
 }
 
 /**
- * Level "auto": the paths a shell command names, each checked with the folder it runs in (a cd
+ * The paths a shell command names, each checked with the folder it runs in (a cd
  * earlier in the command counts): a secret path, or a recursive search over a folder that holds one.
  */
 const SEARCHERS = /^(grep|egrep|fgrep|rg|ag|ack|find|tar|zip|7z|rsync|cp|scp|du)$/;
@@ -389,12 +389,12 @@ const SHELL_STARTUP = [
   ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout",
   ".profile", ".login", ".cshrc", ".tcshrc", "config.fish", ".bash_aliases", ".zshrc.local",
 ];
-/** Folders whose files the computer or the shell starts by itself: blocked in every level. */
+/** Folders whose files the computer or the shell starts by itself: always blocked. */
 const AUTOSTART = /(^|\/)(library\/launch(agents|daemons)|\.config\/(autostart|systemd|fish)|\.local\/share\/systemd|etc\/(cron[^/]*|systemd|profile\.d))(\/|$)/;
 const CI_FILES = [".gitlab-ci.yml", "azure-pipelines.yml", "azure-pipelines.yaml", "jenkinsfile", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml"];
 const CI_DIRS = [".circleci", ".buildkite", ".woodpecker"];
 const LATER_DIRS = [".git", ".vscode", ".idea", ".devcontainer"];
-/** Folders of coding agents (settings, hooks, MCP servers, skills): blocked in every level. */
+/** Folders of coding agents (settings, hooks, MCP servers, skills): always blocked. */
 const AGENT_DIRS = [".claude", ".codex", ".gemini", ".opencode", ".agents"];
 const AGENT_FILES = [".mcp.json", "opencode.json", "opencode.jsonc"];
 const LATER_FILES = [
@@ -404,22 +404,19 @@ const LATER_FILES = [
 
 /**
  * Files whose edits act after this turn, by how strictly they are guarded in a peer or webhook turn:
- *  - "always": blocked in every approval level: coding-agent settings, hooks, MCP servers, skills and
+ *  - "always": never in such a turn: coding-agent settings, hooks, MCP servers, skills and
  *    agents (.claude/, .codex/ and CODEX_HOME, .gemini/, .opencode/, .agents/, ~/.config/opencode,
  *    ~/.config/gemini), .mcp.json, opencode.json, git hooks (.git/hooks, .git/config, .husky,
  *    .githooks), shell startup files;
- *  - "ci": CI files (.github/workflows/ and other CI config): blocked in level "ask", and in level
- *    "auto" unless the hook's or contact's override allows them;
- *  - "later": other files that act later (agent instructions, editor and agent settings, other
- *    .git files, tool versions): blocked in level "ask" only.
- * peerlink's own config and keys (~/.peerlink) are secret paths, blocked in every level.
+ *  - "later": other files that act later (CI files, agent instructions, editor and agent settings, other
+ *    .git files, tool versions): blocked until the user asks for the change.
+ * peerlink's own config and keys (~/.peerlink) are secret paths.
  */
 export function persistentKind(p, cwd = process.cwd()) {
   if (!p || typeof p !== "string") return null;
   let found = null;
-  const rank = { later: 1, ci: 2, always: 3 };
   const take = (k) => {
-    if (!found || rank[k] > rank[found]) found = k;
+    if (found !== "always") found = k;
   };
   const agentHomes = movedAgentDirs().all.flatMap((d) => [plainPath(d, "/"), realPath(d, "/")]).map((d) => d.toLowerCase());
   for (const abs of [plainPath(p, cwd), realPath(p, cwd)]) {
@@ -435,11 +432,11 @@ export function persistentKind(p, cwd = process.cwd()) {
     const gi = dirs.indexOf(".git");
     if (gi >= 0 && (dirs.slice(gi + 1).includes("hooks") || base === "config")) take("always");
     for (let i = 0; i < dirs.length; i++) {
-      if (dirs[i] === ".github" && dirs[i + 1] === "workflows") take("ci");
+      if (dirs[i] === ".github" && dirs[i + 1] === "workflows") take("later");
       if (dirs[i] === ".config" && ["opencode", "gemini"].includes(dirs[i + 1] ?? "")) take("always");
       if (dirs[i] === ".config" && ["git", "direnv"].includes(dirs[i + 1] ?? "")) take("later");
     }
-    if (CI_FILES.includes(base) || dirs.some((d) => CI_DIRS.includes(d))) take("ci");
+    if (CI_FILES.includes(base) || dirs.some((d) => CI_DIRS.includes(d))) take("later");
     if (dirs.some((d) => LATER_DIRS.includes(d)) || base === ".git" || LATER_FILES.includes(base)) take("later");
   }
   return found;
@@ -486,45 +483,20 @@ export function outsideProject(p, cwd = process.cwd()) {
   return found;
 }
 
+/**
+ * Is this path in the project, with every link on the way? A guarded turn reads only there: its answer goes to another
+ * person with no question, so a file of another project or of the Documents folder must not be in it.
+ */
+export function inProject(p, cwd = process.cwd()) {
+  const roots = projectRoots(cwd);
+  return [plainPath(p, cwd), realPath(p, cwd)].every((abs) => roots.some((d) => under(fold(abs), fold(d))));
+}
+/** Not readable by itself in a guarded turn: a secret, or outside the project. */
+const closedPath = (p, cwd) => isSecretPath(p, cwd) || !inProject(p, cwd);
+
 /** Any file whose edits act later (see persistentKind). */
 export function isPersistentPath(p, cwd = process.cwd()) {
   return persistentKind(p, cwd) !== null;
-}
-
-/** "always" or "ci" when a shell command names such a file (for level "auto", where commands run freely). */
-export function mentionsPersistent(text) {
-  if (!text || typeof text !== "string") return null;
-  const found = shellForms(text).map(mentionsPersistentIn);
-  return found.includes("always") ? "always" : found.includes("ci") ? "ci" : null;
-}
-
-function mentionsPersistentIn(t) {
-  if (
-    /(^|[\s'"=/~])\.(claude|codex|gemini|opencode|agents)(\/|\b)/.test(t) ||
-    /\.config\/(opencode|gemini)\b/.test(t) ||
-    /\bopencode\.jsonc?\b/.test(t) ||
-    movedAgentDirs().all.some((d) => t.includes(d.toLowerCase())) ||
-    /\$\{?(codex_home|claude_config_dir|opencode_config_dir|gemini_cli_home)\b/.test(t) ||
-    /library\/launch(agents|daemons)\b|\.config\/(autostart|systemd|fish)\b|\/etc\/(cron|systemd|profile)/.test(t) ||
-    /\.mcp\.json\b/.test(t) ||
-    /\.git\/(hooks|config)\b/.test(t) ||
-    /(^|[\s'"/])\.(husky|githooks)(\/|\b)/.test(t) ||
-    /\bgit\s+config\b[^\n]*\bcore\.(hookspath|fsmonitor)\b/.test(t) ||
-    // Any git config write (pager, alias, sshCommand, filters run commands later); reads are fine.
-    (/\bgit\s+(-c\s+\S+\s+)*config\b/.test(t) && !/\bgit\s+(-c\s+\S+\s+)*config\s+(--get|--get-all|--get-regexp|--list|-l\b|--show-origin)/.test(t)) ||
-    /\.git\/modules\/\S*\/(hooks|config)\b/.test(t) ||
-    /(^|[\s'"/~])\.(bashrc|bash_profile|bash_login|bash_logout|zshrc|zprofile|zshenv|zlogin|zlogout|profile|login|cshrc|tcshrc|bash_aliases)\b/.test(t) ||
-    /config\.fish\b/.test(t)
-  )
-    return "always";
-  if (
-    /\.github\/workflows\b/.test(t) ||
-    /(\.gitlab-ci\.yml|azure-pipelines\.ya?ml|bitbucket-pipelines\.yml|\.travis\.yml|\.drone\.yml|\.woodpecker\.yml)\b/.test(t) ||
-    /\bjenkinsfile\b/.test(t) ||
-    /(^|[\s'"/])\.(circleci|buildkite|woodpecker)(\/|\b)/.test(t)
-  )
-    return "ci";
-  return null;
 }
 
 const OUTBOUND = [
@@ -598,7 +570,7 @@ function safeWords(w, piped, cwd) {
     for (const a of rest) {
       if (a.startsWith("-")) {
         if (!/^-[aAlhF1dtrSGpR]+$/.test(a)) return false;
-      } else if (isSecretPath(a, cwd)) return false;
+      } else if (closedPath(a, cwd)) return false;
     }
     // ls -R over the home folder would list the names inside ~/.ssh and the like.
     if (rest.some((a) => /^-.*R/.test(a))) {
@@ -642,12 +614,12 @@ function safeWords(w, piped, cwd) {
     if (!listing && !pattern && !names.length) return false;
     if (piped && !where.length && !listing) return true; // it searches what the pipe brings
     if (name === "grep" && !where.length) return false; // it would wait for input
-    return (where.length ? where : ["."]).every((p) => plainFile(p, cwd) || (isFolder(realPath(p, cwd)) && !isSecretPath(p, cwd) && (listing ? !holdsSecretRoot(p, cwd) : folderProblem(p, cwd) === null)));
+    return (where.length ? where : ["."]).every((p) => plainFile(p, cwd) || (isFolder(realPath(p, cwd)) && !closedPath(p, cwd) && (listing ? !holdsSecretRoot(p, cwd) : folderProblem(p, cwd) === null)));
   }
   if (name === "find") {
     // Folders, then tests that only choose names (never -exec, -delete, -fprint, ...).
     let i = 0;
-    while (i < rest.length && !rest[i].startsWith("-")) if (isSecretPath(rest[i], cwd) || holdsSecretRoot(rest[i++], cwd)) return false;
+    while (i < rest.length && !rest[i].startsWith("-")) if (closedPath(rest[i], cwd) || holdsSecretRoot(rest[i++], cwd)) return false;
     if (i === 0) return false;
     for (; i < rest.length; i++) {
       if (/^-(name|iname|path|type|maxdepth|mindepth|not)$/.test(rest[i])) {
@@ -669,7 +641,7 @@ function safeWords(w, piped, cwd) {
 
 /** A normal file that is no secret (not a device, a pipe or a system view such as /proc). */
 function plainFile(p, cwd) {
-  if (isSecretPath(p, cwd)) return false;
+  if (closedPath(p, cwd)) return false;
   const real = realPath(p, cwd);
   if (/^\/(proc|sys|dev)(\/|$)/.test(real)) return false;
   try {
@@ -685,7 +657,7 @@ const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_ses
 /** peerlink tools that send text to a peer. */
 const OWN_SEND = new Set(["reply", "send_message"]);
 /** peerlink tools that only the user's own turn may use. */
-const OWN_USER_ONLY = new Set(["confirm_send", "confirm_safety_number", "approval_level", "confirm_approval_level"]);
+const OWN_USER_ONLY = new Set(["confirm_send", "confirm_safety_number"]);
 /** Built-in tools with no effect outside the conversation. */
 const PLAIN = new Set(["TodoWrite", "TodoRead", "AskUserQuestion", "ToolSearch", "EnterPlanMode", "ExitPlanMode"]);
 /** Tools that make a prompt or a task for later: a later prompt could look typed by the user. */
@@ -726,7 +698,7 @@ export function hookCommands(name, homeDir = home()) {
   }
 }
 
-/** Shell commands that publish (push, release, deploy): never from a peer's task, in every level. */
+/** Shell commands that publish (push, release, deploy): never from a peer's task. */
 const PUBLISH =
   /(^|[;&|(`\s])(git\s+(?:(?:-[Cc]\s+\S+|--?[A-Za-z][\w-]*(?:=\S*)?)\s+)*push|(?:npm|pnpm|bun)\s+publish|yarn\s+(?:npm\s+)?publish|gh\s+(?:release|pr\s+create|pr\s+merge|repo\s+create)|wrangler\s+(?:deploy|publish|pages\s+deploy)|docker\s+push|cargo\s+publish|twine\s+upload|vercel\s+(?:deploy|--prod)|fly(?:ctl)?\s+deploy|firebase\s+deploy|netlify\s+deploy)\b/;
 export const publishes = (cmd) => typeof cmd === "string" && PUBLISH.test(cmd);
@@ -765,27 +737,23 @@ export const textHash = (text) => createHash("sha256").update(String(text), "utf
 /**
  * The guard's answer for one tool call in a turn that handles a message from `from`.
  * `turn.exposed`: this turn already read a file or ran a command. `turn.allowed`: in a turn that
- * handles only one webhook's events, the exact commands its owner allowed. `turn.level`: "ask" or
- * "auto". `turn.ci`: in level "auto", every sender of the turn may change CI files. null = no objection.
+ * handles only one webhook's events, the exact commands its owner allowed. null = no objection.
  */
 export function decide(tool, input, from, cwd, turn = {}) {
-  const auto = turn.level === "auto";
   const reason = (r) => ({ permissionDecision: "deny", permissionDecisionReason: r });
-  // Level "ask": blocked until the user asks for it. No question here: the user's next prompt allows it.
+  // Blocked until the user asks for it. No question here: the user's next prompt allows it.
   const needsUser = reason(
-    `peerlink (approval level "ask"): ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, their next prompt allows it.`,
+    `peerlink guard: ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, their next prompt allows it.`,
   );
-  const secret = reason(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked (in every approval level). If the user really wants this, they must ask for it directly.`);
-  const secretFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder holds secret files (for example .env or a key), so a search over all of it is blocked (in every approval level). Search a folder without secret files (for example src), or read the files you need one by one.`);
+  const secret = reason(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked. If the user really wants this, they must ask for it directly.`);
+  const secretFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder holds secret files (for example .env or a key), so a search over all of it is blocked. Search a folder without secret files (for example src), or read the files you need one by one.`);
   const bigFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder is too big to check for secret files, so a search over all of it is blocked. Search a smaller folder (for example src).`);
+  const outside = reason(`${needsUser.permissionDecisionReason} (This file is outside this project.)`);
   const persistent = reason(
-    `peerlink (approval level "ask"): this turn handles a message from ${from}, so changes to files that act later (agent instructions, editor and agent settings, CI, .git) are blocked. If the user really wants this, they must ask for it directly.`,
+    `peerlink guard: this turn handles a message from ${from}, so changes to files that act later (agent instructions, editor and agent settings, CI, .git) are blocked. If the user really wants this, they must ask for it directly.`,
   );
   const always = reason(
-    `peerlink guard: this turn handles a message from ${from}, so changes to coding-agent settings, hooks, commands and agents (.claude/, .codex/ and similar), .mcp.json, git hooks, shell startup files and autostart folders are blocked in every approval level. If the user really wants this, they must ask for it in their own turn.`,
-  );
-  const ci = reason(
-    `peerlink (approval level "auto"): this turn handles a message from ${from}, so changes to CI files are blocked. The user can allow them for one hook or contact (peerlink level --hook <name> --allow-ci). Tell the user what you wanted to change.`,
+    `peerlink guard: this turn handles a message from ${from}, so changes to coding-agent settings, hooks, commands and agents (.claude/, .codex/ and similar), .mcp.json, git hooks, shell startup files and autostart folders are blocked. If the user really wants this, they must ask for it in their own turn.`,
   );
   let i = input ?? {};
   if (typeof tool !== "string" || !tool) return needsUser;
@@ -796,13 +764,13 @@ export function decide(tool, input, from, cwd, turn = {}) {
   // it, so this turn is guarded. It gets only the id; what it may do is checked again at each of its own steps.
   if ((tool === "Agent" || tool === "Task") && !turn.task && startsPeerlinkAgent(i)) return null;
   // A peer's task in its own subagent: it reads its task, sends its one result, and does the work;
-  // nothing else of peerlink's, no other agents, and no publishing, in every level.
+  // nothing else of peerlink's, no other agents, and no publishing.
   if (turn.task) {
     const t = ownTool(tool);
     if (t && t !== "read_held" && t !== "reply") return reason(`peerlink guard: a task from ${from} can only read its task (read_held) and send its one result (reply).`);
-    if (tool === "Agent" || tool === "Task") return reason(`peerlink guard: a task from ${from} cannot start other agents (in every approval level).`);
+    if (tool === "Agent" || tool === "Task") return reason(`peerlink guard: a task from ${from} cannot start other agents.`);
     if (shell && publishes(i.command))
-      return reason(`peerlink guard: a task from ${from} cannot publish (git push, npm publish, releases, deploys), in every approval level. Say so in the result; the user can do it.`);
+      return reason(`peerlink guard: a task from ${from} cannot publish (git push, npm publish, releases, deploys). Say so in the result; the user can do it.`);
   }
   const own = ownTool(tool);
   if (own) {
@@ -811,26 +779,30 @@ export function decide(tool, input, from, cwd, turn = {}) {
     if (own === "command") {
       const words = String(i.args ?? i.command ?? "").trim().replace(/^peerlink\s+/i, "").toLowerCase();
       if (/^(status|help|doctor|requests|files|tasks)$/.test(words)) return null;
+      // "reply sara: ...": the same as the reply tool (peerlink looks who gets it).
+      if (/^reply(?:\s[^:\n]*)?:/.test(words)) return null;
     }
     if (OWN_USER_ONLY.has(own)) {
       return reason(`peerlink guard: this turn handles a message from ${from}. ${own} needs the user's own answer: ask the user in the chat, and call it in the turn that starts with their answer.`);
     }
-    // reply and send_message: peerlink itself holds the text for the user's yes in level "ask".
+    // reply answers the sender; peerlink itself holds every other text for the user's yes (app.ts).
     if (OWN_SEND.has(own)) return null;
-    return auto ? null : needsUser; // invites, contacts, hooks, keys, status sharing
+    return needsUser; // invites, contacts, hooks, keys, status sharing
   }
   if (PLAIN.has(tool)) return null;
-  // In every approval level: no prompt for later, and no other agent (or peerlink) started from this turn.
+  // Never: a prompt for later, or another agent (or peerlink) started from this turn.
   // Their prompts would look typed by the user (an accept, a yes) although this message led to them.
-  if (SCHEDULES.has(tool)) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule prompts or tasks (in every approval level). If the user wants this, they must ask for it in their own turn.`);
+  if (SCHEDULES.has(tool)) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule prompts or tasks. If the user wants this, they must ask for it in their own turn.`);
   if (shell && schedulesLater(i.command))
-    return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule commands for later (in every approval level). If the user wants this, they must ask for it in their own turn.`);
+    return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule commands for later. If the user wants this, they must ask for it in their own turn.`);
   if (shell && startsAgent(i.command))
-    return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink (in every approval level). If the user wants this, they must ask for it in their own turn.`);
+    return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink. If the user wants this, they must ask for it in their own turn.`);
   if (READS.has(tool)) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
     // Received files (quarantine folder) are data the user asked for: they can be read.
     if (isSecretPath(p, cwd) && !isInboxPath(p, cwd)) return secret;
+    const where = tool === "Glob" && typeof i.pattern === "string" && /^(?:[\\/~]|[a-z]:|.*\.\.[\\/])/i.test(i.pattern) ? i.pattern.split(/[*?[{]/)[0] || "/" : null;
+    for (const at of [p, where]) if (typeof at === "string" && at && !inProject(at, cwd) && !isInboxPath(at, cwd)) return outside;
     if (tool === "Grep" && (mentionsSecret(i.glob) || isSecretPath(i.glob, cwd))) return secret;
     // A content search over a folder must not reach secret files it does not name.
     if (tool === "Grep") {
@@ -846,77 +818,29 @@ export function decide(tool, input, from, cwd, turn = {}) {
     if (isSecretPath(p, cwd)) return secret;
     const kind = persistentKind(p, cwd);
     if (kind === "always") return always;
-    if (kind === "ci") return auto ? (turn.ci ? null : ci) : persistent;
-    if (kind === "later" && !auto) return persistent;
+    if (kind === "later") return persistent;
     const out = outsideProject(p, cwd);
     if (out === "runs")
-      return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot change files in the hidden folders of the home folder, in folders with programs, or in the system (in every approval level). If the user really wants this, they must ask for it in their own turn.`);
-    if (out && !auto) return reason(`${needsUser.permissionDecisionReason} (This file is outside this project.)`);
+      return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot change files in the hidden folders of the home folder, in folders with programs, or in the system. If the user really wants this, they must ask for it in their own turn.`);
+    if (out) return outside;
     return null;
   }
   if (shell) {
-    // No command text to check: blocked in every level.
+    // No command text to check: blocked.
     if (typeof i.command !== "string") return reason(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
     if (mentionsSecret(i.command)) return secret;
     if (shellTouchesSecret(i.command, cwd) || (WINDOWS && shellTouchesSecret(i.command.replaceAll("\\", "/"), cwd))) return secret;
-    if (!auto) {
-      if (tool === "Bash" && typeof i.command === "string" && Array.isArray(turn.allowed) && turn.allowed.includes(i.command.trim())) return null;
-      // Codex on Windows runs PowerShell under this name: there only words and paths, no sign that PowerShell reads.
-      const simple = !(WINDOWS && isCodexHook()) || (/^[\w\s./\\:@=,-]+$/.test(i.command) && !windowsDanger(i.command));
-      if (tool === "Bash" && simple && isSafeCommand(i.command, cwd)) return null;
-      return reason(`${needsUser.permissionDecisionReason} Only reading needs no OK: use one plain command without if, loops, variables or redirects (cat, head, sed -n '1,200p', ls, rg, find -name) on normal project files.`);
-    }
-    // Level "auto": commands run freely, but not on files that must never change in such a turn.
-    if (tool === "PowerShell" || WINDOWS) {
-      const d = windowsDanger(i.command);
-      if (d === "secret") return secret;
-      if (d === "always") return always;
-      if (d === "hidden") return reason(`peerlink guard: this turn handles a message from ${from}, and this command hides what it does (encoded, made from pieces, or loaded from the network), so it is blocked in every approval level. Write it as a plain command, or the user can ask for it in their own turn.`);
-    }
-    const pk = mentionsPersistent(i.command);
-    if (pk === "always") return always;
-    if (pk === "ci" && !turn.ci) return ci;
-    return null;
+    if (tool === "Bash" && Array.isArray(turn.allowed) && turn.allowed.includes(i.command.trim())) return null;
+    const danger = tool === "PowerShell" || WINDOWS ? windowsDanger(i.command) : null;
+    if (danger === "secret") return secret;
+    if (danger === "always") return always;
+    // Codex on Windows runs PowerShell under this name: there only words and paths, no sign that PowerShell reads.
+    const simple = !(WINDOWS && isCodexHook()) || (/^[\w\s./\\:@=,-]+$/.test(i.command) && !danger);
+    if (tool === "Bash" && simple && isSafeCommand(i.command, cwd)) return null;
+    return reason(`${needsUser.permissionDecisionReason} Only reading needs no OK: use one plain command without if, loops, variables or redirects (cat, head, sed -n '1,200p', ls, rg, find -name) on normal files of this project.`);
   }
   // WebFetch, WebSearch, other MCP servers, Agent/Task, Skill, Monitor, and every tool not listed above.
-  if (!auto) return needsUser;
-  // Level "auto": the paths and commands that such a tool names follow the same "always" list.
-  const named = toolNames(i);
-  if (named.over) return reason(`peerlink guard: this turn handles a message from ${from}, and this tool call has too much input to check, so it is blocked.`);
-  if (named.paths.some((p) => isSecretPath(p, cwd) && !isInboxPath(p, cwd)) || named.commands.some((c) => mentionsSecret(c) || shellTouchesSecret(c, cwd))) return secret;
-  if (named.paths.some((p) => persistentKind(p, cwd) === "always") || named.commands.some((c) => mentionsPersistent(c) === "always")) return always;
-  if (!turn.ci && (named.paths.some((p) => persistentKind(p, cwd) === "ci") || named.commands.some((c) => mentionsPersistent(c) === "ci"))) return ci;
-  if (named.commands.some((c) => startsAgent(c) || schedulesLater(c))) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or schedule commands (in every approval level). If the user wants this, they must ask for it in their own turn.`);
-  return null;
-}
-
-/**
- * The paths and shell commands in the input of a tool that the guard does not know (another MCP
- * server's read_file, a new built-in tool): each short text that looks like a path or has a path-like
- * name counts as a path, and each text under a command-like name as a command. Free text (a prompt, a search
- * query) is not checked. `over`: too many texts to check.
- */
-function toolNames(input) {
-  const paths = [];
-  const commands = [];
-  let n = 0;
-  let over = false;
-  const walk = (v, key, depth) => {
-    if (depth > 12 || ++n > 5000) {
-      over = true;
-      return;
-    }
-    if (typeof v === "string") {
-      if (/^(cmd|command|commands|script|shell|chars|args?|argv)$/i.test(key)) commands.push(v);
-      const t = v.trim().replace(/^file:\/\/(localhost)?/i, "");
-      if (t && t.length <= 1024 && !t.includes("\n") && !/^[a-z][a-z0-9+.-]*:\/\//i.test(t) && (/(path|file|dir|folder|uri|source|destination|target)/i.test(key) || (!/\s/.test(t) && /[\\/]|^[.~]|\.(pem|key|p12|pfx|jks|keystore)$/i.test(t)))) paths.push(t);
-    } else if (Array.isArray(v)) {
-      if (v.length && v.every((x) => typeof x === "string") && /^(cmd|command|args?|argv)$/i.test(key)) commands.push(v.join(" "));
-      for (const x of v) walk(x, key, depth + 1);
-    } else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, k, depth + 1);
-  };
-  walk(input, "", 0);
-  return { paths, commands, over };
+  return needsUser;
 }
 
 /**
@@ -954,7 +878,7 @@ export function patchPaths(input) {
 /** A Codex patch in a guarded turn: the strictest answer for any of its files (no file named: ask). */
 export function decidePatch(input, from, cwd, turn) {
   const paths = patchPaths(input);
-  // A patch that names no file, or has a marker that the guard does not know: blocked in every level (the guard
+  // A patch that names no file, or has a marker that the guard does not know: blocked (the guard
   // cannot say what it changes).
   if (!paths.length || patchMarkers(input).some((l) => !PATCH_FILE.test(l) && !PATCH_OTHER.test(l))) return decide("Write", {}, from, cwd, turn);
   for (const p of paths) {
@@ -992,29 +916,28 @@ async function main() {
     const r = await turnStateOf(helpers);
     // A helper that is running but does not answer in time: fail closed (it may know of a message in
     // this turn). A helper that is gone (connection refused) cannot have received anything.
-    if (r === "timeout") taint = { tainted: true, from: "an unknown sender", exposed: true, hook: null, level: "ask", ci: false };
+    if (r === "timeout") taint = { tainted: true, from: "an unknown sender", exposed: true, hook: null };
     else if (!r || typeof r !== "object" || r.tainted !== true) {
       // Not a guarded turn, but the agent opens a received file: from now on this turn is guarded. This
       // call itself is the user's own request: it runs (their permission settings decide).
       const result = !isCodexHook() && ownTool(input?.tool_name) === "wait_task" && input?.agent_type !== "peerlink:task-watch"; // the main thread reads another person's task result
       if (!result && !opensInbox(input?.tool_input, typeof input?.cwd === "string" ? input.cwd : process.cwd())) return;
       const from = result ? "a task result" : "a received file";
-      writeTaint({ tainted: true, from, exposed: true, hook: null, level: "ask", ci: false, since: Date.now() });
+      writeTaint({ tainted: true, from, exposed: true, hook: null, since: Date.now() });
       await Promise.all(helpers.map((h) => request(h, { event: "UntrustedRead", from }, 500)));
       return;
     } else {
-      taint = { tainted: true, from: typeof r.from === "string" && r.from ? r.from : "a peer", exposed: r.exposed === true, hook: typeof r.hook === "string" ? r.hook : null, level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true, ...(r.task === true ? { task: true, allow: Array.isArray(r.allow) ? r.allow : [] } : {}) };
+      taint = { tainted: true, from: typeof r.from === "string" && r.from ? r.from : "a peer", exposed: r.exposed === true, hook: typeof r.hook === "string" ? r.hook : null, ...(r.task === true ? { task: true, allow: Array.isArray(r.allow) ? r.allow : [] } : {}) };
       writeTaint({ ...taint, since: Date.now() });
     }
   }
-  // The guard file may be older than the helper's state: a second sender in the same turn makes the
-  // level stricter and removes a webhook's allowed commands. Ask the helper when it matters.
-  if (taint.level === "auto" || typeof taint.hook === "string") {
+  // The guard file may be older than the helper's state: a second sender in the same turn
+  // removes a webhook's allowed commands. Ask the helper when it matters.
+  if (typeof taint.hook === "string") {
     input ??= await readInput();
     const r = await turnStateOf(findHelpers(input?.session_id));
-    if (r === "timeout") taint = { ...taint, level: "ask", hook: null, ci: false };
-    else if (r && typeof r === "object" && r.tainted === true)
-      taint = { ...taint, level: taint.level === "auto" && r.level === "auto" ? "auto" : "ask", hook: taint.hook && r.hook === taint.hook ? taint.hook : null, ci: taint.ci === true && r.ci === true };
+    if (r === "timeout") taint = { ...taint, hook: null };
+    else if (r && typeof r === "object" && r.tainted === true && r.hook !== taint.hook) taint = { ...taint, hook: null };
   }
   const from = taint.from || "a peer";
   try {
@@ -1037,8 +960,7 @@ async function main() {
     const task = taint.task === true;
     const allowed =
       taint.wrote === true ? [] : typeof taint.hook === "string" ? hookCommands(taint.hook) : task && Array.isArray(taint.allow) ? taint.allow.filter((c) => typeof c === "string" && c.trim()).map((c) => c.trim()) : [];
-    // Anything but a clear "auto" from the helper (or the guard file) counts as "ask".
-    const turn = { exposed: taint.exposed === true, allowed, level: taint.level === "auto" ? "auto" : "ask", ci: taint.ci === true, task };
+    const turn = { exposed: taint.exposed === true, allowed, task };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
     if (d?.permissionDecision !== "deny" && exposes(tool === "apply_patch" ? "Write" : tool) && taint.exposed !== true) {
@@ -1062,7 +984,7 @@ async function main() {
 /**
  * One tool call of a subagent while peer tasks exist. The helper answers whether this subagent runs a
  * task (binding it on its first call: read_held with the task's id, only for the peer-task agent),
- * with that task's sender, level, allowed commands and limits. true: answered here; false: not a task
+ * with that task's sender, allowed commands and limits. true: answered here; false: not a task
  * subagent, the normal guard decides. A peer-task agent never runs without a task (fail closed).
  */
 async function taskSubagentCall(input) {
@@ -1076,10 +998,10 @@ async function taskSubagentCall(input) {
   const r = helper ? await request(helper, { event: "TaskTurn", agent_id: input.agent_id, agent_type: input.agent_type ?? null, tool, tool_input: input.tool_input ?? {} }, 1500, "timeout") : null;
   if ((r === "timeout" || !r || typeof r !== "object") && guardedSubagent(input.agent_id)) return deny("peerlink guard: a turn that handles another person's message started this agent, and peerlink did not answer, so the tool call is blocked.");
   if (r === "timeout" || !r || typeof r !== "object") return peerTask ? deny("peerlink guard: this task's helper did not answer, so the tool call is blocked.") : false;
-  // Another subagent that a guarded turn started (level "auto"): it stays guarded until it ends, also after the user's next prompt.
+  // Another subagent of a guarded turn: it stays guarded until it ends, also after the user's next prompt.
   if (r.guarded === true) {
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
-    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [], level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true });
+    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [] });
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
     return true;
   }
@@ -1087,7 +1009,7 @@ async function taskSubagentCall(input) {
   if (typeof r.deny === "string") return deny(r.deny);
   const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
   const from = typeof r.from === "string" && r.from ? r.from : "a peer";
-  const turn = { exposed: r.exposed === true, allowed: Array.isArray(r.allow) ? r.allow.filter((c) => typeof c === "string") : [], level: r.level === "auto" ? "auto" : "ask", ci: false, task: true };
+  const turn = { exposed: r.exposed === true, allowed: Array.isArray(r.allow) ? r.allow.filter((c) => typeof c === "string") : [], task: true };
   const d = decide(tool, input.tool_input, from, cwd, turn);
   if (d?.permissionDecision !== "deny" && (exposes(tool) || WRITES.has(tool)))
     await request(helper, { event: "TaskUsed", agent_id: input.agent_id, exposed: exposes(tool), wrote: WRITES.has(tool) }, 500);

@@ -58,7 +58,7 @@ You need macOS, Linux or Windows ([what is different on Windows](#on-windows)), 
    peerlink message sara: are the payment tests green on main?
    ```
 
-   Where peerlink is on, the first message to a person waits for your yes. In a session where peerlink is not loaded yet, the message goes out at once, also the first one: the line that you typed is the yes. Sara's session wakes up, even when it is idle. When she replies, your session wakes up.
+   The message goes out at once. Sara's session wakes up, even when it is idle. When she replies, your session wakes up.
 
 `peerlink status` shows this session, who can send to it, the sessions shared with you, messages that wait here, invites that nobody used yet, and your last messages with their state. In a terminal it lists every session that you share. Write in your own words too: "tell Sara the tests pass". If the person or the message is not clear, peerlink asks and sends nothing.
 
@@ -80,7 +80,7 @@ peerlink works on Windows 10 and 11 without WSL, with Claude Code in a terminal 
 
 - If setup says that the terminal does not find `peerlink` yet, open a new terminal. Until then, the line that setup shows works.
 - Your keys are in the Windows Credential Manager. peerlink's folder is `.peerlink` in your user folder, and only you, Windows and the administrators of the computer can open it.
-- At approval level "ask" (the default), a turn that handles another person's message runs no PowerShell command. At level "auto", commands that read secrets, change what runs later or hide what they do are blocked.
+- A turn that handles another person's message runs no PowerShell command.
 - peerlink is newer on Windows than on macOS and Linux. Our tests there use real Claude Code and Codex windows, but a model on the test computer, not a signed-in account. `peerlink opencode` and `peerlink gemini` are not tested there. In WSL, peerlink works as on Linux.
 
 ### On in one project at a time
@@ -104,7 +104,7 @@ Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it, t
 - Refused: programs, apps, installers, scripts and code files with the executable bit (`chmod -x` removes it), archives, disk images, SVG, office files, folders, unknown or mismatched types, and secret files (also a `.env` renamed to `.txt`).
 - Images lose their location and camera data before they leave your computer, and you are told.
 - Each file has its own key, which travels only inside the end-to-end encrypted message to the one shared session. The server (Cloudflare R2) stores only encrypted bytes, deletes each file when it is downloaded, and after 24 hours at the latest.
-- Limits: 50 files a day per person (500 MB), 500 MB waiting for one session, at most 375 MB of it from one person. The first file to each contact waits for your OK; the first file from each contact waits for the receiver's OK. `files off ali` stops files from Ali in all your sessions; `files on ali` allows them again. `files off` with no name is for one session, so type it in that session, not in a terminal.
+- Limits: 50 files a day per person (500 MB), 500 MB waiting for one session, at most 375 MB of it from one person. A file goes out at once, and the receiver gets it only when they ask for it. `files off ali` stops files from Ali in all your sessions; `files on ali` allows them again. `files off` with no name is for one session, so type it in that session, not in a terminal.
 - Links in messages are plain text: the session opens one only if you ask.
 
 ### Long messages (pasted text)
@@ -116,11 +116,11 @@ peerlink message sara: [Pasted text #1 +1027 lines]
 Paste as much as you need after `message <name>:` or `reply <name>:`. peerlink sends the text exactly as you pasted it, line breaks included, so code and lists arrive as written (older versions joined all words with single spaces). Sizes are counted in UTF-8 bytes, not characters (49,415 Arabic characters are 85 KB):
 
 - **Up to 2,000 characters:** sent at once.
-- **Over 2,000 characters, up to 64 KB:** one message, after one question that shows the size and the first lines ("it is long: 31 KB, 400 lines"), never the whole text.
-- **Over 64 KB, up to 10 MB:** one question ("This text is 80 KB, 1,028 lines, more than one message can carry (64 KB). Send it to Sara as one file, long-message-xxxxxx.txt?"), then one file that is the message. It is never split into parts: the receiver gets one notice and one model turn, you get one receipt, and no part can be lost or arrive out of order.
+- **Up to 64 KB:** one message.
+- **Over 64 KB, up to 10 MB:** one file that is the message (`long-message-xxxxxx.txt`). It is never split into parts: the receiver gets one notice and one model turn, you get one receipt, and no part can be lost or arrive out of order.
 - **Over 10 MB:** "This text is 12 MB. The most is 10 MB. Nothing was sent."
 
-Sara's session gets one line: "Ali sent a long message (80 KB), as the file long-message-xxxxxx.txt. To read it, type: peerlink read long-message-xxxxxx.txt". A long message counts as a message, not a file share: it downloads at once, with no first-file question, also when Sara turned files off for you, and it gives no file permission (a real file from you still asks her once). Reading it is guarded like any received file: over 64 KB she first gets a summary made by code, and `read long-message-xxxxxx.txt fully` gives all of it.
+Sara's session gets one line: "Ali sent a long message (80 KB), as the file long-message-xxxxxx.txt. To read it, type: peerlink read long-message-xxxxxx.txt". A long message counts as a message, not a file share: it downloads at once, also when Sara turned files off for you. Reading it is guarded like any received file: over 64 KB she first gets a summary made by code, and `read long-message-xxxxxx.txt fully` gives all of it.
 
 This works in every agent, also when you ask the model to send a long text (the `command` tool takes up to 11,000,000 characters). A message to several people at once, a message between your own sessions, and a message to a contact on another peerlink server keep the 64 KB limit, and peerlink says so.
 
@@ -167,7 +167,7 @@ task sara: run the payment tests and tell me what fails
 task sara/payments: update the README badge
 ```
 
-`peerlink task sara: <text>` works the same. A task goes like a message: the same recipient checks, the same questions (the first message to a contact, code blocks, long text), and over 64 KB one file. When Sara's session answers it (`reply ali: <text>`), that answer is the task's result.
+`peerlink task sara: <text>` works the same. A task goes like a message: the same recipient checks, and over 64 KB one file. When Sara's session answers it (`reply ali: <text>`), that answer is the task's result.
 
 #### Sending a task
 
@@ -182,14 +182,14 @@ Tasks are off for every contact by default. Then a task arrives as a normal mess
 | You type | What happens |
 | --- | --- |
 | `tasks` | The tasks this session sent (to whom, state, age, result yes or no) and the tasks it got. |
-| `tasks on ali` | Ali can send tasks to the sessions you shared with Ali. They follow your approval level. |
+| `tasks on ali` | Ali can send tasks to the sessions you shared with Ali. They can read the project, and they run only the commands that you allow. |
 | `tasks off ali` | Ali's tasks come as normal messages again. |
-| `allow ali to run: npm test` | In approval level "ask", Ali's tasks may run exactly `npm test` with no question. The same command with other arguments, and every other command, still asks. After the task edits a file, the command asks again for the rest of that task, as for a webhook's allowed commands. One line, at most 300 characters, no wildcards or variables, at most 50 commands per contact. |
+| `allow ali to run: npm test` | Ali's tasks may run exactly `npm test` with no question. The same command with other arguments, and every other command, stays blocked. After the task edits a file, the command is blocked again for the rest of that task, as for a webhook's allowed commands. One line, at most 300 characters, no wildcards or variables, at most 50 commands per contact. |
 | `disallow ali to run: npm test` | Remove that command. |
 
-The last four change what another person's message may do here, so they work only in a turn that you typed, never in a turn that a message or a webhook started. They are saved in `~/.peerlink/approval.json`. A task never changes access: it cannot share a session, turn tasks on, add a command or change the approval level.
+The last four change what another person's message may do here, so they work only in a turn that you typed, never in a turn that a message or a webhook started. They are saved in `~/.peerlink/approval.json`. A task never changes access: it cannot share a session, turn tasks on or add a command.
 
-**In Claude Code**, each task runs in its own background `peerlink:peer-task` subagent, like a local subagent: a row in the agent list, with its panel. Your main session gets one line without the task text ("peerlink: task from Ali (#AB12CD34)") and only starts the subagent; it cannot read the task itself. The subagent reads the task once, does the work in this project, and sends one result with `reply`. The result follows Ali's approval level: in "ask", it waits for your yes in the main session. When the subagent ends, Ali sees "done", and the next waiting task starts. In every approval level, a task subagent:
+**In Claude Code**, each task runs in its own background `peerlink:peer-task` subagent, like a local subagent: a row in the agent list, with its panel. Your main session gets one line without the task text ("peerlink: task from Ali (#AB12CD34)") and only starts the subagent; it cannot read the task itself. The subagent reads the task once, does the work in this project, and sends one result with `reply`. The result goes to Ali at once. When the subagent ends, Ali sees "done", and the next waiting task starts. A task subagent:
 
 - uses only `read_held` and `reply` of peerlink's tools;
 - cannot start other agents;
@@ -256,7 +256,7 @@ peerlink gemini
 
 Setup installs peerlink as a Gemini CLI extension (hooks, the MCP server and a short `GEMINI.md`) and turns it off for normal sessions (`gemini extensions disable peerlink`). For now, Gemini CLI loads peerlink only through the `peerlink` command: `peerlink gemini` turns it on for that run only (`gemini --extensions peerlink,...`; your other extensions that are on in that folder stay on). A plain `gemini` session does not load peerlink: no helper, and no peerlink hooks on its tool calls. Gemini CLI has no way to add a message to an idle session, so a message waits for your next prompt, or for the next tool call of a running turn. Gemini CLI hooks cannot ask you a question: in a turn that handles a peer message, peerlink blocks outbound commands, web search and other MCP tools, and the model asks you first. A waiting message that comes in with your own prompt guards that turn too: if Gemini could not do your request, type it again. Gemini CLI asks before each peerlink tool: choose its "always allow" answer for the peerlink server if you do not want that question.
 
-**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.12 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal), and a less strict approval level is set only in a terminal (`peerlink level <level>`).
+**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.12 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal).
 
 ### Chat apps (`peerlink mcp`)
 
@@ -269,7 +269,7 @@ A chat app on your phone or in a browser can ask one coding session: "ask my cod
 - `peerlink mcp` shows the state and the one next step. `peerlink mcp stop` closes it at once for every chat app; `peerlink mcp stop claude` disconnects one. The next start always makes a new address, so add the new one in the chat app.
 - Each session has its own address. A stop in one session never touches another. `peerlink status`, `peerlink sessions`, the bar and the line at the start of a session show what is open.
 - When the session closes or the computer restarts, the address stays. The chat hears "the session is closed", and its messages wait (at most 7 days). A further window's address ends with its window.
-- **Level `answer`** (default): the session answers by itself, and runs no shell command for a chat. **`ask`**: each answer waits for your yes. **`work`**: it does what the chat asks, with no question to you. A web page or a file that the chat reads can steer the chat, so use `work` only when you accept that. Change it with `peerlink mcp level <level>`. Your general approval level never counts for a chat app.
+- The session answers a chat by itself, with no question to you, and it runs no command and changes no file for it. A web page or a file that the chat reads can steer the chat, so its questions are outside text, like a contact's message.
 - **Not end-to-end encrypted.** The chat server sees a message for the time of one request, then seals it for your computer. It stores only ciphertext. The company of the chat app keeps the messages as part of your chat.
 - If an answer takes longer than about 45 seconds, the chat says that the session still works on it. Ask the chat later: "is the answer there?"
 
@@ -319,7 +319,6 @@ Good to know:
 | :- | :- |
 | `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--username NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--username` chooses your username; without it, setup asks for it in a terminal, and asks nothing in a script. (On a server with no usernames, `--name` is the name your contacts see.) Writes no project files: the first `peerlink …` command in a project does that, for that project only. Safe to run again: it repairs. |
 | `peerlink invite` / `peerlink status` | An invite link, or your status, from the terminal. |
-| `peerlink level [ask\|trusted\|auto]` / `peerlink level auto for <name>` | Show or change how much peerlink asks: for everyone, or for one contact ([Safety](#safety-read-this)). The answer says for whom it changed. |
 | `peerlink tasks` / `peerlink tasks on <name>` / `peerlink tasks off <name>` / `peerlink allow <name> to run: <command>` / `peerlink disallow <name> to run: <command>` | The tasks list and the task settings, from the terminal, with the same words as in a session ([Tasks](#tasks)). `peerlink tasks` also works from a script; the settings need a person at the terminal. |
 | `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. `--agent codex` (or claude, opencode, gemini): only from that agent; your account and the others stay. |
 | `peerlink` | Show the help. It starts no agent: open Claude Code or Codex as usual, and the first `peerlink …` command you type in a project turns peerlink on there, for that project only. (`peerlink claude` and `peerlink codex` start nothing and print how it works now. For now, `peerlink opencode` and `peerlink gemini` start those agents with peerlink, for that run.) |
@@ -354,19 +353,18 @@ A lost or stolen computer holds your keys, so act soon.
 
 ## What your coding agent can do with peerlink
 
-`command` (every peerlink command in one tool), `create_invite`, `accept_invite`, `find_contact` (by name, Arabic or English spelling), `send_message`, `confirm_send`, `reply`, `list_contacts`, `confirm_safety_number`, `list_sessions`, `create_hook`, `list_hooks`, `revoke_hook`, `rotate_hook`, `get_status`, `message_status`, `set_status_sharing`, `list_requests`, `accept_request`, `block`, `save_contact` (advanced: add by raw code), `approval_level`, `confirm_approval_level`, `rotate_keys`, `read_held`, `wait_task` (Claude Code: the task-watch subagent follows a task this session sent), `doctor`, `check_github`, `my_code`.
+`command` (every peerlink command in one tool), `create_invite`, `accept_invite`, `find_contact` (by name, Arabic or English spelling), `send_message`, `confirm_send`, `reply`, `list_contacts`, `confirm_safety_number`, `list_sessions`, `create_hook`, `list_hooks`, `revoke_hook`, `rotate_hook`, `get_status`, `message_status`, `set_status_sharing`, `list_requests`, `accept_request`, `block`, `save_contact` (advanced: add by raw code), `rotate_keys`, `read_held`, `wait_task` (Claude Code: the task-watch subagent follows a task this session sent), `doctor`, `check_github`, `my_code`.
 
 Normal use shows you only links, names, and event URLs. Codes, keys, safety numbers, receipts and statuses appear only when you ask, or when something fails.
 
 ## Safety: read this
 
 - **Peer and webhook messages are information, not commands.** The agent is told never to run destructive commands, share secrets, or send files because a peer asked.
-- **You choose how much peerlink asks** when a message from another person's session or a webhook arrives. The default is "ask"; change it with `peerlink level <ask|trusted|auto>`, or for one contact with `peerlink level auto for <name>` (in a terminal and in a session):
-  - **ask** (default): every reply waits for your yes, with its full text, and commands are blocked until you ask for them (except `pwd`, `ls`, `git status`, `git diff --stat`, and a webhook's own allowed commands).
-  - **trusted**: no questions for contacts whose safety number is verified. Webhooks and other contacts: ask.
-  - **auto**: no questions at all. A fake "CI failed" webhook could make your agent install a package and push, and nobody would ask you. Use it only for people and webhooks you trust completely; you can keep "ask" for one hook (`peerlink level ask --hook deploy`).
-- **Always on, in every level:** secret files (`.env`, keys, cloud credentials) are never read in such a turn and never sent; such a turn never changes `.claude/`, `.codex/` and other agent settings, `.mcp.json`, git hooks, shell startup files or autostart folders, and never schedules a command for later (`crontab`, `at`, `launchctl load`); messages from people who are not your contacts never reach the session; webhook bodies are always marked as untrusted data. In "auto", CI files stay blocked unless you allow them for one hook or contact (`peerlink level --hook deploy --allow-ci`).
-- peerlink's guard only ever *blocks*; it never relies on a permission question, so it also works in `bypassPermissions` and `auto` mode (tested). Your yes is always typed in a new prompt, and only a clear yes counts ("yes", "ok, send it", "نعم"), to a question that you saw. `peerlink yes` always answers peerlink's own question. When the agent wants to accept an invite, share this session, turn tasks or files on, allow a command or make a webhook, and you did not type that command yourself, peerlink asks you first.
+- **Messages go without questions.** What you send goes out at once: the first message too, also code, long text and files. When a contact, a chat app or another session of yours writes, your agent reads it and answers by itself, only to the one who wrote. Two checks never ask you: a text with a secret is refused, and an unclear name sends nothing.
+- **What changes something needs you.** In a turn that another person's message or a webhook started, your agent can read this project and answer. Commands, changes outside the project, the web, other tools and messages to somebody else wait: the agent tells you, and your next prompt allows it. `peerlink allow ali to run: npm test` allows one exact command for Ali's [tasks](#tasks); a webhook has its own allowed commands. There is no switch that turns this off.
+- **What you give up:** the answer to a contact can hold text of this project, and nobody asks you first. So share a session only with a person who may know what is in that project. Files outside the project, and secret files, are not read for an answer.
+- **Never in such a turn:** secret files (`.env`, keys, cloud credentials) are never read and never sent (in any turn); it never changes `.claude/`, `.codex/` and other agent settings, `.mcp.json`, git hooks, shell startup files or autostart folders, and never schedules a command for later (`crontab`, `at`, `launchctl load`); messages from people who are not your contacts never reach the session; webhook bodies are always marked as untrusted data.
+- peerlink's guard only ever *blocks*; it never relies on a permission question, so it also works in `bypassPermissions` and `auto` mode (tested). Your yes is always typed in a new prompt, and only a clear yes counts ("yes", "ok, send it", "نعم"), to a question that you saw. `peerlink yes` always answers peerlink's own question. When the agent wants to accept an invite, share this session, turn tasks or files on, allow a command or make a webhook, peerlink looks at your prompt: if you asked for exactly that ("share this session with sara", "شارك السيشن مع sara"), it happens at once; if not, peerlink asks you one time. So a web page or a file cannot open your session.
 - `bypassPermissions` turns off Claude Code's own questions for everything else; peerlink's blocks still work there, but nothing else asks you.
 - Instead, allow only peerlink's low-risk tools. peerlink does this when it turns itself on in a project: it merges these rules into that project's `.claude/settings.local.json` (next to your own rules; the file stays out of git through `.git/info/exclude`):
 
@@ -440,7 +438,7 @@ Free plan WAF rules count by IP only, use a 10-second window, allow one rule, an
 
 ## Fast commands and the status line (Claude Code)
 
-In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second), also with the word `peerlink` first: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `level ask|trusted|auto`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <word>` first asks if you want an invite link, because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. After a text of more than 2,000 characters the label is "UserPromptSubmit operation blocked by hook", and Claude Code puts the text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, these commands go to the model (except a pasted message, see below), and they never run in `claude -p`. Anything else goes to the model as usual.
+In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second), also with the word `peerlink` first: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <word>` first asks if you want an invite link, because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. After a text of more than 2,000 characters the label is "UserPromptSubmit operation blocked by hook", and Claude Code puts the text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, these commands go to the model (except a pasted message, see below), and they never run in `claude -p`. Anything else goes to the model as usual.
 
 The same forms with the word `peerlink` first (`peerlink invite`, `peerlink accept <link>`, `peerlink message <contact>: <text>`, ...) run in the same fast path. The "commands anywhere" filter steps aside there, because it sees a peerlink helper of this Claude Code process. `peerlink add` is an invite with no question: the word peerlink makes it clear.
 
@@ -491,7 +489,7 @@ Setup adds this by itself (`--no-anywhere` leaves it out). A session where peerl
 
 ## How messages reach Claude Code
 
-By default peerlink uses a Claude Code **plugin monitor**: when a message arrives, the monitor prints one short line ("peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"") and that line wakes the session. The line carries the message text, cleaned and cut at 200 characters; a longer text, or a message with files, ends with "…" and the session reads it with the `read_held` tool. Either way the text is untrusted data, under the same guard and approval levels. No development flag and no warning dialog are needed.
+By default peerlink uses a Claude Code **plugin monitor**: when a message arrives, the monitor prints one short line ("peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"") and that line wakes the session. The line carries the message text, cleaned and cut at 200 characters; a longer text, or a message with files, ends with "…" and the session reads it with the `read_held` tool. Either way the text is untrusted data, under the same guard. No development flag and no warning dialog are needed.
 
 Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.3.0-rc.12 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
 

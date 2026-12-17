@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+**Messages go without questions**
+
+- What you send goes out at once: the first message to a person too, also code, long text, files, and one message to several people whom you name. Before, each of these asked first.
+- Your agent reads a message and answers it by itself, only to the one who wrote. **This gives something up:** a contact's message can get text of the shared project in an answer, with no question to you. Secrets are still refused. See docs/SECURITY.md.
+- **The approval levels are gone** (`peerlink level`, `setup --level`, `peerlink mcp level`, and the tools for them). One fixed rule stays: in a turn that another person's text started, the agent can read this project and answer; commands, changes outside the project, the web and messages to others wait for you. A level that you had chosen is removed at the next start, and peerlink says it one time. To let a contact's tasks run one exact command, type `peerlink allow sara to run: npm test`.
+- In such a turn the agent no longer reads files outside the project by itself.
+
+**Share in your own words**
+
+- "Share this session with sara" opens the session with no second question, in many languages. The same for accept, allow, tasks on, files on, unblock, a webhook and `mcp start`. peerlink reads what you typed itself, so a web page or a file that asks for it gets a question, and opens nothing.
+- A peerlink command in the agent's shell, or as a `!` line, runs in the session around it. Before, it was refused. Where peerlink is not on yet, it turns itself on and says the one step.
+- Each refusal says what is wrong, then the one thing that works there.
+
 ## 0.3.0-rc.12
 
 - `peerlink share`, `peerlink mcp start`, `peerlink rename` and the other commands about a session work as the first command in it. Before, they asked to load peerlink and to type them again.

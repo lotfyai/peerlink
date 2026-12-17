@@ -61,7 +61,7 @@ async function take($) {
   await refresh($);
   $.ui.invalidate("ui.render");
   // Complete, and easy to undo: Enter on the row also runs it ("status", "share with ali").
-  return !row.line && !/\s$/.test(text) && !/^\/?peerlink\s+(?:block|remove|level)\b/i.test(text) ? text : null;
+  return !row.line && !/\s$/.test(text) && !/^\/?peerlink\s+(?:block|remove)\b/i.test(text) ? text : null;
 }
 
 const AZURE = "#1D7CF2";

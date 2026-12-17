@@ -1,5 +1,5 @@
 // What the agent and its subagents can and cannot do, with real helpers: subagents of a guarded turn, words
-// that are no names, Codex that does not take a line, approval levels that end with a block or a webhook.
+// that are no names, Codex that does not take a line.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -18,8 +18,6 @@ async function person(label: string, display: string, env: Record<string, string
   peers.push(p);
   return { p, home, code };
 }
-const approval = (home: string) => JSON.parse(readFileSync(path.join(home, "approval.json"), "utf8")) as { contacts: Record<string, string>; hooks: Record<string, string>; ci: { hooks: Record<string, boolean> } };
-const level = (home: string, ...args: string[]) => execFileSync(process.execPath, [CLI, "level", ...args], { env: { ...process.env, PEERLINK_HOME: home, PEERLINK_TEST_TTY: "1" }, encoding: "utf8", stdio: "pipe" });
 
 let ali: Awaited<ReturnType<typeof person>>;
 let sara: Awaited<ReturnType<typeof person>>;
@@ -45,7 +43,7 @@ describe("a subagent that a guarded turn started", () => {
     const marker = path.join(sara.home, "run", `sub-${process.pid}-agentSub01.json`);
     expect(existsSync(marker)).toBe(true);
     const ask = () => sara.p.signal({ event: "TaskTurn", agent_id: "agentSub01", agent_type: "general-purpose", tool: "Bash", tool_input: { command: "npm test" } });
-    expect(await ask()).toMatchObject({ task: false, guarded: true, from: "Ali", level: "ask" });
+    expect(await ask()).toMatchObject({ task: false, guarded: true, from: "Ali" });
     await sara.p.signal({ event: "Stop" });
     await sara.p.userSays();
     expect(await sara.p.signal({ event: "TurnState" })).toMatchObject({ tainted: false });
@@ -97,35 +95,6 @@ describe("Codex does not take the line", () => {
   }, 60_000);
 });
 
-describe("approval overrides", () => {
-  it("--contact with --hook is refused; an unknown webhook is named; clear removes an override; a revoked webhook leaves none", async () => {
-    expect(() => level(ali.home, "auto", "--contact", "Sara", "--hook", "deploy")).toThrow(/not both/);
-    expect(level(ali.home, "auto", "--hook", "no-such")).toContain('There is no webhook named "no-such" on this computer');
-    level(ali.home, "--hook", "no-such", "--clear");
-    expect(approval(ali.home).hooks).toEqual({});
-    const made = await ali.p.call("create_hook", { name: "deploy", provider: "gitlab" });
-    expect(made.isError, made.text).toBe(false);
-    level(ali.home, "auto", "--hook", "deploy");
-    level(ali.home, "--hook", "deploy", "--allow-ci");
-    expect(approval(ali.home)).toMatchObject({ hooks: { deploy: "auto" }, ci: { hooks: { deploy: true } } });
-    level(ali.home, "--hook", "deploy", "--block-ci");
-    expect(approval(ali.home).ci.hooks).toEqual({});
-    level(ali.home, "--hook", "deploy", "--allow-ci");
-    expect((await ali.p.call("revoke_hook", { name: "deploy" })).isError).toBe(false);
-    expect(approval(ali.home)).toMatchObject({ hooks: {}, ci: { hooks: {} } });
-    expect(Object.keys(approval(ali.home).hooks)).toHaveLength(0);
-  }, 60_000);
-
-  it("a blocked contact keeps no level of its own", async () => {
-    const eve = await person("ac-eve", "Eve");
-    await ali.p.call("save_contact", { name: "Eve", code: eve.code });
-    level(ali.home, "auto", "--contact", "Eve");
-    expect(approval(ali.home).contacts).toEqual({ [eve.code]: "auto" });
-    expect((await ali.p.call("block", { code: eve.code })).isError).toBe(false);
-    expect(approval(ali.home).contacts).toEqual({});
-  }, 60_000);
-});
-
 describe("an invite link that names a server on this computer", () => {
   it("is refused when peerlink does not use such a server already", async () => {
     const home = await newHome("ac-local");
@@ -136,21 +105,4 @@ describe("an invite link that names a server on this computer", () => {
     const r = await p.call("accept_invite", { link: "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv&r=http%3A%2F%2Flocalhost%3A8787" });
     expect(r.text).toContain("names a peerlink server on your own computer");
   }, 60_000);
-});
-
-describe("the level command in a terminal", () => {
-  it("for <name> and --contact=<name> change one contact; a word it does not know changes nothing", () => {
-    const general = () => (JSON.parse(readFileSync(path.join(sara.home, "approval.json"), "utf8")) as { level: string }).level;
-    level(sara.home, "ask");
-    expect(level(sara.home, "auto", "for", "ali")).toMatch(/^Saved for Ali\./);
-    expect(approval(sara.home).contacts[ali.code]).toBe("auto");
-    expect(general()).toBe("ask");
-    level(sara.home, "trusted", "--contact=Ali");
-    expect(approval(sara.home).contacts[ali.code]).toBe("trusted");
-    for (const bad of [["auto", "ali"], ["auto", "--contact"], ["auto", "for"], ["auto", "ask"], ["auto", "--contakt", "ali"], ["auto", "for", "nobody"]]) expect(() => level(sara.home, ...bad)).toThrow();
-    expect(general()).toBe("ask");
-    expect(level(sara.home, "trusted")).toMatch(/^Saved for everyone\./);
-    level(sara.home, "ask");
-    level(sara.home, "--clear", "--contact", "Ali");
-  });
 });

@@ -51,7 +51,7 @@ describe("the candidates for the current shell word", () => {
     expect(words("peerlink webhook ")).toEqual([]);
     expect(complete("peerlink we", names)?.rows.map((r) => r.text)).toEqual(["webhook "]);
     expect(complete("peerlink webhook start git", names)?.rows.map((r) => r.text)).toEqual(["github", "github-actions", "gitlab"]);
-    expect(complete("peerlink mcp ", names)?.rows.map((r) => r.text)).toEqual(["start", "stop", "level "]);
+    expect(complete("peerlink mcp ", names)?.rows.map((r) => r.text)).toEqual(["start", "stop"]);
     expect(words("peerlink mcp ")).toEqual(["stop"]);
   });
 

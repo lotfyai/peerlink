@@ -1,5 +1,5 @@
 // Phase 2 of the design review: the model acts in one step (the command tool, no skill first), and more
-// actions run as scripts: reply, file sends, access answers, level, doctor, and the same words in the terminal.
+// actions run as scripts: reply, file sends, access answers, doctor, and the same words in the terminal.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promises as fs, readFileSync, readdirSync } from "node:fs";
@@ -131,16 +131,6 @@ describe("more actions as scripts", () => {
     expect(off.isError, off.text).toBe(false);
   }, 60_000);
 
-  it("level: a less strict level asks, a typed yes changes it with no model; a stricter one changes at once", async () => {
-    const q = await fast(aliApp, "level auto");
-    expect(q.handled).toBe(true);
-    expect(q.say).toMatch(/becomes "auto"\. auto: no questions at all[\s\S]*Change it\? \(yes or no\)$/);
-    const y = await fast(aliApp, "yes");
-    expect(y.say).toBe('Done: the general level becomes "auto".');
-    const back = await fast(aliApp, "level ask");
-    expect(back.say).toBe('Done: the general level becomes "ask".');
-    expect(String((await cmd(aliApp, "level")).data.say)).toMatch(/^Approval level: ask\./);
-  }, 60_000);
 });
 
 describe("the same words in the terminal", () => {
@@ -154,11 +144,11 @@ describe("the same words in the terminal", () => {
     }
   };
 
-  it("an agent's shell (no terminal) cannot send, invite, accept or change the level; reading works", async () => {
-    for (const args of [["message", "sara:", "hi"], ["invite", "omar"], ["accept", "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv"], ["level", "auto"], ["share", "with", "sara"]]) {
+  it("a script (no terminal, no agent around it) cannot send, invite, accept or share; reading works", async () => {
+    for (const args of [["message", "sara:", "hi"], ["invite", "omar"], ["accept", "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv"], ["share", "with", "sara"]]) {
       const r = await cli(args);
       expect(r.code, args.join(" ")).toBe(2);
-      expect(r.err).toContain("is for a person, so it does not run in an agent's shell");
+      expect(r.err, args.join(" ")).toMatch(args[0] === "share" ? /belongs to one session[\s\S]*In the chat box of that Claude Code or Codex session, type: peerlink share with sara\n$/ : /it needs a person\.\nIn your own terminal, or in the chat box of Claude Code or Codex, type: peerlink /);
     }
     const req = await cli(["requests"]);
     expect(req.code, req.err).toBe(0);

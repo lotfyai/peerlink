@@ -1,7 +1,7 @@
 // PowerShell and cmd write paths and commands in ways that the guard's rules for sh do not read: `$env:USERPROFILE`,
-// .s`sh, ^, \, registry keys, profiles, scheduled tasks. In level "ask" a guarded turn runs no such command at all. This
-// file is for level "auto": what reads secrets or changes what runs later is refused, and so is a command that hides what
-// it does (encoded, made from pieces, or loaded from the network). Refusing a harmless command is fine here.
+// .s`sh, ^, \, registry keys, profiles, scheduled tasks. A guarded turn runs no such command without its user. This file
+// says which ones read secrets or change what runs later (they are refused for good), and which ones hide what they do
+// (encoded, made from pieces, or loaded from the network). Refusing a harmless command is fine here.
 
 /** The text without the signs that change nothing: ` in PowerShell, ^ in cmd, quotes, "+" between strings; / for \. */
 const plain = (text) => text.replace(/[`^]/g, "").replace(/["']\s*\+\s*["']/g, "").replace(/["'“”‘’]/g, "").replace(/\\/g, "/").replace(/\/{2,}/g, "/").toLowerCase();
@@ -14,7 +14,7 @@ const LATER =
 
 const HIDDEN = /-e(?:nc|ncodedcommand|c)?\s+[a-z0-9+/=]{16,}|frombase64string|\biex\b|invoke-expression|\[scriptblock\]::create|downloadstring|downloadfile|invoke-webrequest[^|]*\|[^|]*(?:iex|invoke)|\[char\]\s*\d|-join\s*\(|-f\s*\(|\[system\.reflection|add-type\b|assembly\]::load/;
 
-/** Why a PowerShell or cmd command is refused in a guarded turn, also in level "auto": "secret", "always", "hidden", or null. */
+/** What is wrong with a PowerShell or cmd command in a guarded turn: "secret", "always", "hidden", or null. */
 export function windowsDanger(text) {
   const t = plain(String(text));
   return SECRET.test(t) ? "secret" : LATER.test(t) ? "always" : HIDDEN.test(t) ? "hidden" : null;

@@ -4,8 +4,8 @@
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { PREFIXED_COMMAND, PRIVATE_LINE, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { sourcesOfTags } from "./approval.mjs";
+import { PREFIXED_COMMAND, PRIVATE_LINE, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -57,7 +57,7 @@ function codexWithoutScreen(helper) {
 }
 
 /** Forms the fast path may try (the helper checks each one again before it does anything). */
-const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119}|level\s+(?:ask|trusted|auto)(?:\s+for\s+\S{1,40})?)$/iu;
+const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
 
 async function main() {
   const input = (await readInput(1000)) ?? {};
@@ -104,11 +104,14 @@ async function main() {
       // The user stopped the last turn with Esc (no Stop hook comes then) and types: that turn is over.
       if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
       const said = typeof input.prompt === "string" ? input.prompt.trim().replace(/^\/(?=peerlink\s)/i, "") : "";
-      const prefixed = /^peerlink\s+(?=(?:invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|level|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+      const prefixed = /^peerlink\s+(?=(?:invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
       const typedPeerlink = prefixed.test(said);
       const fastArgs = typedPeerlink ? said.replace(prefixed, "").replace(/^add(?=\s+\S+$|$)/i, "invite") : said;
       // A pasted message or task (Claude Code wraps a paste; after "peerlink message" line breaks are the
       // text's) never goes on to the model: the model would have to copy all of it.
+      // A short prompt can be the yes to a question that a "!" command of the person printed.
+      const printed = !isCodexHook() && said.length <= 80 && userTyped(input.prompt) ? shellScreen(input.transcript_path, input.prompt) : "";
+      const screen = printed ? { screen: printed } : {};
       const pastedMessage = /^(?:(?:message|reply|task)\b|\d{1,2}\s*:)/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
       // Codex: only the peerlink form (the one the user learns) and a plain yes or no (the helper takes it
       // only for its own open question), and never without a screen (codex exec).
@@ -117,7 +120,7 @@ async function main() {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;
         try {
-          req = runCommandRequest(fastArgs, typedPeerlink);
+          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen };
         } catch {
           /* the run folder cannot be written: answered below */
         }
@@ -175,14 +178,14 @@ async function main() {
       const sources = sourcesOfTags(fromPeer);
       // Background agents that finished (their result is in this prompt): the helper knows which ran a peer's task.
       const agentIds = finishedAgentIds(input.prompt);
-      const facts = { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, ...(typed ? { said: input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true } : {}), tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
+      const facts = { ...base, msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, ...(typed ? { said: input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true, ...screen } : {}), tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
       const [r, more] = await Promise.all([request(helper, facts, 1500), tell(facts, 1500)]);
       const also = more.find((x) => x && typeof x === "object" && x.tainted === true);
       const state =
         r && typeof r === "object" && typeof r.tainted === "boolean"
           ? r.tainted || !also
             ? r
-            : { ...also, level: "ask", hook: null, ci: false }
+            : { ...also, hook: null }
           : // No answer: decide here. A prompt that is not typed keeps an earlier guard on.
             tainted
             ? {
@@ -190,9 +193,6 @@ async function main() {
                 from,
                 exposed: before?.exposed === true,
                 hook: before ? (before.hook === oneHook ? oneHook : null) : oneHook,
-                // Only the prompt's own sources are known here (a push it does not show counts as "ask").
-                level: recentPush && !fromPeer.length ? "ask" : before?.level === "ask" ? "ask" : turnLevel(sources),
-                ci: !recentPush && before?.ci !== false && turnCiAllowed(sources),
               }
             : before && !typed
               ? before
@@ -204,8 +204,6 @@ async function main() {
           from: state.from || from,
           exposed: state.exposed === true,
           hook: typeof state.hook === "string" ? state.hook : null,
-          level: state.level === "auto" ? "auto" : "ask",
-          ci: state.ci === true,
         });
       }
       else clearTaint();

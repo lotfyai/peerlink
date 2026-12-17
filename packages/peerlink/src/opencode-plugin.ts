@@ -23,8 +23,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsPersistent, mentionsSecret, opensInbox, persistentKind, publishes, schedulesLater, shellTouchesSecret, startsAgent } from "../../../plugin/hooks/guard.mjs";
-import { readApproval, readContactList, turnCiAllowed, turnLevel, type Source } from "../../../plugin/hooks/approval.mjs";
+import { inProject, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, publishes, schedulesLater, shellTouchesSecret, startsAgent } from "../../../plugin/hooks/guard.mjs";
+import { readApproval, type Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
 
@@ -64,7 +64,7 @@ const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_ses
 /** peerlink tools that send text: the helper holds the text for the user's check when the turn read files or ran commands. */
 const OWN_SEND = new Set(["reply", "send_message"]);
 /** peerlink tools that only the user's own turn may use. */
-const OWN_USER_ONLY = new Set(["confirm_send", "confirm_safety_number", "approval_level", "confirm_approval_level"]);
+const OWN_USER_ONLY = new Set(["confirm_send", "confirm_safety_number"]);
 
 /** Does this permission check read local data or run something? */
 export function exposesAction(action: string): boolean {
@@ -76,7 +76,7 @@ export function exposesAction(action: string): boolean {
   return true;
 }
 
-/** The exact commands a contact's tasks may run at "ask" (approval.json; tasks must be on). */
+/** The exact commands a contact's tasks may run (approval.json; tasks must be on). */
 function taskCommandsOf(approval: unknown, code: string): string[] {
   const c = (approval as { tasks?: { contacts?: Record<string, { on?: unknown; allow?: unknown }> } })?.tasks?.contacts?.[code];
   if (!c || c.on !== true || !Array.isArray(c.allow)) return [];
@@ -85,9 +85,8 @@ function taskCommandsOf(approval: unknown, code: string): string[] {
 
 /**
  * Guard rule for one OpenCode permission check in a turn that handles a message from `from`.
- * Deny only (approvals happen inside peerlink, in the user's next prompt). `level`: the turn's
- * approval level; "auto" keeps only the secret-file and user-only blocks. `allowed`: in a turn with
- * only one webhook's events, the exact commands its owner allowed.
+ * Deny only (approvals happen inside peerlink, in the user's next prompt). `allowed`: in a turn with
+ * only one webhook's events or one contact's task, the exact commands its owner allowed.
  */
 export function guardDecision(
   action: string,
@@ -95,50 +94,46 @@ export function guardDecision(
   from: string,
   cwd: string,
   allowed: readonly string[] = [],
-  level: "ask" | "auto" = "ask",
-  ciAllowed = false,
   task = false,
 ): { effect: "deny"; message: string } | null {
-  const auto = level === "auto";
   // A task the session does for another person: its one result only, no other agents, no publishing.
   if (task) {
     if (action === "shell" && resources.some((r) => publishes(r)))
-      return { effect: "deny", message: `peerlink guard: a task from ${from} cannot publish (git push, npm publish, releases, deploys), in every approval level. Say so in the result; the user can do it.` };
-    if (action === "task" || action === "subagent") return { effect: "deny", message: `peerlink guard: a task from ${from} cannot start other agents (in every approval level).` };
+      return { effect: "deny", message: `peerlink guard: a task from ${from} cannot publish (git push, npm publish, releases, deploys). Say so in the result; the user can do it.` };
+    if (action === "task" || action === "subagent") return { effect: "deny", message: `peerlink guard: a task from ${from} cannot start other agents.` };
     if (action.startsWith("peerlink_") && !["read_held", "reply"].includes(action.slice("peerlink_".length)))
       return { effect: "deny", message: `peerlink guard: a task from ${from} can only read its task (read_held) and send its one result (reply).` };
   }
   const always = {
     effect: "deny" as const,
-    message: `peerlink guard: this turn handles a message from ${from}, so changes to coding-agent settings, hooks, commands and agents (.claude/, .codex/, .opencode/, .gemini/, .agents/, opencode.json), .mcp.json, git hooks and shell startup files are blocked in every approval level. If the user really wants this, they must ask for it in their own turn.`,
-  };
-  const ci = {
-    effect: "deny" as const,
-    message: `peerlink (approval level "auto"): this turn handles a message from ${from}, so changes to CI files are blocked. The user can allow them for one hook or contact (peerlink level --hook <name> --allow-ci).`,
+    message: `peerlink guard: this turn handles a message from ${from}, so changes to coding-agent settings, hooks, commands and agents (.claude/, .codex/, .opencode/, .gemini/, .agents/, opencode.json), .mcp.json, git hooks and shell startup files are blocked. If the user really wants this, they must ask for it in their own turn.`,
   };
   const deny = (message: string) => ({ effect: "deny" as const, message });
-  const secret = deny(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked (in every approval level). If the user really wants this, they must ask for it directly.`);
+  const secret = deny(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked. If the user really wants this, they must ask for it directly.`);
   const needsUser = deny(
-    `peerlink (approval level "ask"): ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, their next prompt allows it.`,
+    `peerlink guard: ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, their next prompt allows it.`,
   );
   const res = resources.filter((r) => typeof r === "string");
   switch (action) {
     case "read":
-    case "external_directory":
-      return res.some((r) => isSecretPath(r.replace(/\/\*$/, ""), cwd)) ? secret : null;
+    case "external_directory": {
+      const paths = res.map((r) => r.replace(/\/\*$/, ""));
+      if (paths.some((p) => isSecretPath(p, cwd))) return secret;
+      // Only the project: the answer goes to another person with no question.
+      return paths.every((p) => inProject(p, cwd)) ? null : deny(`${needsUser.message} (This file is outside this project.)`);
+    }
     case "edit": {
       if (res.some((r) => isSecretPath(r.replace(/\/\*$/, ""), cwd))) return secret;
       const kinds = res.map((r) => persistentKind(r.replace(/\/\*$/, ""), cwd));
       if (kinds.includes("always")) return always;
-      if (auto && kinds.includes("ci") && !ciAllowed) return ci;
-      if (!auto && kinds.some((k) => k !== null)) {
+      if (kinds.some((k) => k !== null)) {
         return deny(
-          `peerlink (approval level "ask"): this turn handles a message from ${from}, so changes to files that act later (agent instructions, editor and agent settings, CI, .git) are blocked. If the user really wants this, they must ask for it directly.`,
+          `peerlink guard: this turn handles a message from ${from}, so changes to files that act later (agent instructions, editor and agent settings, CI, .git) are blocked. If the user really wants this, they must ask for it directly.`,
         );
       }
       // The project and the temporary folder only: the same rule as for the other agents' file tools.
       for (const r of res) {
-        const d = decide("Write", { file_path: r.replace(/\/\*$/, "") }, from, cwd, { level, ci: ciAllowed });
+        const d = decide("Write", { file_path: r.replace(/\/\*$/, "") }, from, cwd);
         if (d) return deny(d.permissionDecisionReason);
       }
       return null;
@@ -151,23 +146,18 @@ export function guardDecision(
       const problem = folderProblem(cwd, cwd);
       if (!problem) return null;
       return deny(
-        `peerlink guard: this turn handles a message from ${from}, and this project ${problem === "big" ? "is too big to check for secret files" : "holds secret files (for example .env or a key)"}, so a search over it is blocked (in every approval level). Find files with glob, and read the files you need one by one.`,
+        `peerlink guard: this turn handles a message from ${from}, and this project ${problem === "big" ? "is too big to check for secret files" : "holds secret files (for example .env or a key)"}, so a search over it is blocked. Find files with glob, and read the files you need one by one.`,
       );
     }
     case "shell":
-      // No command text to check: blocked in every level.
+      // No command text to check: blocked.
       if (!res.length) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
       if (res.some((r) => mentionsSecret(r) || shellTouchesSecret(r, cwd))) return secret;
       if (res.some((r) => schedulesLater(r)))
-        return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule commands for later (in every approval level). If the user wants this, they must ask for it in their own turn.`);
-      // In every approval level: no other coding agent (or peerlink) started from this turn.
+        return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule commands for later. If the user wants this, they must ask for it in their own turn.`);
+      // No other coding agent (or peerlink) started from this turn.
       if (res.some((r) => startsAgent(r)))
-        return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink (in every approval level). If the user wants this, they must ask for it in their own turn.`);
-      if (auto) {
-        const pk = res.map((r) => mentionsPersistent(r));
-        if (pk.includes("always")) return always;
-        return pk.includes("ci") && !ciAllowed ? ci : null;
-      }
+        return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink. If the user wants this, they must ask for it in their own turn.`);
       return res.length > 0 && res.every((r) => allowed.includes(r.trim()) || isSafeCommand(r, cwd)) ? null : needsUser;
     default: {
       if (PLAIN.has(action)) return null;
@@ -177,13 +167,10 @@ export function guardDecision(
         if (OWN_USER_ONLY.has(t)) {
           return deny(`peerlink guard: this turn handles a message from ${from}. ${t} needs the user's own answer: ask the user, and call it in the turn that starts with their answer.`);
         }
-        return auto ? null : needsUser; // invites, contacts, hooks, keys, status sharing
+        return needsUser; // invites, contacts, hooks, keys, status sharing
       }
-      // webfetch, websearch, subagent, skill, browser, other MCP servers' tools, and every unknown tool. In
-      // level "auto" the paths that OpenCode names for them follow the same rules as in the other agents.
-      if (!auto) return needsUser;
-      const d = decide(action, { paths: res }, from, cwd, { level, ci: ciAllowed });
-      return d ? deny(d.permissionDecisionReason) : null;
+      // webfetch, websearch, subagent, skill, browser, other MCP servers' tools, and every unknown tool.
+      return needsUser;
     }
   }
 }
@@ -274,13 +261,13 @@ export async function setup(ctx: OcContext): Promise<() => void> {
    * Sessions the user never typed in (subagents) that worked in a guarded turn: they keep that turn's guard
    * until they end, also after the user's next prompt ended it in the main session.
    */
-  const inherited = new Map<string, { from: string; sources: Source[] }>();
-  const guardFrom = (sid: string): string | undefined => taint.get(sid) ?? (typed.has(sid) ? undefined : (taint.values().next().value ?? inherited.get(sid)?.from));
+  const inherited = new Map<string, string>();
+  const guardFrom = (sid: string): string | undefined => taint.get(sid) ?? (typed.has(sid) ? undefined : (taint.values().next().value ?? inherited.get(sid)));
   /** Sessions whose guarded turn read files or ran commands (told to the helper once). */
   const exposed = new Set<string>();
   /** Session -> the one webhook its guarded turn handles (null: a peer message or several hooks). */
   const hookOf = new Map<string, string | null>();
-  /** Session -> who the messages of its guarded turn came from (for the approval level). */
+  /** Session -> who the messages of its guarded turn came from (for a task's allowed commands). */
   const sourcesOf = new Map<string, Source[]>();
   /** Sessions doing a task: the sender's code (its allowed commands apply while it is the turn's only sender). */
   const taskOf = new Map<string, string>();
@@ -346,7 +333,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         // Again if a prompt ended the guard in the meantime.
         if (!taint.has(sid)) guardTurn(sid, from, hook, src);
         if (m.meta.task === "true" && m.meta.from_code) taskOf.set(sid, m.meta.from_code);
-        send({ event: "Turn", tainted: true, from, hook });
+        send({ event: "Turn", tainted: true, from, hook, sources: sourcesOf.get(sid) ?? [src] });
       }
       if (kind === "peer") injected.set(r.id, { msg_id: m.meta.msg_id ?? null, session: sid });
       known.add(sid);
@@ -390,7 +377,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
                 hookOf.set(sid, m.hook ?? null);
                 sourcesOf.set(sid, [{ kind: "unknown" }]);
               } else {
-                // A second sender in the same turn: the strictest level, no webhook commands.
+                // A second sender in the same turn: no webhook commands.
                 if (hookOf.get(sid) !== (m.hook ?? null)) hookOf.set(sid, null);
                 sourcesOf.set(sid, [...(sourcesOf.get(sid) ?? []), { kind: "unknown" }]);
               }
@@ -515,18 +502,15 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       }
       return;
     }
-    const kept = taint.has(e.sessionID) || taint.size ? undefined : inherited.get(e.sessionID);
-    if (!taint.has(e.sessionID) && taint.size) inherited.set(e.sessionID, { from, sources: sourcesOf.get([...taint.keys()][0]!) ?? [] });
+    if (!taint.has(e.sessionID) && taint.size) inherited.set(e.sessionID, from);
     const owner = taint.has(e.sessionID) ? e.sessionID : [...taint.keys()][0];
     const hook = owner ? hookOf.get(owner) : null;
-    const approval = readApproval(home);
-    const level = owner || kept ? turnLevel(kept?.sources ?? sourcesOf.get(owner!) ?? [], approval, readContactList(home)) : "ask";
     // A task: its sender's allowed commands, while that sender is the turn's only source and until a file edit.
     const tcode = owner ? taskOf.get(owner) : undefined;
     const onlyTask = Boolean(tcode) && (sourcesOf.get(owner!) ?? []).every((s) => s.kind === "peer" && (s as { code?: string }).code === tcode);
-    const taskCmds = tcode && onlyTask && !(owner && wrote.has(owner)) ? taskCommandsOf(approval, tcode) : [];
+    const taskCmds = tcode && onlyTask && !(owner && wrote.has(owner)) ? taskCommandsOf(readApproval(home), tcode) : [];
     const allowed = hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : taskCmds;
-    const d = guardDecision(e.action, e.resources, from, dir, allowed, level, owner || kept ? turnCiAllowed(kept?.sources ?? sourcesOf.get(owner!) ?? [], approval) : false, Boolean(tcode));
+    const d = guardDecision(e.action, e.resources, from, dir, allowed, Boolean(tcode));
     // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn.
     if (d?.effect !== "deny" && e.action === "edit" && owner) wrote.add(owner);
     if (d?.effect !== "deny" && exposesAction(e.action) && !exposed.has(e.sessionID)) {

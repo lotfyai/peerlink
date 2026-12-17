@@ -19,6 +19,8 @@ export function codexAmongParents(ps: string, pid: number): number | null;
 export function findHelpers(sessionId?: string): Array<{ pid: number; sock: string; session?: string }>;
 /** One process: its parent and its command line (Linux: from /proc, without ps). Throws when it cannot be read. */
 export function processInfo(pid: number): { ppid: number; args: string };
+/** Claude Code: what the person's newest "!" commands printed, since their last prompt. */
+export function shellScreen(file: unknown, prompt?: string): string;
 /** Did the user stop the last turn (Esc)? Read from the agent's own record of the session (its transcript file). */
 export function lastTurnStopped(file: unknown): boolean;
 /** Send one JSON line to the helper; its answer, null (no helper, or it ended), or `onTimeout` after waitMs. */

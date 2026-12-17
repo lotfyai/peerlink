@@ -48,10 +48,7 @@ describe.skipIf(!big)("the daily maximum", () => {
   it("50 files of 10 MB pass, with progress at least every second; the 51st is refused with the reset time", async () => {
     const names = Array.from({ length: 50 }, (_, i) => `part-${String(i + 1).padStart(2, "0")}.txt`);
     const t0 = Date.now();
-    const ask = await ali.peer.call("command", { args: `file sara: ${names.join(", ")}` });
-    expect(ask.data.status).toBe("needs_confirmation");
-    await ali.peer.userSays();
-    const sent = await ali.peer.call("confirm_send", { confirm_id: ask.data.confirm_id });
+    const sent = await ali.peer.call("command", { args: `file sara: ${names.join(", ")}` });
     const secs = (Date.now() - t0) / 1000;
     expect(sent.data.say, sent.text).toContain("Uploaded 50 files for Sara (500 MB)");
     const progress = ali.peer.stderr.split("\n").filter((l) => l.startsWith("progress: Uploading"));
@@ -65,9 +62,7 @@ describe.skipIf(!big)("the daily maximum", () => {
     for (let i = 0; i < 40 && !sara.peer.events.some((e) => e.content.includes("Ali sent part-50.txt")); i++) await new Promise((res) => setTimeout(res, 250));
     const lines = sara.peer.events.flatMap((e) => e.content.split("\n")).filter((l) => l.startsWith("Ali sent part-"));
     expect(lines).toHaveLength(50);
-    const g = await sara.peer.call("command", { args: "get part-07.txt" });
-    await sara.peer.userSays();
-    const got = await sara.peer.call("confirm_send", { confirm_id: g.data.confirm_id });
+    const got = await sara.peer.call("command", { args: "get part-07.txt" });
     expect(got.data.say, got.text).toContain("Saved part-07.txt (10 MB)");
     expect(sara.peer.stderr).toMatch(/progress: Downloading part-07\.txt/);
   }, 900_000);

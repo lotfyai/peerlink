@@ -31,7 +31,7 @@ describe("Codex hooks (run with --codex)", () => {
 });
 
 describe("the guard for Codex's apply_patch", () => {
-  const turn = { exposed: false, allowed: [], level: "ask", ci: false };
+  const turn = { exposed: false, allowed: [] };
   it("reads every file a patch names", () => {
     expect(patchPaths({ command: "*** Begin Patch\n*** Add File: a.txt\n+x\n*** Update File: src/b.ts\n*** Move to: src/c.ts\n*** Delete File: d.md\n*** End Patch" })).toEqual(["a.txt", "src/b.ts", "src/c.ts", "d.md"]);
   });

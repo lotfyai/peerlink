@@ -4,10 +4,11 @@ export function realPath(p: string, cwd?: string): string;
 export function isSecretPath(p: unknown, cwd?: string): boolean;
 export function mentionsSecret(text: unknown): boolean;
 export function isPersistentPath(p: unknown, cwd?: string): boolean;
-export function persistentKind(p: unknown, cwd?: string): "always" | "ci" | "later" | null;
+export function persistentKind(p: unknown, cwd?: string): "always" | "later" | null;
 /** Where a file edit of a guarded turn goes: null (the project, the temporary folder), "outside", or "runs" (files that run or act later). */
 export function outsideProject(p: string, cwd?: string): "outside" | "runs" | null;
-export function mentionsPersistent(text: unknown): "always" | "ci" | null;
+/** Is this path in the project (also after links)? A guarded turn reads only there. */
+export function inProject(p: string, cwd?: string): boolean;
 export function isOutbound(cmd: unknown): boolean;
 export function isSafeCommand(cmd: unknown, cwd?: string): boolean;
 export function ownTool(tool: unknown): string | null;
@@ -20,12 +21,12 @@ export function decide(
   input: Record<string, unknown> | null | undefined,
   from: string,
   cwd: string,
-  turn?: { exposed?: boolean; allowed?: string[]; level?: "ask" | "auto"; ci?: boolean; task?: boolean },
+  turn?: { exposed?: boolean; allowed?: string[]; task?: boolean },
 ): GuardDecision | null;
 /** The files a Codex apply_patch names. */
 export function patchPaths(input: unknown): string[];
 /** A Codex patch in a guarded turn: the strictest answer for any of its files. */
-export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; level?: string; ci?: boolean }): { permissionDecision: string; permissionDecisionReason: string } | null;
+export function decidePatch(input: unknown, from: string, cwd: string, turn: { exposed?: boolean; allowed?: string[]; task?: boolean }): { permissionDecision: string; permissionDecisionReason: string } | null;
 export function folderHoldsSecret(dir: string, cwd?: string): boolean;
 export function folderProblem(dir: string, cwd?: string): "secret" | "big" | null;
 /** The agent opens a file in peerlink's inbox of received files (a read tool, or a shell command that names it). */

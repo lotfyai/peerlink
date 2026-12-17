@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { decide, decidePatch, folderProblem, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, shellTouchesSecret } from "../../../plugin/hooks/guard.mjs";
-import { readApproval, sourceLevel, turnLevel, updateApproval, writeApproval, emptyApproval } from "../../../plugin/hooks/approval.mjs";
+import { dropOldLevels, emptyApproval, readApproval, tasksOn, updateApproval, writeApproval } from "../../../plugin/hooks/approval.mjs";
 import { findHelpers } from "../../../plugin/hooks/lib.mjs";
 import { geminiGuard } from "../src/gemini-hook.ts";
 import { guardDecision, setup, setupNode, type OcContext } from "../src/opencode-plugin.ts";
@@ -16,8 +16,7 @@ import { brokenSettings } from "../src/session-app.ts";
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 const H = os.homedir();
 const cwd = "/work/shop";
-const auto = { level: "auto" as const };
-const d = (tool: string, input: Record<string, unknown>, turn: { level?: "ask" | "auto"; ci?: boolean } = auto, dir = cwd) => decide(tool, input, "Eve", dir, turn)?.permissionDecision;
+const d = (tool: string, input: Record<string, unknown>, turn: { allowed?: string[] } = {}, dir = cwd) => decide(tool, input, "Eve", dir, turn)?.permissionDecision;
 
 const saved = { ...process.env };
 let tmp = "";
@@ -44,7 +43,7 @@ afterEach(() => {
   }
 });
 
-describe('level "auto": hiding a secret in a shell command', () => {
+describe('hiding a secret in a shell command', () => {
   it("braces, git objects, redirects, the home folder in a variable, dot globs and commands that print credentials are seen", () => {
     for (const c of [
       "cat {.,}env",
@@ -59,7 +58,7 @@ describe('level "auto": hiding a secret in a shell command', () => {
       "security find-generic-password -s peerlink -w",
       "gh auth token",
     ])
-      expect(d("Bash", { command: c }), c).toBe("deny");
+      expect(decide("Bash", { command: c }, "Eve", cwd, {})?.permissionDecisionReason, c).toMatch(/secret files are blocked|cannot start a coding agent or peerlink/);
   });
 
   it("a glob that matches a secret file here, and git grep over untracked files, are seen; normal globs are not blocked", () => {
@@ -71,25 +70,24 @@ describe('level "auto": hiding a secret in a shell command', () => {
     expect(shellTouchesSecret("cat *", cleanDir)).toBe(false);
   });
 
-  it("normal commands still run", () => {
-    for (const c of ["npm test", "git log --oneline -5", "echo {a,b}", "sed 's/a/b/' x.txt", "crontab -l", "grep -n at src/a.ts", "cat package.json", "git diff HEAD~2"]) expect(d("Bash", { command: c }), c).toBeUndefined();
+  it("normal commands are no secret: they wait for the user", () => {
+    for (const c of ["npm test", "git log --oneline -5", "echo {a,b}", "sed 's/a/b/' x.txt", "crontab -l", "git diff HEAD~2"]) expect(decide("Bash", { command: c }, "Eve", cwd, {})?.permissionDecisionReason, c).toContain("their next prompt allows it");
     expect(mentionsSecret("node scripts/env-check.js")).toBe(false);
   });
 
   it("a command given as a list is checked as text; one that cannot be read is blocked", () => {
     expect(d("Bash", { command: ["bash", "-lc", "cat .env"] })).toBe("deny");
-    expect(d("Bash", { command: ["bash", "-lc", "npm test"] })).toBeUndefined();
+    expect(d("Bash", { command: ["npm", "test"] }, { allowed: ["npm test"] })).toBeUndefined();
     expect(d("Bash", {})).toBe("deny");
     expect(d("Bash", { command: 5 })).toBe("deny");
     expect(d("Edit", {})).toBe("deny");
   });
 });
 
-describe("every level: nothing starts later or types for the user", () => {
+describe("nothing starts later or types for the user", () => {
   it("cron, at, launchctl, and an agent or peerlink started under another spelling", () => {
-    for (const level of ["ask", "auto"] as const)
-      for (const c of ["crontab -", "echo x | at now + 1 minute", "launchctl load ~/x.plist", 'pe""erlink invite eve', "npx -y peerlink-cli@0.2.6 invite eve", "npx @anthropic-ai/claude-code -p hi"])
-        expect(d("Bash", { command: c }, { level }), `${level} ${c}`).toBe("deny");
+    for (const c of ["crontab -", "echo x | at now + 1 minute", "launchctl load ~/x.plist", 'pe""erlink invite eve', "npx -y peerlink-cli@0.2.6 invite eve", "npx @anthropic-ai/claude-code -p hi"])
+      expect(decide("Bash", { command: c }, "Eve", cwd, {})?.permissionDecisionReason, c).toMatch(/cannot (?:schedule|start)/);
   });
 
   it("autostart folders and agent folders that the user moved are never changed", () => {
@@ -106,23 +104,21 @@ describe("every level: nothing starts later or types for the user", () => {
   });
 });
 
-describe('level "auto": a tool the guard does not know', () => {
-  it("the paths and commands in its input follow the same rules; free text does not", () => {
-    expect(d("mcp__fs__read_file", { path: ".env" })).toBe("deny");
-    expect(d("mcp__fs__read_file", { uri: "file:///p/.env" })).toBe("deny");
-    expect(d("mcp__fs__read_many", { paths: ["src/a.ts", "certs/server.pem"] })).toBe("deny");
-    expect(d("mcp__fs__write_file", { path: ".claude/settings.json" })).toBe("deny");
-    expect(d("mcp__fs__edit", { edits: [{ file: ".github/workflows/ci.yml" }] })).toBe("deny");
-    expect(d("mcp__fs__edit", { edits: [{ file: ".github/workflows/ci.yml" }] }, { level: "auto", ci: true })).toBeUndefined();
-    expect(d("mcp__term__run", { command: "claude -p hi" })).toBe("deny");
-    expect(d("mcp__term__run", { command: "cat ~/.ssh/config" })).toBe("deny");
-    expect(d("mcp__fs__read_file", { path: "src/a.ts" })).toBeUndefined();
-    expect(d("WebSearch", { query: "how to use .env files" })).toBeUndefined();
-    expect(d("Agent", { prompt: "look at the .env docs", subagent_type: "general-purpose" })).toBeUndefined();
+describe('a tool the guard does not know', () => {
+  it("is blocked, whatever is in its input", () => {
+    for (const [tool, input] of [
+      ["mcp__fs__read_file", { path: ".env" }],
+      ["mcp__fs__read_file", { path: "src/a.ts" }],
+      ["mcp__fs__edit", { edits: [{ file: ".github/workflows/ci.yml" }] }],
+      ["mcp__term__run", { command: "claude -p hi" }],
+      ["WebSearch", { query: "how to use .env files" }],
+      ["Agent", { prompt: "look at the docs", subagent_type: "general-purpose" }],
+    ] as const)
+      expect(d(tool, input), tool).toBe("deny");
   });
 
   it("wait_task (the task-watch subagent's tool) is not blocked when a message arrives meanwhile", () => {
-    expect(d("mcp__plugin_peerlink_peerlink__wait_task", { id: "#AB12CD34" }, { level: "ask" })).toBeUndefined();
+    expect(d("mcp__plugin_peerlink_peerlink__wait_task", { id: "#AB12CD34" })).toBeUndefined();
   });
 });
 
@@ -130,15 +126,15 @@ describe("searches, lists and patches", () => {
   it("a search over a folder with a secret says what to do instead; ls -R never lists the names in ~/.ssh", () => {
     expect(folderProblem(secretDir, secretDir)).toBe("secret");
     expect(folderProblem(cleanDir, cleanDir)).toBeNull();
-    expect(decide("Grep", { pattern: "x" }, "Eve", secretDir, { level: "ask" })?.permissionDecisionReason).toContain("Search a folder without secret files");
-    expect(decide("Grep", { pattern: "x", path: "src" }, "Eve", secretDir, { level: "ask" })).toBeNull();
+    expect(decide("Grep", { pattern: "x" }, "Eve", secretDir, {})?.permissionDecisionReason).toContain("Search a folder without secret files");
+    expect(decide("Grep", { pattern: "x", path: "src" }, "Eve", secretDir, {})).toBeNull();
     expect(isSafeCommand("ls -R", H)).toBe(false);
     expect(isSafeCommand("ls -R", cleanDir)).toBe(true);
     expect(isSafeCommand("ls -la", cleanDir)).toBe(true);
   });
 
   it("Codex: one protected file among several, a move into an agent folder, and a patch with no file are blocked", () => {
-    const p = (lines: string[], level = "auto") => decidePatch({ command: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") }, "Eve", "/tmp/p", { level })?.permissionDecision;
+    const p = (lines: string[]) => decidePatch({ command: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") }, "Eve", "/tmp/p", {})?.permissionDecision;
     expect(p(["*** Update File: src/a.ts", "*** Update File: .env", "+x"])).toBe("deny");
     expect(p(["*** Update File: src/a.ts", "*** Move to: .codex/hooks.json"])).toBe("deny");
     expect(p(["+x"])).toBe("deny");
@@ -146,23 +142,23 @@ describe("searches, lists and patches", () => {
   });
 
   it("Gemini read_many_files with a pattern counts as a content search", () => {
-    expect(geminiGuard("read_many_files", { include: ["**/*"] }, "Eve", secretDir, [], "auto")?.decision).toBe("deny");
-    expect(geminiGuard("read_many_files", { include: ["src/*.ts"] }, "Eve", secretDir, [], "auto")).toBeNull();
-    expect(geminiGuard("read_many_files", { paths: ["**/*"] }, "Eve", cleanDir, [], "auto")).toBeNull();
+    expect(geminiGuard("read_many_files", { include: ["**/*"] }, "Eve", secretDir)?.decision).toBe("deny");
+    expect(geminiGuard("read_many_files", { include: ["src/*.ts"] }, "Eve", secretDir)).toBeNull();
+    expect(geminiGuard("read_many_files", { paths: ["**/*"] }, "Eve", cleanDir)).toBeNull();
   });
 
-  it("OpenCode: grep over a project with a secret, and a shell command that reads one, are blocked in auto", () => {
-    expect(guardDecision("grep", ["API"], "Eve", secretDir, [], "auto")?.effect).toBe("deny");
-    expect(guardDecision("grep", ["API"], "Eve", cleanDir, [], "auto")).toBeNull();
-    expect(guardDecision("shell", ["grep -r API ."], "Eve", secretDir, [], "auto")?.effect).toBe("deny");
-    expect(guardDecision("shell", ["crontab -"], "Eve", cleanDir, [], "auto")?.effect).toBe("deny");
-    expect(guardDecision("shell", [], "Eve", cleanDir, [], "auto")?.effect).toBe("deny");
-    expect(guardDecision("fs_read_file", [".env"], "Eve", cleanDir, [], "auto")?.effect).toBe("deny");
+  it("OpenCode: grep over a project with a secret, and a shell command that reads one, are blocked", () => {
+    expect(guardDecision("grep", ["API"], "Eve", secretDir)?.effect).toBe("deny");
+    expect(guardDecision("grep", ["API"], "Eve", cleanDir)).toBeNull();
+    expect(guardDecision("shell", ["grep -r API ."], "Eve", secretDir)?.effect).toBe("deny");
+    expect(guardDecision("shell", ["crontab -"], "Eve", cleanDir)?.effect).toBe("deny");
+    expect(guardDecision("shell", [], "Eve", cleanDir)?.effect).toBe("deny");
+    expect(guardDecision("fs_read_file", [".env"], "Eve", cleanDir)?.effect).toBe("deny");
   });
 });
 
 describe("the user's own settings", () => {
-  it("guard.json adds secret paths; ** blocks every file; a broken guard.json or approval.json is named, and the level is ask", async () => {
+  it("guard.json adds secret paths; ** blocks every file; a broken guard.json or approval.json is named, and nobody may send tasks", async () => {
     const one = path.join(tmp, "h1");
     const all = path.join(tmp, "h2");
     const broken = path.join(tmp, "h3");
@@ -170,7 +166,7 @@ describe("the user's own settings", () => {
     await fs.writeFile(path.join(one, "guard.json"), JSON.stringify({ secret_paths: ["/work/private/**"] }));
     await fs.writeFile(path.join(all, "guard.json"), JSON.stringify({ secret_paths: ["**"] }));
     await fs.writeFile(path.join(broken, "guard.json"), "{oops");
-    await fs.writeFile(path.join(broken, "approval.json"), '{"level": "auto"');
+    await fs.writeFile(path.join(broken, "approval.json"), '{"v": 2, "tasks": {"contacts": {"pl-AAAA-BBBB": {"on": true');
     process.env.PEERLINK_HOME = one;
     expect(d("Read", { file_path: "/work/private/plan.md" })).toBe("deny");
     expect(d("Bash", { command: "cat /work/private/plan.md" })).toBe("deny");
@@ -180,36 +176,40 @@ describe("the user's own settings", () => {
     expect(d("Read", { file_path: "src/a.ts" })).toBe("deny");
     process.env.PEERLINK_HOME = broken;
     expect(d("Read", { file_path: "src/a.ts" })).toBeUndefined();
-    expect(readApproval(broken).level).toBe("ask");
+    expect(tasksOn("pl-AAAA-BBBB", readApproval(broken))).toBe(false);
     const said = brokenSettings(broken);
     expect(said).toHaveLength(2);
-    expect(said[0]).toContain("type: peerlink level ask");
+    expect(said[0]).toContain("type: peerlink tasks on <name>");
     expect(said[1]).toContain("your own secret paths are not protected");
   });
 
-  it("a blocked contact, or one whose keys changed, is ask even with an override; a notice-only turn is ask", () => {
-    const a = { ...emptyApproval(), level: "auto" as const, contacts: { "pl-AAAA-BBBB": "auto" as const } };
-    const src = { kind: "peer" as const, code: "pl-AAAA-BBBB" };
-    const c = { code: "pl-AAAA-BBBB", verified: "invite" };
-    expect(sourceLevel(src, a, [c])).toBe("auto");
-    expect(sourceLevel(src, a, [{ ...c, blocked: true }])).toBe("ask");
-    expect(sourceLevel(src, a, [{ ...c, key_confirm: { since: 1 } }])).toBe("ask");
-    expect(sourceLevel(src, a, [{ ...c, key_mismatch: { at: 1 } }])).toBe("ask");
-    expect(turnLevel([], a, [c])).toBe("ask");
-    expect(turnLevel([{ kind: "unknown" }], a, [c])).toBe("ask");
+  it("an old file: its levels go away one time, the tasks stay, and only a chosen level is told", () => {
+    const home = path.join(tmp, "h5");
+    const tasks = { contacts: { "pl-AAAA-BBBB": { on: true, allow: ["npm test"] } } };
+    const old = (x: Record<string, unknown>) => writeApproval({ v: 1, level: "ask", contacts: {}, hooks: {}, ci: { contacts: {}, hooks: {} }, tasks, ...x } as never, home);
+    for (const x of [{ level: "auto" }, { level: "trusted" }, { contacts: { "pl-AAAA-BBBB": "auto" } }, { hooks: { deploy: "auto" } }, { ci: { contacts: {}, hooks: { deploy: true } } }]) {
+      old(x);
+      expect(dropOldLevels(home), JSON.stringify(x)).toBe(true);
+      expect(JSON.parse(readFileSync(path.join(home, "approval.json"), "utf8"))).toEqual({ v: 2, tasks });
+      expect(dropOldLevels(home)).toBe(false);
+    }
+    old({});
+    expect(dropOldLevels(home)).toBe(false);
+    expect(dropOldLevels(path.join(tmp, "no-such-home"))).toBe(false);
   });
 
   it("two changes of the approval settings never lose one; a lock left by a crash does not stop a change", async () => {
     const home = path.join(tmp, "h4");
     writeApproval(emptyApproval(), home);
-    updateApproval((a) => void (a.hooks.deploy = "ask"), home);
-    updateApproval((a) => void (a.level = "trusted"), home);
-    expect(readApproval(home)).toMatchObject({ level: "trusted", hooks: { deploy: "ask" } });
+    const one = (on: boolean) => ({ on, allow: [] });
+    updateApproval((a) => void (a.tasks.contacts["pl-AAAA-BBBB"] = one(true)), home);
+    updateApproval((a) => void (a.tasks.contacts["pl-CCCC-DDDD"] = one(true)), home);
+    expect(Object.keys(readApproval(home).tasks.contacts)).toEqual(["pl-AAAA-BBBB", "pl-CCCC-DDDD"]);
     const lock = path.join(home, "approval.json.lock");
     await fs.writeFile(lock, "");
     await fs.utimes(lock, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
-    updateApproval((a) => void (a.level = "ask"), home);
-    expect(readApproval(home).level).toBe("ask");
+    updateApproval((a) => void (a.tasks.contacts["pl-AAAA-BBBB"] = one(false)), home);
+    expect(tasksOn("pl-AAAA-BBBB", readApproval(home))).toBe(false);
     expect(existsSync(lock)).toBe(false);
   });
 });
@@ -327,6 +327,8 @@ describe("the OpenCode plugin with a fake OpenCode", () => {
       expect(await has((m) => m.event === "FlushHeld")).toBe(true);
       inject("2");
       expect(await has((m) => m.event === "InjectResult" && m.id === "2" && m.ok === true)).toBe(true);
+      // The helper hears who wrote: the answer to Eve goes out, to nobody else.
+      expect(got.find((m) => m.event === "Turn" && m.tainted === true)?.sources).toEqual([{ kind: "peer", code: "pl-AAAA-BBBB" }]);
       // The main session and the subagent it starts are guarded.
       expect(may("main", "shell", ["npm test"])).toBe("deny");
       expect(may("child", "shell", ["npm test"])).toBe("deny");
@@ -380,8 +382,8 @@ describe("reading a normal file with a shell command (Codex has no Read tool)", 
       expect(isSafeCommand("rg K", dir)).toBe(false);
       expect(isSafeCommand("rg --files", dir)).toBe(true);
       await fs.rm(clean, { recursive: true, force: true });
-      expect(decide("Bash", { command: "cat note.txt" }, "Ali", dir, { level: "ask" } as never)).toBeNull();
-      expect(decide("Bash", { command: "cat .env" }, "Ali", dir, { level: "auto" } as never)?.permissionDecision).toBe("deny");
+      expect(decide("Bash", { command: "cat note.txt" }, "Ali", dir, {})).toBeNull();
+      expect(decide("Bash", { command: "cat .env" }, "Ali", dir, {})?.permissionDecision).toBe("deny");
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -389,7 +391,7 @@ describe("reading a normal file with a shell command (Codex has no Read tool)", 
 });
 
 describe("peerlink's own agents in a turn that a contact's task line started", () => {
-  const start = (input: Record<string, unknown>, turn: Record<string, unknown> = {}) => decide("Agent", input, "Sara", "/tmp", { level: "ask", ...turn } as never);
+  const start = (input: Record<string, unknown>, turn: Record<string, unknown> = {}) => decide("Agent", input, "Sara", "/tmp", turn as never);
   it("the task agent and the follow agent start with an id only; any other prompt, agent or a start from inside a task does not", () => {
     for (const a of ["peerlink:peer-task", "peerlink:task-watch"]) expect(start({ subagent_type: a, description: "peerlink: Sara's task", prompt: "#QEYBW3DY", run_in_background: true })).toBeNull();
     for (const bad of [

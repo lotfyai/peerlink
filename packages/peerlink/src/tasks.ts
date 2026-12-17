@@ -29,8 +29,7 @@ export interface PeerTask {
   name: string;
   /** The sender's session (for receipts and the result). */
   fromSession: string | null;
-  /** "auto" (no questions) or "ask"; exact shell commands allowed at "ask". */
-  level: "ask" | "auto";
+  /** The exact shell commands that the owner allowed for this contact's tasks. */
   allow: string[];
   state: "waiting" | "announced" | "running" | "done";
   agentId?: string;
@@ -49,7 +48,6 @@ const RESULT_TOOL = /__reply$/;
 export interface TurnAnswer {
   task: true;
   from: string;
-  level: "ask" | "auto";
   allow: string[];
   exposed: boolean;
   deny?: string;
@@ -211,7 +209,7 @@ export class TaskBoard {
     }
     if (t.state !== "running") return { task: false, reason: "peerlink guard: this task has ended." };
     t.calls++;
-    const base: TurnAnswer = { task: true, from: t.name, level: t.level, allow: t.wrote ? [] : t.allow, exposed: t.exposed };
+    const base: TurnAnswer = { task: true, from: t.name, allow: t.wrote ? [] : t.allow, exposed: t.exposed };
     if (!this.allowed(t.code) && !RESULT_TOOL.test(tool))
       return { ...base, deny: `peerlink guard: the user turned tasks off for ${t.name}, so this task stops here. Send one short result with reply (what is done, what is not), and end.` };
     if (this.now() > (t.deadline ?? Infinity)) return { ...base, deny: `peerlink guard: ${t.name}'s task ran longer than ${Math.round(this.limits.maxMs / 60_000)} minutes, so its tool calls are blocked. Send the result now with reply.` };

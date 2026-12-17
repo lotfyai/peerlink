@@ -1,7 +1,7 @@
 // Peer tasks end to end with real helpers and a real local relay. Claude Code (Sara, monitor mode): a task
 // runs in its own peer-task subagent: the main thread gets a line with no text, cannot read the task, and
 // the subagent binds on its first read_held (as the guard asks the helper: TaskTurn), reads it once, sends
-// one result at the sender's level, and ends (SubagentStop). Codex: the main thread does the task itself,
+// one result, and ends (SubagentStop). Codex: the main thread does the task itself,
 // and its turn carries the task's rules.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, promises as fs, readdirSync } from "node:fs";
@@ -53,7 +53,7 @@ afterAll(async () => {
 });
 
 describe("peer tasks, Claude Code receiver (one background subagent per task)", () => {
-  it("line with no text; main thread cannot read it; the peer-task subagent binds, reads once, replies at the sender's level; receipts; queue", async () => {
+  it("line with no text; main thread cannot read it; the peer-task subagent binds, reads once, replies ; receipts; queue", async () => {
     const ali = await person("tf-ali", "Ali", "claude-code");
     const sara = await person("tf-sara", "Sara", "claude-code", { PEERLINK_DELIVERY: "monitor" });
     // Claude Code tells Sara's helper its process id (SessionStart): task markers are named by it.
@@ -88,7 +88,7 @@ describe("peer tasks, Claude Code receiver (one background subagent per task)", 
     // Another kind of subagent cannot take it; the peer-task subagent binds with read_held of the id.
     expect(await sara.p.signal({ event: "TaskTurn", agent_id: "agentOther1", agent_type: "general-purpose", tool: READ, tool_input: { id: `#${ref}` } })).toEqual({ task: false });
     const bound = await sara.p.signal({ event: "TaskTurn", agent_id: "agentTask01", agent_type: "peerlink:peer-task", tool: READ, tool_input: { id: `#${ref}` } });
-    expect(bound).toMatchObject({ task: true, from: "Ali", level: "ask", allow: [] });
+    expect(bound).toMatchObject({ task: true, from: "Ali", allow: [] });
     await until(() => states(ali.home, id), (s) => s.includes("started"));
     // The subagent reads its task once; the main thread's turn stays clean.
     const read = await sara.p.call("read_held", { id: `#${ref}` });
@@ -97,20 +97,15 @@ describe("peer tasks, Claude Code receiver (one background subagent per task)", 
     expect((await sara.p.signal({ event: "TurnState" })) as { tainted: boolean }).toMatchObject({ tainted: false });
     // Once: a second read gets nothing of it.
     expect((await sara.p.call("read_held", { id: `#${ref}` })).text).not.toContain("payment");
-    // The result: at "ask" it waits for Sara's yes (the task's level, not the main thread's).
+    // The result goes to Ali at once: the answer to the one who sent the task.
     const res = await sara.p.call("reply", { msg_id: id, text: "all 42 payment tests are green" });
-    expect(res.data.status).toBe("needs_confirmation");
+    expect(res.data.status, res.text).toBe("delivered");
     await sara.p.signal({ event: "SubagentStop", agent_id: "agentTask01", agent_type: "peerlink:peer-task" });
     expect(existsSync(marker)).toBe(false);
-    // Ali sees that the result waits for Sara's OK, not that the task is over.
-    await until(() => states(ali.home, id), (s) => s.at(-1) === "waiting_approval");
-    // Sara sees the subagent's end (its result guards the main turn), then types yes.
+    // The subagent's end guards Sara's main turn.
     const tn = (await sara.p.signal({ event: "UserPromptSubmit", agent_ids: ["agentTask01"], user_typed: false })) as { tainted: boolean; from: string };
     expect(tn).toMatchObject({ tainted: true, from: "Ali" });
     await sara.p.signal({ event: "Stop" });
-    await new Promise((res) => setTimeout(res, 5));
-    await sara.p.userSays();
-    expect(String((await cmd(sara.p, "yes")).data.say)).toMatch(/^Sent\./);
     const o = await until(async () => (await outgoing(ali.home)).find((x) => x.id === id), (x) => Boolean(x?.result));
     expect(o?.result?.preview).toBe("all 42 payment tests are green");
     expect(o?.timeline?.map((t) => t.state)).toContain("replied");

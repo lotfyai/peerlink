@@ -98,6 +98,11 @@ describe("monitor delivery", () => {
     // The whole text was on the screen: read_held has nothing more for it.
     const id = /\(#([0-9A-Z]{8})\)/.exec(line)![1]!;
     expect(await sara.call("read_held", { id })).toMatchObject({ data: { messages: [] } });
+    // The line starts the turn (the hook knows only names and the short id): the answer to Ali goes by itself.
+    await sara.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, from: "Ali", sources: [{ kind: "unknown" }], msg_ids: [id] });
+    const back = await sara.call("reply", { msg_id: id, text: "ok, at 5" });
+    expect(back.data.status, back.text).toBe("delivered");
+    await ali.waitEvent((e) => e.content === "ok, at 5");
     mon.close();
   }, 60_000);
 

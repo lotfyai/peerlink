@@ -78,7 +78,7 @@ async function project(name: string): Promise<Endpoint> {
 
 async function contact(name: string, extra: Record<string, unknown> = {}): Promise<Identity> {
   const id = await newIdentity(name);
-  await updateContacts((l) => void l.push({ name, code: id.code, relay: RELAY, ...id.publicKeysB64, added_at: 1, verified: "invite", first_sent_at: 1, ...extra } as never));
+  await updateContacts((l) => void l.push({ name, code: id.code, relay: RELAY, ...id.publicKeysB64, added_at: 1, verified: "invite", ...extra } as never));
   return id;
 }
 
@@ -407,18 +407,6 @@ describe("accepting a link", () => {
     delete answers.cancel_invite;
   });
 
-  it("before my first message: who used my link, and when", async () => {
-    const a = appFor((await project("one")).id);
-    await a.createInvite();
-    const { run, omar } = await accepted(a, Date.now() - 5 * 60_000);
-    await run();
-    await updateState((s) => addReachable(s, omar.code, "e".repeat(20), "web"));
-    const ask = async () => String((await a.sendMessage(omar.code, "Omar", "hello")).say);
-    expect(await ask()).toBe("This is your first message to Omar, so it waits for your OK:\n> hello\n\nOmar used your invite link 5 minutes ago. Is this the person you sent it to? If not, type no, then: peerlink remove omar\n\nSend it? (yes or no)");
-    await updateContacts((l) => void (l[0]!.used_my_link = undefined));
-    expect(await ask()).toBe("This is your first message to Omar, so it waits for your OK:\n> hello\n\nSend it? (yes or no)");
-  });
-
   it("made-up files in a message for a session that is not shared: one request to the server, not hundreds", async () => {
     const e = await project("one");
     await updateEndpoint(e.id, (x) => void (x.unshared = { "pl-AAAA-AAAA": 1 }));
@@ -428,12 +416,6 @@ describe("accepting a link", () => {
     const sent = ops.filter(([op]) => op === "file_reject");
     expect(sent).toHaveLength(1);
     expect((sent[0]![1].ids as string[]).length).toBe(25);
-  });
-
-  it("a contact saved by code only is always at level ask", async () => {
-    const { sourceLevel } = await import("../../../plugin/hooks/approval.mjs");
-    const level = (general: string, verified: string) => sourceLevel({ kind: "peer", code: "pl-AAAA-AAAA" }, { level: general, contacts: {}, hooks: {} } as never, [{ code: "pl-AAAA-AAAA", verified }] as never);
-    expect([level("auto", "unverified"), level("trusted", "unverified"), level("auto", "invite"), level("trusted", "invite"), level("ask", "invite")]).toEqual(["ask", "ask", "auto", "auto", "ask"]);
   });
 
   it("accepted after the end: not connected, and the sentence reaches the person whole", async () => {
@@ -683,8 +665,8 @@ describe("status and notices", () => {
 
 describe("shared files", () => {
   it("many writers at the same time lose nothing", async () => {
-    await Promise.all(Array.from({ length: 20 }, (_, i) => updateState((s) => void (s.files_ok = [...(s.files_ok ?? []), String(i)]))));
-    expect((await loadState()).files_ok).toHaveLength(20);
+    await Promise.all(Array.from({ length: 20 }, (_, i) => updateState((s) => void (s.shown = [...(s.shown ?? []), { id: String(i) } as never]))));
+    expect((await loadState()).shown).toHaveLength(20);
   });
 
   it("a damaged file is named, with what to do, and stays as it is", async () => {

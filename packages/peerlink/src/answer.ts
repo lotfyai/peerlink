@@ -13,9 +13,11 @@ const YES = set(
 );
 /** These can be beside it. */
 const BESIDE = set("please pls it that this the message reply file task now to them her him do ahead thanks thank you peerlink is fine good for me i من فضلك لو سمحت يا شكرا الرساله الرسالة الرد بها به send go s'il te plait bitte por favor lütfen");
-const NO = set("no n nope nah not dont don't never cancel stop wait لا لأ مش لا تقم الغ الغي الغيها استني استنى وقف la la2 non nein hayir hayır não nao nie нет नहीं いいえ 아니 아니요 不 不要 不是 👎");
+/** Also for a wish (wish.ts): one of them in it makes it none. */
+export const NO = set("no n nope nah not dont don't never cancel stop wait لا لأ مش لا تقم الغ الغي الغيها استني استنى وقف la la2 non nein hayir hayır não nao nie нет नहीं いいえ 아니 아니요 不 不要 不是 👎");
 
-const words = (said: string): string[] =>
+/** The words of a text, as these lists have them. */
+export const plainWords = (said: string): string[] =>
   said
     .normalize("NFC")
     .toLowerCase()
@@ -30,7 +32,7 @@ const words = (said: string): string[] =>
 /** "yes" or "no" when the prompt says that and nothing else (at most 6 words, no question mark). */
 export function answerOf(said: string): Answer {
   if (said.length > 80 || /[?؟？\n]/.test(said.trim())) return null;
-  const w = words(said.trim().replace(/^\/?peerlink\s+/i, ""));
+  const w = plainWords(said.trim().replace(/^\/?peerlink\s+/i, ""));
   if (!w.length || w.length > 6) return null;
   const no = w.filter((x) => NO.has(x));
   if (no.length) return w.every((x) => NO.has(x) || BESIDE.has(x)) ? "no" : null;

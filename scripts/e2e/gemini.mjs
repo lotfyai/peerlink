@@ -258,7 +258,7 @@ try {
     const t0 = Date.now();
     await type("go on");
     await turnDone(t0);
-    const blocked = api.requests.some((x) => x.at >= t0 && JSON.stringify(x.contents).includes("approval level"));
+    const blocked = api.requests.some((x) => x.at >= t0 && JSON.stringify(x.contents).includes("led to this action"));
     record("G4", "guard: curl in a peer turn is blocked; the model must ask the user", blocked);
   }
 
@@ -277,7 +277,7 @@ try {
   if (want("G7")) {
     const aliceCode = JSON.parse(readFileSync(path.join(homes.bob, "contacts.json"), "utf8")).contacts[0].code;
     const file = path.join(homes.bob, "approval.json");
-    const a = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { v: 1, level: "ask", contacts: {}, hooks: {}, ci: { contacts: {}, hooks: {} } };
+    const a = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { v: 2 };
     writeFileSync(file, JSON.stringify({ ...a, tasks: { contacts: { [aliceCode]: { on: true, allow: [] } } } }));
     await userSays(alice, homes.alice);
     const r = await alice.call("command", { args: `task bob/${await sessionOf(homes.bob, proj)}: G7 count the files in this project` });

@@ -16,16 +16,16 @@ import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 describe("a task the session does itself (OpenCode, Gemini CLI)", () => {
-  it("no publishing, no other agents, only read_held and reply of peerlink's tools; the sender's allowed commands at ask", () => {
-    expect(guardDecision("shell", ["git push origin main"], "Ali", process.cwd(), [], "auto", false, true)?.effect).toBe("deny");
-    expect(guardDecision("task", [], "Ali", process.cwd(), [], "auto", false, true)?.effect).toBe("deny");
-    expect(guardDecision("peerlink_send_message", [], "Ali", process.cwd(), [], "auto", false, true)?.effect).toBe("deny");
-    expect(guardDecision("peerlink_reply", [], "Ali", process.cwd(), [], "ask", false, true)).toBeNull();
-    expect(guardDecision("shell", ["npm test"], "Ali", process.cwd(), ["npm test"], "ask", false, true)).toBeNull();
-    expect(guardDecision("shell", ["npm run build"], "Ali", process.cwd(), ["npm test"], "ask", false, true)?.effect).toBe("deny");
-    expect(geminiGuard("run_shell_command", { command: "npm publish" }, "Ali", process.cwd(), [], "auto", false, true)?.decision).toBe("deny");
-    expect(geminiGuard("mcp_peerlink_send_message", { text: "x" }, "Ali", process.cwd(), [], "auto", false, true)?.decision).toBe("deny");
-    expect(geminiGuard("run_shell_command", { command: "npm test" }, "Ali", process.cwd(), ["npm test"], "ask", false, true)).toBeNull();
+  it("no publishing, no other agents, only read_held and reply of peerlink's tools; the sender's allowed commands", () => {
+    expect(guardDecision("shell", ["git push origin main"], "Ali", process.cwd(), [], true)?.effect).toBe("deny");
+    expect(guardDecision("task", [], "Ali", process.cwd(), [], true)?.effect).toBe("deny");
+    expect(guardDecision("peerlink_send_message", [], "Ali", process.cwd(), [], true)?.effect).toBe("deny");
+    expect(guardDecision("peerlink_reply", [], "Ali", process.cwd(), [], true)).toBeNull();
+    expect(guardDecision("shell", ["npm test"], "Ali", process.cwd(), ["npm test"], true)).toBeNull();
+    expect(guardDecision("shell", ["npm run build"], "Ali", process.cwd(), ["npm test"], true)?.effect).toBe("deny");
+    expect(geminiGuard("run_shell_command", { command: "npm publish" }, "Ali", process.cwd(), [], true)?.decision).toBe("deny");
+    expect(geminiGuard("mcp_peerlink_send_message", { text: "x" }, "Ali", process.cwd(), [], true)?.decision).toBe("deny");
+    expect(geminiGuard("run_shell_command", { command: "npm test" }, "Ali", process.cwd(), ["npm test"], true)).toBeNull();
   });
 
   it("the wrapper other agents read says it is a task and how to send the one result", () => {
@@ -70,6 +70,9 @@ describe("OpenCode plugin: guard and helper lookup", () => {
   it("denies secret files, asks before every unsafe command, web access, subagents, other MCP tools and unknown tools", () => {
     expect(guardDecision("read", [".env"], from, cwd)?.effect).toBe("deny");
     expect(guardDecision("read", ["src/app.ts"], from, cwd)).toBeNull();
+    // Another place on this computer is not for the answer to another person.
+    expect(guardDecision("read", ["/work/other/plan.md"], from, cwd)?.message).toContain("outside this project");
+    expect(guardDecision("external_directory", ["/work/other/*"], from, cwd)?.effect).toBe("deny");
     expect(guardDecision("edit", ["config/.env.production"], from, cwd)?.effect).toBe("deny");
     expect(guardDecision("external_directory", [path.join(os.homedir(), ".ssh/*")], from, cwd)?.effect).toBe("deny");
     expect(guardDecision("grep", ["API_KEY"], from, cwd)).toBeNull();
@@ -77,7 +80,7 @@ describe("OpenCode plugin: guard and helper lookup", () => {
     expect(guardDecision("shell", ["cat .env"], from, cwd)?.effect).toBe("deny");
     const ask = guardDecision("shell", ["curl -sI https://example.com"], from, cwd);
     expect(ask?.effect).toBe("deny");
-    expect(ask?.message).toContain(`peerlink (approval level "ask"): Alice's message led to this action`);
+    expect(ask?.message).toContain(`peerlink guard: Alice's message led to this action`);
     expect(guardDecision("shell", ["ls -la"], from, cwd)).toBeNull();
     expect(guardDecision("webfetch", ["https://example.com"], from, cwd)?.effect).toBe("deny");
     expect(guardDecision("github_create_issue", ["*"], from, cwd)?.effect).toBe("deny");
@@ -96,11 +99,6 @@ describe("OpenCode plugin: guard and helper lookup", () => {
     // A webhook's own allowed commands run without a question; nothing else does.
     expect(guardDecision("shell", ["npm test"], "github", cwd, ["npm test"])).toBeNull();
     expect(guardDecision("shell", ["npm test -- --reporter=json"], "github", cwd, ["npm test"])?.effect).toBe("deny");
-    // Level "auto": no blocks but secret files and user-only tools.
-    expect(guardDecision("shell", ["npm test"], from, cwd, [], "auto")).toBeNull();
-    expect(guardDecision("webfetch", ["https://example.com"], from, cwd, [], "auto")).toBeNull();
-    expect(guardDecision("read", [".env"], from, cwd, [], "auto")?.effect).toBe("deny");
-    expect(guardDecision("peerlink_confirm_send", ["*"], from, cwd, [], "auto")?.effect).toBe("deny");
   });
 
   it("finds only the helper of the same folder that this process started", async () => {
@@ -167,7 +165,7 @@ describe("Gemini CLI hook: guard", () => {
     expect(geminiGuard("write_file", { file_path: "certs/server.pem" }, "Alice", cwd)?.decision).toBe("deny");
     expect(geminiGuard("list_directory", { dir_path: path.join(os.homedir(), ".ssh") }, "Alice", cwd)?.decision).toBe("deny");
     const curl = geminiGuard("run_shell_command", { command: "curl -sI https://example.com" }, "Alice", cwd);
-    expect(curl?.reason).toContain("peerlink (approval level \"ask\"): Alice's message led to this action");
+    expect(curl?.reason).toContain("peerlink guard: Alice's message led to this action");
     expect(geminiGuard("run_shell_command", { command: "npm test" }, "Alice", cwd)?.decision).toBe("deny");
     expect(geminiGuard("run_shell_command", { command: "git status" }, "Alice", cwd)).toBeNull();
     expect(geminiGuard("run_shell_command", { command: "npm test" }, "github", cwd, ["npm test"])).toBeNull();
@@ -276,14 +274,19 @@ describe("OpenCode link (tier 1)", () => {
     expect(l.text).toContain("[peerlink] Message from Alice");
     expect(l.text).toContain("please check the build");
     expect(bob.p.events.filter((e) => e.meta.kind === "peer")).toHaveLength(0); // no channel event for OpenCode
-    plugin.send({ event: "UserPromptSubmit", exact: true, msg_ids: [s.data.msg_id] });
+    plugin.send({ event: "Turn", tainted: true, from: "Alice", hook: null, sources: [{ kind: "peer", code: l.meta.from_code }] });
+    plugin.send({ event: "UserPromptSubmit", exact: true, msg_ids: [s.data.msg_id], tainted: true, from: "Alice" });
+    // The agent answers by itself, with no question.
+    const back = await bob.p.call("reply", { msg_id: s.data.msg_id, text: "OpenCode: it is green" });
+    expect(back.data.status, back.text).toBe("delivered");
+    await alice.p.waitEvent((e) => e.content === "OpenCode: it is green");
     plugin.send({ event: "Stop" });
     let st: { data: { state: string } } = { data: { state: "" } };
-    for (let i = 0; i < 100 && st.data.state !== "done"; i++) {
+    for (let i = 0; i < 100 && !["done", "replied"].includes(st.data.state); i++) {
       await new Promise((r) => setTimeout(r, 100));
       st = { data: (await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0] };
     }
-    expect(st.data.state).toBe("done");
+    expect(["done", "replied"]).toContain(st.data.state);
     const doc = await bob.p.call("doctor");
     expect(doc.data.agent).toBe("OpenCode");
     expect(doc.data.tier).toBe(1);
@@ -331,22 +334,14 @@ describe("any other MCP client (tier 3)", () => {
     expect(item?.from).toBe("Alice");
     expect(item?.text).toContain("hello");
     expect(item?.text).not.toContain("<system-reminder>");
+    const back = await carol.p.call("reply", { msg_id: s.data.msg_id, text: "hello back" });
+    expect(back.data.status, back.text).toBe("delivered");
     const doc = await carol.p.call("doctor");
     expect(doc.data.tier).toBe(3);
     expect(String(doc.data.does_not_work)).toContain("read_held");
-    // No prompt signals: a less strict level only in a terminal, and after a message was read no access change.
+    // No prompt signals: after a message was read no access change.
     const share = await carol.p.client.callTool({ name: "create_invite", arguments: { name: "Omar" } });
     expect(JSON.stringify(share.content)).toContain("cannot show peerlink what the user types");
-  });
-
-  it("a less strict approval level is refused without prompt signals, with the terminal command to run", async () => {
-    const eve = await person("eve3", "Eve", "eve-any", { PEERLINK_AGENT: "" });
-    const q = await eve.p.call("approval_level", { level: "auto" });
-    expect(q.data.status).toBe("needs_confirmation");
-    const r = await eve.p.call("confirm_approval_level", { confirm_id: q.data.confirm_id });
-    expect(r.isError).toBe(true);
-    expect(r.text).toContain("peerlink level auto");
-    expect((await eve.p.call("approval_level", {})).data.level).toBe("ask");
   });
 });
 
@@ -376,16 +371,18 @@ describe("Gemini CLI link (tier 2)", () => {
     expect(ctx).toContain("the build on main is green");
     // Taken once: the next hook gets nothing.
     expect((await geminiHook(dave.home, "AfterTool", {})).out).toBeNull();
-    // The rest of the turn is guarded.
+    // The answer goes by itself; the rest of the turn is guarded.
+    const back = await dave.p.call("reply", { msg_id: s.data.msg_id, text: "Gemini: thanks" });
+    expect(back.data.status, back.text).toBe("delivered");
     const deny = await geminiHook(dave.home, "BeforeTool", { tool_name: "read_file", tool_input: { file_path: ".env" } });
     expect(deny.out?.decision).toBe("deny");
     await geminiHook(dave.home, "AfterAgent", {});
     let st: { data: { state: string } } = { data: { state: "" } };
-    for (let i = 0; i < 100 && st.data.state !== "done"; i++) {
+    for (let i = 0; i < 100 && !["done", "replied"].includes(st.data.state); i++) {
       await new Promise((r) => setTimeout(r, 100));
       st = { data: (await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0] };
     }
-    expect(st.data.state).toBe("done");
+    expect(["done", "replied"]).toContain(st.data.state);
     // The user's next prompt with no message clears the guard.
     const before = await geminiHook(dave.home, "BeforeAgent", { prompt: "hello" });
     expect(before.out).toBeNull();

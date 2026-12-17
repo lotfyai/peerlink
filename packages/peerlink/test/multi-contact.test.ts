@@ -44,13 +44,14 @@ afterAll(async () => {
 });
 
 describe("several contacts from one session", () => {
-  it("one message to two contacts: full list and a yes first; both reply at the same moment; each reply is labeled with its sender", async () => {
-    const r = await me.p.call("send_message", { contact_ids: [sara.code, dan.code], user_words: "Sara and Dan", text: "standup in 5?" });
+  it("one message to two contacts: at once when the words name exactly them, else the full list first; both reply at the same moment; each reply is labeled with its sender", async () => {
+    const r = await me.p.call("send_message", { contact_ids: [sara.code, dan.code], user_words: "the team", text: "standup in 4?" });
     expect(r.data.status).toBe("needs_confirmation");
     expect(r.data.to).toEqual([`Sara (${sara.code})`, `Dan (${dan.code})`]);
     expect((await me.p.call("confirm_send", { confirm_id: r.data.confirm_id })).isError).toBe(true); // no yes yet
     await me.p.userSays();
-    const sent = await me.p.call("confirm_send", { confirm_id: r.data.confirm_id });
+    expect((await me.p.call("confirm_send", { confirm_id: r.data.confirm_id })).data).toMatchObject({ sent_to: 2, of: 2 });
+    const sent = await me.p.call("send_message", { contact_ids: [sara.code, dan.code], user_words: "Sara and Dan", text: "standup in 5?" });
     expect(sent.data).toMatchObject({ sent_to: 2, of: 2 });
     const [toSara, toDan] = sent.data.results as Array<{ status: string; to: string; msg_id: string }>;
     expect(toSara).toMatchObject({ status: "delivered", to: `Sara (${sara.code})` });

@@ -7,7 +7,6 @@ import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { askLine, wrap, bold, cmd, confirm, dim, green, header, interactive, line, red, step, stepTitle } from "./ui.ts";
 import { askMissing, withNumbers } from "./pick.ts";
-import { LEVELS, updateApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import { peerName } from "./app.ts";
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
 import { SessionApp } from "./session-app.ts";
@@ -30,7 +29,6 @@ const OPTION_EXAMPLE: Record<string, string> = {
   "--relay": "--relay https://<server>",
   "--username": "--username sara",
   "--name": "--name Sara",
-  "--level": "--level ask",
 };
 
 /**
@@ -94,7 +92,7 @@ function failScreen(compact: ReturnType<typeof step> | undefined, text: string):
 }
 
 export async function runSetup(typed: string[]): Promise<void> {
-  const args = options("setup", typed, ["--agent", "--relay", "--username", "--name", "--level"], ["--no-anywhere", "--yes", "-y"]);
+  const args = options("setup", typed, ["--agent", "--relay", "--username", "--name"], ["--no-anywhere", "--yes", "-y"]);
   if (!args) return;
   const tty = interactive();
   const name = flag(args, "name") === undefined ? undefined : peerName(flag(args, "name"), "");
@@ -109,21 +107,6 @@ export async function runSetup(typed: string[]): Promise<void> {
     process.stdout.write(`${wrong.problem}${wrong.like ? ` Use: --username ${wrong.like}.` : ""} Nothing was changed.\n`);
     process.exitCode = 1;
     return;
-  }
-  const lvl = flag(args, "level");
-  if (lvl !== undefined) {
-    if (!LEVELS.includes(lvl as Level)) {
-      process.stdout.write(`--level must be one of: ${LEVELS.join(", ")}\n`);
-      process.exitCode = 1;
-      return;
-    }
-    // As for "peerlink level": an agent's shell must not lower what peerlink asks before it acts.
-    if (lvl !== "ask" && !process.stdin.isTTY) {
-      process.stdout.write(`--level ${lvl} changes what your agent may do without asking you, so a person must type it in a terminal. Nothing was changed.\n`);
-      process.exitCode = 2;
-      return;
-    }
-    updateApproval((a) => void (a.level = lvl as Level));
   }
   let agents = agentsFlag(args);
   if (agents === false) return;

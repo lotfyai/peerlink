@@ -99,7 +99,6 @@ describe("no guessing", () => {
     await me.p.signal({ event: "Stop" });
     const first = await typed("message sara: typed to sara");
     expect(first.handled).toBe(true);
-    if (/Send it\?/.test(first.say)) await typed("yes");
     await sara.p.waitEvent((e) => e.content === "typed to sara");
     await quiet(400);
     expect(sarah.p.events.filter((e) => e.content.includes("typed to"))).toHaveLength(0);
@@ -123,35 +122,19 @@ describe("no guessing", () => {
   });
 });
 
-describe("confirm before sending (three cases only)", () => {
-  it("first message, code blocks, file contents and long text wait for the user's yes; other messages go at once", async () => {
+describe("the person's own message goes at once", () => {
+  it("the first message ever, code, file contents and long text: no question", async () => {
     const dan = await person("dan", "Dan", "dan-app");
     await connect(me, dan, "Dan");
-    // First message ever to Dan.
-    const first = await me.p.call("send_message", { contact_id: dan.code, user_words: "Dan", text: "hello Dan\nsecond line\nthird line\nfourth line" });
-    expect(first.data).toMatchObject({ status: "needs_confirmation", to: `Dan (${dan.code})`, reasons: ["it is the first message to this contact"] });
-    expect(first.data.preview).toBe("hello Dan\nsecond line\nthird line\n…");
-    expect(first.data.say).toBe("This is your first message to Dan, so it waits for your OK:\n> hello Dan\n> second line\n> third line\n> …\n\nDan used your invite link just now. Is this the person you sent it to? If not, type no, then: peerlink remove dan\n\nSend it? (yes or no)");
-    const early = await me.p.call("confirm_send", { confirm_id: first.data.confirm_id });
-    expect(early.isError).toBe(true);
-    expect(early.text).toContain("The user has not said yes to this.");
-    await me.p.userSays();
-    expect((await me.p.call("confirm_send", { confirm_id: first.data.confirm_id })).data.status).toBe("delivered");
-    // Used once.
-    expect((await me.p.call("confirm_send", { confirm_id: first.data.confirm_id })).isError).toBe(true);
-    // A normal second message goes at once.
-    const plain = await me.p.call("send_message", { contact_id: dan.code, user_words: "Dan", text: "the build is green" });
-    expect(plain.data).toMatchObject({ status: "delivered", to: `Dan (${dan.code})` });
-    // Code block, file contents, long text.
-    for (const [text, reason] of [
-      ["here:\n```\nnpm test\n```", "it contains a code block"],
-      ["diff --git a/x b/x\n--- a/x\n+++ b/x", "it contains file contents"],
-      ["x".repeat(2001), "it is long: 2 KB, 1 line"],
-    ] as const) {
+    for (const text of ["hello Dan\nsecond line", "here:\n```\nnpm test\n```", "diff --git a/x b/x\n--- a/x\n+++ b/x", "x".repeat(2001)]) {
       const r = await me.p.call("send_message", { contact_id: dan.code, user_words: "dan", text });
-      expect(r.data.status).toBe("needs_confirmation");
-      expect(r.data.reasons).toContain(reason);
+      expect(r.data, r.text).toMatchObject({ status: "delivered", to: `Dan (${dan.code})` });
+      await dan.p.waitEvent((e) => e.content === text);
     }
+    // A secret never goes, and there is nothing to say yes to.
+    const secret = await me.p.call("send_message", { contact_id: dan.code, user_words: "dan", text: `the key is AKIA${"IOSFODNN7EXAMPL2"}` });
+    expect(secret.isError).toBe(true);
+    expect(secret.text).toContain("looks like it contains a secret");
   });
 });
 

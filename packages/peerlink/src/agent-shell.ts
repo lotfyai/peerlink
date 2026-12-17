@@ -1,0 +1,103 @@
+// A peerlink command in a coding agent's shell: the agent's own shell tool, or a line that a person starts with "!".
+// The helper of that session runs it there, with the same rules as the peerlink tool: it knows the session, the turn,
+// and what the person typed. The shell itself proves nothing, so a question still needs the person's yes.
+import { randomBytes } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { codexFit, pidSpace, processInfo } from "../../../plugin/hooks/lib.mjs";
+import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
+import { askHelper, runDir, type Registry } from "./bridge.ts";
+
+export type ShellAgent = "claude" | "codex" | "opencode" | "gemini";
+
+const SHELL = /^-?(?:\S*\/)?(?:ba|z|da|k|fi)?sh(\s|$)/;
+const AGENTS: Array<[ShellAgent, RegExp]> = [
+  ["claude", /(^|\/)claude(\s|$)|\/claude\/versions\/|[\/@]claude-code[\/@]|@anthropic-ai\//],
+  ["codex", /(^|\/)codex(\.js)?(\s|$)/],
+  ["opencode", /(^|\/)opencode(\s|$)|opencode-ai\//],
+  ["gemini", /(^|\/)gemini(\.js)?(\s|$)|@google\/gemini-cli\//],
+];
+
+/** The agent whose shell runs this process (the nearest one above it); null: a person's own terminal, or a script. */
+export function agentAbove(info: (pid: number) => { ppid: number; args: string } = processInfo, from = process.ppid): { agent: ShellAgent; pid: number } | null {
+  if (process.env.VITEST && info === processInfo) {
+    // The tests can run inside an agent themselves: there only what a test says counts.
+    const t = /^(claude|codex|opencode|gemini):(\d+)$/.exec(process.env.PEERLINK_TEST_SHELL ?? "");
+    return t ? { agent: t[1] as ShellAgent, pid: Number(t[2]) } : null;
+  }
+  try {
+    for (let i = 0, at = from; i < 16 && at > 1; i++) {
+      const p = info(at);
+      const hit = SHELL.test(p.args) ? undefined : AGENTS.find(([, re]) => re.test(p.args));
+      if (hit) return { agent: hit[0], pid: WINDOWS && hit[0] === "codex" ? CODEX_ON_WINDOWS : at };
+      at = p.ppid;
+    }
+  } catch {
+    /* the process is gone, or nothing lists the processes */
+  }
+  return null;
+}
+
+const runs = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/** The helper of the session that this shell belongs to. "several": two Codex windows fit, and peerlink never guesses. */
+export async function helperAbove(a: { agent: ShellAgent; pid: number }, cwd = process.cwd()): Promise<Registry | "several" | null> {
+  const mine: Registry[] = [];
+  for (const f of await fs.readdir(runDir()).catch(() => [] as string[])) {
+    if (!/^h-\d+\.json$/.test(f)) continue;
+    const r = await fs.readFile(path.join(runDir(), f), "utf8").then((t) => JSON.parse(t) as Registry, () => null);
+    if (!r || !Array.isArray(r.ancestors) || !r.ancestors.includes(a.pid) || (r.space !== undefined && r.space !== pidSpace()) || !runs(r.pid)) continue;
+    // An agent that was started inside this one has a helper with both among its parents.
+    if (r.agent_pid !== undefined && r.agent_pid !== a.pid) continue;
+    mine.push(r);
+  }
+  if (!mine.length) return null;
+  if (a.agent !== "codex") {
+    const near = Math.min(...mine.map((r) => r.ancestors.indexOf(a.pid)));
+    return mine.filter((r) => r.ancestors.indexOf(a.pid) === near).sort((x, y) => (y.started_at ?? 0) - (x.started_at ?? 0))[0]!;
+  }
+  // All Codex windows share one process: the conversation and the folder tell them apart.
+  const thread = /^[A-Za-z0-9_-]{1,100}$/.test(process.env.CODEX_THREAD_ID ?? "") ? process.env.CODEX_THREAD_ID! : null;
+  const fit = (r: Registry): number => (thread ? codexFit(r, thread, cwd) : codexFit({ cwd: r.cwd }, null, cwd));
+  const best = Math.max(...mine.map(fit));
+  const hits = best > 0 ? mine.filter((r) => fit(r) === best) : [];
+  if (!hits.length) return null;
+  return new Set(hits.map((r) => r.session)).size > 1 || (best < 3 && hits.length > 1) ? "several" : hits[0]!;
+}
+
+const NAMES: Record<ShellAgent, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", gemini: "Gemini CLI" };
+
+/**
+ * Run `words` (after the word peerlink) in the session around this shell. null: no agent is around it, or a command that
+ * only reads runs as in any terminal (`reads`). ok: it was done, or asks the person.
+ */
+export async function runInSession(words: string, reads: boolean): Promise<{ say: string; ok: boolean } | null> {
+  const a = agentAbove();
+  if (!a) return null;
+  const here = `peerlink ${words.split("\n")[0]!.slice(0, 120)}`;
+  const h = await helperAbove(a);
+  if (h === "several") return { ok: false, say: `Nothing was done: more than one Codex window is open in this folder, and peerlink cannot see which one ran this.\nIn the chat box of the window that you mean, type: ${here}` };
+  if (!h) {
+    if (reads) return null;
+    if (a.agent === "opencode" || a.agent === "gemini") return { ok: false, say: `Nothing was done: peerlink is not on in this ${NAMES[a.agent]} session.\nIn a terminal, in this project folder, run: peerlink ${a.agent}` };
+    const { turnOnHere } = await import("./anywhere.ts");
+    return { ok: false, say: `Nothing was done yet. ${await turnOnHere(words, a.agent === "codex")}` };
+  }
+  let msg: Record<string, unknown> = { event: "ShellCommand", args: words };
+  if (Buffer.byteLength(words, "utf8") > 256 * 1024) {
+    const name = `in-${randomBytes(16).toString("hex")}.txt`;
+    await fs.writeFile(path.join(runDir(), name), words, { mode: 0o600, flag: "wx" });
+    msg = { event: "ShellCommand", args_file: name };
+  }
+  const r = await askHelper(h.sock, msg, 100_000);
+  if (typeof r?.say === "string") return { say: r.say, ok: r.ok === true };
+  // Codex can keep its shell away from everything outside the project.
+  return { ok: false, say: `peerlink in this session did not answer this shell, so it is not sure that anything was done.\nIn the chat box, type: ${/^(?:message|reply|task|send|file)\b/i.test(words) ? "peerlink status" : here}` };
+}

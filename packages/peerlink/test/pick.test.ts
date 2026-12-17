@@ -64,8 +64,7 @@ describe("a numbered list instead of names", () => {
     expect(await type(app, n)).toBe(`Write your text after the number: peerlink ${n}: <text>\nIt goes to sara/web.`);
     expect(await type(app, "7: hello")).toBe("The list has 2 rows, so nothing was done. Type a number from 1 to 2.");
     const first = await type(app, `${n}: line one\nline two`);
-    expect(first).toContain("Send it? (yes or no)");
-    await type(app, "yes");
+    expect(first).toMatch(/^Sent\./);
     const e = await web.waitEvent((x) => x.content.includes("line two"));
     expect(e.content).toBe("line one\nline two");
     expect(payments.events.filter((x) => x.meta.kind === "peer")).toEqual([]);

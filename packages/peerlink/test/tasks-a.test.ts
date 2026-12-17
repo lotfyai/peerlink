@@ -383,11 +383,10 @@ describe("tasks between two people, through the relay", () => {
     expect(String((await cmd(ali, "status")).data.say)).toMatch(/Task to sara\/payments/);
   }, 30_000);
 
-  it("a task over 64 KB: one file, after one question that says it goes as a task", async () => {
+  it("a task over 64 KB: one file, at once, and the answer says that it went as a task", async () => {
     const r = await fast(ali, `task sara/payments: ${wrap(lines(1028))}`);
     expect(r.handled).toBe(true);
-    expect(r.say).toMatch(/^This text is 80 KB, 1,028 lines, more than one message can carry \(64 KB\)\. Send it to Sara as one file, long-message-[a-z0-9]{6}\.txt, as a task\?/);
-    await fast(ali, "no");
+    expect(r.say).toMatch(/^Task sent\. Sara's session got your text as one task with the file long-message-[a-z0-9]{6}\.txt \(80 KB\)/);
   }, 30_000);
 
   it("disallow <name> to run: and tasks off <name> write approval.json back", async () => {

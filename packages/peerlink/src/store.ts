@@ -21,12 +21,6 @@ export interface Contact {
   key_changed_at?: number;
   /** The keys changed (signed rotation or relay mismatch): every send is blocked until the user confirms the new safety number. */
   key_confirm?: { since: number; kind: "rotated" | "relay_mismatch" };
-  /** This person used an invite link of mine (time). The question before my first message says it: a link can reach the wrong person. */
-  used_my_link?: number;
-  /** Time of the first message sent to this contact (the first one needs the user's yes). */
-  first_sent_at?: number;
-  /** When the first file to this contact was sent (the first one waits for the user's OK). */
-  first_file_at?: number;
 }
 
 interface ContactsFile {
@@ -192,8 +186,6 @@ export interface StateFile {
   files_off?: { contacts: string[]; sessions: string[] };
   /** Files this person sent (newest last, max 500): written before the message goes, so an early answer finds them. */
   files_sent?: Array<{ id: string; msg_id: string; name: string; size: number; to: string; to_name: string; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string; at: number }>;
-  /** "<contact code>|<session>": the receiver allowed the first file from that contact in that session. */
-  files_ok?: string[];
   /** Invites this identity created: token hash -> the saved contact it is for (new keys; else null), the link secret, and the
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
   invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean; /** Taken back by its owner: whoever uses it is not connected. */ cancelled?: boolean; /** A helper connects the person now (time). */ claimed?: number; /** The session that used it. */ used_by?: string }>;

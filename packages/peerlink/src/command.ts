@@ -17,13 +17,13 @@
 //   task <name>[/<session>]: <text>   send a task (the receiver's session may run it, if they turned tasks on for you)
 //   tasks                             the tasks this session sent and got
 //   tasks on|off <name>               may this contact send tasks here (off by default)
-//   allow|disallow <name> to run: <command>   one exact command that contact's tasks may run in level "ask"
+//   allow|disallow <name> to run: <command>   one exact command that contact's tasks may run
 //   share [with] [name, ...]          share this session (no name: choose contacts)
 //   unshare <name>                    stop sharing this session with a contact
 //   rename <new name>                 rename this session
 //   ask <name> [for access]           ask a contact for access to one of their sessions
 //   requests | allow <name> | deny <name>   answer access requests
-//   mcp [start|stop|level|<number>]   this session's own MCP address for a chat app (mcp.ts)
+//   mcp [start|stop|<number>]   this session's own MCP address for a chat app (mcp.ts)
 //   webhook [start|stop|<name>]       signed URLs that wake this session (webhook-command.ts)
 // Older short forms for the hidden /peerlink fallback: "<name>" and "<name> <message>" ask first.
 import { mailCodeOf } from "@peerlink/protocol";
@@ -40,6 +40,7 @@ import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { typedName } from "./names.ts";
 import { fromNumber, recipients } from "./pick.ts";
+import type { Wish } from "./wish.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
 
@@ -50,7 +51,6 @@ export const COMMAND_HELP = [
   "  email                       check a mail address (for your username on another computer)",
   "  accept <link>               accept an invite link",
   "  reply sara: thanks          answer the last message from Sara",
-  "  level / level auto          show or change the approval level",
   "  doctor                      check peerlink in this session",
   "  message sara: <text>        send Sara a message",
   "  task sara: <text>           send Sara a task (Sara's session may run it)",
@@ -292,7 +292,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   // README can steer an agent in the person's own turn too.
   if (!agreed && !app.typedCommand(args)) {
     const q = await rightsQuestion(app, first, rest1, rawRest);
-    if (q) return app.needsYes(q.what, q.shows, () => run(app, input, typed, true));
+    if (q) return app.whenAsked(q, () => run(app, input, typed, true));
   }
   if (first === "add" || first === "invite" || first === "connect") {
     if (!rest1) return invite(app);
@@ -422,19 +422,6 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       say: [`peerlink in ${r.agent}: connection ${r.relay}.`, none ? "No problems found." : `Problems:\n${r.problems.map((x) => `  ${x}`).join("\n")}`, `Test event: ${r.test_event}.`].join("\n"),
     };
   }
-  if (first === "level") {
-    // "level" shows the levels; "level auto", "level ask for sara" change one (a less strict one asks first).
-    const lm = /^(ask|trusted|auto)(?:\s+for\s+(.+))?$/i.exec(rest1);
-    if (!rest1) {
-      const r = (await app.approvalLevel({})) as { level: string; contacts: Array<{ contact: string; level: string }>; hooks: Array<{ hook: string; level: string }> };
-      const extra = [...r.contacts.map((c) => `${c.contact}: ${c.level}`), ...r.hooks.map((h) => `hook ${h.hook}: ${h.level}`)];
-      return { say: `Approval level: ${r.level}.${extra.length ? ` Overrides: ${extra.join(", ")}.` : ""}\nTo change it, type: peerlink level ask, peerlink level trusted or peerlink level auto (add "for <name>" for one contact).` };
-    }
-    if (!lm) return { say: "Type: peerlink level ask, peerlink level trusted or peerlink level auto (add \"for <name>\" for one contact)." };
-    const r = await app.approvalLevel({ level: lm[1]!.toLowerCase(), ...(lm[2] ? { contact: lm[2].trim() } : {}) });
-    if (r.status === "needs_confirmation") return { ...r, say: `${String(r.change)}. ${String(r.means ?? "")}\n\nChange it? (yes or no)` };
-    return { ...r, say: `Done: ${String(r.changed)}` };
-  }
   if (first === "accept") {
     if (!rest1) return { say: "Paste the invite link after the word accept: peerlink accept <link>" };
     const as = /^([\s\S]+?)\s+as\s+(\S.{0,39})$/i.exec(rest1);
@@ -535,9 +522,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
 
 /**
  * The question before the agent may do this, with exactly what opens for whom; null: it opens nothing (reading, sending
- * in the person's words, everything that closes something), or the command itself asks (level, a new username).
+ * in the person's words, everything that closes something), or the command itself asks (a new username).
  */
-async function rightsQuestion(app: SessionApp, first: string, rest: string, rawRest: string): Promise<{ what: string; shows: string[] } | null> {
+async function rightsQuestion(app: SessionApp, first: string, rest: string, rawRest: string): Promise<{ what: string; shows: string[]; wish?: Wish } | null> {
   const here = `this session ("${app.sessionLabel}")`;
   const known = async (words: string): Promise<Contact | null> => oneContact(app, words).catch(() => null);
   const w = rest.split(/\s+/).filter(Boolean);
@@ -551,29 +538,29 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     const ep = await endpointById(app.session);
     const who = (await contactsIn(app, rest).catch(() => [])).filter((c) => !ep?.shares.includes(c.code));
     const names = who.map((c) => c.name).join(", ");
-    return ep && who.length ? { what: `Open ${here} for ${names}? Then ${names} can send messages to it.`, shows: [app.sessionLabel, ...who.map((c) => c.name)] } : null;
+    return ep && who.length ? { what: `Open ${here} for ${names}? Then ${names} can send messages to it.`, shows: [app.sessionLabel, ...who.map((c) => c.name)], wish: { act: "open", who: who.map((c) => c.name) } } : null;
   }
   if (first === "share" && /^again$/i.test(rest) && app.accessPaused) return { what: `Keep ${here} open for the people it was shared with?`, shows: [app.sessionLabel] };
   if (first === "allow") {
     const m = /^([^:\n]+?)\s+to\s+run\s*:\s*([\s\S]*)$/i.exec(rawRest);
     const c = await known(m ? m[1]!.trim() : rest);
     if (!c) return null;
-    if (m) return m[2]!.trim() ? { what: `Let tasks from ${c.name} run this exact command with no question?\n${m[2]!.trim()}`, shows: [c.name, m[2]!] } : null;
+    if (m) return m[2]!.trim() ? { what: `Let tasks from ${c.name} run this exact command with no question?\n${m[2]!.trim()}`, shows: [c.name, m[2]!], wish: { act: "run", who: [c.name, m[2]!.trim()] } } : null;
     const asked = ((await loadState()).requests_in ?? []).some((r) => r.from === c.code && r.state === "pending");
-    return asked ? { what: `Open ${here} for ${c.name}, who asked for access? Then ${c.name} can send messages to it.`, shows: [app.sessionLabel, c.name] } : null;
+    return asked ? { what: `Open ${here} for ${c.name}, who asked for access? Then ${c.name} can send messages to it.`, shows: [app.sessionLabel, c.name], wish: { act: "open", who: [c.name] } } : null;
   }
   if (first === "tasks" && /^on$/i.test(w[0] ?? "")) {
     const c = await known(w.slice(1).join(" ").replace(/^(from|for)\s+/i, ""));
-    return c ? { what: `Let ${c.name} send tasks to the sessions that you share with ${c.name}? Your agent then works on them.`, shows: [c.name, "task"] } : null;
+    return c ? { what: `Let ${c.name} send tasks to the sessions that you share with ${c.name}? Your agent then works on them.`, shows: [c.name, "task"], wish: { act: "tasks", who: [c.name] } } : null;
   }
   if (first === "files" && /^on$/i.test(w[0] ?? "")) {
     const name = w.slice(1).join(" ").replace(/^(from|for)\s+/i, "");
     const c = name ? await known(name) : null;
-    return name && !c ? null : { what: c ? `Take files from ${c.name} again?` : `Take files in ${here} again?`, shows: [c ? c.name : app.sessionLabel, "file"] };
+    return name && !c ? null : { what: c ? `Take files from ${c.name} again?` : `Take files in ${here} again?`, shows: [c ? c.name : app.sessionLabel, "file"], ...(c ? { wish: { act: "files" as const, who: [c.name] } } : {}) };
   }
   if (first === "unblock" && rest) {
     const c = await anyContact(rest).catch(() => null);
-    return c?.blocked ? { what: `Unblock ${c.name}? Then ${c.name} can write to you again (a session opens only when you share it).`, shows: ["block", c.name] } : null;
+    return c?.blocked ? { what: `Unblock ${c.name}? Then ${c.name} can write to you again (a session opens only when you share it).`, shows: ["block", c.name], wish: { act: "unblock", who: [c.name] } } : null;
   }
   if (first === "username" && rest) return app.usernameQuestion(rest.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""));
   // ("mcp" asks by itself, mcp.ts.)
@@ -585,17 +572,19 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
 }
 
 /** Also for the accept_invite tool. The link itself is in the question: the person sees which one. */
-export const acceptQuestion = (link: string): { what: string; shows: string[] } => {
+export const acceptQuestion = (link: string): { what: string; shows: string[]; wish: Wish } => {
   const l = link.trim().replace(/\s+yes$/i, "").replace(/\s+/g, "");
-  return { what: `Accept this invite link? The person who made it becomes your contact. No session opens.\n${l.length > 90 ? `${l.slice(0, 40)}…${l.slice(-40)}` : l}`, shows: [l.slice(-20)] };
+  return { what: `Accept this invite link? The person who made it becomes your contact. No session opens.\n${l.length > 90 ? `${l.slice(0, 40)}…${l.slice(-40)}` : l}`, shows: [l.slice(-20)], wish: { act: "accept", who: [l] } };
 };
 
 /** Also for the create_hook and rotate_hook tools. */
-export const webhookQuestion = (app: SessionApp, name: string, rotate: boolean, commands: readonly string[] = [], more: { instruction?: string; session?: string } = {}): { what: string; shows: string[] } => ({
+export const webhookQuestion = (app: SessionApp, name: string, rotate: boolean, commands: readonly string[] = [], more: { instruction?: string; session?: string } = {}): { what: string; shows: string[]; wish?: Wish } => ({
   what: rotate
     ? `Make a new URL for the webhook "${name}"? The old URL works for 24 more hours.`
     : `Make a URL for the webhook "${name}"? Every event that is sent to it wakes ${more.session ? `the session "${more.session}"` : `this session ("${app.sessionLabel}")`}.${more.instruction?.trim() ? `\nThen your agent does this: ${more.instruction.trim()}` : ""}${commands.length ? `\nIts events may run these exact commands with no question:\n${commands.map((c) => `  ${c}`).join("\n")}` : ""}`,
   shows: ["webhook", name, ...(more.instruction?.trim() ? [more.instruction] : []), ...commands],
+  // What the agent adds (commands, an instruction, another session) is not in the person's words.
+  ...(commands.length || more.instruction?.trim() || more.session || rotate ? {} : { wish: { act: "webhook" as const, who: [name] } }),
 });
 
 /** An invite link, copied to the clipboard when possible. `known`: a contact with new keys connects again. */
@@ -637,7 +626,7 @@ async function invite(app: SessionApp, known?: Contact): Promise<Record<string, 
 async function share(app: SessionApp, names: string): Promise<Record<string, unknown>> {
   const ep = await endpointById(app.session);
   // No session (a terminal): shareWith says where to type it.
-  if (!ep) return { say: `${(await app.shareWith([]).catch((e: Error) => e.message)) as string}` };
+  if (!ep) return { say: String(await app.shareWith([]).catch((e: Error) => e.message)).replace("<name>", names || "<name>") };
   if (/^again$/i.test(names)) names = "";
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
   if (!names) {

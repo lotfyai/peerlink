@@ -4,9 +4,6 @@ import { existsSync } from "node:fs";
 import { CHAT_CODE } from "../../../plugin/hooks/approval.mjs";
 import { homeFile, readJson, updateJson } from "./fsutil.ts";
 
-/** answer: it answers by itself. ask: each answer waits for a yes. work: it also does what the chat asks, with no question. */
-export type McpLevel = "answer" | "ask" | "work";
-
 interface McpApp {
   /** 32 bytes, base64. The chat app's token holds the same key; the relay has only its hash. */
   key: string;
@@ -24,7 +21,6 @@ export interface McpAsk {
 export interface McpDoor {
   url: string;
   at: number;
-  level: McpLevel;
   apps: Record<string, McpApp>;
   asks?: McpAsk[];
 }
@@ -58,14 +54,14 @@ export async function mcpLine(session: string): Promise<string | null> {
   const d = await mcpDoorOf(session);
   if (!d) return null;
   const who = names(d);
-  return who.length ? `${and(who)} can ask this session questions (MCP${d.level === "answer" ? "" : `, level ${d.level}`}). To stop it, type: peerlink mcp stop` : "The MCP of this session is open, and no chat app is connected. To close it, type: peerlink mcp stop";
+  return who.length ? `${and(who)} can ask this session questions (MCP). To stop it, type: peerlink mcp stop` : "The MCP of this session is open, and no chat app is connected. To close it, type: peerlink mcp stop";
 }
 
 /** The chat app behind "mcp:<app>" in this session. */
-export async function chatApp(session: string, code: string): Promise<{ name: string; level: McpLevel; key: string } | null> {
+export async function chatApp(session: string, code: string): Promise<{ name: string; key: string } | null> {
   const d = await mcpDoorOf(session);
   const a = CHAT_CODE.test(code) ? d?.apps[code.slice(4)] : undefined;
-  return d && a ? { name: `${a.name} chat`, level: d.level, key: a.key } : null;
+  return d && a ? { name: `${a.name} chat`, key: a.key } : null;
 }
 
 /** These sessions ended for good (a further window closed). The next connection tells the server. */

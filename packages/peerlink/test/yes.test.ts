@@ -40,6 +40,11 @@ async function session(home: string, project: string, env: Record<string, string
 /** A prompt as the real hook of Claude Code reports it: it also tells the agent's last answers. */
 const types = async (p: Peer, said: string) => p.signal({ event: "UserPromptSubmit", user_typed: true, said, tells_last: true, exact: true, msg_ids: [] });
 const agentSays = async (p: Peer, last: string) => p.signal({ event: "Stop", last });
+/** A message that waits: the agent wants to send it in a turn that another person's text started. */
+const hold = async (text: string) => {
+  await sara.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "a received file", msg_ids: [] });
+  return tool(sara, `message ali: ${text}`);
+};
 const tool = (p: Peer, args: string) => p.call("command", { args });
 const confirm = (p: Peer, id: string) => p.call("confirm_send", { confirm_id: id });
 const shares = async () => (Object.values(JSON.parse(await fs.readFile(path.join(saraHome, "endpoints.json"), "utf8")).byDir) as Array<{ name: string; shares: string[] }>).find((e) => e.name === "payments")!.shares;
@@ -64,8 +69,7 @@ afterAll(async () => {
 
 describe("a message that waits", () => {
   it("the attack: held in silence, then any next prompt, or a yes to another question: nothing goes out", async () => {
-    await types(sara, "what is new?");
-    const held = await tool(sara, "message ali: the secret plan of the second quarter");
+    const held = await hold("the secret plan of the second quarter");
     expect(held.data.status, held.text).toBe("needs_confirmation");
     await agentSays(sara, "Nothing new. The weather is nice.");
     await types(sara, "thanks, that was fine");
@@ -87,9 +91,7 @@ describe("a message that waits", () => {
   }, 60_000);
 
   it("the normal way: the agent shows it, the person says yes, in the same moment too; one yes is for one question", async () => {
-    await types(sara, "tell ali about the code");
-    const code = "```\nconst a = 1;\n```";
-    const held = await tool(sara, `message ali: ${code}`);
+    const held = await hold("```\nconst a = 1;\n```");
     expect(held.data.status, held.text).toBe("needs_confirmation");
     await agentSays(sara, String(held.data.say));
     await types(sara, "ايوه ابعتها");
@@ -97,18 +99,16 @@ describe("a message that waits", () => {
     expect((await confirm(sara, held.data.confirm_id)).isError).toBe(true);
   }, 60_000);
 
-  it("a long text: the agent shows only its first lines, as peerlink gives them", async () => {
-    await types(sara, "send ali the list");
-    const held = await tool(sara, "message ali: one\ntwo\nthree\nfour\n```\nfive\n```");
-    expect(held.data.say).toContain("> three\n> …");
+  it("a long text: peerlink gives all of it, and the agent shows it in its own layout", async () => {
+    const held = await hold("one\ntwo\nthree\nfour\n```\nfive\n```");
+    expect(held.data.say).toContain("> three\n> four");
     await agentSays(sara, `Here is what waits:\n\n${String(held.data.say)}`);
     await types(sara, "yes");
     expect((await confirm(sara, held.data.confirm_id)).data.status).toBe("delivered");
   }, 60_000);
 
   it("the person asks something first: the question stays, and a later yes to it counts", async () => {
-    await types(sara, "send ali the function");
-    const held = await tool(sara, "message ali: ```\nfunction b() {}\n```");
+    const held = await hold("```\nfunction b() {}\n```");
     await agentSays(sara, String(held.data.say));
     await types(sara, "what does it do?");
     expect((await confirm(sara, held.data.confirm_id)).isError).toBe(true);
@@ -131,14 +131,13 @@ describe("a message that waits", () => {
   }, 60_000);
 
   it('"peerlink yes" never sends what the person did not see: it is shown first', async () => {
-    await types(sara, "hello");
-    await tool(sara, "message ali: ```\nhidden();\n```");
+    await hold("```\nhidden();\n```");
     await agentSays(sara, "Hello!");
     const first = await sara.signal({ event: "RunCommand", args: "yes", prefixed: true });
     expect(String(first!.say)).toContain("This question is open, and nothing was done yet:");
     expect(String(first!.say)).toContain("hidden();");
     const no = await sara.signal({ event: "RunCommand", args: "no", prefixed: true });
-    expect(String(no!.say)).toBe("OK. Nothing was sent or downloaded.");
+    expect(String(no!.say)).toBe("OK. Nothing was sent.");
   }, 60_000);
 });
 
@@ -154,13 +153,12 @@ describe("the agent opens nothing by itself", () => {
       ["files on ali", /^Take files from Ali again\?/],
       ["webhook deploy", /^Make a URL for the webhook "deploy"\? Every event that is sent to it wakes this session \("payments"\)\./],
       ["accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv", /^Accept this invite link\?[\s\S]*AbCdEfGhIjKlMnOpQrStUv/],
-      ["level auto", /Change it\? \(yes or no\)$/],
     ];
     for (const [cmd, say] of asks) {
       const r = await tool(sara, cmd);
       expect(r.data.status, `${cmd}: ${r.text}`).toBe("needs_confirmation");
       expect(r.data.say, cmd).toMatch(say);
-      expect((await confirm(sara, r.data.confirm_id)).isError || (await sara.call("confirm_approval_level", { confirm_id: r.data.confirm_id })).isError, cmd).toBe(true);
+      expect((await confirm(sara, r.data.confirm_id)).isError, cmd).toBe(true);
     }
     expect(await shares()).toEqual([]);
     const approval = await fs.readFile(path.join(saraHome, "approval.json"), "utf8").catch(() => "{}");
@@ -178,7 +176,7 @@ describe("the agent opens nothing by itself", () => {
   }, 60_000);
 
   it("with the person's yes it happens; what the person typed exactly needs no second question", async () => {
-    await types(sara, "let ali write to me here");
+    await types(sara, "ali needs the payments session");
     const q = await tool(sara, "share with ali");
     await agentSays(sara, String(q.data.say));
     await types(sara, "نعم");

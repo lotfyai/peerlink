@@ -87,9 +87,7 @@ describe("big messages through the fast path", () => {
     expect((await cmd(payments, `accept ${String(inv.data.link)}`)).isError).toBe(false);
     await shareBoth(ali, "sara", payments, "ali");
     for (let i = 0; i < 100 && !String((await cmd(ali, "status")).data.say).includes("sara/payments"); i++) await new Promise((r) => setTimeout(r, 100));
-    // The first message to Sara waits for a yes: done here, so each test sees only its own question.
-    const first = await fast(ali, "message sara/payments: hello");
-    if (first.say?.includes("Send it?")) await fast(ali, "yes");
+    await fast(ali, "message sara/payments: hello");
     await payments.waitEvent((e) => e.content === "hello");
     await payments.signal({ event: "Stop" }); // a hook reached Sara's helper: it may read messages
   }, 120_000);
@@ -109,25 +107,22 @@ describe("big messages through the fast path", () => {
     expect(e.content).toBe(text);
   }, 30_000);
 
-  it("400 lines (31 KB): one message after one question that names the size and never repeats the text", async () => {
+  it("400 lines (31 KB): one message at once, and the answer never repeats the text", async () => {
     const text = lines(400);
     const r = await fast(ali, `message sara/payments: ${wrap(text)}`);
     expect(r.handled).toBe(true);
-    expect(r.say).toContain("it is long: 31 KB, 400 lines");
     expect(r.say!.length).toBeLessThan(800);
-    expect((await fast(ali, "yes")).say).toMatch(/^Sent\./);
+    expect(r.say).toMatch(/^Sent\./);
     const e = await payments.waitEvent((x) => x.content.startsWith("line 0001") && x.content.includes("line 0400"));
     expect(sha(e.content)).toBe(sha(text));
   }, 30_000);
 
-  it("1,028 lines (80 KB): one file that is the message, after one question; Sara reads it with no file question", async () => {
+  it("1,028 lines (80 KB): one file that is the message, at once; Sara reads it with no file question", async () => {
     const text = lines(1028);
     const r = await fast(ali, `message sara/payments: ${wrap(text)}`);
     expect(r.handled).toBe(true);
-    expect(r.say).toMatch(/^This text is 80 KB, 1,028 lines, more than one message can carry \(64 KB\)\. Send it to Sara as one file, long-message-[a-z0-9]{6}\.txt\?\n> line 0001/);
+    expect(r.say).toMatch(/^Sent\. Sara's session got your text as one message with the file long-message-[a-z0-9]{6}\.txt \(80 KB\)/);
     const name = /(long-message-[a-z0-9]{6}\.txt)/.exec(r.say!)![1]!;
-    const sent = await fast(ali, "yes");
-    expect(sent.say).toContain(`got your text as one message with the file ${name}`);
     const e = await payments.waitEvent((x) => x.content.includes(name));
     expect(e.content).toBe(`Ali sent a long message (80 KB), as the file ${name}. To read it, type: peerlink read ${name}`);
     // It downloads at once (no "get", no first-file question), and reads like a message.
@@ -139,27 +134,23 @@ describe("big messages through the fast path", () => {
     const content = String(read.data.content);
     expect(content).toContain("line 0001: the payment tests are green");
     expect(content).toContain("line 1028: the payment tests are green");
-    const state = JSON.parse(await fs.readFile(path.join(homes[1]!, "state.json"), "utf8")) as { files_in: Array<{ name: string; path: string; long_text?: boolean }>; files_ok?: string[] };
+    const state = JSON.parse(await fs.readFile(path.join(homes[1]!, "state.json"), "utf8")) as { files_in: Array<{ name: string; path: string; long_text?: boolean }> };
     const f = state.files_in.find((x) => x.name === name)!;
     expect(f.long_text).toBe(true);
     expect(sha(await fs.readFile(f.path))).toBe(sha(text));
-    // A long message is not a file permission: a real file from Ali still asks once.
-    expect(state.files_ok ?? []).toEqual([]);
   }, 60_000);
 
   it("Arabic, 49,415 letters but 85 KB: a file, because bytes decide", async () => {
     const r = await fast(ali, `message sara/payments: ${wrap(arabic)}`);
-    expect(r.say).toMatch(/^This text is 85 KB, 1,028 lines, more than one message can carry/);
-    await fast(ali, "no");
+    expect(r.say).toMatch(/^Sent\. .* as one message with the file long-message-[a-z0-9]{6}\.txt \(85 KB\)/);
   }, 30_000);
 
-  it("1.2 MB: the hook hands it over in a private file (deleted after); one file question", async () => {
+  it("1.2 MB: the hook hands it over in a private file (deleted after); one file goes out", async () => {
     const huge = Array.from({ length: 15 }, () => lines(1028)).join("\n");
     const r = await fastFile(ali, aliHome, `message sara/payments: ${wrap(huge)}`);
     expect(r.handled).toBe(true);
-    expect(r.say).toMatch(/^This text is 1\.2 MB, 15,420 lines/);
+    expect(r.say).toMatch(/^Sent\. .* as one message with the file long-message-[a-z0-9]{6}\.txt \(1\.2 MB\)/);
     expect(existsSync(r.file)).toBe(false);
-    await fast(ali, "no");
     // A name that is not peerlink's pattern is never read.
     expect(((await ali.signal({ event: "RunCommand", args_file: "../state.json" })) as { handled: boolean }).handled).toBe(false);
   }, 60_000);
@@ -188,11 +179,17 @@ describe("big messages through the fast path", () => {
     expect(e.content).toBe(lines(3));
   }, 30_000);
 
-  it("the model path (every agent): over 64 KB the command tool offers one file too", async () => {
+  it("the model path (every agent): over 64 KB the command tool sends one file too; in a turn that somebody else started it waits", async () => {
     await ali.signal({ event: "Stop" });
     await ali.signal({ event: "UserPromptSubmit", user_typed: true });
     const r = await cmd(ali, `message sara/payments: ${lines(1028)}`);
-    expect(r.data.status).toBe("needs_confirmation");
-    expect(String(r.data.say)).toMatch(/^This text is 80 KB, 1,028 lines, more than one message can carry/);
+    expect(String(r.data.say), r.text).toMatch(/^Sent\. Sara's session got your text as one message with the file/);
+    await ali.peerTurn("a received file");
+    const held = await ali.callInTurn(`message sara/payments: x${lines(1028)}`);
+    expect(held.data.status).toBe("needs_confirmation");
+    expect(String(held.data.say)).toMatch(/waits for your OK[\s\S]*80 KB, 1,028 lines, as one file\. It starts with:\n> xline 0001/);
+    expect(String(held.data.say).length).toBeLessThan(600);
+    await ali.userSays();
+    expect(String((await ali.call("confirm_send", { confirm_id: held.data.confirm_id })).data.say)).toContain("as one message with the file");
   }, 30_000);
 });

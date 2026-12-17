@@ -98,7 +98,7 @@ const firstLine = (e: unknown): string => {
 export type AnywhereKind = "invite" | "username" | "email" | "accept" | "message" | "reply" | "task" | "status" | "help" | "load" | "hint";
 
 /** Commands that need peerlink loaded in the session: the answer says how to load it. */
-const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|level|doctor|files?|get|read|webhooks?|mcp|send|stop +files)\b/i;
+const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|doctor|files?|get|read|webhooks?|mcp|send|stop +files)\b/i;
 /** A command word with a wrong form: the answer is the line to type. */
 const HINTS: Record<string, string> = {
   invite: "To make an invite link, type: peerlink invite",
@@ -338,6 +338,31 @@ function loadFirst(words: string, codex: boolean): string {
   return `peerlink must load in this session first.\n1. ${load}\n2. Type again: peerlink ${words}`;
 }
 
+/** Turn peerlink on in the project of this folder. `ready`: it is on there. `next`: the one step that is left. */
+async function turnOn(cwd: string | null, codex: boolean): Promise<{ ready: boolean; next: string }> {
+  const on: Activation = cwd ? await (codex ? activateCodexProject(cwd) : activateClaudeProject(cwd)).catch(() => null) : null;
+  const next =
+    on === "on" ? (codex ? CODEX_ACTIVATED_LINE : inWindow(ACTIVATED_LINE))
+    : on === "already" ? (codex ? CODEX_RECEIVE_LINE : inWindow(RECEIVE_LINE))
+    : on === "shared" ? `This project shares its ${codex ? ".codex settings" : ".claude/settings.local.json"} through git, so peerlink did not turn itself on here. You can still send messages from here. To receive messages, use peerlink in ${codex ? "Claude Code" : "Codex"} or in another folder.${codex ? "" : " (That file is for one person: your team can take it out of git with: git rm --cached .claude/settings.local.json)"}`
+    : on === "bad-settings" ? `peerlink could not turn itself on in this project: ${codex ? ".codex/config.toml or .codex/hooks.json" : ".claude/settings.local.json"} cannot be read or changed. Check that it is yours and has no mistake, then type the command again.`
+    : "peerlink could not turn itself on in this project. In a terminal, run: npx -y peerlink-cli setup";
+  return { ready: on === "on" || on === "already", next };
+}
+
+/** What needs the running helper: a file that waits there, its self-check. */
+const NEEDS_HELPER = /^(?:doctor|get|read|send|file)\b/i;
+
+/**
+ * A command in an agent's shell where peerlink is not loaded: turn it on, and say the step. Typed in the chat box, the
+ * line runs at once (anywhereHook); the shell cannot show that a person typed it.
+ */
+export async function turnOnHere(words: string, codex: boolean): Promise<string> {
+  const { ready, next } = await turnOn(process.env.CLAUDE_PROJECT_DIR || process.cwd(), codex);
+  if (!ready) return next;
+  return NEEDS_HELPER.test(words) ? loadFirst(words, codex) : `peerlink is on in this project now. In the chat box, without "!", type: peerlink ${words}`;
+}
+
 /**
  * The hook input (Claude Code or Codex UserPromptSubmit) to the one line to print, or null for no
  * output (the prompt goes to the model unchanged).
@@ -373,18 +398,11 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
     return block("Already done a moment ago, so nothing was done again. The answer above still applies. To do it again, wait 30 seconds.");
   // The first peerlink command in this project: peerlink turns itself on here, in this agent. Then the
   // command acts as this project's session, so answers wait for it until peerlink loads.
-  const on: Activation = cwd ? await (codex ? activateCodexProject(cwd) : activateClaudeProject(cwd)).catch(() => null) : null;
-  const ready = on === "on" || on === "already";
-  const next =
-    on === "on" ? (codex ? CODEX_ACTIVATED_LINE : inWindow(ACTIVATED_LINE))
-    : on === "already" ? (codex ? CODEX_RECEIVE_LINE : inWindow(RECEIVE_LINE))
-    : on === "shared" ? `This project shares its ${codex ? ".codex settings" : ".claude/settings.local.json"} through git, so peerlink did not turn itself on here. You can still send messages from here. To receive messages, use peerlink in ${codex ? "Claude Code" : "Codex"} or in another folder.${codex ? "" : " (That file is for one person: your team can take it out of git with: git rm --cached .claude/settings.local.json)"}`
-    : on === "bad-settings" ? `peerlink could not turn itself on in this project: ${codex ? ".codex/config.toml or .codex/hooks.json" : ".claude/settings.local.json"} cannot be read or changed. Check that it is yours and has no mistake, then type the command again.`
-    : "peerlink could not turn itself on in this project. In a terminal, run: npx -y peerlink-cli setup";
+  const { ready, next } = await turnOn(cwd, codex);
   // An invite link works one time: in the home folder it stays good for the project folder.
   // Commands about this session itself ("share with sara", "mcp start") are done now, as this session; peerlink loads after
   // it. Only what needs the running helper (a file that waits there, its self-check) asks for the load first.
-  if (form.kind === "load" && (!ready || /^(?:doctor|get|read|send|file)\b/i.test(form.words))) return block(ready ? loadFirst(form.words, codex) : next);
+  if (form.kind === "load" && (!ready || NEEDS_HELPER.test(form.words))) return block(ready ? loadFirst(form.words, codex) : next);
   const text = form.kind === "help" ? ANYWHERE_HELP : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null } : null);
   // One next step, as the last line.
   return block(`${text.replace(`\n${inWindow(PLAIN_SESSION)}`, "")}\n${next}`);

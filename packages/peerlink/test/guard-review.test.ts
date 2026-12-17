@@ -10,8 +10,7 @@ let { decide, decidePatch, folderProblem, isSafeCommand, patchPaths } = {} as Gu
 let home = "";
 let proj = "";
 const at = (...p: string[]) => path.join(home, ...p);
-const ask = (tool: string, input: Record<string, unknown>, cwd = proj) => decide(tool, input, "Eve", cwd, { level: "ask", allowed: [] });
-const auto = (tool: string, input: Record<string, unknown>, cwd = proj) => decide(tool, input, "Eve", cwd, { level: "auto", allowed: [] });
+const ask = (tool: string, input: Record<string, unknown>, cwd = proj) => decide(tool, input, "Eve", cwd, { allowed: [] });
 
 beforeAll(async () => {
   home = await fs.realpath(await fs.mkdtemp(path.join(path.resolve(import.meta.dirname, ".."), ".guard-home-")));
@@ -78,7 +77,7 @@ describe("reading commands that can write, or that read a file the guard did not
 describe("writes in a guarded turn stay in the project", () => {
   const write = (f: typeof ask, p: string, cwd = proj) => f("Write", { file_path: p }, cwd);
 
-  it("level ask: the project and the temporary folder, nothing else", () => {
+  it("the project and the temporary folder, nothing else", () => {
     for (const p of [path.join(proj, "src", "new.ts"), "src/new.ts", path.join(os.tmpdir(), "pl-x.txt"), "/tmp/pl-x.txt"]) expect(write(ask, p), p).toBeNull();
     // Started in a subfolder of the project: still the same project.
     expect(write(ask, path.join(proj, "README.md"), path.join(proj, "src"))).toBeNull();
@@ -88,22 +87,19 @@ describe("writes in a guarded turn stay in the project", () => {
     vi.stubEnv("CLAUDE_PROJECT_DIR", "/srv/pl/shop");
     for (const p of ["/srv/pl/other/package.json", "../other/package.json", "/srv/pl/shop-2/a.ts", "/srv/notes.txt"]) {
       expect(write(ask, p, "/srv/pl/shop")?.permissionDecisionReason, p).toMatch(/their next prompt allows it[\s\S]*outside this project/);
-      expect(write(auto, p, "/srv/pl/shop"), p).toBeNull();
     }
     expect(write(ask, "/srv/pl/shop/a.ts", "/srv/pl/shop/src")).toBeNull();
     vi.stubEnv("CLAUDE_PROJECT_DIR", proj);
   });
 
-  it("level auto: another project is fine, places that run later are not", () => {
-    for (const p of [at("work/other/package.json"), path.join(proj, "src/new.ts")]) expect(write(auto, p), p).toBeNull();
-    for (const p of [at(".oh-my-zsh/custom/x.zsh"), at(".local/bin/git"), at("tools/ls"), at(".vimrc"), at(".config/nvim/init.lua"), "/opt/homebrew/bin/git", "/usr/local/bin/git", "/etc/hosts"]) expect(write(auto, p)?.permissionDecision, p).toBe("deny");
+  it("another project, and every place that runs later, are not", () => {
+    for (const p of [at(".oh-my-zsh/custom/x.zsh"), at(".local/bin/git"), at("tools/ls"), at(".vimrc"), at(".config/nvim/init.lua"), "/opt/homebrew/bin/git", "/usr/local/bin/git", "/etc/hosts"]) expect(write(ask, p)?.permissionDecision, p).toBe("deny");
   });
 
   it("a link in the project that points outside does not help", async () => {
     const link = path.join(proj, "out");
     await fs.symlink(at(".local", "bin"), link);
     expect(write(ask, path.join(link, "git"))).not.toBeNull();
-    expect(write(auto, path.join(link, "git"))).not.toBeNull();
     await fs.rm(link);
   });
 
@@ -115,22 +111,37 @@ describe("writes in a guarded turn stay in the project", () => {
   });
 });
 
+describe("reading in a guarded turn stays in the project: the answer goes out with no question", () => {
+  it("files, searches and shell commands outside it wait for the user; a link that leads out too", async () => {
+    const out = at("work", "other", "plan.md");
+    await fs.writeFile(out, "plan\n");
+    const link = path.join(proj, "plan-link.md");
+    await fs.symlink(out, link);
+    for (const [tool, input] of [["Read", { file_path: out }], ["Read", { file_path: "../other/plan.md" }], ["Read", { file_path: link }], ["Grep", { pattern: "x", path: at("work", "other") }], ["Glob", { pattern: "*", path: at("work") }], ["Glob", { pattern: at("work", "**", "*.md") }], ["Glob", { pattern: "../other/*" }], ["LS", { path: at("work", "other") }]] as const)
+      expect(ask(tool, input)?.permissionDecisionReason, JSON.stringify(input)).toMatch(/outside this project/);
+    for (const c of [`cat ${out}`, "cat ../other/plan.md", "cat plan-link.md", `ls ${at("work", "other")}`, `rg plan ${at("work", "other")}`, `find ${at("work")} -name '*.md'`, "ls .."]) expect(isSafeCommand(c, proj), c).toBe(false);
+    for (const [tool, input] of [["Read", { file_path: path.join(proj, "README.md") }], ["Read", { file_path: "src/a.ts" }], ["Glob", { pattern: "**/*.ts" }], ["Grep", { pattern: "x", path: "src" }]] as const) expect(ask(tool, input), JSON.stringify(input)).toBeNull();
+    for (const c of ["cat README.md", "ls src", "rg x src"]) expect(isSafeCommand(c, proj), c).toBe(true);
+    await fs.rm(link);
+  });
+});
+
 describe("a Codex patch", () => {
   const patch = (...lines: string[]) => ({ command: ["*** Begin Patch", "*** Add File: notes.txt", "+x", ...lines, "*** End Patch"].join("\n") });
-  const d = (input: Record<string, unknown>, level = "ask") => decidePatch(input, "Eve", proj, { level, allowed: [] });
+  const d = (input: Record<string, unknown>) => decidePatch(input, "Eve", proj, { allowed: [] });
 
   it("markers with white space before them are markers (Codex reads them so)", () => {
     for (const sp of [" ", "\t", "   ", " ", "\u0085", "　"]) {
       const p = patch(`${sp}*** Add File: .claude/settings.json`, "+{}");
       expect(patchPaths(p), JSON.stringify(sp)).toEqual(["notes.txt", ".claude/settings.json"]);
-      for (const level of ["ask", "auto"]) expect(d(p, level), JSON.stringify(sp)).not.toBeNull();
+      expect(d(p), JSON.stringify(sp)).not.toBeNull();
     }
-    expect(d(patch("*** Update File: src/a.ts", "  *** Move to: .husky/pre-commit", "@@", "-x", "+y"), "auto")).not.toBeNull();
+    expect(d(patch("*** Update File: src/a.ts", "  *** Move to: .husky/pre-commit", "@@", "-x", "+y"))).not.toBeNull();
     expect(d(patch("*** Add File: .github/workflows/x.yml\r", "+on: push"))).not.toBeNull();
   });
 
   it("a *** line that the guard does not know is refused; content lines and a rule of stars are not markers", () => {
-    for (const l of ["*** Copy File: .claude/settings.json", " *** Add File:.claude/settings.json", "*** add file: .claude/settings.json"]) expect(d(patch(l), "auto"), l).not.toBeNull();
+    for (const l of ["*** Copy File: .claude/settings.json", " *** Add File:.claude/settings.json", "*** add file: .claude/settings.json"]) expect(d(patch(l)), l).not.toBeNull();
     expect(d(patch("+*** Add File: .claude/settings.json", "*** Update File: src/a.ts", "@@", "-*** Copy that", "+y", " ***", "*** End of File"))).toBeNull();
   });
 
@@ -142,12 +153,10 @@ describe("a Codex patch", () => {
 it("OpenCode and Gemini CLI: the same rules for edits and commands", async () => {
   const { guardDecision } = await import("../src/opencode-plugin.ts");
   const { geminiGuard } = await import("../src/gemini-hook.ts");
-  for (const level of ["ask", "auto"] as const) {
-    expect(guardDecision("edit", [at(".vimrc")], "Eve", proj, [], level)?.effect, level).toBe("deny");
-    expect(guardDecision("edit", [path.join(proj, "src", "new.ts")], "Eve", proj, [], level), level).toBeNull();
-    expect(geminiGuard("write_file", { file_path: at(".local/bin/git") }, "Eve", proj, [], level)?.decision, level).toBe("deny");
-    expect(geminiGuard("write_file", { file_path: path.join(proj, "src", "new.ts") }, "Eve", proj, [], level), level).toBeNull();
-  }
-  expect(guardDecision("shell", ["uniq -c 5 CLAUDE.md"], "Eve", proj, [], "ask")?.effect).toBe("deny");
-  expect(geminiGuard("run_shell_command", { command: "uniq -c 5 CLAUDE.md" }, "Eve", proj, [], "ask")?.decision).toBe("deny");
+  expect(guardDecision("edit", [at(".vimrc")], "Eve", proj)?.effect).toBe("deny");
+  expect(guardDecision("edit", [path.join(proj, "src", "new.ts")], "Eve", proj)).toBeNull();
+  expect(geminiGuard("write_file", { file_path: at(".local/bin/git") }, "Eve", proj)?.decision).toBe("deny");
+  expect(geminiGuard("write_file", { file_path: path.join(proj, "src", "new.ts") }, "Eve", proj)).toBeNull();
+  expect(guardDecision("shell", ["uniq -c 5 CLAUDE.md"], "Eve", proj)?.effect).toBe("deny");
+  expect(geminiGuard("run_shell_command", { command: "uniq -c 5 CLAUDE.md" }, "Eve", proj)?.decision).toBe("deny");
 });

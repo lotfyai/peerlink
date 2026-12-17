@@ -21,7 +21,7 @@ import { procAncestors } from "./bridge.ts";
 import net from "node:net";
 import path from "node:path";
 import { decide, exposes, hookCommands, isInboxPath, opensInbox, ownTool } from "../../../plugin/hooks/guard.mjs";
-import { turnCiAllowed, turnLevel, type Source } from "../../../plugin/hooks/approval.mjs";
+import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { readInput, runDir } from "../../../plugin/hooks/lib.mjs";
 
 interface Registry {
@@ -225,8 +225,6 @@ export function geminiGuard(
   from: string,
   cwd: string,
   allowed: string[] = [],
-  level: "ask" | "auto" = "ask",
-  ci = false,
   task = false,
 ): { decision: "deny"; reason: string } | null {
   if (!tool) return { decision: "deny", reason: `peerlink guard: this turn handles a message from ${from}, and the guard could not read this tool call, so it is blocked.` };
@@ -241,14 +239,14 @@ export function geminiGuard(
       // A pattern reads the contents of everything it matches: like a content search over its folder.
       const glob = /[*?[{]/.test(p);
       const folder = p.split(/[*?[{]/)[0]!.replace(/[^/]*$/, "") || cwd;
-      const wide = glob ? decide("Grep", { path: folder, glob: p }, from, cwd, { allowed, level, ci, task }) : null;
+      const wide = glob ? decide("Grep", { path: folder, glob: p }, from, cwd, { allowed, task }) : null;
       if (wide) return { decision: "deny", reason: wide.permissionDecisionReason };
-      const d = decide("Glob", { pattern: p }, from, cwd, { allowed, level, ci, task }) ?? decide("Read", { file_path: p }, from, cwd, { allowed, level, ci, task });
+      const d = decide("Glob", { pattern: p }, from, cwd, { allowed, task }) ?? decide("Read", { file_path: p }, from, cwd, { allowed, task });
       if (d) return { decision: "deny", reason: d.permissionDecisionReason };
     }
   }
   // A task sends only its one result (reply), never other messages.
-  const d = own === "reply" || (own === "send_message" && !task) ? null : decide(mapped[0], mapped[1], from, cwd, { allowed, level, ci, task });
+  const d = own === "reply" || (own === "send_message" && !task) ? null : decide(mapped[0], mapped[1], from, cwd, { allowed, task });
   return d ? { decision: "deny", reason: d.permissionDecisionReason } : null;
 }
 
@@ -294,8 +292,7 @@ async function main(): Promise<void> {
     }
     else if (hookEventName === "BeforeAgent") clearTaint(h); // the user's own turn
     // The message came in with the user's own prompt: say why that prompt's commands are blocked.
-    const asks = peer.some((e) => turnLevel([e.kind === "hook" && e.hook ? { kind: "hook", name: e.hook } : e.kind === "peer" && e.code ? { kind: "peer", code: e.code } : { kind: "unknown" }]) === "ask");
-    if (hookEventName === "BeforeAgent" && asks) notices.push(`peerlink: a message from ${peer.at(-1)!.from.slice(0, 40)} came in with your prompt, so commands are blocked in this turn. If Gemini could not do your request, type it again.`);
+    if (hookEventName === "BeforeAgent" && peer.length) notices.push(`peerlink: a message from ${peer.at(-1)!.from.slice(0, 40)} came in with your prompt, so commands are blocked in this turn. If Gemini could not do your request, type it again.`);
     if (events.length || notices.length)
       say({
         ...(notices.length ? { systemMessage: notices.join("\n") } : {}),
@@ -311,14 +308,14 @@ async function main(): Promise<void> {
     case "AfterTool":
       return pullInto("AfterTool", "UserPromptSubmit", false);
     case "BeforeTool": {
-      let t: { from: string; hook: string | null; level: "ask" | "auto"; ci: boolean; task?: boolean; allow?: string[] } | null = null;
+      let t: { from: string; hook: string | null; task?: boolean; allow?: string[] } | null = null;
       const file = readTaint(h);
       if (file) {
-        t = { from: file.from, hook: file.hook, level: turnLevel(file.sources), ci: turnCiAllowed(file.sources), task: file.task === true, allow: file.allow ?? [] };
-        // The file may be older than the helper's state (a second sender): use the stricter answer.
-        if (t.level === "auto" || t.hook) {
-          const r = await request(h, { event: "TurnState" }, 1500, { tainted: true, level: "ask", hook: null, ci: false });
-          if (r && r.tainted === true) t = { ...t, level: t.level === "auto" && r.level === "auto" ? "auto" : "ask", hook: t.hook && r.hook === t.hook ? t.hook : null, ci: t.ci && r.ci === true };
+        t = { from: file.from, hook: file.hook, task: file.task === true, allow: file.allow ?? [] };
+        // The file may be older than the helper's state (a second sender): then a webhook's commands stop.
+        if (t.hook) {
+          const r = await request(h, { event: "TurnState" }, 1500, { tainted: true, hook: null });
+          if (r && r.tainted === true && r.hook !== t.hook) t = { ...t, hook: null };
         }
       }
       else {
@@ -329,8 +326,6 @@ async function main(): Promise<void> {
           t = {
             from: typeof r.from === "string" && r.from ? r.from : "a peer",
             hook: typeof r.hook === "string" ? r.hook : null,
-            level: r.level === "auto" ? "auto" : "ask",
-            ci: r.ci === true,
             task: r.task === true,
             allow: Array.isArray(r.allow) ? (r.allow as unknown[]).filter((c): c is string => typeof c === "string") : [],
           };
@@ -346,7 +341,7 @@ async function main(): Promise<void> {
       try {
         const tool = typeof input.tool_name === "string" ? input.tool_name : "";
         const ti = (input.tool_input as Record<string, unknown>) ?? {};
-        const d = geminiGuard(tool, ti, t.from, cwd, t.hook ? hookCommands(t.hook) : t.task ? (t.allow ?? []) : [], t.level, t.ci, t.task === true);
+        const d = geminiGuard(tool, ti, t.from, cwd, t.hook ? hookCommands(t.hook) : t.task ? (t.allow ?? []) : [], t.task === true);
         if (!d && geminiExposes(tool, ti)) await request(h, { event: "Exposed" }, 500);
         // After a file edit in a webhook or task turn, the allowed commands stop for the turn.
         if (!d && (t.hook || t.task) && file && (tool === "write_file" || tool === "replace")) writeTaint(h, t.from, null, file.sources, t.task ? { allow: [] } : null);

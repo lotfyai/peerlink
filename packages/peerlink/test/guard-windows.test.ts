@@ -42,11 +42,11 @@ describe("PowerShell and cmd in a guarded turn", () => {
     for (const c of ["npm test", "git status", "Get-ChildItem src -Recurse", "dir src\\components", "Get-Content README.md -TotalCount 20", "pnpm -r build; if ($LASTEXITCODE) { exit 1 }", "Select-String -Path src\\*.ts -Pattern 'profile'", "New-Item -ItemType Directory dist", "node scripts/environment.mjs", "git config --get user.name"]) expect(windowsDanger(c), c).toBeNull();
   });
 
-  it("the guard uses them for PowerShell at level auto, and runs no PowerShell at level ask", () => {
-    const at = (level: string, command: string) => decide("PowerShell", { command }, "Ahmed", process.cwd(), { level } as never)?.permissionDecision ?? "allow";
-    expect(at("auto", "npm test")).toBe("allow");
-    for (const c of ["gc ~\\.s`sh\\id_rsa", "Add-Content $PROFILE 'calc'", "iex $x"]) expect(at("auto", c), c).toBe("deny");
-    expect(at("ask", "Get-ChildItem")).toBe("deny");
+  it("a guarded turn runs no PowerShell, and says why when it is about secrets or later", () => {
+    const why = (command: string) => decide("PowerShell", { command }, "Ahmed", process.cwd(), {})?.permissionDecisionReason ?? "allowed";
+    expect(why("gc ~\\.s`sh\\id_rsa")).toContain("secret files are blocked");
+    expect(why("Add-Content $PROFILE 'calc'")).toContain("shell startup files");
+    for (const c of ["iex $x", "npm test", "Get-ChildItem"]) expect(why(c), c).toContain("their next prompt allows it");
   });
 
   it("a path as Git Bash writes it is the same path", () => {

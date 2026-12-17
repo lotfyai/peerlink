@@ -149,7 +149,7 @@ export async function main() {
   if (door) {
     const wants = (Array.isArray(door.asks) ? door.asks : []).filter((a) => Number(a?.until) > Date.now()).at(-1);
     const apps = [...new Set(Object.values(door.apps ?? {}).map((a) => clean(a?.name)))];
-    part = `${part} · mcp: ${apps.length ? list(apps) : "open"}${door.level === "work" ? " (work)" : ""}${wants ? ` · ${clean(wants.name)} wants to connect: peerlink mcp <number>` : ""}`;
+    part = `${part} · mcp: ${apps.length ? list(apps) : "open"}${wants ? ` · ${clean(wants.name)} wants to connect: peerlink mcp <number>` : ""}`;
   }
   // 3. One recent item, so the bar stays one line: the newest of a notice for the person (10 minutes), the last
   // message from this computer and its state (one hour), and this session's newest task.

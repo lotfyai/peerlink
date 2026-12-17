@@ -202,7 +202,7 @@ export const PRIVATE_LINE = /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
  * of two words). Not "read" (the agent must see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|level|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:message|tell|task)$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const PREFIXED_COMMAND = /^(?:(?:rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:message|tell|task)$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /** The process id space: a container that shares ~/.peerlink with this computer has its own ids, with other meanings. */
 export function pidSpace() {
@@ -272,9 +272,7 @@ export async function turnStateOf(helpers, waitMs = 1500) {
   if (guarded.length < 2) return guarded[0] ?? states[0] ?? null;
   return {
     ...guarded[0],
-    level: guarded.every((r) => r.level === "auto") ? "auto" : "ask",
     hook: guarded.every((r) => r.hook === guarded[0].hook) ? guarded[0].hook : null,
-    ci: guarded.every((r) => r.ci === true),
     exposed: guarded.some((r) => r.exposed === true),
   };
 }
@@ -528,13 +526,9 @@ function processList() {
   return execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8", timeout: 1500, maxBuffer: 8 << 20 });
 }
 
-/**
- * Did the user stop the last turn (Esc)? Then no Stop hook came, and the helper still thinks that the turn runs.
- * The agent's own record of the session says it: Claude Code writes "[Request interrupted by user]" as a whole
- * entry, Codex a turn_aborted event. Anything else, or a record that cannot be read: false.
- */
-export function lastTurnStopped(file) {
-  if (typeof file !== "string" || !file) return false;
+/** The last 256 KB of the agent's own record of the session, the newest line first. */
+function lastLines(file) {
+  if (typeof file !== "string" || !file) return [];
   let text = "";
   try {
     const fd = openSync(file, "r");
@@ -547,9 +541,43 @@ export function lastTurnStopped(file) {
       closeSync(fd);
     }
   } catch {
-    return false;
+    return [];
   }
-  for (const line of text.split("\n").reverse()) {
+  return text.split("\n").reverse();
+}
+
+/**
+ * Claude Code: what the person's newest "!" commands printed, since their last prompt. Only "!" makes such an entry; what
+ * the agent's own shell prints is in another kind of entry.
+ */
+export function shellScreen(file, prompt = "") {
+  const out = [];
+  for (const line of lastLines(file)) {
+    let j;
+    try {
+      j = JSON.parse(line);
+    } catch {
+      continue; // empty, or cut at the start
+    }
+    if (j?.type !== "user" || j.isMeta === true || j.isSidechain === true) continue;
+    const c = j.message?.content;
+    const said = typeof c === "string" ? c : Array.isArray(c) && c.length === 1 && c[0]?.type === "text" ? String(c[0].text) : null;
+    if (said === null || /^\s*<bash-input>/.test(said)) continue;
+    const m = /^\s*<bash-stdout>([\s\S]*?)<\/bash-stdout>/.exec(said);
+    if (!m && !out.length && said.trim() === prompt.trim()) continue; // the prompt that asks now
+    if (!m) break;
+    out.push(m[1]);
+  }
+  return out.join("\n").slice(0, 20_000);
+}
+
+/**
+ * Did the user stop the last turn (Esc)? Then no Stop hook came, and the helper still thinks that the turn runs.
+ * The agent's own record of the session says it: Claude Code writes "[Request interrupted by user]" as a whole
+ * entry, Codex a turn_aborted event. Anything else, or a record that cannot be read: false.
+ */
+export function lastTurnStopped(file) {
+  for (const line of lastLines(file)) {
     let j;
     try {
       j = JSON.parse(line);

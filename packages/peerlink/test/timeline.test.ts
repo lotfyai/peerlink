@@ -207,10 +207,7 @@ describe("message timeline", () => {
     const dan = await person("dan7", "Dan", "dan-app");
     await connect(me, sara, "Sara");
     await connect(me, dan, "Dan");
-    const r = await me.p.call("send_message", { contact_ids: [sara.code, dan.code], user_words: "Sara and Dan", text: "standup in 5" });
-    expect(r.data.status).toBe("needs_confirmation");
-    await me.p.userSays();
-    const sent = await me.p.call("confirm_send", { confirm_id: r.data.confirm_id });
+    const sent = await me.p.call("send_message", { contact_ids: [sara.code, dan.code], user_words: "Sara and Dan", text: "standup in 5" });
     expect(sent.data.sent_to).toBe(2);
     const atSara = await sara.p.waitEvent((x) => x.content === "standup in 5");
     await dan.p.waitEvent((x) => x.content === "standup in 5");

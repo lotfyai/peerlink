@@ -9,7 +9,7 @@ import { TASK_AGENT, TaskBoard } from "../src/tasks.ts";
 let dir: string;
 let now = 1_000_000;
 const board = (limits = {}) => new TaskBoard({ runDir: () => dir, agentPid: () => process.pid, limits, now: () => now });
-const task = (id: string, code = "pl-AAAA-AAAA") => ({ msgId: id, code, name: "Ali", fromSession: "s1", level: "ask" as const, allow: ["npm test"] });
+const task = (id: string, code = "pl-AAAA-AAAA") => ({ msgId: id, code, name: "Ali", fromSession: "s1", allow: ["npm test"] });
 const READ = "mcp__plugin_peerlink_peerlink__read_held";
 
 beforeEach(() => {
@@ -35,7 +35,7 @@ describe("TaskBoard", () => {
     expect(b.turn("agent1", "general-purpose", READ, { id: "#TASK000001" })).toEqual({ task: false });
     expect(b.turn("agent1", TASK_AGENT, "Bash", { command: "ls" })).toMatchObject({ task: false, reason: expect.stringContaining("first step must be read_held") });
     expect(b.turn("agent1", TASK_AGENT, READ, { id: "#NOPE000001" })).toMatchObject({ task: false });
-    expect(b.turn("agent1", TASK_AGENT, READ, { id: "#TASK000001" })).toEqual({ task: true, from: "Ali", level: "ask", allow: ["npm test"], exposed: false });
+    expect(b.turn("agent1", TASK_AGENT, READ, { id: "#TASK000001" })).toEqual({ task: true, from: "Ali", allow: ["npm test"], exposed: false });
     expect(b.get("TASK000001")?.state).toBe("running");
     // Another peer-task agent cannot take the same task.
     expect(b.turn("agent2", TASK_AGENT, READ, { id: "#TASK000001" })).toMatchObject({ task: false });

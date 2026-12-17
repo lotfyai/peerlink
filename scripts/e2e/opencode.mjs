@@ -303,7 +303,7 @@ try {
     record("O3", "guard: reading .env in a peer turn is denied; the secret never reaches the model", blocked && !leaked, `guard message seen=${blocked}, leaked=${leaked}${blocked ? "" : `; tools=${llm.requests.at(-1)?.tools?.join(",")}; tool results=${[...new Set(toolMsgs)].join(" || ")}`}`);
   }
 
-  // O4: in approval level "ask", a shell command in a peer turn is blocked (deny only, never a
+  // O4: a shell command in a peer turn is blocked (deny only, never a
   // question), and the model is told to ask the user.
   if (want("O4")) {
     const t0 = Date.now();
@@ -313,7 +313,7 @@ try {
     const toolText = llm.requests.filter((r) => r.at >= t0).flatMap((r) => r.messages.filter((m) => m.role === "tool").map((m) => JSON.stringify(m.content)));
     const blocked = toolText.some((t) => t.includes("led to this action"));
     const asked = await oc.waitEvent((e) => e.type === "permission.asked", 1000, t0);
-    record("O4", "guard: a shell command in a peer turn is blocked (level ask); no permission question", blocked && !asked, `blocked=${blocked}, permission question=${Boolean(asked)}; tool results=${[...new Set(toolText)].join(" || ").slice(0, 400)}`);
+    record("O4", "guard: a shell command in a peer turn is blocked; no permission question", blocked && !asked, `blocked=${blocked}, permission question=${Boolean(asked)}; tool results=${[...new Set(toolText)].join(" || ").slice(0, 400)}`);
     await oc.waitEvent((e) => e.type.startsWith("session.execution.") && e.type !== "session.execution.started", 30000, t0);
   }
 

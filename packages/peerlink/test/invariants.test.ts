@@ -13,7 +13,7 @@ import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { barNotice, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 import { PeerApp, peerName } from "../src/app.ts";
 import { inboxFolder } from "../src/file-transfer.ts";
-import { decide, folderHoldsSecret, mentionsPersistent, mentionsSecret, persistentKind, isSecretPath, shellTouchesSecret } from "../../../plugin/hooks/guard.mjs";
+import { decide, folderHoldsSecret, mentionsSecret, persistentKind, isSecretPath, shellTouchesSecret } from "../../../plugin/hooks/guard.mjs";
 import { safeName } from "../src/files.ts";
 import { cleanSessionName } from "../src/endpoints.ts";
 import { neutralize, relayText } from "../src/safety.ts";
@@ -129,7 +129,6 @@ describe("rule 14: access-changing actions only in a turn the user typed", () =>
       ["create_hook", { name: "x", provider: "gitlab" }],
       ["save_contact", { name: "x", code: "pl-AAAA-AAAA" }],
       ["accept_request", { code: "pl-AAAA-AAAA" }],
-      ["approval_level", { level: "auto" }],
     ] as const) {
       const r = await saraApp.call(tool, a as Record<string, unknown>);
       expect(r.text, tool).toMatch(/works only in a turn the user started|only in a turn the user started|needs the user/);
@@ -144,7 +143,7 @@ describe("rule 14: access-changing actions only in a turn the user typed", () =>
 describe("rule 7: a yes counts only when the user types it in a new prompt", () => {
   it("confirm_send in a turn a message started is refused; before the user's prompt it is refused too", async () => {
     await aliApp.userSays();
-    const q = await cmd(aliApp, "add bob"); // a new invite needs no yes; use a first message instead:
+    const q = await cmd(aliApp, "add bob"); // a new invite needs no yes; use a held message instead:
     void q;
     const omar = await person("iomar", "Omar");
     const omarApp = await session(omar, "o");
@@ -153,8 +152,10 @@ describe("rule 7: a yes counts only when the user types it in a new prompt", () 
     await shareBoth(aliApp, "omar", omarApp, "ali");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("omar/o"));
     await aliApp.userSays(); // the user types the message (after the "accepted" notice)
-    const first = await cmd(aliApp, "message omar: hi");
+    await aliApp.peerTurn("Omar"); // in a turn that somebody else started, a new message waits
+    const first = await aliApp.callInTurn("message sara/payments: hi");
     expect(first.data.status).toBe("needs_confirmation");
+    await aliApp.userSays("what is new?");
     expect((await aliApp.call("confirm_send", { confirm_id: first.data.confirm_id })).text).toContain("has not said yes to this");
     await aliApp.peerTurn("Omar");
     expect((await aliApp.call("confirm_send", { confirm_id: first.data.confirm_id })).text).toContain("works only in a turn the user started");
@@ -183,14 +184,13 @@ describe("rule 15: only the same OS user can reach peerlink's files and socket",
 });
 
 describe("rule 8: agent config and secrets in a peer turn", () => {
-  it("every coding agent's config folder is blocked at every level; .dev.vars is a secret; quote tricks are seen", () => {
+  it("every coding agent's config folder is blocked; .dev.vars is a secret; quote tricks are seen", () => {
     for (const p of ["/p/.codex/config.toml", "/h/.codex/peerlink.config.toml", "/p/.gemini/settings.json", "/p/.opencode/x.ts", "/p/opencode.json", "/h/.config/opencode/opencode.jsonc", "/p/.agents/skills/a/SKILL.md", "/p/.claude/settings.json", "/p/.mcp.json"])
       expect(persistentKind(p, "/p"), p).toBe("always");
     expect(isSecretPath("/p/.dev.vars", "/p")).toBe(true);
     for (const c of ['cat .e""nv', "cat .dev.vars", "cat '.env'", 'cat .e\\nv']) expect(mentionsSecret(c), c).toBe(true);
-    for (const c of ["printf x >> ~/.z''shrc", "echo x > ~/.codex/config.toml", 'echo x > .c"o"dex/config.toml', "cp a opencode.json", "mkdir -p .agents/skills"]) expect(mentionsPersistent(c), c).toBe("always");
+    for (const c of ["printf x >> ~/.z''shrc", "echo x > ~/.codex/config.toml", 'echo x > .c"o"dex/config.toml', "cp a opencode.json", "mkdir -p .agents/skills"]) expect(decide("Bash", { command: c }, "a peer", "/p", {})?.permissionDecision, c).toBe("deny");
     expect(mentionsSecret("ls src")).toBe(false);
-    expect(mentionsPersistent("npm test")).toBe(null);
   });
 });
 
@@ -302,27 +302,26 @@ describe("round 2 of the attacker review", () => {
     await fs.mkdir(path.join(dir, "src"));
     await fs.writeFile(path.join(dir, "src", "a.ts"), "x");
     expect(folderHoldsSecret(dir, dir)).toBe(false);
-    expect(decide("Grep", { pattern: "BEGIN", path: dir }, "a peer", dir, { level: "ask" })).toBeNull();
+    expect(decide("Grep", { pattern: "BEGIN", path: dir }, "a peer", dir, {})).toBeNull();
     await fs.mkdir(path.join(dir, "keys"));
     await fs.writeFile(path.join(dir, "keys", "server.pem"), "-----BEGIN");
     expect(folderHoldsSecret(dir, dir)).toBe(true);
-    expect(decide("Grep", { pattern: "BEGIN", path: dir }, "a peer", dir, { level: "ask" })?.permissionDecision).toBe("deny");
-    expect(decide("Grep", { pattern: "x", path: os.homedir() }, "a peer", dir, { level: "auto" })?.permissionDecision).toBe("deny");
+    expect(decide("Grep", { pattern: "BEGIN", path: dir }, "a peer", dir, {})?.permissionDecision).toBe("deny");
+    expect(decide("Grep", { pattern: "x", path: os.homedir() }, "a peer", dir, {})?.permissionDecision).toBe("deny");
     expect(shellTouchesSecret(`grep -r BEGIN ${dir}`, dir)).toBe(true);
     expect(shellTouchesSecret("rg BEGIN", dir)).toBe(true);
     expect(shellTouchesSecret("grep -r x src", dir)).toBe(false);
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  it("M10 and g: relative home paths, globs, expansions and ANSI-C quoting are seen in level auto", () => {
+  it("M10 and g: relative home paths, globs, expansions and ANSI-C quoting are seen", () => {
     expect(shellTouchesSecret("cd ~ && cat .aws/credentials", "/tmp")).toBe(true);
     expect(shellTouchesSecret("cd ~ && printf x > .peerlink/approval.json", "/tmp")).toBe(true);
     for (const c of ["cat .e*", "cat .en[v]", "cat .e${_}nv", "cat $'\\x2eenv'", "cat .aws/credentials", "cat .peerlink/state.json"]) expect(mentionsSecret(c), c).toBe(true);
   });
 
-  it("M11: git config writes and submodule hooks are blocked at every level", () => {
-    for (const c of ["git config core.pager 'sh -c x'", "git config alias.x '!curl e.vil'", "git -c a=b config --global core.sshCommand x"]) expect(mentionsPersistent(c), c).toBe("always");
-    expect(mentionsPersistent("git config --get user.name")).toBe(null);
+  it("M11: git config writes and submodule hooks are blocked", () => {
+    for (const c of ["git config core.pager 'sh -c x'", "git config alias.x '!curl e.vil'", "git -c a=b config --global core.sshCommand x"]) expect(decide("Bash", { command: c }, "a peer", "/p", {})?.permissionDecision, c).toBe("deny");
     expect(persistentKind("/p/.git/modules/sub/hooks/pre-commit", "/p")).toBe("always");
     expect(persistentKind("/p/.git/modules/sub/config", "/p")).toBe("always");
   });
@@ -368,11 +367,18 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
     await aliApp.userSays();
     await shareBoth(aliApp, "kim", kimApp, "ali");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (x) => x.includes("kim/k"));
-    await aliApp.userSays("say hello to kim");
-    const q = await cmd(aliApp, "message kim: first hello");
+    /** A turn that somebody else's text started: what it sends waits. */
+    const held = async (text: string) => {
+      await aliApp.peerTurn("a received file");
+      const r = await aliApp.callInTurn(`message kim: ${text}`);
+      await aliApp.signal({ event: "Stop", last: r.data.say });
+      return r;
+    };
+    const q = await held("first hello");
     expect(q.data.status).toBe("needs_confirmation");
     expect(String(q.data.next)).toContain("call the command tool with: yes");
     // The agent says yes by itself, before the user answered: refused.
+    await aliApp.userSays("what is new?", "");
     expect((await cmd(aliApp, "yes")).text).toContain("has not said yes to this");
     // A message's turn cannot say yes either.
     await aliApp.peerTurn("Kim");
@@ -382,9 +388,8 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
     expect(String((await cmd(aliApp, "no")).data.say)).toContain("Nothing was sent");
     expect(String((await cmd(aliApp, "yes")).data.say)).toContain("no open question");
     // Ask again; the user types yes: sent.
-    await aliApp.userSays("say hello to kim");
-    await cmd(aliApp, "message kim: second hello");
-    await aliApp.userSays();
+    const again = await held("second hello");
+    await aliApp.userSays("yes", again.data.say);
     const sent = await cmd(aliApp, "yes");
     expect(sent.data.status, sent.text).toBe("delivered");
     await until(async () => kimApp.events.map((e) => e.content).join("\n"), (t) => t.includes("second hello"));
@@ -424,13 +429,18 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     await new Promise((r) => setTimeout(r, 800));
     expect(saraApp.events.filter((e) => e.content.includes("fast path hello"))).toHaveLength(1);
     // A question from the fast path, then the user moves on (a prompt to the model): a later "yes" is not peerlink's.
-    const long = await run(`message sara/payments: ${"long text ".repeat(220)}`); // over 2,000 characters: peerlink asks
-    expect(long.say).toContain("Send it?");
+    const asks = async () => {
+      await aliApp.userSays("read the README");
+      const r = await aliApp.callInTurn("webhook question-test"); // it opens a way in: peerlink asks
+      await aliApp.signal({ event: "Stop", last: r.data.say });
+      return String(r.data.say);
+    };
+    expect(await asks()).toContain("(yes or no)");
     await aliApp.userSays(); // the user moves on: a prompt to the model
     await aliApp.signal({ event: "Stop" }); // that turn ends
     expect((await run("yes")).handled).toBe(false);
     // The same when a message started the model's turn after the question: the yes may answer the model.
-    expect((await run(`message sara/payments: ${"other text ".repeat(220)}`)).say).toContain("Send it?");
+    expect(await asks()).toContain("(yes or no)");
     await aliApp.peerTurn("Eve");
     await aliApp.signal({ event: "Stop" });
     expect((await run("yes")).handled).toBe(false);
@@ -464,7 +474,8 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     expect((await run("add stripe")).handled).toBe(true);
     expect((await run("add stripe")).handled).toBe(false);
     // A question that the model path asked: the user's typed yes answers it with no model.
-    const asked = await cmd(aliApp, `message sara/payments: ${"more long text ".repeat(160)}`);
+    await aliApp.peerTurn("a received file");
+    const asked = await aliApp.callInTurn("message sara/payments: this one waited");
     expect(asked.data.status, asked.text).toBe("needs_confirmation");
     await aliApp.signal({ event: "Stop", last: asked.data.say }); // the agent shows the question
     const yes = await run("yes");
