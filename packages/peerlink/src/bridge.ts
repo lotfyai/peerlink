@@ -266,7 +266,11 @@ export class HookBridge {
         if (!persistent) {
           void Promise.resolve(r)
             .catch(() => undefined)
-            .then((v) => c.end(v === undefined ? "ok\n" : `${JSON.stringify(v)}\n`));
+            .then((v) => {
+              // The hook stopped waiting: what it should have shown goes back (a function never enters the JSON).
+              if (c.destroyed) (v as { undelivered?: () => void } | undefined)?.undelivered?.();
+              else c.end(v === undefined ? "ok\n" : `${JSON.stringify(v)}\n`);
+            });
           return;
         }
       }
@@ -488,24 +492,30 @@ export async function addToLocalQueue(endpoint: string, msg: LocalMessage): Prom
   });
 }
 
-/** Take everything that waits for this session (the file is removed). Lines that are not JSON are dropped. */
-export async function takeLocalQueue(endpoint: string): Promise<unknown[]> {
+/** Everything that waits for this session, one entry for each line (null: a line that is not JSON). It stays until dropLocalQueue. */
+export async function readLocalQueue(endpoint: string): Promise<unknown[]> {
   const file = localQueueFile(endpoint);
   // Nothing waits (the usual case): no lock file at all.
   if (!existsSync(file)) return [];
-  const text = await withLock(`queue-${endpoint}`, async () => {
-    const t = await fs.readFile(file, "utf8").catch(() => "");
-    await fs.unlink(file).catch(() => {});
-    return t;
+  const text = await withLock(`queue-${endpoint}`, () => fs.readFile(file, "utf8").catch(() => ""));
+  return text
+    .split("\n")
+    .filter((l) => l.trim())
+    .map((l) => {
+      try {
+        return JSON.parse(l) as unknown;
+      } catch {
+        return null;
+      }
+    });
+}
+
+/** The first `n` lines are handled: they go, and lines that came meanwhile stay. */
+export async function dropLocalQueue(endpoint: string, n: number): Promise<void> {
+  const file = localQueueFile(endpoint);
+  await withLock(`queue-${endpoint}`, async () => {
+    const rest = (await fs.readFile(file, "utf8").catch(() => "")).split("\n").filter((l) => l.trim()).slice(n);
+    if (rest.length) await writeFileAtomic(file, `${rest.join("\n")}\n`);
+    else await fs.unlink(file).catch(() => {});
   });
-  const out: unknown[] = [];
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      out.push(JSON.parse(line));
-    } catch {
-      /* a broken line is dropped */
-    }
-  }
-  return out;
 }

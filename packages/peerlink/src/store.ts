@@ -1,6 +1,6 @@
 // contacts.json and state.json under ~/.peerlink (mode 600). Several sessions
 // share these files, so every change goes through a lock.
-import { normalizeCode, keysFromB64, safetyNumber, type PublicKeys } from "@peerlink/protocol";
+import { type Envelope, normalizeCode, keysFromB64, safetyNumber, type PublicKeys } from "@peerlink/protocol";
 import { homeFile, readJson, updateJson } from "./fsutil.ts";
 
 export interface Contact {
@@ -147,6 +147,13 @@ export interface StateFile {
     /** The helper (process id) that took it: while it runs, another window of the project does not announce it too. */
     by?: number;
   }>;
+  /**
+   * Messages that the agent or the person was given, kept until that is sure: "line" until its turn starts (the
+   * session may close first), "tool" until the turn that read it ends (Esc can stop the answer).
+   */
+  shown?: Array<NonNullable<StateFile["held"]>[number] & { via: "line" | "tool"; shown_at: number }>;
+  /** "My keys changed" notices (made with the old keys) that did not go out yet. */
+  key_notices?: Array<{ code: string; env: Envelope; at: number }>;
   /** Messages this identity sent (newest last; see updateState for how many), each with its timeline, for message_status. */
   outgoing?: OutgoingRecord[];
   /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */

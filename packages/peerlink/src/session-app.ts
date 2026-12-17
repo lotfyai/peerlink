@@ -76,6 +76,18 @@ function oneHookOf(items: Array<{ meta: Record<string, string> }>): string | nul
   return names.size === 1 && only && HOOK_NAME.test(only) ? only : null;
 }
 
+/** One line in a session: room for a message of 200 characters, the longest names, and a whole safety number. */
+const LINE_MAX = 600;
+
+/** Out of the waiting list, with a copy until it is sure that the message was read (see StateFile.shown). */
+function moveToShown(s: StateFile, pick: (h: NonNullable<StateFile["held"]>[number]) => boolean, via: "line" | "tool"): void {
+  const now = Date.now();
+  const moved = (s.held ?? []).filter(pick);
+  if (!moved.length) return;
+  s.held = (s.held ?? []).filter((h) => !moved.includes(h));
+  s.shown = [...(s.shown ?? []).filter((h) => now - h.shown_at < (h.via === "tool" ? 10 * 60_000 : 7 * 24 * 3_600_000)), ...moved.map((h) => ({ ...h, via, shown_at: now }))].slice(-100);
+}
+
 const oneLine = (v: string): string => v.replace(/[\u0000-\u001f\u007f"<>]/g, " ").trim().slice(0, 60) || "a peer";
 
 // Words that "add" takes in coding requests ("add tests", "add logging"): those prompts go to the model.
@@ -197,7 +209,7 @@ export class SessionApp extends PeerApp {
     const f = this.fileMonitor();
     if (f) {
       try {
-        appendFileSync(f, `${line.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 300)}\n`);
+        appendFileSync(f, `${line.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, LINE_MAX)}\n`);
         return true;
       } catch (e) {
         this.log(`monitor file not written: ${(e as Error).message}`);
@@ -626,16 +638,17 @@ export class SessionApp extends PeerApp {
    * wait, as lines for the person only. The hooks show them at the next prompt, at the end of a turn, and after
    * a peerlink command. The model never gets them this way, so no turn needs a guard.
    */
-  private async takeWaitingLines(): Promise<string[]> {
-    if (this.agentNow !== "claude-code" || this.channelOn || this.printMode || !this.bridge || this.accessPaused) return [];
+  private async takeWaitingLines(): Promise<{ notices: string[] }> {
+    if (this.agentNow !== "claude-code" || this.channelOn || this.printMode || !this.bridge || this.accessPaused) return { notices: [] };
     // A monitor needs a moment to connect after the start.
-    if (this.monitorSeen || this.bridge.isAttached || this.fileMonitor() !== null) {
+    if ((this.monitorSeen && !this.monitorStopped) || this.bridge.isAttached || this.fileMonitor() !== null) {
       this.userNotices = [];
-      return [];
+      return { notices: [] };
     }
-    if (Date.now() - this.startedAt < 5000) return [];
+    if (Date.now() - this.startedAt < 5000) return { notices: [] };
     const list = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.linesShown.has(h.id)).slice(0, 5);
-    const lines: string[] = this.takeUserNotices();
+    const own = this.takeUserNotices();
+    const lines = [...own];
     const read = new Set<string>();
     for (const h of list) {
       this.linesShown.add(h.id);
@@ -656,9 +669,25 @@ export class SessionApp extends PeerApp {
     }
     if (read.size) await updateState((s) => void (s.held = (s.held ?? []).filter((h) => !read.has(h.id))));
     if (list.some((h) => !read.has(h.id))) lines.push("To read a whole message, ask: read my peerlink messages");
-    return lines;
+    return { ...this.givenBack(own, list), notices: lines };
   }
   private linesShown = new Set<string>();
+
+  /** An answer for a hook; when the hook stopped waiting (its time limit), everything in it waits again. */
+  private givenBack(notices: string[], held: NonNullable<StateFile["held"]>): { notices: string[]; undelivered: () => void } {
+    return {
+      notices,
+      undelivered: () => {
+        this.userNotices = [...notices, ...this.userNotices].slice(-10);
+        for (const h of held) this.linesShown.delete(h.id);
+        if (held.length)
+          void updateState((s) => {
+            const have = new Set((s.held ?? []).map((h) => h.id));
+            s.held = [...held.filter((h) => !have.has(h.id)), ...(s.held ?? [])];
+          }).catch((e) => this.log(`messages not put back: ${(e as Error).message}`));
+      },
+    };
+  }
 
   /** The words for a stopped monitor (shown only then). */
   static readonly MONITOR_STOPPED =
@@ -759,7 +788,7 @@ export class SessionApp extends PeerApp {
     const plain = text.replace(/ \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\)/g, "");
     // Always exactly "peerlink: " first: the hooks know peerlink's lines by it (a contact's name
     // such as "peerlink yes" must never make a notice look like text the user typed).
-    const line = (plain.startsWith("peerlink: ") ? plain : `peerlink: ${plain}`).slice(0, 300);
+    const line = (plain.startsWith("peerlink: ") ? plain : `peerlink: ${plain}`).slice(0, LINE_MAX);
     return this.sendLine(line);
   }
 
@@ -801,8 +830,8 @@ export class SessionApp extends PeerApp {
    * wait, oldest first (at most 10 or about 32 KB; a bigger one comes alone), already wrapped. Then the hook's own event
    * applies: peer messages taken here count as started.
    */
-  async pull(s: HookSignal): Promise<{ notices: string[]; events: Array<{ text: string; kind: string; from: string; msg_id: string | null; code: string | null; hook: string | null }> }> {
-    const taken: Array<{ id: string; key: string; name: string; content: string; meta: Record<string, string> }> = [];
+  async pull(s: HookSignal): Promise<{ undelivered: () => void; notices: string[]; events: Array<{ text: string; kind: string; from: string; msg_id: string | null; code: string | null; hook: string | null }> }> {
+    const taken: NonNullable<StateFile["held"]> = [];
     await updateState((st) => {
       let size = 0;
       const keep: NonNullable<typeof st.held> = [];
@@ -847,6 +876,7 @@ export class SessionApp extends PeerApp {
     // Gemini CLI has no bar: at a session's start the user sees who can reach it.
     const reachLine = s.then === "SessionStart" ? await this.reachLine() : null;
     return {
+      undelivered: this.givenBack([], taken).undelivered,
       // Gemini CLI shows these to the user (systemMessage), not to the model.
       notices: [...(reachLine ? [reachLine] : []), ...this.takeUserNotices()],
       events: taken.map((h) => ({
@@ -936,9 +966,7 @@ export class SessionApp extends PeerApp {
     const shown = await this.sendLine(this.monitorLine(id, meta, hasText && !ready ? "…" : content));
     // The whole message is on the screen: it no longer waits for read_held (no second announcement).
     if (shown && withText && SessionApp.wholeInLine(meta, content)) {
-      await updateState((s) => {
-        s.held = (s.held ?? []).filter((h) => h.id !== id);
-      });
+      await updateState((s) => moveToShown(s, (h) => h.id === id, "line"));
     }
     if (shown || (await this.agentKind) !== "codex") return;
     if (tries >= 3) {
@@ -1019,6 +1047,15 @@ export class SessionApp extends PeerApp {
       return null;
     });
     this.ancestors = reg?.ancestors ?? [process.ppid];
+    // Lines that were on the screen when the last session closed, before their turn started: they wait again.
+    if (this.bridge)
+      await updateState((s) => {
+        const mine = (s.shown ?? []).filter((h) => h.session === this.session && !this.heldByOther(h));
+        if (!mine.length) return;
+        s.shown = s.shown!.filter((h) => !mine.includes(h));
+        const back = mine.filter((h) => h.via === "line").map(({ via: _v, shown_at: _a, ...h }) => ({ ...h, why: "not_pushed" as const }));
+        s.held = [...back, ...(s.held ?? [])];
+      }).catch((e) => this.log(`shown messages not read: ${(e as Error).message}`));
     if (this.bridge) this.watchFileMonitor();
     // PEERLINK_DELIVERY=channel: channel tags even without the flag on the command line (tests, MCP clients
     // that read channel notifications); =monitor: the monitor line even with the flag.
@@ -1398,6 +1435,9 @@ export class SessionApp extends PeerApp {
     const options = (r.choose as { options?: Array<{ then?: unknown }> } | undefined)?.options ?? [];
     const lines = options.map((o) => o.then).filter((t): t is string => typeof t === "string").map(oneLineChoice);
     if (lines.length) say = `${say}\nType one of:\n${lines.map((t) => `  peerlink ${t}`).join("\n")}`;
+    // What the tool path adds to an answer (a contact request waits, a message was dropped): the person types only commands.
+    const hint = this.takeHint();
+    if (hint) say = `${say}\n${hint}`;
     this.lastHookRun = { args: a, at: Date.now(), say };
     // A task went out: Claude Code follows it with a task-watch subagent (the hook hands the model that one step).
     const sentLike = ["delivered", "queued", "waiting_open", "sent"].includes(String(r.status ?? ""));
@@ -1453,7 +1493,11 @@ export class SessionApp extends PeerApp {
     // Codex: the hooks name this session's thread; once it is known, waiting messages are announced.
     // Claude Code's session id (it changes after /clear): the file monitor is named by one of them.
     if (typeof s.session_id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(s.session_id) && this.claudeSessionIds[0] !== s.session_id)
-      this.claudeSessionIds = [s.session_id, ...this.claudeSessionIds.filter((x) => x !== s.session_id)].slice(0, 5);
+      {
+      // The monitor keeps the first id for the whole session (/clear gives a new one each time): never drop it.
+      const all = [s.session_id, ...this.claudeSessionIds.filter((x) => x !== s.session_id)];
+      this.claudeSessionIds = all.length > 5 ? [...all.slice(0, 4), all.at(-1)!] : all;
+    }
     this.noteCodexThread(s.session_id, false);
     switch (s.event) {
       case "SessionStart": {
@@ -1501,6 +1545,7 @@ export class SessionApp extends PeerApp {
           this.startedThisTurn.set(id, m);
           this.sendReceipt(id, m, "started");
         }
+        if (ids.length) void updateState((x) => void (x.shown = x.shown?.filter((h) => !ids.includes(h.id)))).catch(() => {});
         // A peer-task subagent's result is in this prompt: it came from work on another person's task, so
         // the main thread's turn is guarded (its sender's level), like a message from that person.
         const finished = (s.agent_ids ?? []).map((id) => this.board.byAgent(id)).filter((t): t is PeerTask => Boolean(t));
@@ -1571,7 +1616,7 @@ export class SessionApp extends PeerApp {
         break;
       case "TakeNotices":
         // Codex: the plugin hook shows these to the user (systemMessage), never to the model.
-        return this.agentNow === "claude-code" ? this.takeWaitingLines().then((notices) => ({ notices })) : { notices: this.takeUserNotices() };
+        return this.agentNow === "claude-code" ? this.takeWaitingLines() : this.givenBack(this.takeUserNotices(), []);
       case "RunCommand":
         // The UserPromptSubmit hook found an exact peerlink command that the user typed: run it
         // without the model (under 1 second). Anything not exact goes to the model as usual.
@@ -1767,7 +1812,11 @@ export class SessionApp extends PeerApp {
       } else times.push(now);
       s.budgets[key]!.times = times;
     });
-    if (notice) await this.push(notice, { kind: "system", event: "over_budget", from_name: name } as Meta).catch(() => false);
+    if (notice) {
+      const meta = { kind: "system", event: "over_budget", from_name: name } as Meta;
+      // A window that cannot show it now: it waits like a message.
+      if (!(await this.push(notice, meta).catch(() => false))) await this.keep(`budget-${env.id}`, key, name, { content: notice, meta });
+    }
     // Its sender sees that it waits ("started" follows when the user reads it).
     if (held && env.kind === "peer") this.sendReceipt(env.id, { from: env.from, session: out.inbox?.plain.from_session ?? null }, "queued");
     this.heldDropped(gone);
@@ -1809,9 +1858,10 @@ export class SessionApp extends PeerApp {
       (!h.session || h.session === this.session) &&
       (h.meta?.task !== "true" || readable.has(h.id));
     await updateState((s) => {
-      const all = s.held ?? [];
-      taken = all.filter(mine);
-      s.held = all.filter((h) => !mine(h));
+      taken = (s.held ?? []).filter(mine);
+      moveToShown(s, mine, "tool");
+      // Asked for by its id again: the first answer may not have reached the agent (Esc stops a tool call).
+      if (ref && !taken.length) taken = (s.shown ?? []).filter((h) => h.via === "tool" && Date.now() - h.shown_at < 10 * 60_000 && mine(h));
     });
     // A task read by its subagent does not guard the main thread (the subagent has its own guard state).
     const subagentTask = (h: { id: string; meta: Record<string, string> }) => h.meta.task === "true" && Boolean(this.board.get(h.id));

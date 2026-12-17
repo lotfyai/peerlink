@@ -22,7 +22,7 @@ async function personNotices(helper) {
   if (!helper) return [];
   const r = await request(helper, { event: "TakeNotices" }, 1000);
   const list = r && typeof r === "object" && Array.isArray(r.notices) ? r.notices : [];
-  return list.filter((x) => typeof x === "string").map((x) => (isCodexHook() ? `peerlink: ${x.slice(0, 200)}.` : `peerlink: ${x.slice(0, 400)}`));
+  return list.filter((x) => typeof x === "string").map((x) => (isCodexHook() ? `peerlink: ${x.slice(0, 200)}.` : `peerlink: ${x.slice(0, 600)}`));
 }
 
 /** The RunCommand request: big text (a paste) goes in a private file in the run folder, not in the socket line. */
@@ -201,7 +201,7 @@ async function main() {
       else clearTaint();
       // A notice from the helper for the user (for example: the inbox monitor stopped), and in Codex
       // (no bar) the notices for the person ("Sara accepted your invite"). Never to the model.
-      const lines = [r && typeof r === "object" && typeof r.notice === "string" ? r.notice.slice(0, 300) : "", ...(await personNotices(helper))].filter(Boolean);
+      const lines = [r && typeof r === "object" && typeof r.notice === "string" ? r.notice.slice(0, 600) : "", ...(await personNotices(helper))].filter(Boolean);
       if (lines.length) out({ systemMessage: lines.join("\n") });
       return;
     }

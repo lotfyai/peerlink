@@ -8,7 +8,7 @@ import { deriveCode, toB64, ulid, utf8, type Envelope } from "@peerlink/protocol
 import { boxBeforeNm, boxEncryptAfterNm, genBoxKeyPair, genSignKeyPair } from "@peerlink/protocol/sodium";
 import { PeerApp } from "../src/app.ts";
 import { loadIdentity, loadOrCreateIdentity, type Identity } from "../src/identity.ts";
-import { loadContacts, updateContacts } from "../src/store.ts";
+import { loadContacts, loadState, updateContacts, updateState } from "../src/store.ts";
 
 let dir: string;
 let id: Identity;
@@ -104,5 +104,58 @@ describe("what a contact's helper can send", () => {
     const had = await loadContacts();
     await app.handleEnvelope(1, env);
     expect(await loadContacts()).toEqual(had);
+  });
+});
+
+describe("two windows, and contacts that cannot be told yet", () => {
+  const onServer = () => {
+    const asked: string[] = [];
+    app.conn = { request: async (op: string, a: { sign_pk: string }) => void asked.push(`${op} ${a.sign_pk}`) } as never;
+    return asked;
+  };
+
+  it("a window with the old keys makes new keys: it starts from the keys that another window saved", async () => {
+    const other = (await loadIdentity())!;
+    onServer();
+    await app.rotateKeys();
+    const first = id.file.sign_pk;
+    const second = new PeerApp({ session: "b", notify: async () => {}, log: () => {} });
+    second.identity = other;
+    second.session = "b";
+    expect(other.file.sign_pk).toBe(before);
+    second.conn = app.conn;
+    await second.rotateKeys();
+    const saved = (await loadIdentity())!;
+    expect(saved.secrets.previous!.map((k) => k.sign_pk)).toEqual([first, before]);
+  });
+
+  it("a contact that could not be told hears about the new keys at a later connection, once", async () => {
+    const box = genBoxKeyPair();
+    const s = genSignKeyPair();
+    const code = deriveCode({ sign: s.pk, box: box.pk });
+    await updateContacts((l) => void l.push({ name: "Sara", code, relay: "https://relay.example.com", sign_pk: toB64(s.pk), box_pk: toB64(box.pk), verified: "invite", added_at: 1 } as never));
+    onServer();
+    const sent: Envelope[] = [];
+    let online = false;
+    (app as any).sendEnvelope = async (e: Envelope) => {
+      if (!online) throw new Error("no connection");
+      sent.push(e);
+      return { status: "delivered" };
+    };
+    const r = await app.rotateKeys();
+    expect(r.notified).toEqual([]);
+    expect(String(r.failed)).toContain("Sara: no connection (peerlink tries again");
+    online = true;
+    await (app as any).sendKeyNotices();
+    await (app as any).sendKeyNotices();
+    expect(sent.map((e) => e.to)).toEqual([code]);
+    expect((await loadState()).key_notices).toBeUndefined();
+  });
+
+  it("nothing changed at the server: no contact is told", async () => {
+    await updateState((s) => void (s.key_notices = []));
+    lostAnswer(() => ({ sign_pk: before, box_pk: id.file.box_pk }));
+    await expect(app.rotateKeys()).rejects.toThrow();
+    expect((await loadState()).key_notices).toBeUndefined();
   });
 });

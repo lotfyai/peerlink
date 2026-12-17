@@ -67,7 +67,7 @@ const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAUL
 import { projectDir, stableSessionName } from "./session-name.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { notifyOs } from "./notify.ts";
-import { isLocalProblem, homeFile, peerlinkHome, readJson } from "./fsutil.ts";
+import { homeFile, isLocalProblem, peerlinkHome, readJson, withLock } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
 import {
   LEVELS,
@@ -85,7 +85,7 @@ import {
   type Level,
   type Source,
 } from "../../../plugin/hooks/approval.mjs";
-import { LOCAL_QUEUE_MAX, addToLocalQueue, askHelper, findHelperFor, takeLocalQueue, type LocalMessage } from "./bridge.ts";
+import { LOCAL_QUEUE_MAX, addToLocalQueue, askHelper, dropLocalQueue, findHelperFor, readLocalQueue, type LocalMessage } from "./bridge.ts";
 import {
   addReachable,
   addToTimeline,
@@ -273,6 +273,10 @@ export function notePlace(o: OutgoingRecord, state: TimelineState, r: { pos?: un
 
 /** Sends that need the user's yes stay pending this long. */
 export const CONFIRM_TTL_MS = 10 * 60_000;
+/** The result of a contact's task waits a day for the owner's yes: an agent wrote it, so nobody can type it again. */
+const RESULT_TTL_MS = 24 * 3_600_000;
+/** Is this open question too old to answer? */
+const questionOver = (v: { created_at: number; extra?: { result_for?: string } }, now = Date.now()): boolean => now - v.created_at > (v.extra?.result_for ? RESULT_TTL_MS : CONFIRM_TTL_MS);
 /** Text longer than this needs the user's yes before it is sent. */
 export const CONFIRM_LONG_TEXT = 2000;
 
@@ -566,7 +570,14 @@ export class PeerApp {
       pingMs: this.opts.pingMs,
       deadMs: this.opts.deadMs,
       onAuthFailed: async () => {
+        // Uninstalled while this session was offline: the account must not come back.
+        if (!existsSync(identityPath())) {
+          void this.conn?.stop();
+          throw new Error("peerlink was removed from this computer");
+        }
         if (await this.reloadKeys()) return;
+        // A key change that stopped halfway: the server may have the new keys already.
+        if (this.identity.secrets.next && (await this.settleRotation()) !== "old") return;
         await this.ensureRegistered(base, true);
       },
     });
@@ -581,6 +592,7 @@ export class PeerApp {
     conn.on("ready", (info) => {
       if (info.requests > 0) this.requestHint = info.requests;
       void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
+      if (!this.identity.secrets.next) void this.sendKeyNotices().catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
     });
     conn.on("frame", (f) => {
       if (f.t === "requests" && typeof f.n === "number") this.requestHint = f.n;
@@ -622,7 +634,7 @@ export class PeerApp {
     const lines: string[] = [];
     if (this.requestHint) {
       const n = this.requestHint;
-      lines.push(`${n} contact request${n === 1 ? " is" : "s are"} waiting (use list_requests).`);
+      lines.push(`${n} contact request${n === 1 ? " is" : "s are"} waiting. To see who, type: peerlink requests`);
     }
     if (this.droppedUnknown) {
       const n = this.droppedUnknown;
@@ -801,6 +813,12 @@ export class PeerApp {
     return null;
   }
 
+  /** Sealed to me (webhooks, notices). Another window may have changed the keys since this one started. */
+  private async openSealed(sealed: Uint8Array): Promise<Uint8Array | null> {
+    const open = () => this.openWithMyKeys((sk, pk) => sealOpen(sealed, pk, sk));
+    return open() ?? ((await this.reloadKeys()) ? open() : null);
+  }
+
   /** Another session of this person changed the keys since this one started: take them from this computer's store. */
   private async reloadKeys(): Promise<boolean> {
     // identity.json (public) first: a short read, before every send.
@@ -818,6 +836,27 @@ export class PeerApp {
    * A key change whose answer got lost: the keys that the server has decide. "new": the new keys are in use
    * now. "old": nothing changed. "unknown": the server cannot be reached, so both key pairs stay saved.
    */
+  /** Tell the contacts about my new keys (signed with the old ones); who could not be told yet, and why. */
+  private async sendKeyNotices(): Promise<Map<string, string>> {
+    const failed = new Map<string, string>();
+    for (const n of (await loadState()).key_notices ?? []) {
+      const c = (await loadContacts()).find((x) => x.code === n.code);
+      if (c && !c.blocked && Date.now() - n.at < 7 * 24 * 3_600_000) {
+        try {
+          await this.sendEnvelope(n.env, c.relay);
+        } catch (e) {
+          failed.set(n.code, (e as Error).message);
+          if (!(e instanceof RelayCallError && e.code === "unknown_code")) continue;
+        }
+      }
+      await updateState((s) => {
+        s.key_notices = (s.key_notices ?? []).filter((x) => x.env.id !== n.env.id);
+        if (!s.key_notices.length) delete s.key_notices;
+      });
+    }
+    return failed;
+  }
+
   private async settleRotation(): Promise<"new" | "old" | "unknown"> {
     const n = this.identity.secrets.next;
     if (!n || !this.identity.relay) return "old";
@@ -833,6 +872,7 @@ export class PeerApp {
     }
     delete this.identity.secrets.next;
     await saveIdentity(this.identity);
+    await updateState((s) => void delete s.key_notices);
     return "old";
   }
 
@@ -1089,7 +1129,7 @@ export class PeerApp {
 
   private async onHook(env: Envelope): Promise<Out | null> {
     const sealed = fromB64(env.ciphertext);
-    const pt = this.openWithMyKeys((sk, pk) => sealOpen(sealed, pk, sk));
+    const pt = await this.openSealed(sealed);
     if (!pt) throw new Error("cannot open hook event");
     const h = JSON.parse(fromUtf8(pt)) as HookPlain;
     if (typeof h.hook !== "string" || !HOOK_NAME.test(h.hook)) throw new Error("bad hook name");
@@ -1115,7 +1155,7 @@ export class PeerApp {
 
   private async onSystem(env: Envelope): Promise<Out | null> {
     const sealed = fromB64(env.ciphertext);
-    const pt = this.openWithMyKeys((sk, pk) => sealOpen(sealed, pk, sk));
+    const pt = await this.openSealed(sealed);
     if (!pt) throw new Error("cannot open system notice");
     const s = JSON.parse(fromUtf8(pt)) as SystemPlain;
     if (typeof s.event !== "string" || !/^[a-z_]{1,40}$/.test(s.event)) throw new Error("bad system event");
@@ -2725,6 +2765,8 @@ export class PeerApp {
 
   /** The conversation ended (/clear, /resume): its open questions end too, so a later yes cannot answer them. */
   protected dropQuestions(): void {
+    // The sender of a task must not wait for a result that nobody can send any more.
+    for (const p of this.pending.values()) if (p.extra?.result_for) this.onResultDeclined(p.extra.result_for);
     this.pending.clear();
     this.pendingFiles.clear();
     this.pendingLevels.clear();
@@ -2755,7 +2797,7 @@ export class PeerApp {
 
   private addPending(code: string, text: string, session: string | null, extra: PendingSend["extra"], group: string): PendingSend {
     const now = Date.now();
-    for (const [k, v] of this.pending) if (now - v.created_at > CONFIRM_TTL_MS) this.pending.delete(k);
+    for (const [k, v] of this.pending) if (questionOver(v, now)) this.pending.delete(k);
     const p: PendingSend = { id: `cf_${randomToken(96)}`, group, code, text, session, extra, created_at: now };
     this.pending.set(p.id, p);
     return p;
@@ -3129,7 +3171,7 @@ export class PeerApp {
   /** Messages from my other sessions that waited on this computer while this session was closed. */
   async drainLocalQueue(): Promise<void> {
     if (!isEndpointId(this.session) || !this.identity) return;
-    const items = await takeLocalQueue(this.session).catch((e) => (this.log(`waiting messages not read: ${(e as Error).message}`), [] as unknown[]));
+    const items = await readLocalQueue(this.session).catch((e) => (this.log(`waiting messages not read: ${(e as Error).message}`), [] as unknown[]));
     for (const raw of items) {
       const m = checkLocalMessage(raw);
       // Like the relay's mailbox: a message that waited 7 days expires (the sender's status says so).
@@ -3142,6 +3184,8 @@ export class PeerApp {
       }
       await this.onLocalMessage(raw).catch((e) => this.log(`waiting message not taken: ${(e as Error).message}`));
     }
+    // Only now: a session that closes in the middle reads them again at its next start (an id counts once).
+    if (items.length) await dropLocalQueue(this.session, items.length);
   }
 
   /**
@@ -3210,11 +3254,11 @@ export class PeerApp {
   async answerOpenQuestion(yes: boolean): Promise<Record<string, unknown>> {
     const now = Date.now();
     const open: Array<{ id: string; at: number }> = [];
-    const expired = [...this.pendingFiles.values(), ...this.pending.values(), ...this.pendingLevels.values()].some((v) => now - v.created_at > CONFIRM_TTL_MS);
+    const expired = [...this.pendingFiles.values(), ...this.pending.values(), ...this.pendingLevels.values()].some((v) => questionOver(v, now));
     for (const [id, v] of this.pendingFiles) if (now - v.created_at <= CONFIRM_TTL_MS) open.push({ id, at: v.created_at });
     const groups = new Set<string>();
     for (const [id, v] of this.pending) {
-      if (now - v.created_at > CONFIRM_TTL_MS) continue;
+      if (questionOver(v, now)) continue;
       if (v.group) {
         if (groups.has(v.group)) continue;
         groups.add(v.group);
@@ -3280,7 +3324,7 @@ export class PeerApp {
       return pf.run();
     }
     const p = this.pending.get(confirmId);
-    if (!p || Date.now() - p.created_at > CONFIRM_TTL_MS) {
+    if (!p || questionOver(p)) {
       this.pending.delete(confirmId);
       throw new UserError("Unknown or expired confirm_id (they last 10 minutes). Call send_message again. Nothing was sent.");
     }
@@ -3714,6 +3758,16 @@ export class PeerApp {
     if (c?.blocked) throw new UserError(`${c.name} is blocked, so nothing was sent. To connect again, type: peerlink invite ${shortName(c)}`);
     if (!c) throw new UserError(`The sender ${entry.from} is not a saved contact. Ask the user whether to accept them first (list_requests). Nothing was sent.`);
     await this.assertKeysConfirmed(c);
+    // Written in a terminal: nothing can arrive there. The answer goes to the one session that this person shares
+    // with me. (A task's result is different: their status shows it.)
+    if (entry.from_session === "terminal" && entry.task !== true) {
+      const open = (st.reachable ?? []).filter((r) => r.code === c.code);
+      if (open.length !== 1)
+        throw new UserError(
+          `${c.name} wrote from a terminal, where no answer can arrive. Nothing was sent. ${open.length ? `Choose one of their sessions: ${open.map((r) => `peerlink message ${shortName(c)}/${r.name}: <text>`).join(" or ")}` : `${c.name} must first share a session with you. To ask for it, type: peerlink ask ${shortName(c)} for access`}`,
+        );
+      entry.from_session = open[0]!.endpoint;
+    }
     // A reply to a task is that task's result: the sender's record keeps the first one.
     const extra = { reply_to: msgId, thread: entry.thread, hop, ...(entry.task === true ? { result_for: msgId } : {}) };
     if (bigText(text)) {
@@ -3837,6 +3891,14 @@ export class PeerApp {
   /** Key rotation: notify contacts (signed with the old key), then switch keys at each relay. */
   async rotateKeys(): Promise<Record<string, unknown>> {
     this.assertUserTurn("making new keys");
+    // One change at a time on this computer, and from the keys that count now: another window may have changed them.
+    return withLock("keys", async () => {
+      await this.reloadKeys();
+      return this.rotateKeysNow();
+    }, { busy: "Another window makes new keys now. Nothing was changed here." });
+  }
+
+  private async rotateKeysNow(): Promise<Record<string, unknown>> {
     const conn = this.requireConn();
     const { genBoxKeyPair, genSignKeyPair } = await import("@peerlink/protocol/sodium");
     const next = { sign: genSignKeyPair(), box: genBoxKeyPair() };
@@ -3870,8 +3932,10 @@ export class PeerApp {
       };
       const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), key);
       const env: Envelope = { v: 1, id, kind: "peer", from: this.identity.code, to: c.code, session: null, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
-      return { c, key, plain, env };
+      return { c, env };
     });
+    // Saved before the switch: a contact that cannot be told now is told at a later connection.
+    await updateState((s) => void (s.key_notices = outbox.map(({ c, env }) => ({ code: c.code, env, at: ts }))));
     // 2. Save the new keys next to the old ones, before the server learns them: they can never be lost.
     this.identity.secrets.next = { sign_pk, sign_sk: toB64(next.sign.sk), box_pk, box_sk: toB64(next.box.sk), at: ts };
     try {
@@ -3887,7 +3951,10 @@ export class PeerApp {
       await conn.request("rotate_keys", args);
     } catch (e) {
       const now = await this.settleRotation();
-      if (now === "old") throw e;
+      if (now === "old") {
+        await updateState((s) => void delete s.key_notices);
+        throw e;
+      }
       if (now === "unknown") throw new UserError("The peerlink server did not answer, so peerlink does not know yet if your keys changed. Both key pairs are saved. Check the internet connection, then start this session again: peerlink then finishes the change or undoes it.");
       switched = true;
     }
@@ -3904,21 +3971,11 @@ export class PeerApp {
       await this.relayFor(r).op("rotate_keys", args).catch((e) => failed.push(`relay ${r}: ${(e as Error).message}`));
     }
     // 5. Last, tell the contacts (the notices were encrypted with the old keys above).
-    for (const { c, key, plain, env } of outbox) {
-      try {
-        const r = await this.sendEnvelope(env, c.relay);
-        if (r.status === "needs_session_choice") {
-          // Pick any one session; the contact's helper updates the shared contacts file for all sessions.
-          const target = (r.sessions ?? [])[0]!;
-          const env2 = { ...env, id: ulid() };
-          const p2 = { ...plain, id: env2.id, to_session: target };
-          const enc = boxEncryptAfterNm(utf8(JSON.stringify(p2)), key);
-          await this.sendEnvelope({ ...env2, session: target, nonce: toB64(enc.nonce), ciphertext: toB64(enc.ciphertext) }, c.relay);
-        }
-        notified.push(c.name);
-      } catch (e) {
-        failed.push(`${c.name}: ${(e as Error).message}`);
-      }
+    const told = await this.sendKeyNotices();
+    for (const { c } of outbox) {
+      const why = told.get(c.code);
+      if (why === undefined) notified.push(c.name);
+      else failed.push(`${c.name}: ${why} (peerlink tries again at the next connection)`);
     }
     return {
       rotated: true,

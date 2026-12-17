@@ -94,6 +94,50 @@ describe("monitor delivery", () => {
     mon.close();
   }, 60_000);
 
+  it("a session that closes before the turn starts shows the line again at its next start; read text can be asked for again; a hook that gave up loses nothing", async () => {
+    const ha = await newHome("mon-x");
+    const hb = await newHome("mon-y");
+    homes.push(ha, hb);
+    const aCode = initIdentity(ha, relay.url, "Ali");
+    const bCode = initIdentity(hb, relay.url, "Sara");
+    const ali = await startPeer(ha, "ali-app");
+    let sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor" });
+    peers.push(ali);
+    await sara.call("save_contact", { name: "Ali", code: aCode });
+    await ali.call("save_contact", { name: "Sara", code: bCode });
+    const until = async (ok: () => boolean) => {
+      for (let i = 0; i < 100 && !ok(); i++) await new Promise((x) => setTimeout(x, 50));
+    };
+    let mon = await fakeMonitor(hb);
+    await ali.send("Sara", "short one", { session: "payments" });
+    await until(() => mon.lines.length > 0);
+    expect(mon.lines[0]).toContain('"short one"');
+    mon.close();
+    await sara.close();
+    sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor" });
+    mon = await fakeMonitor(hb);
+    await until(() => mon.lines.length > 0);
+    expect(mon.lines[0]).toContain('"short one"');
+    // Its turn starts: now it is read, and the next start is silent.
+    const id = /\(#([0-9A-Z]{8})\)/.exec(mon.lines[0]!)![1]!;
+    await sara.signal({ event: "UserPromptSubmit", msg_ids: [id], user_typed: false, tainted: true, from: "Ali" });
+    await sara.signal({ event: "Stop" });
+
+    await ali.send("Sara", `long ${"y".repeat(300)}`, { session: "payments" });
+    await until(() => mon.lines.length > 1);
+    const long = /\(#([0-9A-Z]{8})\)/.exec(mon.lines[1]!)![1]!;
+    // Esc can stop the first answer: the same id gives the text again.
+    for (let i = 0; i < 2; i++) expect((await sara.call("read_held", { id: long })).text).toContain("yyyy");
+    mon.close();
+    await sara.close();
+    sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor" });
+    peers.push(sara);
+    mon = await fakeMonitor(hb);
+    await new Promise((x) => setTimeout(x, 800));
+    expect(mon.lines).toEqual([]);
+    mon.close();
+  }, 60_000);
+
   it("a Claude Code window that starts no monitor (VS Code): the next hook shows the message to the person, once, and the turn is not guarded", async () => {
     const ha = await newHome("mon-h");
     const hb = await newHome("mon-i");

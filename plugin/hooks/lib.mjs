@@ -347,10 +347,10 @@ export function peerlinkLinesOnly(prompt) {
 }
 const MONITOR_LINE = {
   // The line may end with the message itself: ...(#id): "text" (the helper cleans it; one line).
-  peer: /^peerlink: new message from (.{1,80}?) \(#([0-9A-Za-z]{6,40})\)(?:: ".*")?$/,
+  peer: /^peerlink: new message from (.{1,200}?) \(#([0-9A-Za-z]{6,40})\)(?:: ".*")?$/,
   hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})" \(#([0-9A-Za-z]{6,40})\)$/,
   // A task (tasks are on for that person): no text in the line; a peer-task subagent reads it.
-  task: /^peerlink: task from (.{1,80}?) \(#([0-9A-Za-z]{6,40})\)$/,
+  task: /^peerlink: task from (.{1,200}?) \(#([0-9A-Za-z]{6,40})\)$/,
 };
 
 /** A task line is not peer text: the main thread only hands the id to a peer-task subagent. */
