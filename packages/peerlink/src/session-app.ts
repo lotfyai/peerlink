@@ -1507,6 +1507,8 @@ export class SessionApp extends PeerApp {
     if (test !== undefined && Number(process.env.PEERLINK_TEST_AGENT_PID) > 1) claudeFound(Number(process.env.PEERLINK_TEST_AGENT_PID));
     known();
     this.guardFromFile();
+    // (A turn ran when the helper before this one was killed: the look for a stopped turn goes on.)
+    if (this.startedAgain) this.watchForStop();
     this.printMode = args !== null && withoutScreen(args, "claude");
     this.claudeCommandLine = args;
     this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
