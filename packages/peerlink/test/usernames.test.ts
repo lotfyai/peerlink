@@ -107,7 +107,7 @@ describe("an invite with usernames", () => {
       ["لطفي", "A username has only the letters a-z, numbers and single hyphens.\nType: peerlink username <name>"],
       ["al", "Too short: a username has 4 to 20 characters.\nType: peerlink username <name>"],
       ["a-very-long-username-for-me", "Too long: a username has 4 to 20 characters.\nType: peerlink username a-very-long-username"],
-      ["5ara", "A username starts with a letter, and has no hyphen at the end and no two hyphens together.\nType: peerlink username ara"],
+      ["5sara", "A username starts with a letter, and has no hyphen at the end and no two hyphens together.\nType: peerlink username sara"],
       ["me@example.com", "That is an email address. A username is a short word, for example: sara\nType: peerlink username <name>"],
       ["lot\u200bfy", "A username has only the letters a-z, numbers and single hyphens.\nType: peerlink username lot-fy"],
     ] as const) expect((await cmd(lotfy, `username ${typed}`)).say, typed).toBe(want);
