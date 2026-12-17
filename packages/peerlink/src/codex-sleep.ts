@@ -4,10 +4,13 @@
 //   several windows, and a hook does not say which window's helper is its own). This one gives its calls to that helper.
 // It loads nothing more than it needs: one such process runs in every Codex window on Windows.
 import { randomBytes } from "node:crypto";
-import { promises as fs, realpathSync, unlinkSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, promises as fs, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
+import { processesSoon } from "../../../plugin/hooks/windows.mjs";
 import { CODEX_TOOLS, callElsewhere, runFile, takeWake } from "./codex-sleeper.ts";
+import { homeFile } from "./fsutil.ts";
 
 const WINDOWS = process.platform === "win32";
 const me = process.pid;
@@ -84,6 +87,25 @@ async function wake(): Promise<void> {
   await import(/* @vite-ignore */ new URL("./cli.js", import.meta.url).href);
 }
 
+/**
+ * Windows: "codex resume <conversation>", and somebody can reach that conversation, because the person shared it before:
+ * awake from the start. (The shell loop does the same. Codex runs no hook before the first prompt.)
+ */
+async function wakeResumed(): Promise<void> {
+  const known = readFileSync(homeFile("endpoints.json"), "utf8");
+  // (Listing the processes takes a moment: only for a person who shared something.)
+  if (!/"shares":\s*\[\s*"/.test(known)) return;
+  const id = /\sresume\s+(?:-\S+\s+)*([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=\s|$)/i.exec((await processesSoon()).get(process.ppid)?.args ?? "")?.[1];
+  if (!id || !known.includes(`"${id}"`) || existsSync(runFile(`t-${id}`))) return;
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  if (!(await new Promise<boolean>((r) => execFile(process.execPath, [cli, "codex-wake", id, "--only-ask", "--codex"], { windowsHide: true }, (e) => r(!e))))) return;
+  // (A typed command was faster.)
+  if (waking || !(await fs.rm(z).then(() => true, () => false))) return;
+  await fs.writeFile(runFile(`w-${me}`), `${id}\n`, { mode: 0o600 });
+  await fs.writeFile(runFile(`t-${id}`), `${me}\n`, { mode: 0o600 });
+  await wake();
+}
+
 // What the shell loop left (no typed command woke it).
 const before = takeWake();
 for (const l of before?.lines ?? []) {
@@ -95,3 +117,4 @@ process.stdin.on("end", onEnd);
 await new Promise<void>((r) => pipe.listen(sock, r));
 await fs.writeFile(`${z}.new`, `${process.ppid}\n${realpathSync.native(process.cwd())}\n${sock}\n`, { mode: 0o600 });
 await fs.rename(`${z}.new`, z);
+if (WINDOWS && !before) void wakeResumed().catch(() => {});
