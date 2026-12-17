@@ -475,6 +475,14 @@ exit 0
     await fs.writeFile(cfg, `model = "x"\n\n${fresh.replace('"PEERLINK_PASSPHRASE", ', "")}\n[tail]\na = 1\n`);
     await installAnywhere(fakeApp, ["codex"]);
     expect(await fs.readFile(cfg, "utf8")).toBe(`model = "x"\n\n${fresh}\n[tail]\na = 1\n`);
+    // Hooks from an older version (a shorter time limit) next to the user's own: only peerlink's are replaced.
+    const own = { hooks: [{ type: "command", command: "my-hook" }] };
+    const oldHooks = JSON.parse((await fs.readFile(hooks, "utf8")).replace(/"timeout": 25/g, '"timeout": 10')) as { hooks: Record<string, unknown[]> };
+    oldHooks.hooks.UserPromptSubmit!.unshift(own);
+    await fs.writeFile(hooks, JSON.stringify(oldHooks));
+    await installAnywhere(fakeApp, ["codex"]);
+    const now = JSON.parse(await fs.readFile(hooks, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ timeout: number }> }>> };
+    expect(now.hooks.UserPromptSubmit).toEqual([own, expect.objectContaining({ hooks: [expect.objectContaining({ timeout: 25 })] })]);
     // CODEX_HOME changes.
     const other = path.join(s.dir, "codex-home-2");
     process.env.CODEX_HOME = other;

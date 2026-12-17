@@ -1,0 +1,63 @@
+# Changelog
+
+## 0.3.0-rc.3
+
+Some of these fixes are in the relay (the peerlink server). They work after the server you use has the new version; they are marked with (server).
+
+### Fixed
+
+Names and people
+
+- Two names that differ only in their vowel signs (Hindi, Thai and others), and names of emoji only, no longer count as one name. A message could go to the wrong person.
+- With Sara and Sarah as contacts, `peerlink message sara: ...` reaches Sara.
+- `peerlink level auto for sara` in a terminal changes the level for Sara only. Before, it changed the level for everyone.
+- An invite can name a person with up to 4 words, accents, vowel marks, quotes or an apostrophe, also in a session where peerlink is not loaded yet.
+
+Invites and contacts
+
+- An invite that was accepted in time connects, also when the other computer reads it days later.
+- An accept whose answer got lost can be typed again. (server)
+- An invite that was interrupted in the middle no longer connects one side only.
+- `peerlink block` works in an open session while the server cannot be reached; the server hears it later.
+- One share notice that cannot go no longer stops the others.
+
+Messages and files
+
+- A typed command that takes longer than 2 seconds shows its real answer.
+- A short message that was on the screen when the session closed shows again at the next start.
+- Long texts in Arabic and other scripts arrive without damaged letters.
+- An answer to a message that was written in a terminal goes to a session of that person.
+- A command that failed in a session without peerlink can be typed again at once.
+- The first message can be sent in a terminal with `PEERLINK_PLAIN=1`.
+- A file that arrived is never reported as "not downloaded", and a stuck upload or download ends and tries again.
+
+Webhooks
+
+- A project that is open in two windows gets its webhook events. (server)
+- GitHub: a run that only starts no longer wakes the session. (server)
+- Stripe: peerlink asks for Stripe's own `whsec_` secret. Before, every event was refused.
+- A webhook URL of the wrong kind (for example a generic one used in GitHub) is named as the problem. (server)
+
+Keys
+
+- New keys made in a second window no longer overwrite the keys of the first one.
+- A key change that was interrupted is finished at the next connection. Contacts that could not be told hear it later.
+- When `PEERLINK_PASSPHRASE` is not set, peerlink asks for the same passphrase, not for a new one.
+- `restore` tells your contacts that the sessions of the old computer ended.
+
+Agents and settings
+
+- Codex: windows in different projects are told apart. A command or a message no longer reaches the wrong project.
+- VS Code: peerlink's notices show at your next prompt, and the next step is one that works there.
+- peerlink no longer changes a settings file that your team has in git, or that it cannot read.
+- `setup --relay` with a wrong address no longer keeps that address.
+
+### Changed
+
+- New commands: `peerlink webhook list`, `peerlink webhook rotate <name>` and `peerlink webhook off <name>`.
+- New command: `peerlink verify <name>` shows the safety number, and `peerlink verify <name> same` confirms it after a contact changed keys.
+- A GitHub webhook listens to `workflow_run` only, and by default only runs that did not pass wake the session.
+- Invite links of your own server use `,r=` in place of `&r=`, so a terminal does not cut them. Old links still work; peerlink versions before this one cannot read the new form.
+- `peerlink status` shows open invites and messages that wait. In a terminal it lists every session that you share.
+- A session in a folder with an Arabic, Chinese or other non-Latin name keeps that name.
+- The invite page shows the steps for a person who is new to peerlink, and copies the whole line to paste.

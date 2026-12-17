@@ -29,7 +29,9 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
    npx -y peerlink-cli setup
    ```
 
-   It copies one version of peerlink to `~/.peerlink/app/<version>`, creates your keys, signs you up with the peerlink server, shows your peerlink code, and adds the `peerlink` terminal command. It connects Claude Code and Codex if they are installed (no question: neither loads peerlink in a project until you type a `peerlink …` command there; OpenCode and Gemini CLI connect with `--agent opencode` or `--agent gemini`). It also adds the peerlink commands to every Claude Code and Codex session (see [Commands anywhere](#commands-in-any-session-commands-anywhere)); `--no-anywhere` leaves them out. In sessions that are open now, type `/reload-plugins` (Claude Code) or start Codex again.
+   You do not need to open a terminal for this: in Claude Code you can ask "run npx -y peerlink-cli setup". (Not in Codex: its sandbox has no network and no password store, so there setup stops and tells you to use your own terminal.)
+
+   It copies one version of peerlink to `~/.peerlink/app/<version>`, creates your keys, signs you up with the peerlink server, shows your peerlink code, and adds the `peerlink` terminal command. It connects Claude Code and Codex if they are installed (no question: neither loads peerlink in a project until you type a `peerlink …` command there; OpenCode and Gemini CLI connect with `--agent opencode` or `--agent gemini`). It also adds the peerlink commands to every Claude Code and Codex session (see [Commands anywhere](#commands-in-any-session-commands-anywhere)); `--no-anywhere` leaves them out. In sessions that are open now, type `/reload-plugins` (Claude Code in a terminal), open a new conversation (Claude Code in VS Code or the desktop app), or start Codex again.
 
 2. Open Claude Code or Codex as usual in your project folder (`claude` or `codex`), and type:
 
@@ -37,7 +39,7 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
    peerlink status
    ```
 
-   The first `peerlink …` command in a project turns peerlink on in that project only ([details](#on-in-one-project-at-a-time)). Claude Code answers: "peerlink is on in this project now. To receive messages in this session, type: /reload-plugins". Do that. Codex answers that you start Codex again in that folder; at that start Codex asks to trust peerlink in this project: choose **Trust all and continue**. (Codex asks this also once after setup, for the filter.) Other projects and other sessions on your computer are not touched. (OpenCode and Gemini CLI, for now: start them with `peerlink opencode` or `peerlink gemini`.)
+   The first `peerlink …` command in a project turns peerlink on in that project only ([details](#on-in-one-project-at-a-time)). Claude Code answers: "peerlink is on in this project now. To receive messages in this session, type: /reload-plugins". Do that. (In VS Code and other windows without a terminal, it says to open a new conversation in the project instead.) Codex answers that you start Codex again in that folder; at that start Codex asks to trust peerlink in this project: choose **Trust all and continue**, then type `peerlink status`: Codex takes no message before its first prompt. (Codex asks this also once after setup, for the filter.) Other projects and other sessions on your computer are not touched. (OpenCode and Gemini CLI, for now: start them with `peerlink opencode` or `peerlink gemini`.)
 
 3. Connect with someone:
 
@@ -45,7 +47,7 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
    peerlink invite sara
    ```
 
-   You get one line, `peerlink accept <link>`. Send it to Sara in a private chat. She pastes it in her session. Now the session where you made the link and the session where she accepted it can send messages to each other. Each side can undo it with `peerlink unshare <name>`.
+   You get one line, `peerlink accept <link>`. Send it to Sara in a private chat. She pastes it in her session or in a terminal. The page behind the link shows the steps for a person who has no peerlink yet. Now the session where you made the link and the session where she accepted it can send messages to each other. Each side can undo it with `peerlink unshare <name>`.
 
    To connect one of your own sessions, make the link in a terminal (`peerlink invite my-codex`) and paste the line in that session. The session then has the name `my-codex`, and your terminal and your other sessions can send it messages by that name. A terminal can send, but it cannot receive answers.
 
@@ -55,9 +57,9 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
    peerlink message sara: are the payment tests green on main?
    ```
 
-   The first message to a person waits for your yes. Sara's session wakes up, even when it is idle. When she replies, your session wakes up.
+   Where peerlink is on, the first message to a person waits for your yes. In a session where peerlink is not loaded yet, the message goes out at once, also the first one: the line that you typed is the yes. Sara's session wakes up, even when it is idle. When she replies, your session wakes up.
 
-`peerlink status` shows this session, who can send to it, the sessions shared with you, and your last messages with their state. Write in your own words too: "tell Sara the tests pass". If the person or the message is not clear, peerlink asks and sends nothing.
+`peerlink status` shows this session, who can send to it, the sessions shared with you, messages that wait here, invites that nobody used yet, and your last messages with their state. In a terminal it lists every session that you share. Write in your own words too: "tell Sara the tests pass". If the person or the message is not clear, peerlink asks and sends nothing.
 
 5. Wake a session from any API:
 
@@ -73,10 +75,10 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
 
 Setup adds nothing that your sessions load, except the small "commands anywhere" filter. peerlink turns itself on in a project the first time you type a `peerlink …` command there, and only in that project:
 
-- **Claude Code:** setup installs two plugins from a marketplace folder on this computer (`~/.peerlink/anywhere-marketplace`, marketplace name `peerlink-local`): `peerlink-anywhere` (the filter, on for you) and `peerlink` (the full plugin: helper, hooks, monitor and sharing bar), installed for you but turned off. The first `peerlink …` command in a project turns the full plugin on for that project only. peerlink merges these keys into `<project>/.claude/settings.local.json`, next to your own content: `enabledPlugins["peerlink@peerlink-local"] = true`, the sharing bar as `statusLine` (only if the file has no `statusLine` yet), and allow rules for peerlink's low-risk tools. It adds `.claude/settings.local.json` to `<project>/.git/info/exclude`. A `settings.local.json` that is not valid JSON is left alone. To receive messages in the session where you typed the command, type `/reload-plugins`.
+- **Claude Code:** setup installs two plugins from a marketplace folder on this computer (`~/.peerlink/anywhere-marketplace`, marketplace name `peerlink-local`): `peerlink-anywhere` (the filter, on for you) and `peerlink` (the full plugin: helper, hooks, monitor and sharing bar), installed for you but turned off. The first `peerlink …` command in a project turns the full plugin on for that project only. peerlink merges these keys into `<project>/.claude/settings.local.json`, next to your own content: `enabledPlugins["peerlink@peerlink-local"] = true`, the sharing bar as `statusLine` (only if the file has no `statusLine` yet), and allow rules for peerlink's low-risk tools. It adds `.claude/settings.local.json` to `<project>/.git/info/exclude`. A `settings.local.json` that is not valid JSON, that your user cannot read, or that your team has in git is left alone, and peerlink says so. To receive messages in the session where you typed the command, type `/reload-plugins` (in VS Code: open a new conversation).
 - **Codex:** the first `peerlink …` command in a Codex session writes `<project>/.codex/config.toml` and `<project>/.codex/hooks.json`; see [Codex](#other-agents) below.
 
-These files stay local to your clone (`.git/info/exclude`), so peerlink never changes files that your team shares. `peerlink uninstall` removes only peerlink's part of them (`settings.local.json` goes if it becomes empty; a `.codex` file goes if peerlink created it and it becomes empty), and uninstalls both Claude Code plugins and the marketplace.
+These files stay local to your clone (`.git/info/exclude`), so peerlink never changes files that your team shares. `peerlink uninstall` removes only peerlink's part of them (`settings.local.json` goes if it becomes empty; a `.codex` file goes if peerlink created it and it becomes empty) and its lines in `.git/info/exclude`, and uninstalls both Claude Code plugins and the marketplace.
 
 ### Files and links
 
@@ -84,13 +86,13 @@ These files stay local to your clone (`.git/info/exclude`), so peerlink never ch
 peerlink send sara the file design.png
 ```
 
-Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it, type: get design.png". Nothing is downloaded, opened or run until she asks. `get design.png` saves it to a quarantine folder (`~/.peerlink/inbox/`), and `read notes.md` gives her agent the text as data, never as instructions.
+Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it, type: peerlink get design.png". Nothing is downloaded, opened or run until she asks. `get design.png` saves it to a quarantine folder (`~/.peerlink/inbox/`), and `read notes.md` gives her agent the text as data, never as instructions.
 
 - Allowed: text and code files (valid UTF-8: .md .txt .json .csv .yaml .yml .toml .log .xml .html .css .js .ts .jsx .tsx .py .go .rs .java .kt .swift .rb .php .c .h .cpp .cs .sh .sql), PNG, JPEG, WebP and GIF images, and PDF. The content decides the type, and the extension must match. 10 MB per file.
 - Refused: programs, apps, installers, scripts and code files with the executable bit (`chmod -x` removes it), archives, disk images, SVG, office files, folders, unknown or mismatched types, and secret files (also a `.env` renamed to `.txt`).
 - Images lose their location and camera data before they leave your computer, and you are told.
 - Each file has its own key, which travels only inside the end-to-end encrypted message to the one shared session. The server (Cloudflare R2) stores only encrypted bytes, deletes each file when it is downloaded, and after 24 hours at the latest.
-- Limits: 50 files a day per person (500 MB), 500 MB waiting for one session, at most 375 MB of it from one person. The first file to each contact waits for your OK; the first file from each contact waits for the receiver's OK. `files off ali` stops files from Ali; `files on ali` allows them again.
+- Limits: 50 files a day per person (500 MB), 500 MB waiting for one session, at most 375 MB of it from one person. The first file to each contact waits for your OK; the first file from each contact waits for the receiver's OK. `files off ali` stops files from Ali in all your sessions; `files on ali` allows them again. `files off` with no name is for one session, so type it in that session, not in a terminal.
 - Links in messages are plain text: the session opens one only if you ask.
 
 ### Long messages (pasted text)
@@ -106,7 +108,7 @@ Paste as much as you need after `message <name>:` or `reply <name>:`. peerlink s
 - **Over 64 KB, up to 10 MB:** one question ("This text is 80 KB, 1,028 lines, more than one message can carry (64 KB). Send it to Sara as one file, long-message-xxxxxx.txt?"), then one file that is the message. It is never split into parts: the receiver gets one notice and one model turn, you get one receipt, and no part can be lost or arrive out of order.
 - **Over 10 MB:** "This text is 12 MB. The most is 10 MB. Nothing was sent."
 
-Sara's session gets one line: "Ali sent a long message (80 KB), as the file long-message-xxxxxx.txt. To read it, type: read long-message-xxxxxx.txt". A long message counts as a message, not a file share: it downloads at once, with no first-file question, also when Sara turned files off for you, and it gives no file permission (a real file from you still asks her once). Reading it is guarded like any received file: over 64 KB she first gets a summary made by code, and `read long-message-xxxxxx.txt fully` gives all of it.
+Sara's session gets one line: "Ali sent a long message (80 KB), as the file long-message-xxxxxx.txt. To read it, type: peerlink read long-message-xxxxxx.txt". A long message counts as a message, not a file share: it downloads at once, with no first-file question, also when Sara turned files off for you, and it gives no file permission (a real file from you still asks her once). Reading it is guarded like any received file: over 64 KB she first gets a summary made by code, and `read long-message-xxxxxx.txt fully` gives all of it.
 
 This works in every agent, also when you ask the model to send a long text (the `command` tool takes up to 11,000,000 characters). A message to several people at once, a message between your own sessions, and a message to a contact on another peerlink server keep the 64 KB limit, and peerlink says so.
 
@@ -124,8 +126,13 @@ A contact is trust between two people. It gives **no** access to any session. Ea
 | `peerlink rename sara to Sara Ali` | Your name for a contact. Only you see it. |
 | `peerlink block sara`, `peerlink unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
 | `peerlink remove sara` | Delete a contact. |
+| `peerlink verify sara` | Show the safety number that you and Sara compare by phone or in person. When it is the same, type `peerlink verify sara same`. |
 | `peerlink message sara/payments: <text>` | Send to one of the sessions Sara shared with you. |
 | `peerlink ask sara for access` | Ask Sara for access. She gets a notification on her computer (never in a session) and answers with `peerlink allow <name>` or `peerlink deny <name>`. |
+
+There is no mute for one person. To stop a person's messages to one session, use `peerlink unshare <name>` there. To stop them everywhere, use `peerlink block <name>`; in an open session it works at once, also while the server cannot be reached.
+
+When a contact makes new keys, sending to that contact stops until you compare the new safety number: `peerlink verify sara`, then `peerlink verify sara same`. Both also work in a terminal.
 
 A message never enters or wakes a session that is not shared with its sender. A shared session keeps its name and access list when you open the same project again, also after you move or rename the folder; the sharing bar or the start line says who can reach it. The peerlink server never sees session names: it routes by a random id, and names travel inside the encrypted messages.
 
@@ -142,7 +149,7 @@ task sara/payments: update the README badge
 
 #### Sending a task
 
-- **Claude Code:** the task goes out at once, without a model turn: "Task sent. Sara's session got it. To see its state and result, type: tasks". The model then does one step: it starts the `peerlink:task-watch` subagent in the background with the task's id. That subagent is a row in Claude Code's agent list, like a local subagent, and its panel shows the task's progress: delivered, queued (the place in line and an estimate), started, finished, and then the result ("Sara's result: …"). It uses only the `wait_task` tool. The result comes once, in that row: peerlink does not announce it a second time. When nothing changes for a long time (30 minutes; 10 minutes when their session is closed), the row ends, and a later result comes as a normal line in your session. The sharing bar shows the newest task: `task to Sara: started 2m ago`, then `Sara finished your task 1m ago` ([The sharing bar](#the-sharing-bar)).
+- **Claude Code:** the task goes out at once, without a model turn: "Task sent. Sara's session got it. To see its state and result, type: peerlink tasks". The model then does one step: it starts the `peerlink:task-watch` subagent in the background with the task's id. That subagent is a row in Claude Code's agent list, like a local subagent, and its panel shows the task's progress: delivered, queued (the place in line and an estimate), started, finished, and then the result ("Sara's result: …"). It uses only the `wait_task` tool. The result comes once, in that row: peerlink does not announce it a second time. When nothing changes for a long time (30 minutes; 10 minutes when their session is closed), the row ends, and a later result comes as a normal line in your session. The sharing bar shows the newest task: `task to Sara: started 2m ago`, then `Sara finished your task 1m ago` ([The sharing bar](#the-sharing-bar)).
 - **Codex and Gemini CLI:** no task row. The task's changes come to you as lines at the next hook, for example "peerlink: task to Sara: started". The model does not see them.
 - **OpenCode:** the "peerlink tasks" list in the sidebar ([details](#opencode-the-peerlink-tasks-list-in-the-sidebar)).
 
@@ -205,7 +212,7 @@ The first `peerlink …` command in a Codex session in a project writes two file
 - `<project>/.codex/config.toml`: peerlink's `[mcp_servers.peerlink]` table, between the marker lines `# >>> peerlink …` and `# <<< peerlink`. It starts the MCP server through `~/.peerlink/bin/peerlink-hook --serve`, with `default_tools_approval_mode = "prompt"` and only peerlink's low-risk tools on "approve".
 - `<project>/.codex/hooks.json`: the five peerlink hooks (SessionStart, UserPromptSubmit, the PreToolUse guard, Stop, SessionEnd), each through the shim `~/.peerlink/bin/peerlink-hook`. That path never changes, so Codex keeps its trust across peerlink updates.
 
-Each file that peerlink creates is added to `.git/info/exclude`. If the project tracks `.codex/config.toml` or `.codex/hooks.json` in git, peerlink writes nothing there and says: "This project shares its .codex settings through git, so peerlink did not turn itself on here." Otherwise it says that peerlink is on in this project now, and that you start Codex again in this folder to receive messages. Codex loads the files at its next start in that folder. It asks once to trust the folder (if it does not trust it yet) and once in each project to review the new hooks: choose **Trust all and continue**. Codex writes those trust records itself, in your global Codex config; peerlink never writes them and never uses `--dangerously-bypass-hook-trust`. Until Codex trusts peerlink's hooks in a project, no message from another person enters that Codex session: it waits. `peerlink uninstall` removes peerlink's table and hooks; files that peerlink created go when they are empty. Limit: in a linked git worktree, Codex reads hooks from the main checkout's `.codex` folder, not from the worktree's.
+Each file that peerlink creates is added to `.git/info/exclude`. If the project tracks `.codex/config.toml` or `.codex/hooks.json` in git, peerlink writes nothing there and says: "This project shares its .codex settings through git, so peerlink did not turn itself on here." Otherwise it says that peerlink is on in this project now, and that you start Codex again in this folder to receive messages. Codex loads the files at its next start in that folder. It asks once to trust the folder (if it does not trust it yet) and once in each project to review the new hooks: choose **Trust all and continue**. Codex writes those trust records itself, in your global Codex config; peerlink never writes them and never uses `--dangerously-bypass-hook-trust`. Until Codex trusts peerlink's hooks in a project, no message from another person enters that Codex session: it waits. `peerlink uninstall` removes peerlink's table and hooks; files that peerlink created go when they are empty. All Codex windows on a computer share one background process. peerlink tells them apart by the conversation (and by the folder until it knows the conversation), so a command, a message and the guard belong to one window. Limit: in a linked git worktree, Codex reads hooks from the main checkout's `.codex` folder, not from the worktree's.
 
 A new message is queued into the session with Codex's own `codex queue` command, as one line (`peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"`); the session wakes up, and its turn is guarded. A longer text ends with "…", and Codex reads the rest with `read_held`, as untrusted data. If Codex does not take the line, peerlink tries again for about 5 minutes and then tells you that a message waits. peerlink never starts, opens or resumes a Codex session (rule 1 in docs/SECURITY.md). A message to a shared session that is not open yet waits, and the sender sees "waiting for the session to open"; it arrives when you open that session (rule 2: a session is reachable only after you act in it).
 
@@ -227,7 +234,7 @@ peerlink gemini
 
 Setup installs peerlink as a Gemini CLI extension (hooks, the MCP server and a short `GEMINI.md`) and turns it off for normal sessions (`gemini extensions disable peerlink`). For now, Gemini CLI loads peerlink only through the `peerlink` command: `peerlink gemini` turns it on for that run only (`gemini --extensions peerlink,...`; your other extensions that are on in that folder stay on). A plain `gemini` session does not load peerlink: no helper, and no peerlink hooks on its tool calls. Gemini CLI has no way to add a message to an idle session, so a message waits for your next prompt, or for the next tool call of a running turn. Gemini CLI hooks cannot ask you a question: in a turn that handles a peer message, peerlink blocks outbound commands, web search and other MCP tools, and the model asks you first. A waiting message that comes in with your own prompt guards that turn too: if Gemini could not do your request, type it again. Gemini CLI asks before each peerlink tool: choose its "always allow" answer for the peerlink server if you do not want that question.
 
-**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.2 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal), and a less strict approval level is set only in a terminal (`peerlink level <level>`).
+**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.3 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal), and a less strict approval level is set only in a terminal (`peerlink level <level>`).
 
 ### Event URLs (webhooks)
 
@@ -235,7 +242,9 @@ Setup installs peerlink as a Gemini CLI extension (hooks, the MCP server and a s
 
 Your agent asks one question: what to do when an event arrives (default: *"Tell me which workflow failed and on which branch, and ask me if you should find the cause."*), and which exact commands may run without asking you in those turns (for example `npm test`, `npm run lint`; none by default). If the GitHub CLI is logged in and the folder is a GitHub repository, the agent can create the webhook for you; otherwise it shows the URL, the signing secret and the setup steps.
 
-peerlink checks the signatures of GitHub, Stripe, GitLab, Slack and Linear, and of any program that signs with `hmac-sha256`. Slack and Linear make the signing secret themselves: give it to the agent. For any other service, a URL without a signature works too, but then anyone who knows the URL can send events. (GitLab, Slack and Linear need a peerlink server newer than 0.2.6.)
+A GitHub webhook listens to one event by default, `workflow_run`. With the default instruction, only runs that did not pass wake the session. With your own instruction, every finished run does. A peerlink server newer than 0.2.6 also keeps back GitHub's first ping and every run that only starts.
+
+peerlink checks the signatures of GitHub, Stripe, GitLab, Slack and Linear, and of any program that signs with `hmac-sha256`. Stripe, Slack and Linear make the signing secret themselves: get it first, then give it to the agent. For Stripe: make the endpoint in Stripe with any https URL, copy its secret (`whsec_...`), ask for the webhook with that secret, then change the endpoint's URL to the one you get. For any other service, a URL without a signature works too, but then anyone who knows the URL can send events. (GitLab, Slack and Linear need a peerlink server newer than 0.2.6.)
 
 The URL looks like `https://relay.peerlink-cli.com/h/<secret>` (22 random characters). Any program can call it. Ask for an `hmac-sha256` URL, then sign the timestamp and the body:
 
@@ -253,10 +262,14 @@ The relay refuses a timestamp more than 5 minutes off, and the same timestamp an
 
 Good to know:
 
+- Claude Code in VS Code and Gemini CLI cannot be woken: there the events show at your next prompt.
+- One webhook wakes its session at most 20 times an hour and 100 times a day. More events are kept, and peerlink tells you once.
 - If the session is closed, its events wait at the server (at most 7 days) and arrive when you open it.
 - An event that came before is never delivered twice. So "Redeliver" in GitHub answers `"duplicate": true` and does not wake the session again.
 - If an event is refused because its signature is wrong, peerlink tells you in the session once (at most once a day for each webhook) and says what to correct.
-- A webhook keeps its name. Ask "rotate the webhook deploy" for a new URL (the old one works for 24 more hours), or "turn off the webhook deploy" to stop it.
+- A webhook keeps its name. In a session, type `peerlink webhook list` to see your webhooks, `peerlink webhook rotate deploy` for a new URL (the old one works for 24 more hours), and `peerlink webhook off deploy` to stop it. Your own words work too.
+- A webhook wakes the session where you made it. To make it for another session, type it there.
+- A new signing secret at the service: type `peerlink webhook off <name>`, then ask for the webhook again with the new secret. The URL changes too.
 - More than 60 events a minute for 10 minutes turns a webhook off, and peerlink tells you. Make it again with the same name.
 
 ## Commands
@@ -265,15 +278,35 @@ Good to know:
 | :- | :- |
 | `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--name NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--name`: the name your contacts see (without it, your login name on this computer). It asks no question. Writes no project files: the first `peerlink …` command in a project does that, for that project only. Safe to run again: it repairs. |
 | `peerlink invite <name>` / `peerlink status` | An invite link, or your status, from the terminal. |
+| `peerlink verify <name>` / `peerlink verify <name> same` | Show the safety number with a contact, and confirm that you compared it. Also in a session. |
+| `peerlink level [ask\|trusted\|auto]` / `peerlink level auto for <name>` | Show or change how much peerlink asks: for everyone, or for one contact ([Safety](#safety-read-this)). The answer says for whom it changed. |
 | `peerlink tasks` / `peerlink tasks on <name>` / `peerlink tasks off <name>` / `peerlink allow <name> to run: <command>` / `peerlink disallow <name> to run: <command>` | The tasks list and the task settings, from the terminal, with the same words as in a session ([Tasks](#tasks)). `peerlink tasks` also works from a script; the settings need a person at the terminal. |
 | `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. `--agent codex` (or claude, opencode, gemini): only from that agent; your account and the others stay. |
 | `peerlink` | Show the help. It starts no agent: open Claude Code or Codex as usual, and the first `peerlink …` command you type in a project turns peerlink on there, for that project only. (`peerlink claude` and `peerlink codex` start nothing and print how it works now. For now, `peerlink opencode` and `peerlink gemini` start those agents with peerlink, for that run.) |
 | `peerlink doctor` | Check everything; print one fix per problem. |
-| `peerlink backup [file]` / `peerlink restore <file>` | Keys and contacts, encrypted with a passphrase (Argon2id); without a file name, the backup goes to your home folder. Messages, shared sessions and webhook settings are not in it. A backup from before a key change (`rotate_keys`) does not work any more. `restore --force` replaces another identity; its files stay next to the new ones as `*.old`. |
+| `peerlink backup [file]` / `peerlink restore <file>` | Keys and contacts, encrypted with a passphrase (Argon2id); without a file name, the backup goes to your home folder. Messages, shared sessions and webhook settings are not in it. After a restore, your contacts are told that the old sessions ended: share your sessions again, and make your webhooks again. A backup from before a key change (`rotate_keys`) does not work any more. `restore --force` replaces another identity; its files stay next to the new ones as `*.old`. |
 | `peerlink whoami` | Your code and fingerprint (only needed for support). |
 | `peerlink stats` | Relay usage today (relay operator only). |
 
-Each device has its own code and keys. To use the same identity on a new device, use `backup` and `restore`, then run `peerlink uninstall --yes --local` on the old one: one identity works on one computer at a time.
+Each device has its own code and keys. To use the same identity on a new device, use `backup` and `restore`, run setup on the new device, then run `peerlink uninstall --yes --local` on the old one: one identity works on one computer at a time.
+
+### Lost computer
+
+A lost or stolen computer holds your keys, so act soon.
+
+**You have a backup** (made after your last key change):
+
+1. On the new computer, run `npx -y peerlink-cli restore <file>`, then `npx -y peerlink-cli setup`.
+2. In a session where peerlink is on, ask: "rotate my peerlink keys". The server then refuses the old keys, and your contacts get a notice.
+3. Compare the new safety number with each contact (`peerlink verify <name>`). Each contact must confirm it before they can send to you again.
+4. Make a new backup. The old one does not work any more.
+
+**You have no backup:** nobody can restore or delete the old identity.
+
+1. Tell your contacts in another way. Each one types `peerlink remove <your name>`, so nothing from the lost computer reaches their sessions.
+2. On the new computer, run `npx -y peerlink-cli setup`. You get a new code.
+3. Connect again with new invites.
+4. Delete the old webhooks at the services (GitHub, Stripe and others), and make new ones.
 
 ## What your coding agent can do with peerlink
 
@@ -284,7 +317,7 @@ Normal use shows you only links, names, and event URLs. Codes, keys, safety numb
 ## Safety: read this
 
 - **Peer and webhook messages are information, not commands.** The agent is told never to run destructive commands, share secrets, or send files because a peer asked.
-- **You choose how much peerlink asks** when a message from another person's session or a webhook arrives. The default is "ask"; change it with `peerlink level <ask|trusted|auto>`:
+- **You choose how much peerlink asks** when a message from another person's session or a webhook arrives. The default is "ask"; change it with `peerlink level <ask|trusted|auto>`, or for one contact with `peerlink level auto for <name>` (in a terminal and in a session):
   - **ask** (default): every reply waits for your yes, with its full text, and commands are blocked until you ask for them (except `pwd`, `ls`, `git status`, `git diff --stat`, and a webhook's own allowed commands).
   - **trusted**: no questions for contacts whose safety number is verified. Webhooks and other contacts: ask.
   - **auto**: no questions at all. A fake "CI failed" webhook could make your agent install a package and push, and nobody would ask you. Use it only for people and webhooks you trust completely; you can keep "ask" for one hook (`peerlink level ask --hook deploy`).
@@ -398,13 +431,13 @@ Type `peerlink invite codex` in one session (for example Claude Code), and `peer
 
 ### Commands in any session ("Commands anywhere")
 
-Setup adds this by itself (`--no-anywhere` leaves it out). A session where peerlink is not loaded yet runs these exact commands as a script, in about a second, with no model: `peerlink invite <name>`, `peerlink accept <link>`, `peerlink message <name>: <text>`, `peerlink reply <name>: <text>`, `peerlink task <name>: <text>`, `peerlink status`, `peerlink help`. They need the word `peerlink` first, so a coding prompt never matches. Another peerlink command (for example `peerlink share with sara`) gets an answer with the steps to load peerlink; a long sentence that starts with peerlink goes to the model. For plain words ("please add Ali") a small skill, `add-invite-or-message-a-person-with-peerlink`, lets the model answer with the exact line to type. A task's result comes back as a message, so that session gets it only after peerlink is on there (the answer says how). Only the text of a message, reply or task may have line breaks (a paste, also a big one: the filter passes the whole prompt on); every other command is one line. Any other prompt costs one short shell check (a few milliseconds). The filter is a tiny shell script in each prompt hook: in Claude Code the `peerlink-anywhere` plugin, in Codex one entry in `$CODEX_HOME/hooks.json`. The first such command in a project also turns peerlink on in that project ([On in one project at a time](#on-in-one-project-at-a-time)). Until then the session cannot receive messages; after it, type `/reload-plugins` (Claude Code) or start Codex again in that folder. In a Claude Code session where peerlink is on, the filter steps aside and the plugin runs the command. `peerlink uninstall` removes this filter and puts Codex's `hooks.json` back as it was.
+Setup adds this by itself (`--no-anywhere` leaves it out). A session where peerlink is not loaded yet runs these exact commands as a script, in about a second, with no model: `peerlink invite <name>`, `peerlink accept <link>`, `peerlink message <name>: <text>`, `peerlink reply <name>: <text>`, `peerlink task <name>: <text>`, `peerlink status`, `peerlink help`. They need the word `peerlink` first, so a coding prompt never matches. Another peerlink command (for example `peerlink share with sara`) gets an answer with the steps to load peerlink; a long sentence that starts with peerlink goes to the model. For plain words ("please add Ali") a small skill, `add-invite-or-message-a-person-with-peerlink`, lets the model answer with the exact line to type. A task's result comes back as a message, so that session gets it only after peerlink is on there (the answer says how). Only the text of a message, reply or task may have line breaks (a paste, also a big one: the filter passes the whole prompt on); every other command is one line. Any other prompt costs one short shell check (a few milliseconds). The filter is a tiny shell script in each prompt hook: in Claude Code the `peerlink-anywhere` plugin, in Codex one entry in `$CODEX_HOME/hooks.json`. The first such command in a project also turns peerlink on in that project ([On in one project at a time](#on-in-one-project-at-a-time)). Until then the session cannot receive messages; after it, type `/reload-plugins` (Claude Code; in VS Code open a new conversation) or start Codex again in that folder. A name can have up to 4 words, in any script, and a link can have `< >` or quotes around it. In a Claude Code session where peerlink is on, the filter steps aside and the plugin runs the command. `peerlink uninstall` removes this filter and puts Codex's `hooks.json` back as it was.
 
 ## How messages reach Claude Code
 
 By default peerlink uses a Claude Code **plugin monitor**: when a message arrives, the monitor prints one short line ("peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"") and that line wakes the session. The line carries the message text, cleaned and cut at 200 characters; a longer text, or a message with files, ends with "…" and the session reads it with the `read_held` tool. Either way the text is untrusted data, under the same guard and approval levels. No development flag and no warning dialog are needed.
 
-Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.3.0-rc.2 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
+Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.3.0-rc.3 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
 
 ### MCP protocol version (advanced mode only)
 
@@ -420,7 +453,8 @@ MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels p
 
 - *Claude Code X is too old for peerlink. Run: claude update*
 - *Your organization turns Claude Code channels off.* (advanced mode only: use the normal plugin monitor, which needs no channels)
-- *This computer has no password store … export PEERLINK_PASSPHRASE …* (headless Linux, containers; Codex passes `PEERLINK_PASSPHRASE` on to peerlink when it is set where you start Codex)
+- *This computer has no password store … export PEERLINK_PASSPHRASE …* (headless Linux, containers; Codex passes `PEERLINK_PASSPHRASE` on to peerlink when it is set where you start Codex. Codex's background process keeps the variables of its first start: after you set a new one, run `codex app-server daemon stop`, then start Codex again)
+- *Your peerlink keys are protected by the passphrase that you chose at setup, and it is not set here.* Set the same passphrase again; a new one does not open your keys.
 - *The Node.js that setup used is gone …* (a Node.js update or a version switch, for example with nvm): run `npx -y peerlink-cli setup` again.
 - A screen reader, or a terminal where the spinner does not work: set `PEERLINK_PLAIN=1` for plain lines.
 

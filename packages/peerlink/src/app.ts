@@ -860,10 +860,19 @@ export class PeerApp {
 
   private async settleRotation(): Promise<"new" | "old" | "unknown"> {
     if (!this.identity.relay) return "old";
+    const at = this.identity.secrets.next?.at;
     const r = await finishKeyChange(this.identity, this.relayFor(this.identity.relay));
     if (r === "new") this.shared.clear();
-    if (r === "old") await updateState((s) => void delete s.key_notices);
+    if (r === "old" && at !== undefined) await this.dropKeyNotices(at);
     return r;
+  }
+
+  /** A key change that did not happen: nobody hears about it. (Notices of an earlier change stay.) */
+  private async dropKeyNotices(at: number): Promise<void> {
+    await updateState((s) => {
+      s.key_notices = (s.key_notices ?? []).filter((x) => x.at !== at);
+      if (!s.key_notices.length) delete s.key_notices;
+    });
   }
 
   private sharedKey(c: { code: string; box_pk: string }, mySk = this.identity.boxSk): Uint8Array {
@@ -3925,8 +3934,14 @@ export class PeerApp {
   private async serverTodo(): Promise<void> {
     for (const t of (await loadState()).server_todo ?? []) {
       const conn = this.requireConn();
-      if (t.op === "forget") await this.forgetRequest(t.code, conn);
-      else await conn.request(t.op, { code: t.code });
+      try {
+        if (t.op === "forget") await this.forgetRequest(t.code, conn);
+        else await conn.request(t.op, { code: t.code });
+      } catch (e) {
+        // This one waits for the next connection; the others go now.
+        this.log(`${t.op} ${t.code} waits: ${(e as Error).message}`);
+        continue;
+      }
       await updateState((s) => {
         s.server_todo = (s.server_todo ?? []).filter((x) => !(x.code === t.code && x.op === t.op));
         if (!s.server_todo.length) delete s.server_todo;
@@ -3998,7 +4013,7 @@ export class PeerApp {
       return { c, env };
     });
     // Saved before the switch: a contact that cannot be told now is told at a later connection.
-    await updateState((s) => void (s.key_notices = outbox.map(({ c, env }) => ({ code: c.code, env, at: ts }))));
+    await updateState((s) => void (s.key_notices = [...(s.key_notices ?? []), ...outbox.map(({ c, env }) => ({ code: c.code, env, at: ts }))]));
     // 2. Save the new keys next to the old ones, before the server learns them: they can never be lost.
     this.identity.secrets.next = { sign_pk, sign_sk: toB64(next.sign.sk), box_pk, box_sk: toB64(next.box.sk), at: ts };
     try {
@@ -4015,7 +4030,7 @@ export class PeerApp {
     } catch (e) {
       const now = await this.settleRotation();
       if (now === "old") {
-        await updateState((s) => void delete s.key_notices);
+        await this.dropKeyNotices(ts);
         throw e;
       }
       if (now === "unknown") throw new UserError("The peerlink server did not answer, so peerlink does not know yet if your keys changed. Both key pairs are saved. Check the internet connection, then start this session again: peerlink then finishes the change or undoes it.");

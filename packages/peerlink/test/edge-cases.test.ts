@@ -12,7 +12,7 @@ import { runCommand } from "../src/command.ts";
 import { allEndpoints, endpointForDir, nameEndpoint, updateEndpoint, type Endpoint } from "../src/endpoints.ts";
 import { loadOrCreateIdentity, type Identity } from "../src/identity.ts";
 import { RelayCallError } from "../src/relay-client.ts";
-import { SessionApp } from "../src/session-app.ts";
+import { SessionApp, hooksOff } from "../src/session-app.ts";
 import { stableSessionName } from "../src/session-name.ts";
 import { REQUEST_NOTE, addReachable, loadContacts, loadState, updateContacts, updateState, type StateFile } from "../src/store.ts";
 
@@ -648,5 +648,23 @@ describe("what status tells", () => {
   it("a project folder with an Arabic name keeps it", async () => {
     expect((await project("متجر")).name).toBe("متجر");
     expect((await project("My Shop")).name).toBe("my-shop");
+  });
+});
+
+describe("hooks that the organization turned off", () => {
+  it("are found in the folder of managed settings too", async () => {
+    const file = path.join(home, "managed-settings.json");
+    const saved = process.env.PEERLINK_MANAGED_SETTINGS;
+    process.env.PEERLINK_MANAGED_SETTINGS = file;
+    try {
+      const dir = (await project("one")).dir;
+      expect(hooksOff(dir)).toBe(false);
+      await fs.mkdir(path.join(home, "managed-settings.d"));
+      await fs.writeFile(path.join(home, "managed-settings.d", "10-x.json"), '{"allowManagedHooksOnly":true}');
+      expect(hooksOff(dir)).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.PEERLINK_MANAGED_SETTINGS;
+      else process.env.PEERLINK_MANAGED_SETTINGS = saved;
+    }
   });
 });

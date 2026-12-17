@@ -369,6 +369,12 @@ export class HookBridge {
   }
 
   private async cleanStale(): Promise<void> {
+    // A container shares this folder: its process ids look dead here, so the guard files stay.
+    let foreign = false;
+    for (const f of (await fs.readdir(runDir()).catch(() => [] as string[])).filter((x) => /^h-\d+\.json$/.test(x))) {
+      const r = await readJson<{ space?: unknown }>(path.join(runDir(), f)).catch(() => null);
+      foreign ||= r?.space !== undefined && r.space !== pidSpace();
+    }
     for (const f of await fs.readdir(runDir()).catch(() => [] as string[])) {
       // A monitor that ended: its file holds the text of short messages.
       const mon = /^monitor-([A-Za-z0-9_-]+)\.pid$/.exec(f);
@@ -385,6 +391,7 @@ export class HookBridge {
         const r = await readJson<{ space?: unknown }>(path.join(runDir(), f)).catch(() => null);
         if (r?.space !== undefined && r.space !== pidSpace()) continue;
       }
+      else if (foreign) continue;
       if (!alive(pid)) {
         await fs.unlink(path.join(runDir(), f)).catch(() => {});
         if (f.startsWith("h-")) await fs.unlink(path.join(runDir(), `h-${pid}.sock`)).catch(() => {});
@@ -448,7 +455,7 @@ export async function findHelperFor(session: string): Promise<Registry | null> {
     } catch {
       continue;
     }
-    if (r?.session !== session || r.pid !== pid || typeof r.sock !== "string") continue;
+    if (r?.session !== session || (r.space !== undefined && r.space !== pidSpace()) || r.pid !== pid || typeof r.sock !== "string") continue;
     if (!best || (r.started_at ?? 0) > (best.started_at ?? 0)) best = r;
   }
   return best;

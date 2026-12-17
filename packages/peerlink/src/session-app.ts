@@ -1440,7 +1440,9 @@ export class SessionApp extends PeerApp {
     // What the tool path adds to an answer (a contact request waits, a message was dropped): the person types only commands.
     const hint = this.takeHint();
     if (hint) say = `${say}\n${hint}`;
-    this.lastHookRun = { args: a, at: Date.now(), say };
+    // Only something that was done counts as "already done": a question, a choice or a refusal can be typed again at once.
+    const done = !lines.length && typeof r.ask !== "string" && !/^(not_|no_|needs_choice)/.test(String(r.status ?? "")) && !/doctor$/i.test(a);
+    this.lastHookRun = done ? { args: a, at: Date.now(), say } : null;
     // A task went out: Claude Code follows it with a task-watch subagent (the hook hands the model that one step).
     const sentLike = ["delivered", "queued", "waiting_open", "sent"].includes(String(r.status ?? ""));
     if (/^task\b/i.test(args) && sentLike && typeof r.msg_id === "string" && (await this.agentKind) === "claude-code") return { handled: true, say, watch: r.msg_id };
@@ -1474,7 +1476,7 @@ export class SessionApp extends PeerApp {
     if (!ADAPTERS[a].capabilities.statusHooks || this.hookSeen) return true;
     // Claude Code: peerlink's monitor runs, so the plugin is loaded, and its hooks run too, unless a setting turns
     // them off. (An idle session that was just opened, or /reload-plugins: no hook has come yet.)
-    return a === "claude-code" && this.monitorSeen && this.claudePid !== null && !hooksOff();
+    return a === "claude-code" && this.monitorSeen && this.claudePid !== null && !/disableAllHooks|allowManagedHooksOnly/.test(this.claudeCommandLine ?? "") && !hooksOff();
   }
 
   /** Hook signals. A return value other than undefined goes back to the hook as one JSON line. */
@@ -2182,7 +2184,17 @@ const CHANNEL_FLAG = /--(dangerously-load-development-)?channels[= ][^\n]*peerli
 /** Do Claude Code's settings turn hooks off (all, or every hook that is not the organization's)? A file that cannot be read counts as yes. */
 export function hooksOff(dir = projectDir()): boolean {
   const user = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  for (const f of [...managedSettingsPaths(), path.join(user, "settings.json"), path.join(dir, ".claude", "settings.json"), path.join(dir, ".claude", "settings.local.json")]) {
+  // The organization can also give its settings in a folder of files, or in a macOS profile that only it can read well.
+  const managed = managedSettingsPaths().flatMap((p) => {
+    const d = p.replace(/\.json$/, ".d");
+    try {
+      return [p, ...readdirSync(d).filter((x) => x.endsWith(".json")).map((x) => path.join(d, x))];
+    } catch {
+      return [p];
+    }
+  });
+  if (process.platform === "darwin" && !process.env.PEERLINK_MANAGED_SETTINGS && existsSync("/Library/Managed Preferences/com.anthropic.claudecode.plist")) return true;
+  for (const f of [...managed, path.join(user, "settings.json"), path.join(dir, ".claude", "settings.json"), path.join(dir, ".claude", "settings.local.json")]) {
     let text: string;
     try {
       text = readFileSync(f, "utf8");

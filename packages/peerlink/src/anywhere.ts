@@ -826,7 +826,18 @@ export async function activateCodexProject(project: string): Promise<Activation>
 
 /** Setup: peerlink's table in a project's .codex/config.toml gets what this version writes. */
 async function refreshCodexProject(project: string): Promise<void> {
-  const { CODEX_PROJECT_BEGIN, CODEX_PROJECT_END, codexProjectToml } = await import("./install.ts");
+  const { CODEX_PROJECT_BEGIN, CODEX_PROJECT_END, codexProjectHooks, codexProjectToml } = await import("./install.ts");
+  // The hooks too (a new time limit, for example): peerlink's entries are replaced, the user's own ones stay.
+  const hf = path.join(project, ".codex", "hooks.json");
+  const ht = await fs.readFile(hf, "utf8").catch(() => null);
+  if (ht?.includes("peerlink-hook") && !(await tracked(project, ".codex/hooks.json"))) {
+    const v = JSON.parse(ht) as { hooks?: Record<string, Array<{ hooks?: Array<{ command?: unknown }> }>> };
+    const groups = { ...(v.hooks ?? {}) };
+    const own = (g: { hooks?: Array<{ command?: unknown }> }) => (g.hooks ?? []).some((h) => typeof h.command === "string" && h.command.includes("peerlink-hook"));
+    for (const [event, list] of Object.entries(codexProjectHooks())) groups[event] = [...(Array.isArray(groups[event]) ? groups[event]!.filter((g) => !own(g)) : []), ...list];
+    const next = json({ ...v, hooks: groups });
+    if (next !== ht) await writeFileAtomic(hf, next);
+  }
   const cfg = path.join(project, ".codex", "config.toml");
   const text = await fs.readFile(cfg, "utf8").catch(() => "");
   const i = text.indexOf(CODEX_PROJECT_BEGIN);
