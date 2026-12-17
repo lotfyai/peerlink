@@ -1,6 +1,6 @@
 // The documents say what the code does: the facts that went wrong before are compared with the code here.
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_LIMITS, MAX_TEXT_BYTES } from "@peerlink/protocol";
@@ -8,20 +8,20 @@ import { allowRules } from "../src/install.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const read = (f: string) => readFileSync(path.join(ROOT, f), "utf8");
-const DOCS = ["README.md", "packages/peerlink/README.md", "docs/README.md", "docs/SECURITY.md", "docs/PROTOCOL.md", "docs/RELEASING.md"];
+const DOCS = ["README.md", "packages/peerlink/README.md", "docs/README.md", "docs/SECURITY.md", "docs/PROTOCOL.md", "docs/RELEASING.md", "docs/GUIDE.md", "docs/CODING-AGENTS.md", "docs/SELF-HOSTING.md", "docs/TROUBLESHOOTING.md"];
 
 describe("documents", () => {
   it("name no private path and no private note (the repository is public)", () => {
     for (const f of DOCS) expect(read(f), f).not.toMatch(/\/Users\/|\/home\/[a-z]|peerlink-private|CASES\.md|DECISIONS\.md|scratchpad|owner decision|review finding/i);
   });
 
-  it("README shows exactly the allow rules that peerlink writes into a project", () => {
-    const shown = read("README.md").match(/"mcp__plugin_peerlink_peerlink__[a-z_]+"/g)!.map((x) => x.slice(1, -1));
+  it("CODING-AGENTS.md shows exactly the allow rules that peerlink writes into a project", () => {
+    const shown = read("docs/CODING-AGENTS.md").match(/"mcp__plugin_peerlink_peerlink__[a-z_]+"/g)!.map((x) => x.slice(1, -1));
     expect([...shown].sort()).toEqual([...allowRules()].sort());
   });
 
-  it("every peerlink tool that README names exists", () => {
-    const line = /## What your coding agent can do with peerlink\n\n(.+)/.exec(read("README.md"))![1]!;
+  it("every peerlink tool that CODING-AGENTS.md names exists", () => {
+    const line = /## What your coding agent can do with peerlink\n\n(.+)/.exec(read("docs/CODING-AGENTS.md"))![1]!;
     const server = read("packages/peerlink/src/server.ts");
     const names = [...line.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]!);
     expect(names.length).toBeGreaterThan(20);
@@ -48,6 +48,21 @@ describe("documents", () => {
       expect(limits).toContain(part);
     const abuse = read("docs/SECURITY.md");
     for (const part of [`with at most ${l.newCodesPerIpDay},`, `${l.hookEventsPerMinuteTotal} a minute and ${l.hookEventsPerDay} a day for all hooks`, `envelopes up to ${kb(l.maxEnvelopeBytes)}`]) expect(abuse).toContain(part);
+  });
+
+  it("every link between the documents leads to a file and a heading that exist", () => {
+    const slug = (h: string) => h.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").trim().replace(/\s/g, "-");
+    const heads = (f: string) => [...read(f).replace(/```[\s\S]*?```/g, "").matchAll(/^#{1,4} (.+)$/gm)].map((m) => slug(m[1]!));
+    for (const f of DOCS)
+      for (const m of read(f).matchAll(/\]\((?!https?:)([^)#\s]*)(?:#([^)]+))?\)/g)) {
+        const to = m[1] ? path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1])) : f;
+        expect(existsSync(path.join(ROOT, to)), `${f}: ${m[0]}`).toBe(true);
+        if (m[2]) expect(heads(to), `${f}: ${m[0]}`).toContain(m[2]);
+      }
+  });
+
+  it("the README stays short: the details are in docs", () => {
+    expect(read("README.md").split("\n").length).toBeLessThan(180);
   });
 
   it("setup asks no question, and no document says it does", () => {

@@ -1,6 +1,9 @@
 # peerlink docs
 
-- [../README.md](../README.md): what it is, quick start, commands, running a relay, troubleshooting.
+- [GUIDE.md](GUIDE.md): every feature and command.
+- [CODING-AGENTS.md](CODING-AGENTS.md): what works in which agent, which files peerlink writes, permissions.
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md): common problems.
 - [SECURITY.md](SECURITY.md): threat model, cryptography, keys, the guard, what the relay operator can see.
 - [PROTOCOL.md](PROTOCOL.md): identities, signed strings, envelopes, WebSocket frames, routing, invites, hooks, presence.
+- [SELF-HOSTING.md](SELF-HOSTING.md): run your own relay.
 - [RELEASING.md](RELEASING.md): how a release is built, published and verified.

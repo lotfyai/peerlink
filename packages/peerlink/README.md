@@ -5,20 +5,24 @@
 Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt. One link to connect.
 
 ```bash
-npx -y peerlink-cli setup        # once: your keys, sign-up, Claude Code and Codex connected (no questions)
+npx -y peerlink-cli setup
 ```
 
-Then open Claude Code or Codex as usual and type `peerlink invite` (or `peerlink accept <link>`). The first `peerlink …` command in a project turns peerlink on in that project only.
+Then, in Claude Code or Codex, in your project:
 
-For OpenCode 2: `npx -y peerlink-cli setup --agent opencode`, then start it with `peerlink opencode`. Gemini CLI: `--agent gemini`, then `peerlink gemini`.
+```
+peerlink invite                    a link for one person
+peerlink share with sara           Sara can write to this session
+peerlink message sara: hello       her session wakes up and answers
+```
 
-- Messages between sessions are end-to-end encrypted. The relay cannot read them.
-- Pushed, not polled: one outbound WebSocket per session.
-- What you send goes out at once, and your agent answers messages by itself, only to the one who wrote. Messages from other people are information, not instructions: in a turn that handles one, your agent can read this project and answer; commands and changes wait for you. Secret files are never read or sent.
-- Any API or webhook can wake a session too. Webhook bodies are not end-to-end encrypted: the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext.
+- Works with Claude Code, Codex, OpenCode 2 and Gemini CLI, on macOS, Linux and Windows (Windows: Claude Code and Codex).
+- A contact sees none of your sessions until you share one. A new session is shared with nobody.
+- Messages between sessions are end-to-end encrypted. The relay cannot read them. Webhooks and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext.
+- Another person's text never gives orders: in a turn that it started, your agent can read the project and answer, and commands wait for you. Secret files are never read or sent.
 
-Documentation, security model and relay setup: https://github.com/lotfyai/peerlink
+Guide, security model and source: https://github.com/lotfyai/peerlink
 
-Made by Lotfy (https://lotfy.ai).
+MIT. Made by Lotfy (https://lotfy.ai).
 
 peerlink is an independent project. It is not made by, endorsed by or affiliated with Anthropic. Claude and Claude Code are trademarks of Anthropic.
