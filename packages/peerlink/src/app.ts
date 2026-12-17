@@ -288,6 +288,8 @@ export interface SentInfo {
   task?: boolean;
   /** The message is the result of the task with this id (a task we received). */
   result_for?: string;
+  /** The message answers the message with this id. */
+  reply_to?: string;
 }
 
 /**
@@ -2033,7 +2035,7 @@ export class PeerApp {
     await updateState((s) => {
       s.files_sent = [...(s.files_sent ?? []), ...manifests.map((m) => ({ id: m.id, msg_id: msgId, name: m.name, size: m.size, to: c.code, to_name: c.name, state: "uploaded" as const, at: Date.now() }))].slice(-500);
     });
-    const info: SentInfo = { ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}) };
+    const info: SentInfo = { ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}), ...(extra.reply_to ? { reply_to: extra.reply_to } : {}) };
     let r: SendResult;
     try {
       r = await this.sendEnvelope(env, c.relay, null);
@@ -4111,7 +4113,7 @@ export class PeerApp {
       ...(extra.result_for ? { result_for: extra.result_for } : {}),
     };
     // For the outgoing record: the group of a send to several people, and whether it is a task or a task's result.
-    const info: SentInfo = { ...(extra.group ? { group: extra.group } : {}), ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}) };
+    const info: SentInfo = { ...(extra.group ? { group: extra.group } : {}), ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}), ...(extra.reply_to ? { reply_to: extra.reply_to } : {}) };
     const prefer = session ? null : (this.lastSession.get(t.code) ?? null);
     await this.reloadKeys();
     // The same text twice in a few seconds: a double Enter, or an agent that tries again while the first send still runs.

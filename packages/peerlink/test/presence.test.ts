@@ -99,6 +99,20 @@ describe("receipts and status", () => {
     expect((await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("replied");
   });
 
+  it("an answer at once, and the turn goes on: the message stays answered, never 'being read' after it", async () => {
+    const s = await alice.p.send("Bob", "a quick one");
+    const e = await bob.p.waitEvent((x) => x.content === "a quick one");
+    await hook(bob.home, "signal.mjs", ["UserPromptSubmit"], { prompt: channelPrompt(e.meta.msg_id!, "Alice") });
+    await bob.p.reply(e.meta.msg_id, "yes, at once");
+    await alice.p.waitEvent((x) => x.content === "yes, at once");
+    await new Promise((r) => setTimeout(r, 400));
+    expect((await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("replied");
+    await hook(bob.home, "signal.mjs", ["Stop"], {});
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("replied");
+    alice.p.events.length = 0;
+  });
+
   it("a message in a turn that has not ended shows as started", async () => {
     const s = await alice.p.send("Bob", "in progress");
     const e = await bob.p.waitEvent((x) => x.content === "in progress");

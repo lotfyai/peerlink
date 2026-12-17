@@ -2175,6 +2175,13 @@ export class SessionApp extends PeerApp {
   }
   private startedSoon = new Map<string, NodeJS.Timeout>();
   private answered = new Set<string>();
+  /** The answer to this message went out (at once, or after the person's yes): "being read" and "read" must not come after it. */
+  private nowAnswered(id: string): void {
+    this.answered.add(id);
+    if (this.answered.size > 500) this.answered.delete(this.answered.values().next().value!);
+    clearTimeout(this.startedSoon.get(id));
+    this.startedSoon.delete(id);
+  }
   /** Messages that came with the task flag. */
   private tasksIn = new Set<string>();
   private isTask(id: string): boolean {
@@ -2377,11 +2384,7 @@ export class SessionApp extends PeerApp {
   /** The result of a peer's task, sent by its subagent: an answer to the task's sender, not part of the main thread's turn. */
   override async reply(msgId: string, text: string, files: string[] = []): Promise<Record<string, unknown>> {
     const t = this.taskFor(msgId);
-    if (!t || t.state !== "running") {
-      const r = await super.reply(msgId, text, files);
-      if (["delivered", "queued", "waiting_connection"].includes(String(r.status))) this.answered.add(msgId);
-      return r;
-    }
+    if (!t || t.state !== "running") return super.reply(msgId, text, files);
     const saved = this.turn;
     this.turn = { tainted: true, from: t.name, exposed: t.exposed, asked: new Set(), hook: null, sources: [{ kind: "peer", code: t.code }] };
     try {
@@ -2525,6 +2528,7 @@ export class SessionApp extends PeerApp {
 
   protected override afterSent(t: { code: string; name: string; relay: string }, env: Envelope, r: SendResult, info: SentInfo = {}): void {
     if (r.status === "needs_session_choice") return;
+    if (info.reply_to) this.nowAnswered(info.reply_to);
     const note = r.status === "request_sent" ? REQUEST_NOTE : undefined;
     // Not open yet (rule 2: nothing opens a session): the message waits at the relay for it.
     // "delivered": their helper confirmed it to the server.
@@ -2563,6 +2567,7 @@ export class SessionApp extends PeerApp {
       kept = true;
     });
     if (!kept) return false;
+    if (info.reply_to) this.nowAnswered(info.reply_to);
     const name = this.targetNames.get(env.id);
     this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: env.session, ...(name ? { session_name: name } : {}), from: this.session, sent_at: env.ts, ...sentFields(info), timeline: [{ state: "waiting_connection", at: env.ts }] });
     this.sendAgain();

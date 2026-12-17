@@ -257,6 +257,7 @@ describe("replies and reading", () => {
     const built = vi.spyOn(inner, "buildReceipt");
     await updateState((s) => void (s.held = [{ id, key: ids.Sara!.code, name: "Sara", content: "hello", meta: { kind: "peer", from_code: ids.Sara!.code, msg_id: id, session: END("a") }, at: 1, why: "budget", session: "main" }]));
     expect(await app.readHeld()).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 200)); // (a shorter turn sends no "started")
     app.onHookSignal({ event: "Stop" });
     await inner.receiptChain;
     expect(built.mock.calls.map((c) => [c[1], c[2]])).toEqual([
@@ -327,6 +328,14 @@ describe("the saved timeline", () => {
     addToTimeline(o, "started", 3000);
     expect(addToTimeline(o, "started", 3500)).toBe(false);
     expect(o.timeline!.map((e) => [e.state, e.at])).toEqual([["sent", 1000], ["delivered", 3000], ["started", 3000], ["done", 4000]]);
+  });
+
+  it("'started' that comes after the answer, also from a computer whose clock is ahead: the answer stays the newest state", () => {
+    const o = rec();
+    addToTimeline(o, "delivered", 2000);
+    addToTimeline(o, "replied", 3000);
+    addToTimeline(o, "started", 9_000_000);
+    expect(o.timeline!.map((e) => e.state)).toEqual(["sent", "delivered", "started", "replied"]);
   });
 
   it("a message that never arrived expires after 7 days without the relay; the list keeps the last 200 and all of the last day", async () => {

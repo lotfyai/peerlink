@@ -272,6 +272,9 @@ export interface OutgoingRecord {
 export function addToTimeline(o: OutgoingRecord, state: TimelineState, at: number, note?: string): boolean {
   o.timeline ??= [{ state: "sent", at: o.sent_at }];
   if (o.timeline.some((e) => e.state === state)) return false;
+  // "Being read" that crossed with the answer (or comes from a computer with another clock) never shows as the newest state.
+  const answer = state === "started" ? o.timeline.find((e) => e.state === "replied") : undefined;
+  if (answer) at = Math.min(at, answer.at - 1);
   // Any later receipt, and a reply, mean the recipient's helper got it (its own receipt may be lost).
   if (["queued", "started", "waiting_approval", "done", "replied"].includes(state) && !o.timeline.some((e) => e.state === "delivered")) {
     o.timeline.push({ state: "delivered", at: Math.min(at, ...o.timeline.filter((e) => e.state !== "sent").map((e) => e.at), at) });
