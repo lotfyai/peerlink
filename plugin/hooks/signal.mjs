@@ -44,7 +44,7 @@ function codexWithoutScreen() {
 }
 
 /** Forms the fast path may try (the helper checks each one again before it does anything). */
-const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119}|level\s+(?:ask|trusted|auto)(?:\s+for\s+\S{1,40})?)$/iu;
+const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119}|level\s+(?:ask|trusted|auto)(?:\s+for\s+\S{1,40})?)$/iu;
 
 async function main() {
   const input = (await readInput(1000)) ?? {};
@@ -82,12 +82,12 @@ async function main() {
       // "peerlink invite sara" works here too (the form for sessions where peerlink is not on yet):
       // the word peerlink makes it clear, so "peerlink add sara" is an invite with no question.
       const said = typeof input.prompt === "string" ? input.prompt.trim() : "";
-      const prefixed = /^peerlink\s+(?=(?:invite|add|accept|message|reply|share|unshare|send|files?|stop|allow|deny|ask|get|level)\b)/i;
+      const prefixed = /^peerlink\s+(?=(?:invite|add|accept|message|reply|tasks?|share|unshare|send|files?|stop|allow|disallow|deny|ask|get|level)\b)/i;
       const typedPeerlink = prefixed.test(said);
       const fastArgs = typedPeerlink ? said.replace(prefixed, "").replace(/^add(?=\s+\S+$)/i, "invite") : said;
-      // A pasted message (Claude Code wraps a paste; after "peerlink message" line breaks are the text's)
-      // never goes on to the model: the model would have to copy all of it.
-      const pastedMessage = /^(message|reply)\b/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
+      // A pasted message or task (Claude Code wraps a paste; after "peerlink message" line breaks are the
+      // text's) never goes on to the model: the model would have to copy all of it.
+      const pastedMessage = /^(message|reply|task)\b/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
       // Codex: only the peerlink form (the one the user learns), and never without a screen (codex exec).
       const codexOk = !isCodexHook() || (/^peerlink\s/i.test(said) && !codexWithoutScreen());
       if (codexOk && helper && fastArgs && FAST.test(fastArgs) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {

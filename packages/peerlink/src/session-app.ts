@@ -1,7 +1,7 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
 import { isSessionTarget, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
-import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, label, nameMatches, type AppOptions, type Meta, type Out } from "./app.ts";
+import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
 import { turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
 
 /** The source of a pushed or held event (for the approval level of its turn). */
@@ -23,6 +23,11 @@ import { MIN_CLAUDE, compareVersions, orgBlocksChannels } from "./setup.ts";
 import { codexBin } from "./install.ts";
 import { addToTimeline, loadContacts, loadState, parseAddress, updateState, type OutgoingRecord } from "./store.ts";
 import { endpointById, isEndpointId } from "./endpoints.ts";
+
+/** The outgoing record's fields from a send: its group, and whether it is a task or a task's result. */
+function sentFields(info: SentInfo): Pick<OutgoingRecord, "group" | "task" | "result_for"> {
+  return { ...(info.group ? { group: info.group } : {}), ...(info.task ? { task: true } : {}), ...(info.result_for ? { result_for: info.result_for } : {}) };
+}
 
 /** Who sent a message we received, and from which of their sessions (for receipts). */
 interface Origin {
@@ -796,17 +801,18 @@ export class SessionApp extends PeerApp {
   /**
    * Exact peerlink commands that the user typed, run by the UserPromptSubmit hook (the model never sees
    * them). Only forms that cannot mean anything else: accept <peerlink link>, message <saved contact>:
-   * <text>, share with / unshare <saved contact>, peerlink status, peerlink help, and yes/no to a
-   * question the user saw. "add <name>" asks first ("add stripe" may be a coding task); "invite <name>" runs.
+   * <text>, task <saved contact>: <text>, share with / unshare <saved contact>, tasks, tasks on/off
+   * <saved contact>, allow/disallow <saved contact> to run: <command>, peerlink status, peerlink help,
+   * and yes/no to a question the user saw. "add <name>" asks first ("add stripe" may be a coding task); "invite <name>" runs.
    * Checks first, then runs: { handled: false } means nothing was done.
    */
   async runFromHook(raw: string, opts: { prefixed?: boolean } = {}): Promise<{ handled: boolean; say?: string }> {
     // Pasted text: Claude Code wraps it (<pasted_content id="N">); the words the person typed stay outside.
     const u = unwrapPastes(raw.trim());
     const a = u.text.trim();
-    // Line breaks belong to a message (or reply) only when they came in a paste, or after "peerlink
+    // Line breaks belong to a message, reply or task only when they came in a paste, or after "peerlink
     // message" (the word peerlink makes it clear); a typed line break may start a coding request.
-    const isMessage = /^(message|reply)\b/i.test(a);
+    const isMessage = /^(message|reply|task)\b/i.test(a);
     const longOk = isMessage && (u.pastes > 0 ? !u.typed.trim().includes("\n") && u.typed.length <= 4000 : opts.prefixed === true);
     if (!a || (!longOk && (a.includes("\n") || a.length > 4000))) return { handled: false };
     // Never in a session without a screen (claude -p): nobody typed it; the model handles it.
@@ -834,8 +840,10 @@ export class SessionApp extends PeerApp {
     } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+$/i.test(a)) args = a;
     else if ((m = /^reply(?:\s+([^:]{1,40}?))?\s*:\s*\S/is.exec(a)) && (await this.replyTarget(m[1] ?? ""))) args = a;
     else if ((m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && ((await contact(m[1]!.trim())) || (!m[2] && (await this.localLink(m[1]!.trim()))))) args = a;
-    // A pasted message to a name that is not exactly one contact: say so (the model would have to copy it all).
-    else if (longOk && (m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:/is.exec(a)))
+    // "task sara: <text>", "task sara/payments: <text>": a saved contact only (tasks go to contacts).
+    else if ((m = /^task\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && (await contact(m[1]!.trim()))) args = a;
+    // A pasted message or task to a name that is not exactly one contact: say so (the model would have to copy it all).
+    else if (longOk && (m = /^(?:message|task)\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:/is.exec(a)))
       return { handled: true, say: `No contact is named exactly "${m[1]!.trim()}", so nothing was sent. To see your contacts, type: peerlink status` };
     else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone, type: message <name>: <text>" };
     // "invite sara" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
@@ -861,6 +869,10 @@ export class SessionApp extends PeerApp {
     else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && filesHere(m[2]!)) args = a;
     else if ((m = /^(?:stop|allow)\s+files\s+from\s+(\S{1,40})$/i.exec(a) ?? /^files\s+(?:on|off)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if (/^files(\s+(on|off))?$/i.test(a)) args = a;
+    // Tasks: "tasks" (the list); "tasks on/off sara" and "allow/disallow sara to run: <command>" with an exact contact.
+    else if (/^tasks$/i.test(a)) args = a;
+    else if ((m = /^tasks\s+(?:on|off)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
+    else if ((m = /^(?:allow|disallow)\s+(\S{1,40})\s+to\s+run:\s*\S.{0,299}$/i.exec(a)) && (await contact(m[1]!))) args = a;
     // Access: "ask sara for access"; "allow sara" / "deny sara" only when Sara asked and waits.
     else if ((m = /^ask\s+(\S{1,40})\s+for\s+access$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if ((m = /^(?:allow|deny)\s+(\S{1,40})$/i.exec(a)) && (await this.waitingRequestFrom(m[1]!))) args = a;
@@ -870,7 +882,7 @@ export class SessionApp extends PeerApp {
     else if ((m = /^level\s+(?:ask|trusted|auto)(?:\s+for\s+(\S{1,40}))?$/i.exec(a)) && (!m[1] || (await contact(m[1])))) args = a;
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
-    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^peerlink (status|help)$/i.test(a);
+    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(peerlink (status|help)|tasks)$/i.test(a);
     if (again) return { handled: true, say: `Already done a moment ago, so nothing was done again:\n${this.lastHookRun!.say}` };
     // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows).
     this.turn = cleanTurn();
@@ -1254,17 +1266,28 @@ export class SessionApp extends PeerApp {
     if (this.earlyReceipts.size > 200) this.earlyReceipts.delete(this.earlyReceipts.keys().next().value!);
   }
 
-  protected override afterSent(t: { code: string; name: string; relay: string }, env: Envelope, r: SendResult, group?: string): void {
+  protected override afterSent(t: { code: string; name: string; relay: string }, env: Envelope, r: SendResult, info: SentInfo = {}): void {
     if (r.status === "needs_session_choice") return;
     const note = r.status === "request_sent" ? "they have not accepted you yet: it waits as a contact request" : undefined;
     // Not open yet (rule 2: nothing opens a session): the message waits at the relay for it.
     const waiting = r.status === "queued" ? [{ state: "waiting_open" as const, at: env.ts }] : [];
-    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: r.session, from: this.session, ...(this.targetNames.get(env.id) ? { session_name: this.targetNames.get(env.id) } : {}), sent_at: env.ts, ...(group ? { group } : {}), timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : {}) }, ...waiting] });
+    this.record({
+      id: env.id,
+      to: t.code,
+      name: t.name,
+      relay: t.relay,
+      session: r.session,
+      from: this.session,
+      ...(this.targetNames.get(env.id) ? { session_name: this.targetNames.get(env.id) } : {}),
+      sent_at: env.ts,
+      ...sentFields(info),
+      timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : {}) }, ...waiting],
+    });
   }
 
-  protected override afterRefused(t: { code: string; name: string; relay: string }, env: Envelope, why: string, group?: string): void {
+  protected override afterRefused(t: { code: string; name: string; relay: string }, env: Envelope, why: string, info: SentInfo = {}): void {
     const note = ({ rate_limited: "the relay's rate limit", too_large: "the message is too large" } as Record<string, string>)[why] ?? "the relay refused it";
-    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: env.session, from: this.session, sent_at: env.ts, ...(group ? { group } : {}), timeline: [{ state: "sent", at: env.ts }, { state: "refused", at: Date.now(), note }] });
+    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: env.session, from: this.session, sent_at: env.ts, ...sentFields(info), timeline: [{ state: "sent", at: env.ts }, { state: "refused", at: Date.now(), note }] });
   }
 
   private record(o: OutgoingRecord): void {
@@ -1352,8 +1375,15 @@ export class SessionApp extends PeerApp {
           to: label({ name: o.name, code: o.to }),
           session: o.session,
           ...(o.group ? { group: o.group } : {}),
+          ...(o.task ? { task: true, result: o.result ? `yes, ${iso(o.result.at)}` : "not yet" } : {}),
           state: tl.at(-1)!.state,
-          timeline: tl.map((e) => ({ state: e.state, at: iso(e.at), ...(e.note ? { note: e.note } : {}) })),
+          timeline: tl.map((e) => ({
+            state: e.state,
+            at: iso(e.at),
+            ...(e.note ? { note: e.note } : {}),
+            ...(e.pos !== undefined ? { place_in_queue: e.pos } : {}),
+            ...(e.eta_s !== undefined ? { starts_in_s: e.eta_s } : {}),
+          })),
         };
       }),
       note: '"done" means the turn that held the message ended, not that the task worked. A recipient who is invisible shows only "delivered".',

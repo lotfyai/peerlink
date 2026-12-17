@@ -10,6 +10,10 @@
 //   accept <link>                     accept an invite link
 //   message <name>: <text>            send to the session they shared (one: there; several: choose)
 //   message <name>/<session>: <text>  send to that shared session
+//   task <name>[/<session>]: <text>   send a task (the receiver's session may run it, if they turned tasks on for you)
+//   tasks                             the tasks this session sent and got
+//   tasks on|off <name>               may this contact send tasks here (off by default)
+//   allow|disallow <name> to run: <command>   one exact command that contact's tasks may run in level "ask"
 //   share [with] [name, ...]          share this session (no name: choose contacts)
 //   unshare <name>                    stop sharing this session with a contact
 //   rename <new name>                 rename this session
@@ -22,7 +26,7 @@ import { UserError, agentWord } from "./app.ts";
 import { endpointById } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { createHook, hmacTestCommand } from "./hooks.ts";
-import { loadContacts, loadState, updateState, type Contact } from "./store.ts";
+import { loadContacts, loadState, updateState, type Contact, type OutgoingRecord } from "./store.ts";
 
 export const COMMAND_HELP = [
   "peerlink: type what you want in plain words (any language works). For example:",
@@ -32,6 +36,10 @@ export const COMMAND_HELP = [
   "  level / level auto          show or change the approval level",
   "  doctor                      check peerlink in this session",
   "  message sara: <text>        send Sara a message",
+  "  task sara: <text>           send Sara a task (Sara's session may run it)",
+  "  tasks                       the tasks you sent and got",
+  "  tasks on sara               let Sara send you tasks (tasks off sara: stop)",
+  "  allow sara to run: <cmd>    one exact command Sara's tasks may run",
   "  share with sara             let Sara send to this session",
   "  unshare sara                stop that",
   "  rename this session to api  give this session a new name",
@@ -70,6 +78,25 @@ function ago(t: number, now = Date.now()): string {
 }
 
 const short = (c: { name: string }): string => (c.name.split(" ")[0] ?? c.name).toLowerCase();
+const capFirst = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
+
+/** Where a sent message went: "Sara", or "sara/payments" for one of Sara's shared sessions. */
+const whereOf = (o: OutgoingRecord): string => (o.session_name && o.session_name !== o.name ? `${short({ name: o.name })}/${o.session_name}` : o.name);
+
+/** The newest state of a sent message, in plain words ("being read", "Sara replied", "refused: ..."). */
+function stateOf(o: OutgoingRecord): string {
+  const last = (o.timeline ?? [{ state: "sent" as const, at: o.sent_at }]).at(-1)!;
+  return last.state === "refused" && last.note ? `refused: ${last.note}` : last.state === "replied" ? `${o.name} replied` : (STATE_WORDS[last.state] ?? last.state);
+}
+
+/** " Place 2 in the queue, starts in about 5 min." from the newest receipt, or "" when it said nothing about it. */
+function placeOf(o: OutgoingRecord): string {
+  const last = o.timeline?.at(-1);
+  if (!last || (last.pos === undefined && last.eta_s === undefined)) return "";
+  const wait = (s: number) => (s < 90 ? "1 min" : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`);
+  const parts = [last.pos !== undefined ? `place ${last.pos} in the queue` : "", last.eta_s !== undefined ? `starts in about ${wait(last.eta_s)}` : ""].filter(Boolean);
+  return ` ${capFirst(parts.join(", "))}.`;
+}
 /** "sara" -> "Sara": a name typed in lower case is saved with a capital letter. */
 const capital = (name: string): string => (/^[a-z]+$/.test(name) ? name[0]!.toUpperCase() + name.slice(1) : name);
 
@@ -112,16 +139,19 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   else if (first === "allow" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `on ${fm[1]}`];
   // Rule 14: actions that change who can reach the user, or what leaves this computer, run only in a
   // turn the user typed, never in a turn that a message, a file or a webhook started.
-  const gated: Record<string, string> = { add: "add", invite: "add", connect: "add", accept: "accept", share: "share", allow: "allow", deny: "deny", rename: "rename", name: "rename", ask: "ask", webhook: "webhook" };
+  const gated: Record<string, string> = { add: "add", invite: "add", connect: "add", accept: "accept", share: "share", allow: "allow", disallow: "disallow", deny: "deny", rename: "rename", name: "rename", ask: "ask", webhook: "webhook" };
   if (gated[first] && !(first === "name" && !rest1)) app.assertUserTurn(gated[first]!);
   if (first === "files" && /^on\b/i.test(rest1)) app.assertUserTurn("files on");
+  // Tasks change what a contact's message may do here: on and off both need the user's own turn.
+  if (first === "tasks" && /^(on|off)\b/i.test(rest1)) app.assertUserTurn(`tasks ${rest1.split(/\s+/)[0]!.toLowerCase()}`);
   if (first === "file" || first === "files-send" || (first === "send" && /\bfiles?\b/i.test(rest1.split(":")[0] ?? ""))) app.assertUserTurn("sending a file");
   // The user's answer to peerlink's one open question ("Send it? (yes or no)"). confirm_send's checks apply.
   if (/^(yes|y|ok|send it|yes please)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(true);
   if (/^(no|n|cancel|don'?t)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(false);
   if (first === "confirm" && /^[A-Za-z0-9_-]{4,40}$/.test(rest1)) return app.confirmSend(rest1);
   // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
-  if (first === "peerlink" && words.length >= 2) return runCommand(app, rest1);
+  // The raw rest: the text of a message or task keeps its line breaks, and a command keeps its spaces.
+  if (first === "peerlink" && words.length >= 2) return runCommand(app, rawRest);
   if (first === "share" && /^with\s+/i.test(rest1)) rest1 = rest1.replace(/^with\s+/i, "");
   if (first === "rename" || first === "name") {
     first = "name";
@@ -179,6 +209,41 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     if (!text.trim()) return { ask: `What should I send to ${c.name}?`, next: `Then call the command tool with: message ${short(c)}: <text>` };
     return app.sendMessage(c.code, c.name, text.trim(), slashed ? slashed[2]! : null, {});
+  }
+  if (first === "task") {
+    // "task sara: run the tests", "task sara/payments: ...": like a message, with the task flag. The text
+    // keeps its line breaks. Tasks go to contacts only (not to my own linked sessions).
+    const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
+    if (!m) return { ask: `What is the task${rest1 ? ` for ${rest1}` : ""}?`, next: "Then call the command tool with: task <name>: <text>" };
+    const [, who, text] = m as unknown as [string, string, string];
+    const slashed = /^([^/\s]+)\/(.+)$/.exec(who.trim());
+    const link = slashed ? null : await app.localLink(who.trim());
+    if (link) throw new UserError(`${link.name} is your own session, and tasks go to contacts. Nothing was sent. To send it a message, type: message ${link.name}: <text>`);
+    const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
+    if (!text.trim()) return { ask: `What is the task for ${c.name}?`, next: `Then call the command tool with: task ${short(c)}: <text>` };
+    return app.sendTask(c.code, c.name, text.trim(), slashed ? slashed[2]! : null, {});
+  }
+  if (first === "tasks") {
+    // "tasks": the list (read-only). "tasks on sara" / "tasks off sara": may Sara send tasks here.
+    const w = rest1.split(/\s+/).filter(Boolean);
+    if (!w.length) return tasksReport(app);
+    if (w[0]!.toLowerCase() === "on" || w[0]!.toLowerCase() === "off") {
+      const on = w[0]!.toLowerCase() === "on";
+      const who = w.slice(1).join(" ").replace(/^(from|for)\s+/i, "");
+      if (!who) return { say: `Type the contact's name: tasks ${on ? "on" : "off"} <name>` };
+      return app.setTasks(await oneContact(app, who), on);
+    }
+    return { say: "Type: tasks, tasks on <name> or tasks off <name>" };
+  }
+  if (first === "allow" || first === "disallow") {
+    // "allow sara to run: npm test": one exact command (spaces kept as typed) that Sara's tasks may run.
+    // A command with a line break is taken here too, and refused by the check (one line only).
+    const m = /^([^:\n]+?)\s+to\s+run\s*:\s*([\s\S]*)$/i.exec(rawRest);
+    if (m) {
+      if (!m[2]!.trim()) return { say: `Type the exact command: ${first} ${m[1]!.trim()} to run: <command>` };
+      return app.allowTaskCommand(await oneContact(app, m[1]!.trim()), m[2]!, first === "allow");
+    }
+    if (first === "disallow") return { say: "Type: disallow <name> to run: <command>" };
   }
 
   if (first === "reply") {
@@ -411,18 +476,45 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   const out = [...(st.outgoing ?? [])].filter((o) => !o.from || o.from === app.session).reverse().slice(0, 5);
   if (out.length) {
     lines.push("Last messages:");
-    for (const o of out) {
-      const tl = o.timeline ?? [{ state: "sent" as const, at: o.sent_at }];
-      const last = tl.at(-1)!;
-      const where = o.session_name && o.session_name !== o.name ? `${short({ name: o.name })}/${o.session_name}` : o.name;
-      const state = last.state === "refused" && last.note ? `refused: ${last.note}` : last.state === "replied" ? `${o.name} replied` : (STATE_WORDS[last.state] ?? last.state);
-      lines.push(`  To ${where}, ${ago(o.sent_at)}. ${state.charAt(0).toUpperCase()}${state.slice(1)}.`);
-    }
+    for (const o of out) lines.push(`  ${o.task ? "Task to" : "To"} ${whereOf(o)}, ${ago(o.sent_at)}. ${capFirst(stateOf(o))}.`);
   }
   const sentFiles = (st.files_sent ?? []).slice(-3).reverse();
   if (sentFiles.length) {
     lines.push("Last files:");
     for (const f of sentFiles) lines.push(`  ${f.name} to ${f.to_name}, ${ago(f.at)}. ${f.state === "uploaded" ? "Waiting to be downloaded." : `${f.state.charAt(0).toUpperCase()}${f.state.slice(1)}${f.note ? `: ${f.note}` : ""}.`}`);
+  }
+  return { say: lines.join("\n") };
+}
+
+/**
+ * "tasks": the tasks this session sent (to whom, state, age, result yes or no) and the tasks it got
+ * (from whom, state). Read-only: it reads only this computer's state file.
+ */
+async function tasksReport(app: SessionApp): Promise<Record<string, unknown>> {
+  const st = await loadState();
+  const contacts = await loadContacts();
+  const nameOf = (code: string) => contacts.find((c) => c.code === code)?.name ?? code;
+  const sent = (st.outgoing ?? []).filter((o) => o.task && (!o.from || o.from === app.session)).reverse().slice(0, 10);
+  const inbox = Object.entries(st.sessions[app.session]?.inbox ?? {}).sort((a, b) => b[1].received_at - a[1].received_at);
+  const got = inbox.filter(([, e]) => e.task).slice(0, 10);
+  // "reply <name>: <text>" answers that person's newest message: a hint only when that is the task.
+  const newestFrom = (code: string) => inbox.find(([, e]) => e.from === code)?.[0];
+  if (!sent.length && !got.length) return { say: "No tasks in this session yet. To send one, type: task <name>: <text>" };
+  // A result we sent: our reply to a task we got carries its id.
+  const answered = new Set((st.outgoing ?? []).map((o) => o.result_for).filter((x): x is string => typeof x === "string"));
+  const lines: string[] = [];
+  if (sent.length) {
+    lines.push("Tasks you sent from this session:");
+    for (const o of sent) lines.push(`  To ${whereOf(o)}, ${ago(o.sent_at)}. ${capFirst(stateOf(o))}.${placeOf(o)} Result: ${o.result ? `yes, ${ago(o.result.at)}` : "not yet"}.`);
+  }
+  if (got.length) {
+    lines.push("Tasks you got in this session:");
+    for (const [id, e] of got) {
+      const n = nameOf(e.from);
+      const how = e.task_off ? ` It came as a message (tasks were off for ${n}).` : "";
+      const open = newestFrom(e.from) === id ? `No result sent yet. To send it, type: reply ${short({ name: n })}: <text>` : "No result sent yet.";
+      lines.push(`  From ${n}, ${ago(e.received_at)}.${how} ${answered.has(id) ? "Result sent." : open}`);
+    }
   }
   return { say: lines.join("\n") };
 }

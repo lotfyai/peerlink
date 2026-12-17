@@ -29,7 +29,39 @@ export const LEVEL_HELP = {
 
 export function emptyApproval() {
   // ci: contacts and hooks whose turns may change CI files in level "auto" (blocked by default).
-  return { v: 1, level: "ask", contacts: {}, hooks: {}, ci: { contacts: {}, hooks: {} } };
+  // tasks: per contact code, whether that contact may send tasks (off by default), and the exact shell
+  // commands its tasks may run in level "ask" (like a webhook's allowed_commands).
+  return { v: 1, level: "ask", contacts: {}, hooks: {}, ci: { contacts: {}, hooks: {} }, tasks: { contacts: {} } };
+}
+
+const CODE_RE = /^pl-[0-9A-Z]{4}-[0-9A-Z]{4}$/;
+
+/** At most this many allowed commands per contact, each at most this many characters. */
+export const TASK_COMMANDS_MAX = 50;
+export const TASK_COMMAND_CHARS = 300;
+
+/**
+ * One allowed command for a contact's tasks, trimmed, or null when it is not allowed: empty, longer
+ * than 300 characters, a line break or another control character, a wildcard (* ? [ ] { }) or a
+ * variable ($ or a backquote). The owner writes each one exactly as it runs, as for a webhook.
+ */
+export function cleanTaskCommand(raw) {
+  if (typeof raw !== "string") return null;
+  const c = raw.trim();
+  if (!c || c.length > TASK_COMMAND_CHARS) return null;
+  if (/[\u0000-\u001f\u007f\u0085\u2028\u2029*?[\]{}$`]/.test(c)) return null;
+  return c;
+}
+
+/** One contact's task settings from the file, checked: { on, allow } or null when it is not valid. */
+function cleanTaskEntry(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const allow = [];
+  for (const raw of Array.isArray(v.allow) ? v.allow : []) {
+    const c = cleanTaskCommand(raw);
+    if (c && !allow.includes(c) && allow.length < TASK_COMMANDS_MAX) allow.push(c);
+  }
+  return { on: v.on === true, allow };
 }
 
 /** The settings, or the defaults ("ask") when the file is missing or broken. */
@@ -38,10 +70,17 @@ export function readApproval(dir = home()) {
     const f = JSON.parse(readFileSync(path.join(dir, "approval.json"), "utf8"));
     const out = emptyApproval();
     if (isLevel(f?.level)) out.level = f.level;
-    for (const [k, v] of Object.entries(f?.contacts ?? {})) if (/^pl-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(k) && isLevel(v)) out.contacts[k] = v;
+    for (const [k, v] of Object.entries(f?.contacts ?? {})) if (CODE_RE.test(k) && isLevel(v)) out.contacts[k] = v;
     for (const [k, v] of Object.entries(f?.hooks ?? {})) if (/^[a-z0-9][a-z0-9_-]{0,39}$/.test(k) && isLevel(v)) out.hooks[k] = v;
-    for (const [k, v] of Object.entries(f?.ci?.contacts ?? {})) if (/^pl-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(k) && v === true) out.ci.contacts[k] = true;
+    for (const [k, v] of Object.entries(f?.ci?.contacts ?? {})) if (CODE_RE.test(k) && v === true) out.ci.contacts[k] = true;
     for (const [k, v] of Object.entries(f?.ci?.hooks ?? {})) if (/^[a-z0-9][a-z0-9_-]{0,39}$/.test(k) && v === true) out.ci.hooks[k] = true;
+    const tasks = f?.tasks?.contacts;
+    if (tasks && typeof tasks === "object" && !Array.isArray(tasks)) {
+      for (const [k, v] of Object.entries(tasks)) {
+        const e = CODE_RE.test(k) ? cleanTaskEntry(v) : null;
+        if (e) out.tasks.contacts[k] = e;
+      }
+    }
     return out;
   } catch {
     return emptyApproval();
@@ -105,6 +144,20 @@ export function configuredAuto(sources, approval = readApproval()) {
   return sources.every((s) =>
     s?.kind === "peer" ? (approval.contacts[s.code] ?? approval.level) === "auto" : s?.kind === "hook" ? (approval.hooks[s.name] ?? approval.level) === "auto" : false,
   );
+}
+
+/** May this contact send tasks? Only when its owner typed "tasks on <name>" (off by default). */
+export function tasksOn(code, approval = readApproval()) {
+  return typeof code === "string" && approval?.tasks?.contacts?.[code]?.on === true;
+}
+
+/**
+ * The exact shell commands that this contact's tasks may run in level "ask" ("allow <name> to run:
+ * <command>"), only while tasks are on for that contact; otherwise none. A message can never add one.
+ */
+export function taskCommands(code, approval = readApproval()) {
+  if (!tasksOn(code, approval)) return [];
+  return [...(approval.tasks.contacts[code].allow ?? [])];
 }
 
 /** Is `next` less strict than `cur`? (Lowering a level needs the user's yes.) */

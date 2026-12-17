@@ -121,6 +121,13 @@ export interface PeerMsgPlain extends BoundFields {
   files?: FileManifest[];
   /** The one file is the message itself: a text over 64 KB sent as a .txt file (no file questions). */
   long_text?: boolean;
+  /**
+   * This message is a task: the receiver's session may run it, but only when its owner turned tasks on
+   * for this sender (off by default; then it arrives as a normal message). Older helpers ignore it.
+   */
+  task?: boolean;
+  /** This message is the one result of the task with this message id (a ULID). */
+  result_for?: string;
 }
 
 /**
@@ -184,6 +191,10 @@ export interface ReceiptPlain extends BoundFields {
   state: ReceiptState;
   /** When it happened on the recipient's machine (Unix ms). */
   at: number;
+  /** The message's place in the recipient's queue (1 = next). Optional; older helpers ignore it. */
+  pos?: number;
+  /** About how many seconds until the recipient's session starts it. Optional. */
+  eta_s?: number;
 }
 
 /**

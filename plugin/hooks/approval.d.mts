@@ -7,10 +7,17 @@ export interface Approval {
   contacts: Record<string, Level>;
   hooks: Record<string, Level>;
   ci: { contacts: Record<string, true>; hooks: Record<string, true> };
+  /** Per contact code: may it send tasks, and the exact commands its tasks may run in level "ask". */
+  tasks: { contacts: Record<string, { on: boolean; allow: string[] }> };
 }
 export const LEVELS: readonly Level[];
 export const LEVEL_HELP: Record<Level, string>;
+export const TASK_COMMANDS_MAX: number;
+export const TASK_COMMAND_CHARS: number;
 export function emptyApproval(): Approval;
+export function cleanTaskCommand(raw: unknown): string | null;
+export function tasksOn(code: string, approval?: Approval): boolean;
+export function taskCommands(code: string, approval?: Approval): string[];
 export function readApproval(dir?: string): Approval;
 export function writeApproval(a: Approval, dir?: string): void;
 export function readContactList(dir?: string): Array<Record<string, unknown>>;

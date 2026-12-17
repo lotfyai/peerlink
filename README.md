@@ -122,6 +122,28 @@ A contact is trust between two people. It gives **no** access to any session. Ea
 
 A message never enters or wakes a session that is not shared with its sender. A shared session keeps its name and access list when you open the same project again (peerlink asks once). The peerlink server never sees session names: it routes by a random id, and names travel inside the encrypted messages.
 
+### Tasks
+
+A message is chat. A task is work that you ask another person's session to do:
+
+```
+task sara: run the payment tests and tell me what fails
+task sara/payments: update the README badge
+```
+
+A task goes like a message: the same recipient checks, the same questions (the first message to a contact, code blocks, long text), and over 64 KB one file. When Sara's session answers it (`reply ali: <text>`), that answer is the task's result. `tasks` lists the tasks this session sent (to whom, state, age, result yes or no) and the tasks it got.
+
+Tasks are off for every contact by default. Then a task arrives as a normal message, with one line first: "Ali sent a task. Tasks are off for Ali, so it came as a message. To let Ali send tasks, type: tasks on ali".
+
+| You type | What happens |
+| --- | --- |
+| `tasks on ali` | Ali can send tasks to the sessions you shared with Ali. They follow your approval level. |
+| `tasks off ali` | Ali's tasks come as normal messages again. |
+| `allow ali to run: npm test` | In approval level "ask", Ali's tasks may run exactly `npm test` with no question. The same command with other arguments, and every other command, still asks. One line, at most 300 characters, no wildcards or variables, at most 50 commands per contact. |
+| `disallow ali to run: npm test` | Remove that command. |
+
+These four change what another person's message may do here, so they work only in a turn that you typed, never in a turn that a message or a webhook started. They are saved in `~/.peerlink/approval.json`. A task never changes access: it cannot share a session, turn tasks on, add a command or change the approval level.
+
 ### Other agents
 
 peerlink works with more than Claude Code. Each agent gets one of three tiers:

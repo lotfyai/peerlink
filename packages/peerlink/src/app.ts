@@ -67,7 +67,22 @@ import { cleanSessionName, endpointById, isEndpointId, updateEndpoint } from "./
 import { notifyOs } from "./notify.ts";
 import { homeFile, readJson } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
-import { LEVELS, LEVEL_HELP, configuredAuto, looser, readApproval, readContactList, turnLevel, writeApproval, type Level, type Source } from "../../../plugin/hooks/approval.mjs";
+import {
+  LEVELS,
+  LEVEL_HELP,
+  TASK_COMMANDS_MAX,
+  TASK_COMMAND_CHARS,
+  cleanTaskCommand,
+  configuredAuto,
+  looser,
+  readApproval,
+  readContactList,
+  tasksOn,
+  turnLevel,
+  writeApproval,
+  type Level,
+  type Source,
+} from "../../../plugin/hooks/approval.mjs";
 import { LOCAL_QUEUE_MAX, addToLocalQueue, askHelper, findHelperFor, takeLocalQueue, type LocalMessage } from "./bridge.ts";
 import {
   addToTimeline,
@@ -79,7 +94,9 @@ import {
   updateContacts,
   updateState,
   type Contact,
+  type OutgoingRecord,
   type StateFile,
+  type TimelineState,
 } from "./store.ts";
 
 export type Meta = Record<string, string>;
@@ -192,6 +209,44 @@ export function peerName(s: unknown, fallback: string): string {
 /** How a contact is shown everywhere: "Ahmed (pl-XXXX-XXXX)". */
 export const label = (c: { name: string; code: string }): string => `${c.name} (${c.code})`;
 
+/** The word a person types for a contact in a command: "Sara Ali" -> "sara". */
+const shortName = (c: { name: string }): string => (c.name.split(" ")[0] ?? c.name).toLowerCase();
+
+/** The first line of a task from a contact whose tasks are off: it came as a normal message. */
+export function tasksOffLine(c: { name: string }): string {
+  return `${c.name} sent a task. Tasks are off for ${c.name}, so it came as a message. To let ${c.name} send tasks, type: tasks on ${shortName(c)}`;
+}
+
+/** What a send is: a chat message, or a task that the receiver's session may run. */
+export type SendKind = "message" | "task";
+
+/** What the outgoing record of a sent message needs to know besides the envelope. */
+export interface SentInfo {
+  /** Several recipients from one send share this id. */
+  group?: string;
+  /** The message was a task. */
+  task?: boolean;
+  /** The message is the result of the task with this id (a task we received). */
+  result_for?: string;
+}
+
+/**
+ * A receipt's place in the queue and wait time, kept on the newest timeline item when that item is
+ * the receipt's state. When a later state is known already, the numbers are old: they are dropped.
+ */
+export function notePlace(o: OutgoingRecord, state: TimelineState, r: { pos?: unknown; eta_s?: unknown }): void {
+  const pos = typeof r.pos === "number" && Number.isInteger(r.pos) && r.pos >= 0 && r.pos <= 10_000 ? r.pos : undefined;
+  const eta = typeof r.eta_s === "number" && Number.isFinite(r.eta_s) && r.eta_s >= 0 && r.eta_s <= 7 * 86_400 ? Math.round(r.eta_s) : undefined;
+  if (pos === undefined && eta === undefined) return;
+  const last = o.timeline?.at(-1);
+  if (!last || last.state !== state) return;
+  // A new receipt tells the whole place: a number it does not carry is no longer known.
+  if (pos === undefined) delete last.pos;
+  else last.pos = pos;
+  if (eta === undefined) delete last.eta_s;
+  else last.eta_s = eta;
+}
+
 /** Sends that need the user's yes stay pending this long. */
 export const CONFIRM_TTL_MS = 10 * 60_000;
 /** Text longer than this needs the user's yes before it is sent. */
@@ -230,8 +285,9 @@ interface PendingSend {
   codes?: string[];
   text: string;
   session: string | null;
-  /** relayed_from: a send to my other session, asked in a turn that handled this contact's or hook's message. */
-  extra: { reply_to?: string; thread?: string; hop?: number; about?: string; group?: string; session_name?: string; relayed_from?: string };
+  /** relayed_from: a send to my other session, asked in a turn that handled this contact's or hook's message.
+   * task: the message is a task. result_for: it is the result of the task with that id (a reply to a task). */
+  extra: { reply_to?: string; thread?: string; hop?: number; about?: string; group?: string; session_name?: string; relayed_from?: string; task?: boolean; result_for?: string };
   created_at: number;
 }
 
@@ -321,7 +377,8 @@ export const textHash = (text: string): string => sha256hex(text);
 export interface Out {
   content: string;
   meta: Meta;
-  inbox?: { plain: PeerMsgPlain; contact: Contact };
+  /** task: the message was a task, and tasks were on or off for its sender when it came. */
+  inbox?: { plain: PeerMsgPlain; contact: Contact; task?: "on" | "off" };
 }
 
 export class PeerApp {
@@ -509,6 +566,7 @@ export class PeerApp {
     if (out?.inbox) {
       const p = out.inbox.plain;
       const relay = out.inbox.contact.relay;
+      const task = out.inbox.task;
       await updateState((s) => {
         sessionState(s, this.session).inbox[env.id] = {
           from: env.from,
@@ -517,10 +575,14 @@ export class PeerApp {
           thread: p.thread ?? p.id,
           hop: p.hop,
           received_at: Date.now(),
+          ...(task ? { task: true } : {}),
+          ...(task === "off" ? { task_off: true } : {}),
         };
       });
     }
-    if (out) await this.deliverToClaude(env, out);
+    // A task from a contact whose tasks are on goes its own way; everything else is delivered as before.
+    if (out && env.kind === "peer" && out.inbox?.task === "on") await this.onTaskArrived(env, out);
+    else if (out) await this.deliverToClaude(env, out);
     await updateState((s) => {
       const ss = sessionState(s, this.session);
       ss.seen[env.id] = Date.now();
@@ -534,6 +596,14 @@ export class PeerApp {
   /** Extension point: signed "delivered" receipts sent with the ack. */
   protected ackReceipts(_env: Envelope): Array<Record<string, unknown>> {
     return [];
+  }
+
+  /**
+   * Extension point: a task from a contact whose tasks are on (its meta has task="true"). By default it
+   * is delivered like a normal message.
+   */
+  protected async onTaskArrived(env: Envelope, out: Out): Promise<void> {
+    await this.deliverToClaude(env, out);
   }
 
   /** Push into Claude. Content and meta are neutralized here, whatever Claude Code escapes itself. */
@@ -628,8 +698,14 @@ export class PeerApp {
     }
     // Files never enter the session: one line each; the receiver asks to get or read them.
     const fileLines = Array.isArray(plain.files) && plain.files.length ? await this.receiveFiles(c, env, plain.files, plain.long_text === true) : [];
+    const body = [plain.text, ...fileLines].filter((x) => x).join("\n");
+    // The result of a task we sent them: kept on that task's record (the first result only).
+    if (typeof plain.result_for === "string" && ULID_RE.test(plain.result_for)) await this.noteTaskResult(c, plain.result_for, env.id, body);
+    // A task runs only when the owner turned tasks on for this contact (off by default): otherwise it
+    // comes as a normal message, with one line first that says so and how to turn tasks on.
+    const task = plain.task === true ? (tasksOn(c.code) ? "on" : "off") : null;
     return {
-      content: [plain.text, ...fileLines].filter((x) => x).join("\n"),
+      content: task === "off" ? `${tasksOffLine(c)}\n${body}` : body,
       meta: cleanMeta({
         kind: "peer",
         from_name: c.name,
@@ -641,9 +717,26 @@ export class PeerApp {
         reply_to: plain.reply_to,
         hop: plain.hop,
         ...(c.verified === "unverified" ? { unverified: "true" } : {}),
+        ...(task === "on" ? { task: "true" } : {}),
       }),
-      inbox: { plain, contact: c },
+      inbox: { plain, contact: c, ...(task ? { task } : {}) },
     };
+  }
+
+  /** A task's one result: the first message from that contact with result_for = the task's id. A later one stays a plain message. */
+  private async noteTaskResult(c: Contact, taskId: string, msgId: string, text: string): Promise<void> {
+    const at = Date.now();
+    await updateState((s) => {
+      const o = (s.outgoing ?? []).find((x) => x.id === taskId && x.to === c.code && x.task === true);
+      if (!o || o.result) return;
+      o.result = { msg_id: msgId, at, preview: oneLine(text, 200) };
+      addToTimeline(o, "replied", at);
+    });
+  }
+
+  /** Was the message `msgId` that this session received a task? (A reply to it is the task's result.) */
+  async isTaskMessage(msgId: string): Promise<boolean> {
+    return (await loadState()).sessions[this.session]?.inbox[msgId]?.task === true;
   }
 
   /** Compare pinned keys with the relay's. On a difference: flag the contact and refuse sends. */
@@ -713,7 +806,11 @@ export class PeerApp {
       const at = Math.min(Math.max(Number(r.at) || Date.now(), o.sent_at), Date.now());
       // "not_shared": the session it went to is not shared with us (any more): nothing entered it.
       if (r.state === "not_shared") addToTimeline(o, "refused", at, "that session is not shared with you");
-      else addToTimeline(o, r.state, at);
+      else {
+        addToTimeline(o, r.state, at);
+        // Its place in the recipient's queue and the wait, when the receipt carries them.
+        notePlace(o, r.state, r);
+      }
     });
     if (!found) this.receiptBeforeRecord(c.code, r.for, r.state, Math.min(Number(r.at) || Date.now(), Date.now()));
   }
@@ -721,8 +818,8 @@ export class PeerApp {
   /** Extension point: a receipt arrived before the message's own record was saved. */
   protected receiptBeforeRecord(_code: string, _forId: string, _state: ReceiptState, _at: number): void {}
 
-  /** An end-to-end encrypted receipt about a message `forId` that `to` sent us. */
-  protected buildReceipt(to: Contact, forId: string, state: ReceiptState, toSession: string | null): Envelope {
+  /** An end-to-end encrypted receipt about a message `forId` that `to` sent us (with its place in our queue, when known). */
+  protected buildReceipt(to: Contact, forId: string, state: ReceiptState, toSession: string | null, place: { pos?: number; eta_s?: number } = {}): Envelope {
     const id = ulid();
     const created_at = Date.now();
     const plain: ReceiptPlain = {
@@ -737,6 +834,8 @@ export class PeerApp {
       for: forId,
       state,
       at: created_at,
+      ...(typeof place.pos === "number" ? { pos: place.pos } : {}),
+      ...(typeof place.eta_s === "number" ? { eta_s: place.eta_s } : {}),
     };
     const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), this.sharedKey(to));
     return { v: 1, id, kind: "receipt", from: this.identity.code, to: to.code, session: toSession, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
@@ -1171,7 +1270,12 @@ export class PeerApp {
    * A text over 64 KB: one .txt file that is the message (after one question), never several messages.
    * One notice, one receipt and one model turn for the receiver, and no part can go missing.
    */
-  private async longTextAsFile(c: Contact, t: { endpoint: string; name: string }, text: string, extra: { reply_to?: string; thread?: string } = {}): Promise<Record<string, unknown>> {
+  private async longTextAsFile(
+    c: Contact,
+    t: { endpoint: string; name: string },
+    text: string,
+    extra: { reply_to?: string; thread?: string; task?: boolean; result_for?: string } = {},
+  ): Promise<Record<string, unknown>> {
     const max = fileMaxBytes();
     if (Buffer.byteLength(text, "utf8") > max) throw new UserError(`This text is ${textSize(text)}. The most is ${sizeText(max)}. Nothing was sent.`);
     if (originOf(c.relay) !== this.fileOrigin())
@@ -1183,14 +1287,21 @@ export class PeerApp {
       if (e instanceof FileRefused) throw new UserError(`Nothing was sent: ${e.message}.`);
       throw e;
     }
-    const run = () => this.uploadAndSend(c, t, [file], [], "", { long_text: true, ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(extra.thread ? { thread: extra.thread } : {}) });
+    const run = () =>
+      this.uploadAndSend(c, t, [file], [], "", {
+        long_text: true,
+        ...(extra.reply_to ? { reply_to: extra.reply_to } : {}),
+        ...(extra.thread ? { thread: extra.thread } : {}),
+        ...(extra.task ? { task: true } : {}),
+        ...(extra.result_for ? { result_for: extra.result_for } : {}),
+      });
     const id = this.fileQuestion(`long|${c.code}|${t.endpoint}|${sha256hex(text).slice(0, 16)}`, run);
     const first = (text.split("\n").find((l) => l.trim()) ?? "").trim();
     return {
       status: "needs_confirmation",
       confirm_id: id,
       to: label(c),
-      say: `This text is ${textSize(text)}, more than one message can carry (64 KB). Send it to ${c.name} as one file, ${file.name}?\n> ${first.length > 120 ? `${first.slice(0, 120)}…` : first}\n\nSend it? (yes or no)`,
+      say: `This text is ${textSize(text)}, more than one message can carry (64 KB). Send it to ${c.name} as one file, ${file.name}${extra.task ? ", as a task" : ""}?\n> ${first.length > 120 ? `${first.slice(0, 120)}…` : first}\n\nSend it? (yes or no)`,
       note: 'Nothing was sent yet. Show the user the "say" text exactly. Call confirm_send only after the user says yes in the chat.',
     };
   }
@@ -1201,7 +1312,7 @@ export class PeerApp {
     files: CheckedFile[],
     refused: string[],
     text: string,
-    extra: { long_text?: boolean; reply_to?: string; thread?: string } = {},
+    extra: { long_text?: boolean; reply_to?: string; thread?: string; task?: boolean; result_for?: string } = {},
   ): Promise<Record<string, unknown>> {
     const conn = this.requireConn();
     const msgId = ulid();
@@ -1243,7 +1354,7 @@ export class PeerApp {
       s.files_sent = [...(s.files_sent ?? []), ...manifests.map((m) => ({ id: m.id, msg_id: msgId, name: m.name, size: m.size, to: c.code, to_name: c.name, state: "uploaded" as const, at: Date.now() }))].slice(-500);
     });
     const r = await this.sendEnvelope(env, c.relay, null);
-    this.afterSent(to, env, r);
+    this.afterSent(to, env, r, { ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}) });
     if (!c.first_file_at) {
       await updateContacts((l) => {
         const x = l.find((y) => y.code === c.code);
@@ -1254,8 +1365,11 @@ export class PeerApp {
     if (extra.long_text) {
       return {
         status: r.status,
-        say: `Sent. ${c.name}'s session got your text as one message with the file ${names} (${sizeText(total)}). To see what happens, type: peerlink status`,
+        say: extra.task
+          ? `Task sent. ${c.name}'s session got your text as one task with the file ${names} (${sizeText(total)}). To see its state and result, type: tasks`
+          : `Sent. ${c.name}'s session got your text as one message with the file ${names} (${sizeText(total)}). To see what happens, type: peerlink status`,
         msg_id: env.id,
+        ...(extra.task ? { task: true } : {}),
       };
     }
     return {
@@ -1886,7 +2000,7 @@ export class PeerApp {
 
   buildPeer(
     to: { code: string; box_pk: string; relay: string },
-    body: { text: string; hop: number; reply_to?: string; thread?: string; files?: FileManifest[]; id?: string; long_text?: boolean },
+    body: { text: string; hop: number; reply_to?: string; thread?: string; files?: FileManifest[]; id?: string; long_text?: boolean; task?: boolean; result_for?: string },
     toSession: string | null,
   ): Envelope {
     const id = body.id ?? ulid();
@@ -1908,6 +2022,8 @@ export class PeerApp {
       ...(body.thread ? { thread: body.thread } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
       ...(body.long_text && body.files?.length === 1 ? { long_text: true } : {}),
+      ...(body.task ? { task: true } : {}),
+      ...(body.result_for ? { result_for: body.result_for } : {}),
     };
     const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), this.sharedKey(to));
     return { v: 1, id, kind: "peer", from: this.identity.code, to: to.code, session: toSession, hop: body.hop, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
@@ -2034,7 +2150,8 @@ export class PeerApp {
    * Send a message. The recipient is a contact ID (a code), never free text, and `userWords` are the
    * words the user used for the recipient. Nothing is sent when those words match more than one
    * contact or none exactly; the first message to a contact and risky content (code, files, long
-   * text) wait for the user's yes (confirm_send).
+   * text) wait for the user's yes (confirm_send). `kind` "task" sends the same way, with the task flag
+   * (see sendTask).
    */
   async sendMessage(
     contactId: string,
@@ -2042,6 +2159,7 @@ export class PeerApp {
     text: string,
     session?: string | null,
     extra: { reply_to?: string; thread?: string; hop?: number; about?: string; session_name?: string } = {},
+    kind: SendKind = "message",
   ): Promise<Record<string, unknown>> {
     if (!text.trim()) throw new UserError("text is empty");
     // Over 64 KB (bytes: every limit on the way counts bytes) the text goes as one file, never as parts.
@@ -2051,8 +2169,11 @@ export class PeerApp {
     if (contactId.startsWith("local:")) {
       const link = await this.localLink(contactId.slice("local:".length));
       if (!link) throw new UserError(`"${oneLine(contactId, 60)}" is not one of your linked sessions. Nothing was sent.`);
+      // Tasks are between contacts (the receiver turns them on per contact); my own sessions get messages.
+      if (kind === "task") throw new UserError(`${link.name} is your own session, and tasks go to contacts. Nothing was sent. To send it a message, type: message ${link.name}: <text>`);
       return this.sendLocal(link, text, extra);
     }
+    const sendExtra: PendingSend["extra"] = kind === "task" ? { ...extra, task: true } : extra;
     const list = (await loadContacts()).filter((c) => !c.blocked);
     const addr = parseAddress(contactId);
     const c = addr && !addr.host ? list.find((x) => x.code === addr.code) : undefined;
@@ -2071,9 +2192,9 @@ export class PeerApp {
     if (big && (m.exact.length !== 1 || m.exact[0]!.code !== c.code || candidates.length > 1))
       throw new UserError(`This text is ${textSize(text)}, so it goes as one file, and "${words}" does not name exactly one contact. Use the contact's exact name. Nothing was sent.`);
     if (big) {
-      const t = await this.reachableTarget(c, session ?? null, (target) => `message ${target}: <paste the text again>`);
+      const t = await this.reachableTarget(c, session ?? null, (target) => `${kind} ${target}: <paste the text again>`);
       if ("result" in t) return t.result;
-      return this.longTextAsFile(c, t, text, extra);
+      return this.longTextAsFile(c, t, text, sendExtra);
     }
     if (m.exact.length !== 1 || m.exact[0]!.code !== c.code || candidates.length > 1) {
       if (this.turn.tainted) {
@@ -2093,7 +2214,7 @@ export class PeerApp {
         candidates: usable.map((x) => ({
           contact: label(x),
           contact_id: x.code,
-          confirm_id: this.addPending(x.code, text, session ?? null, extra, group).id,
+          confirm_id: this.addPending(x.code, text, session ?? null, sendExtra, group).id,
         })),
         preview,
         ...(guarded ? { full_text: text, guard: `${guarded}: show the user the full text before they choose.` } : {}),
@@ -2103,20 +2224,22 @@ export class PeerApp {
             : `Nothing was sent. No contact is named exactly "${words}". Show the user these candidates (if any) and ask; never pick one yourself.`,
       };
     }
+    let target = sendExtra;
     if (!this.openAccess) {
-      const t = await this.reachableTarget(c, session ?? null, (target) => `message ${target}: ${text}`);
+      const t = await this.reachableTarget(c, session ?? null, (where) => `${kind} ${where}: ${text}`);
       if ("result" in t) return t.result;
       session = t.endpoint;
-      extra = { ...extra, session_name: t.name };
+      target = { ...sendExtra, session_name: t.name };
     }
     const reasons: string[] = [];
     if (guarded) reasons.push(guarded);
     if (!c.first_sent_at) reasons.push("it is the first message to this contact");
     reasons.push(...this.contentQuestion(text, c.code));
     if (reasons.length) {
-      const p = this.addPending(c.code, text, session ?? null, extra, randomToken(48));
+      const p = this.addPending(c.code, text, session ?? null, target, randomToken(48));
       // The exact words to show: why it waits, the text (all of it in a guarded turn), and the question.
-      const why = !c.first_sent_at && reasons.length === 1 ? `This is your first message to ${c.name}, so it waits for your OK:` : `This message to ${c.name} waits for your OK (${reasons.join("; ")}):`;
+      const it = kind === "task" ? "this task" : "it";
+      const why = !c.first_sent_at && reasons.length === 1 ? `This is your first message to ${c.name}, so ${it} waits for your OK:` : `This ${kind} to ${c.name} waits for your OK (${reasons.join("; ")}):`;
       const shown = (guarded ? text : preview).split("\n").map((l) => `> ${l}`).join("\n");
       return {
         status: "needs_confirmation",
@@ -2132,7 +2255,22 @@ export class PeerApp {
           : `Nothing was sent yet. Show the user the "say" text exactly. Call confirm_send only after the user says yes in the chat.`,
       };
     }
-    return this.deliver(c, text, session ?? null, extra);
+    return this.deliver(c, text, session ?? null, target);
+  }
+
+  /**
+   * Send a task ("task <name>: <text>"): the same recipient checks, size steps and questions as
+   * sendMessage, with the task flag on the message and on its outgoing record. The receiver's session
+   * may run it only when its owner turned tasks on for us; otherwise it arrives as a normal message.
+   */
+  async sendTask(
+    contactId: string,
+    userWords: string,
+    text: string,
+    session?: string | null,
+    extra: { reply_to?: string; thread?: string; hop?: number; about?: string; session_name?: string } = {},
+  ): Promise<Record<string, unknown>> {
+    return this.sendMessage(contactId, userWords, text, session, extra, "task");
   }
 
   /** A message to another of my own sessions (a local link). It goes on this computer, never through
@@ -2626,6 +2764,65 @@ export class PeerApp {
     writeApproval(a);
   }
 
+  /**
+   * "tasks on <name>" / "tasks off <name>": may this contact send tasks to the sessions shared with them
+   * (off by default)? It changes access, so it runs only in a turn the user typed (rule 14).
+   */
+  async setTasks(c: Contact, on: boolean): Promise<Record<string, unknown>> {
+    this.assertUserTurn(on ? "tasks on" : "tasks off");
+    const a = readApproval();
+    const allow = a.tasks.contacts[c.code]?.allow ?? [];
+    if (on || allow.length) a.tasks.contacts[c.code] = { on, allow };
+    else delete a.tasks.contacts[c.code];
+    writeApproval(a);
+    const n = shortName(c);
+    if (!on) return { tasks: "off", contact: label(c), say: `Tasks are off for ${c.name}: ${c.name}'s tasks come as normal messages. To turn them on again, type: tasks on ${n}` };
+    return {
+      tasks: "on",
+      contact: label(c),
+      allowed_commands: allow,
+      say: allow.length
+        ? `Tasks are on for ${c.name}. ${c.name}'s tasks follow your approval level; in level "ask" they run no shell command without your OK, except these exact commands:\n${allow.map((x) => `  ${x}`).join("\n")}\nTo remove one, type: disallow ${n} to run: <command>`
+        : `Tasks are on for ${c.name}. ${c.name}'s tasks follow your approval level; in level "ask" they run no shell command without your OK. To allow one exact command, type: allow ${n} to run: <command>`,
+    };
+  }
+
+  /**
+   * "allow <name> to run: <command>" / "disallow <name> to run: <command>": one exact shell command that
+   * this contact's tasks may run in level "ask" with no question (like a webhook's allowed_commands).
+   * The same command with other arguments still asks. Only in a turn the user typed (rule 14).
+   */
+  async allowTaskCommand(c: Contact, command: string, allow: boolean): Promise<Record<string, unknown>> {
+    this.assertUserTurn(allow ? "allowing a command for tasks" : "removing a command for tasks");
+    const n = shortName(c);
+    const cmd = cleanTaskCommand(command);
+    if (!cmd) {
+      throw new UserError(
+        `"${oneLine(command, 60)}" cannot be an allowed command: write one command of 1 to ${TASK_COMMAND_CHARS} characters, exactly as it runs, with no line breaks, wildcards (* ? [ ] { }) or variables ($ or \`). Nothing was changed. For example, type: allow ${n} to run: npm test`,
+      );
+    }
+    const a = readApproval();
+    const cur = a.tasks.contacts[c.code] ?? { on: false, allow: [] };
+    if (allow) {
+      if (cur.allow.includes(cmd)) return { contact: label(c), say: `${c.name}'s tasks may already run this exact command: ${cmd}` };
+      if (cur.allow.length >= TASK_COMMANDS_MAX)
+        throw new UserError(`${c.name}'s tasks already have ${TASK_COMMANDS_MAX} allowed commands, the most. Nothing was changed. To remove one, type: disallow ${n} to run: <command>`);
+      a.tasks.contacts[c.code] = { on: cur.on, allow: [...cur.allow, cmd] };
+      writeApproval(a);
+      return {
+        allowed: cmd,
+        contact: label(c),
+        say: `${c.name}'s tasks may now run this exact command in level "ask" with no question (with other arguments it still asks): ${cmd}${cur.on ? "" : `\nTasks are off for ${c.name}, so this changes nothing yet. To turn them on, type: tasks on ${n}`}`,
+      };
+    }
+    if (!cur.allow.includes(cmd)) return { contact: label(c), say: `${c.name}'s tasks could not run this command without your OK anyway: ${cmd}` };
+    const rest = cur.allow.filter((x) => x !== cmd);
+    if (cur.on || rest.length) a.tasks.contacts[c.code] = { on: cur.on, allow: rest };
+    else delete a.tasks.contacts[c.code];
+    writeApproval(a);
+    return { removed: cmd, contact: label(c), say: `${c.name}'s tasks can no longer run this command without your OK: ${cmd}` };
+  }
+
   /** The new safety number matches what the user compared with the contact: sending is allowed again. */
   async confirmSafetyNumber(contactId: string, safetyNumber: string): Promise<Record<string, unknown>> {
     this.assertUserTurn("confirm_safety_number");
@@ -2655,7 +2852,16 @@ export class PeerApp {
   /** Encrypt and send to a contact (all checks done by the caller). */
   private async deliver(c: Contact, text: string, session: string | null, extra: PendingSend["extra"]): Promise<Record<string, unknown>> {
     const t = { code: c.code, relay: c.relay, sign_pk: c.sign_pk, box_pk: c.box_pk, name: c.name, contact: c };
-    const body = { hop: extra.hop ?? 0, text, ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(extra.thread ? { thread: extra.thread } : {}) };
+    const body = {
+      hop: extra.hop ?? 0,
+      text,
+      ...(extra.reply_to ? { reply_to: extra.reply_to } : {}),
+      ...(extra.thread ? { thread: extra.thread } : {}),
+      ...(extra.task ? { task: true } : {}),
+      ...(extra.result_for ? { result_for: extra.result_for } : {}),
+    };
+    // For the outgoing record: the group of a send to several people, and whether it is a task or a task's result.
+    const info: SentInfo = { ...(extra.group ? { group: extra.group } : {}), ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}) };
     const prefer = session ? null : (this.lastSession.get(t.code) ?? null);
     let env = this.buildPeer(t, body, session);
     if (extra.session_name) this.targetNames.set(env.id, extra.session_name);
@@ -2664,7 +2870,7 @@ export class PeerApp {
       r = await this.sendEnvelope(env, t.relay, prefer);
     } catch (e) {
       // The relay refused it (rate limit, size, a full mailbox): the timeline says so.
-      this.afterRefused(t, env, e instanceof RelayCallError ? e.code : "error", extra.group);
+      this.afterRefused(t, env, e instanceof RelayCallError ? e.code : "error", info);
       throw e;
     }
     let auto: string | null = null;
@@ -2685,7 +2891,7 @@ export class PeerApp {
       try {
         r = await this.sendEnvelope(env, t.relay);
       } catch (e) {
-        this.afterRefused(t, env, e instanceof RelayCallError ? e.code : "error", extra.group);
+        this.afterRefused(t, env, e instanceof RelayCallError ? e.code : "error", info);
         throw e;
       }
     }
@@ -2696,24 +2902,42 @@ export class PeerApp {
         if (x && !x.first_sent_at) x.first_sent_at = Date.now();
       });
     }
-    this.afterSent(t, env, r, extra.group);
-    return this.describeSend(t, r, auto);
+    this.afterSent(t, env, r, info);
+    return this.describeSend(t, r, auto, extra.task ? "task" : "message");
   }
 
   /** Extension point (outgoing record for receipts). */
-  protected afterSent(_t: { code: string; name: string; relay: string }, _env: Envelope, _r: SendResult, _group?: string): void {}
+  protected afterSent(_t: { code: string; name: string; relay: string }, _env: Envelope, _r: SendResult, _info: SentInfo = {}): void {}
 
   /** Extension point (timeline): the relay refused this message. */
-  protected afterRefused(_t: { code: string; name: string; relay: string }, _env: Envelope, _why: string, _group?: string): void {}
+  protected afterRefused(_t: { code: string; name: string; relay: string }, _env: Envelope, _why: string, _info: SentInfo = {}): void {}
 
-  protected describeSend(t: { name: string; code: string; contact: Contact | null }, r: SendResult, auto: string | null): Record<string, unknown> {
+  protected describeSend(t: { name: string; code: string; contact: Contact | null }, r: SendResult, auto: string | null, kind: SendKind = "message"): Record<string, unknown> {
     const who = label(t);
     const warn = !t.contact || t.contact.verified === "unverified" ? { warning: `${who} is not verified (added by code). Suggest an invite link to verify.` } : {};
+    const task = kind === "task" ? { task: true } : {};
     switch (r.status) {
       case "delivered":
-        return { status: "delivered", say: `Sent. ${t.name}'s session got it. If ${t.name} answers, you see it here.`, to: who, session: r.session, msg_id: r.id, ...(auto ? { note: `sent to ${auto}` } : {}), ...warn };
+        return {
+          status: "delivered",
+          say: kind === "task" ? `Task sent. ${t.name}'s session got it. To see its state and result, type: tasks` : `Sent. ${t.name}'s session got it. If ${t.name} answers, you see it here.`,
+          to: who,
+          session: r.session,
+          msg_id: r.id,
+          ...(auto ? { note: `sent to ${auto}` } : {}),
+          ...task,
+          ...warn,
+        };
       case "queued":
-        return { status: "queued", say: `${t.name}'s session is not open, so the message is waiting for the session to open. peerlink never opens it; it arrives when ${t.name} opens it.`, to: who, session: r.session, msg_id: r.id, ...warn };
+        return {
+          status: "queued",
+          say: `${t.name}'s session is not open, so the ${kind} is waiting for the session to open. peerlink never opens it; it arrives when ${t.name} opens it.${kind === "task" ? " To see its state, type: tasks" : ""}`,
+          to: who,
+          session: r.session,
+          msg_id: r.id,
+          ...task,
+          ...warn,
+        };
       case "request_sent":
         return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet; they see a contact request.`, ...warn };
       default:
@@ -2780,7 +3004,8 @@ export class PeerApp {
     const c = await this.contactOf(entry.from, entry.from_session).then((x) => (x?.blocked ? undefined : x));
     if (!c) throw new UserError(`The sender ${entry.from} is not a saved contact. Ask the user whether to accept them first (list_requests). Nothing was sent.`);
     await this.assertKeysConfirmed(c);
-    const extra = { reply_to: msgId, thread: entry.thread, hop };
+    // A reply to a task is that task's result: the sender's record keeps the first one.
+    const extra = { reply_to: msgId, thread: entry.thread, hop, ...(entry.task === true ? { result_for: msgId } : {}) };
     if (Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS) {
       // A file goes to a session: a message from the terminal has none to go back to.
       if (!entry.from_session) throw new UserError(`This text is ${textSize(text)}, so it goes as one file, and ${c.name} wrote from the terminal, where no file can go. Send it to one of ${c.name}'s sessions: message ${c.name.toLowerCase()}: <the text>. Nothing was sent.`);
