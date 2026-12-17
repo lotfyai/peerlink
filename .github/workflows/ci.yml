@@ -10,9 +10,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A pull request: only its newest state is tested. main: each commit has its own run, and nothing cancels it (a cancelled
+# run shows as a red X beside the commit).
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   types:
     runs-on: ubuntu-latest
