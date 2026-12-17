@@ -15,7 +15,7 @@ const texts = readdirSync(SRC)
   .filter((f) => /^(?:app|command|mcp|webhook-command|email|usernames|session-app|anywhere|agent-shell|tasks|pick)\.ts$/.test(f))
   .flatMap((f) => [...readFileSync(path.join(SRC, f), "utf8").matchAll(/(?:\bsay: |new UserError\(|problem: )(?:`((?:[^`\\]|\\.)*)`|"((?:[^"\\]|\\.)*)")/g)].map((m) => ({ f, t: filled(m[1] ?? m[2] ?? "") })))
   // Texts for the agent and not for the person; and a message with its own text in it.
-  .filter(({ t }) => t.length > 12 && !/ask the user|Ask the user|contact_id|msg_id|user_words|\buser\b|https?:|> /.test(t));
+  .filter(({ t }) => t.length > 12 && !/^sarasara|^sara\n|ask the user|Ask the user|contact_id|msg_id|user_words|\buser\b|https?:|> /.test(t));
 
 describe("every answer that is written as sentences", () => {
   it("has the one form: first the result, then space, and what to type stands last", () => {
@@ -25,8 +25,8 @@ describe("every answer that is written as sentences", () => {
       const where = `${f}: ${t}`;
       for (const l of lines) expect(width(l), `${where}\n${l}`).toBeLessThanOrEqual(/ \S{40,}$|: peerlink /.test(l) ? 110 : 80);
       expect(lines[0], where).toMatch(/\S/);
-      // Parts have space between them.
-      if (lines.length > 2) expect(lines[1], where).toBe("");
+      // The result is one line, then space.
+      if (lines.length > 1) expect(lines[1], where).toBe("");
       // It did not happen: that is the first thing to read, with its sign.
       if (/^Nothing was (?:sent|changed|opened|done|read|saved)\b|, so nothing was (?:sent|changed|opened|done)\.$/.test(t.split("\n")[0]!.split(/(?<=\.) /)[0]!)) expect(lines[0], where).toMatch(/^✗ /);
     }

@@ -53,7 +53,7 @@ export function usernameProblem(typed: string): { problem: string; like: string 
   if (/[^\x20-\x7e]/.test(t)) return { problem: "A username has only the letters a-z, numbers and single hyphens.", like };
   if (/^[a-z][a-z0-9-]*$/i.test(t) && t.length < 4) return { problem: "Too short: a username has 4 to 20 characters.", like: null };
   if (t.length > 20) return { problem: "Too long: a username has 4 to 20 characters.", like };
-  if (/^[a-z0-9-]+$/i.test(t)) return { problem: "A username starts with a letter, and has no hyphen at the end and no two hyphens together.", like };
+  if (/^[a-z0-9-]+$/i.test(t)) return { problem: "A username starts with a letter. It has no hyphen at the end and no two hyphens together.", like };
   return { problem: "A username has letters a-z, numbers and single hyphens.", like };
 }
 

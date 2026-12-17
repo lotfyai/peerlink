@@ -127,7 +127,7 @@ describe("big messages through the fast path", () => {
     expect(e.content).toBe(`Ali sent a long message (80 KB), as the file ${name}. To read it: peerlink read ${name}`);
     // It downloads at once (no "get", no first-file question), and reads like a message.
     const summary = await cmd(payments, `read ${name}`);
-    expect(summary.data.say).toContain("is longer than 64 KB, so peerlink made a summary first");
+    expect(summary.data.say).toContain("It is longer than 64 KB, so code made a summary first");
     expect(String(summary.data.content)).toContain("1028 lines");
     const read = await cmd(payments, `read ${name} fully`);
     expect(read.isError).toBe(false);
@@ -166,7 +166,7 @@ describe("big messages through the fast path", () => {
     expect(r).toEqual({ handled: true, say: "nobody is not a contact yet. To connect with a person: peerlink invite" });
     await ali.signal({ event: "UserPromptSubmit", user_typed: true }); // a turn runs
     const busy = (await ali.signal({ event: "RunCommand", args: `message sara/payments: ${wrap(lines(5))}` })) as { handled: boolean; say?: string };
-    expect(busy).toEqual({ handled: true, say: "✗ Not sent\n\n  A turn is running. When it ends, press Enter again (your text is still in the input box)." });
+    expect(busy).toEqual({ handled: true, say: "✗ Not sent\n\n  A turn is running. When it ends,\n  press Enter again (your text is still in the input box)." });
   }, 30_000);
 
   it("line breaks: typed ones go to the model (a coding request may follow); after the word peerlink they are the message's", async () => {

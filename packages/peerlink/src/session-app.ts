@@ -1666,7 +1666,7 @@ export class SessionApp extends PeerApp {
     if (this.printMode) return { handled: false };
     // Never inside a running turn: a peer's message may be in it, and this prompt must not end its guard.
     // A pasted message says so (it must not go to the model, which would have to copy all of it).
-    if (this.status === "busy") return longOk ? { handled: true, say: "✗ Not sent\n\n  A turn is running. When it ends, press Enter again (your text is still in the input box)." } : { handled: false };
+    if (this.status === "busy") return longOk ? { handled: true, say: "✗ Not sent\n\n  A turn is running. When it ends,\n  press Enter again (your text is still in the input box)." } : { handled: false };
     if (this.lastHookRun && Date.now() - this.lastHookRun.at > 30_000) this.lastHookRun = null;
     // A question that came after the last fast command: a yes/no to it is new, not a second Enter.
     const freshQuestion = /^(yes|no)$/i.test(a) && this.hookQuestion !== null && (!this.lastHookRun || this.hookQuestion.at > this.lastHookRun.at);
@@ -2698,7 +2698,7 @@ export class SessionApp extends PeerApp {
     let list: OutgoingRecord[] = [...(st.outgoing ?? [])].reverse();
     if (a.message_id) {
       list = list.filter((o) => o.id === a.message_id);
-      if (!list.length) throw new UserError(`unknown message ID ${a.message_id}: peerlink keeps only the newest messages sent from this computer (the last 200, and all of the last day).`);
+      if (!list.length) throw new UserError(`Unknown message ID ${a.message_id}. Only the newest messages of this computer are kept (the last 200, and all of the last day).`);
     } else if (a.contact) {
       const contacts = await loadContacts();
       const addr = parseAddress(a.contact);

@@ -78,7 +78,7 @@ describe("invite links", () => {
     const eve = await person("eve", "Eve", "x");
     const again = await eve.p.call("accept_invite", { link: inv.data.link });
     expect(again.isError).toBe(true);
-    expect(again.text).toContain("already used, or it expired");
+    expect(again.text).toContain("It was used, or it ended after 24 hours");
     // The same person pastes the link again: they are told they are already connected.
     const twice = await ahmed.p.call("accept_invite", { link: inv.data.link });
     expect(twice.isError).toBe(false);
@@ -87,7 +87,7 @@ describe("invite links", () => {
     const broken = String(inv.data.link).replace(/#[A-Za-z0-9_-]{6}/, "#AAAAAA");
     const bad = await ahmed.p.call("accept_invite", { link: broken });
     expect(bad.isError).toBe(true);
-    expect(bad.text).toContain("already used, or it expired");
+    expect(bad.text).toContain("It was used, or it ended after 24 hours");
   });
 
   it("refuses a link with a changed secret, and saves nothing", async () => {

@@ -60,7 +60,7 @@ const mine = async (app: SessionApp): Promise<{ here: string[]; elsewhere: numbe
 };
 
 async function report(app: SessionApp): Promise<Say> {
-  if (app.outsideTurn) return { say: "This turn handles a message from outside, so peerlink does not show your webhooks in it." };
+  if (app.outsideTurn) return { say: "Your webhooks are not shown here. A message from outside started this turn." };
   const all = await listHooks(app);
   const here = all.filter((h) => h.session === app.session);
   const elsewhere = all.length - here.length;

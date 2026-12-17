@@ -444,7 +444,7 @@ export function sendProblem(e: RelayCallError, c: { name: string }): { note: str
       return {
         unsure: true,
         note: "no answer from the peerlink server: it may not have arrived",
-        say: `The peerlink server did not answer, so peerlink does not know if this reached ${c.name}. Wait a minute, then type: peerlink status. If it still says "sent", send it again.`,
+        say: `Not sure if this reached ${c.name}. The peerlink server did not answer. Wait a minute, then type: peerlink status. If it still says "sent", send it again.`,
       };
     case "busy":
       return { note: "not sent: the peerlink server was busy", say: `The peerlink server is busy at this moment, so nothing was sent to ${c.name}. Send it again in a minute.` };
@@ -1416,7 +1416,7 @@ export class PeerApp {
   async emailWords(words: string, typed: boolean): Promise<Record<string, unknown>> {
     if (!this.identity.relay) return { say: "peerlink is not set up yet. Run in a terminal: npx -y peerlink-cli setup" };
     if (words) this.assertUserTurn("email");
-    if (this.outsideTurn) return { say: "This turn handles a message from another person, so peerlink does not show your email in it." };
+    if (this.outsideTurn) return { say: "Your email is not shown here. Another person's message started this turn." };
     return { say: (await emailCommand(this.identity, words, (await fetchUsername(this.identity)).name, typed)).say };
   }
 
@@ -1761,12 +1761,12 @@ export class PeerApp {
     const relay = normalizeRelay(relayOrigin);
     // A link to a server on this computer: only for a peerlink that already uses one (a test server).
     if (onThisComputer(relay) && !(this.identity.relay && onThisComputer(this.identity.relay)))
-      throw new UserError(`This link names a peerlink server on your own computer (${new URL(relay).host}), so it cannot come from another person, and peerlink did not connect. Ask the person for a new link.`);
+      throw new UserError(`Not connected. This link names a peerlink server on your own computer (${new URL(relay).host}), so it cannot come from another person. Ask the person for a new link.`);
     // A link can name any server. One that is not the public one, not mine and never used: the person decides.
     const host = new URL(relay).host;
     if (relay !== PUBLIC_RELAY && relay !== (this.identity.relay && normalizeRelay(this.identity.relay)) && !onThisComputer(relay) && !(await loadState()).relays[relay]) {
       if (await isPrivateHost(new URL(relay).hostname))
-        throw new UserError(`This link names a peerlink server inside a private network (${host}), so peerlink did not connect. If this is the server of your own company, set it first. In a terminal, run: npx -y peerlink-cli setup --relay ${relay}`);
+        throw new UserError(`Not connected. This link names a peerlink server inside a private network (${host}). If this is the server of your own company, set it first. In a terminal, run: npx -y peerlink-cli setup --relay ${relay}`);
       if (!sure)
         throw new UserError(`This link uses another peerlink server: ${host}. It is not the public one, and you never used it, so nothing was done.\nThat server sees your internet address and when you write, but not your messages.\nIf you know this server, type: peerlink accept ${link.replace(/\s+/g, "")} yes`);
     }
@@ -1796,10 +1796,10 @@ export class PeerApp {
     } catch (e) {
       const m = (e as Error).message;
       if (/used, expired or unknown|not_found|gone|expired/i.test(m)) {
-        throw new UserError("This invite link does not work: it was already used, or it expired (a link works one time, for 24 hours), or it is not complete. Ask the person to send the whole link again, or a new link.");
+        throw new UserError("This invite link does not work. It was used, or it ended after 24 hours, or it is not complete. Ask the person to send the whole link again, or a new link.");
       }
       if (/your own invite link/i.test(m))
-        throw new UserError("This is your own invite link, made on another computer with the same peerlink keys. Accept it on that computer, or make a new link here: peerlink invite");
+        throw new UserError("This is your own invite link. You made it on another computer with the same peerlink keys. Accept it on that computer, or make a new link here: peerlink invite");
       throw down(e);
     }
     const keys = { sign_pk: r.sign_pk, box_pk: r.box_pk };
@@ -1808,7 +1808,7 @@ export class PeerApp {
     // The sealed payload (only the link's secret opens it) names the inviter's key fingerprint and
     // code; the keys and code the relay returned must match them (and the link's own fingerprint).
     if (!info?.fp || keyFingerprint(keysFromB64(keys)) !== info.fp || (fp !== null && info.fp !== fp) || (info.code !== undefined && info.code !== r.code)) {
-      throw new UserError("This invite link does not match the keys of the person who made it, so peerlink did not connect. Ask the person for a new link.");
+      throw new UserError("Not connected. This invite link does not match the keys of the person who made it. Ask the person for a new link.");
     }
     const had = (await loadContacts()).find((x) => isPerson(x, r.code));
     // New keys for a saved contact only through that contact's own relay (a link that names another
@@ -2283,7 +2283,7 @@ export class PeerApp {
         delete x.path;
       }
     });
-    return { say: `${f.name} is not on this computer any more: peerlink deletes received files after 24 hours, or earlier when the folder is full. Ask ${f.from_name} to send it again.` };
+    return { say: `${f.name} is not on this computer any more. Received files are deleted after 24 hours, or earlier when the folder is full. Ask ${f.from_name} to send it again.` };
   }
 
   /** "get design.png": download a received file into the quarantine folder, where nothing opens or runs. */
@@ -2434,7 +2434,7 @@ export class PeerApp {
     if (Buffer.byteLength(text) > 64 * 1024 && !full) {
       return {
         untrusted: true,
-        say: `${f.name} is longer than 64 KB, so peerlink made a summary first (by code, no model). To read all of it: peerlink read ${f.name} fully`,
+        say: `A summary of ${f.name}. It is longer than 64 KB, so code made a summary first (no model). To read all of it: peerlink read ${f.name} fully`,
         content: `${head}\n${neutralize(textSummary(f.name, text))}`,
       };
     }
@@ -4543,7 +4543,7 @@ export class PeerApp {
         await this.dropKeyNotices(ts);
         throw e;
       }
-      if (now === "unknown") throw new UserError("The peerlink server did not answer, so peerlink does not know yet if your keys changed. Both key pairs are saved. Check the internet connection, then start this session again: peerlink then finishes the change or undoes it.");
+      if (now === "unknown") throw new UserError("Not sure yet if your keys changed. The peerlink server did not answer. Both key pairs are saved. Check the internet connection, then start this session again: peerlink then finishes the change or undoes it.");
       switched = true;
     }
     // The old keys stay 7 days, to open messages already in flight.

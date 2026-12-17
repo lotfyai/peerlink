@@ -113,7 +113,7 @@ describe("the relay does not answer, or refuses", () => {
     answer = async () => {
       throw new RelayCallError(0, "timeout", "no answer");
     };
-    await expect(app.sendMessage(ids.Sara!.code, "Sara", "are you there?")).rejects.toThrow(/does not know if this reached Sara.*peerlink status/);
+    await expect(app.sendMessage(ids.Sara!.code, "Sara", "are you there?")).rejects.toThrow(/Not sure if this reached Sara.*peerlink status/);
     expect(sends()).toHaveLength(2);
     expect(sends()[0]!.id).toBe(sends()[1]!.id);
     expect(stateOf((await outgoing()).at(-1)!)).toBe("sent (no answer from the peerlink server: it may not have arrived)");
@@ -445,7 +445,7 @@ describe("files", () => {
   it("a saved file that the 24-hour cleaning deleted: said so for get and read, never 'already saved'", async () => {
     for (const run of [() => app.getFile("gone.md"), () => app.readFile("gone.md")]) {
       await updateState((s) => void (s.files_in = [file("gone.md", { state: "downloaded", path: path.join(home, "inbox", "x", "gone.md") })]));
-      expect((await run()).say).toBe("gone.md is not on this computer any more: peerlink deletes received files after 24 hours, or earlier when the folder is full. Ask Sara to send it again.");
+      expect((await run()).say).toBe("gone.md is not on this computer any more. Received files are deleted after 24 hours, or earlier when the folder is full. Ask Sara to send it again.");
       expect((await loadState()).files_in![0]).toMatchObject({ state: "expired" });
     }
   });
@@ -520,7 +520,7 @@ describe("tasks: turned off, a restart, a watcher that ends", () => {
     expect(existsSync(marker("01OLDOLDOLD"))).toBe(false);
     // Tasks off: the waiting task becomes a normal message that says why; the marker goes.
     const off = await app.setTasks(contact("Sara"), false);
-    expect(off.say).toMatch(/^Tasks are off for Sara/);
+    expect(off.say).toMatch(/^✓ Tasks from Sara are off\n/);
     await until(async () => (await loadState()).held![0]!.meta.task === undefined);
     expect((await loadState()).held![0]!.content).toBe("Tasks are off for Sara now, so this task came as a message.\nrun the tests");
     expect(existsSync(marker(id))).toBe(false);

@@ -63,7 +63,7 @@ async function everySession(): Promise<Record<string, unknown>> {
 }
 
 async function report(app: SessionApp, typed: boolean): Promise<Record<string, unknown>> {
-  if (app.outsideTurn) return { say: "This turn handles a message from outside, so peerlink does not show your MCP in it." };
+  if (app.outsideTurn) return { say: "Your chat apps are not shown here. A message from outside started this turn." };
   const d = await mcpDoorOf(app.session);
   if (!d) return { say: answer("No chat app can ask this session", { notes: ["Claude, ChatGPT and others can, when you open it."], next: step("open it", "peerlink mcp start") }) };
   const who = names(d);

@@ -686,7 +686,7 @@ async function answerRequest(app: SessionApp, allow: boolean, who: string): Prom
 }
 
 const inside = (dir: string, parent: string): boolean => dir.startsWith(`${parent.replace(/[\\/]+$/, "")}${path.sep}`);
-const OUTSIDE = "Another person's message started this turn, so peerlink shows no contacts and sessions in it.";
+const OUTSIDE = "Your contacts and sessions are not shown here. Another person's message started this turn.";
 
 /** Every session that I can write to, with its state now, and my own ones with the people who can write to them. */
 async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>> {
