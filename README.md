@@ -304,12 +304,17 @@ peer>●<link  ● online · shared with Sara, Ali · Sara replied 2m ago
 - Who can reach the session: `shared with ...`, `linked with ...` (your own other sessions), or a dim `not shared`.
 - The last message you sent and what happened to it, for one hour.
 - A notice for you only, for 10 minutes, in the same place when it is newer: `… · Sara accepted your invite 2m ago`.
+- The newest task this session sent (`task sara: …`), in the same place when it is newer: `… · task to Sara: started 2m ago` while it is open (for one hour), and `… · Sara finished your task 1m ago` for 10 minutes after its result came. The bar always shows only one of these three items: the newest.
 
 peerlink adds the bar to a project's `.claude/settings.local.json` only if that file has no `statusLine` yet. Codex shows no bar: Codex reads a footer only from an MCP server in your global Codex config, and refuses it when a project config defines that server, so the per-project setup has no Codex footer. In Codex, the start line and the notices below take its place.
 
 When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. They can send messages to it. To stop: unshare <name>." Claude Code, Codex and Gemini CLI show it when the session starts; OpenCode shows it when its plugin connects, with no model turn.
 
 Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") stays in the Claude Code bar for 10 minutes. Codex and Gemini CLI have no bar: their next hook shows the notice to you once, as a line ("peerlink: Sara accepted your invite."), never to the model. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
+
+#### OpenCode: the peerlink tasks list in the sidebar
+
+In `peerlink opencode`, the session sidebar has a "peerlink tasks" section with the tasks that this session sent, newest first (at most 8), one line each, for example `● started · Sara · run the payment tests · 2m`. The dot has a status color and the word says the last state (never color alone): green for sent, delivered or queued; blue for started or waiting for approval; gray for done or replied; amber when the task waits (their session is not open, is offline, or closed before the end); red for refused, failed or expired. When a task gets its result, or will not run, OpenCode shows a short toast ("Sara replied to your task"). The list reads only `~/.peerlink/state.json` on this computer (every 2 seconds) and never starts a model turn. With no task, the section is not shown.
 
 ### Your own sessions talk to each other
 

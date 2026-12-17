@@ -9,6 +9,49 @@ export const STATUS_COLORS = {
   dark: { online: "#3CCB7F", working: "#5AA2F7", closed: "#9AA0A8", lost: "#F5A524", failed: "#F0605A" },
 };
 
+/**
+ * A task sent to another person's session (`task sara: run the payment tests`) is shown with the same rule:
+ * a dot in one of the five session status colors, and a word for its last state. Which color:
+ *   online  (green)  sent, delivered, queued     it reached the other side (or is on its way) and waits its turn
+ *   working (blue)   started, waiting_approval   their session works on it (an approval there is part of the work)
+ *   closed  (gray)   done, replied               the turn that held it ended
+ *   lost    (amber)  waiting_open, lost, closed  not finished and waiting: their session is not open, offline, or
+ *                                                was closed before the end (the task waits in their mailbox)
+ *   failed  (red)    refused, failed, expired    it will not run: refused, failed, or undelivered after 7 days
+ */
+export const TASK_STATUS = {
+  sent: "online",
+  delivered: "online",
+  queued: "online",
+  started: "working",
+  waiting_approval: "working",
+  done: "closed",
+  replied: "closed",
+  waiting_open: "lost",
+  lost: "lost",
+  closed: "lost",
+  refused: "failed",
+  failed: "failed",
+  expired: "failed",
+};
+
+/** The word for a task's (or a message's) last state. A message's "started" reads "reading" in the bar. */
+export const TASK_WORDS = {
+  sent: "sent",
+  delivered: "delivered",
+  queued: "queued",
+  waiting_open: "waiting",
+  started: "started",
+  waiting_approval: "waiting for approval",
+  done: "done",
+  replied: "replied",
+  refused: "refused",
+  closed: "closed",
+  lost: "lost",
+  expired: "expired",
+  failed: "failed",
+};
+
 /** A light terminal background? Only COLORFGBG ("fg;bg") says so; unknown means dark. */
 export function lightBackground(env = process.env) {
   const bg = Number(String(env.COLORFGBG ?? "").split(";").at(-1));

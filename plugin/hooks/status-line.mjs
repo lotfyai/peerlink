@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // peerlink's part of Claude Code's status line (sessions started with peerlink). Claude Code runs it on
 // almost every update, so it is small: Node's own modules only (no peerlink program, no crypto). It runs
-// the user's own status line first, then adds who can reach this session and the last message.
+// the user's own status line first, then adds who can reach this session and one recent item (a notice, the
+// last message, or this session's newest task).
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AZURE, STATUS_COLORS, lightBackground, paint } from "./colors.mjs";
+import { AZURE, STATUS_COLORS, TASK_WORDS, lightBackground, paint } from "./colors.mjs";
 
 const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
 const readJson = (f) => {
@@ -17,7 +18,11 @@ const readJson = (f) => {
   }
 };
 const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 20);
-const WORDS = { sent: "sent", delivered: "delivered", queued: "queued", waiting_open: "waiting", started: "reading", waiting_approval: "waiting for approval", done: "done", replied: "replied", refused: "refused", closed: "closed", lost: "lost", expired: "expired", failed: "failed" };
+// A message's "started" means their session began to read it; a task's "started" keeps its own word.
+const WORDS = { ...TASK_WORDS, started: "reading" };
+/** A task in one of these states is over: it stays in the bar for 10 minutes (an open one for an hour). */
+const TASK_OVER = new Set(["done", "replied", "refused", "failed", "expired"]);
+const wordOf = (words, state) => (Object.hasOwn(words, state) ? words[state] : clean(state));
 
 async function readStdin() {
   if (process.stdin.isTTY) return "";
@@ -81,17 +86,44 @@ export async function main() {
     status = alive ? st.state : "closed";
   }
   let part = [status ? `${dot(palette[status])} ${status}` : "", reach.length ? reach.join(" · ") : dim("not shared")].filter(Boolean).join(" · ");
-  // 3. The last message from this computer and its state, while it is recent (one hour).
-  const o = state?.outgoing?.at(-1);
-  const e = o ? (o.timeline ?? [{ state: "sent", at: o.sent_at }]).at(-1) : null;
+  // 3. One recent item, so the bar stays one line: the newest of a notice for the person (10 minutes), the last
+  // message from this computer and its state (one hour), and this session's newest task.
+  const now = Date.now();
   const ago = (at) => {
-    const mins = Math.max(0, Math.round((Date.now() - at) / 60_000));
+    const mins = Math.max(0, Math.round((now - at) / 60_000));
     return mins < 1 ? "now" : `${mins}m ago`;
   };
-  // A notice for the person (for example "Sara accepted your invite"), for 10 minutes, when it is newer.
-  const n = st?.notice && typeof st.notice.text === "string" && Number.isFinite(st.notice.at) && Date.now() - st.notice.at < 600_000 ? st.notice : null;
-  if (n && !(o && e && e.at > n.at)) part += ` · ${String(n.text).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 80)} ${ago(n.at)}`;
-  else if (o && e && Date.now() - e.at < 3_600_000) part += ` · ${clean(o.name)} ${WORDS[e.state] ?? e.state} ${ago(e.at)}`;
+  const lastStep = (o) => (Array.isArray(o.timeline) && o.timeline.length ? o.timeline : [{ state: "sent", at: o.sent_at }]).at(-1);
+  const items = [];
+  // A notice (for example "Sara accepted your invite"); on equal times it wins.
+  const n = st?.notice && typeof st.notice.text === "string" && Number.isFinite(st.notice.at) && now - st.notice.at < 600_000 ? st.notice : null;
+  if (n) items.push({ at: n.at, text: `${String(n.text).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 80)} ${ago(n.at)}` });
+  const outgoing = Array.isArray(state?.outgoing) ? state.outgoing : [];
+  // The last message (tasks have their own item below).
+  for (let i = outgoing.length - 1; i >= 0; i--) {
+    const o = outgoing[i];
+    if (!o || typeof o !== "object" || o.task === true) continue;
+    const e = lastStep(o);
+    if (e && Number.isFinite(e.at) && now - e.at < 3_600_000) items.push({ at: e.at, text: `${clean(o.name)} ${wordOf(WORDS, e.state)} ${ago(e.at)}` });
+    break;
+  }
+  // This session's newest task (sent from this session, or with no sending session saved): "Sara finished your
+  // task" for 10 minutes after its result came; else its last state, for 10 minutes when it is over, for an
+  // hour while it is open.
+  let task = null;
+  for (const t of outgoing) {
+    if (!t || typeof t !== "object" || t.task !== true) continue;
+    const owner = typeof t.from_session === "string" ? t.from_session : typeof t.from === "string" ? t.from : null;
+    if (owner && ep?.id && owner !== ep.id) continue;
+    const e = lastStep(t);
+    if (!e || !Number.isFinite(e.at)) continue;
+    const r = t.result && typeof t.result === "object" && Number.isFinite(t.result.at) ? t.result : null;
+    const item = r ? { at: r.at, text: `${clean(t.name ?? t.to)} finished your task ${ago(r.at)}` } : { at: e.at, text: `task to ${clean(t.name ?? t.to)}: ${wordOf(TASK_WORDS, e.state)} ${ago(e.at)}` };
+    if (now - item.at < (r || TASK_OVER.has(e.state) ? 600_000 : 3_600_000) && (!task || item.at > task.at)) task = item;
+  }
+  if (task) items.push(task);
+  const pick = items.reduce((a, b) => (!a || b.at > a.at ? b : a), null);
+  if (pick) part += ` · ${pick.text}`;
   process.stdout.write(`${own ? `${own} · ` : ""}peer>${dot(AZURE)}<link  ${part}\n`);
 }
 
