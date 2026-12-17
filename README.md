@@ -118,9 +118,9 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 
 ## Safety
 
-- **Another person's text never gives orders.** In a turn that a message or a webhook started, your agent can read the project and answer. Commands, changes outside the project and the web wait for you. Two exceptions, and you open both yourself: exact commands that you allowed for a person's tasks or a webhook, and your own chat app, which can also make and change normal files in the session's folder.
+- **A person with access can ask for work, not for commands.** When somebody whom you shared a session with, or your own chat app, asks for a page or a change, your agent makes and changes normal files in that session's folder, and says what it did. Commands, changes outside the folder and the web wait for you. One exception that you open yourself: exact commands that you allowed for a person's tasks or a webhook.
 - **Secrets stay.** Secret files (`.env`, keys, cloud credentials) are never read for an answer, and a text with a secret is not sent.
-- **What you give up:** your agent answers by itself, so an answer can hold text from the project. Share a session only with a person who may know what is in it.
+- **What you give up:** your agent answers and works by itself, so an answer can hold text from the project, and a person with access can change its files. Share a session only with a person whom you trust with that project, and look at changes before you run them.
 - Messages between sessions are end-to-end encrypted. The relay cannot read them.
 - Webhooks and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext.
 

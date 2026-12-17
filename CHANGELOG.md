@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.0-rc.15
+
+- **A person with access can ask for work.** When somebody whom you shared a session with asks for a page or a change, your agent does it in that session's folder and says what it made. Before, it stopped and asked you. Commands still wait for you, and a contact whose keys nobody checked gets no work done.
+
 ## 0.3.0-rc.14
 
 **Answers that you read at once**
