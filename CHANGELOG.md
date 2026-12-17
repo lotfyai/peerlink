@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0-rc.14
+
 **Answers that you read at once**
 
 - Every answer has one form: first the result, then why, then at most one next step, with space between them. `peerlink status` shows what needs you and at most 8 lines; `peerlink status all` shows everything. `peerlink sessions` has one column for names and one for the state.
