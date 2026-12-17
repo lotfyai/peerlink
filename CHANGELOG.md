@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-## 0.3.0-rc.6
+## 0.3.0-rc.7
 
-(0.3.0-rc.4 and rc.5 were not published; this version has their changes.)
+(0.3.0-rc.5 and rc.6 were not published; this version has their changes.)
 
 - Claude Code, OpenCode and Gemini CLI: each open window is a session of its own. A second window in the same folder is called `<name>-2`, is shared with nobody, and can write to the first one. Before, a share in one window opened the other one too.
 - Claude Code in a terminal: the clean answer also shows in a window that opens in a project where peerlink is on. Before, "Operation stopped by hook" came back there.

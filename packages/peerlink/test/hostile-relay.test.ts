@@ -196,16 +196,19 @@ describe("a relay that lies", () => {
     expect((await loadContacts()).find((x) => x.code === c.code)?.key_confirm).toBeFalsy();
   });
 
-  it("a reply reaches a session that is not shared only for 24 hours after my message", async () => {
+  it("a reply reaches a session that is not shared only for 24 hours after my message, and only from the session that got it", async () => {
     const { updateState } = await import("../src/store.ts");
     const c = { name: "Rae", code: "pl-RAER-AERA" };
     const recent = ulid();
     const old = ulid();
     await updateState((s) => {
-      s.outgoing = [...(s.outgoing ?? []), { id: recent, to: c.code, name: "Rae", relay: "https://relay.test", from: "main", sent_at: Date.now() - 3_600_000 } as never, { id: old, to: c.code, name: "Rae", relay: "https://relay.test", from: "main", sent_at: Date.now() - 25 * 3_600_000 } as never];
+      s.outgoing = [...(s.outgoing ?? []), { id: recent, to: c.code, name: "Rae", relay: "https://relay.test", session: "theirs", from: "main", sent_at: Date.now() - 3_600_000 } as never, { id: old, to: c.code, name: "Rae", relay: "https://relay.test", session: "theirs", from: "main", sent_at: Date.now() - 25 * 3_600_000 } as never];
     });
     const env = { session: "main" } as never;
-    expect(await app.mayReachThisSession(c, env, { reply_to: recent })).toBe(true);
-    expect(await app.mayReachThisSession(c, env, { reply_to: old })).toBe(false);
+    expect(await app.mayReachThisSession(c, env, { reply_to: recent, from_session: "theirs" })).toBe(true);
+    expect(await app.mayReachThisSession(c, env, { reply_to: old, from_session: "theirs" })).toBe(false);
+    // Another session of that person, or a reply that does not say where it comes from.
+    expect(await app.mayReachThisSession(c, env, { reply_to: recent, from_session: "another" })).toBe(false);
+    expect(await app.mayReachThisSession(c, env, { reply_to: recent })).toBe(false);
   });
 });
