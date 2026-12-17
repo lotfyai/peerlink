@@ -236,7 +236,7 @@ describe("links between two sessions of one person", () => {
     // status lists the linked session and the message's last state.
     const st = String((await cmd(claude, "status")).data.say);
     expect(st).toMatch(/To lotfy_codex, .*\. (lotfy_codex replied|Read)\./i);
-    expect(st).toContain("Your other sessions: lotfy_codex (Codex). To send one a message, type: peerlink message <name>: <text>");
+    expect(st).toMatch(/Your other sessions: lotfy_codex \(Codex\), my-codex\. To send one a message, type: peerlink message <name>: <text>/);
     // "add" for a linked session says so, and makes no new link.
     expect((await cmd(claude, "add lotfy_codex")).data.say).toBe("lotfy_codex is your other session, connected already. To send it a message, type: peerlink message lotfy_codex: <text>");
     // The same link again: already connected (no relay needed for that answer either).

@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { CLI, startPeer } from "./client.mjs";
+import { accepted, CLI, startPeer } from "./client.mjs";
 
 const run = promisify(execFile);
 const args = process.argv.slice(2);
@@ -25,7 +25,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const HOOKS = path.join(root, "plugin/hooks");
 const W = path.join(os.tmpdir(), `pl-hooks-${Date.now().toString(36)}`);
 mkdirSync(W, { recursive: true });
-const baseEnv = { PEERLINK_KEYSTORE: "file", PEERLINK_PASSPHRASE: "e2e passphrase 1234", PEERLINK_TEST_FAST_KDF: "1", PEERLINK_BUDGET_HOUR: "1000" };
+const baseEnv = { VITEST: "1", PEERLINK_KEYSTORE: "file", PEERLINK_PASSPHRASE: "e2e passphrase 1234", PEERLINK_TEST_FAST_KDF: "1", PEERLINK_BUDGET_HOUR: "1000" };
 Object.assign(process.env, baseEnv);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => Date.now();
@@ -197,7 +197,7 @@ try {
     const b = await startPeer(homes.bob, "setup", baseEnv);
     const inv = await a.call("create_invite", { name: "Bob" });
     await b.call("accept_invite", { link: inv.data.link });
-    await a.waitEvent((e) => e.meta.event === "invite_accepted", 15000);
+    await accepted(a);
     await a.close();
     await b.close();
   }

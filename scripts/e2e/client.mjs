@@ -1,6 +1,6 @@
 // Drive a peerlink helper like Claude Code does (MCP over stdio). Used by live tests.
 import { createRequire } from "node:module";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,6 +72,39 @@ export async function startPeer(home, session, env = {}) {
     }
   });
   return peer;
+}
+
+/**
+ * The address of the session of a project folder (a random id; names never reach the relay), shared with every
+ * contact of that home, as its user would do with "peerlink share with <name>". Waits until its helper made it.
+ */
+export async function sessionOf(home, dir, ms = 20000) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) {
+    try {
+      const file = path.join(home, "endpoints.json");
+      const all = JSON.parse(readFileSync(file, "utf8"));
+      const e = Object.values(all.byDir).find((x) => path.basename(x.dir) === path.basename(dir));
+      if (!e) continue;
+      const codes = JSON.parse(readFileSync(path.join(home, "contacts.json"), "utf8")).contacts.map((c) => c.code);
+      if (codes.some((c) => !e.shares.includes(c))) {
+        e.shares = [...new Set([...e.shares, ...codes])];
+        writeFileSync(file, JSON.stringify(all));
+      }
+      return e.id;
+    } catch {
+      /* not yet */
+    }
+  }
+  throw new Error(`no session for ${dir} in ${home}`);
+}
+
+/** Wait until the other side accepted this peer's invite (the person sees it in the bar; no event enters the session). */
+export async function accepted(peer, ms = 15000) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) {
+    const r = await peer.call("list_contacts");
+    if (/pl-[0-9A-Z]{4}-[0-9A-Z]{4}/.test(r.text)) return;
+  }
+  throw new Error(`nobody accepted the invite; stderr tail: ${peer.stderr.slice(-800)}`);
 }
 
 /** Act as the user's own new prompt for this helper (what the UserPromptSubmit hook sends). */

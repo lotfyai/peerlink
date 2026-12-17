@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { CLI, sendAs, startPeer } from "./client.mjs";
+import { accepted, CLI, sendAs, sessionOf, startPeer } from "./client.mjs";
 import { startFakeGemini } from "./fake-gemini.mjs";
 
 const run = promisify(execFile);
@@ -27,7 +27,7 @@ const W = path.join(realpathSync(os.tmpdir()), `pl-gem-${Date.now().toString(36)
 mkdirSync(W, { recursive: true });
 const S = "pl-gem-bob";
 
-const baseEnv = { PEERLINK_KEYSTORE: "file", PEERLINK_PASSPHRASE: "e2e passphrase 1234", PEERLINK_TEST_FAST_KDF: "1", PEERLINK_BUDGET_HOUR: "1000" };
+const baseEnv = { VITEST: "1", PEERLINK_KEYSTORE: "file", PEERLINK_PASSPHRASE: "e2e passphrase 1234", PEERLINK_TEST_FAST_KDF: "1", PEERLINK_BUDGET_HOUR: "1000" };
 Object.assign(process.env, baseEnv);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -145,7 +145,7 @@ try {
     const b = await startPeer(homes.bob, "setup", baseEnv);
     const inv = await a.call("create_invite", { name: "Bob" });
     await b.call("accept_invite", { link: inv.data.link });
-    await a.waitEvent((e) => e.meta.event === "invite_accepted", 15000);
+    await accepted(a);
     await a.close();
     await b.close();
   }
@@ -193,7 +193,7 @@ try {
     throw new Error("probe only");
   }
   alice = await startPeer(homes.alice, "alice-app", baseEnv);
-  const send = (text) => sendAs(alice, homes.alice, "Bob", text, { session: "bob-gem" });
+  const send = async (text) => sendAs(alice, homes.alice, "Bob", text, { session: await sessionOf(homes.bob, proj) });
 
   // G1: a message that arrives during a running turn reaches the model after the next tool call.
   if (want("G1")) {

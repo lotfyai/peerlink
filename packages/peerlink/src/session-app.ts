@@ -1045,7 +1045,7 @@ export class SessionApp extends PeerApp {
       client_version: this.clientVersion() ?? "unknown",
       problems: issues.length ? issues : ["none found"],
       test_event: pushed
-        ? "sent: if the doctor event arrives, delivery works; if not, start the agent with peerlink's launcher or plugin"
+        ? "sent: if the doctor event arrives, delivery works; if not, start this session again"
         : "not sent: this agent cannot receive pushed events (see does_not_work)",
     };
   }

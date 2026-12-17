@@ -54,7 +54,7 @@ const CHALLENGE = /^[A-Za-z0-9._~+/=-]{1,200}$/;
 
 export { Mailbox, Directory };
 
-const VERSION = "0.2.5";
+const VERSION = "0.3.0";
 
 async function readJsonBody(req: Request, max = 128 * 1024): Promise<{ raw: Uint8Array; data: Record<string, unknown> }> {
   const raw = await readBodyLimited(req, max);

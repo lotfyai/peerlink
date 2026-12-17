@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { CLI, startPeer } from "./client.mjs";
+import { accepted, CLI, startPeer } from "./client.mjs";
 
 const run = promisify(execFile);
 const args = process.argv.slice(2);
@@ -221,7 +221,7 @@ try {
     const b = await startPeer(homes.bob, "setup", baseEnv);
     const inv = await a.call("create_invite", { name: "Bob" });
     await b.call("accept_invite", { link: inv.data.link });
-    await a.waitEvent((e) => e.meta.event === "invite_accepted", 15000);
+    await accepted(a);
     await a.close();
     await b.close();
   }
