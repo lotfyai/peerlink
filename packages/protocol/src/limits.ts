@@ -94,6 +94,11 @@ export interface Limits {
   mcpApps: number;
   mcpMessagesPerHour: number;
   mcpMessagesPerDay: number;
+  /** Files from outside (a chat app, a webhook): for each app or webhook in one UTC day, and all of one person together. */
+  outsideFilesPerDay: number;
+  outsideFilesPerPersonDay: number;
+  /** A link for one file of a chat lives this long. */
+  fileLinkMs: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -153,6 +158,9 @@ export const DEFAULT_LIMITS: Limits = {
   mcpApps: 10,
   mcpMessagesPerHour: 30,
   mcpMessagesPerDay: 200,
+  outsideFilesPerDay: 50,
+  outsideFilesPerPersonDay: 100,
+  fileLinkMs: 30 * 60_000,
 };
 
 /** What Cloudflare includes for one day (for /stats and the alerts). Free: a hard end until 00:00 UTC. */

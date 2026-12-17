@@ -2,7 +2,8 @@
 import { fromB64, fromUtf8, openSealBox, randomBytes, sealBox, toB64, toHex, utf8, ulid } from "@peerlink/protocol";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
-import type { AppAuth, ReadResult, Relay, SessionState } from "../src/door.ts";
+import type { AppAuth, LinkInfo, ReadResult, Relay, SessionState } from "../src/door.ts";
+import { openOutsideFile, type McpPlain } from "@peerlink/protocol";
 
 const hex = async (b: Uint8Array): Promise<string> => toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", b as Uint8Array<ArrayBuffer>)));
 
@@ -75,6 +76,42 @@ export class FakeRelay implements Relay {
     this.need(a);
     const hit = [...this.msgs].find(([id, m]) => m.app === a.app && (msg === null ? m.answers.length > 0 : id === msg));
     return hit ? { id: hit[0], state: hit[1].state, answers: hit[1].answers, session: this.session } : null;
+  }
+  links = new Map<string, LinkInfo & { app: string; msg: string; raw: string; out?: Uint8Array }>();
+  files: Array<{ name: string; bytes: Uint8Array; text: string }> = [];
+  old = false;
+  async fileOpen(_id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number }> {
+    this.need(a);
+    if (this.old) throw new Error("old_helper: too old");
+    const until = Date.now() + 60_000;
+    this.links.set(m.link, { dir: "in", id: m.file, state: "open", until, maxBytes: 10_000, boxPk: toB64(x25519.getPublicKey(this.sk)), app: a.app, msg: m.id, raw: m.ciphertext });
+    this.msgs.set(m.id, { app: a.app, dedupe: m.link, state: "upload", text: "", raw: m.ciphertext, answers: [] });
+    return { until, maxBytes: 10_000 };
+  }
+  async fileInfo(link: string): Promise<LinkInfo | null> {
+    return this.links.get(link) ?? null;
+  }
+  async filePut(link: string, sealed: Uint8Array): Promise<void> {
+    const l = this.links.get(link);
+    if (!l || l.state !== "open") throw new Error("link_used: gone");
+    const pk = x25519.getPublicKey(this.sk);
+    const plain = JSON.parse(fromUtf8(openSealBox(fromB64(l.raw), pk, this.sk))) as McpPlain;
+    const f = await openOutsideFile(sealed, pk, this.sk, plain.file!);
+    if (!f) throw new Error("cannot open");
+    l.state = "used";
+    this.files.push({ ...f, text: plain.text });
+    const m = this.msgs.get(l.msg)!;
+    m.state = "sent";
+    const answer = this.onMessage(plain.text, l.msg);
+    if (answer !== null) this.answer(l.msg, answer);
+  }
+  async fileTake(link: string): Promise<Uint8Array> {
+    const l = this.links.get(link);
+    if (!l?.out) throw new Error("link_used: gone");
+    return l.out;
+  }
+  async fileTaken(link: string): Promise<void> {
+    this.links.delete(link);
   }
   async state(_id: string, a: AppAuth): Promise<SessionState> {
     this.need(a);

@@ -2,11 +2,13 @@
 //
 //   POST /s/<address id>          MCP, only with a token of the sign-in (mcp.ts, tools.ts)
 //   /.well-known/..., /oauth/...  the sign-in protocol (signin.ts, workers-oauth-provider)
+//   /f/<link>                     one file for the session, or from it (files.ts)
 //   /authorize                    the page with the number that the owner picks in the session
 //
 // Texts are here in memory for the time of one request: a question is sealed to the owner's key at once, and an answer
 // opens only with the key inside the app's token. Nothing readable is stored or logged.
 import { DOOR, doorUrl, type Env, type Props } from "./door.ts";
+import { LINK, fileRoute } from "./files.ts";
 import { handleMcp } from "./mcp.ts";
 import { addressPage, endPage } from "./page.ts";
 import { authorize, challenge, endGrant, isKnown, protocolRoutes, resourceMetadata, server } from "./signin.ts";
@@ -49,6 +51,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
 
   const meta = /^\/\.well-known\/oauth-protected-resource\/s\/([^/]+)$/.exec(p)?.[1];
   if (meta !== undefined) return DOOR.test(meta) && req.method === "GET" ? resourceMetadata(env, meta) : new Response(null, { status: 404 });
+
+  const link = LINK.exec(p);
+  if (link) return (await limited(env, `file:${ip}`)) ? tooMany() : fileRoute(req, env, link[1]!, link[2]);
 
   if (p === "/authorize" || p === "/authorize/wait") return (await limited(env, `page:${ip}`)) ? tooMany() : authorize(req, env);
   if (p.startsWith("/.well-known/oauth-authorization-server") || p.startsWith("/oauth/")) return protocolRoutes(req, env, ctx);

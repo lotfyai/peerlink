@@ -1,8 +1,8 @@
 // The MCP of a session at the relay, with the real chat Worker in front of it: the owner's helper on a WebSocket, a chat
 // app with the real sign-in. Only the number in the owner's session lets an app in.
 import { createExecutionContext, env as testEnv } from "cloudflare:test";
-import { beforeAll, describe, expect, it } from "vitest";
-import { fromB64, fromUtf8, openSealBox, randomBytes, sealBox, toB64, toB64url, toHex, ulid, utf8, type SystemPlain } from "@peerlink/protocol";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { fromB64, fromUtf8, openOutsideFile, openSealBox, randomBytes, sealBox, toB64, toB64url, toHex, ulid, utf8, type SystemPlain } from "@peerlink/protocol";
 import { xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -241,5 +241,138 @@ describe("a chat app and one session, through both Workers", () => {
       await expect(door().pairStart(id, { name: "x", host: "x", known: false, pagePk: "AAAA" })).rejects.toThrow("not_found");
     }
     expect(await count()).toBe(before);
+  }, 30_000);
+});
+
+describe("links for one file", () => {
+  const start = async (session: string) => {
+    const x = await Owner.start(session);
+    x.id = toB64url(randomBytes(16));
+    expect((await x.op("mcp_open", { hash: hashOf(x.id), session, files: true })).ok).toBe(true);
+    const app = await connectApp(x);
+    const [id, key] = [...x.keys].at(-1)!;
+    return { x, app, id, auth: { app: id, keyHash: toHex(sha256(key)) } };
+  };
+  const inside = async <T>(x: Owner, f: (i: any) => T): Promise<T> => (await import("cloudflare:test")).runInDurableObject(env.MAILBOX.getByName(x.c.code), (i) => f(i));
+  const alarm = async (x: Owner) => (await import("cloudflare:test")).runDurableObjectAlarm(env.MAILBOX.getByName(x.c.code));
+  const bytesKept = async (): Promise<number> => (await import("cloudflare:test")).runInDurableObject(env.DIRECTORY.getByName("global") as any, (i: any) => i.sql.exec("SELECT n FROM ip_codes WHERE k = 'bucket:bytes'").toArray()[0]?.n ?? 0);
+  const stored = async () => (await env.FILES!.list({ prefix: "f/" })).objects.length;
+  const link = async (x: Owner, auth: { app: string; keyHash: string }) => {
+    const l = toB64url(randomBytes(16));
+    const m = { id: ulid(), file: ulid(), link: l, ciphertext: toB64(await sealBox(utf8("{}"), x.c.boxPk)) };
+    await door().fileOpen(x.id, auth, m);
+    return { l, ...m };
+  };
+
+  it("the file is stored first, then the session gets the message; the helper takes it, and nothing stays", async () => {
+    const { x, app } = await start("files");
+    const r = await app.tool("send_file", { message: "Save it" });
+    const l = /\/f\/(.{22})$/.exec(r.structuredContent.link)![1]!;
+    const before = await stored();
+    expect((await app.fetch(`${r.structuredContent.link}/a.txt`, { method: "PUT", body: "hello" })).status).toBe(200);
+    const f: any = await x.conn.next((e: any) => e.t === "env" && e.env.kind === "mcp");
+    const p = JSON.parse(fromUtf8(openSealBox(fromB64(f.env.ciphertext), x.c.boxPk, x.c.boxSk)));
+    expect(p.proof).toBe(toHex(hmac(sha256, x.keys.get(p.app)!, utf8(`file\n${p.file}\n${p.id}\n${p.text}`))));
+    expect(await stored()).toBe(before + 1);
+    const g = (await x.op("file_get", { id: p.file })).data;
+    const { SELF } = await import("cloudflare:test");
+    const sealed = new Uint8Array(await (await SELF.fetch(`https://relay.test${g.download}`)).arrayBuffer());
+    expect(fromUtf8((await openOutsideFile(sealed, x.c.boxPk, x.c.boxSk, p.file))!.bytes)).toBe("hello");
+    expect((await x.op("file_done", { id: p.file })).data.deleted).toBe(true);
+    expect(await stored()).toBe(before);
+    await expect(door().filePut(l, sealed)).rejects.toThrow("link_used");
+    // No mailbox opened for "mcp:<app>".
+    const { listDurableObjectIds } = await import("cloudflare:test");
+    expect((await listDurableObjectIds(env.MAILBOX)).map(String)).not.toContain(String(env.MAILBOX.idFromName(`mcp:${p.app}`)));
+  }, 30_000);
+
+  it("another app, another address, an app that left, a wrong link: no link and no file", async () => {
+    const { x, auth } = await start("strict");
+    const l = await link(x, auth);
+    await expect(link(o, auth)).rejects.toThrow("unauthorized");
+    await expect(link(x, { ...auth, keyHash: "0".repeat(64) })).rejects.toThrow("unauthorized");
+    expect(await door().fileInfo(toB64url(randomBytes(16)))).toBeNull();
+    // A link is no address of a session, and an address is no link.
+    expect(await door().exists(l.l)).toBe(false);
+    expect(await door().fileInfo(x.id)).toBeNull();
+    await expect(door().read(l.l, auth, null)).rejects.toThrow("not_found");
+    for (let i = 0; i < 4; i++) await link(x, auth);
+    await expect(link(x, auth)).rejects.toThrow("rate_limited");
+    await expect(door().filePut(l.l, new Uint8Array(12_100_000))).rejects.toThrow("file_too_big");
+    expect((await door().fileInfo(l.l))!.state).toBe("open");
+    await x.op("mcp_app_off", { app: auth.app });
+    await expect(door().filePut(l.l, new Uint8Array(100))).rejects.toThrow("link_used");
+    await alarm(x);
+    expect(await inside(x, (i) => i.sql.exec("SELECT COUNT(*) AS n FROM mcp_links").one().n)).toBe(0);
+    expect(await env.DIRECTORY.getByName("global").getMcp(hashOf(l.l))).toBeNull();
+  }, 30_000);
+
+  it("two senders at the same time: one file; a break in the middle leaves nothing and the link still works", async () => {
+    const { x, auth } = await start("race");
+    const l = await link(x, auth);
+    const r = await Promise.allSettled([door().filePut(l.l, new Uint8Array(60)), door().filePut(l.l, new Uint8Array(61))]);
+    expect(r.map((y) => y.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const m = await link(x, auth);
+    const box = env.MAILBOX.getByName(x.c.code) as any;
+    await box.mcpFileStart(hashOf(m.l), 70);
+    await box.mcpFileBack(hashOf(m.l));
+    expect(await inside(x, (i) => i.sql.exec("SELECT COUNT(*) AS n FROM files_in WHERE id = ?", m.file).one().n)).toBe(0);
+    await door().filePut(m.l, new Uint8Array(70));
+  }, 30_000);
+
+  it("after its time: the link is dead and the chat hears it; a file that nobody took goes too", async () => {
+    const { x, app, auth } = await start("late");
+    const kept = [await stored(), await bytesKept()];
+    const a = (await app.tool("send_file", { message: "x" })).structuredContent;
+    const b = await link(x, auth);
+    await door().filePut(b.l, new Uint8Array(80));
+    await inside(x, (i) => void i.sql.exec("UPDATE mcp_links SET until = 5"));
+    await inside(x, (i) => void i.sql.exec("UPDATE files_in SET expires = 5"));
+    expect((await app.fetch(`${a.link}/a.txt`, { method: "PUT", body: "x" })).status).toBe(410);
+    await inside(x, (i) => i.scheduleAlarm());
+    await alarm(x);
+    // (An alarm in the past can run by itself at the same moment.)
+    await vi.waitFor(async () => expect([await stored(), await bytesKept()]).toEqual(kept), 5000);
+    expect((await app.tool("get_answer", { message_id: a.message_id })).structuredContent.state).toBe("link_expired");
+  }, 30_000);
+
+  it("an older peerlink in the session: no link, so no file is lost", async () => {
+    const { x, app } = await start("older");
+    await x.op("mcp_list"); // as rc.13 asks it
+    expect((await app.tool("send_file", { message: "x" })).content[0].text).toContain("too old to take files");
+    await x.op("mcp_list", { files: true });
+    expect((await app.tool("send_file", { message: "x" })).structuredContent.state).toBe("waiting_for_file");
+  }, 30_000);
+
+  it("a file of the session: only for an app of that session; some tries, then it is gone; leaving peerlink deletes all", async () => {
+    const { x, auth } = await start("out");
+    const kept = [await stored(), await bytesKept()];
+    const { SELF } = await import("cloudflare:test");
+    const give = async () => {
+      const l = toB64url(randomBytes(16));
+      const s = (await x.op("file_put_start", { to: `mcp:${auth.app}`, to_session: "out", size: 5 })).data;
+      expect((await SELF.fetch(`https://relay.test${s.upload}?part=1`, { method: "PUT", body: "12345", headers: { "content-length": "5" } })).status).toBe(200);
+      expect((await x.op("file_put_done", { id: s.id })).error).toBe("bad_request");
+      expect((await x.op("file_put_done", { id: s.id, link: hashOf(l) })).data.state).toBe("uploaded");
+      return l;
+    };
+    const y = await Owner.start("thief");
+    expect((await y.op("file_put_start", { to: `mcp:${auth.app}`, to_session: "thief", size: 5 })).error).toBe("unauthorized");
+    expect((await x.op("file_put_start", { to: `mcp:${auth.app}`, to_session: "other", size: 5 })).error).toBe("unauthorized");
+    const l = await give();
+    await expect(door().filePut(l, new Uint8Array(60))).rejects.toThrow("link_used");
+    for (let i = 0; i < 5; i++) expect(fromUtf8(await door().fileTake(l))).toBe("12345");
+    await expect(door().fileTake(l)).rejects.toThrow("link_used");
+    await door().fileTaken(l);
+    expect(await door().fileInfo(l)).toBeNull();
+    expect([await stored(), await bytesKept()]).toEqual(kept);
+    // An upload that is given up frees its room.
+    const s = (await x.op("file_put_start", { to: `mcp:${auth.app}`, to_session: "out", size: 5 })).data;
+    await x.op("file_put_abort", { id: s.id });
+    expect(await bytesKept()).toBe(kept[1]);
+    await give();
+    await x.op("mcp_close", { session: "out" });
+    await alarm(x);
+    await vi.waitFor(async () => expect([await stored(), await bytesKept()]).toEqual(kept), 5000);
   }, 30_000);
 });

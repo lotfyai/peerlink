@@ -13,6 +13,11 @@
 
 - A window that closed while peerlink was still starting left a peerlink process behind.
 
+**Chat apps and webhooks**
+
+- **A chat can send files to your session** (`peerlink mcp`). Tell Claude or ChatGPT to send a picture, a PDF or a text file. Claude shows a link where you choose the file; ChatGPT sends it itself. Your browser encrypts it for your computer. The session can put it into its folder when the chat asks, and it can give the chat a link to a file of the project.
+- `peerlink save <file> as <path>` copies a file that you got into your project.
+
 ## 0.3.0-rc.13
 
 **A share belongs to one conversation**

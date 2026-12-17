@@ -5,11 +5,13 @@
 // request, then it is sealed for this computer. What comes in is another system's text: its turn is guarded like a turn
 // with a contact's message. This file keeps the addresses and the apps' keys (mcp.json) and has the words for the person.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { fromB64, toB64, toB64url, utf8, type McpPlain } from "@peerlink/protocol";
+import { ULID_RE, fromB64, lockFile, mcpProofText, toB64, toB64url, utf8, type McpPlain } from "@peerlink/protocol";
 import { randomBuf, seal, secretSeal } from "@peerlink/protocol/sodium";
 import { UserError } from "./app.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints, earlierHere, isEndpointId } from "./endpoints.ts";
+import { putCipher } from "./file-transfer.ts";
+import { sizeText, type CheckedFile } from "./files.ts";
 import { and, changeMcp, chatApp, mcpDoorOf, names, openMcps, usedMcp, type McpAsk, type McpDoor } from "./mcp-store.ts";
 import { RelayCallError } from "./relay-client.ts";
 import type { SessionApp } from "./session-app.ts";
@@ -106,7 +108,7 @@ async function start(app: SessionApp): Promise<Record<string, unknown>> {
   // Here first: syncMcp of another window closes an address at the server that this computer does not know.
   await save("");
   try {
-    const r = await request(app, "mcp_open", { hash: createHash("sha256").update(id).digest("hex"), session: app.session });
+    const r = await request(app, "mcp_open", { hash: createHash("sha256").update(id).digest("hex"), session: app.session, files: true });
     chat = process.env.PEERLINK_CHAT_URL || CHAT_SERVERS[app.identity.relay ?? ""] || (typeof r.chat === "string" ? r.chat : undefined);
   } catch (e) {
     await undo();
@@ -232,15 +234,15 @@ export async function onAsk(session: string, data: Record<string, unknown> | und
 }
 
 /** A question of a chat app, opened. Only an app of this session, with its own proof, gets in. */
-export async function checkQuestion(session: string, env: { id: string; from: string }, raw: string): Promise<{ text: string; name: string }> {
+export async function checkQuestion(session: string, env: { id: string; from: string }, raw: string): Promise<{ text: string; name: string; file?: string }> {
   const p = JSON.parse(raw) as Partial<McpPlain>;
-  if (p.t !== "mcp" || p.id !== env.id || `mcp:${p.app}` !== env.from || typeof p.text !== "string" || !p.text.trim() || typeof p.proof !== "string") throw new Error("bad message of a chat app");
+  if (p.t !== "mcp" || p.id !== env.id || `mcp:${p.app}` !== env.from || typeof p.text !== "string" || !p.text.trim() || typeof p.proof !== "string" || (p.file !== undefined && (typeof p.file !== "string" || !ULID_RE.test(p.file)))) throw new Error("bad message of a chat app");
   const a = await chatApp(session, env.from);
   if (!a) throw new Error("a chat app that is not connected to this session");
-  const want = createHmac("sha256", fromB64(a.key)).update(`${p.id}\n${p.text}`).digest();
+  const want = createHmac("sha256", fromB64(a.key)).update(mcpProofText(p.id, p.text, p.file)).digest();
   const got = Buffer.from(p.proof, "hex");
   if (got.length !== want.length || !timingSafeEqual(got, want)) throw new Error("the message was not made by the chat app");
-  return { text: p.text, name: a.name };
+  return { text: p.text, name: a.name, ...(p.file ? { file: p.file } : {}) };
 }
 
 /** Send an answer. Only this app's own token opens it. */
@@ -259,12 +261,38 @@ export async function sendAnswer(app: SessionApp | { session: string; conn: Sess
 }
 
 /**
+ * A file for the person of a chat: it is locked here with a fresh key, and the key stands only in the link. Returns the
+ * line for the answer. (The answer goes through the chat: its company can read the link.)
+ */
+export async function fileForChat(app: { session: string; conn: SessionApp["conn"] }, code: string, f: CheckedFile, origin: string): Promise<string> {
+  const base = /^(https?:\/\/[^/]+)\/s\//.exec((await mcpDoorOf(app.session))?.url ?? "")?.[1];
+  if (!base || !app.conn) throw new UserError("This chat app is not connected to this session any more, so nothing was sent.");
+  const [key, link] = [randomBuf(32), toB64url(randomBuf(16))];
+  const conn = app.conn;
+  try {
+    await putCipher(await lockFile({ name: f.name, bytes: f.bytes }, key), {
+      request: (op, args) => conn.request(op, args, 60_000),
+      origin,
+      to: code,
+      toSession: app.session,
+      onBytes: () => {},
+      done: { link: createHash("sha256").update(link).digest("hex") },
+    });
+  } catch (e) {
+    // (An older server takes only codes of people there.)
+    if (e instanceof RelayCallError && e.code === "bad_request") throw new UserError("This peerlink server cannot give files to a chat app yet. Nothing was sent.");
+    throw new UserError(`${f.name} was not sent: ${(e as Error).message.replace(/^\w+: /, "")}. Nothing was sent.`);
+  }
+  return `File ${f.name} (${sizeText(f.bytes.length)}). The user opens this link to save it (it works until the file is saved, at most 24 hours): ${base}/f/${link}#${toB64url(key)}`;
+}
+
+/**
  * Connected: both sides must agree. An address at the server that this computer does not have is closed (a window that
  * ended, a restored identity); an address here that the server closed (new keys) is forgotten.
  */
 export async function syncMcp(app: { conn: SessionApp["conn"] }): Promise<string[]> {
   if (!usedMcp() || app.conn?.state !== "online") return [];
-  const server = ((await app.conn.request("mcp_list", {})) as { doors: Array<{ session: string; apps: Array<{ app: string }> }> }).doors;
+  const server = ((await app.conn.request("mcp_list", { files: true })) as { doors: Array<{ session: string; apps: Array<{ app: string }> }> }).doors;
   const known = new Map(server.map((d) => [d.session, new Set(d.apps.map((a) => a.app))]));
   const ended: string[] = [];
   const now = await changeMcp((f) => {

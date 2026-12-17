@@ -11,7 +11,8 @@ export * from "../src/index.ts";
 export default {
   async fetch(req: Request<unknown, IncomingRequestCfProperties>, env: Env & { OAUTH_KV: KVNamespace }, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
-    if (!/^\/(?:s\/|authorize|oauth\/|\.well-known\/oauth)/.test(url.pathname)) return relay.fetch(req, env, ctx);
+    // (The relay's own file addresses begin with a code, "/f/pl-...".)
+    if (!/^\/(?:s\/|f\/[A-Za-z0-9_-]{22}(?:\/|$)|authorize|oauth\/|\.well-known\/oauth)/.test(url.pathname)) return relay.fetch(req, env, ctx);
     const chatEnv = { OAUTH_KV: env.OAUTH_KV, ISSUER: url.origin, RELAY: new ChatDoor(ctx, env) } as unknown as ChatEnv;
     return chat.fetch(req, chatEnv, ctx);
   },

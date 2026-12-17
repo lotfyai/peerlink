@@ -52,7 +52,7 @@ export class ChatApp {
     return this.token !== "";
   }
 
-  async tool(name: string, args: Record<string, unknown> = {}): Promise<{ status: number; state?: string; answer?: string; message_id?: string; text: string }> {
+  async tool(name: string, args: Record<string, unknown> = {}): Promise<{ status: number; state?: string; answer?: string; message_id?: string; link?: string; text: string }> {
     const r = await fetch(this.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${this.token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
     const b = (await r.json().catch(() => ({}))) as { result?: { structuredContent?: object; content?: Array<{ text: string }> } };
     return { status: r.status, ...(b.result?.structuredContent ?? {}), text: b.result?.content?.[0]?.text ?? "" };

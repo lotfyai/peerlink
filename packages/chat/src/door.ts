@@ -1,5 +1,5 @@
 // The relay behind this Worker (packages/relay/src/chat-entry.ts), and the keys between the two.
-import { fromB64, fromUtf8, openSealBox, randomBytes, sealBox, toB64, toHex, utf8 } from "@peerlink/protocol";
+import { fromB64, fromUtf8, mcpProofText, openSealBox, randomBytes, sealBox, toB64, toHex, utf8 } from "@peerlink/protocol";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
 
@@ -12,7 +12,7 @@ export type SessionState = "open" | "busy" | "waiting" | "closed";
 
 export interface ReadResult {
   id: string;
-  state: "sent" | "working" | "waiting" | "done";
+  state: "upload" | "sent" | "working" | "waiting" | "done" | "expired";
   answers: string[];
   session: SessionState;
 }
@@ -25,6 +25,23 @@ export interface Relay {
   send(id: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): Promise<{ id: string; repeated: boolean }>;
   read(id: string, a: AppAuth, msg: string | null): Promise<ReadResult | null>;
   state(id: string, a: AppAuth): Promise<SessionState>;
+  // Links for one file (packages/relay/src/file-links.ts).
+  fileOpen(id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number }>;
+  fileInfo(link: string): Promise<LinkInfo | null>;
+  filePut(link: string, sealed: Uint8Array): Promise<void>;
+  fileTake(link: string): Promise<Uint8Array>;
+  fileTaken(link: string): Promise<void>;
+}
+
+/** What the relay says about a link. */
+export interface LinkInfo {
+  /** "in": a file for the session. "out": a file of the session for the person of the chat. */
+  dir: "in" | "out";
+  id: string;
+  state: "open" | "busy" | "used";
+  until: number;
+  maxBytes: number;
+  boxPk: string;
 }
 
 export interface Env {
@@ -68,7 +85,7 @@ async function hmac(p: Props, text: string): Promise<string> {
 export const fingerprint = (p: Props, text: string): Promise<string> => hmac(p, `same\n${text}`);
 
 /** This app wrote this message (McpPlain.proof): the owner's helper checks it. */
-export const proofOf = (p: Props, id: string, text: string): Promise<string> => hmac(p, `${id}\n${text}`);
+export const proofOf = (p: Props, id: string, text: string, file?: string): Promise<string> => hmac(p, mcpProofText(id, text, file));
 
 /** A key pair for one open sign-in page. */
 export function pageKeys(): { pk: string; sk: string } {

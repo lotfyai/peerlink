@@ -220,7 +220,7 @@ describe("the MCP versions", () => {
     const d = await app.rpc("server/discover", { _meta }, { ...h, "mcp-method": "server/discover" });
     expect(d.result).toMatchObject({ resultType: "complete", supportedVersions: ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"], capabilities: { tools: {} }, cacheScope: "private" });
     const l = await app.rpc("tools/list", { _meta }, h);
-    expect(l.result.tools.map((t: { name: string }) => t.name)).toEqual(["ask_coding_session", "get_answer", "coding_session_state"]);
+    expect(l.result.tools.map((t: { name: string }) => t.name)).toEqual(["ask_coding_session", "send_file", "get_answer", "coding_session_state"]);
     expect(l.result.ttlMs).toBeGreaterThan(0);
     expect([(await app.rpc("tools/list", { _meta }, { "mcp-protocol-version": "2025-06-18" })).error?.code, (await app.rpc("tools/list", { _meta }, { ...h, "mcp-method": "ping" })).error?.code]).toEqual([-32020, -32020]);
     const bad = await app.rpc("tools/list", { _meta: { "io.modelcontextprotocol/protocolVersion": "1900-01-01" } });

@@ -2243,6 +2243,8 @@ export class SessionApp extends PeerApp {
       // The one next step, so that no agent invents its own question.
       ...(h.meta.task === "true"
         ? { next: "This is your task. Do it, then send one result with reply (this msg_id)." }
+        : h.meta.kind === "peer" && h.meta.chat_app === "true"
+          ? { next: "Do what it asks within peerlink's guard, then answer with reply (this msg_id)." }
         : h.meta.kind === "peer"
           ? { next: `Show the text. To answer, the user types: reply ${h.name.replace(/ \(relaying .*$/, "").toLowerCase().replace(/[^\p{L}\p{N} ._'-]/gu, "")}: <text>` }
           : {}),
@@ -2250,13 +2252,13 @@ export class SessionApp extends PeerApp {
   }
 
   /** The result of a peer's task, sent by its subagent: an answer to the task's sender, not part of the main thread's turn. */
-  override async reply(msgId: string, text: string): Promise<Record<string, unknown>> {
+  override async reply(msgId: string, text: string, files: string[] = []): Promise<Record<string, unknown>> {
     const t = this.taskFor(msgId);
-    if (!t || t.state !== "running") return super.reply(msgId, text);
+    if (!t || t.state !== "running") return super.reply(msgId, text, files);
     const saved = this.turn;
     this.turn = { tainted: true, from: t.name, exposed: t.exposed, asked: new Set(), hook: null, sources: [{ kind: "peer", code: t.code }] };
     try {
-      return await super.reply(t.msgId, text);
+      return await super.reply(t.msgId, text, files);
     } finally {
       this.turn = saved;
     }

@@ -51,6 +51,11 @@ export interface McpPlain {
   app: string;
   text: string;
   at: number;
-  /** HMAC-SHA256 (hex) of "<id>\n<text>" with the app's key: the relay has only the key's hash, so it can make no message. */
+  /** HMAC-SHA256 (hex) of mcpProofText() with the app's key: the relay has only the key's hash, so it can make no message. */
   proof: string;
+  /** A file comes with it: the id of the file at the relay (outside-file.ts). */
+  file?: string;
 }
+
+/** What the proof of a chat app's message covers. (Ids have no line breaks: no message without a file looks like one with a file.) */
+export const mcpProofText = (id: string, text: string, file?: string): string => (file ? `file\n${file}\n${id}\n${text}` : `${id}\n${text}`);

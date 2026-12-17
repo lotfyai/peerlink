@@ -5,6 +5,7 @@
 // This file never sees a text: a question comes sealed to the owner's key, an answer comes encrypted with the key of one
 // app, and the relay has only the hash of that key. Every rule that a chat app could try to break is checked here again.
 import { ulid, type Envelope, type Limits } from "@peerlink/protocol";
+import type { FileLinks } from "./file-links.ts";
 import { RelayError } from "./util.ts";
 
 const MINUTE = 60_000;
@@ -31,7 +32,8 @@ const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 export type AppAuth = { app: string; keyHash: string };
 /** What the session says about a message: it has it, it works on it, it waits for its owner, it ended. */
-export type MessageState = "sent" | "working" | "waiting" | "done";
+/** Before that, a message with a file: "upload" waits for the file, "expired": the file never came. */
+export type MessageState = "upload" | "sent" | "working" | "waiting" | "done" | "expired";
 export interface ReadResult {
   id: string;
   state: MessageState;
@@ -56,6 +58,9 @@ export interface DoorHost {
   /** A notice of the relay to one session, sealed. */
   notify: (event: string, text: string, data: Record<string, string | number | boolean | null>, session: string) => Promise<void>;
   directory: { put: (hash: string) => Promise<void>; del: (hash: string) => Promise<void> };
+  links: () => FileLinks;
+  /** Delete what ended, soon. */
+  wake: () => Promise<void>;
 }
 
 type DoorRow = { hash: string; session: string; created: number; refused: number; refused_at: number };
@@ -76,6 +81,7 @@ export class McpDoor {
       CREATE TABLE IF NOT EXISTS mcp_pairs (id TEXT PRIMARY KEY, door TEXT NOT NULL, number INTEGER NOT NULL, until INTEGER NOT NULL, state TEXT NOT NULL, app TEXT, box TEXT);
       CREATE TABLE IF NOT EXISTS mcp_msgs (id TEXT PRIMARY KEY, door TEXT NOT NULL, app TEXT NOT NULL, dedupe TEXT, state TEXT NOT NULL, at INTEGER NOT NULL, read_at INTEGER);
       CREATE TABLE IF NOT EXISTS mcp_answers (seq INTEGER PRIMARY KEY AUTOINCREMENT, msg TEXT NOT NULL, box TEXT NOT NULL, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS mcp_can (k TEXT PRIMARY KEY);
       CREATE INDEX IF NOT EXISTS mcp_msgs_app ON mcp_msgs (app, at);`);
   }
 
@@ -90,10 +96,12 @@ export class McpDoor {
     this.purge();
     switch (op) {
       case "mcp_open":
+        this.helperCan(args);
         return this.open(arg(args.hash, "hash", HASH), arg(args.session, "session", /^[A-Za-z0-9_-]{1,64}$/));
       case "mcp_close":
         return this.close(arg(args.session, "session", /^[A-Za-z0-9_-]{1,64}$/));
       case "mcp_list":
+        this.helperCan(args);
         return { doors: this.sql.exec<DoorRow>("SELECT * FROM mcp_doors ORDER BY created").toArray().map((d) => ({ session: d.session, created: d.created, takes_apps: !this.tooManyRefusals(d), apps: this.sql.exec("SELECT app, created, last FROM mcp_apps WHERE door = ? ORDER BY created", d.hash).toArray() })) };
       case "mcp_pair_answer":
         return this.pairAnswer(args);
@@ -115,6 +123,13 @@ export class McpDoor {
     }
   }
 
+  /** Does the owner's peerlink take files of a chat? An older one would show the message and lose the file. */
+  private helperCan(args: Record<string, unknown>): void {
+    const can = this.sql.exec("SELECT 1 FROM mcp_can WHERE k = 'files'").toArray().length > 0;
+    if (args.files === true && !can) this.sql.exec("INSERT INTO mcp_can (k) VALUES ('files')");
+    if (args.files !== true && can) this.sql.exec("DELETE FROM mcp_can");
+  }
+
   private async open(hash: string, session: string): Promise<{ ok: true; chat: string }> {
     // Opening again ends the old address with everything in it.
     await this.close(session);
@@ -132,15 +147,18 @@ export class McpDoor {
     this.sql.exec("DELETE FROM mcp_pairs WHERE door = ?", d.hash);
     this.sql.exec("DELETE FROM mcp_doors WHERE hash = ?", d.hash);
     await this.h.directory.del(d.hash);
+    await this.h.wake();
     return { ok: true, was_open: true };
   }
 
   /** The owner leaves peerlink: every address ends. */
   async closeAll(): Promise<void> {
     for (const d of this.sql.exec<{ session: string }>("SELECT session FROM mcp_doors").toArray()) await this.close(d.session);
+    await this.h.links().expire();
   }
 
   private dropApp(app: string): void {
+    this.h.links().dropApp(app);
     this.sql.exec("DELETE FROM mcp_answers WHERE msg IN (SELECT id FROM mcp_msgs WHERE app = ?)", app);
     this.sql.exec("DELETE FROM mcp_msgs WHERE app = ?", app);
     this.sql.exec("DELETE FROM mcp_apps WHERE app = ?", app);
@@ -254,6 +272,18 @@ export class McpDoor {
     return { state: "yes", app: p.app, box: p.box };
   }
 
+  /** The session of an open address. */
+  sessionOf(hash: string): string | null {
+    return this.sql.exec<{ session: string }>("SELECT session FROM mcp_doors WHERE hash = ?", hash).toArray()[0]?.session ?? null;
+  }
+
+  /** The app of one of the owner's sessions, for a file to its person. */
+  appOf(app: string, session: string): string {
+    const r = this.sql.exec<{ door: string }>("SELECT a.door FROM mcp_apps a JOIN mcp_doors d ON d.hash = a.door WHERE a.app = ? AND d.session = ?", app, session).toArray()[0];
+    if (!r) throw notLetIn();
+    return r.door;
+  }
+
   boxPk(hash: string, a: AppAuth): string {
     this.authed(hash, a);
     return this.h.boxPk();
@@ -267,14 +297,32 @@ export class McpDoor {
     const id = arg(m.id, "id", ID);
     const same = this.sql.exec<{ id: string }>("SELECT id FROM mcp_msgs WHERE app = ? AND dedupe = ? AND at > ?", a.app, arg(m.dedupe, "dedupe", HASH), now - REPEAT_MS).toArray()[0];
     if (same) return { id: same.id, repeated: true };
-    const count = (since: number) => this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_msgs WHERE app = ? AND dedupe IS NOT NULL AND at > ?", a.app, since).one().n;
-    if (count(now - 60 * MINUTE) >= this.h.limits.mcpMessagesPerHour || count(now - DAY) >= this.h.limits.mcpMessagesPerDay) throw new RelayError(429, "rate_limited", "too many messages from this chat");
-    if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_msgs WHERE app = ? AND state <> 'done'", a.app).one().n >= MAX_OPEN) throw new RelayError(429, "rate_limited", "too many messages wait for an answer");
-    if (typeof m.ciphertext !== "string" || m.ciphertext.length > this.h.limits.maxEnvelopeBytes || !B64.test(m.ciphertext)) throw new RelayError(413, "too_large", "the message is too long");
-    this.h.spend("question", m.ciphertext.length);
+    this.checkNew(a.app, m.ciphertext, now);
     this.sql.exec("INSERT INTO mcp_msgs (id, door, app, dedupe, state, at) VALUES (?, ?, ?, ?, 'sent', ?)", id, hash, a.app, m.dedupe, now);
     this.h.deliver({ v: 1, id, kind: "mcp", from: `mcp:${a.app}`, to: this.h.code(), session: d.session, hop: 0, ts: now, ciphertext: m.ciphertext }, d.session);
     return { id, repeated: false };
+  }
+
+  /** A message that waits for its file. It goes to the session when the file came (file-links.ts). */
+  async openFile(hash: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number }> {
+    this.authed(hash, a);
+    this.purge();
+    if (!this.sql.exec("SELECT 1 FROM mcp_can WHERE k = 'files'").toArray().length) throw new RelayError(409, "old_helper", "the peerlink of this session is too old for files");
+    const now = Date.now();
+    const [id, file, link] = [arg(m.id, "id", ID), arg(m.file, "file", ID), arg(m.link, "link", HASH)];
+    this.checkNew(a.app, m.ciphertext, now);
+    const r = await this.h.links().openIn({ hash: link, id: file, door: hash, app: a.app, msg: id, env: m.ciphertext });
+    this.sql.exec("INSERT INTO mcp_msgs (id, door, app, dedupe, state, at) VALUES (?, ?, ?, ?, 'upload', ?)", id, hash, a.app, link, now);
+    return r;
+  }
+
+  /** The limits of one app, and the size. */
+  private checkNew(app: string, ciphertext: string, now: number): void {
+    const count = (since: number) => this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_msgs WHERE app = ? AND dedupe IS NOT NULL AND at > ?", app, since).one().n;
+    if (count(now - 60 * MINUTE) >= this.h.limits.mcpMessagesPerHour || count(now - DAY) >= this.h.limits.mcpMessagesPerDay) throw new RelayError(429, "rate_limited", "too many messages from this chat");
+    if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_msgs WHERE app = ? AND state NOT IN ('done', 'expired')", app).one().n >= MAX_OPEN) throw new RelayError(429, "rate_limited", "too many messages wait for an answer");
+    if (typeof ciphertext !== "string" || ciphertext.length > this.h.limits.maxEnvelopeBytes || !B64.test(ciphertext)) throw new RelayError(413, "too_large", "the message is too long");
+    this.h.spend("question", ciphertext.length);
   }
 
   private session(d: DoorRow): ReadResult["session"] {

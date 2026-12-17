@@ -5,9 +5,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { ULID_RE, fileSignMessage, fromB64, toB64, type FileManifest } from "@peerlink/protocol";
+import { OUTSIDE_FILE_EXTRA, ULID_RE, fileSignMessage, fromB64, toB64, type FileManifest } from "@peerlink/protocol";
 import { fileCipherSize, fileDecrypt, fileEncrypt, randomBuf, sign, verify } from "@peerlink/protocol/sodium";
-import { classify, safeName, sizeText, type CheckedFile } from "./files.ts";
+import { classify, safeName, sizeText, stripImageMetadata, type CheckedFile } from "./files.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
 
 export interface Progress {
@@ -38,12 +38,28 @@ const TESTS = Boolean(process.env.VITEST); // test switches work only inside the
 let dropOnce = { part: TESTS ? Number(process.env.PEERLINK_TEST_DROP_PART ?? 0) : 0, download: TESTS && process.env.PEERLINK_TEST_DROP_DOWNLOAD === "1" };
 
 /** Upload one checked file. Returns its manifest (without the signature) and the key. */
-export async function uploadFile(
-  f: CheckedFile,
-  o: { request: Request; origin: string; to: string; toSession: string; onBytes: (n: number) => void },
-): Promise<{ manifest: Omit<FileManifest, "sig">; key: Uint8Array }> {
+export async function uploadFile(f: CheckedFile, o: PutOptions): Promise<{ manifest: Omit<FileManifest, "sig">; key: Uint8Array }> {
   const key = randomBuf(32);
   const cipher = fileEncrypt(f.bytes, key);
+  const start = await putCipher(cipher, o);
+  return {
+    key,
+    manifest: { id: start.id, name: f.name, size: f.bytes.length, type: f.type, sha256: sha(f.bytes), csize: cipher.length, csha256: sha(cipher), key: toB64(key), expires: start.expires },
+  };
+}
+
+interface PutOptions {
+  request: Request;
+  origin: string;
+  /** A contact's code, or "mcp:<app>" for the person of a chat app (then `done` has the hash of the link). */
+  to: string;
+  toSession: string;
+  onBytes: (n: number) => void;
+  done?: Record<string, unknown>;
+}
+
+/** Upload encrypted bytes in parts; a broken part goes again. */
+export async function putCipher(cipher: Uint8Array, o: PutOptions): Promise<{ id: string; expires: number }> {
   const start = (await o.request("file_put_start", { to: o.to, to_session: o.toSession, size: cipher.length })) as { id: string; upload: string; part_bytes: number; expires: number };
   const n = Math.max(1, Math.ceil(cipher.length / start.part_bytes));
   const putPart = async (i: number): Promise<void> => {
@@ -74,24 +90,22 @@ export async function uploadFile(
       }
     }
   };
+  const done = { id: start.id, ...o.done };
   try {
     for (let i = 1; i <= n; i++) await putPart(i);
-    await o.request("file_put_done", { id: start.id }).catch(async (e: Error & { code?: string }) => {
+    await o.request("file_put_done", done).catch(async (e: Error & { code?: string }) => {
       if (e.code !== "incomplete") throw e;
       // The relay's note of a stored part got lost: send the missing parts again, once.
       const st = (await o.request("file_put_status", { id: start.id })) as { parts?: number[] } | null;
       for (let i = 1; i <= n; i++) if (!st?.parts?.includes(i)) await putPart(i);
-      await o.request("file_put_done", { id: start.id });
+      await o.request("file_put_done", done);
     });
   } catch (e) {
     // Free the reserved space now (a relay without this op keeps it for 24 hours).
     void o.request("file_put_abort", { id: start.id }).catch(() => {});
     throw e;
   }
-  return {
-    key,
-    manifest: { id: start.id, name: f.name, size: f.bytes.length, type: f.type, sha256: sha(f.bytes), csize: cipher.length, csha256: sha(cipher), key: toB64(key), expires: start.expires },
-  };
+  return { id: start.id, expires: start.expires };
 }
 
 export function signManifest(m: Omit<FileManifest, "sig">, b: { from: string; to: string; to_session: string; msg_id: string }, signSk: Uint8Array): FileManifest {
@@ -134,12 +148,48 @@ export async function downloadFile(
   o: { request: Request; origin: string; msgId: string; maxBytes: number; onBytes: (n: number) => void },
 ): Promise<{ path: string; kind: string }> {
   inboxFolder(o.msgId, m.name); // checked before anything is downloaded
+  const cipher = await getCipher(m.id, m.csize, o);
+  if (TESTS && process.env.PEERLINK_TEST_FLIP_BYTE === "1" && cipher.length > 0) {
+    const at = Math.min(100, cipher.length - 1);
+    cipher[at] = (cipher[at] ?? 0) ^ 1; // tests: a changed byte
+  }
+  if (cipher.length !== m.csize || sha(cipher) !== m.csha256) throw new FileCheckError("the downloaded file was changed (its hash does not match)");
+  const plain = fileDecrypt(cipher, fromB64(m.key));
+  if (!plain || plain.length !== m.size || sha(plain) !== m.sha256) throw new FileCheckError("the file could not be decrypted or was changed");
+  // The receiver checks the type again: a changed sender must not get a program through.
+  const { kind } = classify(m.name, plain, o.maxBytes);
+  return { path: await saveInInbox(o.msgId, m.name, plain), kind };
+}
+
+/**
+ * A file from outside peerlink (a chat app, a webhook): the same checks as for a file of a contact. The name is the
+ * sender's word and is made safe here. `open`: decrypts with this person's keys.
+ */
+export async function downloadOutsideFile(
+  id: string,
+  o: { request: Request; origin: string; msgId: string; maxBytes: number; open: (sealed: Uint8Array) => Promise<{ name: string; bytes: Uint8Array } | null> },
+): Promise<{ path: string; name: string; kind: string; type: string; size: number }> {
+  const f = await o.open(await getCipher(id, null, { ...o, onBytes: () => {} }));
+  if (!f) throw new FileCheckError("the file could not be decrypted or was changed");
+  const name = safeName(f.name);
+  const { kind, type } = classify(name, f.bytes, o.maxBytes);
+  // (A photo can carry its place: it must not land in a project by accident.)
+  const bytes = kind === "image" ? stripImageMetadata(f.bytes, type).bytes : f.bytes;
+  return { path: await saveInInbox(o.msgId, name, bytes), name, kind, type, size: bytes.length };
+}
+
+/** The encrypted bytes of a waiting file; a broken download goes on where it stopped. `csize` null: the server says it. */
+async function getCipher(id: string, csize: number | null, o: { request: Request; origin: string; maxBytes: number; onBytes: (n: number) => void }): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let have = 0;
-  for (let attempt = 1; have < m.csize; attempt++) {
+  for (let attempt = 1; csize === null || have < csize; attempt++) {
     let quiet = silence();
     try {
-      const g = (await o.request("file_get", { id: m.id })) as { download: string };
+      const g = (await o.request("file_get", { id })) as { download: string; size?: number };
+      if (csize === null) {
+        if (!Number.isInteger(g.size) || g.size! <= 0 || g.size! > o.maxBytes + OUTSIDE_FILE_EXTRA) throw new FileCheckError("the file's size is not allowed");
+        csize = g.size!;
+      }
       quiet = silence();
       const res = await fetch(sameOrigin(o.origin, g.download), { ...(have ? { headers: { range: `bytes=${have}-` } } : {}), signal: quiet.signal });
       if (!res.ok || !res.body) {
@@ -162,7 +212,7 @@ export async function downloadFile(
         }
       }
     } catch (e) {
-      if (/no longer on the peerlink server|gone/i.test((e as Error).message) || attempt >= 4) throw broken(e, "download");
+      if (e instanceof FileCheckError || /no longer on the peerlink server|gone/i.test((e as Error).message) || attempt >= 4) throw broken(e, "download");
       process.stderr.write(`file download: ${(e as Error).message.slice(0, 120)}; resuming at byte ${have}\n`);
       await sleep(500 * 2 ** (attempt - 1));
     }
@@ -173,22 +223,17 @@ export async function downloadFile(
     cipher.set(p, w);
     w += p.length;
   }
-  if (TESTS && process.env.PEERLINK_TEST_FLIP_BYTE === "1" && cipher.length > 0) {
-    const at = Math.min(100, cipher.length - 1);
-    cipher[at] = (cipher[at] ?? 0) ^ 1; // tests: a changed byte
-  }
-  if (cipher.length !== m.csize || sha(cipher) !== m.csha256) throw new FileCheckError("the downloaded file was changed (its hash does not match)");
-  const plain = fileDecrypt(cipher, fromB64(m.key));
-  if (!plain || plain.length !== m.size || sha(plain) !== m.sha256) throw new FileCheckError("the file could not be decrypted or was changed");
-  // The receiver checks the type again: a changed sender must not get a program through.
-  const { kind } = classify(m.name, plain, o.maxBytes);
-  const dir = inboxFolder(o.msgId, m.name);
+  return cipher;
+}
+
+async function saveInInbox(msgId: string, name: string, plain: Uint8Array): Promise<string> {
+  const dir = inboxFolder(msgId, name);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   await cleanInbox(plain.length);
-  let file = path.join(dir, m.name);
-  for (let i = 2; existsSync(file); i++) file = path.join(dir, `${path.parse(m.name).name} (${i})${path.extname(m.name)}`);
+  let file = path.join(dir, name);
+  for (let i = 2; existsSync(file); i++) file = path.join(dir, `${path.parse(name).name} (${i})${path.extname(name)}`);
   await fs.writeFile(file, plain, { mode: 0o600 }); // never executable
-  return { path: file, kind };
+  return file;
 }
 
 export class FileCheckError extends Error {}

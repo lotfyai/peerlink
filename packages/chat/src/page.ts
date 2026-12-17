@@ -53,3 +53,109 @@ export const addressPage = (url: string): Response =>
     `<h1>This address is for a chat app</h1><p>It connects Claude, ChatGPT or another chat app to one coding session.</p><p>In Claude: Settings, Connectors, Add custom connector.<br>In ChatGPT: Plugins, Add custom MCP server.</p><p>Paste this address there:</p><p><code>${esc(url)}</code></p>`,
     new Headers(),
   );
+
+// ---------------------------------------------------------------- one file (files.ts)
+
+const FILE_STYLE =
+  ".d{display:block;border:2px dashed #9aa4b2;border-radius:.75rem;padding:2rem 1rem;text-align:center;cursor:pointer;margin:1.25rem 0}.d.on,.d:focus-within{border-color:#1d7cf2}.d input{position:absolute;width:1px;height:1px;opacity:0}.d b{color:#1d7cf2}#s{min-height:3rem;font-weight:600}[hidden]{display:none}";
+
+/** The two forms of packages/protocol/src/outside-file.ts, with the browser's own cryptography. */
+const FORMS = `
+const te=new TextEncoder(),td=new TextDecoder(),S=crypto.subtle,G={name:"AES-GCM",iv:new Uint8Array(12)};
+const b64=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));
+const join=(...p)=>{const o=new Uint8Array(p.reduce((n,x)=>n+x.length,0));let i=0;for(const x of p){o.set(x,i);i+=x.length}return o};
+async function seal(name,bytes,pk,id){
+  const owner=b64(pk),pub=await S.importKey("raw",owner,{name:"X25519"},false,[]);
+  const e=await S.generateKey({name:"X25519"},true,["deriveBits"]);
+  const eph=new Uint8Array(await S.exportKey("raw",e.publicKey));
+  const bits=await S.deriveBits({name:"X25519",public:pub},e.privateKey,256);
+  const h=await S.importKey("raw",bits,"HKDF",false,["deriveKey"]);
+  const key=await S.deriveKey({name:"HKDF",hash:"SHA-256",salt:join(eph,owner),info:te.encode("peerlink outside file v1\\n"+id)},h,{name:"AES-GCM",length:256},false,["encrypt"]);
+  let n=te.encode(name);if(n.length>1000)n=te.encode([...name].slice(-200).join(""));
+  return join(new Uint8Array([1]),eph,new Uint8Array(await S.encrypt(G,key,join(new Uint8Array([n.length>>8,n.length&255]),n,bytes))));
+}
+async function unlock(locked,key){
+  if(locked[0]!==2)throw new Error("form");
+  const p=new Uint8Array(await S.decrypt(G,await S.importKey("raw",b64(key),"AES-GCM",false,["decrypt"]),locked.slice(1)));
+  const n=p[0]<<8|p[1];return{name:td.decode(p.slice(2,2+n)),bytes:p.slice(2+n)};
+}`;
+/** For the tests: the same text that the pages run. */
+export const PAGE_FORMS = FORMS;
+
+const SEND = `
+const C=JSON.parse(document.getElementById("c").textContent),$=i=>document.getElementById(i),d=$("d"),s=$("s");let busy=false;
+const tell=t=>{s.textContent=t};
+async function go(f){
+  if(!f||busy)return;
+  const kind=(/\\.([a-z0-9]+)$/i.exec(f.name)||["",""])[1].toLowerCase();
+  if(!C.kinds.includes(kind))return tell("peerlink takes pictures (PNG, JPEG, WebP, GIF), PDFs, and text and code files. Choose another file.");
+  if(f.size>C.max)return tell("This file is too big. The most is "+Math.round(C.max/1e6)+" MB.");
+  if(!f.size)return tell("This file is empty. Choose another file.");
+  busy=true;tell("Encrypting "+f.name+" …");
+  try{
+    const bytes=new Uint8Array(await f.arrayBuffer());let body=null;
+    try{body=await seal(f.name,bytes,C.pk,C.id)}catch{}
+    tell("Sending "+f.name+" …");
+    const r=await fetch(location.pathname+(body?"":"/"+encodeURIComponent(f.name)),{method:"PUT",headers:body?{"x-peerlink-sealed":"1"}:{},body:body||bytes});
+    const t=(await r.text()).trim();
+    if(!r.ok){busy=false;return tell(t||"It did not work. Try again.")}
+    d.hidden=true;$("p").hidden=true;
+    tell("✓ "+f.name+" is sent. Go back to the chat and write: done"+(body?"":" (This browser cannot encrypt: the peerlink server saw the file for a moment, and stored it encrypted.)"));
+  }catch{busy=false;tell("The connection broke. Choose the file again.")}
+}
+$("f").onchange=e=>go(e.target.files[0]);
+for(const n of["dragenter","dragover"])addEventListener(n,e=>{e.preventDefault();d.classList.add("on")});
+for(const n of["dragleave","drop"])addEventListener(n,e=>{e.preventDefault();d.classList.remove("on")});
+addEventListener("drop",e=>go(e.dataTransfer.files[0]));
+addEventListener("paste",e=>go(e.clipboardData.files[0]));`;
+
+const SAVE = `
+const $=i=>document.getElementById(i),s=$("s"),k=location.hash.slice(1);const tell=t=>{s.textContent=t};
+if(!/^[\\w-]{43}$/.test(k)){$("b").hidden=true;tell("This link is not complete. Copy the whole link from the chat.")}
+$("b").onclick=async()=>{
+  $("b").disabled=true;tell("Loading …");
+  try{
+    const r=await fetch(location.pathname+"/get",{method:"POST"});
+    if(!r.ok){tell((await r.text()).trim());return}
+    let f;try{f=await unlock(new Uint8Array(await r.arrayBuffer()),k)}catch{tell("This link is not complete, or the file was changed. Copy the whole link from the chat.");$("b").disabled=false;return}
+    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([f.bytes],{type:"application/octet-stream"}));
+    a.download=f.name.split(/[\\\\/]/).pop().replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069<>:"|?*]/g,"_")||"file";
+    a.textContent="Save "+a.download+" again";document.body.append(a);a.click();a.remove();$("p").append(a);$("b").hidden=true;
+    tell("✓ "+a.download+" is saved.");
+    fetch(location.pathname+"/done",{method:"POST"}).catch(()=>{});
+  }catch{tell("The connection broke. Press the button again.");$("b").disabled=false}
+};`;
+
+function filePage(title: string, body: string, script: string, data?: object): Response {
+  const nonce = crypto.randomUUID();
+  const headers = new Headers({
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "cross-origin-opener-policy": "same-origin",
+    "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`,
+  });
+  // ("<" can not end the data block.)
+  const c = data ? `<script type="application/json" id="c">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>` : "";
+  return new Response(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title><style>${STYLE}${FILE_STYLE}</style></head><body><main><div class="m">peer&gt;<i>●</i>&lt;link</div><h1>${esc(title)}</h1>${body}<noscript><p>This page needs JavaScript.</p></noscript></main>${c}<script nonce="${nonce}">${FORMS}${script}</script></body></html>`,
+    { headers },
+  );
+}
+
+export const sendPage = (c: { id: string; pk: string; max: number; kinds: string[] }): Response =>
+  filePage(
+    "Send a file to your coding session",
+    `<label class="d" id="d"><input type="file" id="f" accept="${c.kinds.map((k) => `.${k}`).join(",")}"><b>Choose a file</b><br>or drop it here</label><p id="s" role="status" aria-live="polite"></p><div id="p"><p class="s">Pictures, PDFs, text and code, at most ${Math.round(c.max / 1_000_000)} MB. Your browser encrypts the file for the computer of the session: the peerlink server cannot read it.</p><p class="s"><strong>Use this page only when your own chat gave you the link.</strong> The file goes to the session of the person who made it.</p><small>The link works one time, for 30 minutes.</small></div>`,
+    SEND,
+    c,
+  );
+
+export const savePage = (): Response =>
+  filePage(
+    "A file from your coding session",
+    `<p><button id="b">Save the file</button></p><p id="s" role="status" aria-live="polite"></p><div id="p"><p class="s">Your browser opens it with the key in this link: the peerlink server cannot read the file, and deletes it after you saved it. The company of your chat app can read the link in your chat.</p><p class="s"><strong>Open it only when your own chat gave you the link.</strong></p></div>`,
+    SAVE,
+  );

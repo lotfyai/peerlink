@@ -73,6 +73,7 @@ export const COMMAND_HELP = [
   "  webhook start / webhook stop  let a service wake this session (GitHub, Stripe, a script)",
   "  send sara the file a.png    send files (text, code, images, PDF; 10 MB each)",
   "  get a.png / read a.md       download a file you got / read it (as data)",
+  "  save a.png as img/me.png    copy a file you got into your project",
   "  files off ali / files on    stop or allow files from someone, or in this session",
   "To remove peerlink, run in a terminal: peerlink uninstall",
 ].join("\n");
@@ -335,6 +336,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (first === "get") {
     if (!rest1) return { say: "Type the file's name: get <file name>" };
     return app.getFile(rest1.replace(/^the\s+file\s+/i, ""));
+  }
+  if (first === "save") {
+    const m = /^(?:the\s+file\s+)?(.+)\s+as\s+(.+)$/i.exec(rawOne) ?? /^(?:the\s+file\s+)?(.+?)\s+(?:to|in|into)\s+(.+)$/i.exec(rawOne);
+    if (!m) return { say: "Type the file's name and the new place: save <file name> as <path>" };
+    return app.saveFile(m[1]!, m[2]!);
   }
   if (first === "read") {
     if (!rest1) return { say: "Type the file's name: read <file name>" };

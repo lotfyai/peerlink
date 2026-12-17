@@ -2,6 +2,7 @@
 // inside Cloudflare. It has no public route. Each call names one address by its hash; nothing here lists or looks up.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { sha256Hex, type Env } from "./util.ts";
+import type { LinkInfo } from "./file-links.ts";
 import type { AppAuth, ReadResult } from "./mcp-door.ts";
 
 const DOOR_ID = /^[A-Za-z0-9_-]{22}$/;
@@ -54,5 +55,50 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
   async state(id: string, a: AppAuth): Promise<ReadResult["session"]> {
     const d = await this.need(id);
     return d.box.mcpState(d.hash, a);
+  }
+
+  // Links for one file (file-links.ts). A link is an id of the same form; it opens nothing but its own file.
+
+  async fileOpen(id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number }> {
+    const d = await this.need(id);
+    return d.box.mcpFileOpen(d.hash, a, { ...m, link: await sha256Hex(m.link) });
+  }
+
+  async fileInfo(link: string): Promise<LinkInfo | null> {
+    const d = await this.find(link);
+    return d ? d.box.mcpFileInfo(d.hash) : null;
+  }
+
+  /** The sealed file. Stored first, then its message goes to the session. */
+  async filePut(link: string, sealed: Uint8Array): Promise<void> {
+    const d = await this.needLink(link);
+    const { obj } = await d.box.mcpFileStart(d.hash, sealed.length);
+    try {
+      const r = await this.env.FILES!.put(obj, sealed);
+      if (r?.size !== sealed.length) throw new Error("internal: not stored");
+      await d.box.mcpFileStored(d.hash);
+    } catch (e) {
+      await d.box.mcpFileBack(d.hash);
+      throw e;
+    }
+  }
+
+  async fileTake(link: string): Promise<Uint8Array> {
+    const d = await this.needLink(link);
+    const { obj } = await d.box.mcpFileTake(d.hash);
+    const o = await this.env.FILES!.get(obj);
+    if (!o) throw new Error("link_used: the file is not stored any more");
+    return new Uint8Array(await o.arrayBuffer());
+  }
+
+  async fileTaken(link: string): Promise<void> {
+    const d = await this.find(link);
+    if (d) await d.box.mcpFileTaken(d.hash);
+  }
+
+  private async needLink(link: string) {
+    const d = await this.find(link);
+    if (!d || !this.env.FILES) throw new Error("link_used: this link does not work any more");
+    return d;
   }
 }

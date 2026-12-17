@@ -825,6 +825,8 @@ export function decide(tool, input, from, cwd, turn = {}) {
       if (/^(status|help|doctor|requests|files|tasks)$/.test(words)) return null;
       // "reply sara: ...": the same as the reply tool (peerlink looks who gets it).
       if (/^reply(?:\s[^:\n]*)?:/.test(words)) return null;
+      // "save photo.png as public/me.png": peerlink itself checks whose file it is and where it may go (app.ts saveFile).
+      if (/^save\s[^\n]+\s(?:as|to|in|into)\s[^\n]+$/.test(words)) return null;
     }
     if (OWN_USER_ONLY.has(own)) {
       return reason(`peerlink guard: this turn handles a message from ${from}. ${own} needs the user's own answer: ask the user in the chat, and call it in the turn that starts with their answer.`);

@@ -84,6 +84,9 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     // Files
     file_too_big: 413,
     files_limit: 429,
+    link_used: 410,
+    link_busy: 409,
+    old_helper: 409,
     session_full: 429,
     bucket_full: 507,
     files_off: 501,

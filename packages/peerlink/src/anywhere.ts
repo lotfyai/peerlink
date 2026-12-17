@@ -119,7 +119,7 @@ const firstLine = (e: unknown): string => {
 export type AnywhereKind = "invite" | "username" | "email" | "accept" | "message" | "reply" | "task" | "status" | "help" | "load" | "hint";
 
 /** Commands that need peerlink loaded in the session: the answer says how to load it. */
-const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|doctor|files?|get|read|webhooks?|mcp|send|stop +files)\b/i;
+const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|doctor|files?|get|read|save(?=\s.*\sas\s)|webhooks?|mcp|send|stop +files)\b/i;
 /** A command word with a wrong form: the answer is the line to type. */
 const HINTS: Record<string, string> = {
   invite: "To make an invite link, type: peerlink invite",
@@ -386,7 +386,7 @@ async function turnOn(cwd: string | null, codex: boolean, session?: unknown): Pr
 }
 
 /** What needs the running helper: a file that waits there, its self-check. */
-const NEEDS_HELPER = /^(?:doctor|get|read|send|file)\b/i;
+const NEEDS_HELPER = /^(?:doctor|get|read|save|send|file)\b/i;
 
 /**
  * A command in an agent's shell where peerlink is not loaded: turn it on, and say the step. Typed in the chat box, the
