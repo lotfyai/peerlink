@@ -73,5 +73,5 @@ it("the relay's daily limit for one person: a plain sentence, and status says wh
   expect(r.isError).toBe(true);
   expect(r.text).toContain("Nothing was sent: you sent Bob the most messages allowed for one day. The limit ends at midnight UTC.");
   expect(String((await alice.call("command", { args: "status" })).data.say)).toContain("refused: the daily limit of messages to one person");
-  expect((await alice.call("message_status", { message_id: "01ABCDEFGHJKMNPQRSTVWXYZ00" })).text).toContain("peerlink keeps only the newest messages");
+  expect((await alice.call("message_status", { message_id: "01ABCDEFGHJKMNPQRSTVWXYZ00" })).text).toContain("Only the newest messages");
 }, 30_000);

@@ -18,6 +18,8 @@ let stamp = "";
  */
 let menu = null;
 let closed = null;
+/** "/peerlink" opened the home screen, so peerlink itself wrote into the box: Esc empties it again. */
+let opened = false;
 const SHOWN = 8;
 /** The home screen: the box holds only "peerlink ". `everything`: the person chose "All commands" there. */
 const HOME = /^\/?peerlink +$/i;
@@ -73,7 +75,9 @@ async function follow($) {
   try {
     await refresh($);
     // "/": the sessions may have changed since this window opened.
-    if ((await $.prompt.read()).text === "/") await slash($);
+    const { text } = await $.prompt.read();
+    if (text !== "peerlink ") opened = false;
+    if (text === "/") await slash($);
   } catch {
     menu = null;
   }
@@ -244,6 +248,7 @@ async function slash($) {
 async function ask($, words) {
   await $.clock.sleep(60);
   closed = null;
+  opened = words === "";
   const text = `peerlink ${words}`;
   await $.prompt.fill({ text, cursor: text.length });
   await refresh($);
@@ -399,8 +404,11 @@ export const register = (on) => {
 
   on("ui.key", { component: "Prompt", key: "escape" }, async ($, e, next) => {
     if (!menu) return next(e);
-    closed = menu.text;
+    const empty = opened && menu.front;
+    closed = empty ? null : menu.text;
     menu = null;
+    opened = false;
+    if (empty) await $.prompt.fill({ text: "" });
     $.ui.invalidate("ui.render");
     return {};
   });

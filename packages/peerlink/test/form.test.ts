@@ -32,6 +32,12 @@ describe("every answer that is written as sentences", () => {
     }
   });
 
+  it("what the agent must do is not for the person who typed the command; the agent still reads it", () => {
+    const t = "Nothing was sent: the text looks like it contains a secret (AWS access key). Take it out, then send the text again. Ask the user before you send another version.";
+    expect(clearLines(t)).toBe("✗ Not sent\n\n  The text looks like it contains a secret (AWS access key). Take it out, then\n  send the text again.");
+    expect(clearLines(t, Infinity)).toContain("Ask the user before you send another version.");
+  });
+
   it("no text has the old words: brackets around a state, \"type:\" before one of peerlink's commands after \"To\"", () => {
     for (const { f, t } of texts) {
       expect(t, f).not.toMatch(/\((?:online|closed|working|idle)\)/);

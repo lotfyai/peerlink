@@ -116,6 +116,15 @@ describe("the list over the input box", () => {
     expect((await list()).find((x) => x.startsWith("❯"))).toBe("❯ Invite a person");
     expect(await key("return")).toBe(true);
     expect(box.text).toBe("/peerlink invite");
+    // Esc: what the person typed stays. What "/peerlink" wrote into the box itself goes away.
+    await typed("peerlink ");
+    await key("escape");
+    expect(box.text).toBe("peerlink ");
+    await hooks["command.run"]!($, { command: "peerlink", args: "" }, async () => null);
+    await vi.waitFor(async () => expect((await list()).join("\n")).toContain("Write a message to"));
+    expect(box.text).toBe("peerlink ");
+    await key("escape");
+    expect(box.text).toBe("");
     // "All commands" is the long list, in the same box; typing a letter goes there too.
     await typed("peerlink ");
     await key("up");

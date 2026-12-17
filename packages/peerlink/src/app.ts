@@ -3132,14 +3132,14 @@ export class PeerApp {
     const file = findSecretFileContent(text);
     if (file) {
       throw new UserError(
-        `Nothing was sent: the text contains the contents of a secret file (${shownPath(file)}). peerlink never sends secret files to anyone. Tell the user why nothing was sent.`,
+        `Nothing was sent: the text contains the contents of a secret file (${shownPath(file)}). peerlink never sends secret files to anyone. Tell the user why it was not sent.`,
       );
     }
     // Over 64 KB the text goes as a file: the file rule (known secret formats; long logs hold hashes).
     const hit = Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS ? findSecretPattern(text) : findSecret(text);
     if (hit) {
       throw new UserError(
-        `Nothing was sent: the text looks like it contains a secret (${hit.kind}). Never send secrets to peers. Ask the user what to do, and send a version without the secret.${/possible/.test(hit.kind) ? " If it is no secret (for example the hash of a file), the user can put the text in a file and type: peerlink send <name> the file <path>" : ""}`,
+        `Nothing was sent: the text looks like it contains a secret (${hit.kind}). Take it out, then send the text again. Ask the user before you send another version.${/possible/.test(hit.kind) ? " Is it no secret, for example the hash of a file? Put the text in a file. To send it: peerlink send <name> the file <path>" : ""}`,
       );
     }
   }

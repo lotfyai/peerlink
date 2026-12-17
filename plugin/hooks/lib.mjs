@@ -207,12 +207,13 @@ function folded(line, width) {
  * The one form of an answer (packages/peerlink/src/say.ts) for a text that is written as sentences: first what happened, or
  * that it did not happen; then why, with space around it; then what to type, on a line of its own. A text that has the form
  * already, a question with its text, a list and a link stay as they are. `width`: where lines are folded (an agent that
- * shows the text itself folds it in its own way: Infinity).
+ * shows the text itself folds it in its own way: Infinity). What such an agent must do ("Ask the user ...") is not for the
+ * person: it is left out of the lines that the person reads.
  */
 export function clearLines(say, width = 78) {
   const text = String(say).replace(/, type(?= there| in it| here|:)(?: there| in it| here)?: (?=\/?peerlink|\/reload|npx )/g, ": ");
   if (/^[✓✗○●] |\n\n/.test(text) || /^(?:\s*>|\s+\S|\d+\. )/m.test(text)) return text;
-  const parts = text.split("\n").flatMap((l) => (/https?:/.test(l) ? [l] : l.replace(/([.!?)]) (?=[A-Z"])/g, "$1\n").split("\n"))).filter(Boolean);
+  const parts = text.split("\n").flatMap((l) => (/https?:/.test(l) ? [l] : l.replace(/([.!?)]) (?=[A-Z"])/g, "$1\n").split("\n"))).filter((x) => x && !(width < Infinity && /^(?:Ask|Tell) the user\b/.test(x)));
   // A sentence and the next one belong together, until a step begins.
   const steps = parts.filter((x) => STEP.test(x));
   let rest = parts.filter((x) => !STEP.test(x));

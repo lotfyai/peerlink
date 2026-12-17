@@ -155,7 +155,7 @@ describe("event URLs", () => {
     const run = async (args: string) => (await p.call("command", { args })).data as { say: string; choose?: { options: Array<{ then: string }> } };
     expect((await run("webhook start")).choose!.options.map((o) => o.then)).toEqual(["github", "github-actions", "stripe", "gitlab", "slack", "linear", "other"].map((x) => `webhook start ${x}`));
     const lab = await run("webhook start gitlab");
-    expect(lab.say).toMatch(/Webhook gitlab is ready[\s\S]*Secret token: [0-9a-f]{64}[\s\S]*peerlink webhook stop gitlab/);
+    expect(lab.say).toMatch(/Webhook gitlab is ready[\s\S]*Secret token: +[0-9a-f]{64}[\s\S]*peerlink webhook stop gitlab/);
     expect((await run("webhook start gitlab")).say).toContain("Webhook gitlab-2 is ready");
     expect((await run("webhook start stripe")).say).toMatch(/Stripe makes the signing secret itself[\s\S]*peerlink webhook start stripe <the secret>/);
     expect((await run("webhook start stripe whsec_0123456789abcdef")).say).toContain("Webhook stripe is ready");

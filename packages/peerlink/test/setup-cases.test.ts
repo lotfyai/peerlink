@@ -181,7 +181,7 @@ describe("setup options and agents", () => {
   it("a second setup keeps the server, and --name changes the name", async () => {
     const env = envFor("again");
     const first = await cli(["setup", "--relay", relay.url], env);
-    expect(first.out).toContain("To change it, run: npx -y peerlink-cli setup --name <name>\n");
+    expect(first.out).toContain("To change it: peerlink setup --name <name>\n");
     // Another default server (the public one, for a person with an own server): the saved one stays.
     const r = await cli(["setup", "--name", "Mona"], { ...env, PEERLINK_DEFAULT_RELAY: "https://other.invalid", PEERLINK_RELAY: "https://other.invalid" });
     expect(r.code, r.out).toBe(0);
