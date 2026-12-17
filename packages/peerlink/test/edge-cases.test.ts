@@ -1,6 +1,6 @@
 // Edge cases of sessions, invites, contacts and sharing, in this process: real state files in a temporary
 // folder, and a fake server connection (no relay, no agent).
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalProblem } from "../src/fsutil.ts";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import os from "node:os";
@@ -769,6 +769,49 @@ describe("what status tells", () => {
   it("a project folder with an Arabic name keeps it", async () => {
     expect((await project("متجر")).name).toBe("متجر");
     expect((await project("My Shop")).name).toBe("my-shop");
+  });
+});
+
+describe("channel mode: a message that comes while the waiting ones go in", () => {
+  const out = (text: string) => ({ content: text, meta: { kind: "peer", from_name: "Ali" } });
+  const env = (n: number) => ({ id: `01J000000000000000000000${String(n).padStart(2, "0")}`, kind: "peer", from: "pl-AAAA-AAAA" });
+  async function channelApp(shown: string[]) {
+    const a = appFor((await project("one")).id);
+    Object.assign(a, { channelOn: true, agentNow: "claude-code", agentKind: Promise.resolve("claude-code"), hookSeen: false, monitorSeen: false });
+    a.opts.notify = async (text: string) => void shown.push(text);
+    return a;
+  }
+
+  it("the first hook answers between the try and the waiting list: the message still goes in at once", async () => {
+    const shown: string[] = [];
+    const a = await channelApp(shown);
+    const keep = a.keep.bind(a);
+    a.keep = async (...args: unknown[]) => {
+      a.hookSeen = true; // the first hook: the waiting list (still empty) goes in now
+      await a.flushHeld();
+      await keep(...args);
+    };
+    await a.deliverToClaude(env(1), out("four"));
+    await vi.waitFor(() => expect(shown).toEqual(["four"]));
+    expect((await loadState()).held ?? []).toEqual([]);
+  });
+
+  it("a message that is kept while the list goes in: in order, each one time", async () => {
+    const shown: string[] = [];
+    const a = await channelApp(shown);
+    await a.deliverToClaude(env(1), out("three"));
+    expect(shown).toEqual([]);
+    a.hookSeen = true;
+    a.opts.notify = async (text: string) => {
+      shown.push(text);
+      if (text !== "three") return;
+      await a.keep(env(2).id, env(2).from, "Ali", out("four"));
+      await a.flushHeld(); // the event of "four" meets the running one
+    };
+    await a.flushHeld();
+    await vi.waitFor(() => expect(shown).toEqual(["three", "four"]));
+    await vi.waitFor(async () => expect((await loadState()).held ?? []).toEqual([]));
+    expect((await loadState()).held ?? []).toEqual([]);
   });
 });
 

@@ -15,6 +15,7 @@ Security (from an independent review)
 Other changes
 
 - In the terminal, `peerlink message` asks for the person (a number) and then for the text. A text typed there can have every sign; on the command line, a shell takes `i'm` as an open quote and waits.
+- Claude Code with the channel flag: a message that arrives while waiting messages go in is shown at once. Before, it could wait for the next event.
 
 ## 0.3.0-rc.9
 

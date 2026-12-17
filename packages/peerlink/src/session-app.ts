@@ -1118,10 +1118,17 @@ export class SessionApp extends PeerApp {
 
   /** A plugin attached: give it the events that waited, oldest first. */
   private flushing = false;
+  /** A flush was asked for while one ran: its message can be missing in the list that the running one read. */
+  private flushAgain = false;
   async flushHeld(): Promise<void> {
     // A reopened shared session waits for the owner's yes (resumeSharing) before anything goes in.
-    if (this.flushing || this.accessPaused) return;
+    if (this.accessPaused) return;
+    if (this.flushing) {
+      this.flushAgain = true;
+      return;
+    }
     this.flushing = true;
+    this.flushAgain = false;
     try {
       const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h));
       for (const h of waiting) {
@@ -1139,6 +1146,7 @@ export class SessionApp extends PeerApp {
     } finally {
       this.flushing = false;
     }
+    if (this.flushAgain) await this.flushHeld();
   }
 
   override async start(): Promise<void> {
