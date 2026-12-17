@@ -596,7 +596,7 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
     listed = await run(claudeBin(), ["plugin", "list"], { timeout: 15000 }).then((r) => r.stdout, () => "");
     checks.push({ name: "Only one peerlink copy in Claude Code", ok: !/peerlink@peerlink(?![\w.-])/.test(listed), fix: "Remove the old peerlink plugin: claude plugin uninstall peerlink@peerlink" });
   }
-  if (!opts.agents) checks.push(...(await anywhereChecks(listed)));
+  checks.push(...(await anywhereChecks(listed)));
   checks.push(...(await identityChecks()));
   const app = rec?.app ?? appDir(VERSION);
   const cli = existsSync(path.join(app, "dist", "cli.js"));

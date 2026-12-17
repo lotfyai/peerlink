@@ -140,6 +140,7 @@ describe("two people, two sessions", () => {
   });
 
   it("refuses the 7th automatic reply in one thread (loop protection)", async () => {
+    await alice.userSays(); // a new prompt of the user: the count starts at 0
     await alice.send("bob", "loop 0");
     let last = await bob.waitEvent((x) => x.meta.kind === "peer");
     const sides: Array<[Peer, Peer]> = [

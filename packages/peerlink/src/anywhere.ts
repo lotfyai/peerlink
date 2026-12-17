@@ -913,6 +913,10 @@ function pluginVersion(version: string, rec: AnywhereRecord): string {
 export async function anywhereChecks(plugins: string): Promise<Array<{ name: string; ok: boolean; fix: string }>> {
   const rec = await readAnywhereRecord();
   const out: Array<{ name: string; ok: boolean; fix: string }> = [];
+  if (rec?.claude || rec?.codex) {
+    const gone = [filterPath(), envFile()].find((f) => !existsSync(f));
+    out.push({ name: "peerlink commands in your sessions", ok: !gone, fix: `peerlink's prompt filter (${gone}) is gone, so peerlink commands do nothing in new sessions. Run: npx -y peerlink-cli setup` });
+  }
   if (rec?.claude) out.push({ name: "peerlink commands in Claude Code", ok: plugins.includes(ANYWHERE_PLUGIN), fix: "Claude Code does not have peerlink's plugin any more. Run: npx -y peerlink-cli setup" });
   if (rec?.codex) {
     const file = path.join(codexHome(), "hooks.json");

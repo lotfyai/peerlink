@@ -54,6 +54,12 @@ afterAll(async () => {
 
 const peers: Peer[] = [];
 
+/** The hook's answer as the person sees it: Claude Code stops the prompt (stopReason), Codex blocks it (reason). */
+const answer = (out: string): Record<string, any> => {
+  const v = JSON.parse(out) as Record<string, unknown>;
+  return v.continue === false ? { ...v, reason: v.stopReason } : v;
+};
+
 describe("the prompt filter (/bin/sh)", () => {
   let home: string;
   const sh = (input: string, env: Record<string, string> = {}, args: string[] = [], file = FILTER) =>
@@ -444,9 +450,9 @@ exit 0
     expect(existsSync(s.hooks)).toBe(false);
     expect(existsSync(path.join(s.codex, "skills", "add-invite-or-message-a-person-with-peerlink"))).toBe(false);
     expect(await fs.readFile(path.join(other, "hooks.json"), "utf8")).toContain("peerlink-filter");
-    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([true]);
+    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([true, true]);
     process.env.CODEX_HOME = s.codex;
-    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([false]);
+    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([true, false]);
     process.env.CODEX_HOME = other;
     expect(await removeAnywhere()).toEqual([]);
   });
@@ -571,7 +577,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
         expect(r.out, args.join()).toBe("");
       }
       // Another agent process: the runner answers.
-      expect((await hook(ali, hookInput("peerlink status"), [], { PEERLINK_TEST_AGENT_PID: "4243" })).out).toContain('"decision":"block"');
+      expect((await hook(ali, hookInput("peerlink status"), [], { PEERLINK_TEST_AGENT_PID: "4243" })).out).toContain('"continue":false');
     } finally {
       await fs.rm(file, { force: true });
     }
@@ -580,7 +586,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
   it("a command that needs peerlink loaded, or has a wrong form, never reaches the model: the answer is what to type", async () => {
     const dir = await tmpDir("load");
     const say = async (prompt: string, codex = false) =>
-      JSON.parse((await hook(ali, hookInput(prompt, { cwd: dir, ...(codex ? { turn_id: "t-1" } : {}) }), codex ? ["--codex"] : [], codex ? { PEERLINK_TEST_CLAUDE_ARGS: "codex" } : {})).out).reason as string;
+      answer((await hook(ali, hookInput(prompt, { cwd: dir, ...(codex ? { turn_id: "t-1" } : {}) }), codex ? ["--codex"] : [], codex ? { PEERLINK_TEST_CLAUDE_ARGS: "codex" } : {})).out).reason as string;
     expect(await say("peerlink share with ali")).toBe("peerlink must load in this session first.\n1. Type: /reload-plugins\n2. Type again: peerlink share with ali");
     expect(await say("peerlink tasks on sara", true)).toBe(
       'peerlink must load in this session first.\n1. Start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".\n2. Type again: peerlink tasks on sara',
@@ -616,24 +622,26 @@ describe("the runner (peerlink anywhere-hook)", () => {
   }, 60_000);
 
   it("the Node.js of setup is gone (the filter found another one): a command gets the repair line, a sentence goes to the model", async () => {
-    const r = JSON.parse((await hook(ali, hookInput("peerlink status"), [], { PEERLINK_REPAIR: "1" })).out);
+    const r = answer((await hook(ali, hookInput("peerlink status"), [], { PEERLINK_REPAIR: "1" })).out);
     expect(r.reason).toContain("the Node.js that it used is gone");
     expect(r.reason).toContain("npx -y peerlink-cli setup");
     expect((await hook(ali, hookInput("peerlink delete everything"), [], { PEERLINK_REPAIR: "1" })).out).toBe("");
   }, 60_000);
 
   it("peerlink help: blocks the prompt with the help (Claude Code: suppressed; Codex: decision and reason only)", async () => {
-    const c = JSON.parse((await hook(ali, hookInput("peerlink help"))).out);
-    expect(c).toEqual({ decision: "block", reason: expect.stringMatching(/^peerlink in this session .*type: \/reload-plugins$/s), hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
-    const x = JSON.parse((await hook(ali, hookInput("Peerlink Help", { turn_id: "t-1" }), ["--codex"], { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).out);
+    const c = answer((await hook(ali, hookInput("peerlink help"))).out);
+    expect(c).toMatchObject({ continue: false, stopReason: expect.stringMatching(/^peerlink in this session .*type: \/reload-plugins$/s) });
+    // A long text takes the other form: the model's history does not keep it.
+    const long = JSON.parse((await hook(ali, hookInput(`peerlink message nobody: ${"x".repeat(2100)}`))).out);
+    expect(long).toMatchObject({ decision: "block", hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+    const x = answer((await hook(ali, hookInput("Peerlink Help", { turn_id: "t-1" }), ["--codex"], { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).out);
     expect(x).toEqual({ decision: "block", reason: expect.stringMatching(/^peerlink in this session .*start Codex again in this folder\./s) });
     expect(x.reason).not.toContain("/reload-plugins");
   }, 60_000);
 
   it("peerlink status: blocks with the status text, which says this session cannot receive messages", async () => {
-    const c = JSON.parse((await hook(ali, hookInput("peerlink status"))).out);
-    expect(c.decision).toBe("block");
-    expect(c.hookSpecificOutput).toEqual({ hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true });
+    const c = answer((await hook(ali, hookInput("peerlink status"))).out);
+    expect(c.continue).toBe(false);
     expect(c.reason).toMatch(/^This session \("project"\): connected\./);
     expect(c.reason.endsWith(RECEIVE_LINE), c.reason).toBe(true);
     expect(c.reason).toContain("type: peerlink invite <name>");
@@ -643,7 +651,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
   }, 60_000);
 
   it("invite and accept before peerlink loads belong to each project's session: both directions work, and an answer waits until it loads; the same prompt again does nothing", async () => {
-    const inv = JSON.parse((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
+    const inv = answer((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
     expect(inv.reason).toContain("Invite for Sara");
     expect(inv.reason.endsWith(RECEIVE_LINE), inv.reason).toBe(true);
     const line = /peerlink accept https?:\/\/\S+\/i\/\S+/.exec(inv.reason)?.[0];
@@ -653,16 +661,16 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(await invites()).toHaveLength(1);
     expect((await invites())[0]!.endpoint).toBe((await endpoint(ali)).id);
     // A second Enter on the same words: nothing new.
-    const again = JSON.parse((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
+    const again = answer((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
     expect(again.reason).toContain("Already done a moment ago, so nothing was done again.");
     expect(await invites()).toHaveLength(1);
-    const acc = JSON.parse((await hook(sara, hookInput(line!, { session_id: "plain-2" }))).out);
+    const acc = answer((await hook(sara, hookInput(line!, { session_id: "plain-2" }))).out);
     expect(acc.reason).toContain("Connected with Ali.");
     expect(acc.reason).toContain("type: peerlink message ali: <text>");
     expect(acc.reason).toContain('Ali can also send messages to this session ("project")');
     expect((await endpoint(sara)).shares).toHaveLength(1);
     // Sara writes from the session where peerlink is not loaded yet.
-    const sent = JSON.parse((await hook(sara, hookInput("peerlink message ali: hi from sara", { session_id: "plain-2" }))).out);
+    const sent = answer((await hook(sara, hookInput("peerlink message ali: hi from sara", { session_id: "plain-2" }))).out);
     expect(sent.reason).toContain("Ali");
     expect(sent.reason).not.toContain("has not shared");
     // Ali's project loads peerlink: the message is there, and the answer reaches Sara's project session.

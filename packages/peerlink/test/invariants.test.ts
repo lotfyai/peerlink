@@ -462,6 +462,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     // A question that the model path asked: the user's typed yes answers it with no model.
     const asked = await cmd(aliApp, `message sara/payments: ${"more long text ".repeat(160)}`);
     expect(asked.data.status, asked.text).toBe("needs_confirmation");
+    await new Promise((r) => setTimeout(r, 5)); // a yes must come after the question, not in the same millisecond
     const yes = await run("yes");
     expect(yes.handled).toBe(true);
     expect(yes.say).toMatch(/^Sent\./);

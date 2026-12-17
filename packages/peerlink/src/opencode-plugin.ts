@@ -503,7 +503,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     const from = guardFrom(e.sessionID);
     if (!from) {
       // The user's own turn, and the agent opens a received file: from now on this turn is guarded.
-      if ((["glob", "grep"].includes(e.action) && e.resources.some((r) => typeof r === "string" && inInbox(r))) || ((e.action === "read" || e.action === "external_directory") ? e.resources.some((r) => opensInbox({ path: r.replace(/\/\*+$/, "") }, dir)) : e.action === "shell" && e.resources.some((r) => opensInbox({ command: r }, dir)))) {
+      if (["read", "external_directory", "glob", "grep"].includes(e.action) ? e.resources.some((r) => typeof r === "string" && inInbox(r)) : e.action === "shell" && e.resources.some((r) => opensInbox({ command: r }, dir))) {
         guardTurn(e.sessionID, "a received file", null, { kind: "unknown" });
         send({ event: "UntrustedRead", from: "a received file" });
       }

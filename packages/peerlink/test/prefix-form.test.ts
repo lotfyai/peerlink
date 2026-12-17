@@ -35,8 +35,8 @@ async function hook(event: string, input: Record<string, unknown> = {}, codexArg
 
 const reason = (out: string): string | null => {
   try {
-    const v = JSON.parse(out) as { decision?: string; reason?: string };
-    return v.decision === "block" ? (v.reason ?? "") : null;
+    const v = JSON.parse(out) as { decision?: string; reason?: string; continue?: boolean; stopReason?: string };
+    return v.continue === false ? (v.stopReason ?? "") : v.decision === "block" ? (v.reason ?? "") : null;
   } catch {
     return null;
   }

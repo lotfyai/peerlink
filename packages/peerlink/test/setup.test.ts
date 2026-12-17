@@ -139,7 +139,7 @@ describe("one-command setup (Claude Code)", () => {
     expect(bad.out).toContain(`FIX   peerlink installed: Some of peerlink's files are missing in ${app}.`);
     expect(bad.out).toContain("FIX   The Node.js that peerlink uses: /no/such/node is gone (an update or a version switch)");
     expect(bad.out).toContain("FIX   peerlink commands in your sessions: peerlink's prompt filter");
-    expect(bad.out).toContain("FIX   contacts.json: peerlink cannot read");
+    expect(bad.out).toMatch(/FIX   contacts\.json: .*contacts\.json is damaged/);
   }, 120_000);
 
   it("removes what peerlink 0.1.0 put into Claude Code (plugin and allow rules), inside CLAUDE_CONFIG_DIR", async () => {

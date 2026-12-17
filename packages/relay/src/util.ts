@@ -76,6 +76,7 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     incomplete: 409,
     size_mismatch: 409,
     length_required: 411,
+    bad_range: 416,
     not_configured: 503,
   };
   if (m && STATUS[m[1]!]) return { status: STATUS[m[1]!]!, code: m[1]!, message: m[2]! };

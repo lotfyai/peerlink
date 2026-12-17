@@ -210,7 +210,7 @@ describe("names", () => {
     const a = appFor((await project("one")).id);
     expect(await say(a, "status")).toContain("You can send to: sara ali/My App");
     expect(await say(a, "message sara ali/my app: hi")).toMatch(/^Sent\./);
-    expect(await say(a, "message sara ali: hi")).toMatch(/^Sent\./);
+    expect(await say(a, "message sara ali: hi again")).toMatch(/^Sent\./);
     await expect(runCommand(a, "message sara: hi")).rejects.toThrow(/Did you mean Sara Ali/);
     expect(sends()).toBe(2);
   });

@@ -154,7 +154,7 @@ describe("the relay does not answer, or refuses", () => {
     expect(say("rate_limited", "max 300 messages per day to one code")).toContain("The limit ends at midnight UTC");
     expect(say("rate_limited", "max 30 messages per minute")).toContain("Wait a minute");
     expect(say("rate_limited", "max 5 new contact requests per day")).toContain("peerlink invite sara");
-    expect(say("unknown_code", "this code is not registered")).toContain("not on this peerlink server any more");
+    expect(say("unknown_code", "this code is not registered")).toContain("not on the peerlink server any more");
     expect(say("unauthorized", "request time too far from relay time")).toContain("clock is wrong");
     expect(say("offline", "no internet")).toBe("peerlink is not connected, so nothing was sent to Sara Ali: no internet");
     expect(say("something_new", "x")).toBeUndefined();

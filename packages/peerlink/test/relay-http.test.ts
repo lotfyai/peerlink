@@ -88,6 +88,6 @@ describe("the server's answers", () => {
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", () => resolve()));
     process.env.PEERLINK_TEST_HTTP_MS = "200";
     const http = new RelayHttp(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, id);
-    await expect(http.register()).rejects.toThrow(/^fetch failed: the peerlink server \(127\.0\.0\.1:\d+\) did not answer/);
+    await expect(http.register()).rejects.toThrow(/^the peerlink server \(127\.0\.0\.1:\d+\) did not answer in time/);
   });
 });
