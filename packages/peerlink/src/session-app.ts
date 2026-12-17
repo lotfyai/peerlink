@@ -1460,7 +1460,8 @@ export class SessionApp extends PeerApp {
     if (!a || (!longOk && (a.includes("\n") || a.length > 4000))) return { handled: false };
     // "message sara: tell her the plan we discussed": an order to the agent, which must write the text itself.
     if (!u.pastes && /^(?:message|reply)\b[^:]*:\s*(?:please\s+)?(?:tell|ask|remind|let)\s+(?:her|him|them)\b/i.test(a)) return { handled: false };
-    // Never in a session without a screen (claude -p): nobody typed it; the model handles it.
+    // Never in a session without a screen (claude -p): nobody typed it; the model handles it. (Known a moment after the start.)
+    await this.processKnown;
     if (this.printMode) return { handled: false };
     // Never inside a running turn: a peer's message may be in it, and this prompt must not end its guard.
     // A pasted message says so (it must not go to the model, which would have to copy all of it).

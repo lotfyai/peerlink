@@ -815,6 +815,17 @@ describe("channel mode: a message that comes while the waiting ones go in", () =
   });
 });
 
+it("a command typed before the start knows if this session has a screen: it waits for that, and without a screen nothing runs", async () => {
+  const a = appFor((await project("one")).id);
+  let known!: () => void;
+  a.processKnown = new Promise<void>((r) => (known = r));
+  const asked = a.onHookSignal({ event: "RunCommand", args: "peerlink status", prefixed: true });
+  await new Promise((r) => setTimeout(r, 50));
+  known();
+  a.printMode = true; // as start() does it: in the same step
+  expect(await asked).toMatchObject({ handled: false });
+});
+
 describe("hooks that the organization turned off", () => {
   it("are found in the folder of managed settings too", async () => {
     const file = path.join(home, "managed-settings.json");

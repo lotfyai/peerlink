@@ -21,7 +21,7 @@ Messages are end-to-end encrypted and **pushed** into the running session over o
 
 ## Quick start (under 2 minutes)
 
-You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands work), Node.js 20 or newer and a coding agent: Claude Code 2.1.129 or newer (signed in with a claude.ai account or a Console API key), Codex 0.150+, OpenCode 2.5.1+, or Gemini CLI 0.73+.
+You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands work), Node.js 20 or newer and a coding agent: Claude Code 2.1.129 or newer (Windows: 2.1.139) (signed in with a claude.ai account or a Console API key), Codex 0.150+, OpenCode 2.5.1+, or Gemini CLI 0.73+.
 
 1. Set up (once):
 
@@ -244,7 +244,7 @@ peerlink gemini
 
 Setup installs peerlink as a Gemini CLI extension (hooks, the MCP server and a short `GEMINI.md`) and turns it off for normal sessions (`gemini extensions disable peerlink`). For now, Gemini CLI loads peerlink only through the `peerlink` command: `peerlink gemini` turns it on for that run only (`gemini --extensions peerlink,...`; your other extensions that are on in that folder stay on). A plain `gemini` session does not load peerlink: no helper, and no peerlink hooks on its tool calls. Gemini CLI has no way to add a message to an idle session, so a message waits for your next prompt, or for the next tool call of a running turn. Gemini CLI hooks cannot ask you a question: in a turn that handles a peer message, peerlink blocks outbound commands, web search and other MCP tools, and the model asks you first. A waiting message that comes in with your own prompt guards that turn too: if Gemini could not do your request, type it again. Gemini CLI asks before each peerlink tool: choose its "always allow" answer for the peerlink server if you do not want that question.
 
-**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.9 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal), and a less strict approval level is set only in a terminal (`peerlink level <level>`).
+**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.10 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal), and a less strict approval level is set only in a terminal (`peerlink level <level>`).
 
 ### Event URLs (webhooks)
 
@@ -462,7 +462,7 @@ Setup adds this by itself (`--no-anywhere` leaves it out). A session where peerl
 
 By default peerlink uses a Claude Code **plugin monitor**: when a message arrives, the monitor prints one short line ("peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"") and that line wakes the session. The line carries the message text, cleaned and cut at 200 characters; a longer text, or a message with files, ends with "…" and the session reads it with the `read_held` tool. Either way the text is untrusted data, under the same guard and approval levels. No development flag and no warning dialog are needed.
 
-Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.3.0-rc.9 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
+Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.3.0-rc.10 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
 
 ### MCP protocol version (advanced mode only)
 

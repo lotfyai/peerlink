@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0-rc.10
+
 Security (from an independent review)
 
 - **A yes is a yes.** Only a short, clear yes to a question that you saw confirms it; before, any next prompt did. `peerlink yes` always answers peerlink's own question, and one that the agent did not show you is shown first.
@@ -19,6 +21,7 @@ Other changes
 - A message that names a file as `@path` cannot make an older Claude Code read that file.
 - In the terminal, `peerlink message` asks for the person (a number) and then for the text. A text typed there can have every sign; on the command line, a shell takes `i'm` as an open quote and waits.
 - Claude Code with the channel flag: a message that arrives while waiting messages go in is shown at once. Before, it could wait for the next event.
+- A session without a screen (`claude -p`) runs no typed command in the first moments after its start either.
 
 ## 0.3.0-rc.9
 
