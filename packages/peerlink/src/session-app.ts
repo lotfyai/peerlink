@@ -997,7 +997,11 @@ export class SessionApp extends PeerApp {
     const shown = await this.sendLine(this.monitorLine(id, meta, hasText && !ready ? "…" : content));
     // The whole message is on the screen: it no longer waits for read_held (no second announcement).
     if (shown && withText && SessionApp.wholeInLine(meta, content)) {
-      await updateState((s) => moveToShown(s, (h) => h.id === id, "line"));
+      await updateState((s) => {
+        moveToShown(s, (h) => h.id === id, "line");
+        // Its turn started already (a fast hook): it was read, so no copy waits for the next start.
+        if (!this.pendingStart.has(id)) s.shown = s.shown?.filter((h) => h.id !== id);
+      });
     }
     if (shown || (await this.agentKind) !== "codex") return;
     if (tries >= 3) {

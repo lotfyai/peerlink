@@ -38,7 +38,7 @@ describe("MCP server contract", () => {
     initIdentity(h, relay.url, "cap");
     const p = await peer(h, "cap");
     const caps = p.client.getServerCapabilities()!;
-    expect(caps.experimental).toEqual({ "claude/channel": {} });
+    expect(caps.experimental).toEqual({ "claude/channel": {}, "codex/tool-catalog-cache": { cacheable: false } });
     expect(caps.tools).toBeDefined();
     expect(JSON.stringify(caps)).not.toContain("claude/channel/permission");
     const instr = p.client.getInstructions() ?? "";
@@ -82,7 +82,7 @@ describe("MCP server contract", () => {
     child.kill();
     expect(answer.result.protocolVersion).not.toBe("2026-07-28");
     expect(answer.result.protocolVersion).toBe("2025-11-25");
-    expect(answer.result.capabilities.experimental).toEqual({ "claude/channel": {} });
+    expect(answer.result.capabilities.experimental).toEqual({ "claude/channel": {}, "codex/tool-catalog-cache": { cacheable: false } });
   });
 
   it("drops meta keys that Claude Code would drop silently", () => {
