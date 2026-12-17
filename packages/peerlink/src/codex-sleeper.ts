@@ -6,7 +6,8 @@
 //
 // The first typed peerlink command wakes it: the prompt hook signals the loop, and the loop becomes the real helper
 // (exec: the same process and the same pipe to Codex). Access belongs to one conversation: a new one always starts asleep.
-// Only a conversation that the person shared before and opens again (codex resume) wakes by itself, at its first hook.
+// Only a conversation that the person shared before and opens again (codex resume) wakes by itself: at the start when the
+// command line names it, else at its first hook.
 //
 // Files in <home>/run (pid = the process that Codex started, the same before and after waking):
 //   z-<pid>       it sleeps: the Codex process, the folder (Windows: and the pipe that wakes it)
@@ -99,6 +100,21 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
     IFS= read -r tools < "$h/codex-tools.json" || [ -n "$tools" ] || tools='[]'
     z=$h/run/z-$$
     init= l= busy= wake=
+    # "codex resume <conversation>", and the person shared that conversation before: its helper is awake from the start.
+    # (Codex runs no hook before the first prompt, and nobody could reach the session until then.)
+    args=
+    for x in "$h"/codex-shared/*; do
+      [ -e "$x" ] || break
+      id=\${x##*/}
+      [ -n "$args" ] || args=$(ps -ww -o args= -p "$PPID" 2>/dev/null)
+      case " $args " in *" resume $id "* | *" resume "*" $id "*)
+        [ ! -e "$h/run/t-$id" ] && "$node" "$app/dist/cli.js" codex-wake --trusted </dev/null >/dev/null 2>&1 || break
+        echo "$id" > "$h/run/w-$$"
+        echo $$ > "$h/run/t-$id"
+        : > "$h/run/i-$$"
+        exec "$node" "$app/dist/cli.js" serve ;;
+      esac
+    done
     # It wakes: what Codex said already goes on in a file, and this process becomes the helper.
     go() {
       rm -f "$z"

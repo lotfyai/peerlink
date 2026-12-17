@@ -530,7 +530,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   // The Tab key in the terminal: quiet, and never a reason for setup to fail.
   const tab = await installCompletions().catch(() => null);
   // 7. The last screen. No start command: the agents start as usual; the first peerlink command in a
-  // project turns peerlink on there.
+  // project turns peerlink on there (Codex: in that session).
   const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : (opts.agents[0] ?? "claude-code");
   const cmd = found ? "peerlink" : process.platform === "win32" ? now : launcher;
   const where = opts.agents.filter((a) => a === "claude-code" || a === "codex").map((a) => AGENT_NAMES[a]).join(" or ");
@@ -540,7 +540,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
     ? { command: first === "codex" ? "codex" : "claude", sentence: add }
     : { command: `${cmd} ${AGENT_WORD[first]}`, sentence: "Then type: /peerlink invite to connect with a person, or /peerlink accept <link> if you got an invite link." };
   const line = where
-    ? `Ready. ${add} The first time in a project, peerlink turns itself on there.`
+    ? `Ready. ${add}${opts.agents.includes("claude-code") ? " The first time in a project, peerlink turns itself on there." : ""}${opts.agents.includes("codex") ? ' Codex asks one time to review the hooks, at its next start: choose "Trust all and continue".' : ""}`
     : `Ready. Start ${AGENT_NAMES[first]} with: ${next.command} (a plain ${AGENT_WORD[first]} session has no peerlink)`;
   const nameIsLogin = identity.displayName === loginName() && !opts.name;
   return { ok: true, line, next, agents, start: cmd, code: identity.code, name: identity.displayName, nameIsLogin: created && nameIsLogin, notes, ...(warnings.length ? { warnings } : {}), ...(anywhere ? { anywhere } : {}), ...(tab ? { tab } : {}) };

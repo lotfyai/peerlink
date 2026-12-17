@@ -8,6 +8,7 @@ import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgent, type AgentKind } from "./adapters.ts";
 import { ResumedTransport, callsFromOtherWindow } from "./codex-resume.ts";
 import { codexOwnWindow, takeWake, wakeCodex } from "./codex-sleeper.ts";
+import { hooksTrusted } from "./codex-user.ts";
 import { SessionApp } from "./session-app.ts";
 import { WOKEN_RULES, createServer, pushChannel, VERSION } from "./server.ts";
 import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
@@ -343,8 +344,8 @@ async function main(): Promise<void> {
     case "status-line":
       return statusLine();
     case "codex-wake":
-      // The SessionStart hook of a Codex conversation that the person shared before (the shim in codex-sleeper.ts).
-      process.exitCode = (await wakeCodex(rest[0] ?? "", process.cwd())) ? 0 : 1;
+      // A Codex conversation that the person shared before is open again (the shim in codex-sleeper.ts).
+      process.exitCode = (await hooksTrusted()) && (rest[0] === "--trusted" || (await wakeCodex(rest[0] ?? "", process.cwd()))) ? 0 : 1;
       return;
     case "backup":
       return cmdBackup(rest);

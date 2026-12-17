@@ -17,6 +17,10 @@ let relay: LocalRelay;
 let home = "";
 let app = "";
 let code = "";
+let cx = "";
+/** What Codex writes when the person chooses "Trust all and continue". */
+const trust = () =>
+  fs.writeFile(path.join(cx, "config.toml"), ["session_start", "pre_tool_use", "stop", "session_end"].map((e) => `[hooks.state."${path.join(cx, "hooks.json")}:${e}:0:0"]\ntrusted_hash = "sha256:1"\n`).join(""));
 const open: Codex[] = [];
 const wait = async (what: string, ok: () => boolean | Promise<boolean>, ms = 8000): Promise<void> => {
   for (const end = Date.now() + ms; !(await ok()); await new Promise((r) => setTimeout(r, 25))) if (Date.now() > end) throw new Error(`not in time: ${what}`);
@@ -119,6 +123,15 @@ beforeAll(async () => {
   }
   await fs.writeFile(path.join(home, "current.env"), `node=${process.execPath}\napp=${app}\n`);
   await fs.writeFile(path.join(home, "codex-tools.json"), JSON.stringify(CODEX_TOOLS));
+  // Codex's own folder, where the person trusts peerlink's hooks.
+  cx = path.join(home, "codex-home");
+  await fs.mkdir(cx, { recursive: true });
+  process.env.CODEX_HOME = cx;
+  process.env.PEERLINK_HOME = home;
+  await fs.writeFile(path.join(cx, "hooks.json"), JSON.stringify({ hooks: userHooks() }));
+  if (before === undefined) delete process.env.PEERLINK_HOME;
+  else process.env.PEERLINK_HOME = before;
+  await trust();
   await fs.writeFile(path.join(home, "codex"), `#!/bin/sh\necho "$@" >> "${path.join(home, "queue.log")}"\n`, { mode: 0o755 });
 }, 60_000);
 afterEach(async () => {
@@ -176,13 +189,7 @@ it("the real prompt filter: a typed command wakes the helper and gets its answer
   const filter = path.join(home, "bin", "peerlink-filter");
   await fs.copyFile(path.join(root, "plugin-anywhere", "hooks", "filter.sh"), filter);
   await fs.writeFile(path.join(home, "anywhere.env"), `PEERLINK_NODE='${process.execPath}'\nPEERLINK_APP='${app}'\n`);
-  const cx = path.join(home, "codex-home");
-  await fs.mkdir(cx, { recursive: true });
-  const before = { CODEX_HOME: process.env.CODEX_HOME, PEERLINK_HOME: process.env.PEERLINK_HOME };
-  Object.assign(process.env, { CODEX_HOME: cx, PEERLINK_HOME: home });
-  const hooks = userHooks();
-  for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
-  await fs.writeFile(path.join(cx, "hooks.json"), JSON.stringify({ hooks }));
+  await fs.rm(path.join(cx, "config.toml"));
   await fs.writeFile(path.join(home, "anywhere.json"), JSON.stringify({ v: 1, codex: { path: path.join(cx, "hooks.json"), command: "x", created: false, backup: null, hash: "" }, codexServer: { path: path.join(cx, "config.toml"), created: true } }));
   const c = new Codex("01a2837a-2bfe-7ea3-8526-000000000001", await folder("real"));
   await c.hello();
@@ -199,7 +206,7 @@ it("the real prompt filter: a typed command wakes the helper and gets its answer
   // Not trusted: the command works, the helper sleeps, and the answer says the step.
   expect(type("peerlink status")?.stopReason).toMatch(/To get messages in this window:\n1\. Type: \/quit\n2\. Run: codex resume 01a2837a/);
   expect(await names(/^[ht]-/)).toEqual([]);
-  await fs.writeFile(path.join(cx, "config.toml"), ["session_start", "pre_tool_use", "stop", "session_end"].map((e) => `[hooks.state."${path.join(cx, "hooks.json")}:${e}:0:0"]\ntrusted_hash = "sha256:1"\n`).join(""));
+  await trust();
   // A normal prompt goes to the model, and nothing starts.
   expect(type("what does peerlink do?")).toBeNull();
   expect(await names(/^[ht]-/)).toEqual([]);
@@ -259,6 +266,25 @@ it("a new conversation sleeps, also in a folder that was shared; one that was sh
   expect((await start(again, "resume"))?.hookSpecificOutput.additionalContext).toMatch(/^peerlink is on/);
   expect(JSON.parse(await fs.readFile(run(`h-${again.p.pid}.json`), "utf8"))).toMatchObject({ thread: "th-old", own: true });
 }, 60_000);
+
+it("codex resume <a shared conversation>: awake before the first prompt; another conversation on the command line is not", async () => {
+  const dir = await folder("resume");
+  await fs.mkdir(path.join(home, "codex-shared"), { recursive: true });
+  await fs.writeFile(path.join(home, "codex-shared", "th-resume"), "");
+  // A stand-in for the Codex process: its command line names the conversation, and it starts the server.
+  const codex = path.join(home, "stand-in");
+  await fs.writeFile(codex, `#!/bin/sh\n"${path.join(home, "bin", "peerlink-hook")}" --user --serve\nexit 0\n`, { mode: 0o755 });
+  const start = (id: string) => spawn(codex, ["--no-daemon", "resume", id], { cwd: dir, env: { ...process.env, PEERLINK_AGENT: "codex", PEERLINK_DELIVERY: "", PEERLINK_CODEX_BIN: path.join(home, "codex") } });
+  const a = start("th-resume-2");
+  await wait("it sleeps", async () => (await names(/^z-\d+$/)).length === 1);
+  a.stdin.end();
+  await new Promise((r) => a.once("exit", r));
+  const b = start("th-resume");
+  await wait("awake", async () => (await names(/^h-\d+\.json$/)).length === 1);
+  expect(JSON.parse(await fs.readFile(run((await names(/^h-\d+\.json$/))[0]!), "utf8"))).toMatchObject({ thread: "th-resume", own: true });
+  b.stdin.end();
+  await new Promise((r) => b.once("exit", r));
+}, 40_000);
 
 it("a signal without a typed command wakes nothing", async () => {
   const c = new Codex("th-kill", await folder("kill"));

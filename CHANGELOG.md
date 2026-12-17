@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Codex: no second start**
+
+- Your first `peerlink ...` command in a Codex session turns peerlink on in that window in about a second. Before, you had to quit Codex and open it again in each folder.
+- Setup adds peerlink to your own Codex settings, where it sleeps in every session: no connection, no keys, and nobody can reach the session until you type a peerlink command in it. After the update, Codex asks one time to review the hooks: choose "Trust all and continue". It does not ask again for each folder.
+- Setup takes out what older versions wrote in your projects (`.codex/config.toml`, `.codex/hooks.json`).
+- Two Codex windows in one folder are two sessions (`name`, `name-2`), as in Claude Code.
+
 ## 0.3.0-rc.13
 
 **A share belongs to one conversation**

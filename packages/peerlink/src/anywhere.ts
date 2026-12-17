@@ -19,7 +19,7 @@ import path from "node:path";
 import { INVITE_BASE } from "./app.ts";
 import { unwrapPastes } from "./paste.ts";
 import { ensureHome, peerlinkHome, withLock, writeFileAtomic, oneSpelling, renameOver } from "./fsutil.ts";
-import { wakeCodex, writeToolsFile } from "./codex-sleeper.ts";
+import { sharedDir, toolsFile, wakeCodex, writeToolsFile } from "./codex-sleeper.ts";
 import { hooksTrusted, userHooks, withServer, withoutServer } from "./codex-user.ts";
 import { installCodexSkills, removeCodexSkills, syncCodexSkills } from "./codex-skills.ts";
 import { codexState } from "./codex-state.ts";
@@ -1185,6 +1185,11 @@ export async function removeAnywhere(only?: string[]): Promise<string[]> {
     codexLine = `Codex: peerlink could not remove its hook from ${path.join(codexHome(), "hooks.json")} (${firstLine(e)}).`;
   }
   if (codexLine) lines.push(codexLine);
+  // A Codex session that is open now keeps its sleeping loop, which needs nothing more.
+  if (codex && !codexLine) {
+    await fs.rm(toolsFile(), { force: true }).catch(() => {});
+    await fs.rm(sharedDir(), { recursive: true, force: true }).catch(() => {});
+  }
   if (codex && rec?.codex) {
     await fs.rm(path.dirname(codexSkill()), { recursive: true, force: true }).catch(() => {});
     await removeCodexSkills().catch(() => {});

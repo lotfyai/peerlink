@@ -286,7 +286,7 @@ exit 1
 });
 
 describe("setup for Codex", () => {
-  it("writes nothing global for Codex: the profile of peerlink 0.2.x goes, and peerlink codex explains the new way", async () => {
+  it("Codex: only peerlink's own entries in the user's settings; the profile of peerlink 0.2.x goes, and peerlink codex explains the new way", async () => {
     const bin = path.join(tmp, "fakecodex");
     await fs.writeFile(bin, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "codex-cli 0.178.0"; exit 0; }\nexit 1\n`, { mode: 0o755 });
     const codexHome = path.join(tmp, "cx1", "codex-home");
@@ -296,10 +296,9 @@ describe("setup for Codex", () => {
     const prof = path.join(codexHome, "peerlink.config.toml");
     await fs.writeFile(prof, `${CODEX_PROFILE_HEADER} Only sessions started with "peerlink codex" load it.\n[mcp_servers.peerlink]\n`);
     const r = await cli(["setup", "--agent", "codex", "--relay", relay.url, "--name", "Cody"], env);
-    expect(r.out).toBe("Ready. In any Codex session, type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link. The first time in a project, peerlink turns itself on there.\n");
+    expect(r.out).toBe("Ready. In any Codex session, type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link. Codex asks one time to review the hooks, at its next start: choose \"Trust all and continue\".\n");
     expect(existsSync(prof)).toBe(false);
-    // Only peerlink's prompt filter (Codex's own hooks.json), added in setup's main step.
-    expect((await fs.readdir(codexHome)).sort()).toEqual(["hooks.json", "skills"]);
+    expect((await fs.readdir(codexHome)).sort()).toEqual(["config.toml", "hooks.json", "skills"]);
     // The shim (a path that never changes) can start the helper for a project that names it.
     const shim = path.join(env.PEERLINK_HOME, "bin", "peerlink-hook");
     const app = path.join(env.PEERLINK_HOME, "app", VERSION);
@@ -315,7 +314,7 @@ describe("setup for Codex", () => {
     });
     expect(said.code).toBe(0);
     expect(said.out).toContain("Start codex as usual. In a session, type: peerlink invite or");
-    expect((await cli(["doctor"], env)).out).not.toContain("Codex trusts");
+    expect((await cli(["doctor"], env)).out).toMatch(/Codex trusts peerlink's hooks: Start Codex\. When it says "Hooks need review"/);
     // A file of the user's own at that path is never removed.
     await fs.writeFile(prof, "# mine\n");
     await cli(["setup", "--agent", "codex", "--relay", relay.url, "--name", "Cody"], env);
