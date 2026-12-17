@@ -369,6 +369,8 @@ export const CODEX_TUI_TABLE = '[tui]\nstatus_line_provider = { server = "peerli
 export const SAFE_TOOLS = [
   "command", "my_code", "list_contacts", "find_contact", "rename_contact", "list_sessions", "create_invite", "accept_invite", "send_message",
   "reply", "confirm_send", "get_status", "message_status", "list_hooks", "list_requests", "read_held", "doctor", "check_github",
+  // The task-watch subagent's only tool (it reads a sent task's state; a background subagent cannot ask).
+  "wait_task",
 ];
 export const allowRules = (prefix = "mcp__plugin_peerlink_peerlink__") => SAFE_TOOLS.map((t) => `${prefix}${t}`);
 

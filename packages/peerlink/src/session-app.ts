@@ -280,6 +280,17 @@ export class SessionApp extends PeerApp {
   /** A task from a contact whose tasks are on: Claude Code runs it in a peer-task subagent; else like a message. */
   protected override async onTaskArrived(env: Envelope, out: Out): Promise<void> {
     if (await this.startPeerTask(env, out)) return;
+    // Claude Code with peerlink's monitor runs a task only in a peer-task subagent. When it cannot (a 7th
+    // task from that person in an hour, or the session's hooks have not started yet), the task arrives as
+    // a normal message: a task line would start a subagent that has no task.
+    if ((await this.agentKind) === "claude-code" && !this.channelOn) {
+      const name = out.meta.from_name ?? env.from;
+      const meta = { ...out.meta };
+      delete meta.task;
+      const why = this.board.overHourly(env.from) ? `${name} sent more than 6 tasks in an hour, so this one came as a message.` : `This session could not run ${name}'s task in the background yet, so it came as a message.`;
+      await this.deliverToClaude(env, { ...out, content: `${why}\n${out.content}`, meta });
+      return;
+    }
     await this.deliverToClaude(env, out);
   }
 

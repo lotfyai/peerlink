@@ -179,6 +179,32 @@ describe("the sender in Claude Code: the task goes out on the fast path, and the
   }, 90_000);
 });
 
+describe("Claude Code cannot run a task in the background yet: it arrives as a normal message", () => {
+  it("no SessionStart yet (no process id for the task markers): a message with one line saying why, never a task line", async () => {
+    const ali = await person("tn-ali", "Ali", "claude-code");
+    const sara = await person("tn-sara", "Sara", "claude-code", { PEERLINK_DELIVERY: "monitor" });
+    const inv = await cmd(ali.p, "invite sara");
+    await cmd(sara.p, `accept ${String(inv.data.link)}`);
+    await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
+    await sara.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    await cmd(sara.p, "tasks on ali");
+    await sara.p.signal({ event: "Stop" });
+    await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    let r = await cmd(ali.p, "task sara: check the logs");
+    if (r.data.status === "needs_confirmation") {
+      await new Promise((res) => setTimeout(res, 5));
+      await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+      r = await cmd(ali.p, "yes");
+    }
+    // A hook reached the helper (so it may read messages), but no SessionStart: no process id for task markers.
+    await sara.p.signal({ event: "Stop" });
+    const read = await until(() => sara.p.call("read_held", {}), (x) => String(x.text).includes("check the logs"));
+    expect(read.text).toContain("This session could not run Ali's task in the background yet, so it came as a message.");
+    expect(read.text).not.toContain("This is your task");
+    expect(readdirSync(path.join(sara.home, "run")).filter((f) => f.startsWith("task-"))).toEqual([]);
+  }, 90_000);
+});
+
 describe("peer tasks, Codex receiver (the main thread does the task)", () => {
   it("a task line with no text; read_held gives it to the main thread with its rules (task, allowed commands)", async () => {
     const ali = await person("tc-ali", "Ali", "claude-code");
