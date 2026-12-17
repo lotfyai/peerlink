@@ -259,10 +259,22 @@ function needsPerson(what: string): boolean {
 /** The session command words that also work in the terminal (peerlink message sara: hi). */
 const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "yes", "no"]);
 
-async function level(args: string[]): Promise<void> {
+async function level(typed: string[]): Promise<void> {
+  // "level auto for sara": the form that peerlink teaches, the same as --contact sara.
+  const at = typed.findIndex((x) => /^for$/i.test(x));
+  const forName = at >= 0 ? typed.slice(at + 1).join(" ").trim() : undefined;
+  const { options } = await import("./cli-flows.ts");
+  const words = (at >= 0 ? typed.slice(0, at) : typed).map((x) => (x.startsWith("-") ? x : x.toLowerCase()));
+  // An unknown word stops here: "auto sara" must not change the level for everyone.
+  const args = options("level", words, ["--contact", "--hook"], ["--clear", "--allow-ci", "--block-ci", ...LEVELS]);
+  if (!args) return;
+  if (at >= 0 && (!forName || forName.startsWith("-") || args.includes("--contact") || args.includes("--hook")))
+    throw new Error('After "for", type one contact: peerlink level ask for sara. Nothing was changed.');
   const a = readApproval();
-  const lvl = args.find((x) => LEVELS.includes(x as Level)) as Level | undefined;
-  const contactArg = flag(args, "contact");
+  const contactArg = forName ?? flag(args, "contact");
+  const levels = args.filter((x, i) => LEVELS.includes(x as Level) && !["--contact", "--hook"].includes(args[i - 1] ?? "")) as Level[];
+  if (levels.length > 1) throw new Error("Type one level: ask, trusted or auto. Nothing was changed.");
+  const lvl = levels[0];
   const hookArg = flag(args, "hook");
   const clear = args.includes("--clear");
   const ci = args.includes("--allow-ci") ? true : args.includes("--block-ci") ? false : undefined;
@@ -280,12 +292,14 @@ async function level(args: string[]): Promise<void> {
   if (contactArg && hookArg) throw new Error("Give --contact or --hook, not both. Nothing was changed.");
   let change: (x: typeof a) => void;
   let note = "";
+  let scope = "everyone";
   if (contactArg) {
     const contacts = await loadContacts();
     const addr = parseAddress(contactArg);
     const m = addr ? contacts.filter((c) => c.code === addr.code) : contacts.filter((c) => normalizeName(c.name) === normalizeName(contactArg));
     if (m.length !== 1) throw new Error(`"${contactArg}" does not name exactly one contact.`);
     const code = m[0]!.code;
+    scope = m[0]!.name;
     change = (x) => {
       if (clear) delete x.contacts[code];
       else if (lvl) x.contacts[code] = lvl;
@@ -294,6 +308,7 @@ async function level(args: string[]): Promise<void> {
     };
   } else if (hookArg) {
     if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(hookArg)) throw new Error("--hook must be a hook name.");
+    scope = `the webhook ${hookArg}`;
     change = (x) => {
       if (clear) delete x.hooks[hookArg];
       else if (lvl) x.hooks[hookArg] = lvl;
@@ -306,7 +321,7 @@ async function level(args: string[]): Promise<void> {
   else if (lvl) change = (x) => void (x.level = lvl);
   else throw new Error("--clear needs --contact or --hook.");
   updateApproval(change);
-  process.stdout.write(`Saved.${lvl ? ` ${LEVEL_HELP[lvl]}` : ""}${note}\n`);
+  process.stdout.write(`Saved for ${scope}.${lvl ? ` ${LEVEL_HELP[lvl]}` : ""}${note}\n`);
 }
 
 async function main(): Promise<void> {

@@ -246,14 +246,14 @@ function plainStatus(say: string): string {
   return [first, PLAIN_SESSION, ...more].join("\n");
 }
 
-type RunCommand = (app: SessionApp, input: string) => Promise<Record<string, unknown>>;
+type RunCommand = (app: SessionApp, input: string, typed?: boolean) => Promise<Record<string, unknown>>;
 
 /** Run one allowed command in the terminal app; the text to show. (Exported for tests.) */
 export async function runForm(app: SessionApp, runCommand: RunCommand, form: { kind: AnywhereKind; words: string }): Promise<string> {
   // The person typed it: a new user turn (the turn guard is clean in a one-shot app).
   app.lastUserPromptAt = Date.now();
   // "peerlink add logging": the word peerlink makes it clear that this is an invite, not a coding task.
-  let r = await runCommand(app, form.kind === "invite" ? form.words.replace(/^add\b/i, "invite") : form.words);
+  let r = await runCommand(app, form.kind === "invite" ? form.words.replace(/^add\b/i, "invite") : form.words, true);
   if (r.status === "needs_confirmation") {
     // The person typed the whole command with its text, so the command is the answer to the question.
     // (A yes must come after the question: wait 2 ms so the times differ.)

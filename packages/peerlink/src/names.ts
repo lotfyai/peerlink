@@ -4,7 +4,7 @@
 const TASHKEEL = /[ً-ٰٟـ]/g;
 
 export function normalizeName(s: string): string {
-  return s
+  const n = s
     .normalize("NFKC")
     .replace(TASHKEEL, "")
     .replace(/[أإآٱ]/g, "ا")
@@ -15,8 +15,13 @@ export function normalizeName(s: string): string {
     .normalize("NFKD")
     .replace(/[̀-ͯ]/g, "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    // Invisible characters (joiners, direction marks, emoji style) are no part of a name.
+    .replace(/[\p{Cf}\uFE00-\uFE0F\u20E3]/gu, "")
+    // The vowel signs of Hindi, Thai and others stay: without them two different names are the same.
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .trim();
+  // Only emoji or signs: the text itself, or all such names would be one name.
+  return /[\p{L}\p{N}]/u.test(n) ? n : s.normalize("NFKC").trim();
 }
 
 const AR: Record<string, string> = {

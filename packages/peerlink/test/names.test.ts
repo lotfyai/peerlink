@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { matchName, nameScore, pickSession, skeleton } from "../src/names.ts";
+import { matchName, nameScore, normalizeName, pickSession, skeleton } from "../src/names.ts";
 import { stableSessionName } from "../src/session-name.ts";
 
 describe("fuzzy names", () => {
@@ -12,6 +12,15 @@ describe("fuzzy names", () => {
     expect(nameScore("ahmad", "Ahmed")).toBeGreaterThanOrEqual(0.9);
     expect(nameScore("احمد", "Ahmed")).toBeGreaterThanOrEqual(0.9);
     expect(nameScore("Sara", "Ahmed")).toBeLessThan(0.75);
+  });
+
+  it("names that differ only in their vowel signs, and emoji names, are different names", () => {
+    for (const [a, b] of [["राम", "रीम"], ["กิน", "กัน"], ["🦊", "🐻"], ["❤️", "⭐️"]] as const) {
+      expect(normalizeName(a)).not.toBe(normalizeName(b));
+      expect(nameScore(a, b)).toBeLessThan(0.75);
+      expect(nameScore(a, a)).toBe(1);
+    }
+    for (const [a, b] of [["مُحَمَّد", "محمد"], ["José", "jose"], ["Sara ❤️", "sara"], ["\u200fسارة", "سارة"], ["O’Brien", "o'brien"]] as const) expect(normalizeName(a)).toBe(normalizeName(b));
   });
 
   it("returns a single best match or asks on a tie", () => {

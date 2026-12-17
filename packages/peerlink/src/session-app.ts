@@ -1273,8 +1273,8 @@ export class SessionApp extends PeerApp {
     const freshQuestion = /^(yes|no)$/i.test(a) && this.hookQuestion !== null && (!this.lastHookRun || this.hookQuestion.at > this.lastHookRun.at);
     let args: string | null = null;
     const contact = async (words: string) => {
-      const r = (await this.findContact(words)) as { exact?: Array<{ contact_id: string }>; similar?: unknown[] };
-      return (r.exact?.length ?? 0) === 1 && !(r.similar as unknown[] | undefined)?.length;
+      const r = (await this.findContact(words)) as { exact?: unknown[] };
+      return r.exact?.length === 1;
     };
     let m: RegExpExecArray | null;
     if (/^(yes|no)$/i.test(a)) {
@@ -1286,13 +1286,13 @@ export class SessionApp extends PeerApp {
         args = `invite ${q.id.slice("add:".length)}`;
       } else args = a.toLowerCase();
     } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?$/i.test(a)) args = a;
-    else if ((m = /^reply(?:\s+([^:]{1,40}?))?\s*:\s*\S/is.exec(a)) && (await this.replyTarget(m[1] ?? ""))) args = a;
+    else if ((m = /^reply(?:\s+([^:]{1,40}?))?\s*:\s*\S/is.exec(a)) && (await this.replyTarget(m[1] ?? "", true))) args = a;
     else if ((m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && ((await contact(m[1]!.trim())) || (!m[2] && (await this.localLink(m[1]!.trim()))))) args = a;
     // "task sara: <text>", "task sara/payments: <text>": a saved contact only (tasks go to contacts).
     else if ((m = /^task\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && (await contact(m[1]!.trim()))) args = a;
-    // A pasted message or task to a name that is not exactly one contact: say so (the model would have to copy it all).
-    else if (longOk && (m = /^(?:message|task)\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:/is.exec(a)))
-      return { handled: true, say: `No contact is named exactly "${m[1]!.trim()}", so nothing was sent. To see your contacts, type: peerlink status` };
+    // A message or task to a name that is not exactly one contact: the command says why (blocked, unknown, a
+    // similar name, an own session). The model would have to copy the whole text to do the same.
+    else if (longOk && /^(?:message|task)\s+[^:/]{1,40}?(?:\/[^:]{1,40})?\s*:/is.test(a)) args = a;
     else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone, type: peerlink message <name>: <text>" };
     // "invite sara" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
     else if ((m = /^(add|invite)\s+([\p{L}\p{N}][\p{L}\p{N}_.-]{0,39})$/iu.exec(a)) && (m[1]!.toLowerCase() === "invite" || addLooksLikeName(m[2]!))) {
@@ -1341,7 +1341,7 @@ export class SessionApp extends PeerApp {
     let r: Record<string, unknown>;
     try {
       await this.ensureConnected();
-      r = await runCommand(this, args);
+      r = await runCommand(this, args, true);
     } catch (e) {
       if (!(e instanceof UserError)) this.log(`fast path: ${(e as Error).stack ?? String(e)}`);
       return { handled: true, say: (e as Error).message };
@@ -1362,8 +1362,8 @@ export class SessionApp extends PeerApp {
 
   /** Sara asked for access and waits for an answer (so "allow sara" is not a coding request). */
   private async waitingRequestFrom(words: string): Promise<boolean> {
-    const r = (await this.findContact(words)) as { exact: Array<{ contact_id: string }>; similar: unknown[] };
-    if (r.exact.length !== 1 || r.similar.length) return false;
+    const r = (await this.findContact(words)) as { exact: Array<{ contact_id: string }> };
+    if (r.exact.length !== 1) return false;
     return ((await loadState()).requests_in ?? []).some((x) => x.from === r.exact[0]!.contact_id && x.state === "pending");
   }
 

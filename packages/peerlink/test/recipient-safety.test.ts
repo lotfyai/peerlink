@@ -92,6 +92,20 @@ describe("no guessing", () => {
     expect((await me.p.call("confirm_send", { confirm_id: other.confirm_id })).isError).toBe(true);
   });
 
+  it("the person types the whole name themselves: Sara means Sara, also when there is a Sarah", async () => {
+    const typed = (args: string) => me.p.signal({ event: "RunCommand", args, prefixed: true }) as Promise<{ handled: boolean; say: string }>;
+    await me.p.signal({ event: "Stop" });
+    const first = await typed("message sara: typed to sara");
+    expect(first.handled).toBe(true);
+    if (/Send it\?/.test(first.say)) await typed("yes");
+    await sara.p.waitEvent((e) => e.content === "typed to sara");
+    await quiet(400);
+    expect(sarah.p.events.filter((e) => e.content.includes("typed to"))).toHaveLength(0);
+    // A name that only looks like one: nothing is sent, and the sentence names the contacts.
+    expect((await typed("message sarra: hi")).say).toMatch(/Nothing was done/);
+    expect((await typed("message zainab: hi")).say).toMatch(/Zainab is not a contact yet.*peerlink invite zainab/);
+  });
+
   it("send_message takes a contact ID, never free text; words that match no contact exactly send nothing", async () => {
     const free = await me.p.call("send_message", { contact_id: "Sara", user_words: "Sara", text: "hi" });
     expect(free.isError).toBe(true);

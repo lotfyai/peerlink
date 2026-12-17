@@ -116,11 +116,11 @@ function placeOf(o: OutgoingRecord): string {
 const capital = (name: string): string => (/^[a-z]+$/.test(name) ? name[0]!.toUpperCase() + name.slice(1) : name);
 
 /** Split "sara ali hello there" into the longest leading words that name exactly one contact, and the rest. */
-async function splitName(app: SessionApp, words: string[]): Promise<{ name: string; contactId: string | null; rest: string; candidates: string[] }> {
+async function splitName(app: SessionApp, words: string[], typed: boolean): Promise<{ name: string; contactId: string | null; rest: string; candidates: string[] }> {
   for (let k = Math.min(3, words.length); k >= 1; k--) {
     const name = words.slice(0, k).join(" ");
     const r = (await app.findContact(name)) as { exact: Array<{ contact: string; contact_id: string }>; similar: Array<{ contact: string }> };
-    if (r.exact.length === 1 && r.similar.length === 0) return { name, contactId: r.exact[0]!.contact_id, rest: words.slice(k).join(" "), candidates: [] };
+    if (r.exact.length === 1 && (typed || r.similar.length === 0)) return { name, contactId: r.exact[0]!.contact_id, rest: words.slice(k).join(" "), candidates: [] };
     if (k === 1 && (r.exact.length > 1 || r.similar.length > 0)) {
       return { name, contactId: null, rest: words.slice(1).join(" "), candidates: [...r.exact, ...r.similar].map((c) => c.contact) };
     }
@@ -182,7 +182,11 @@ async function contactsIn(app: SessionApp, names: string): Promise<Contact[]> {
 /** The contact did not hear about it yet (no connection): say so. */
 const later = (app: SessionApp, who: string): string => (app.noticeWaits ? `\npeerlink could not tell ${who} now. It tells ${who} when the connection is back.` : "");
 
-export async function runCommand(app: SessionApp, input: string): Promise<Record<string, unknown>> {
+/**
+ * One command. `typed`: the person typed these words, so a whole name means that contact, also when another
+ * name is similar (Sara and Sarah). Words from the agent can hold its own spelling: then peerlink asks.
+ */
+export async function runCommand(app: SessionApp, input: string, typed = false): Promise<Record<string, unknown>> {
   const args = input.trim();
   const words = args.split(/\s+/).filter(Boolean);
   if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) return { say: COMMAND_HELP };
@@ -220,7 +224,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
   // The raw rest: the text of a message or task keeps its line breaks, and a command keeps its spaces.
   // "peerlink add logging": the word peerlink makes it clear that this is an invite.
-  if (first === "peerlink" && words.length >= 2) return runCommand(app, rawRest.replace(/^add(?=\s+\S)/i, "invite"));
+  if (first === "peerlink" && words.length >= 2) return runCommand(app, rawRest.replace(/^add(?=\s+\S)/i, "invite"), typed);
   await app.freshLabel();
   if (first === "share" && /^with\s+/i.test(rest1)) rest1 = rest1.replace(/^with\s+/i, "");
   const person = first === "rename" ? /^(?:contact\s+)?(?!(?:this\s+)?session\b|this\b|to\b)(.+?)\s+to\s+(.+)$/i.exec(rest1) : null;
@@ -283,7 +287,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
     if (!m) {
       // "tell sara the build is fixed": a contact and a text, with no colon between them.
-      const s = words.length > 2 ? await splitName(app, words.slice(1)) : null;
+      const s = words.length > 2 ? await splitName(app, words.slice(1), typed) : null;
       if (s?.contactId && s.rest) return { ask: `Send "${s.rest}" to ${s.name}?`, next: `If the user says yes, call the command tool with: message ${s.name}: <that text>` };
       return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
     }
@@ -300,7 +304,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     }
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     if (!text.trim()) return { ask: `What should I send to ${c.name}?`, next: `Then call the command tool with: message ${short(c)}: <text>` };
-    return app.sendMessage(c.code, c.name, text.trim(), slashed ? slashed[2]! : null, {});
+    return app.sendMessage(c.code, typed ? c.code : c.name, text.trim(), slashed ? slashed[2]! : null, {});
   }
   if (first === "task") {
     // "task sara: run the tests", "task sara/payments: ...": like a message, with the task flag. The text
@@ -313,7 +317,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     if (link) throw new UserError(`${link.name} is your own session, and tasks go to contacts. Nothing was sent. To send it a message, type: peerlink message ${link.name}: <text>`);
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     if (!text.trim()) return { ask: `What is the task for ${c.name}?`, next: `Then call the command tool with: task ${short(c)}: <text>` };
-    return app.sendTask(c.code, c.name, text.trim(), slashed ? slashed[2]! : null, {});
+    return app.sendTask(c.code, typed ? c.code : c.name, text.trim(), slashed ? slashed[2]! : null, {});
   }
   if (first === "tasks") {
     // "tasks": the list (read-only). "tasks on sara" / "tasks off sara": may Sara send tasks here.
@@ -342,7 +346,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     // "reply sara: thanks" (the newest message from Sara), "reply: thanks" (the newest message).
     const m = /^([^:\n]*?)\s*:\s*([\s\S]*)$/.exec(rawRest);
     if (!m || !m[2]!.trim()) return { ask: `What should I reply${m?.[1] ? ` to ${m[1]}` : ""}?`, next: "Then call the command tool with: reply <name>: <text>" };
-    return app.replyByName(m[1]!, m[2]!.trim());
+    return app.replyByName(m[1]!, m[2]!.trim(), typed);
   }
   if (first === "status" && words.length === 1) return statusReport(app);
   if (first === "doctor" && words.length === 1) {
@@ -401,7 +405,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   if (first === "ask" && words.length >= 2) {
     // "ask sara about the tests" is a question for Sara, not a request for access to her session.
     if (!/\s+for\s+access$/i.test(args) && words.length > 2) {
-      const n = await splitName(app, words.slice(1));
+      const n = await splitName(app, words.slice(1), typed);
       // Not one contact: the sentence that says why (with the name only, not the whole question).
       if (!n.contactId) await oneContact(app, n.name);
       if (n.contactId && n.rest) return { say: `Nothing was sent. To ask ${capital(n.name)} something, type: peerlink message ${n.name.toLowerCase()}: <text>\nTo ask for access to one of their sessions, type: peerlink ask ${n.name.toLowerCase()} for access` };
@@ -450,10 +454,10 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const c = await oneContact(app, slash[1]!);
     const text = words.slice(1).join(" ");
     if (!text) return { ask: `What should I send to ${c.name} · ${slash[2]}?`, next: `Then call the command tool with: ${words[0]} <message>` };
-    return app.sendMessage(c.code, c.name, text, slash[2]!, {});
+    return app.sendMessage(c.code, typed ? c.code : c.name, text, slash[2]!, {});
   }
 
-  const { name, contactId, rest, candidates } = await splitName(app, words);
+  const { name, contactId, rest, candidates } = await splitName(app, words, typed);
   if (candidates.length) {
     return {
       say: `"${name}" could mean more than one contact: ${candidates.join(", ")}. Nothing was sent. Type the full name, for example: message ${candidates[0]!.replace(/ \(.*$/, "").toLowerCase()}: ${rest || "<text>"}`,

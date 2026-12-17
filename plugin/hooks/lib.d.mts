@@ -21,3 +21,5 @@ export function findHelpers(sessionId?: string): Array<{ pid: number; sock: stri
 export function processInfo(pid: number): { ppid: number; args: string };
 /** Did the user stop the last turn (Esc)? Read from the agent's own record of the session (its transcript file). */
 export function lastTurnStopped(file: unknown): boolean;
+/** Send one JSON line to the helper; its answer, null (no helper, or it ended), or `onTimeout` after waitMs. */
+export function request(helper: { sock?: string } | null, msg: unknown, waitMs?: number, onTimeout?: unknown): Promise<unknown>;

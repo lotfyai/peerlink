@@ -74,7 +74,7 @@ describe("the peerlink form in a session where peerlink is on", () => {
     const out = await hook("UserPromptSubmit", { prompt: `message nobody: \n\n<pasted_content id="8590">\n${paste}\n</pasted_content id="8590">\n` });
     expect(JSON.parse(out)).toEqual({
       decision: "block",
-      reason: 'No contact is named exactly "nobody", so nothing was sent. To see your contacts, type: peerlink status',
+      reason: "Nobody is not a contact yet. To invite Nobody, type: peerlink invite nobody",
       hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true },
     });
     expect((await fs.readdir(path.join(home, "run"))).filter((f) => f.startsWith("in-"))).toEqual([]);

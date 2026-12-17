@@ -137,3 +137,20 @@ describe("an invite link that names a server on this computer", () => {
     expect(JSON.stringify(r.content)).toContain("names a peerlink server on your own computer");
   }, 60_000);
 });
+
+describe("the level command in a terminal", () => {
+  it("for <name> and --contact=<name> change one contact; a word it does not know changes nothing", () => {
+    const general = () => (JSON.parse(readFileSync(path.join(sara.home, "approval.json"), "utf8")) as { level: string }).level;
+    level(sara.home, "ask");
+    expect(level(sara.home, "auto", "for", "ali")).toMatch(/^Saved for Ali\./);
+    expect(approval(sara.home).contacts[ali.code]).toBe("auto");
+    expect(general()).toBe("ask");
+    level(sara.home, "trusted", "--contact=Ali");
+    expect(approval(sara.home).contacts[ali.code]).toBe("trusted");
+    for (const bad of [["auto", "ali"], ["auto", "--contact"], ["auto", "for"], ["auto", "ask"], ["auto", "--contakt", "ali"], ["auto", "for", "nobody"]]) expect(() => level(sara.home, ...bad)).toThrow();
+    expect(general()).toBe("ask");
+    expect(level(sara.home, "trusted")).toMatch(/^Saved for everyone\./);
+    level(sara.home, "ask");
+    level(sara.home, "--clear", "--contact", "Ali");
+  });
+});

@@ -171,7 +171,7 @@ describe("big messages through the fast path", () => {
 
   it("a pasted message never goes to the model: an unknown name or a running turn gets a plain answer", async () => {
     const r = await fast(ali, `message nobody: ${wrap(lines(5))}`);
-    expect(r).toEqual({ handled: true, say: 'No contact is named exactly "nobody", so nothing was sent. To see your contacts, type: peerlink status' });
+    expect(r).toEqual({ handled: true, say: "Nobody is not a contact yet. To invite Nobody, type: peerlink invite nobody" });
     await ali.signal({ event: "UserPromptSubmit", user_typed: true }); // a turn runs
     const busy = (await ali.signal({ event: "RunCommand", args: `message sara/payments: ${wrap(lines(5))}` })) as { handled: boolean; say?: string };
     expect(busy).toEqual({ handled: true, say: "A turn is running, so nothing was sent. When it ends, press Enter again (your text is still in the input box)." });

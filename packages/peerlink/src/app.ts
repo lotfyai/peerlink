@@ -3575,7 +3575,7 @@ export class PeerApp {
    * The newest message this session got from `words` (a contact or a linked session of mine), or from
    * anyone when `words` is empty: the one "reply <name>: <text>" answers. Null: nothing to answer.
    */
-  async replyTarget(words: string): Promise<string | null> {
+  async replyTarget(words: string, typed = false): Promise<string | null> {
     const inbox = Object.entries((await loadState()).sessions[this.session]?.inbox ?? {});
     let from: ((e: { from: string; from_session: string | null }) => boolean) | null = () => true;
     const w = words.trim();
@@ -3583,7 +3583,7 @@ export class PeerApp {
       const link = await this.localLink(w);
       const r = (await this.findContact(w)) as { exact: Array<{ contact_id: string }>; similar: unknown[] };
       const exact = r.exact.filter((x) => !x.contact_id.startsWith("local:"));
-      const code = exact.length === 1 && !r.similar.length ? exact[0]!.contact_id : null;
+      const code = exact.length === 1 && (typed || !r.similar.length) ? exact[0]!.contact_id : null;
       // A contact and a session of mine with one name: the newest message from either.
       from = link || code ? (e) => e.from === code || (link !== null && e.from === this.identity.code && (e.from_session ?? "").split("~")[0] === link.to) : null;
     }
@@ -3594,8 +3594,8 @@ export class PeerApp {
   }
 
   /** "reply <name>: <text>": answer the newest message from that person (it goes back to the session it came from). */
-  async replyByName(words: string, text: string): Promise<Record<string, unknown>> {
-    const id = await this.replyTarget(words);
+  async replyByName(words: string, text: string, typed = false): Promise<Record<string, unknown>> {
+    const id = await this.replyTarget(words, typed);
     if (!id) {
       const w = words.trim();
       throw new UserError(

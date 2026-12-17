@@ -30,7 +30,7 @@ const OPTION_EXAMPLE: Record<string, string> = {
  * The options of a command in one form ("--name=x" becomes "--name x"). An unknown option or a missing value
  * stops the command before it does anything: one line, and null.
  */
-function options(command: string, args: string[], valued: string[], switches: string[]): string[] | null {
+export function options(command: string, args: string[], valued: string[], switches: string[]): string[] | null {
   const out: string[] = [];
   const bad = (why: string): null => {
     process.stdout.write(`${why} Nothing was changed. To see all options, run: npx -y peerlink-cli help\n`);
@@ -355,7 +355,7 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
     let text: string;
     if (kind === "do") {
       // A session command typed in the terminal: the same words, the same checks.
-      let r = await runCommand(app, name ? `peerlink ${name}` : "help");
+      let r = await runCommand(app, name ? `peerlink ${name}` : "help", true);
       if (r.status === "needs_confirmation" && interactive()) {
         // The question itself comes once, as the terminal prompt below.
         process.stdout.write(`${String(r.say ?? "").replace(/\n*(Send it\?|Change it\?) \(yes or no\)\s*$/, "")}\n`);
