@@ -9,6 +9,10 @@
 - Setup takes out what older versions wrote in your projects (`.codex/config.toml`, `.codex/hooks.json`).
 - Two Codex windows in one folder are two sessions (`name`, `name-2`), as in Claude Code.
 
+**Fixed**
+
+- A window that closed while peerlink was still starting left a peerlink process behind.
+
 ## 0.3.0-rc.13
 
 **A share belongs to one conversation**

@@ -286,6 +286,17 @@ it("codex resume <a shared conversation>: awake before the first prompt; another
   await new Promise((r) => b.once("exit", r));
 }, 40_000);
 
+it("a window that closes while its helper starts leaves no process", async () => {
+  const c = new Codex("th-quick", await folder("quick"));
+  await c.hello();
+  await wait("its file", async () => (await names(/^z-\d+$/)).length === 1);
+  await fs.writeFile(run(`w-${c.p.pid}`), "th-quick\n");
+  const gone = new Promise((r) => c.p.once("exit", r));
+  process.kill(c.p.pid!, "SIGUSR1");
+  c.p.stdin!.end();
+  await Promise.race([gone, new Promise((_, no) => setTimeout(() => no(new Error("it still runs")), 10_000))]);
+}, 20_000);
+
 it("a signal without a typed command wakes nothing", async () => {
   const c = new Codex("th-kill", await folder("kill"));
   await c.hello();

@@ -142,6 +142,8 @@ async function serve(): Promise<void> {
   process.stdin.on("close", () => void shutdown("stdin closed"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
   process.on("SIGINT", () => void shutdown("SIGINT"));
+  // The agent closed it while this helper was still starting: the two events above are over.
+  if (process.stdin.readableEnded || process.stdin.destroyed) void shutdown("stdin closed");
 }
 
 async function init(args: string[]): Promise<void> {
