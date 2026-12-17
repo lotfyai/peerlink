@@ -86,7 +86,7 @@ describe("a file from the chat", () => {
     const s = await shop.call("command", { args: "save me.png as public/me.png" });
     expect(s.isError, s.text).toBeFalsy();
     expect((await fs.readFile(path.join(dir, "public", "me.png"))).equals(PNG)).toBe(true);
-    expect((await shop.call("reply", { msg_id: q.msg_id, text: "Saved." })).data.say).toBe("Answered Claude chat.");
+    expect((await shop.call("reply", { msg_id: q.msg_id, text: "Saved." })).data.say).toBe("✓ Answered Claude chat");
     await ends();
     expect(await claude.tool("get_answer", { message_id: l.id })).toMatchObject({ state: "answered", answer: "Saved." });
     expect((await fetch(l.link)).status).toBe(410);
@@ -149,7 +149,7 @@ describe("a file from the chat", () => {
   }, 40_000);
 
   it("files off in this session: refused", async () => {
-    expect(await typed("files off")).toContain("turned off in this session");
+    expect(await typed("files off")).toContain("This session takes no files, from nobody");
     const l = await link("x");
     await curl(`${l.link}/a.png`, PNG);
     expect((await question()).content).toContain("files are turned off in this session");
@@ -164,7 +164,7 @@ describe("a file for the chat", () => {
     const asked = claude.tool("ask_coding_session", { message: "Send me the report" });
     const q = await question();
     const r = await shop.call("reply", { msg_id: q.msg_id, text: "Here it is.", files: ["report.md"] });
-    expect(r.data?.say, r.text).toBe("Answered Claude chat, with a link to report.md.");
+    expect(r.data?.say, r.text).toBe("✓ Answered Claude chat\n\n  With a link to report.md.");
     await ends();
     const answer = (await asked).answer!;
     const m = /(https?:\/\/\S+\/f\/[A-Za-z0-9_-]{22})#([A-Za-z0-9_-]{43})/.exec(answer)!;
@@ -229,7 +229,7 @@ describe("a file for the chat", () => {
     await shop.close();
     shop = await start();
     shop.userTurns = false;
-    expect(await typed("mcp start")).toContain("It is the address of your last session here");
+    expect(await typed("mcp start")).toContain("This is the address of your last session here");
     expect((await curl(`${old.link}/a.txt`, "x")).status).toBe(410);
     await shop.close();
     shop = await start(first.conv);

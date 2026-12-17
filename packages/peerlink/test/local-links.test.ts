@@ -76,7 +76,7 @@ describe("links between two sessions of one person", () => {
     // The link in the session that made it: a clear refusal.
     const same = await cmd(one, `accept ${String(inv.data.link)}`);
     expect(same.isError).toBe(true);
-    expect(same.text).toContain("This invite link was made in this same session, so nothing was done.");
+    expect(same.text).toContain("This invite link was made in this same session.");
     // After a local accept, someone else who gets the link becomes nobody's contact.
     expect((await cmd(two, `accept ${String(inv.data.link)}`)).isError).toBe(false);
     const sara = await session(otherHome, "sara-app");
@@ -249,7 +249,7 @@ describe("links between two sessions of one person", () => {
     const acc = await cmd(codex, `accept ${inviteLink}`);
     expect(acc.isError, acc.text).toBe(false);
     expect(acc.data.say).toBe(
-      'Connected to your Claude Code session "claude". To send it a message: peerlink message claude: <text>\nIt sends messages to this session with: message codex: <text>',
+      'Connected to your Claude Code session "claude"\n\n  It sends messages to this session with: message codex: <text>\n  To send it a message: peerlink message claude: <text>',
     );
     // The session that made the link hears about it (helper to helper), in its bar: no model turn.
     expect(await barNotice(home, "Your Codex session accepted your invite link")).toBe('Your Codex session accepted your invite link (it is "codex" now)');
@@ -295,7 +295,7 @@ describe("links between two sessions of one person", () => {
     // "add" for a linked session says so, and makes no new link.
     expect((await cmd(claude, "add codex")).data.say).toBe("Codex is your own agent, so it needs no invite\n\n  To send it a message: peerlink message codex: <text>");
     // The same link again: already connected (no relay needed for that answer either).
-    expect((await cmd(codex, `accept ${inviteLink}`)).data.say).toBe("You already accepted this link: this session and claude are connected. To send a message: peerlink message claude: <text>");
+    expect((await cmd(codex, `accept ${inviteLink}`)).data.say).toBe("You already accepted this link: this session and claude are connected\n\n  To send a message: peerlink message claude: <text>");
   }, 60_000);
 
   it("a message from a turn that handles a contact's message says it relays that contact", async () => {

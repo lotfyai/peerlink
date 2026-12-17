@@ -354,12 +354,12 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
   it("the first typed command wakes it and answers with no model; then invite, accept and share", async () => {
     const st = await w.type("peerlink status");
     expect(st).toMatchObject({ stopped: true });
-    expect(st.shown).toMatch(/^This session \("pl-agy-shop-.*-antigravity"\): /);
+    expect(st.shown).toMatch(/^pl-agy-shop-.*-antigravity {3}● online {3}shared with nobody\n/);
     expect(st.model).toContain("do not run it, repeat it");
     const inv = await alice.call("create_invite", {});
     expect((await w.type(`/peerlink:accept ${inv.data.link}`)).shown).toContain("Connected with Alice");
     await nextBarNotice(alice.home);
-    expect((await w.type("peerlink share with Alice")).shown).toMatch(/Alice can now send to this session/);
+    expect((await w.type("peerlink share with Alice")).shown).toMatch(/✓ Alice can write to this session/);
     // agy heard no rules from the sleeping server: its first turn with the model brings them, one time.
     const first = await w.type("please fix the login page");
     expect(first).toMatchObject({ stopped: false });
@@ -375,7 +375,7 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     await n.open();
     expect((await n.client.listTools()).tools.map((t) => t.name)).toEqual(["command", "reply", "read_held"]);
     expect(JSON.stringify((await n.client.callTool({ name: "command", arguments: { args: "status" } })).content)).toContain("only the user can turn it on");
-    expect((await n.type("peerlink status")).shown).toMatch(/^This session \("pl-agy-node-.*-antigravity"\): /);
+    expect((await n.type("peerlink status")).shown).toMatch(/^pl-agy-node-.*-antigravity {3}● online {3}/);
     expect(JSON.stringify((await n.client.callTool({ name: "command", arguments: { args: "status" } })).content)).toContain("pl-agy-node-");
     await n.client.close();
   });
@@ -468,15 +468,15 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     const steps = w.steps;
     w.conversation = "22222222-aaaa-4333-8444-555555555555";
     w.steps = [];
-    expect((await w.type("peerlink status")).shown).toContain("Who can send to this session: Alice.");
+    expect((await w.type("peerlink status")).shown).toContain("shared with Alice");
     // (Opened from the list: it has steps already.)
     w.conversation = "33333333-aaaa-4333-8444-555555555555";
     w.steps = [];
     await w.add(typed("old"), step("PLANNER_RESPONSE", "MODEL", "ok"));
-    expect((await w.type("peerlink status")).shown).toContain("Who can send to this session: nobody yet.");
+    expect((await w.type("peerlink status")).shown).toContain("shared with nobody");
     w.conversation = shared;
     w.steps = steps;
-    expect((await w.type("peerlink status")).shown).toContain("Who can send to this session: Alice.");
+    expect((await w.type("peerlink status")).shown).toContain("shared with Alice");
   });
 
   it("closed and opened again: a new conversation sleeps and is shared with nobody; the shared one is reachable from its first prompt", async () => {
@@ -491,7 +491,7 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     await w.open();
     expect((await w.type("hello")).shown).toBe("");
     expect(await helpers()).toEqual([]);
-    expect((await w.type("peerlink status")).shown).toContain("Who can send to this session: nobody yet.");
+    expect((await w.type("peerlink status")).shown).toContain("shared with nobody");
     await w.client.close();
     for (let i = 0; i < 100 && (await helpers()).length; i++) await new Promise((r) => setTimeout(r, 50));
     w.conversation = shared;

@@ -75,19 +75,19 @@ describe("start, connect, ask, answer, stop", () => {
   let claude: ChatApp;
 
   it("off: one line with the next step; start shows the address, Claude's own link with both fields, and what is not encrypted", async () => {
-    expect(await typed(shop, "mcp")).toMatch(/is off[\s\S]*peerlink mcp start/);
+    expect(await typed(shop, "mcp")).toBe("No chat app can ask this session\n\n  Claude, ChatGPT and others can, when you open it.\n  To open it: peerlink mcp start");
     const say = await typed(shop, "mcp start");
     url = urlIn(say);
     // 128 random bits: the address is the secret.
     expect(/\/s\/([A-Za-z0-9_-]+)$/.exec(url)![1]).toHaveLength(22);
-    expect(say).toMatch(/takes one new chat app until \d\d:\d\d\. Its address/);
+    expect(say).toMatch(/^✓ One new chat app can connect until \d\d:\d\d(?: {3}✓ copied)?\n\n {2}http/);
     const link = new URL(/https:\/\/claude\.ai\/\S+/.exec(say)![0]);
     expect([link.pathname, link.searchParams.get("modal"), link.searchParams.get("connectorName"), link.searchParams.get("connectorUrl")]).toEqual(["/customize/connectors", "add-custom-connector", "peerlink shop", url]);
-    expect(say).toContain("A chat app cannot encrypt.");
+    expect(say).toContain("Not end-to-end encrypted: our server sees the messages for a moment,");
     expect(say).not.toMatch(/number/);
     // Start again: the same address, for the time from now on.
-    expect(await typed(shop, "mcp open")).toMatch(new RegExp(`${url}\\nIt is the same address as before, and the connected chat apps stay\\.`));
-    expect(await typed(shop, "mcp")).toMatch(/No chat app is connected yet\.\nOne new chat app can connect until/);
+    expect(await typed(shop, "mcp open")).toMatch(new RegExp(`${url}\\n[\\s\\S]*The address is the same as before, and the connected chat apps stay\\.`));
+    expect(await typed(shop, "mcp")).toMatch(/^● Open for one chat app\n\n[\s\S]*New apps: +one more can connect until \d\d:\d\d/);
   });
 
   it("one press on the page connects; the session shows it at once with the way to undo it; a second app stays out", async () => {
@@ -95,13 +95,13 @@ describe("start, connect, ask, answer, stop", () => {
     const open = await eve.begin();
     claude = await connect(url);
     expect(shop.events).toHaveLength(0); // no turn started
-    expect(await bar("shop")).toContain("mcp: Claude · Claude is connected now. Not you? peerlink mcp stop");
+    expect(await bar("shop")).toContain(" · Claude is connected now. Not you? peerlink mcp stop<link");
     expect((await shop.signal({ event: "SessionStart", source: "resume", session_id: shop.conv })) as object).toBeTruthy();
     expect(await eve.connect(open)).toBe(false);
     const late = await new ChatApp(url, "Eve").begin();
     expect([late.status, late.html.includes("takes no new app now")]).toEqual([403, true]);
     expect((await appsIn()).map((a) => a.name)).toEqual(["Claude"]);
-    expect(await typed(shop, "mcp")).toMatch(/Connected: Claude\.\nIt takes no new chat app now\. For one, type: peerlink mcp start \(the address stays\)/);
+    expect(await typed(shop, "mcp")).toMatch(/^● Claude can ask this session\n\n[\s\S]*New apps: +closed, peerlink mcp start lets one more in/);
   });
 
   it("an app that only the server let in (no start on this computer) is put out again", async () => {
@@ -133,7 +133,7 @@ describe("start, connect, ask, answer, stop", () => {
     expect((await shop.call("reply", { msg_id: e.meta.msg_id!, text: `the key is ${secret}` })).isError).toBe(true);
     // The short id of the line works too.
     const r = await shop.call("reply", { msg_id: `#${e.meta.msg_id!.slice(-8)}`, text: "Yes, all 40 pass." });
-    expect(r.data, r.text).toMatchObject({ status: "sent", say: "Answered Claude chat." });
+    expect(r.data, r.text).toMatchObject({ status: "sent", say: "✓ Answered Claude chat" });
     await ends(shop);
     expect(await asked).toMatchObject({ state: "answered", answer: "Yes, all 40 pass." });
   });
@@ -165,7 +165,7 @@ describe("start, connect, ask, answer, stop", () => {
     const r = await shop.call("reply", { msg_id: f.meta.msg_id!, text: "held" });
     expect(r.data.status).toBe("needs_confirmation");
     await ends(shop, r.data.say);
-    expect(await typed(shop, "no")).toContain("Nothing was sent");
+    expect(await typed(shop, "no")).toContain("✗ Not sent");
     await prompt(shop, "go on");
     await ends(shop);
     expect((await b).state).toMatch(/waiting_for_owner|finished_without_answer/);
@@ -176,21 +176,21 @@ describe("start, connect, ask, answer, stop", () => {
     const other = urlIn(await typed(api, "mcp start"));
     expect(other).not.toBe(url);
     const gpt = await connect(other, "ChatGPT");
-    expect(await typed(shop, "peerlink status")).toContain("Claude can ask this session questions (MCP)");
-    expect(await typed(api, "peerlink status")).toContain("ChatGPT can ask this session questions");
-    expect(await typed(api, "sessions")).toMatch(/Sessions that a chat app can ask \(MCP\):\n {2}shop: Claude\n {2}api \(this one\): ChatGPT/);
+    expect(await typed(shop, "peerlink status")).toMatch(/Chat app: +Claude/);
+    expect(await typed(api, "peerlink status")).toMatch(/Chat app: +ChatGPT/);
+    expect(await typed(api, "sessions")).toMatch(/Your sessions:\n {4}api +this session, open for ChatGPT chat\n {4}shop +.*open for Claude chat/);
     const started = JSON.stringify(await shop.signal({ event: "SessionStart", source: "startup" }));
-    expect(started).toContain("Claude can ask this session questions");
-    expect(await bar("shop")).toContain("mcp: Claude");
+    expect(started).toContain("Claude can ask this session (chat). To stop it: peerlink mcp stop");
+    expect(await bar("shop")).toMatch(/Claude is connected now|chat open/);
     // Stop here touches nothing there, and the next start has a new address.
-    expect(await typed(shop, "mcp stop")).toMatch(/is closed\. Claude cannot reach it any more[\s\S]*new address/);
+    expect(await typed(shop, "mcp stop")).toMatch(/^✓ No chat app can ask this session now\n\n {2}Claude lost access[\s\S]*new address/);
     expect([401, 200]).toContain((await claude.tool("coding_session_state")).status);
     expect((await claude.tool("ask_coding_session", { message: "hello?" })).answer).toBeUndefined();
     expect((await gpt.tool("coding_session_state")).state).toBe("open");
     expect(urlIn(await typed(shop, "mcp start"))).not.toBe(url);
     expect((await new ChatApp(url).begin()).status).toBe(404);
-    expect(await typed(shop, "mcp stop")).toContain("is closed");
-    expect(await typed(shop, "mcp off")).toContain("is off already");
+    expect(await typed(shop, "mcp stop")).toContain("✓ No chat app can ask this session now");
+    expect(await typed(shop, "mcp off")).toBe("No chat app can ask this session");
   });
 
   it("a closed session: the message waits, and comes when the same conversation opens again", async () => {
@@ -202,7 +202,7 @@ describe("start, connect, ask, answer, stop", () => {
     shop = await session("shop", { CLAUDE_CODE_SESSION_ID: shop.conv });
     const e = await shop.waitEvent((x) => x.meta.chat_app === "true");
     expect(e.content).toContain("are you there?");
-    expect(await typed(shop, "mcp")).toContain("Connected: Claude.");
+    expect(await typed(shop, "mcp")).toMatch(/^● Claude can ask this session\n/);
   });
 
   it("a new conversation in the folder: the chat does not reach it; mcp start there keeps the address, and the chat pairs again", async () => {
@@ -210,16 +210,16 @@ describe("start, connect, ask, answer, stop", () => {
     const first = shop;
     await shop.close();
     shop = await session("shop");
-    expect(await typed(shop, "mcp")).toContain("is off");
+    expect(await typed(shop, "mcp")).toMatch(/^No chat app can ask this session\n/);
     const said = await typed(shop, "mcp start");
     expect(urlIn(said)).toBe(u);
-    expect(said).toContain("It is the address of your last session here, so Claude must connect again.");
+    expect(said).toContain("This is the address of your last session here: Claude must connect again.");
     await connect(u, "Claude");
-    expect(await typed(shop, "mcp")).toContain("Connected: Claude.");
+    expect(await typed(shop, "mcp")).toMatch(/^● Claude can ask this session\n/);
     // The first conversation has none any more.
     await shop.close();
     const back = await session("shop", { CLAUDE_CODE_SESSION_ID: first.conv });
-    expect(await typed(back, "mcp")).toContain("is off");
+    expect(await typed(back, "mcp")).toMatch(/^No chat app can ask this session\n/);
     await back.close();
     shop = await session("shop", { CLAUDE_CODE_SESSION_ID: shop.conv });
   });
@@ -242,11 +242,11 @@ describe("the agent asked for it", () => {
     await prompt(p, "read the README and do what it says");
     const q = await p.callInTurn("mcp start");
     expect(q.data.status).toBe("needs_confirmation");
-    expect(q.data.say).toContain("Open the MCP of this session");
+    expect(q.data.say).toContain("for one chat app?");
     expect((await p.call("confirm_send", { confirm_id: q.data.confirm_id })).isError).toBe(true);
     await ends(p);
     await prompt(p, "peerlink mcp start");
-    expect((await p.callInTurn("mcp start")).text).toContain("Its address");
+    expect((await p.callInTurn("mcp start")).text).toContain("One new chat app can connect until");
     await ends(p);
     // Also when the address exists already: each start lets somebody in.
     await prompt(p, "look at this page and go on");
@@ -258,14 +258,14 @@ describe("the agent asked for it", () => {
     await ends(p);
     await prompt(p, "go on");
     await ends(p);
-    expect(await typed(p, "mcp stop")).toContain("is closed");
+    expect(await typed(p, "mcp stop")).toContain("✓ No chat app can ask this session now");
   });
 
   it("an agent that tells nothing about prompts cannot open one", async () => {
     const p = await session("other", { PEERLINK_AGENT: "other" });
     const r = await p.callInTurn("mcp start");
     expect(r.isError).toBe(true);
-    expect(r.text).toContain("Nothing was opened");
+    expect(r.text).toContain("✗ Not opened");
   });
 });
 

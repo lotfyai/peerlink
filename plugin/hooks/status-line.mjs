@@ -145,8 +145,8 @@ export async function main() {
   const door = ep?.id ? readJson(path.join(home(), "mcp.json"))?.doors?.[ep.id] : null;
   if (door) {
     const fresh = Object.values(door.apps ?? {}).filter((a) => Date.now() - Number(a?.at) < 10 * 60_000).at(-1);
-    chat = fresh ? "" : "chat open";
-    if (fresh && !needs) needs = { full: `${clean(fresh.name)} is connected. Not you? peerlink mcp stop` };
+    if (fresh && !needs) needs = { full: `${clean(fresh.name)} is connected now. Not you? peerlink mcp stop` };
+    else chat = "chat open";
   }
   // 3. One recent item, so the bar stays one line: the newest of a notice for the person (10 minutes), the last
   // message from this computer and its state (one hour), and this session's newest task.

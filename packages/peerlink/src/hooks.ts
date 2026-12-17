@@ -7,6 +7,7 @@ import { homeFile, readJson, updateJson } from "./fsutil.ts";
 import { allEndpoints, earlierHere, folderGone } from "./endpoints.ts";
 import { normalizeName } from "./names.ts";
 import { projectDir } from "./session-name.ts";
+import { facts } from "./say.ts";
 import { UserError, type PeerApp } from "./app.ts";
 import { RelayCallError } from "./relay-client.ts";
 
@@ -34,22 +35,25 @@ const loadLocal = async () => (await readJson<LocalHooks>(homeFile("hooks.json")
 export const DEFAULT_GITHUB_INSTRUCTION = "Tell me which workflow failed and on which branch, and ask me if you should find the cause.";
 export const DEFAULT_GITHUB_EVENTS = ["workflow_run"];
 
+/** What to fill in at the service: one line for each field. */
+const rows = (all: ReadonlyArray<readonly [string, string | null]>): string => facts(all).map((l) => l.slice(2)).join("\n");
+
 function setupSteps(provider: Provider, url: string, secret: string | null): string[] {
   switch (provider) {
     case "github":
       return [
-        "In the GitHub repository open Settings > Webhooks > Add webhook.",
-        `Payload URL: ${url} ; Content type: application/json ; Secret: ${secret}`,
-        'Choose "Let me select individual events": Workflow runs. Save.',
+        "In the GitHub repository, open Settings > Webhooks > Add webhook:",
+        rows([["Payload URL", url], ["Content type", "application/json"], ["Secret", secret], ["Events", "Let me select individual events > Workflow runs"]]),
+        "Then save it.",
       ];
     case "stripe":
-      return ["In Stripe open Developers > Webhooks.", `Open the endpoint whose signing secret you gave, and change its URL to: ${url}`];
+      return ["In Stripe, open Developers > Webhooks. Change the URL of the endpoint whose secret you gave:", rows([["URL", url]])];
     case "gitlab":
-      return ["In the GitLab project open Settings > Webhooks > Add new webhook.", `URL: ${url} ; Secret token: ${secret}`, "Choose the events (for example Pipeline events). Save."];
+      return ["In the GitLab project, open Settings > Webhooks > Add new webhook:", rows([["URL", url], ["Secret token", secret], ["Events", "for example Pipeline events"]]), "Then save it."];
     case "slack":
-      return ["In your Slack app open Event Subscriptions and turn it on.", `Request URL: ${url} (Slack checks it at once)`, "Choose the events. Save."];
+      return ["In your Slack app, open Event Subscriptions and turn it on:", rows([["Request URL", url]]), "Choose the events, then save it."];
     case "linear":
-      return ["In Linear open Settings > API > Webhooks.", `Set the URL of the webhook to: ${url}`, "Save."];
+      return ["In Linear, open Settings > API > Webhooks, and change the URL of the webhook:", rows([["URL", url]]), "Then save it."];
     case "github-actions":
       return ["Add this step at the end of a job in .github/workflows:", actionsYaml(url), "GitHub signs each run itself, so the URL is no secret and nothing goes into your repository secrets.", "A pull request from a fork gets no such token from GitHub: nothing arrives for it.", "To send a file too, for example a test report, take the step \"A file with an event\" from the guide: https://github.com/lotfyai/peerlink/blob/main/docs/GUIDE.md#webhooks"];
     default:
@@ -167,7 +171,7 @@ async function ownSessionId(words: string, self: string): Promise<string> {
 }
 
 /** What the agent may do by itself when an event of a webhook wakes it. */
-export const COMMANDS_SENTENCE = "When an event of this webhook wakes the session, the agent cannot run shell commands by itself.";
+export const COMMANDS_SENTENCE = "In a turn that an event starts, the agent cannot run shell commands by itself.";
 
 export async function createHook(
   app: PeerApp,

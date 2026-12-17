@@ -199,7 +199,7 @@ describe("the chat link and the webhooks of an earlier conversation", () => {
       peers.push(p);
       // The prompt names the conversation, and its command shares it, in the same moment.
       await Promise.all([p.signal({ event: "SessionStart", source: "startup", session_id: `first-conversation-${i}` }), cmd(p, "share with sara")]);
-      await until(() => statusOf(sara), (s) => s.includes(`lotfy/${n}`));
+      await until(async () => String((await cmd(sara, "sessions")).data.say), (s) => s.includes(`lotfy/${n}`));
       await new Promise((r) => setTimeout(r, 400));
       const r = await cmd(sara, `message lotfy/${n}: hello ${i}`);
       expect(r.data.status, r.text).toBe("delivered");

@@ -160,7 +160,7 @@ export async function runSetup(typed: string[]): Promise<void> {
   if (r.ok && tty) compact?.clear();
   const username = r.ok ? await chooseUsername(wantedName, tty) : { lines: [] };
   // A server with no usernames, and nobody chose the name that contacts see.
-  const notes = [...(r.notes ?? []), ...username.lines, ...(r.nameIsLogin && username.name === undefined && !username.lines.length ? [`Your contacts see the name "${r.name}". To change it, run: npx -y peerlink-cli setup --name <name>`] : [])];
+  const notes = [...(r.notes ?? []), ...username.lines, ...(r.nameIsLogin && username.name === undefined && !username.lines.length ? [`Your contacts see the name "${r.name}". To change it: peerlink setup --name <name>`] : [])];
   // peerlink commands in every Claude Code and Codex session: added in setup's main step (no question).
   const filterOn = r.anywhere?.installed ?? [];
   if (!r.ok) {

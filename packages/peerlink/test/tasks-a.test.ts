@@ -304,7 +304,7 @@ describe("tasks between two people, through the relay", () => {
   it("tasks on <name> and allow <name> to run: write approval.json (typed, with no model)", async () => {
     const on = await fast(payments, "tasks on ali");
     expect(on.handled, on.say).toBe(true);
-    expect(on.say).toContain("Tasks are on for Ali.");
+    expect(on.say).toContain("✓ Tasks from Ali are on\n");
     expect(on.say).toContain("To allow one exact command: peerlink allow ali to run: <command>");
     expect((await approval(saraHome)).tasks!.contacts[aliCode]).toEqual({ on: true, allow: [] });
     const allow = await fast(payments, "allow ali to run: npm test");
@@ -386,7 +386,7 @@ describe("tasks between two people, through the relay", () => {
     expect((await approval(saraHome)).tasks!.contacts[aliCode]).toEqual({ on: true, allow: ["npm  run lint"] });
     await cmd(payments, "disallow ali to run: npm  run lint");
     const off = await fast(payments, "tasks off ali");
-    expect(off.say).toBe("Tasks are off for Ali: Ali's tasks come as normal messages. To turn them on again: peerlink tasks on ali");
+    expect(off.say).toBe("✓ Tasks from Ali are off\n\n  They come as normal messages now.\n  To turn them on again: peerlink tasks on ali");
     // Off, and no commands: nothing is kept for Ali.
     expect((await approval(saraHome)).tasks!.contacts[aliCode]).toBeUndefined();
     // Tasks from Ali come as messages again.

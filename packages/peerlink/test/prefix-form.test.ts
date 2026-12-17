@@ -100,7 +100,7 @@ describe("the peerlink form in a session where peerlink is on", () => {
     await ali.signal({ event: "Stop" });
     await ali.peerTurn("Eve");
     ali.userTurns = false;
-    expect((await ali.call("command", { args: "email" })).text).toContain("This turn handles a message from another person");
+    expect((await ali.call("command", { args: "email" })).text).toContain("Your email is not shown here");
     expect((await ali.call("command", { args: "email off later" })).text).toContain("works only in a turn the user started");
     ali.userTurns = true;
     await ali.signal({ event: "Stop" });

@@ -225,7 +225,7 @@ describe("the user's own settings", () => {
     expect(tasksOn("pl-AAAA-BBBB", readApproval(broken))).toBe(false);
     const said = brokenSettings(broken);
     expect(said).toHaveLength(2);
-    expect(said[0]).toContain("type: peerlink tasks on <name>");
+    expect(said[0]).toContain(": peerlink tasks on <name>");
     expect(said[1]).toContain("your own secret paths are not protected");
   });
 

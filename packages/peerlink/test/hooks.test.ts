@@ -80,7 +80,7 @@ describe("event URLs", () => {
     const say = String(r.data.say);
     expect(say).toContain("✓ Webhook deploy is ready");
     expect(say).toContain("Keep both private");
-    expect(say).toContain("When an event of this webhook wakes the session, the agent cannot run shell commands by itself.");
+    expect(say).toContain("In a turn that an event starts, the agent cannot run shell commands by itself.");
     const lines = say.split("\n");
     const start = lines.indexOf("  Test it now in a terminal (copy all 6 lines):") + 2;
     const test = lines.slice(start, start + 6).join("\n");
@@ -162,7 +162,6 @@ describe("event URLs", () => {
     expect((await run("webhook start nightly")).say).toContain("Webhook nightly is ready");
     const all = await run("webhook");
     expect(all.say).toMatch(/ {4}gitlab +no event yet\n {4}gitlab-2 /);
-    expect(all.choose!.options[0]).toEqual({ label: "Start a webhook", then: "webhook start" });
     expect((await run("webhook stop")).choose!.options.map((o) => o.then)).toContain("webhook stop gitlab-2");
     expect((await run("status")).say).toMatch(/Webhooks: .*gitlab/);
     const two = await startPeer(home, "other", {});

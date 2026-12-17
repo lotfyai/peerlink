@@ -784,7 +784,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     // Ali's project loads peerlink, and Ali opens it for Sara.
     const a = await load(ali);
     const end = Date.now() + 10_000;
-    while (!/can now send/.test((await a.call("command", { args: "share with sara" })).text)) if (Date.now() > end) throw new Error("not shared");
+    while (!/can write to/.test((await a.call("command", { args: "share with sara" })).text)) if (Date.now() > end) throw new Error("not shared");
     // Sara writes from the session where peerlink is not loaded yet; the answer reaches that project's session.
     const sent = answer((await hook(sara, hookInput("peerlink message ali: hi from sara", { session_id: "plain-2" }))).out);
     expect(sent.reason).not.toContain("has not shared");

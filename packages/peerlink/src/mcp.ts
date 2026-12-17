@@ -47,11 +47,11 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
   if (!words || /^(?:list|status)$/.test(words.toLowerCase())) return isEndpointId(app.session) ? report(app, typed) : everySession();
   app.assertUserTurn("mcp");
   if (/^(?:stop|off|close|end)$/.test(first)) return isEndpointId(app.session) ? stop(app, name) : stopAll(app);
-  if (!isEndpointId(app.session)) return { say: "Each session has its own MCP. Type this in the session that the chat app can ask, for example in Claude Code: peerlink mcp start" };
+  if (!isEndpointId(app.session)) return { say: "Nothing was opened: each session has its own address. Type this in the session that the chat app can ask: peerlink mcp start" };
   if (/^(?:start|on|open)$/.test(first) && !name) {
     const make = () => start(app);
     // Each start lets somebody in: also the second one needs the person's own words.
-    return typed ? make() : app.whenAsked({ what: `Open the MCP of this session ("${app.sessionLabel}")? The next chat app that uses its address can then ask this session questions, with no other question to you.`, shows: ["MCP", app.sessionLabel], wish: { act: "mcp", who: [] } }, make);
+    return typed ? make() : app.whenAsked({ what: `Open "${app.sessionLabel}" for one chat app? The first app that uses its address can then ask this session questions, with no other question to you.`, shows: ["chat app", app.sessionLabel], wish: { act: "mcp", who: [] } }, make);
   }
   return { say: "Type: peerlink mcp, peerlink mcp start or peerlink mcp stop" };
 }

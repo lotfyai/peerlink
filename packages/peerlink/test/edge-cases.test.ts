@@ -668,10 +668,10 @@ describe("sharing", () => {
     const a = appFor((await project("one")).id);
     a.relayFor = () => ({ getKeys: async () => ({ code: kim.code, ...kim.publicKeysB64 }) });
     expect(await say(a, "requests")).toContain(`peerlink accept ${kim.code} as <name>`);
-    expect(await say(a, `deny ${kim.code}`)).toContain("can ask again");
+    expect(await say(a, `deny ${kim.code}`)).toContain("To stop new tries: peerlink block");
     expect(await say(a, "accept pl-AAAA-AAAA as Eve")).toContain("did not ask to write to you");
     expect(await loadContacts()).toEqual([]);
-    expect(await say(a, `accept ${kim.code} as Kim`)).toContain("is a contact now. Compare this safety number");
+    expect(await say(a, `accept ${kim.code} as Kim`)).toContain("is a contact now\n\n  Compare this safety number");
     expect((await loadContacts()).map((c) => [c.name, c.verified])).toEqual([["Kim", "unverified"]]);
   });
 

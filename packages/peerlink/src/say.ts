@@ -156,3 +156,6 @@ export function asQuestion(what: string): string {
 
 /** This contact shares no session with me. */
 export const notShared = (name: string, typed: string): string => answer(failed("Not sent"), { notes: [`${name} shares no session with you yet.`], next: step("ask for one", `peerlink ask ${typed} for access`) });
+
+/** A message goes only to a session that is online now (owner's rule): closed means not sent, and nothing is kept anywhere. */
+export const closedNow = (where: string): string => answer(failed("Not sent"), { notes: [`${where} is closed. Try again when it is online.`] });

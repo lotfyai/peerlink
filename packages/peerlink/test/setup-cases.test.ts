@@ -100,9 +100,9 @@ describe("the setup screen in a terminal", () => {
     const env = envFor("both", { PEERLINK_CODEX_BIN: codex });
     const r = await screen(["setup"], env);
     expect(r.code, r.out + r.err).toBe(0);
-    expect(r.out).toContain("✓ peerlink is ready.");
+    expect(r.out).toContain("✓ Ready\n");
     expect(r.out).toContain("In your coding session, type:");
-    for (const c of ["peerlink invite  ", "peerlink accept <link>", "peerlink message  "]) expect(r.out).toContain(c);
+    for (const c of ["peerlink invite  ", "peerlink accept <link>", "all commands, in a list"]) expect(r.out).toContain(c);
     // Nothing about how it works inside, and no agent's name: also not in the waiting line.
     expect(r.out).not.toMatch(/trust|Claude|Codex|OpenCode|Gemini|peerlink code/);
     expect((await read(path.join(env.PEERLINK_HOME, "install.json"))).agents.sort()).toEqual(["claude-code", "codex"]);
@@ -370,7 +370,7 @@ describe("terminal commands", () => {
     await own.dispose();
     const s = await cli(["status"], env);
     expect(s.code).toBe(0);
-    expect(s.out).toMatch(/peerlink {3}○ offline/);
+    expect(s.out).toMatch(/peerlink {3}○ not connected/);
     expect(s.out).toContain("To connect with a person: peerlink invite");
     const i = await cli(["invite", "sara"], { ...env, PEERLINK_TEST_TTY: "1" });
     expect(i.code).toBe(1);

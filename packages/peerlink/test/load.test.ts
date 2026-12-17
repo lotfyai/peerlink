@@ -192,7 +192,7 @@ describe("the status line is a small script", () => {
         c.on("close", () => resolve(o.trim()));
         c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
       });
-    expect([await at("100"), await at("56"), await at("44"), await at("30")]).toEqual(["peer>● online, shared with Sara, Ali +1 · answered now<link", "peer>● online, shared with Ali, Sara +1<link", "peer>● online, shared with Ali +2<link", "peer>● online, shared with 3 people<link"]);
+    expect([await at("100"), await at("56"), await at("42"), await at("30")]).toEqual(["peer>● online, shared with Sara, Ali +1 · answered now<link", "peer>● online, shared with Ali, Sara +1<link", "peer>● online, shared with Ali +2<link", "peer>● online, shared with 3 people<link"]);
     // No name stands two times, in any state: the person of the last thing stands last in the list, and only the rest follows.
     const codes: Record<string, string> = { Ali: "pl-AAAA-AAAA", Sara: "pl-AAAA-AAAB", Omar: "pl-AAAA-AAAC" };
     const bar = async (shares: string[], name: string, state: string, more: { task?: boolean; result?: boolean; notice?: string; asks?: string } = {}) => {

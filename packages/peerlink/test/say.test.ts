@@ -1,6 +1,6 @@
 // The one form of every answer (say.ts).
 import { afterEach, describe, expect, it } from "vitest";
-import { and, answer, count, done, failed, grouped, list, off, on, report, step, width } from "../src/say.ts";
+import { and, answer, closedNow, count, done, failed, grouped, list, off, on, report, step, width } from "../src/say.ts";
 
 const withText = (s: string) => s.split("\n").filter((l) => l.trim());
 
@@ -39,6 +39,10 @@ describe("the form of an answer", () => {
     expect(withText(report("head", rows, "To answer: x", "more")).at(-1)).toBe("  To answer: x");
     expect(withText(report("head", rows.slice(0, 7), null, "more"))).toHaveLength(8);
     expect(withText(report("head", rows, null, "more", { all: true }))).toHaveLength(13);
+  });
+
+  it("a closed session: not sent, and nothing waits", () => {
+    expect(closedNow("sara/payments")).toBe("✗ Not sent\n\n  sara/payments is closed. Try again when it is online.");
   });
 
   it("equal things are one line with a count; plain mode has words and no signs", () => {
