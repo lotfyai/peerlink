@@ -26,6 +26,8 @@ jobs:
           fetch-depth: 0
       - name: tag must be on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: tag must name the version in package.json
+        run: test "v$(jq -r .version packages/peerlink/package.json)" = "$GITHUB_REF_NAME"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
       - run: corepack enable && pnpm install --frozen-lockfile
