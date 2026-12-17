@@ -86,7 +86,7 @@ peerlink had no review by an outside security company yet. The complete model, w
 | Agent | Version | A message wakes an idle session |
 | --- | --- | --- |
 | Claude Code | 2.1.129 or newer (Windows: 2.1.139) | yes (in VS Code: it shows at your next prompt) |
-| Codex | 0.150.0 or newer | yes |
+| Codex | 0.170.0 or newer | yes |
 | OpenCode 2 | 2.5.1 or newer | yes; set up with `--agent opencode`, start with `peerlink opencode` |
 | Gemini CLI | 0.73.0 or newer | no, it shows at your next prompt; `--agent gemini`, then `peerlink gemini` |
 | Another MCP client | | no, it reads messages when you ask |

@@ -31,6 +31,7 @@
 
 **Codex**
 
+- Codex 0.170.0 or newer is needed (before: 0.150.0). In older versions nobody proved that the guard sees every command of the newer models.
 - Type `$peer`: Codex shows a list with the peerlink commands, and one row for each session that you can write to. (Codex refuses `/peerlink`; with a space before it, it works too.)
 - peerlink's answers no longer have the red label "Blocked by hook". Codex now writes "Hook stopped".
 - Each answer ends with the state of this session, for example: `This session: online · shared with sara`.

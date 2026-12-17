@@ -12,7 +12,7 @@ peerlink works with more than Claude Code. Each agent gets one of three tiers:
 | 2 | Gemini CLI | A message arrives with your next prompt (or after a tool call of a running turn): Gemini CLI has no way to add a message to an idle session. The guard blocks instead of asking. |
 | 3 | Any other MCP client | Send messages, manage contacts, and read new messages on request (`read_held`). Nothing wakes the session. |
 
-**Codex** (0.150.0 or newer):
+**Codex** (0.170.0 or newer):
 
 ```bash
 npx -y peerlink-cli setup
