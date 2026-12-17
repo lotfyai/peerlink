@@ -155,6 +155,9 @@ async function answer($, words) {
   return said(await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "UserPromptSubmit"], init));
 }
 
+/** For the model, beside the typed line: else it takes the line as a request that is still open and does it again. */
+const DONE = "peerlink handled the /peerlink command above by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it. The user can see the answer; you cannot.";
+
 /** The step after the first command in a project (anywhere.ts RECEIVE_LINE). */
 const RELOAD = "To receive messages in this session, type: /reload-plugins";
 
@@ -279,7 +282,7 @@ export const register = (on) => {
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
     if (!words || /^(?:message|reply|task|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
       void ask($, !words ? "" : `${words === "share" ? "share with" : words} `);
-      return { text: direct.has(e.command) ? "Type your text, then press Enter." : "Choose in the list, then press Enter.", isTextDisplayOnly: true };
+      return { text: direct.has(e.command) ? "Type your text, then press Enter." : "Choose in the list, then press Enter.", context: [DONE], isTextDisplayOnly: true };
     }
     if (/^(?:message|reply|task|send|tell)\b/i.test(words)) void start($, "out");
     let text = null;
@@ -295,7 +298,7 @@ export const register = (on) => {
     }
     asked = /\(yes or no\)\s*$/.test(text ?? "");
     // For the person only: what another person wrote never reaches the model this way.
-    return { text: text ?? `peerlink does not know "${words.split(/\s/)[0]}".\nTo see all commands, type: peerlink help`, isTextDisplayOnly: true };
+    return { text: text ?? `peerlink does not know "${words.split(/\s/)[0]}".\nTo see all commands, type: peerlink help`, context: [DONE], isTextDisplayOnly: true };
   });
 
   // The list opens and changes while the person types.

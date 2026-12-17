@@ -4,6 +4,7 @@
 
 ## 0.3.0-rc.13
 
+- Claude Code no longer runs a `/peerlink` command a second time when the next message wakes it: it is told that peerlink did it already.
 - Windows: the first command in a Claude Code session finds your keys. Before, it answered that peerlink could not read the private keys.
 
 **Messages go without questions**

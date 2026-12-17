@@ -210,7 +210,7 @@ describe("peerlink ... and Enter", () => {
   it("shows peerlink's answer to the person only; yes answers its question; no answer says what to do", async () => {
     ran = [];
     answers = { filter: "", hook: JSON.stringify({ decision: "block", reason: "First message to Sara.\n\nSend it? (yes or no)" }) };
-    expect(await run("message sara: hi")).toEqual({ text: "First message to Sara.\n\nSend it? (yes or no)", isTextDisplayOnly: true });
+    expect(await run("message sara: hi")).toEqual({ text: "First message to Sara.\n\nSend it? (yes or no)", context: [expect.stringMatching(/^peerlink handled the \/peerlink command above by itself.*do not run it/)], isTextDisplayOnly: true });
     expect(ran).toEqual([["sh peerlink-filter", "peerlink message sara: hi"], ["peerlink-hook signal.mjs UserPromptSubmit", "peerlink message sara: hi"]]);
     expect(await enter("yes")).toBe("/peerlink yes");
     ran = [];
