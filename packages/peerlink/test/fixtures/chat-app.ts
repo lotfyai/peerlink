@@ -1,4 +1,4 @@
-// A chat app as Claude works: sign-in (registration, PKCE), the pages in a browser, then MCP calls. Over HTTP.
+// A chat app as Claude works: sign-in (registration, PKCE), the page in a browser, then MCP calls. Over HTTP.
 import { createHash, randomBytes } from "node:crypto";
 
 const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
@@ -25,8 +25,8 @@ export class ChatApp {
     return r;
   }
 
-  /** Up to the page with the number. */
-  async begin(): Promise<{ number: number; next: string; status: number }> {
+  /** Up to the page with the button. `status`: 200, or why not. */
+  async begin(): Promise<{ handle: string; status: number; html: string }> {
     const un = await fetch(this.url, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
     const meta = (await (await fetch(/resource_metadata="([^"]+)"/.exec(un.headers.get("www-authenticate") ?? "")![1]!)).json()) as { resource: string; authorization_servers: string[]; scopes_supported: string[] };
     const as = (await (await fetch(`${meta.authorization_servers[0]}/.well-known/oauth-authorization-server`)).json()) as Record<string, string>;
@@ -34,18 +34,18 @@ export class ChatApp {
     this.clientId = ((await reg.json()) as { client_id: string }).client_id;
     const u = new URL(as.authorization_endpoint!);
     for (const [k, v] of Object.entries({ response_type: "code", client_id: this.clientId, redirect_uri: REDIRECT, state: "s1", code_challenge: createHash("sha256").update(this.verifier).digest("base64url"), code_challenge_method: "S256", scope: meta.scopes_supported.join(" "), resource: meta.resource })) u.searchParams.set(k, v);
-    const first = await this.browse(u.href);
-    const handle = /name="handle" value="([^"]+)"/.exec(await first.text())?.[1];
-    if (!handle) return { number: 0, next: "", status: first.status };
-    const r = await this.browse("/authorize", form({ handle, do: "connect" }));
+    const r = await this.browse(u.href);
     const html = await r.text();
-    return { number: Number(/class="n">(\d+)</.exec(html)?.[1] ?? 0), next: (/url=([^"]+)"/.exec(html)?.[1] ?? "").replace(/&#38;/g, "&"), status: r.status };
+    return { handle: /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? "", status: r.status, html };
   }
 
-  /** The page after the owner's answer. false: it was refused. */
-  async finish(next: string): Promise<boolean> {
-    const r = await this.browse(next);
-    const code = new URL(r.headers.get("location") ?? "https://nowhere.test/").searchParams.get("code");
+  /** The person presses "Connect": the app has its tokens. false: it was refused. */
+  async connect(page?: { handle: string }): Promise<boolean> {
+    const { handle } = page ?? (await this.begin());
+    if (!handle) return false;
+    const html = await (await this.browse("/authorize", form({ handle, do: "connect" }))).text();
+    const next = (/http-equiv="refresh" content="\d;url=([^"]+)"/.exec(html)?.[1] ?? "").replace(/&#(\d+);/g, (_m, c: string) => String.fromCharCode(Number(c)));
+    const code = next && new URL(next).searchParams.get("code");
     if (!code) return false;
     const t = await fetch(new URL("/oauth/token", this.url), form({ client_id: this.clientId, resource: this.url, grant_type: "authorization_code", code, code_verifier: this.verifier, redirect_uri: REDIRECT }));
     this.token = ((await t.json()) as { access_token?: string }).access_token ?? "";

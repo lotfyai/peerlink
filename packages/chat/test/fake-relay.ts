@@ -1,8 +1,8 @@
 // The relay and the owner's helper in one object, with the same rules on the outside (the real ones: packages/relay).
-import { fromB64, fromUtf8, openSealBox, randomBytes, sealBox, toB64, toHex, utf8, ulid } from "@peerlink/protocol";
+import { fromB64, fromUtf8, openSealBox, randomBytes, toB64, toHex, utf8, ulid } from "@peerlink/protocol";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
-import type { AppAuth, LinkInfo, ReadResult, Relay, SessionState } from "../src/door.ts";
+import type { AppAuth, DoorInfo, LinkInfo, ReadResult, Relay, SessionState } from "../src/door.ts";
 import { openOutsideFile, type McpPlain } from "@peerlink/protocol";
 
 const hex = async (b: Uint8Array): Promise<string> => toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", b as Uint8Array<ArrayBuffer>)));
@@ -12,8 +12,9 @@ export class FakeRelay implements Relay {
   session: SessionState = "open";
   label = "payments";
   sk = randomBytes(32);
-  asked: Array<{ name: string; host: string; known: boolean }> = [];
-  pairs = new Map<string, { number: number; pagePk: string; state: "open" | "no" | "yes"; app?: string; box?: string }>();
+  /** One new app can come in. */
+  takes = true;
+  came: Array<{ name: string; host: string; known: boolean }> = [];
   apps = new Map<string, { hash: string; key: Uint8Array }>();
   msgs = new Map<string, { app: string; dedupe: string; state: ReadResult["state"]; text: string; raw: string; answers: string[] }>();
   /** What the session does with a message: the answer, or null for none. */
@@ -23,30 +24,25 @@ export class FakeRelay implements Relay {
     if (!this.open) throw new Error("not_found: this MCP address is not open");
     if (a && this.apps.get(a.app)?.hash !== a.keyHash) throw new Error("unauthorized: this app is not connected any more");
   }
-  async exists(): Promise<boolean> {
-    return this.open;
+  async look(id: string): Promise<DoorInfo | null> {
+    if (!this.open) return null;
+    const k = new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(`peerlink session name\n${id}`) as Uint8Array<ArrayBuffer>));
+    const nonce = randomBytes(24);
+    const ct = xsalsa20poly1305(k, nonce).encrypt(utf8(this.label));
+    return { takes: this.takes, closed: this.session === "closed", old: this.old, label: toB64(new Uint8Array([...nonce, ...ct])) };
   }
-  async pairStart(_id: string, a: { name: string; host: string; known: boolean; pagePk: string }): Promise<{ pair: string; number: number }> {
+  async ownerPk(): Promise<string> {
     this.need();
-    if (this.session === "closed") throw new Error("session_closed: the session is closed");
-    const pair = `${ulid()}${ulid()}`;
-    this.asked.push({ name: a.name, host: a.host, known: a.known });
-    this.pairs.set(pair, { number: 47, pagePk: a.pagePk, state: "open" });
-    return { pair, number: 47 };
+    return toB64(x25519.getPublicKey(this.sk));
   }
-  async pairState(_id: string, pair: string): Promise<{ state: "open" | "no" | "yes"; app?: string; box?: string }> {
-    const p = this.pairs.get(pair);
-    return p ? { state: p.state, ...(p.app ? { app: p.app, box: p.box } : {}) } : { state: "no" };
-  }
-  /** The owner picks a number in the session. */
-  async pick(number: number): Promise<void> {
-    const [, p] = [...this.pairs].at(-1)!;
-    if (number !== p.number) return void (p.state = "no");
-    const key = randomBytes(32);
-    p.app = ulid();
-    this.apps.set(p.app, { hash: await hex(key), key });
-    p.box = toB64(await sealBox(utf8(JSON.stringify({ key: toB64(key), label: this.label })), fromB64(p.pagePk)));
-    p.state = "yes";
+  async letIn(_id: string, a: { app: string; keyHash: string; name: string; host: string; known: boolean; box: string }): Promise<void> {
+    this.need();
+    if (!this.takes) throw new Error("door_shut: no new app now");
+    this.takes = false;
+    const { key } = JSON.parse(fromUtf8(openSealBox(fromB64(a.box), x25519.getPublicKey(this.sk), this.sk))) as { key: string };
+    if ((await hex(fromB64(key))) !== a.keyHash) throw new Error("wrong hash");
+    this.came.push({ name: a.name, host: a.host, known: a.known });
+    this.apps.set(a.app, { hash: a.keyHash, key: fromB64(key) });
   }
   async boxPk(_id: string, a: AppAuth): Promise<string> {
     this.need(a);

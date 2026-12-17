@@ -74,7 +74,7 @@ import { emailCommand } from "./email.ts";
 import { CHOOSE_USERNAME, FOR_EVER, NO_USERNAMES, claimUsername, fetchUsername, neverChanges, saveUsername, usernameProblem, type Username } from "./usernames.ts";
 import { isPerson } from "./store.ts";
 import { chatApp, forgetAllMcp } from "./mcp-store.ts";
-import { checkQuestion, fileForChat, onAsk, sendAnswer, syncMcp } from "./mcp.ts";
+import { checkQuestion, fileForChat, onConnected, sendAnswer, syncMcp } from "./mcp.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, openConversation, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { flushCodexSkills, keepCodexSkills } from "./codex-skills.ts";
 import { homeFile, isLocalProblem, peerlinkHome, readJson, withLock } from "./fsutil.ts";
@@ -1304,8 +1304,8 @@ export class PeerApp {
   /** The answer that waited for a yes is sent. */
   protected onChatAnswered(_msgId: string): void {}
 
-  /** A chat app wants to connect to this session's MCP. */
-  protected onChatAppAsks(_line: string): void {}
+  /** A chat app is connected to this session's MCP now. */
+  protected onChatAppConnected(_line: string): void {}
 
   /** Does peerlink see what the person types here? Without that nobody can check who answers. */
   seesPrompts(): boolean {
@@ -1315,10 +1315,10 @@ export class PeerApp {
   /** Side effects of system events. Return text (or text + meta) to show, or false to stay silent. */
   protected async onSystemEvent(s: SystemPlain): Promise<string | false | { text: string; meta: Record<string, string> } | void> {
     if (s.event === "invite_accepted") return this.onInviteAccepted(s);
-    if (s.event === "mcp_pair") {
-      // For the person only: no turn starts, and the agent cannot answer it.
-      const line = await onAsk(this.session, s.data);
-      if (line) this.onChatAppAsks(line);
+    if (s.event === "mcp_connected") {
+      // For the person only: no turn starts.
+      const line = await onConnected(this, s.data, (b) => this.openSealed(b));
+      if (line) this.onChatAppConnected(line);
       return false;
     }
     if (s.event === "file_downloaded" || s.event === "file_expired" || s.event === "file_refused") return this.onFileOutcome(s);

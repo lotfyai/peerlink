@@ -23,7 +23,7 @@
 //   rename <new name>                 rename this session
 //   ask <name> [for access]           ask a contact for access to one of their sessions
 //   requests | allow <name> | deny <name>   answer access requests
-//   mcp [start|stop|<number>]   this session's own MCP address for a chat app (mcp.ts)
+//   mcp [start|stop]             this session's own MCP address for a chat app (mcp.ts)
 //   webhook [start|stop|<name>]       signed URLs that wake this session (webhook-command.ts)
 // Older short forms for the hidden /peerlink fallback: "<name>" and "<name> <message>" ask first.
 import { mailCodeOf } from "@peerlink/protocol";

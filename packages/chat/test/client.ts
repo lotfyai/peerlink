@@ -62,19 +62,21 @@ export class ChatApp {
     return this.browse(u.toString());
   }
 
-  /** Press "Connect": the page with the number. */
-  async press(first: Response): Promise<{ number: number; next: string; html: string; status: number }> {
-    const handle = /name="handle" value="([^"]+)"/.exec(await first.text())![1]!;
+  /** Press "Connect": the page that goes back to the chat app. */
+  async press(first: Response): Promise<{ next: string; html: string; status: number }> {
+    const html1 = await first.text();
+    const handle = /name="handle" value="([^"]+)"/.exec(html1)?.[1];
+    if (!handle) return { next: "", html: html1, status: first.status };
     const r = await this.browse("/authorize", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ handle, do: "connect" }) });
     const html = await r.text();
-    return { number: Number(/class="n">(\d+)</.exec(html)?.[1] ?? 0), next: (/url=([^"]+)"/.exec(html)?.[1] ?? "").replace(/&#38;/g, "&"), html, status: r.status };
+    const next = (/http-equiv="refresh" content="\d;url=([^"]+)"/.exec(html)?.[1] ?? "").replace(/&#(\d+);/g, (_m, c: string) => String.fromCharCode(Number(c)));
+    return { next, html, status: r.status };
   }
 
-  /** The page after the owner's yes: the code goes to the app, and the app gets its tokens. */
+  /** Back in the chat app, with the code: it gets its tokens. */
   async finish(next: string): Promise<void> {
-    const r = await this.browse(next);
-    const u = new URL(r.headers.get("location") ?? "https://nowhere.test/");
-    if (u.searchParams.get("state") !== this.state) throw new Error(`no code: ${r.status} ${await r.text()}`);
+    const u = new URL(next || "https://nowhere.test/");
+    if (!next.startsWith(this.redirect) || u.searchParams.get("state") !== this.state) throw new Error(`no code: ${next}`);
     await this.exchange({ grant_type: "authorization_code", code: u.searchParams.get("code")!, code_verifier: this.verifier, redirect_uri: this.redirect });
   }
 

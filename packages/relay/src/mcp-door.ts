@@ -10,10 +10,8 @@ import { RelayError } from "./util.ts";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
-/** A question "which number?" waits this long. */
-export const PAIR_MS = 5 * MINUTE;
-/** Refused or missed questions in one hour: then the door takes no new app until it is opened again. */
-const PAIR_REFUSALS = 3;
+/** After "peerlink mcp start" the door takes one new app, for this long. */
+export const NEW_APP_MS = 10 * MINUTE;
 /** An app that did not write for this long is forgotten. */
 const APP_KEEP_MS = 90 * DAY;
 /** Messages wait this long, like all others; an answer goes one day after it was read. */
@@ -65,8 +63,18 @@ export interface DoorHost {
   wake: () => Promise<void>;
 }
 
-type DoorRow = { hash: string; session: string; created: number; refused: number; refused_at: number };
-type PairRow = { id: string; door: string; number: number; until: number; state: "open" | "yes" | "no"; app: string | null; box: string | null };
+type DoorRow = { hash: string; session: string; created: number };
+
+/** What the sign-in page may know about an address. */
+export interface DoorInfo {
+  /** One new app can connect now. */
+  takes: boolean;
+  closed: boolean;
+  /** The helper is from before this way to connect. */
+  old: boolean;
+  /** The name of the session, locked with a key from the address itself. */
+  label: string;
+}
 
 const arg = (v: unknown, name: string, re: RegExp, max = 400): string => {
   if (typeof v !== "string" || v.length > max || !re.test(v)) throw new RelayError(400, "bad_request", `${name} is not valid`);
@@ -78,9 +86,10 @@ const notLetIn = (): RelayError => new RelayError(401, "unauthorized", "this app
 export class McpDoor {
   constructor(private h: DoorHost) {
     h.sql.exec(`
-      CREATE TABLE IF NOT EXISTS mcp_doors (hash TEXT PRIMARY KEY, session TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, refused INTEGER NOT NULL DEFAULT 0, refused_at INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS mcp_doors (hash TEXT PRIMARY KEY, session TEXT NOT NULL UNIQUE, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS mcp_apps (app TEXT PRIMARY KEY, door TEXT NOT NULL, key_hash TEXT NOT NULL, created INTEGER NOT NULL, last INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS mcp_pairs (id TEXT PRIMARY KEY, door TEXT NOT NULL, number INTEGER NOT NULL, until INTEGER NOT NULL, state TEXT NOT NULL, app TEXT, box TEXT);
+      CREATE TABLE IF NOT EXISTS mcp_new (door TEXT PRIMARY KEY, until INTEGER NOT NULL, label TEXT NOT NULL);
+      DROP TABLE IF EXISTS mcp_pairs;
       CREATE TABLE IF NOT EXISTS mcp_msgs (id TEXT PRIMARY KEY, door TEXT NOT NULL, app TEXT NOT NULL, dedupe TEXT, state TEXT NOT NULL, at INTEGER NOT NULL, read_at INTEGER);
       CREATE TABLE IF NOT EXISTS mcp_answers (seq INTEGER PRIMARY KEY AUTOINCREMENT, msg TEXT NOT NULL, box TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS mcp_can (k TEXT PRIMARY KEY);
@@ -99,14 +108,12 @@ export class McpDoor {
     switch (op) {
       case "mcp_open":
         this.helperCan(args);
-        return this.open(arg(args.hash, "hash", HASH), arg(args.session, "session", /^[A-Za-z0-9_-]{1,64}$/));
+        return this.open(arg(args.hash, "hash", HASH), arg(args.session, "session", /^[A-Za-z0-9_-]{1,64}$/), args.label === undefined ? "" : arg(args.label, "label", B64, 400));
       case "mcp_close":
         return this.close(arg(args.session, "session", /^[A-Za-z0-9_-]{1,64}$/));
       case "mcp_list":
         this.helperCan(args);
-        return { doors: this.sql.exec<DoorRow>("SELECT * FROM mcp_doors ORDER BY created").toArray().map((d) => ({ session: d.session, created: d.created, takes_apps: !this.tooManyRefusals(d), apps: this.sql.exec("SELECT app, created, last FROM mcp_apps WHERE door = ? ORDER BY created", d.hash).toArray() })) };
-      case "mcp_pair_answer":
-        return this.pairAnswer(args);
+        return { doors: this.sql.exec<DoorRow>("SELECT * FROM mcp_doors ORDER BY created").toArray().map((d) => ({ session: d.session, created: d.created, new_until: this.newUntil(d.hash), apps: this.sql.exec("SELECT app, created, last FROM mcp_apps WHERE door = ? ORDER BY created", d.hash).toArray() })) };
       case "mcp_app_off":
         this.dropApp(arg(args.app, "app", ID));
         return { ok: true };
@@ -125,28 +132,40 @@ export class McpDoor {
     }
   }
 
-  /** Does the owner's peerlink take files of a chat? An older one would show the message and lose the file. */
+  /** Is the owner's peerlink new enough? (2: it takes files of a chat, and it lets an app in without a number.) */
   private helperCan(args: Record<string, unknown>): void {
-    const can = this.sql.exec("SELECT 1 FROM mcp_can WHERE k = 'files'").toArray().length > 0;
-    if (args.files === true && !can) this.sql.exec("INSERT INTO mcp_can (k) VALUES ('files')");
-    if (args.files !== true && can) this.sql.exec("DELETE FROM mcp_can");
+    if ((args.v === 2) === this.can()) return;
+    if (args.v === 2) this.sql.exec("INSERT INTO mcp_can (k) VALUES ('2')");
+    else this.sql.exec("DELETE FROM mcp_can");
+  }
+  private can(): boolean {
+    return this.sql.exec("SELECT 1 FROM mcp_can WHERE k = '2'").toArray().length > 0;
   }
 
-  private async open(hash: string, session: string): Promise<{ ok: true; chat: string }> {
-    // Opening again ends the old address with everything in it.
-    await this.close(session);
-    const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_doors").one().n;
-    if (n >= this.h.limits.mcpDoors) throw new RelayError(429, "rate_limited", `max ${this.h.limits.mcpDoors} sessions with an open MCP`);
-    this.sql.exec("INSERT INTO mcp_doors (hash, session, created) VALUES (?, ?, ?)", hash, session, Date.now());
-    await this.h.directory.put(hash);
-    return { ok: true, chat: this.h.chatUrl };
+  /** Open an address, or open the one that this session has for one more app: the connected apps stay. */
+  private async open(hash: string, session: string, label: string): Promise<{ ok: true; chat: string; until: number }> {
+    const until = Date.now() + NEW_APP_MS;
+    if (this.sessionOf(hash) !== session) {
+      // Another address of this session ends with everything in it.
+      await this.close(session);
+      const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_doors").one().n;
+      if (n >= this.h.limits.mcpDoors) throw new RelayError(429, "rate_limited", `max ${this.h.limits.mcpDoors} sessions with an open MCP`);
+      this.sql.exec("INSERT INTO mcp_doors (hash, session, created) VALUES (?, ?, ?)", hash, session, Date.now());
+      await this.h.directory.put(hash);
+    }
+    this.sql.exec("INSERT OR REPLACE INTO mcp_new (door, until, label) VALUES (?, ?, ?)", hash, until, label);
+    return { ok: true, chat: this.h.chatUrl, until };
+  }
+
+  private newUntil(hash: string): number {
+    return this.sql.exec<{ until: number }>("SELECT until FROM mcp_new WHERE door = ?", hash).toArray()[0]?.until ?? 0;
   }
 
   async close(session: string): Promise<{ ok: true; was_open: boolean }> {
     const d = this.sql.exec<DoorRow>("SELECT * FROM mcp_doors WHERE session = ?", session).toArray()[0];
     if (!d) return { ok: true, was_open: false };
     for (const a of this.sql.exec<{ app: string }>("SELECT app FROM mcp_apps WHERE door = ?", d.hash).toArray()) this.dropApp(a.app);
-    this.sql.exec("DELETE FROM mcp_pairs WHERE door = ?", d.hash);
+    this.sql.exec("DELETE FROM mcp_new WHERE door = ?", d.hash);
     this.sql.exec("DELETE FROM mcp_doors WHERE hash = ?", d.hash);
     await this.h.directory.del(d.hash);
     await this.h.wake();
@@ -164,36 +183,6 @@ export class McpDoor {
     this.sql.exec("DELETE FROM mcp_answers WHERE msg IN (SELECT id FROM mcp_msgs WHERE app = ?)", app);
     this.sql.exec("DELETE FROM mcp_msgs WHERE app = ?", app);
     this.sql.exec("DELETE FROM mcp_apps WHERE app = ?", app);
-  }
-
-  /** The number that the owner picked. The right one lets the app in: its key, sealed for the page, goes back with it. */
-  private pairAnswer(args: Record<string, unknown>): { ok: boolean } {
-    const id = arg(args.pair, "pair", ID);
-    const p = this.sql.exec<PairRow>("SELECT * FROM mcp_pairs WHERE id = ?", id).toArray()[0];
-    if (!p || p.state !== "open" || p.until < Date.now()) return { ok: false };
-    if (args.number !== p.number) {
-      this.sql.exec("UPDATE mcp_pairs SET state = 'no' WHERE id = ?", id);
-      this.countRefusal(p.door);
-      return { ok: false };
-    }
-    const app = arg(args.app, "app", ID);
-    const keyHash = arg(args.key_hash, "key_hash", HASH);
-    const box = arg(args.box, "box", B64, 2000);
-    const now = Date.now();
-    this.sql.exec("INSERT INTO mcp_apps (app, door, key_hash, created, last) VALUES (?, ?, ?, ?, ?)", app, p.door, keyHash, now, now);
-    this.sql.exec("UPDATE mcp_pairs SET state = 'yes', app = ?, box = ? WHERE id = ?", app, box, id);
-    this.sql.exec("UPDATE mcp_doors SET refused = 0 WHERE hash = ?", p.door);
-    return { ok: true };
-  }
-
-  private countRefusal(door: string): void {
-    const now = Date.now();
-    this.sql.exec("UPDATE mcp_doors SET refused = CASE WHEN refused_at > ? THEN refused + 1 ELSE 1 END, refused_at = ? WHERE hash = ?", now - 60 * MINUTE, now, door);
-  }
-
-  /** Once it is reached, only a new start opens the door for new apps (somebody tries, or tires the owner). */
-  private tooManyRefusals(d: DoorRow): boolean {
-    return d.refused >= PAIR_REFUSALS;
   }
 
   private answer(args: Record<string, unknown>): { ok: true } {
@@ -218,6 +207,12 @@ export class McpDoor {
 
   // ---------------------------------------------------------------- the chat Worker (chat-entry.ts)
 
+  /** The owner's key, for the sign-in: a new app's key is sealed to it. (Only for an open address.) */
+  ownerPk(hash: string): string {
+    this.door(hash);
+    return this.h.boxPk();
+  }
+
   private door(hash: string): DoorRow {
     const d = this.h.limits.mcpDoors ? this.sql.exec<DoorRow>("SELECT * FROM mcp_doors WHERE hash = ?", hash).toArray()[0] : undefined;
     if (!d) throw gone();
@@ -233,45 +228,39 @@ export class McpDoor {
     return d;
   }
 
-  /** Is the address open? (Nothing more is said before the sign-in.) */
-  exists(hash: string): boolean {
-    return this.h.limits.mcpDoors > 0 && this.sql.exec("SELECT 1 FROM mcp_doors WHERE hash = ?", hash).toArray().length > 0;
+  /** For the sign-in page. Null: not open. */
+  look(hash: string): DoorInfo | null {
+    const d = this.h.limits.mcpDoors ? this.sql.exec<DoorRow>("SELECT * FROM mcp_doors WHERE hash = ?", hash).toArray()[0] : undefined;
+    if (!d) return null;
+    const n = this.sql.exec<{ until: number; label: string }>("SELECT until, label FROM mcp_new WHERE door = ?", hash).toArray()[0];
+    return { takes: (n?.until ?? 0) > Date.now(), closed: !this.h.live(d.session), old: !this.can(), label: n?.label ?? "" };
   }
 
-  /** A chat app wants in: the page shows `number`, and the session asks its owner which number the page shows. */
-  async pairStart(hash: string, a: { name: string; host: string; known: boolean; pagePk: string }): Promise<{ pair: string; number: number }> {
+  /**
+   * A chat app connects. The address is the secret that lets it in: one app for each "peerlink mcp start", in 10 minutes.
+   * From the check to the end of the INSERT nothing waits, so of two apps at the same moment exactly one gets in. Its key
+   * comes sealed for the owner's helper: the relay has only the hash.
+   */
+  async connect(hash: string, a: { app: string; keyHash: string; name: string; host: string; known: boolean; box: string }): Promise<void> {
     this.purge();
     const d = this.door(hash);
-    if (this.tooManyRefusals(d)) throw new RelayError(403, "pairs_closed", "this session takes no new app now");
+    const [app, keyHash, box] = [arg(a.app, "app", ID), arg(a.keyHash, "key_hash", HASH), arg(a.box, "box", B64, 2000)];
+    if (!this.can()) throw new RelayError(409, "old_helper", "the peerlink of this session is too old for this way to connect");
     if (!this.h.live(d.session)) throw new RelayError(409, "session_closed", "the session is closed");
-    if (this.sql.exec("SELECT 1 FROM mcp_pairs WHERE door = ? AND state = 'open' AND until > ?", hash, Date.now()).toArray().length >= 2) throw new RelayError(429, "rate_limited", "two other apps wait for an answer");
+    const until = this.newUntil(hash);
+    const now = Date.now();
+    if (until < now) throw new RelayError(403, "door_shut", "this session takes no new app now");
     if (this.sql.exec("SELECT 1 FROM mcp_apps WHERE door = ?", hash).toArray().length >= this.h.limits.mcpApps) throw new RelayError(429, "rate_limited", `max ${this.h.limits.mcpApps} apps for one session`);
-    const numbers = new Set<number>();
-    while (numbers.size < 3) numbers.add(10 + (crypto.getRandomValues(new Uint32Array(1))[0]! % 90));
-    const list = [...numbers];
-    const number = list[crypto.getRandomValues(new Uint32Array(1))[0]! % 3]!;
-    const id = `${ulid()}${ulid().slice(10)}`;
-    const until = Date.now() + PAIR_MS;
-    this.sql.exec("INSERT INTO mcp_pairs (id, door, number, until, state) VALUES (?, ?, ?, ?, 'open')", id, hash, number, until);
-    // Sorted: the place in the list tells nothing about the right one.
-    const shown = list.sort((x, y) => x - y).join(",");
-    await this.h.notify("mcp_pair", `${a.name} wants to connect to this session.`, { pair: id, app_name: a.name, host: a.host, known: a.known, numbers: shown, page_pk: a.pagePk, until }, d.session);
-    return { pair: id, number };
-  }
-
-  /** The page asks until the owner answered. The sealed key goes out one time. */
-  pairState(hash: string, pair: string): { state: "open" | "no" | "yes"; app?: string; box?: string } {
-    const p = this.sql.exec<PairRow>("SELECT * FROM mcp_pairs WHERE id = ? AND door = ?", pair, hash).toArray()[0];
-    if (!p) return { state: "no" };
-    if (p.state === "open") {
-      if (p.until > Date.now()) return { state: "open" };
-      this.sql.exec("UPDATE mcp_pairs SET state = 'no' WHERE id = ?", pair);
-      this.countRefusal(hash);
-      return { state: "no" };
+    this.sql.exec("UPDATE mcp_new SET until = 0 WHERE door = ?", hash);
+    this.sql.exec("INSERT INTO mcp_apps (app, door, key_hash, created, last) VALUES (?, ?, ?, ?, ?)", app, hash, keyHash, now, now);
+    try {
+      await this.h.notify("mcp_connected", `${a.name} is connected to this session now.`, { app, app_name: a.name, host: a.host, known: a.known, box }, d.session);
+    } catch (e) {
+      // The owner did not hear it: then nobody is in, and the door is as before.
+      this.dropApp(app);
+      this.sql.exec("UPDATE mcp_new SET until = ? WHERE door = ?", until, hash);
+      throw e;
     }
-    if (p.state === "no" || !p.app || !p.box) return { state: "no" };
-    this.sql.exec("DELETE FROM mcp_pairs WHERE id = ?", pair);
-    return { state: "yes", app: p.app, box: p.box };
   }
 
   /** The session of an open address. */
@@ -309,7 +298,7 @@ export class McpDoor {
   async openFile(hash: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed: boolean }> {
     const d = this.authed(hash, a);
     this.purge();
-    if (!this.sql.exec("SELECT 1 FROM mcp_can WHERE k = 'files'").toArray().length) throw new RelayError(409, "old_helper", "the peerlink of this session is too old for files");
+    if (!this.can()) throw new RelayError(409, "old_helper", "the peerlink of this session is too old for files");
     const now = Date.now();
     const [id, file, link] = [arg(m.id, "id", ID), arg(m.file, "file", ID), arg(m.link, "link", HASH)];
     this.checkNew(a.app, m.ciphertext, now);
@@ -359,7 +348,6 @@ export class McpDoor {
       this.sql.exec(`DELETE FROM mcp_answers WHERE msg IN (${old})`, now - MESSAGE_KEEP_MS, now - READ_KEEP_MS);
       this.sql.exec("DELETE FROM mcp_msgs WHERE at < ? OR (state = 'done' AND read_at IS NOT NULL AND read_at < ?)", now - MESSAGE_KEEP_MS, now - READ_KEEP_MS);
     }
-    this.sql.exec("DELETE FROM mcp_pairs WHERE until < ?", now - 10 * MINUTE);
     for (const x of this.sql.exec<{ app: string }>("SELECT app FROM mcp_apps WHERE last < ?", now - APP_KEEP_MS).toArray()) this.dropApp(x.app);
   }
 }

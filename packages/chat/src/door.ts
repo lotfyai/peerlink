@@ -1,6 +1,5 @@
 // The relay behind this Worker (packages/relay/src/chat-entry.ts), and the keys between the two.
-import { fromB64, fromUtf8, mcpProofText, openSealBox, randomBytes, sealBox, toB64, toHex, utf8 } from "@peerlink/protocol";
-import { x25519 } from "@noble/curves/ed25519.js";
+import { fromB64, fromUtf8, mcpProofText, randomBytes, sealBox, toB64, toB64url, toHex, utf8 } from "@peerlink/protocol";
 import { xsalsa20poly1305 } from "@noble/ciphers/salsa.js";
 
 export interface AppAuth {
@@ -20,9 +19,9 @@ export interface ReadResult {
 }
 
 export interface Relay {
-  exists(id: string): Promise<boolean>;
-  pairStart(id: string, a: { name: string; host: string; known: boolean; pagePk: string }): Promise<{ pair: string; number: number }>;
-  pairState(id: string, pair: string): Promise<{ state: "open" | "no" | "yes"; app?: string; box?: string }>;
+  look(id: string): Promise<DoorInfo | null>;
+  ownerPk(id: string): Promise<string>;
+  letIn(id: string, a: { app: string; keyHash: string; name: string; host: string; known: boolean; box: string }): Promise<void>;
   boxPk(id: string, a: AppAuth): Promise<string>;
   send(id: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): Promise<{ id: string; repeated: boolean }>;
   read(id: string, a: AppAuth, msg: string | null): Promise<ReadResult | null>;
@@ -33,6 +32,17 @@ export interface Relay {
   filePut(link: string, sealed: Uint8Array): Promise<{ closed: boolean }>;
   fileTake(link: string): Promise<Uint8Array>;
   fileTaken(link: string): Promise<void>;
+}
+
+/** What the relay says about an address before the sign-in. */
+export interface DoorInfo {
+  /** One new app can connect now. */
+  takes: boolean;
+  closed: boolean;
+  /** The helper is too old for this way to connect. */
+  old: boolean;
+  /** The name of the session, locked (sessionLabel). */
+  label: string;
 }
 
 /** What the relay says about a link. */
@@ -89,21 +99,20 @@ export const fingerprint = (p: Props, text: string): Promise<string> => hmac(p, 
 /** This app wrote this message (McpPlain.proof): the owner's helper checks it. */
 export const proofOf = (p: Props, id: string, text: string, file?: string): Promise<string> => hmac(p, mcpProofText(id, text, file));
 
-/** A key pair for one open sign-in page. */
-export function pageKeys(): { pk: string; sk: string } {
-  const sk = randomBytes(32);
-  return { pk: toB64(x25519.getPublicKey(sk)), sk: toB64(sk) };
+/** A new app's id and key. The owner's helper gets the key sealed; the app has it only inside its token. */
+export async function newApp(ownerPk: string): Promise<{ app: string; key: string; keyHash: string; box: string }> {
+  const key = randomBytes(32);
+  return { app: toB64url(randomBytes(16)), key: toB64(key), keyHash: await hash(key), box: await sealFor(ownerPk, JSON.stringify({ key: toB64(key) })) };
 }
 
-/** What the owner's helper sealed for the page: this app's key and the session's name. */
-export function openGrant(box: string, sk: string): { key: string; label: string } | null {
+/** The session's name: locked by the helper with a key from the address, so the relay stores no name. */
+export async function sessionLabel(door: string, box: string): Promise<string> {
   try {
-    const secret = fromB64(sk);
-    const v = JSON.parse(fromUtf8(openSealBox(fromB64(box), x25519.getPublicKey(secret), secret))) as { key?: unknown; label?: unknown };
-    if (typeof v.key !== "string" || fromB64(v.key).length !== 32) return null;
-    return { key: v.key, label: typeof v.label === "string" ? v.label.slice(0, 40) : "" };
+    const k = new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(`peerlink session name\n${door}`) as Uint8Array<ArrayBuffer>));
+    const b = fromB64(box);
+    return fromUtf8(xsalsa20poly1305(k, b.subarray(0, 24)).decrypt(b.subarray(24))).slice(0, 40);
   } catch {
-    return null;
+    return "";
   }
 }
 

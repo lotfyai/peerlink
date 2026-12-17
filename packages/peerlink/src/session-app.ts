@@ -20,7 +20,6 @@ import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync, rmSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
-import { pageWaits } from "./mcp.ts";
 import { NUMBER, OPEN_QUESTION, withNumbers } from "./pick.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
@@ -589,7 +588,7 @@ export class SessionApp extends PeerApp {
     else this.userNotice(text);
   }
 
-  protected override onChatAppAsks(line: string): void {
+  protected override onChatAppConnected(line: string): void {
     // (Claude Code's bar reads it itself, like an access request.)
     if (this.agentNow === "claude-code") this.userNotices = [...this.userNotices, line].slice(-10);
     else this.userNotice(line);
@@ -1664,7 +1663,7 @@ export class SessionApp extends PeerApp {
     if (!args && opts.prefixed && !a.includes("\n") && a.split(/\s+/).length <= 8 && PREFIXED_COMMAND.test(a)) args = a;
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
-    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink (?:status|help)|tasks|sessions|message|tell|task)$/i.test(a) && !PRIVATE_LINE.test(a) && !(/^(?:peerlink )?mcp \d+$/i.test(a) && (await pageWaits(this.session)));
+    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink (?:status|help)|tasks|sessions|message|tell|task)$/i.test(a) && !PRIVATE_LINE.test(a);
     if (again) return { handled: true, say: `Already done a moment ago, so nothing was done again (to do it again, wait 30 seconds):\n${this.lastHookRun!.say}` };
     // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows).
     this.turn = cleanTurn();

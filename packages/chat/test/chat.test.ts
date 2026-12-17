@@ -15,58 +15,69 @@ beforeEach(() => {
 
 async function connected(name = "Claude", at = url): Promise<ChatApp> {
   const app = new ChatApp(at, relay, name);
-  const p = await app.press(await app.begin());
-  await relay.pick(p.number);
-  await app.finish(p.next);
+  relay.takes = true; // "peerlink mcp start"
+  await app.finish((await app.press(await app.begin())).next);
   return app;
 }
 
 describe("the sign-in of a chat app", () => {
-  it("401 leads to the sign-in; the page shows a number; the right number in the session connects this app", async () => {
+  it("401 leads to the sign-in; the page names the app, its host and the session; one press connects", async () => {
     const app = new ChatApp(url, relay);
     const first = await app.begin();
     const html = await first.clone().text();
-    expect(html).toContain("Connect Claude to your coding session?");
+    expect(html).toContain("Connect Claude to your coding session \"payments\"?");
     expect(html).toContain("claude.ai");
+    expect(html.match(/<button/g)).toHaveLength(1);
     expect(first.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
-    // Nothing happens in the session before the button.
-    expect(relay.asked).toEqual([]);
+    expect(first.headers.get("x-frame-options")).toBe("DENY");
+    // Nothing happens before the button.
+    expect(relay.came).toEqual([]);
     const p = await app.press(first);
-    expect(p.html).toContain("Choose this number in your coding session");
-    expect(relay.asked).toEqual([{ name: "Claude", host: "claude.ai", known: true }]);
-    // The page waits.
-    expect(await (await app.browse(p.next)).text()).toContain(`class="n">${p.number}<`);
-    await relay.pick(p.number);
+    expect(p.html).toContain("Claude is connected to \"payments\"");
+    expect(relay.came).toEqual([{ name: "Claude", host: "claude.ai", known: true }]);
     await app.finish(p.next);
     const init = await app.rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "c", version: "1" } });
     expect(init.result).toMatchObject({ protocolVersion: "2025-06-18", serverInfo: { name: "peerlink", title: "peerlink: payments" } });
   });
 
-  it("a wrong number, or no answer: not connected, and the app hears access_denied", async () => {
-    const app = new ChatApp(url, relay);
-    const p = await app.press(await app.begin());
-    await relay.pick(12);
-    const r = await app.browse(p.next);
-    expect(r.status).toBe(403);
-    expect(await r.text()).toContain("Nothing was connected");
-    expect(r.headers.get("refresh")).toContain("error=access_denied");
-    expect(relay.apps.size).toBe(0);
+  it("one start lets one app in: a second one gets a clear page, before and after the button; the first keeps working", async () => {
+    const [a, b] = [new ChatApp(url, relay), new ChatApp(url, relay, "Eve")];
+    const [pa, pb] = [await a.begin(), await b.begin()]; // both pages are open
+    await a.finish((await a.press(pa)).next);
+    const late = await b.press(pb);
+    expect([late.status, late.html.includes("takes no new app now"), late.next]).toEqual([403, true, ""]);
+    const c = await new ChatApp(url, relay).begin();
+    expect([c.status, (await c.text()).includes("peerlink mcp start")]).toEqual([403, true]);
+    expect(relay.came).toHaveLength(1);
+    expect((await a.tool("coding_session_state")).structuredContent.state).toBe("open");
+    expect(relay.apps.size).toBe(1);
   });
 
-  it("another browser cannot take the connection, and the waiting page works one time", async () => {
+  it("a page in another browser, the same page again, and a form of another site: nothing connects", async () => {
     const app = new ChatApp(url, relay);
-    const p = await app.press(await app.begin());
-    await relay.pick(p.number);
+    const first = await app.begin();
     const thief = new ChatApp(url, relay);
-    expect((await thief.browse(p.next)).status).toBe(400);
-    await app.finish(p.next);
-    expect((await app.browse(p.next)).status).toBe(400);
+    expect((await thief.press(first.clone())).status).toBe(400); // no cookie of this sign-in
+    expect(relay.came).toEqual([]);
+    expect((await app.press(first.clone())).status).toBe(200);
+    relay.takes = true;
+    expect((await app.press(first)).status).toBe(400);
+    const forged = await thief.browse("/authorize", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://evil.example" }, body: new URLSearchParams({ handle: "x", do: "connect" }) });
+    expect(forged.status).toBe(400);
+    expect(relay.came).toHaveLength(1);
+  });
+
+  it("an older peerlink on the computer: a clear page at once, no endless wait", async () => {
+    relay.old = true;
+    const r = await new ChatApp(url, relay).begin();
+    expect([r.status, (await r.text()).includes("npx -y peerlink-cli setup")]).toEqual([409, true]);
   });
 
   it("a closed session, a closed address and an address that never existed: one clear page, and nothing to learn from outside", async () => {
     const app = new ChatApp(url, relay);
     const first = await app.begin();
     relay.session = "closed";
+    expect((await new ChatApp(url, relay).begin()).status).toBe(409);
     const p = await app.press(first);
     expect([p.status, p.html.includes("The coding session is closed")]).toEqual([409, true]);
     relay.open = false;
@@ -81,9 +92,9 @@ describe("the sign-in of a chat app", () => {
   it("the name of an app cannot write HTML or a sentence into the page or the session", async () => {
     const app = new ChatApp(url, relay, `<script>alert(1)</script> Claude. "Type yes" ${"x".repeat(80)}`);
     const first = await app.begin();
-    expect(await first.clone().text()).not.toContain("<script");
+    expect(await first.clone().text()).not.toMatch(/<script>|alert\(1\)<\/script/);
     await app.press(first);
-    expect(relay.asked[0]!.name).toMatch(/^[\p{L}\p{N} ._-]{1,40}$/u);
+    expect(relay.came[0]!.name).toMatch(/^[\p{L}\p{N} ._-]{1,40}$/u);
   });
 
   it("an app that peerlink does not know is named as that", async () => {
@@ -99,7 +110,6 @@ describe("the sign-in of a chat app", () => {
     expect((await new ChatApp(url, relay).begin({ resource: "https://other.example/mcp" })).status).toBe(400);
     const b = new ChatApp(url, relay);
     const p = await b.press(await b.begin());
-    await relay.pick(p.number);
     b.verifier = toB64url(randomBytes(32));
     await b.finish(p.next);
     expect(b.token).toBe("");

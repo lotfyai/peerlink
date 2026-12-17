@@ -3,7 +3,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { sha256Hex, type Env } from "./util.ts";
 import type { LinkInfo } from "./file-links.ts";
-import type { AppAuth, ReadResult } from "./mcp-door.ts";
+import type { AppAuth, DoorInfo, ReadResult } from "./mcp-door.ts";
 
 const DOOR_ID = /^[A-Za-z0-9_-]{22}$/;
 
@@ -22,19 +22,20 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
     return d;
   }
 
-  async exists(id: string): Promise<boolean> {
+  /** What the sign-in page shows. Null: no such address. */
+  async look(id: string): Promise<DoorInfo | null> {
     const d = await this.find(id);
-    return d !== null && (await d.box.mcpExists(d.hash));
+    return d ? d.box.mcpLook(d.hash) : null;
   }
 
-  async pairStart(id: string, a: { name: string; host: string; known: boolean; pagePk: string }): Promise<{ pair: string; number: number }> {
+  async ownerPk(id: string): Promise<string> {
     const d = await this.need(id);
-    return d.box.mcpPairStart(d.hash, a);
+    return d.box.mcpOwnerPk(d.hash);
   }
 
-  async pairState(id: string, pair: string): Promise<{ state: "open" | "no" | "yes"; app?: string; box?: string }> {
+  async letIn(id: string, a: { app: string; keyHash: string; name: string; host: string; known: boolean; box: string }): Promise<void> {
     const d = await this.need(id);
-    return d.box.mcpPairState(d.hash, pair);
+    await d.box.mcpConnect(d.hash, a);
   }
 
   async boxPk(id: string, a: AppAuth): Promise<string> {

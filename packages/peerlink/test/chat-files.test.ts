@@ -43,13 +43,11 @@ const link = async (message: string) => {
 const curl = (to: string, body: Uint8Array | string) => fetch(to, { method: "PUT", body: body as BodyInit });
 const savedIn = (content: string): string => /runs: (.+)$/m.exec(content)![1]!;
 
-/** The chat app signs in, and the person types its number in the session. */
+/** "peerlink mcp start" in the session, then Connect on the page. */
 async function connect(): Promise<void> {
   claude = new ChatApp(/https?:\/\/\S+\/s\/[A-Za-z0-9_-]{22}/.exec(await typed("mcp start"))![0]);
-  const p = await claude.begin();
-  await until(async () => /"asks":\s*\[\s*\{/.test(await fs.readFile(path.join(home, "mcp.json"), "utf8")));
-  expect(await typed(`mcp ${p.number}`)).toContain("is connected");
-  expect(await claude.finish(p.next)).toBe(true);
+  expect(await claude.connect()).toBe(true);
+  await until(async () => /"key"/.test(await fs.readFile(path.join(home, "mcp.json"), "utf8")));
 }
 
 beforeAll(async () => {

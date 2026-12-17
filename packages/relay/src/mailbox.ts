@@ -58,7 +58,7 @@ import {
 } from "./hooks.ts";
 import { actionsFields, actionsRule, checkActionsToken, type ActionsClaims, type ActionsRule } from "./oidc.ts";
 import { FileLinks, type LinkInfo } from "./file-links.ts";
-import { McpDoor, type AppAuth, type ReadResult } from "./mcp-door.ts";
+import { McpDoor, type AppAuth, type DoorInfo, type ReadResult } from "./mcp-door.ts";
 import type { HookPlain } from "@peerlink/protocol";
 
 export interface Attachment {
@@ -1249,7 +1249,6 @@ export class MailboxBase extends DurableObject<Env> {
       case "mcp_open":
       case "mcp_close":
       case "mcp_list":
-      case "mcp_pair_answer":
       case "mcp_app_off":
       case "mcp_state":
       case "mcp_answer":
@@ -1304,14 +1303,14 @@ export class MailboxBase extends DurableObject<Env> {
     if (!this.keys()) throw new RelayError(404, "not_found", "this MCP address is not open");
     return this.mcp;
   }
-  mcpExists(hash: string): boolean {
-    return this.mcpRpc().exists(hash);
+  mcpLook(hash: string): DoorInfo | null {
+    return this.mcpRpc().look(hash);
   }
-  async mcpPairStart(hash: string, a: { name: string; host: string; known: boolean; pagePk: string }): Promise<{ pair: string; number: number }> {
-    return this.mcpRpc().pairStart(hash, a);
+  mcpOwnerPk(hash: string): string {
+    return this.mcpRpc().ownerPk(hash);
   }
-  mcpPairState(hash: string, pair: string): { state: "open" | "no" | "yes"; app?: string; box?: string } {
-    return this.mcpRpc().pairState(hash, pair);
+  async mcpConnect(hash: string, a: { app: string; keyHash: string; name: string; host: string; known: boolean; box: string }): Promise<void> {
+    await this.mcpRpc().connect(hash, a);
   }
   mcpBoxPk(hash: string, a: AppAuth): string {
     return this.mcpRpc().boxPk(hash, a);

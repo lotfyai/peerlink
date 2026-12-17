@@ -10,19 +10,12 @@ interface McpApp {
   name: string;
   at: number;
 }
-/** A chat app waits: its page shows one of these numbers. */
-export interface McpAsk {
-  pair: string;
-  name: string;
-  numbers: number[];
-  page_pk: string;
-  until: number;
-}
 export interface McpDoor {
   url: string;
   at: number;
   apps: Record<string, McpApp>;
-  asks?: McpAsk[];
+  /** One new app may connect until then ("mcp start"); 0 after it came. This computer checks it too, not only the server. */
+  until?: number;
 }
 interface McpFile {
   v: 1;

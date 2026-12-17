@@ -3,7 +3,7 @@
 //   POST /s/<address id>          MCP, only with a token of the sign-in (mcp.ts, tools.ts)
 //   /.well-known/..., /oauth/...  the sign-in protocol (signin.ts, workers-oauth-provider)
 //   /f/<link>                     one file for the session, or from it (files.ts)
-//   /authorize                    the page with the number that the owner picks in the session
+//   /authorize                    the page with the button "Connect"
 //
 // Texts are here in memory for the time of one request: a question is sealed to the owner's key at once, and an answer
 // opens only with the key inside the app's token. Nothing readable is stored or logged.
@@ -55,7 +55,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const link = LINK.exec(p);
   if (link) return (await limited(env, `file:${ip}`)) ? tooMany() : fileRoute(req, env, link[1]!, link[2]);
 
-  if (p === "/authorize" || p === "/authorize/wait") return (await limited(env, `page:${ip}`)) ? tooMany() : authorize(req, env);
+  if (p === "/authorize") return (await limited(env, `page:${ip}`)) ? tooMany() : authorize(req, env);
   if (p.startsWith("/.well-known/oauth-authorization-server") || p.startsWith("/oauth/")) return protocolRoutes(req, env, ctx);
   if (p === "/" && req.method === "GET") return endPage("peerlink for chat apps", "This server connects a chat app to one coding session. In a coding session with peerlink, type: peerlink mcp", 200);
   return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json" } });

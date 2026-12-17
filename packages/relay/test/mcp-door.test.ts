@@ -1,5 +1,5 @@
 // The MCP of a session at the relay, with the real chat Worker in front of it: the owner's helper on a WebSocket, a chat
-// app with the real sign-in. Only the number in the owner's session lets an app in.
+// app with the real sign-in. The address lets one app in for each start of the owner.
 import { createExecutionContext, env as testEnv } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { fromB64, fromUtf8, openOutsideFile, openSealBox, randomBytes, sealBox, toB64, toB64url, toHex, ulid, utf8, type SystemPlain } from "@peerlink/protocol";
@@ -36,26 +36,23 @@ class Owner {
   async op(op: string, args: Record<string, unknown> = {}): Promise<any> {
     return this.conn.req(op, args);
   }
-  async open(): Promise<void> {
-    this.id = toB64url(randomBytes(16));
-    expect((await this.op("mcp_open", { hash: hashOf(this.id), session: this.session })).ok).toBe(true);
+  /** "peerlink mcp start": a new address, or the same one for one more app. */
+  async open(again = false): Promise<void> {
+    if (!again) this.id = toB64url(randomBytes(16));
+    expect((await this.op("mcp_open", { hash: hashOf(this.id), session: this.session, v: 2 })).ok).toBe(true);
   }
   private plain(f: any): any {
     this.conn.ws.send(JSON.stringify({ t: "ack", seqs: [f.seq] }));
     return JSON.parse(fromUtf8(openSealBox(fromB64(f.env.ciphertext), this.c.boxPk, this.c.boxSk)));
   }
-  async asked(): Promise<SystemPlain["data"] & Record<string, any>> {
+  /** The notice of a new app, with its key sealed for the owner. */
+  async came(): Promise<Record<string, any>> {
     const f: any = await this.conn.next((x: any) => x.t === "env" && x.env.kind === "system");
     const p = this.plain(f) as SystemPlain;
-    expect(p.event).toBe("mcp_pair");
-    return p.data as any;
-  }
-  async pick(q: Record<string, any>, number: number): Promise<boolean> {
-    const key = randomBytes(32);
-    const app = ulid();
-    this.keys.set(app, key);
-    const box = toB64(await sealBox(utf8(JSON.stringify({ key: toB64(key), label: "payments" })), fromB64(q.page_pk)));
-    return (await this.op("mcp_pair_answer", { pair: q.pair, number, app, key_hash: toHex(sha256(key)), box })).data.ok;
+    expect(p.event).toBe("mcp_connected");
+    const d = p.data as Record<string, any>;
+    this.keys.set(d.app, fromB64(JSON.parse(fromUtf8(openSealBox(fromB64(d.box), this.c.boxPk, this.c.boxSk))).key));
+    return d;
   }
   async message(): Promise<{ id: string; app: string; text: string }> {
     const f: any = await this.conn.next((x: any) => x.t === "env" && x.env.kind === "mcp");
@@ -79,9 +76,7 @@ class Owner {
 async function connectApp(o: Owner, name = "Claude"): Promise<ChatApp> {
   const app = new ChatApp(o.url, door(), name);
   const p = await app.press(await app.begin());
-  const q = await o.asked();
-  expect(q.numbers.split(",").map(Number)).toContain(p.number);
-  expect(await o.pick(q, p.number)).toBe(true);
+  expect((await o.came()).app_name).toBe(name);
   await app.finish(p.next);
   return app;
 }
@@ -93,7 +88,7 @@ beforeAll(async () => {
 });
 
 describe("a chat app and one session, through both Workers", () => {
-  it("the number connects; a question arrives sealed in that session; the answer opens only for that app", async () => {
+  it("one press connects; a question arrives sealed in that session; the answer opens only for that app", async () => {
     const app = await connectApp(o);
     const asked = app.tool("ask_coding_session", { message: "Are the tests green?" });
     const m = await o.message();
@@ -110,31 +105,57 @@ describe("a chat app and one session, through both Workers", () => {
     const { runInDurableObject } = await import("cloudflare:test");
     const dump = await runInDurableObject(env.MAILBOX.get(id), (_i, s) => {
       let out = "";
-      for (const t of ["mcp_doors", "mcp_apps", "mcp_pairs", "mcp_msgs", "mcp_answers", "envelopes"]) out += JSON.stringify(s.storage.sql.exec(`SELECT * FROM ${t}`).toArray());
+      for (const t of ["mcp_doors", "mcp_apps", "mcp_new", "mcp_msgs", "mcp_answers", "envelopes"]) out += JSON.stringify(s.storage.sql.exec(`SELECT * FROM ${t}`).toArray());
       return out;
     });
     for (const secret of ["tests green", "all green", "deploy is", o.id, toB64(o.keys.get(m.app)!), toHex(o.keys.get(m.app)!)]) expect(dump.includes(secret), secret.slice(0, 10)).toBe(false);
   }, 30_000);
 
-  it("a wrong number lets nobody in; after three in an hour the session takes no new app until it is opened again", async () => {
-    const x = await Owner.start("tired");
+  it("one start, one app: not a second one in the 10 minutes or after them; a new start takes one more at the same address", async () => {
+    const x = await Owner.start("strict-door");
     await x.open();
-    for (let i = 0; i < 3; i++) {
-      const app = new ChatApp(x.url, door());
-      const p = await app.press(await app.begin());
-      const q = await x.asked();
-      const wrong = q.numbers.split(",").map(Number).find((n: number) => n !== p.number)!;
-      expect(await x.pick(q, wrong)).toBe(false);
-      // The right one after a wrong one is too late.
-      expect(await x.pick(q, p.number)).toBe(false);
-      expect((await app.browse(p.next)).status).toBe(403);
+    const a = await connectApp(x);
+    expect((await new ChatApp(x.url, door(), "Eve").begin()).status).toBe(403);
+    expect((await x.op("mcp_list")).data.doors[0]).toMatchObject({ session: "strict-door", new_until: 0 });
+    const url = x.url;
+    await x.open(true);
+    expect(x.url).toBe(url);
+    const b = await connectApp(x, "ChatGPT");
+    for (const app of [a, b]) expect((await app.tool("coding_session_state")).structuredContent.state).toBe("open");
+    expect((await x.op("mcp_list")).data.doors[0].apps).toHaveLength(2);
+    // Nobody came in 10 minutes.
+    await x.open(true);
+    const { runInDurableObject } = (await import("cloudflare:test")) as any;
+    const page = new ChatApp(x.url, door(), "Late");
+    const first = await page.begin();
+    await runInDurableObject(env.MAILBOX.getByName(x.c.code), (i: any) => void i.sql.exec("UPDATE mcp_new SET until = until - 600001"));
+    expect((await page.press(first)).status).toBe(403);
+    expect((await new ChatApp(x.url, door()).begin()).status).toBe(403);
+    expect((await x.op("mcp_list")).data.doors[0].apps).toHaveLength(2);
+  }, 30_000);
+
+  it("two apps at the same moment: exactly one gets in, and the owner hears of that one only", async () => {
+    const x = await Owner.start("race-door");
+    for (let n = 0; n < 3; n++) {
+      await x.open();
+      const apps = ["A", "B", "C"].map((name) => new ChatApp(x.url, door(), name));
+      const pages = await Promise.all(apps.map((a) => a.begin()));
+      const r = await Promise.all(apps.map((a, i) => a.press(pages[i]!)));
+      expect(r.map((p) => p.status).sort()).toEqual([200, 403, 403]);
+      const won = apps[r.findIndex((p) => p.status === 200)]!;
+      expect((await x.came()).app_name).toBe(won.name);
+      expect((await x.op("mcp_list")).data.doors[0].apps).toHaveLength(1);
     }
-    const app = new ChatApp(x.url, door());
-    expect((await app.press(await app.begin())).status).toBe(403);
-    expect((await x.op("mcp_list")).data.doors[0]).toMatchObject({ session: "tired", takes_apps: false, apps: [] });
+  }, 30_000);
+
+  it("an older peerlink: no new app and no wait; its connected apps keep working", async () => {
+    const x = await Owner.start("old-door");
     await x.open();
-    await connectApp(x);
-    expect((await x.op("mcp_list")).data.doors[0].apps).toHaveLength(1);
+    const app = await connectApp(x);
+    await x.op("mcp_open", { hash: hashOf(x.id), session: x.session }); // as rc.13 opens it
+    expect((await new ChatApp(x.url, door()).begin()).status).toBe(409);
+    expect((await app.tool("coding_session_state")).structuredContent.state).toBe("open");
+    expect((await x.op("mcp_pair_answer", { pair: "x", number: 1 })).ok).toBe(false);
   }, 30_000);
 
   it("stop ends everything at once and touches no other session; start gives a new address", async () => {
@@ -158,7 +179,9 @@ describe("a chat app and one session, through both Workers", () => {
   it("the owner ends one app; new keys and leaving end all", async () => {
     const x = await Owner.start("solo");
     await x.open();
-    const [a, b] = [await connectApp(x, "Claude"), await connectApp(x, "ChatGPT")];
+    const a = await connectApp(x, "Claude");
+    await x.open(true);
+    const b = await connectApp(x, "ChatGPT");
     const apps = (await x.op("mcp_list")).data.doors[0].apps as Array<{ app: string }>;
     await x.op("mcp_app_off", { app: apps[0]!.app });
     expect([(await a.tool("coding_session_state")).isError, (await b.tool("coding_session_state")).isError]).toEqual([true, undefined]);
@@ -175,8 +198,7 @@ describe("a chat app and one session, through both Workers", () => {
     await new Promise((r) => setTimeout(r, 300));
     const r = await app.tool("ask_coding_session", { message: "are you there?" });
     expect(r.structuredContent.state).toBe("closed");
-    const n = new ChatApp(x.url, door());
-    expect((await n.press(await n.begin())).status).toBe(409);
+    expect((await new ChatApp(x.url, door()).begin()).status).toBe(409);
     const back = new (Owner as any)(x.c, await connect(x.c, "sleepy"), "sleepy") as Owner;
     back.keys = x.keys;
     expect((await back.message()).text).toBe("are you there?");
@@ -207,7 +229,7 @@ describe("a chat app and one session, through both Workers", () => {
     await connectApp(x);
     const app = (await x.op("mcp_list")).data.doors[0].apps[0].app;
     expect((await y.op("mcp_answer", { app, box: "AAAA" })).error).toBe("unauthorized");
-    for (const [op, args] of [["mcp_open", { hash: "x", session: "xx" }], ["mcp_state", { id: ulid(), state: "boss" }], ["mcp_answer", { id: ulid(), box: "AAAA" }], ["mcp_pair_answer", { pair: "x", number: 1 }]] as const) expect((await x.op(op, args)).ok, op).toBe(false);
+    for (const [op, args] of [["mcp_open", { hash: "x", session: "xx" }], ["mcp_state", { id: ulid(), state: "boss" }], ["mcp_answer", { id: ulid(), box: "AAAA" }], ["mcp_open", { hash: hashOf("x"), session: "xx", label: "<b>" }]] as const) expect((await x.op(op, args)).ok, op).toBe(false);
   }, 30_000);
 
   it("questions of chat apps use at most half of the owner's day, and an answer counts too", async () => {
@@ -236,9 +258,9 @@ describe("a chat app and one session, through both Workers", () => {
       const id = toB64url(randomBytes(16));
       const auth = { app: ulid(), keyHash: "0".repeat(64) };
       expect((await new ChatApp(`${ISSUER}/s/${id}`, door()).begin()).status).toBe(404);
-      expect(await door().exists(id)).toBe(false);
+      expect(await door().look(id)).toBeNull();
       await expect(door().send(id, auth, { id: ulid(), dedupe: "0".repeat(64), ciphertext: "AAAA" })).rejects.toThrow("not_found");
-      await expect(door().pairStart(id, { name: "x", host: "x", known: false, pagePk: "AAAA" })).rejects.toThrow("not_found");
+      await expect(door().letIn(id, { ...auth, name: "x", host: "x", known: false, box: "AAAA" })).rejects.toThrow("not_found");
     }
     expect(await count()).toBe(before);
   }, 30_000);
@@ -248,7 +270,7 @@ describe("links for one file", () => {
   const start = async (session: string) => {
     const x = await Owner.start(session);
     x.id = toB64url(randomBytes(16));
-    expect((await x.op("mcp_open", { hash: hashOf(x.id), session, files: true })).ok).toBe(true);
+    expect((await x.op("mcp_open", { hash: hashOf(x.id), session, v: 2 })).ok).toBe(true);
     const app = await connectApp(x);
     const [id, key] = [...x.keys].at(-1)!;
     return { x, app, id, auth: { app: id, keyHash: toHex(sha256(key)) } };
@@ -294,7 +316,7 @@ describe("links for one file", () => {
     await expect(link(x, { ...auth, keyHash: "0".repeat(64) })).rejects.toThrow("unauthorized");
     expect(await door().fileInfo(toB64url(randomBytes(16)))).toBeNull();
     // A link is no address of a session, and an address is no link.
-    expect(await door().exists(l.l)).toBe(false);
+    expect(await door().look(l.l)).toBeNull();
     expect(await door().fileInfo(x.id)).toBeNull();
     await expect(door().read(l.l, auth, null)).rejects.toThrow("not_found");
     for (let i = 0; i < 4; i++) await link(x, auth);
@@ -341,7 +363,7 @@ describe("links for one file", () => {
     const { x, app } = await start("older");
     await x.op("mcp_list"); // as rc.13 asks it
     expect((await app.tool("send_file", { message: "x" })).content[0].text).toContain("too old to take files");
-    await x.op("mcp_list", { files: true });
+    await x.op("mcp_list", { v: 2 });
     expect((await app.tool("send_file", { message: "x" })).structuredContent.state).toBe("waiting_for_file");
   }, 30_000);
 

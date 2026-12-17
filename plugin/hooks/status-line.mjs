@@ -138,12 +138,12 @@ export async function main() {
     const who = clean(contacts.find((c) => c.code === asks.at(-1).from)?.name ?? asks.at(-1).name);
     part = `${part} · ${who} asks for access${asks.length > 1 ? ` (+${asks.length - 1})` : ""}: peerlink allow ${who.toLowerCase()}`;
   }
-  // Its MCP ("peerlink mcp"): an open door is never forgotten. A chat app that waits for its number comes first.
+  // Its MCP ("peerlink mcp"): an open door is never forgotten. A chat app that came in the last 10 minutes says how to put it out.
   const door = ep?.id ? readJson(path.join(home(), "mcp.json"))?.doors?.[ep.id] : null;
   if (door) {
-    const wants = (Array.isArray(door.asks) ? door.asks : []).filter((a) => Number(a?.until) > Date.now()).at(-1);
+    const fresh = Object.values(door.apps ?? {}).filter((a) => Date.now() - Number(a?.at) < 10 * 60_000).at(-1);
     const apps = [...new Set(Object.values(door.apps ?? {}).map((a) => clean(a?.name)))];
-    part = `${part} · mcp: ${apps.length ? list(apps) : "open"}${wants ? ` · ${clean(wants.name)} wants to connect: peerlink mcp <number>` : ""}`;
+    part = `${part} · mcp: ${apps.length ? list(apps) : "open"}${fresh ? ` · ${clean(fresh.name)} is connected now. Not you? peerlink mcp stop` : ""}`;
   }
   // 3. One recent item, so the bar stays one line: the newest of a notice for the person (10 minutes), the last
   // message from this computer and its state (one hour), and this session's newest task.

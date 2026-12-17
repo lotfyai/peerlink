@@ -12,9 +12,7 @@ const photo = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
 beforeEach(async () => {
   relay = new FakeRelay();
   app = new ChatApp(`${ISSUER}/s/${toB64url(randomBytes(16))}`, relay);
-  const p = await app.press(await app.begin());
-  await relay.pick(p.number);
-  await app.finish(p.next);
+  await app.finish((await app.press(await app.begin())).next);
 });
 afterEach(() => vi.unstubAllGlobals());
 
