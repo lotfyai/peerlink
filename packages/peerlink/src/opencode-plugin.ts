@@ -443,9 +443,24 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, tainted: Boolean(still), ...(still ? { from: still } : {}) });
   });
 
+  /** A file that another person sent (peerlink's inbox folder). */
+  const inInbox = (r: string): boolean => {
+    const root = real(path.join(home, "inbox"));
+    const p = real(path.resolve(dir, r.replace(/[\\/]\*+$/, "")));
+    return p === root || p.startsWith(root + path.sep);
+  };
+
   // The guard.
   const permHook = await ctx.permission.hook("evaluate", (e) => {
-    const from = guardFrom(e.sessionID);
+    let from = guardFrom(e.sessionID);
+    if (!from && ["read", "external_directory", "glob", "grep"].includes(e.action) && e.resources.some((r) => typeof r === "string" && inInbox(r))) {
+      // The agent opens a received file by itself: from now on this turn is guarded.
+      from = "a received file";
+      taint.set(e.sessionID, from);
+      hookOf.set(e.sessionID, null);
+      sourcesOf.set(e.sessionID, [{ kind: "unknown" }]);
+      send({ event: "UntrustedRead", from });
+    }
     if (!from) return;
     const owner = taint.has(e.sessionID) ? e.sessionID : [...taint.keys()][0];
     const hook = owner ? hookOf.get(owner) : null;
