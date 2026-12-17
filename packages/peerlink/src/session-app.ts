@@ -1053,9 +1053,21 @@ export class SessionApp extends PeerApp {
     // Taken in one step: of two windows (or two helpers) of this session, exactly one shows a message.
     let waiting: Held[] = [];
     await updateState((s) => {
-      waiting = (s.held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && (!onlyTasks || h.meta.task === "true"));
+      waiting = (s.held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.announcing.has(h.id) && (!onlyTasks || h.meta.task === "true"));
       for (const h of waiting) h.by = process.pid;
     });
+    // And of two calls in this helper (a new conversation and the end of a turn, at the same moment) only one.
+    waiting = waiting.filter((h) => !this.announcing.has(h.id));
+    for (const h of waiting) this.announcing.add(h.id);
+    try {
+      await this.announceEach(waiting);
+    } finally {
+      for (const h of waiting) this.announcing.delete(h.id);
+    }
+  }
+  private announcing = new Set<string>();
+
+  private async announceEach(waiting: Held[]): Promise<void> {
     for (const h of waiting) {
       if (h.meta.task === "true" && (await this.heldTask(h))) continue;
       if (h.meta.kind === "system") {

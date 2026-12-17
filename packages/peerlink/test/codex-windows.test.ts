@@ -158,4 +158,27 @@ describe("a session without a screen", () => {
     for (const a of ["codex exec fix it", "codex -m gpt e fix", "codex --search exec x", "/x/codex mcp-server"]) expect(withoutScreen(a, "codex"), a).toBe(true);
     for (const a of ["codex", "codex fix the exec command", "codex -m gpt fix e", "/x/codex app-server --listen unix://"]) expect(withoutScreen(a, "codex"), a).toBe(false);
   });
+
+  it("a message that waits is shown one time, also when several events let it in at the same moment", async () => {
+    const dir = path.join(home, "p", "slow");
+    await fs.mkdir(dir, { recursive: true });
+    const log = path.join(home, "slow.log");
+    const bin = path.join(home, "codex-slow");
+    await fs.writeFile(bin, `#!/bin/sh\nsleep 0.5\necho "$@" >> "${log}"\n`, { mode: 0o755 });
+    const slow = await startPeer(home, "", { ...env, PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, PEERLINK_CODEX_BIN: bin }, { cwd: dir });
+    const from = await startPeer(home, "", { PEERLINK_AGENT: "claude-code", PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: webDir }, { cwd: webDir });
+    try {
+      // No conversation yet: it waits.
+      expect((await from.call("command", { args: "message slow-codex: only once" })).data.status).toBe("delivered");
+      await slow.signal({ event: "UserPromptSubmit", session_id: "T-slow", user_typed: true, msg_ids: [] });
+      await Promise.all([1, 2, 3].map(() => slow.signal({ event: "TakeHeld" })));
+      await slow.signal({ event: "Stop", session_id: "T-slow" });
+      await new Promise((r) => setTimeout(r, 2500));
+      const lines = (await fs.readFile(log, "utf8")).split("\n").filter((l) => l.includes("only once"));
+      expect(lines).toHaveLength(1);
+    } finally {
+      await slow.close();
+      await from.close();
+    }
+  }, 60_000);
 });

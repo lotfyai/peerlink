@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A message that waited for a session is shown one time. Before, two events at the same moment could show it two times (seen with Codex on a slow computer).
 - The setup screen names no agent: one waiting line, then what to type next.
 - `peerlink uninvite` takes an invite link back that nobody used yet, with a list when there are several. The question before your first message to a person says when they used your link. (server)
 - A link to another peerlink server stops and names that server. Only a line that you type yourself goes on: `peerlink accept <link> yes`. A server inside a private network is refused.
