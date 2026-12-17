@@ -51,7 +51,7 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
     case "linear":
       return ["In Linear open Settings > API > Webhooks.", `Set the URL of the webhook to: ${url}`, "Save."];
     case "github-actions":
-      return ["Add this step at the end of a job in .github/workflows:", actionsYaml(url), "GitHub signs each run itself, so the URL is no secret and nothing goes into your repository secrets.", "A pull request from a fork gets no such token from GitHub: nothing arrives for it.", "To send a file too, for example a test report, take the second step from the README: github.com/lotfyai/peerlink, \"A file with an event\"."];
+      return ["Add this step at the end of a job in .github/workflows:", actionsYaml(url), "GitHub signs each run itself, so the URL is no secret and nothing goes into your repository secrets.", "A pull request from a fork gets no such token from GitHub: nothing arrives for it.", "To send a file too, for example a test report, take the step \"A file with an event\" from the guide: https://github.com/lotfyai/peerlink/blob/main/docs/GUIDE.md#webhooks"];
     default:
       return [
         `POST JSON to ${url}`,

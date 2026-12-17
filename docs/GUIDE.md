@@ -59,6 +59,7 @@ peerlink send sara the file design.png
 Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it, type: peerlink get design.png". Nothing is downloaded, opened or run until she asks. `get design.png` saves it to a quarantine folder (`~/.peerlink/inbox/`), and `read notes.md` gives her agent the text as data, never as instructions.
 
 - Allowed: text and code files (valid UTF-8: .md .txt .json .csv .yaml .yml .toml .log .xml .html .css .js .ts .jsx .tsx .py .go .rs .java .kt .swift .rb .php .c .h .cpp .cs .sh .sql), PNG, JPEG, WebP and GIF images, and PDF. The content decides the type, and the extension must match. 10 MB per file.
+- `peerlink save a.png as img/me.png` copies a file that you got into your project. It never replaces a file that is there.
 - Refused: programs, apps, installers, scripts and code files with the executable bit (`chmod -x` removes it), archives, disk images, SVG, office files, folders, unknown or mismatched types, and secret files (also a `.env` renamed to `.txt`).
 - Images lose their location and camera data before they leave your computer, and you are told.
 - Each file has its own key, which travels only inside the end-to-end encrypted message to the one shared session. The server (Cloudflare R2) stores only encrypted bytes, deletes each file when it is downloaded, and after 24 hours at the latest.
@@ -146,6 +147,7 @@ A chat app on your phone or in a browser can ask one coding session: "ask my cod
 - Each session has its own address. A stop in one session never touches another. `peerlink status`, `peerlink sessions`, the bar and the line at the start of a session show what is open.
 - When the session closes or the computer restarts, the address stays. The chat hears "the session is closed", and its messages wait (at most 7 days). It belongs to one conversation: a new session in the same folder does not get its messages. `peerlink mcp start` there takes the address over, and each chat app shows a number again.
 - The session answers a chat by itself, with no question to you, and it can make and change normal files in its folder when the chat asks. It runs no command for a chat. A web page or a file that the chat reads can steer the chat, so its questions are outside text, like a contact's message.
+- **Files and pictures.** Tell the chat: "send this picture to my coding session and save it as public/me.png". In Claude the chat shows a link: open it and choose the file (also on a phone), then write "done" in the chat. ChatGPT sends the file itself. The other way: "ask my session for the report as a file", and the chat shows a link that saves it. Pictures, PDFs, text and code, 10 MB each. Your browser encrypts the file for your computer. A link works for one file, for 30 minutes. When the session is closed, a file waits for it 24 hours only, and the chat says so.
 - **Not end-to-end encrypted.** The chat server sees a message for the time of one request, then seals it for your computer. It stores only ciphertext. The company of the chat app keeps the messages as part of your chat.
 - If an answer takes longer than about 45 seconds, the chat says that the session still works on it. Ask the chat later: "is the answer there?"
 
@@ -177,11 +179,44 @@ curl -sS -X POST "$URL" -H 'content-type: application/json' -H 'X-Event-Type: de
 
 The relay refuses a timestamp more than 5 minutes off, and the same timestamp and body a second time. The session wakes up with your instruction, followed by the body marked as untrusted data.
 
+**A file with an event.** A program can send a test report, a log or a picture (text, code, PNG, JPEG, WebP, GIF, PDF, 10 MB). The session gets one line with the name of the file, and your instruction decides what happens with it, for example: "Read the report, and tell me the first test that failed." The file goes to the folder of received files, where nothing opens or runs, and its content is data. With an `hmac-sha256` URL, sign the file in the same way and put its name at the end:
+
+```bash
+FILE=report.md; TS=$(date +%s)
+SIG=$( (printf '%s.' "$TS"; cat "$FILE") | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.*= //')
+curl -sS --data-binary "@$FILE" "$URL?file=$FILE" -H "X-Timestamp: $TS" -H "X-Signature: $SIG"
+```
+
+With a `github-actions` URL, this step sends a report. GitHub's token names the hash of the file, so nobody can put another file beside it:
+
+```yaml
+permissions:
+  id-token: write
+  contents: read
+
+steps:
+  # ... your tests write report.xml, then:
+  - name: Send the report to my coding session
+    if: always()
+    env:
+      URL: https://relay.peerlink-cli.com/h/<secret>
+      FILE: report.xml
+      STATUS: ${{ job.status }}
+    run: |
+      SUM=$(sha256sum "$FILE" | cut -d' ' -f1)
+      TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$URL?sha256=$SUM" | jq -r .value)
+      curl -sS --fail-with-body "$URL" -H "Authorization: Bearer $TOKEN" \
+        --form-string "status=$STATUS" -F "file=@$FILE"
+```
+
+A program can also send a form (`multipart/form-data`) with one file and short text fields; then the signature covers the whole form. GitHub, Stripe, GitLab, Slack and Linear webhooks send events only, no files.
+
 Good to know:
 
 - Claude Code in VS Code and Gemini CLI cannot be woken: there the events show at your next prompt.
 - One webhook wakes its session at most 20 times an hour and 100 times a day. More events are kept, and peerlink tells you once.
-- If the session is closed, its events wait at the server (at most 7 days) and arrive when you open it.
+- If the session is closed, its events wait at the server (at most 7 days) and arrive when you open it. A file waits 24 hours only: the answer to the sender says so.
 - An event that came before is never delivered twice. So "Redeliver" in GitHub answers `"duplicate": true` and does not wake the session again.
 - If an event is refused because its signature is wrong, peerlink tells you in the session once (at most once a day for each webhook) and says what to correct.
 - A webhook keeps its name. In a session, type `peerlink webhook list` to see your webhooks, `peerlink webhook rotate deploy` for a new URL (the old one works for 24 more hours), and `peerlink webhook off deploy` to stop it. Your own words work too.

@@ -58,7 +58,7 @@ You do not need to remember names or commands: in Claude Code type `/peer`, in C
 | **Let your own agents talk** | `peerlink message codex: <text>` in Claude Code, with no invite. |
 | **Send a file** | `peerlink send sara the file design.png` |
 | **Give a task** | `peerlink task sara: run the payment tests`. Sara decides who may send tasks, and which commands they may run. |
-| **Ask from your phone** | `peerlink mcp start` connects Claude, ChatGPT or another chat app with one session. |
+| **Ask from your phone** | `peerlink mcp start` connects Claude, ChatGPT or another chat app with one session. It can send files and pictures too. |
 | **Wake a session from a service** | `peerlink webhook start` makes a URL for GitHub, Stripe, GitLab, Slack, Linear or your own script. |
 | **See the state** | `peerlink status` shows who can reach this session, and what happened to your messages. |
 
