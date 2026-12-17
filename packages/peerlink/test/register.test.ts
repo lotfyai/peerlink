@@ -215,7 +215,7 @@ describe("peerlink ... and Enter", () => {
     ran = [];
     answers.hook = JSON.stringify({ continue: false, stopReason: "Sent." });
     expect((await run("yes")).text).toBe("Sent.");
-    expect(ran).toEqual([["peerlink-hook signal.mjs UserPromptSubmit", "yes"]]);
+    expect(ran).toEqual([["peerlink-hook signal.mjs UserPromptSubmit", "peerlink yes"]]);
     expect(await enter("yes")).toBe("yes");
     answers = { filter: "", hook: "" };
     expect((await run("dance")).text).toBe('peerlink does not know "dance".\nTo see all commands, type: peerlink help');

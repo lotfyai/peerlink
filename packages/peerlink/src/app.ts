@@ -3134,7 +3134,7 @@ export class PeerApp {
     this.pending.set(p.id, p);
     const saved = readContactList(peerlinkHome()).find((c) => isPerson(c as { code: string }, code)) as { name?: unknown } | undefined;
     const name = code === this.identity.code ? (extra.session_name ?? "your other session") : typeof saved?.name === "string" ? saved.name : code;
-    this.ask(p.id, { group, what: `${extra.result_for ? "The result of a task" : extra.task ? "A task" : "A message"} to ${name}${extra.session_name && code !== this.identity.code ? ` (${extra.session_name})` : ""} waits:\n${previewOf(text).split("\n").map((l) => `> ${l}`).join("\n")}`, shows: [text, name], names: [name, code, ...(session ? [session] : [])] });
+    this.ask(p.id, { group, what: `${extra.result_for ? "The result of a task" : extra.task ? "A task" : "A message"} to ${name}${extra.session_name && code !== this.identity.code ? ` (${extra.session_name})` : ""} waits:\n${previewOf(text).split("\n").map((l) => `> ${l}`).join("\n")}`, shows: [previewOf(text), name], names: [name, code, ...(session ? [session] : [])] });
     return p;
   }
 
@@ -3214,7 +3214,7 @@ export class PeerApp {
     const yes = said !== undefined && answerOf(said) === "yes";
     // "peerlink yes" where no hook takes it (OpenCode, Gemini CLI): the newest question that the person saw.
     const direct = yes && /^\/?peerlink\s/i.test(said!.trim());
-    const answered = yes ? open.filter((q, i) => rows(q).length === 1 && (this.justShown(q) || (direct && i === 0 && (q.shown || !this.tellsAnswers)))) : [];
+    const answered = yes ? open.filter((q, i) => rows(q).length === 1 && ((this.justShown(q) && (this.agentSaid !== null || i === 0)) || (direct && i === 0 && (q.shown || !this.tellsAnswers)))) : [];
     for (const q of answered) q.yes = true;
     for (const q of open) if (!q.yes) q.passed = true;
     const first = open[0]!;
@@ -3728,7 +3728,7 @@ export class PeerApp {
     const group = randomToken(48);
     const p = this.addPending(chosen[0]!.code, text, null, extra, group);
     p.codes = chosen.map((c) => c.code);
-    this.ask(p.id, { group, what: `A message to ${chosen.length} ${chosen.length === 1 ? "person" : "people"} (${chosen.map((c) => c.name).join(", ")}) waits:\n${previewOf(text).split("\n").map((l) => `> ${l}`).join("\n")}`, shows: [text, ...chosen.map((c) => c.name)] });
+    this.ask(p.id, { group, what: `A message to ${chosen.length} ${chosen.length === 1 ? "person" : "people"} (${chosen.map((c) => c.name).join(", ")}) waits:\n${previewOf(text).split("\n").map((l) => `> ${l}`).join("\n")}`, shows: [previewOf(text), ...chosen.map((c) => c.name)] });
     const guarded = this.guardedSendReason(text);
     const shown = (guarded ? text : previewOf(text)).split("\n").map((l) => `> ${l}`).join("\n");
     const without = changed.length ? `\nNot to ${changed.map((c) => c.name).join(", ")}: they have new peerlink keys. To connect again, type: peerlink invite ${shortName(changed[0]!)}` : "";

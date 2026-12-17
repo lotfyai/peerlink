@@ -133,8 +133,8 @@ describe("an invite link that names a server on this computer", () => {
     execFileSync(process.execPath, [CLI, "init", "--name", "Zed"], { env: { ...process.env, PEERLINK_HOME: home }, encoding: "utf8" });
     const p = await startPeer(home, "zed-app", {}, { waitOnline: false });
     peers.push(p);
-    const r = await p.client.callTool({ name: "accept_invite", arguments: { link: "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv&r=http%3A%2F%2Flocalhost%3A8787" } });
-    expect(JSON.stringify(r.content)).toContain("names a peerlink server on your own computer");
+    const r = await p.call("accept_invite", { link: "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv&r=http%3A%2F%2Flocalhost%3A8787" });
+    expect(r.text).toContain("names a peerlink server on your own computer");
   }, 60_000);
 });
 

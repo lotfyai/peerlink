@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+Security (from an independent review)
+
+- **A yes is a yes.** Only a short, clear yes to a question that you saw confirms it; before, any next prompt did. `peerlink yes` always answers peerlink's own question, and one that the agent did not show you is shown first.
+- **An agent opens nothing by itself.** When you did not type the command, accept, share, allow, tasks on, files on, a webhook, unblock and a username ask first, and the question names exactly what opens for whom.
+- In a turn that handles another person's message, files change only in the project and the temporary folder. Hidden files of the home folder, programs and system folders stay blocked in every level.
+- The guard reads every marker of a Codex patch, follows links, and `uniq` is no longer a reading command (it can write).
+- A person without a username is shown with their code, not with the name that they wrote in the link. A contact from another server has that server in the name (`sara@relay.example`).
+- An event of a webhook that was not made on this computer, or for another session, is dropped.
+- A person who accepts your link can no longer name a server on your own computer.
+
+Other changes
+
 ## 0.3.0-rc.9
 
 - Windows: `peerlink` works in Git Bash, cmd and PowerShell, right after setup. Before, setup could put it in a folder that only Git Bash knows, and without a file that Git Bash starts.

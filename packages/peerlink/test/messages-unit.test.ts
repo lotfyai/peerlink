@@ -49,7 +49,7 @@ const outgoing = async (): Promise<OutgoingRecord[]> => {
   await inner.outgoingWrites;
   return (await loadState()).outgoing ?? [];
 };
-const userTypes = () => void (app.lastUserPromptAt = Date.now() + 1);
+const userTypes = () => void ((app.lastUserPromptAt = Date.now()), app.notePrompt("yes"));
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
 async function identity(name: string): Promise<Identity> {

@@ -60,6 +60,13 @@ async function fakeMonitor(home: string): Promise<{ lines: string[]; close: () =
   return { lines, close: () => c.destroy() };
 }
 
+/** Another window of the same person saves the contact: the yes for it is typed there, so the tested window has no prompt yet. */
+async function saveFromOtherWindow(home: string, name: string, code: string): Promise<void> {
+  const w = await startPeer(home, "other-window");
+  expect((await w.call("save_contact", { name, code })).isError).toBe(false);
+  await w.close();
+}
+
 describe("monitor delivery", () => {
   it("announces a message in one line with its text (cleaned); the turn is guarded first; read_held has nothing more", async () => {
     const ha = await newHome("mon-a");
@@ -186,7 +193,7 @@ describe("monitor delivery", () => {
       peers.push(p);
       await p.waitOnline();
       const mon = await fakeMonitor(hb);
-      await p.call("save_contact", { name: "Ali", code: aCode });
+      await saveFromOtherWindow(hb, "Ali", aCode);
       await ali.call("save_contact", { name: off ? "Omar" : "Sara", code });
       await ali.send(off ? "Omar" : "Sara", "are the tests green?", { session: "payments" });
       for (let i = 0; i < 100 && !mon.lines.length; i++) await new Promise((x) => setTimeout(x, 50));
@@ -208,7 +215,7 @@ describe("monitor delivery", () => {
     peers.push(sara, ali);
     await sara.waitOnline();
     const mon = await fakeMonitor(hb);
-    await sara.call("save_contact", { name: "Ali", code: aCode });
+    await saveFromOtherWindow(hb, "Ali", aCode);
     await ali.call("save_contact", { name: "Sara", code: (await sara.call("my_code")).data.code as string });
     await ali.send("Sara", "the tests are green", { session: "payments" });
     for (let i = 0; i < 100 && !mon.lines.length; i++) await new Promise((x) => setTimeout(x, 50));

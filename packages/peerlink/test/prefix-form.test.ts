@@ -72,14 +72,13 @@ describe("the peerlink form in a session where peerlink is on", () => {
     expect(await say("peerlink share is broken, please find out why it does not work")).toBeNull();
   });
 
-  it("peerlink invite and peerlink add make an invite link at once; peerlink yes is not a command", async () => {
+  it("peerlink invite and peerlink add make an invite link at once; peerlink yes answers only a question of peerlink", async () => {
     await hook("Stop"); // the fast path runs only between turns
     const inv = reason(await hook("UserPromptSubmit", { prompt: "peerlink invite" }));
     expect(inv).toMatch(/^Send this line to the person\b[\s\S]*https:\/\/peerlink-cli\.com\/i\//i);
     const add = reason(await hook("UserPromptSubmit", { prompt: "peerlink add zed" }));
     expect(add).toMatch(/^Send this line to the person\b[\s\S]*https:\/\/peerlink-cli\.com\/i\//i);
-    expect(reason(await hook("UserPromptSubmit", { prompt: "peerlink yes" }))).toBeNull();
-    await hook("Stop"); // "peerlink yes" went to the model: that turn ends first
+    expect(reason(await hook("UserPromptSubmit", { prompt: "peerlink yes" }))).toContain("There is no open question from peerlink");
     expect(reason(await hook("UserPromptSubmit", { prompt: "peerlink status" }))).toContain("This session: connected.");
   }, 60_000);
 

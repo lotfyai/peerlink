@@ -147,8 +147,8 @@ async function answer($, words) {
   // A session where peerlink is not loaded yet, then one where it is: exactly one of them answers.
   const plain = /^(?:yes|no)$/i.test(words) ? null : said(await $.process.run(["sh", `${home}/bin/peerlink-filter`], init));
   if (plain !== null) return plain;
-  const yes = /^(?:yes|no)$/i.test(words) ? JSON.stringify({ ...JSON.parse(input), prompt: words }) : input;
-  return said(await $.process.run([`${home}/bin/peerlink-hook`, "signal.mjs", "UserPromptSubmit"], { ...init, stdin: yes }));
+  // ("peerlink yes" is always for peerlink; a plain yes could be for the agent.)
+  return said(await $.process.run([`${home}/bin/peerlink-hook`, "signal.mjs", "UserPromptSubmit"], init));
 }
 
 /** The step after the first command in a project (anywhere.ts RECEIVE_LINE). */

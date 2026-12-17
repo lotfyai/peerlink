@@ -97,6 +97,15 @@ describe("a message that waits", () => {
     expect((await confirm(sara, held.data.confirm_id)).isError).toBe(true);
   }, 60_000);
 
+  it("a long text: the agent shows only its first lines, as peerlink gives them", async () => {
+    await types(sara, "send ali the list");
+    const held = await tool(sara, "message ali: one\ntwo\nthree\nfour\n```\nfive\n```");
+    expect(held.data.say).toContain("> three\n> …");
+    await agentSays(sara, `Here is what waits:\n\n${String(held.data.say)}`);
+    await types(sara, "yes");
+    expect((await confirm(sara, held.data.confirm_id)).data.status).toBe("delivered");
+  }, 60_000);
+
   it("the person asks something first: the question stays, and a later yes to it counts", async () => {
     await types(sara, "send ali the function");
     const held = await tool(sara, "message ali: ```\nfunction b() {}\n```");

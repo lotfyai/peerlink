@@ -66,7 +66,7 @@ beforeAll(async () => {
   aliApp = await session(ali, "ali-app");
   saraApp = await session(sara, "payments");
   const inv = await cmd(aliApp, "add sara");
-  await cmd(saraApp, `accept ${String(inv.data.link)}`);
+  await yes(saraApp, `accept ${String(inv.data.link)}`);
   await shareBoth(aliApp, "sara", saraApp, "ali");
   await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/payments"));
   fakeCodexLog = path.join(sara.home, "codex-calls.log");
@@ -145,13 +145,13 @@ describe("rule 7: a yes counts only when the user types it in a new prompt", () 
     const omar = await person("iomar", "Omar");
     const omarApp = await session(omar, "o");
     const inv = await cmd(aliApp, "add omar");
-    await cmd(omarApp, `accept ${String(inv.data.link)}`);
+    await yes(omarApp, `accept ${String(inv.data.link)}`);
     await shareBoth(aliApp, "omar", omarApp, "ali");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("omar/o"));
     await aliApp.userSays(); // the user types the message (after the "accepted" notice)
     const first = await cmd(aliApp, "message omar: hi");
     expect(first.data.status).toBe("needs_confirmation");
-    expect((await aliApp.call("confirm_send", { confirm_id: first.data.confirm_id })).text).toContain("has not answered yet");
+    expect((await aliApp.call("confirm_send", { confirm_id: first.data.confirm_id })).text).toContain("has not said yes to this");
     await aliApp.peerTurn("Omar");
     expect((await aliApp.call("confirm_send", { confirm_id: first.data.confirm_id })).text).toContain("works only in a turn the user started");
   }, 60_000);
@@ -341,7 +341,7 @@ describe("round 2 of the attacker review", () => {
     const zed = await person("ized", "Zed");
     const zedApp = await session(zed, "z");
     const inv = await cmd(aliApp, "add zed");
-    await cmd(zedApp, `accept ${String(inv.data.link)}`);
+    await yes(zedApp, `accept ${String(inv.data.link)}`);
     // "Zed accepted your invite" goes to the bar only: no model turn, so it blocks nothing.
     expect(await barNotice(ali.home, "Zed accepted your invite")).toBe("Zed accepted your invite");
     expect(aliApp.events.some((e) => e.content.includes("accepted your invite"))).toBe(false);
@@ -359,7 +359,7 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
     const kimApp = await session(kim, "k");
     await aliApp.userSays();
     const inv = await cmd(aliApp, "add kim");
-    await cmd(kimApp, `accept ${String(inv.data.link)}`);
+    await yes(kimApp, `accept ${String(inv.data.link)}`);
     await barNotice(ali.home, "Kim accepted your invite");
     await aliApp.userSays();
     await shareBoth(aliApp, "kim", kimApp, "ali");
@@ -369,7 +369,7 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
     expect(q.data.status).toBe("needs_confirmation");
     expect(String(q.data.next)).toContain("call the command tool with: yes");
     // The agent says yes by itself, before the user answered: refused.
-    expect((await cmd(aliApp, "yes")).text).toContain("has not answered yet");
+    expect((await cmd(aliApp, "yes")).text).toContain("has not said yes to this");
     // A message's turn cannot say yes either.
     await aliApp.peerTurn("Kim");
     expect((await cmd(aliApp, "yes")).text).toContain("works only in a turn the user started");

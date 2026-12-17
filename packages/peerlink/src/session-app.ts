@@ -1654,6 +1654,7 @@ export class SessionApp extends PeerApp {
         this.setStatus("busy");
         // Is it the answer to an open question? Before this turn's own messages count, and in the order of events.
         let unanswered: string | null = null;
+        if (typeof s.last === "string") this.noteAgentAnswer(s.last);
         if (s.user_typed) {
           this.lastUserPromptAt = Date.now();
           this.noticeIsNewer = false;

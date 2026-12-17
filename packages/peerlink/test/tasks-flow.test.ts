@@ -63,15 +63,14 @@ describe("peer tasks, Claude Code receiver (one background subagent per task)", 
     await shareBoth(ali.p, "sara", sara.p, "ali");
     await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
     // Sara lets Ali send tasks (her own turn).
-    await sara.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    await sara.p.userSays();
     expect(String((await cmd(sara.p, "tasks on ali")).data.say)).toMatch(/Ali/);
     await sara.p.signal({ event: "Stop" });
     // Ali sends a task (the first message to Sara asks once).
-    await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    await ali.p.userSays();
     let r = await cmd(ali.p, "task sara: run the payment tests");
     if (r.data.status === "needs_confirmation") {
-      await new Promise((res) => setTimeout(res, 5)); // the yes is typed after the question
-      await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+      await ali.p.userSays();
       r = await cmd(ali.p, "yes");
     }
     const id = String(r.data.msg_id);
@@ -110,7 +109,7 @@ describe("peer tasks, Claude Code receiver (one background subagent per task)", 
     expect(tn).toMatchObject({ tainted: true, from: "Ali" });
     await sara.p.signal({ event: "Stop" });
     await new Promise((res) => setTimeout(res, 5));
-    await sara.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    await sara.p.userSays();
     expect(String((await cmd(sara.p, "yes")).data.say)).toMatch(/^Sent\./);
     const o = await until(async () => (await outgoing(ali.home)).find((x) => x.id === id), (x) => Boolean(x?.result));
     expect(o?.result?.preview).toBe("all 42 payment tests are green");
@@ -129,16 +128,16 @@ describe("peer tasks, Claude Code receiver (one background subagent per task)", 
     await cmd(sara.p, `accept ${String(inv.data.link)}`);
     await shareBoth(ali.p, "sara", sara.p, "ali");
     await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
-    await sara.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    await sara.p.userSays();
     await cmd(sara.p, "tasks on ali");
     await sara.p.signal({ event: "Stop" });
     const ids: string[] = [];
     for (const n of [1, 2, 3]) {
-      await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+      await ali.p.userSays();
       let r = await cmd(ali.p, `task sara: job ${n}`);
       if (r.data.status === "needs_confirmation") {
         await new Promise((res) => setTimeout(res, 5));
-        await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+        await ali.p.userSays();
         r = await cmd(ali.p, "yes");
       }
       ids.push(String(r.data.msg_id));
@@ -161,11 +160,11 @@ describe("the sender in Claude Code: the task goes out on the fast path, and the
     await shareBoth(ali.p, "sara", sara.p, "ali");
     await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
     // The first message to Sara asks once; after that a task goes at once.
-    await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    await ali.p.userSays();
     const first = await cmd(ali.p, "message sara: hello");
     if (first.data.status === "needs_confirmation") {
       await new Promise((res) => setTimeout(res, 5));
-      await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+      await ali.p.userSays();
       await cmd(ali.p, "yes");
     }
     await ali.p.signal({ event: "Stop" });
@@ -192,14 +191,14 @@ describe("Claude Code cannot run a task in the background yet: it arrives as a n
     await cmd(sara.p, `accept ${String(inv.data.link)}`);
     await shareBoth(ali.p, "sara", sara.p, "ali");
     await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
-    await sara.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    await sara.p.userSays();
     await cmd(sara.p, "tasks on ali");
     await sara.p.signal({ event: "Stop" });
-    await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    await ali.p.userSays();
     let r = await cmd(ali.p, "task sara: check the logs");
     if (r.data.status === "needs_confirmation") {
       await new Promise((res) => setTimeout(res, 5));
-      await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+      await ali.p.userSays();
       r = await cmd(ali.p, "yes");
     }
     // A hook reached the helper (so it may read messages), but no SessionStart: no process id for task markers.
@@ -224,15 +223,14 @@ describe("peer tasks, Codex receiver (the main thread does the task)", () => {
     await cmd(cx.p, `accept ${String(inv.data.link)}`);
     await shareBoth(ali.p, "sara", cx.p, "ali");
     await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
-    await cx.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    await cx.p.userSays();
     await cmd(cx.p, "tasks on ali");
     await cmd(cx.p, "allow ali to run: npm test");
     await cx.p.signal({ event: "Stop" });
-    await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+    await ali.p.userSays();
     let r = await cmd(ali.p, "task sara: run npm test");
     if (r.data.status === "needs_confirmation") {
-      await new Promise((res) => setTimeout(res, 5)); // the yes is typed after the question
-      await ali.p.signal({ event: "UserPromptSubmit", user_typed: true });
+      await ali.p.userSays();
       r = await cmd(ali.p, "yes");
     }
     const id = String(r.data.msg_id);

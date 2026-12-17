@@ -47,7 +47,7 @@ export interface HookSignal {
   said?: string;
   /** The hooks of this agent send "last": a question that is not in it was not shown to the person. */
   tells_last?: boolean;
-  /** Stop: the agent's last answer. */
+  /** Stop (or the next prompt): the agent's last answer. */
   last?: string;
   notification_type?: string;
   reason?: string;

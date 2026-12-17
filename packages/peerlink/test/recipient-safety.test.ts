@@ -80,7 +80,10 @@ describe("no guessing", () => {
     // The user chooses Sarah in the chat: only then the message goes, and only to Sarah.
     const pick = r.data.candidates.find((c: { contact_id: string }) => c.contact_id === sarah.code);
     expect((await me.p.call("confirm_send", { confirm_id: pick.confirm_id })).isError).toBe(true); // no answer yet
-    await me.p.userSays();
+    // "Yes" does not say which one; the name does.
+    await me.p.userSays("yes");
+    expect((await me.p.call("confirm_send", { confirm_id: pick.confirm_id })).isError).toBe(true);
+    await me.p.userSays("Sarah please");
     const sent = await me.p.call("confirm_send", { confirm_id: pick.confirm_id });
     expect(sent.data).toMatchObject({ status: "delivered", to: `Sarah (${sarah.code})` });
     await sarah.p.waitEvent((e) => e.content === "lunch at 1?");
@@ -131,7 +134,7 @@ describe("confirm before sending (three cases only)", () => {
     expect(first.data.say).toBe("This is your first message to Dan, so it waits for your OK:\n> hello Dan\n> second line\n> third line\n> …\n\nDan used your invite link just now. Is this the person you sent it to? If not, type no, then: peerlink remove dan\n\nSend it? (yes or no)");
     const early = await me.p.call("confirm_send", { confirm_id: first.data.confirm_id });
     expect(early.isError).toBe(true);
-    expect(early.text).toContain("The user has not answered yet");
+    expect(early.text).toContain("The user has not said yes to this.");
     await me.p.userSays();
     expect((await me.p.call("confirm_send", { confirm_id: first.data.confirm_id })).data.status).toBe("delivered");
     // Used once.

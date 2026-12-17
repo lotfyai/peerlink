@@ -800,21 +800,17 @@ describe("the runner (peerlink anywhere-hook)", () => {
   }, 120_000);
 
   it("a question from the command is answered by the typed command itself; a choice is shown and nothing is sent", async () => {
-    const answered: Array<{ yes: boolean; after: boolean }> = [];
-    let askedAt = 0;
-    const app: { lastUserPromptAt: number | null; answerOpenQuestion: (yes: boolean) => Promise<Record<string, unknown>> } = {
+    const answered: Array<{ yes: boolean; typed: boolean }> = [];
+    const app: { lastUserPromptAt: number | null; answerOpenQuestion: (yes: boolean, typed?: boolean) => Promise<Record<string, unknown>> } = {
       lastUserPromptAt: null,
-      answerOpenQuestion: async (yes: boolean) => {
-        answered.push({ yes, after: (app.lastUserPromptAt ?? 0) > askedAt });
+      answerOpenQuestion: async (yes: boolean, typed = false) => {
+        answered.push({ yes, typed });
         return { status: "delivered", say: "Sent. Sara's session got it." };
       },
     };
-    const asks = async () => {
-      askedAt = Date.now();
-      return { status: "needs_confirmation", say: "This is your first message to Sara, so it waits for your OK:\n> hi\n\nSend it? (yes or no)", confirm_id: "cf_1" };
-    };
+    const asks = async () => ({ status: "needs_confirmation", say: "This is your first message to Sara, so it waits for your OK:\n> hi\n\nSend it? (yes or no)", confirm_id: "cf_1" });
     expect(await runForm(app as never, asks as never, { kind: "message", words: "message sara: hi" })).toBe("Sent. Sara's session got it.");
-    expect(answered).toEqual([{ yes: true, after: true }]);
+    expect(answered).toEqual([{ yes: true, typed: true }]);
     const choice = async () => ({
       status: "needs_session_choice",
       say: "Sara shared 2 sessions with you. Which one should get it?",

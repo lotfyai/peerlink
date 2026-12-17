@@ -41,8 +41,11 @@ describe("two relays", () => {
     const cb = (await b.call("list_contacts")).data[0];
     expect(ca.relay).toBe(new URL(r2.url).host);
     expect(cb.relay).toBe(new URL(r1.url).host);
+    // Each name says from which other server it comes.
+    const badr = `Badr@${new URL(r2.url).host.replace(":", "-")}`;
+    expect([ca.name, cb.name]).toEqual([badr, `Amal@${new URL(r1.url).host.replace(":", "-")}`]);
     // Amal (relay 1) -> Badr (relay 2), through Badr's relay.
-    const s1 = await a.send("Badr", "across relays");
+    const s1 = await a.send(badr, "across relays");
     expect(s1.data.status).toBe("delivered");
     const e1 = await b.waitEvent((e) => e.content === "across relays");
     // Badr replies -> Amal's relay.

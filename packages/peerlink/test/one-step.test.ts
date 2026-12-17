@@ -91,7 +91,10 @@ describe("the model acts in one step", () => {
 describe("more actions as scripts", () => {
   it("reply <name>: <text> answers the last message from that person, in one step or with no model", async () => {
     const first = await cmd(aliApp, "message sara: are the payment tests green?");
-    if (first.data.status === "needs_confirmation") expect((await fast(aliApp, "yes")).handled).toBe(true);
+    if (first.data.status === "needs_confirmation") {
+      await aliApp.signal({ event: "Stop", last: first.data.say }); // the agent shows the question
+      expect((await fast(aliApp, "yes")).handled).toBe(true);
+    }
     const got = await payments.waitEvent((e) => e.content === "are the payment tests green?");
     // read_held's next step names the new command.
     const back = await cmd(payments, "reply ali: yes, all green");
@@ -132,7 +135,6 @@ describe("more actions as scripts", () => {
     const q = await fast(aliApp, "level auto");
     expect(q.handled).toBe(true);
     expect(q.say).toMatch(/becomes "auto"\. auto: no questions at all[\s\S]*Change it\? \(yes or no\)$/);
-    await new Promise((r) => setTimeout(r, 5)); // a yes must come after the question, not in the same millisecond
     const y = await fast(aliApp, "yes");
     expect(y.say).toBe('Done: the general level becomes "auto".');
     const back = await fast(aliApp, "level ask");

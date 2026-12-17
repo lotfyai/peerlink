@@ -37,5 +37,5 @@ export function answerOf(said: string): Answer {
   return w.some((x) => YES.has(x)) && w.every((x) => YES.has(x) || BESIDE.has(x)) ? "yes" : null;
 }
 
-/** Text for a comparison: no spaces, quote marks or Markdown signs (an agent shows a question in its own layout). */
-export const bareText = (s: string): string => s.normalize("NFC").toLowerCase().replace(/[\s>*_`~#"'“”‘’|\\•-]+/g, "");
+/** Text for a comparison: no spaces, quote marks, "…" or Markdown signs (an agent shows a question in its own layout). */
+export const bareText = (s: string): string => s.normalize("NFC").toLowerCase().replace(/[\s>*_`~#"'“”‘’|\\•…-]+/g, "");

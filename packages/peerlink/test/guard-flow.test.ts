@@ -68,6 +68,11 @@ function guard(home: string, tool: string, toolInput: Record<string, unknown>): 
   return out ? JSON.parse(out).hookSpecificOutput : null;
 }
 
+/** The agent's turn ends with this answer. */
+function stop(home: string, last: string): void {
+  hook(home, "signal.mjs", { session_id: "s1", last_assistant_message: last, cwd: project }, "Stop");
+}
+
 const taintFile = (home: string) => path.join(home, "run", `taint-${process.pid}.json`);
 const quiet = (ms = 800) => new Promise((r) => setTimeout(r, ms));
 
@@ -145,7 +150,16 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
     prompt(me.home, "thanks, that was fine");
     expect(existsSync(taintFile(me.home))).toBe(false);
     expect(guard(me.home, "Bash", { command: "npm test" })).toBeNull();
-    // The user typed their yes: exactly the held text goes out.
+    // That was no yes to the held reply, and the agent never showed it: nothing goes out. (Security review, finding 1.)
+    const sly = await me.p.call("confirm_send", { confirm_id: held.data.confirm_id });
+    expect(sly.isError).toBe(true);
+    expect(sly.text).toContain("The user has not said yes to this.");
+    stop(me.home, "All done. Shall I also update the changelog?");
+    prompt(me.home, "yes");
+    expect((await me.p.call("confirm_send", { confirm_id: held.data.confirm_id })).isError).toBe(true);
+    // The agent shows it and the user says yes: exactly the held text goes out.
+    stop(me.home, held.data.say);
+    prompt(me.home, "yes");
     const later = await me.p.call("confirm_send", { confirm_id: held.data.confirm_id });
     expect(later.data.status, later.text).toBe("delivered");
     const got = await alice.p.waitEvent((e) => e.meta.kind === "peer" && e.content.includes("purple-elephant"));
@@ -290,6 +304,7 @@ describe("approval levels", () => {
     expect(r1.data.status).toBe("needs_confirmation");
     expect(r1.data.full_text).toBe("Deploy 1 failed.");
     await quiet(5200);
+    stop(sara.home, r1.data.say);
     prompt(sara.home, "yes, send it");
     const c1 = await sara.p.call("confirm_send", { confirm_id: r1.data.confirm_id });
     expect(c1.data.status, c1.text).toBe("delivered");

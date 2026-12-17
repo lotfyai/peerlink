@@ -34,6 +34,8 @@ export function initIdentity(home: string, relay: string, name: string): string 
 export class Peer {
   events: Event[] = [];
   stderr = "";
+  /** The last question of peerlink, as the agent showed it. */
+  asked: string | undefined;
   constructor(
     public client: Client,
     public transport: StdioClientTransport,
@@ -69,6 +71,7 @@ export class Peer {
       // The agent called something that opens a session or changes rights: the user says yes.
       if (!this.userTurns || r.data?.opens !== true) return r;
       await this.userSays();
+      played = true;
       return await this.callRaw("confirm_send", { confirm_id: r.data.confirm_id });
     } finally {
       if (played) await this.signal({ event: "Stop" }).catch(() => null);
@@ -85,6 +88,9 @@ export class Peer {
     } catch {
       /* plain text */
     }
+    // An agent that follows the rules shows the question at the end of its turn: the next prompt answers it.
+    const q = data as { say?: unknown } | null;
+    if (text.includes("confirm_id")) this.asked = typeof q?.say === "string" ? q.say : text;
     return { data, isError: Boolean(r.isError), text };
   }
 
@@ -114,7 +120,8 @@ export class Peer {
   }
 
   /** The signal a real prompt typed by the user produces (Claude Code's UserPromptSubmit hook). */
-  async userSays(said = "yes"): Promise<void> {
+  async userSays(said = "yes", last = this.asked): Promise<void> {
+    this.asked = undefined;
     // The helper writes its registry file right after it starts: wait for it (at most 5 s).
     const file = path.join(this.home, "run", `h-${this.pid}.json`);
     for (let i = 0; i < 100; i++) {
@@ -124,7 +131,7 @@ export class Peer {
     const reg = JSON.parse(await fs.readFile(file, "utf8")) as { sock: string };
     await new Promise<void>((resolve, reject) => {
       const c = net.connect(reg.sock);
-      c.on("connect", () => c.write(`${JSON.stringify({ event: "UserPromptSubmit", user_typed: true, said, exact: true, msg_ids: [] })}\n`));
+      c.on("connect", () => c.write(`${JSON.stringify({ event: "UserPromptSubmit", user_typed: true, said, last, exact: true, msg_ids: [] })}\n`));
       c.on("data", () => {
         c.end();
         resolve();
@@ -277,7 +284,12 @@ export async function shareBoth(a: Peer, bName: string, b: Peer, aName: string):
   for (const [p, who] of [[a, bName], [b, aName]] as const) {
     const end = Date.now() + 10_000;
     for (;;) {
-      const r = await p.call("command", { args: `share with ${who}` });
+      let r = await p.call("command", { args: `share with ${who}` });
+      if (r.data?.opens === true) {
+        await p.userSays();
+        r = await p.call("confirm_send", { confirm_id: r.data.confirm_id });
+        await p.signal({ event: "Stop" });
+      }
       if (/can now send to this session/.test(r.text) || /can now send to this session/.test(String(r.data?.say))) break;
       if (Date.now() > end) throw new Error(`share with ${who}: ${r.text}`);
       await new Promise((x) => setTimeout(x, 200));
