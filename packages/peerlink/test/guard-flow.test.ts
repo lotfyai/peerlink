@@ -114,7 +114,8 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
     // Level "ask" (the default). Secret files are blocked; any other shell command is blocked until
     // the user asks; a normal project file can be read. The guard never answers "ask".
     expect(guard(me.home, "Read", { file_path: path.join(project, ".env") })?.permissionDecision).toBe("deny");
-    expect(guard(me.home, "Bash", { command: "cat config/app.txt" })?.permissionDecision).toBe("deny");
+    expect(guard(me.home, "Bash", { command: "node app.js" })?.permissionDecision).toBe("deny");
+    expect(guard(me.home, "Bash", { command: "cat config/app.txt" })).toBeNull(); // the same as the Read tool below
     expect(guard(me.home, "Read", { file_path: path.join(project, "config", "app.txt") })).toBeNull();
     // The reply passes the guard: peerlink itself holds it, with the full text, for the user's yes.
     const text = `Here it is: ${SECRET_LINE}`;

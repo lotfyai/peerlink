@@ -851,7 +851,8 @@ export class SessionApp extends PeerApp {
 
   /** The line shows the whole message: nothing more to read with read_held. */
   private static wholeInLine(meta: Record<string, string>, content?: string): boolean {
-    if (meta.kind !== "peer" || typeof content !== "string" || !content.trim() || Number(meta.files ?? 0) > 0) return false;
+    // (A task's line has no text: the session reads the task with read_held.)
+    if (meta.kind !== "peer" || meta.task === "true" || typeof content !== "string" || !content.trim() || Number(meta.files ?? 0) > 0) return false;
     return neutralize(content).replace(/\s+/g, " ").trim().length <= 200;
   }
 

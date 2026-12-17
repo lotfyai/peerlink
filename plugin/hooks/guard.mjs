@@ -171,6 +171,8 @@ function secretByName(abs) {
 
 function secretAbs(abs) {
   if (secretByName(abs)) return true;
+  // Linux: the environment (keys, tokens) and the memory of a process.
+  if (/^\/proc\/[^/]+\/(task\/[^/]+\/)?(environ|mem|fd)(\/|$)/.test(abs)) return true;
   const { dirs, files } = roots();
   if (files.includes(abs)) return true;
   if (dirs.some((d) => abs === d || abs.startsWith(d + path.sep) || abs.startsWith(`${d}/`))) return true;
@@ -353,6 +355,7 @@ export function mentionsSecret(text) {
 }
 
 function mentionsSecretIn(t) {
+  if (/\/proc\/\S*(environ|\/mem)\b/.test(t)) return true;
   if (/(^|[\s'"=/*{,:<>(@|&;])\.env/.test(t)) return true;
   // A glob that can match .env and other dot-files (.e*, .en?, .*), and ANSI-C quoting of a dot.
   if (/(^|[\s'"=/{,])\.(e|en|env)?[*?[]/.test(t)) return true;
@@ -491,12 +494,13 @@ export function isOutbound(cmd) {
 }
 
 /**
- * The only shell commands that run without a question in a guarded turn: they can neither read
- * file contents nor reach the network. No quotes, variables, globs, pipes, redirects or chaining.
+ * The shell commands that run without a question in a guarded turn: they change nothing and cannot reach the
+ * network. Reading a normal file is what the Read tool may do too (Codex has no such tool: it reads with cat,
+ * head or sed). No variables, globs, pipes, redirects or chaining.
  */
 export function isSafeCommand(cmd, cwd = process.cwd()) {
   if (typeof cmd !== "string") return false;
-  const c = cmd.trim();
+  const c = cmd.trim().replace(/^sed -n (['"])(\d{1,6}(?:,\d{1,6})?p)\1 /, "sed -n $2 ");
   if (!c || c.length > 300 || !/^[A-Za-z0-9 ._/,+@%:-]+$/.test(c)) return false;
   const w = c.split(/ +/);
   if (w[0] === "pwd") return w.length === 1;
@@ -513,6 +517,18 @@ export function isSafeCommand(cmd, cwd = process.cwd()) {
     }
     return true;
   }
+  if (/^(cat|head|tail|nl|wc|sed)$/.test(w[0])) {
+    let files = w.slice(1);
+    if (w[0] === "sed") {
+      if (w[1] !== "-n" || !/^\d+(,\d+)?p$/.test(w[2] ?? "")) return false;
+      files = w.slice(3);
+    } else {
+      // Flags for numbers and counts only (never tail -f, which does not end).
+      const flags = /^(?:-[nblwcmqs]\d{0,6}|-\d{1,6}|-ba)$/;
+      files = files.filter((a, i) => !(flags.test(a) || (/^\d{1,6}$/.test(a) && /^-[nc]$/.test(w[i] ?? ""))));
+    }
+    return files.length > 0 && files.every((f) => !f.startsWith("-") && plainFile(f, cwd));
+  }
   if (w[0] === "git") {
     const rest = w.slice(1).join(" ");
     return (
@@ -522,6 +538,18 @@ export function isSafeCommand(cmd, cwd = process.cwd()) {
     );
   }
   return false;
+}
+
+/** A normal file that is no secret (not a device, a pipe or a system view such as /proc). */
+function plainFile(p, cwd) {
+  if (isSecretPath(p, cwd)) return false;
+  const real = realPath(p, cwd);
+  if (/^\/(proc|sys|dev)(\/|$)/.test(real)) return false;
+  try {
+    return lstatSync(real).isFile();
+  } catch {
+    return false;
+  }
 }
 
 const OWN = /^mcp__(?:plugin_peerlink_peerlink|peerlink)__(.+)$/;

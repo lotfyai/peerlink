@@ -5,6 +5,7 @@
 // and its turn carries the task's rules.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, promises as fs, readdirSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
@@ -209,7 +210,11 @@ describe("Claude Code cannot run a task in the background yet: it arrives as a n
 describe("peer tasks, Codex receiver (the main thread does the task)", () => {
   it("a task line with no text; read_held gives it to the main thread with its rules (task, allowed commands)", async () => {
     const ali = await person("tc-ali", "Ali", "claude-code");
-    const cx = await person("tc-cx", "Codex Sara", "codex");
+    // A fake codex that takes each line (codex queue).
+    const bin = await fs.mkdtemp(path.join(os.tmpdir(), "pl-fake-codex-"));
+    const log = path.join(bin, "log");
+    await fs.writeFile(path.join(bin, "codex"), `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 });
+    const cx = await person("tc-cx", "Codex Sara", "codex", { PEERLINK_CODEX_BIN: path.join(bin, "codex"), PEERLINK_DELIVERY: "" });
     await cx.p.signal({ event: "SessionStart", session_id: "thread-cx" });
     const inv = await cmd(ali.p, "invite sara");
     await cmd(cx.p, `accept ${String(inv.data.link)}`);
@@ -228,9 +233,10 @@ describe("peer tasks, Codex receiver (the main thread does the task)", () => {
     const id = String(r.data.msg_id);
     expect(id, r.text).toMatch(/^[0-9A-Z]{26}$/);
     // Codex gets the line through `codex queue` (fake here): the line has no task text.
-    const log = path.join(cx.home, "fake-codex.log");
-    void log;
-    await until(() => states(ali.home, id), (s) => s.includes("delivered"));
+    const line = await until(async () => fs.readFile(log, "utf8").catch(() => ""), (t) => t.includes("task from Ali"));
+    expect(line).not.toContain("run npm test");
+    // Codex starts its turn a moment after the line: the task must still be there.
+    await new Promise((res) => setTimeout(res, 400));
     const read = await cx.p.call("read_held", { id: `#${id.slice(-8)}` });
     expect(read.isError, read.text).toBe(false);
     expect(read.text).toContain("run npm test");
