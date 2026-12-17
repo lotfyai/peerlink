@@ -39,6 +39,12 @@ describe("every answer that is written as sentences", () => {
     expect(clearLines(t, Infinity)).toContain("Ask the user before you send another version.");
   });
 
+  it("a closed session, and one that is not reachable: the sentences of the sending code get the form too", () => {
+    expect(clearLines("Not sent: sara/payments is closed. Sara must open it first.")).toBe("✗ Not sent\n\n  sara/payments is closed. Sara must open it first.");
+    expect(clearLines("Not sent: you cannot reach sara/payments. To ask Sara for it, type: peerlink ask sara for access")).toBe("✗ Not sent\n\n  You cannot reach sara/payments.\n  To ask Sara for it: peerlink ask sara for access");
+    expect(clearLines("Not read: sara/payments was closed before it read your message.")).toBe("✗ Not read\n\n  sara/payments was closed before it read your message.");
+  });
+
   it("the help fits 80 columns, also the groups and the last step", () => {
     for (const t of [helpText(null, false), helpText("payments", true)]) for (const l of t.split("\n")) expect(width(l), l).toBeLessThanOrEqual(80);
   });

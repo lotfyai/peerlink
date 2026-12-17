@@ -218,7 +218,10 @@ export function clearLines(say, width = 78) {
   const steps = parts.filter((x) => STEP.test(x));
   let rest = parts.filter((x) => !STEP.test(x));
   let head = "";
-  for (const [k, x] of rest.entries()) {
+  // "Not sent: sara/payments is closed." says it in two words already.
+  const short = /^(Not (?:sent|read|opened|saved|connected)): (.+)$/.exec(rest[0] ?? "");
+  if (short) [head, rest] = [`✗ ${short[1]}`, [/^(?:you|this|that|the|it|no|a|an|too)\b/.test(short[2]) ? short[2].charAt(0).toUpperCase() + short[2].slice(1) : short[2], ...rest.slice(1)]];
+  for (const [k, x] of short ? [] : rest.entries()) {
     const m = new RegExp(`^Nothing was (${VERB})(?: yet)?(?: to ([^:.]+))?(?:[:.]\\s*(.*))?$`).exec(x) ?? (k === 0 ? new RegExp(`^(.*), so nothing was (${VERB})\\b[^.]*\\.$`).exec(x) : null);
     if (!m) continue;
     const late = m[0].startsWith("Nothing was ");
