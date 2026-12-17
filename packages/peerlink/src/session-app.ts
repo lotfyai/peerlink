@@ -2,7 +2,7 @@
 import { PREFIXED_COMMAND, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
-import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
+import { HOOK_NAME, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
 import { readApproval, readContactList, sourceLevel, taskCommands, tasksOn, turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
 import { taskView, viewKey, waitTask } from "./task-wait.ts";
 import { TaskBoard, type PeerTask } from "./tasks.ts";
@@ -1416,7 +1416,7 @@ export class SessionApp extends PeerApp {
       } else args = a.toLowerCase();
     } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?$/i.test(a)) args = a;
     else if ((m = /^reply(?:\s+([^:]{1,40}?))?\s*:\s*\S/is.exec(a)) && (await this.replyTarget(m[1] ?? "", true))) args = a;
-    else if ((m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && ((await contact(m[1]!.trim())) || (!m[2] && (await this.localLink(m[1]!.trim()))))) args = a;
+    else if ((m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && ((await contact(m[1]!.trim())) || (!m[2] && (agentNamed(m[1]!) !== null || (await this.localLink(m[1]!.trim()).then(Boolean, () => true)))))) args = a;
     // "task sara: <text>", "task sara/payments: <text>": a saved contact only (tasks go to contacts).
     else if ((m = /^task\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && (await contact(m[1]!.trim()))) args = a;
     // A message or task to a name that is not exactly one contact: the command says why (blocked, unknown, a
@@ -1426,7 +1426,7 @@ export class SessionApp extends PeerApp {
     // "invite sara" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
     else if ((m = /^(add|invite)\s+([\p{L}\p{N}][\p{L}\p{N}_.-]{0,39})$/iu.exec(a)) && (m[1]!.toLowerCase() === "invite" || addLooksLikeName(m[2]!))) {
       const word = m[2]!;
-      if (m[1]!.toLowerCase() === "add" && !(await contact(word)) && !(await this.localLink(word))) {
+      if (m[1]!.toLowerCase() === "add" && !(await contact(word)) && !agentNamed(word) && !(await this.localLink(word).catch(() => null))) {
         // "add <word>" may be a coding task ("add stripe"): ask before an invite link exists.
         const key = `add:${word}`;
         if (this.hookQuestion?.id === key && Date.now() - this.hookQuestion.at < 10 * 60_000) {

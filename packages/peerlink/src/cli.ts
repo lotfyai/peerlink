@@ -252,7 +252,7 @@ async function statusLine(): Promise<void> {
 function needsPerson(what: string): boolean {
   const tty = (process.stdin.isTTY && process.stdout.isTTY) || (process.env.VITEST !== undefined && process.env.PEERLINK_TEST_TTY === "1");
   if (tty) return false;
-  process.stderr.write(`peerlink: "${what}" changes who can reach you or sends something, so a person must type it: run it in your own terminal. In a Claude Code session that was open before setup, first type /reload-plugins.\n`);
+  process.stderr.write(`Nothing was done. "${what}" is for a person, so it does not run in an agent's shell (and not with "!").\nType it in the chat box of Claude Code or Codex without "!", or in your own terminal.\n`);
   process.exitCode = 2;
   return true;
 }

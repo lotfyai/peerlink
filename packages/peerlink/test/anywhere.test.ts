@@ -398,26 +398,45 @@ exit 0
     expect([r.status, r.stdout, r.stderr]).toEqual([0, "", ""]);
   });
 
-  it("Codex in the home folder: peerlink never turns itself on in Codex's settings for all projects, and setup removes what 0.3.0-rc.1 wrote there", async () => {
+  it("Codex in the home folder: peerlink is on there, and in every other folder its entries do nothing", async () => {
     const s = await sandbox("cx-home");
     const homeDir = await tmpDir("cx-home-dir");
     const codex = path.join(homeDir, ".codex");
     await fs.mkdir(codex, { recursive: true });
     process.env.CODEX_HOME = codex;
-    await fs.writeFile(path.join(codex, "config.toml"), 'model = "x"\n');
+    const cfg = path.join(codex, "config.toml");
+    await fs.writeFile(cfg, 'model = "x"\n');
     await installAnywhere(fakeApp, ["codex"]);
-    expect(await activateCodexProject(homeDir)).toBe("home");
-    expect(await fs.readFile(path.join(codex, "config.toml"), "utf8")).toBe('model = "x"\n');
-    // What rc.1 left: peerlink's table in the global config.
-    const { codexProjectToml } = await import("../src/install.ts");
-    await fs.writeFile(path.join(codex, "config.toml"), `model = "x"\n\n${codexProjectToml()}`);
-    const recFile = path.join(s.home, "anywhere.json");
-    const rec = JSON.parse(await fs.readFile(recFile, "utf8"));
-    await fs.writeFile(recFile, JSON.stringify({ ...rec, codexProjects: [{ dir: homeDir, createdConfig: false, createdHooks: false }] }));
+    expect(await activateCodexProject(homeDir)).toBe("on");
+    expect(await activateCodexProject(homeDir)).toBe("already");
+    expect(await fs.readFile(cfg, "utf8")).toContain(`args = ["--only", ${JSON.stringify(homeDir)}, "--serve"]`);
+    const { hookShimPath, codexProjectToml, writeCurrent } = await import("../src/install.ts");
+    await writeCurrent(fakeApp);
+    // Another folder: a helper with no tools that starts no Node.js, and silent hooks.
+    const other = await tmpDir("cx-other");
+    const off = (args: string[], input: string) => spawnSync(hookShimPath(), ["--only", homeDir, ...args], { cwd: other, input, encoding: "utf8" });
+    const r = off(["--serve"], `${[
+      { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "1" } } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      { jsonrpc: "2.0", id: "p", method: "ping" },
+    ].map((m) => JSON.stringify(m)).join("\n")}\n`);
+    const said = r.stdout.trim().split("\n").map((l) => JSON.parse(l));
+    expect(said.map((m) => m.id)).toEqual([0, 1, "p"]);
+    expect(said[0].result).toMatchObject({ protocolVersion: "2025-06-18", capabilities: { tools: {}, experimental: { "codex/tool-catalog-cache": { cacheable: false } } } });
+    expect(said[1].result).toEqual({ tools: [] });
+    expect([r.status, r.stderr]).toEqual([0, ""]);
+    const hook = off(["signal.mjs", "UserPromptSubmit", "--codex"], "{}");
+    expect([hook.status, hook.stdout, hook.stderr]).toEqual([0, "", ""]);
+    // What rc.1 wrote there (on in every project) becomes the entry for this folder only.
+    const text = await fs.readFile(cfg, "utf8");
+    await fs.writeFile(cfg, `model = "x"\n\n${codexProjectToml()}`);
     await installAnywhere(fakeApp, ["codex"]);
-    expect(await fs.readFile(path.join(codex, "config.toml"), "utf8")).toBe('model = "x"\n');
-    expect(JSON.parse(await fs.readFile(recFile, "utf8")).codexProjects).toEqual([]);
-    expect(await fs.readFile(path.join(codex, "hooks.json"), "utf8")).toContain("peerlink-filter");
+    expect(await fs.readFile(cfg, "utf8")).toBe(text);
+    // Uninstall: the user's own settings stay.
+    await removeAnywhere();
+    expect(await fs.readFile(cfg, "utf8")).toBe('model = "x"\n');
+    expect(existsSync(s.filter)).toBe(false);
   });
 
   it("Codex: the first peerlink command in a project writes .codex/ there (between marker lines); a project that shares .codex through git is left alone; uninstall removes only peerlink's parts", async () => {
@@ -723,7 +742,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     const long = JSON.parse((await hook(ali, hookInput(`peerlink message nobody: ${"x".repeat(2100)}`))).out);
     expect(long).toMatchObject({ decision: "block", hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
     const x = answer((await hook(ali, hookInput("Peerlink Help", { turn_id: "t-1" }), ["--codex"], { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).out);
-    expect(x).toEqual({ decision: "block", reason: expect.stringMatching(/^peerlink in this session .*start Codex again in this folder\./s) });
+    expect(x).toEqual({ decision: "block", reason: expect.stringMatching(/^peerlink in this session .*Start Codex again in this folder\./s) });
     expect(x.reason).not.toContain("/reload-plugins");
   }, 60_000);
 
@@ -740,7 +759,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
 
   it("invite and accept before peerlink loads belong to each project's session: both directions work, and an answer waits until it loads; the same prompt again does nothing", async () => {
     const inv = answer((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
-    expect(inv.reason).toContain("Invite for Sara");
+    expect(inv.reason).toContain("Send this line to Sara");
     expect(inv.reason.endsWith(RECEIVE_LINE), inv.reason).toBe(true);
     const line = /peerlink accept https?:\/\/\S+\/i\/\S+/.exec(inv.reason)?.[0];
     expect(line).toBeTruthy();
@@ -755,7 +774,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     const acc = answer((await hook(sara, hookInput(line!, { session_id: "plain-2" }))).out);
     expect(acc.reason).toContain("Connected with Ali.");
     expect(acc.reason).toContain("type: peerlink message ali: <text>");
-    expect(acc.reason).toContain('Ali can also send messages to this session ("project")');
+    expect(acc.reason).toContain('Ali can send messages to this session ("project") too');
     expect((await endpoint(sara)).shares).toHaveLength(1);
     // Sara writes from the session where peerlink is not loaded yet.
     const sent = answer((await hook(sara, hookInput("peerlink message ali: hi from sara", { session_id: "plain-2" }))).out);

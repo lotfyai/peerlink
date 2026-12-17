@@ -83,6 +83,8 @@ export function codexFit(r, thread, cwd) {
   if (!cwd || typeof r.cwd !== "string") return 2;
   const [a, b] = [realDir(cwd), realDir(r.cwd)];
   if (a === b) return 2;
+  // The home folder holds every project: a session there is not the session of a project.
+  if ([a, b].some((d) => d === realDir(os.homedir()) || realDir(path.join(d, ".codex")) === realDir(process.env.CODEX_HOME || path.join(os.homedir(), ".codex")))) return 0;
   const inside = (x, y) => x.startsWith(y.endsWith(path.sep) ? y : y + path.sep);
   return inside(a, b) || inside(b, a) ? 1 : 0;
 }
@@ -154,6 +156,17 @@ function alive(pid) {
   } catch (e) {
     return e.code === "EPERM";
   }
+}
+
+/**
+ * What happened comes first; each thing to do is on a line of its own ("... so nothing was sent.\nTo invite Sara, type:
+ * peerlink invite sara"). Quoted text of a message and lines with a link stay as they are.
+ */
+export function clearLines(say) {
+  return String(say)
+    .split("\n")
+    .map((l) => (/^\s*>|https?:/.test(l) ? l : l.replace(/([.!?)]) (?=(?:To|In|Type|Then|Or|First|Make|Connect|Give|Open|Start|Run|Check|Ask|Choose)\b[^.]*?\b(?:type|run)(?: there| in it)?: )/g, "$1\n")))
+    .join("\n");
 }
 
 /**

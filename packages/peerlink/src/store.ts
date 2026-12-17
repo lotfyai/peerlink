@@ -126,6 +126,8 @@ export interface LocalLink {
   /** The agent that runs `to` (claude, codex, opencode, gemini), when known. */
   agent?: string;
   at: number;
+  /** Not linked by hand: one of my sessions on this computer, found by its name or by its agent ("codex"). */
+  implicit?: true;
 }
 
 export interface StateFile {

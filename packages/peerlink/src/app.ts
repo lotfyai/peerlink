@@ -196,6 +196,20 @@ export function cleanMeta(m: Record<string, string | number | boolean | null | u
   return out;
 }
 
+/** "codex", "my codex", "my-codex agent", "claude code session": the agent that the words name, or null. */
+export function agentNamed(words: string): string | null {
+  const m = /^(?:my[\s_-]*)?(claude(?:[\s_-]*code)?|codex|open[\s_-]*code|gemini(?:[\s_-]*cli)?)(?:[\s_-]*(?:agent|session))?$/i.exec(words.trim());
+  return m ? (/^claude/i.test(m[1]!) ? "claude" : /^codex/i.test(m[1]!) ? "codex" : /^open/i.test(m[1]!) ? "opencode" : "gemini") : null;
+}
+
+/** The agent has no session with peerlink yet: the steps that make one. */
+export function noAgentSession(agent: string): string {
+  const name = agentWord(agent);
+  const why = `${name} is your own agent, so it needs no invite. But peerlink is not on in ${name} yet.`;
+  if (agent === "opencode" || agent === "gemini") return `${why}\n1. In a terminal, in your project folder, run: peerlink ${agent}\n2. Then type this again here.`;
+  return `${why}\n1. Open ${name} in your project folder.\n2. Type there: peerlink status\n3. ${agent === "codex" ? "Start Codex again in that folder." : "Type there: /reload-plugins"}\n4. Then type this again here.`;
+}
+
 /** The agent's name as people say it. */
 export function agentWord(a: string): string {
   return ({ claude: "Claude Code", "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", gemini: "Gemini CLI" } as Record<string, string>)[a] ?? a;
@@ -1231,13 +1245,16 @@ export class PeerApp {
     return ((await loadState()).links ?? []).filter((l) => l.from === this.session);
   }
 
-  /** My other sessions that this one (or the terminal) can send to by name: linked ones, and ones with a name from the terminal. */
+  /** My other sessions on this computer: this one (or the terminal) can send to each of them by name, with no invite. */
   async otherSessions(): Promise<LocalLink[]> {
     const links: LocalLink[] = [];
     for (const l of await this.localLinks()) if (!(await this.isTerminalEndpoint(l.to))) links.push(l);
-    for (const e of await allEndpoints())
-      if (e.named && e.id !== this.session && !folderGone(e) && !links.some((l) => l.to === e.id)) links.push({ from: this.session, to: e.id, name: e.name, at: e.named });
-    return links;
+    for (const e of await this.ownEndpoints())
+      if (e.id !== this.session && !links.some((l) => l.to === e.id)) links.push({ from: this.session, to: e.id, name: e.name, agent: e.agent ?? "claude", at: e.named ?? e.created_at, ...(e.named ? {} : { implicit: true as const }) });
+    // The open ones first, then the ones that the person named or linked.
+    const open = new Set<string>();
+    for (const l of links) if (await findHelperFor(l.to)) open.add(l.to);
+    return links.sort((a, b) => Number(open.has(b.to)) - Number(open.has(a.to)) || Number(a.implicit ?? false) - Number(b.implicit ?? false) || b.at - a.at);
   }
 
   /** The link from this session whose name matches `words` (case, accents and spacing ignored). */
@@ -1250,9 +1267,39 @@ export class PeerApp {
     const self = this.ownSession();
     const all = (await allEndpoints()).filter((e) => e.named && e.id !== self && normalizeName(e.name) === n);
     const named = all.find((e) => !folderGone(e)) ?? (opts.gone === false ? undefined : all[0]);
-    if (!named) return null;
-    const from = self ?? (await this.terminalEndpoint()).id;
-    return { from, to: named.id, name: named.name, at: named.named! };
+    const from = async () => self ?? (await this.terminalEndpoint()).id;
+    if (named) return { from: await from(), to: named.id, name: named.name, at: named.named! };
+    // Every other session of mine on this computer needs no invite: by its name, or by its agent ("codex").
+    const mine = await this.ownEndpoints();
+    const byName = mine.filter((e) => normalizeName(e.name) === n);
+    const agent = agentNamed(words);
+    const hits = byName.length ? byName : agent ? mine.filter((e) => (e.agent ?? "claude") === agent) : [];
+    const one = await this.pickOwn(hits, words);
+    return one ? { from: await from(), to: one.id, name: one.name, agent: one.agent ?? "claude", at: one.created_at, implicit: true } : null;
+  }
+
+  /** My other sessions on this computer (not this one, not the terminal, no deleted folder). */
+  private async ownEndpoints(): Promise<Endpoint[]> {
+    const self = this.ownSession();
+    return (await allEndpoints()).filter((e) => e.id !== self && path.resolve(e.dir) !== path.resolve(peerlinkHome()) && !folderGone(e));
+  }
+
+  /** Several sessions fit: the one in this folder, else the only one that is open, else the person chooses. */
+  private async pickOwn(hits: Endpoint[], words: string): Promise<Endpoint | null> {
+    if (hits.length < 2) return hits[0] ?? null;
+    const self = this.ownSession();
+    const dir = self ? (await endpointById(self))?.dir : undefined;
+    const here = hits.filter((e) => e.dir === dir);
+    if (here.length === 1) return here[0]!;
+    const open: Endpoint[] = [];
+    for (const e of hits) if (await findHelperFor(e.id)) open.push(e);
+    if (open.length === 1) return open[0]!;
+    const names = new Set(hits.map((e) => e.name));
+    throw new UserError(
+      names.size === hits.length
+        ? `You have ${hits.length} sessions that "${oneLine(words, 40)}" can mean. Nothing was sent. Type one of them: ${hits.slice(0, 8).map((e) => `peerlink message ${e.name}: <text>`).join(" or ")}`
+        : `You have ${hits.length} sessions with the name "${hits[0]!.name}" (${hits.slice(0, 4).map((e) => e.dir).join(", ")}). Nothing was sent. Give one of them another name. Type in it: peerlink rename <new name>`,
+    );
   }
 
   /**
@@ -1388,7 +1435,7 @@ export class PeerApp {
     if (!self)
       throw new UserError("This is your own invite link, made in another session. To connect the two sessions, paste this line inside the other Claude Code or Codex session (not in a terminal): peerlink accept <link>");
     if (inv.endpoint === self)
-      throw new UserError("This invite link was made in this session (or in another session of the same agent in this folder). To connect two of your sessions, accept it in the other session. To connect a person, send it to that person.");
+      throw new UserError("This invite link was made in this same session, so nothing was done. (All windows of one agent in one folder are one session.)\nTo connect a person, send the line to that person.\nYour own sessions need no invite. To see them, type: peerlink status");
     const there = await endpointById(inv.endpoint);
     const here = await endpointById(self);
     const mine = this.agentLabel();
@@ -1561,8 +1608,8 @@ export class PeerApp {
     const typed = shortName({ name: savedName });
     return {
       say: shared
-        ? `Connected with ${savedName}. To send ${savedName} a message, type: peerlink message ${typed}: <text>\n${savedName} can also send messages to this session ("${this.sessionLabel}"). To stop that, type: peerlink unshare ${typed}`
-        : `Connected with ${savedName}. To send ${savedName} a message, type: peerlink message ${typed}: <text>${this.openAccess ? "" : `\n${savedName} cannot send to you yet. In the Claude Code or Codex session where you want ${savedName}'s messages, type: peerlink share with ${typed}`}`,
+        ? `Connected with ${savedName}. To send ${savedName} a message, type: peerlink message ${typed}: <text>\n${savedName} can send messages to this session ("${this.sessionLabel}") too.`
+        : `Connected with ${savedName}. To send ${savedName} a message, type: peerlink message ${typed}: <text>${this.openAccess ? "" : `\n${savedName} cannot send to you yet. Type in the session that you want to share: peerlink share with ${typed}`}`,
       connected: taken ? savedName : label({ name: savedName, code: r.code }),
       ...(taken
         ? { ask_user: `You already have a contact named "${wanted}" (${taken.code}). Ask the user for a different name for this new contact, then call rename_contact with contact_id ${r.code}.` }
@@ -2852,11 +2899,19 @@ export class PeerApp {
   }
 
   /** Contacts that match the user's words: what find_contact returns. */
+  /** "codex" is my own agent, also when an old contact has that name, unless that contact shares a session with me. */
+  async meansOwnAgent(words: string, c: Contact): Promise<boolean> {
+    return agentNamed(words) !== null && !((await loadState()).reachable ?? []).some((r) => r.code === c.code);
+  }
+
   async findContact(words: string): Promise<Record<string, unknown>> {
     const list = (await loadContacts()).filter((c) => !c.blocked);
     const m = nameMatches(list, words);
     const show = (c: Contact) => ({ contact: label(c), contact_id: c.code, verified: c.verified !== "unverified", ...(c.key_confirm || c.key_mismatch ? { blocked: "keys changed" } : {}) });
-    const link = await this.localLink(words);
+    let link = await this.localLink(words).catch(() => null);
+    // A folder with the name of a contact: the words mean the person.
+    if (link?.implicit && m.exact.length && !(await this.meansOwnAgent(words, m.exact[0]!))) link = null;
+    else if (link?.implicit) m.exact = [];
     const linkShown = link ? [{ contact: `${link.name} (${link.agent ? `your ${agentWord(link.agent)} session` : "your other session"})`, contact_id: `local:${link.name}`, verified: true }] : [];
     if (link && !m.exact.length) return { exact: linkShown, similar: m.close.map(show), note: "One exact match: use its contact_id." };
     return {
@@ -3102,7 +3157,7 @@ export class PeerApp {
       else if (r === "queued") addToTimeline(o, "waiting_open", Date.now());
       else addToTimeline(o, "refused", Date.now(), r === "full" ? "too many messages wait for that session" : "that session did not take it");
     });
-    if (r === "delivered") return { status: "delivered", say: `Sent. ${link.name}'s session got it. ${this.answersHere(link.name)}`, to: link.name, msg_id: id };
+    if (r === "delivered") return { status: "delivered", say: `Sent. Your ${link.agent ? `${agentWord(link.agent)} session` : "session"} "${link.name}" got it. ${this.answersHere("it")}`, to: link.name, msg_id: id };
     if (r === "queued") return { status: "queued", say: `${link.name}'s session is not open, so the message waits on this computer. It arrives when that session opens.`, to: link.name, msg_id: id };
     if (r === "full") throw new UserError(`Nothing was sent: ${link.name}'s session is not open, and ${LOCAL_QUEUE_MAX} messages already wait for it on this computer. Open that session, then send again.`);
     if (r === "refused") throw new UserError(`Nothing was sent: ${link.name}'s session did not take the message. To connect the two sessions again, type in one of them: peerlink invite <name>. Then accept that link in the other.`);
@@ -3125,13 +3180,13 @@ export class PeerApp {
       return { ok: false, reason: "not valid" };
     }
     let link = await this.linkTo(m.from_session);
-    // A session named from the terminal exchanges messages with my terminal and my other sessions: the
-    // first message makes the link back (the terminal itself receives nothing).
+    // All my sessions on this computer exchange messages: the first message makes the link back (the terminal
+    // itself receives nothing).
     if (!link) {
       const sender = await endpointById(m.from_session);
-      if (sender && (sender.named || (await endpointById(this.session))?.named)) {
+      if (sender) {
         // Its folder can have the name of a contact, or of another linked session: then it gets another name here.
-        const back: LocalLink = { from: this.session, to: sender.id, name: await this.freeLinkName(sender.name, this.session, (await loadState()).links ?? []), at: Date.now() };
+        const back: LocalLink = { from: this.session, to: sender.id, name: await this.freeLinkName(sender.name, this.session, (await loadState()).links ?? []), agent: (await allEndpoints()).find((e) => e.id === sender.id)?.agent ?? "claude", at: Date.now() };
         await updateState((s) => {
           s.links = [...(s.links ?? []).filter((l) => !(l.from === back.from && l.to === back.to)), back];
         });
@@ -3769,7 +3824,7 @@ export class PeerApp {
     let from: ((e: { from: string; from_session: string | null }) => boolean) | null = () => true;
     const w = words.trim();
     if (w) {
-      const link = await this.localLink(w);
+      const link = await this.localLink(w).catch(() => null);
       const r = (await this.findContact(w)) as { exact: Array<{ contact_id: string }>; similar: unknown[] };
       const exact = r.exact.filter((x) => !x.contact_id.startsWith("local:"));
       const code = exact.length === 1 && (typed || !r.similar.length) ? exact[0]!.contact_id : null;

@@ -91,13 +91,12 @@ describe("contacts vs session access", () => {
     const link = String(inv.data.link);
     // The invite is about the person; the answer says which one session is shared.
     expect(inv.data.say.split("\n")).toEqual([
-      "Invite for Sara (works once, for 24 hours). Send Sara this line:",
+      "Send this line to Sara (it works once, for 24 hours):",
       `peerlink accept ${link}`,
-      "Sara pastes it in a terminal or in a Claude Code or Codex session (new to peerlink: first npx -y peerlink-cli setup).",
-      expect.stringMatching(/^When Sara accepts, Sara is your contact and can send messages to this session only \(".+"\)\. To stop that, type: peerlink unshare sara$/),
+      expect.stringMatching(/^Sara can then send messages to this session \(".+"\)\. New to peerlink\? First run: npx -y peerlink-cli setup$/),
     ]);
     const acc = await cmd(payments, `accept ${link}`);
-    expect(acc.data.say).toBe('Connected with Ali. To send Ali a message, type: peerlink message ali: <text>\nAli can also send messages to this session ("payments"). To stop that, type: peerlink unshare ali');
+    expect(acc.data.say).toBe('Connected with Ali. To send Ali a message, type: peerlink message ali: <text>\nAli can send messages to this session ("payments") too.');
     await until(() => statusOf(aliApp), (s) => s.includes("You can send to: sara/payments"));
     // The plain words: a second "add" names the contact; "peerlink status" is the status.
     expect((await cmd(aliApp, "add sara")).data.say).toBe("Sara is already a contact. To send a message, type: peerlink message sara: <text>\nTo let Sara send to this session too, type in it: peerlink share with sara");

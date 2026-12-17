@@ -5,13 +5,13 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
-import { PREFIXED_COMMAND, channelTags, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { PREFIXED_COMMAND, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 
 /**
  * Stop the prompt with peerlink's answer. `done` (Claude Code): the input box is empty after it. Else the prompt is
  * blocked: it comes back into the input box, and the model never sees it.
  */
-const block = (reason, done = false) =>
+const block = (say, done = false, reason = clearLines(say)) =>
   out(isCodexHook() ? { decision: "block", reason } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
 
 /**

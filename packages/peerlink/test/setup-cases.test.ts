@@ -97,15 +97,15 @@ afterAll(async () => {
 });
 
 describe("the setup screen in a terminal", () => {
-  it("Claude Code and Codex connect together; the last screen has the code, the name, both agents and Codex's trust step", async () => {
+  it("Claude Code and Codex connect together; the last screen says that it is ready and what to type next, and no more", async () => {
     const env = envFor("both", { PEERLINK_CODEX_BIN: codex });
     const r = await screen(["setup"], env);
     expect(r.code, r.out + r.err).toBe(0);
-    expect(r.out).toContain("✓ peerlink is ready for Claude Code and Codex.");
-    expect(r.out).toContain(`Your peerlink code   ${(await identity(env)).code}`);
-    expect(r.out).toContain("Codex asks you to trust peerlink");
-    expect(r.out).toContain("In any Claude Code or Codex session, type:");
-    expect(r.out).toContain("Your contacts see the name");
+    expect(r.out).toContain("✓ peerlink is ready.");
+    expect(r.out).toContain("Type this in Claude Code or Codex:");
+    for (const c of ["peerlink invite <name>", "peerlink accept <link>", "peerlink message codex: <text>"]) expect(r.out).toContain(c);
+    // Nothing about how it works inside.
+    expect(r.out).not.toMatch(/trust|OpenCode|Gemini|reload-plugins|peerlink code/);
     expect((await read(path.join(env.PEERLINK_HOME, "install.json"))).agents.sort()).toEqual(["claude-code", "codex"]);
   }, 60_000);
 
@@ -216,7 +216,7 @@ describe("setup options and agents", () => {
     expect(diskProblem(new Error("x"))).toBeNull();
     expect(olderRelease("0.3.0-rc.1", "0.3.0")).toBe(true);
     expect(olderRelease("0.3.0", "0.3.0-rc.1")).toBe(false);
-    expect(olderRelease("0.3.0-rc.3", "0.3.0-rc.10")).toBe(true);
+    expect(olderRelease("0.3.0-rc.4", "0.3.0-rc.10")).toBe(true);
     expect(olderRelease("0.2.6", "0.3.0-rc.1")).toBe(true);
     expect(olderRelease("0.3.0", "0.3.0")).toBe(false);
   });

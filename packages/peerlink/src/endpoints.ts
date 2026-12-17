@@ -25,6 +25,8 @@ export interface Endpoint {
   fid?: string;
   /** Contacts this session was unshared from, and when: an answer to an older message does not enter either. */
   unshared?: Record<string, number>;
+  /** The agent of this session, from its key in the file (never saved): no value for Claude Code. */
+  agent?: string;
 }
 
 interface EndpointsFile {
@@ -124,7 +126,7 @@ export async function endpointForDir(dir: string, agent = otherAgent()): Promise
 /** Every session of this person on this computer. */
 export async function allEndpoints(): Promise<Endpoint[]> {
   const f = await readJson<EndpointsFile>(homeFile("endpoints.json"));
-  return Object.values(f?.byDir ?? {});
+  return Object.entries(f?.byDir ?? {}).map(([key, e]) => (key.startsWith(`${e.dir}#`) ? { ...e, agent: key.slice(e.dir.length + 1) } : e));
 }
 
 export async function endpointById(id: string): Promise<Endpoint | null> {

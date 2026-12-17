@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.3.0-rc.4
+
+- Your own agents need no invite: in Claude Code type `peerlink message codex: <text>`, and in Codex `peerlink message claude: <text>`.
+- Codex works in the home folder too. peerlink's entries there do nothing in other folders.
+- Claude Code in a terminal: an answer of peerlink looks like an answer. "Operation stopped by hook" is gone.
+- Claude Code in a terminal: the first command in a project also loads peerlink in that session, with no `/reload-plugins`.
+- Every answer says first what happened; each thing to do is on a line of its own.
+- The setup screen, the invite and `peerlink status` are much shorter.
 - An access request shows in the peerlink bar beside the sharing status until it is answered. Before, it was an alert of the operating system.
 - A contact with new keys: peerlink gives one way on, a new link (`peerlink invite <name>`). `peerlink verify` is gone.
 - `peerlink rename` alone, and the help, show the session's name.

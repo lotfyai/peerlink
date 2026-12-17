@@ -31,3 +31,5 @@ export function withoutScreen(args: string, agent: "claude" | "codex"): boolean;
 export function pidSpace(): string;
 /** Commands that run with no model after the word peerlink. */
 export const PREFIXED_COMMAND: RegExp;
+/** What happened first; each thing to do on a line of its own. */
+export function clearLines(say: string): string;

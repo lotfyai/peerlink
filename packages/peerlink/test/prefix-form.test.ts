@@ -75,9 +75,9 @@ describe("the peerlink form in a session where peerlink is on", () => {
   it("peerlink invite <name> and peerlink add <name> make an invite link at once; peerlink yes is not a command", async () => {
     await hook("Stop"); // the fast path runs only between turns
     const inv = reason(await hook("UserPromptSubmit", { prompt: "peerlink invite omar" }));
-    expect(inv).toMatch(/^Invite for omar\b[\s\S]*https:\/\/peerlink-cli\.com\/i\//i);
+    expect(inv).toMatch(/^Send this line to omar\b[\s\S]*https:\/\/peerlink-cli\.com\/i\//i);
     const add = reason(await hook("UserPromptSubmit", { prompt: "peerlink add zed" }));
-    expect(add).toMatch(/^Invite for zed\b[\s\S]*https:\/\/peerlink-cli\.com\/i\//i);
+    expect(add).toMatch(/^Send this line to zed\b[\s\S]*https:\/\/peerlink-cli\.com\/i\//i);
     expect(reason(await hook("UserPromptSubmit", { prompt: "peerlink yes" }))).toBeNull();
     await hook("Stop"); // "peerlink yes" went to the model: that turn ends first
     expect(reason(await hook("UserPromptSubmit", { prompt: "peerlink status" }))).toContain("This session: connected.");
@@ -90,7 +90,7 @@ describe("the peerlink form in a session where peerlink is on", () => {
     const out = await hook("UserPromptSubmit", { prompt: `message nobody: \n\n<pasted_content id="8590">\n${paste}\n</pasted_content id="8590">\n` });
     expect(JSON.parse(out)).toEqual({
       decision: "block",
-      reason: "Nobody is not a contact yet. To invite Nobody, type: peerlink invite nobody",
+      reason: "Nobody is not a contact yet.\nTo invite Nobody, type: peerlink invite nobody",
       hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true },
     });
     expect((await fs.readdir(path.join(home, "run"))).filter((f) => f.startsWith("in-"))).toEqual([]);
@@ -99,7 +99,7 @@ describe("the peerlink form in a session where peerlink is on", () => {
   it("Codex: the peerlink form runs in the plugin (decision and reason only); never in codex exec; the short form goes to the model", async () => {
     await hook("Stop", {}, "codex");
     const out = await hook("UserPromptSubmit", { prompt: "peerlink invite kim", turn_id: "t-1" }, "codex");
-    expect(JSON.parse(out)).toEqual({ decision: "block", reason: expect.stringMatching(/^Invite for kim\b[\s\S]*https:\/\/peerlink-cli\.com\/i\//i) });
+    expect(JSON.parse(out)).toEqual({ decision: "block", reason: expect.stringMatching(/^Send this line to kim\b[\s\S]*https:\/\/peerlink-cli\.com\/i\//i) });
     await hook("Stop", {}, "codex");
     expect(reason(await hook("UserPromptSubmit", { prompt: "peerlink invite lee", turn_id: "t-2" }, "codex exec peerlink invite lee"))).toBeNull();
     await hook("Stop", {}, "codex");

@@ -26,7 +26,7 @@
 // Older short forms for the hidden /peerlink fallback: "<name>" and "<name> <message>" ask first.
 import { addLooksLikeName, type SessionApp } from "./session-app.ts";
 import path from "node:path";
-import { UserError, agentWord, nameMatches } from "./app.ts";
+import { UserError, agentNamed, agentWord, nameMatches, noAgentSession } from "./app.ts";
 import { allEndpoints, endpointById } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { commandsSentence, createHook, hmacTestCommand, listHooks, revokeHook, rotateHook } from "./hooks.ts";
@@ -182,9 +182,17 @@ async function anyContact(words: string): Promise<Contact> {
 
 /** My own session with this name. A contact with the same name too: nothing is sent (never a guess). */
 async function ownSession(app: SessionApp, words: string): Promise<LocalLink | null> {
-  const link = await app.localLink(words);
-  if (!link) return null;
   const c = nameMatches((await loadContacts()).filter((x) => !x.blocked), words).exact[0];
+  const link = await app.localLink(words);
+  const own = !c || (await app.meansOwnAgent(words, c));
+  if (!link) {
+    const agent = own ? agentNamed(words) : null;
+    if (agent) throw new UserError(noAgentSession(agent));
+    return null;
+  }
+  // A folder with the name of a contact: the words mean the person.
+  if (c && link.implicit && !agentNamed(words)) return null;
+  if (link.implicit && own) return link;
   if (c) throw new UserError(`"${words}" is a contact and also one of your own sessions. Nothing was done. Give one of them another name. The contact: peerlink rename ${short(c)} to <new name>. The session: type in it: peerlink rename <new name>`);
   return link;
 }
@@ -270,8 +278,15 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
     if (parseAddress(rest1)) return { say: `${rest1} is a peerlink code, not a name. To connect with this person, type their name, then send them the link: peerlink invite <name>` };
     // "add logging" from the model is a coding task; "invite logging" is clear.
     if (first === "add" && words.length === 2 && !addLooksLikeName(rest1)) return { say: `"${rest1}" looks like a coding task, so peerlink made no invite. If it is a person's name, type: peerlink invite ${rest1}` };
+    // Your own agents need no invite. (A folder with this name says nothing: a person can have it too.)
+    const agent = agentNamed(rest1);
     const link = await app.localLink(rest1, { gone: false });
-    if (link) return { say: `${link.name} is your other session, connected already. To send it a message, type: peerlink message ${link.name}: <text>` };
+    if (agent) {
+      if (!link) return { say: noAgentSession(agent) };
+      const word = agent === "claude" ? "claude" : agent;
+      return { say: `${agentWord(agent)} is your own agent, so it needs no invite. To send it a message, type: peerlink message ${word}: <text>` };
+    }
+    if (link && !link.implicit) return { say: `${link.name} is your other session, connected already. To send it a message, type: peerlink message ${link.name}: <text>` };
     const r = (await app.findContact(rest1)) as { exact: Array<{ contact_id: string }> };
     const known = r.exact.length === 1 ? (await loadContacts()).find((c) => c.code === r.exact[0]!.contact_id) : undefined;
     // (New keys: a new link is the way to connect again.)
@@ -530,11 +545,9 @@ async function invite(app: SessionApp, name: string): Promise<Record<string, unk
   // The invite is about the person; what is shared is one session, the one where it was made.
   const ep = await endpointById(app.session);
   const low = typedName({ name: shown });
-  const after = ep
-    ? `When ${shown} accepts, ${shown} is your contact and can send messages to this session only ("${ep.name}"). To stop that, type: peerlink unshare ${low}`
-    : `When ${shown} accepts, ${shown} is your contact. To get ${shown}'s messages, type in a Claude Code or Codex session: peerlink share with ${low}`;
+  const after = ep ? `${shown} can then send messages to this session ("${ep.name}").` : `To get ${shown}'s messages, type in a session: peerlink share with ${low}`;
   return {
-    say: `Invite for ${shown} (works once, for 24 hours)${copied ? ", copied with the first step" : ""}. Send ${shown} this line:\n${acceptLine}\n${shown} pastes it in a terminal or in a Claude Code or Codex session (new to peerlink: first npx -y peerlink-cli setup).\n${after}`,
+    say: `Send this line to ${shown} (${copied ? "copied; " : ""}it works once, for 24 hours):\n${acceptLine}\n${after} New to peerlink? First run: npx -y peerlink-cli setup`,
     link: inv.link,
     ...(inv.note ? { note: inv.note } : {}),
   };
@@ -676,12 +689,14 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
         : "Contacts: none yet. To invite someone, type: peerlink invite <name>",
   );
   const links = await app.otherSessions();
-  if (links.length) lines.push(`Your other sessions: ${links.map((l) => (l.agent ? `${l.name} (${agentWord(l.agent)})` : l.name)).join(", ")}. To send one a message, type: peerlink message <name>: <text>`);
+  if (links.length) lines.push(`Your other sessions: ${links.slice(0, 8).map((l) => (l.agent ? `${l.name} (${agentWord(l.agent)})` : l.name)).join(", ")}. To send one a message, type: peerlink message <name>: <text>`);
   if (app.session === "terminal")
     for (const e of (await allEndpoints()).filter((x) => x.shares.length)) lines.push(`Your session "${e.name}" (${e.dir}) is shared with ${some(e.shares.map(nameOf))}.`);
   const invites = Object.values(st.invites).filter((i) => i.secret && !i.used_local && Date.now() - i.created < 48 * 3_600_000);
-  for (const i of invites.slice(-5))
-    lines.push(`Invite for ${i.name ?? "someone"}: ${i.expires > Date.now() ? `not used yet (it works for ${Math.max(1, Math.round((i.expires - Date.now()) / 3_600_000))} more h)` : `nobody used it, and it ended. To make a new one, type: peerlink invite ${i.name ? short({ name: i.name }) : "<name>"}`}.`);
+  const open = [...new Set(invites.filter((i) => i.expires > Date.now()).map((i) => i.name ?? "someone"))];
+  if (open.length) lines.push(`Invites that nobody used yet: ${some(open)}.`);
+  const ended = [...new Set(invites.filter((i) => i.expires <= Date.now()).map((i) => i.name ?? "someone"))].filter((n) => !open.includes(n));
+  if (ended.length) lines.push(`Invites that ended, and nobody used them: ${some(ended)}. To make a new one, type: peerlink invite <name>`);
   const waits = (st.held ?? []).filter((h) => h.session === app.session && h.meta.kind !== "system").length;
   if (waits) lines.push(`${waits} message${waits === 1 ? " waits" : "s wait"} here. To read ${waits === 1 ? "it" : "them"}, ask: read my peerlink messages`);
   const pending = (st.requests_in ?? []).filter((r) => r.state === "pending");

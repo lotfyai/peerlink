@@ -45,7 +45,11 @@ const low = (s) => String(s ?? "").toLowerCase();
  */
 export function namesFrom({ contacts, state, endpoints, here }) {
   const people = list(contacts?.contacts).filter((c) => c && typeof c.name === "string");
-  const ends = Object.values(endpoints?.byDir ?? {}).filter((e) => e && typeof e.name === "string");
+  // Each session of mine, with its agent (the part of the key after "#"; no such part: Claude Code). Not the terminal.
+  const mine = Object.entries(endpoints?.byDir ?? {})
+    .filter(([key, e]) => e && typeof e.name === "string" && !key.endsWith("#terminal"))
+    .map(([key, e]) => ({ ...e, agent: key.includes("#") ? key.slice(key.lastIndexOf("#") + 1) : "claude" }));
+  const ends = mine;
   const me = ends.find((e) => e.id === here);
   const pending = new Set(list(state?.requests_in).filter((r) => r?.state === "pending").map((r) => r.from));
   return {
@@ -56,7 +60,7 @@ export function namesFrom({ contacts, state, endpoints, here }) {
       shared: me ? list(me.shares).includes(c.code) : ends.some((e) => list(e.shares).includes(c.code)),
       asks: pending.has(c.code),
     })),
-    own: [...new Set([...ends.filter((e) => e.named && e.id !== here).map((e) => low(e.name)), ...list(state?.links).filter((l) => l?.from === here && typeof l.name === "string").map((l) => low(l.name))])],
+    own: [...new Set([...new Set(ends.filter((e) => e.id !== here).map((e) => e.agent)), ...ends.filter((e) => e.id !== here).map((e) => low(e.name)), ...list(state?.links).filter((l) => l?.from === here && typeof l.name === "string").map((l) => low(l.name))])],
     hooks: [],
   };
 }
@@ -134,6 +138,18 @@ export function complete(before, names, { terminal = false } = {}) {
     default:
       return null;
   }
+}
+
+/**
+ * Is this line (after the word peerlink) one that peerlink answers by itself? Not "read" and "task": the agent has a
+ * part in them. Not a sentence about peerlink ("peerlink share is broken, find out why").
+ */
+export function answers(words) {
+  const w = String(words ?? "").trim();
+  if (!w) return true;
+  if (/^(?:message|reply|tell)\b[^:\n]*:\s*\S/i.test(w)) return true;
+  if (w.includes("\n") || w.split(/\s+/).length > 8 || /^remove\s+(?:the|this|it|from)\b/i.test(w)) return false;
+  return /^(?:message|reply|tell|invite|add|connect|accept|status|share|unshare|ask|allow|deny|requests|send|get|files|tasks|rename|webhooks?|level|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
 }
 
 /** The longest text that all rows start with (what Tab can write when several rows fit). */

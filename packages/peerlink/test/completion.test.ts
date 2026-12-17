@@ -53,7 +53,7 @@ describe("the candidates for the current shell word", () => {
   });
 
   it("contacts, own sessions, a name of two words, and the sessions after the slash", () => {
-    expect(words("peerlink message s")).toEqual(["sara/", "sara ali: "]);
+    expect(words("peerlink message s")).toEqual(["sara/", "sara ali: ", "site: "]);
     expect(words("peerlink message SARA A")).toEqual(["ali: "]);
     expect(words("peerlink message sara\\ a")).toEqual(["sara ali: "]);
     expect(words("peerlink message my")).toEqual(["my-codex: "]);
@@ -165,7 +165,7 @@ describe("peerlink __complete", () => {
     // It only reads: no peerlink folder appears.
     expect(existsSync(env.PEERLINK_HOME)).toBe(false);
     await saveNames(env);
-    expect((await cli(["__complete", "peerlink message s"], env)).out).toBe("sara/\t2 sessions: payments, web app\nsara ali: \tcontact\n");
+    expect((await cli(["__complete", "peerlink message s"], env)).out).toBe("sara/\t2 sessions: payments, web app\nsara ali: \tcontact\nsite: \tyour session\n");
     expect((await cli(["__complete", "peerlink message سا"], env)).out).toBe("سارة: \tcontact\n");
     await fs.writeFile(path.join(env.PEERLINK_HOME, "state.json"), '{"reachable": 5, "requests_in": [null');
     await fs.writeFile(path.join(env.PEERLINK_HOME, "endpoints.json"), '{"byDir": [null, 3, {"name": 4}]}');

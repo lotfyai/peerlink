@@ -242,7 +242,7 @@ describe("names", () => {
     expect(await say(a, "add logging")).toContain("looks like a coding task");
     expect(ops.filter(([op]) => op === "create_invite")).toHaveLength(0);
     // The word peerlink makes it clear.
-    expect(await say(a, "peerlink add logging")).toContain("Invite for Logging");
+    expect(await say(a, "peerlink add logging")).toContain("Send this line to Logging");
   });
 });
 
@@ -264,7 +264,7 @@ describe("accepting a link", () => {
     term.relayFor = () => relay;
     const text = await say(term, `accept <${link}>. as Boss`);
     expect(text).toContain("Connected with Boss.");
-    expect(text).toContain("Boss cannot send to you yet. In the Claude Code or Codex session where you want Boss's messages, type: peerlink share with boss");
+    expect(text).toContain("Boss cannot send to you yet. Type in the session that you want to share: peerlink share with boss");
     expect((await loadContacts()).map((c) => [c.name, c.code, c.verified])).toEqual([["Boss", omar.code, "invite"]]);
   });
 
@@ -622,7 +622,7 @@ describe("a contact with new keys", () => {
     await contact("Sara", { key_confirm: { since: 1, kind: "rotated" } });
     const a = appFor((await project("one")).id);
     await expect(runCommand(a, "message sara: hi", true)).rejects.toThrow(/has new peerlink keys.*nothing was sent\. To connect again, make a new link for Sara: peerlink invite sara$/);
-    expect(await say(a, "invite sara")).toMatch(/^Invite for Sara[\s\S]*peerlink accept https/);
+    expect(await say(a, "invite sara")).toMatch(/^Send this line to Sara [\s\S]*peerlink accept https/);
   });
 
   it("rename alone, and the help, show the session's name now", async () => {
@@ -641,7 +641,7 @@ describe("what status tells", () => {
     await a.createInvite("Omar");
     await updateState((s) => void (s.held = [{ id: "M1", key: sara.code, name: "Sara", content: "x", meta: { kind: "peer" }, at: Date.now(), session: e.id }]));
     const here = await say(a, "status");
-    expect(here).toMatch(/Invite for Omar: not used yet \(it works for 24 more h\)\./);
+    expect(here).toMatch(/Invites that nobody used yet: .*Omar/);
     expect(here).toContain("1 message waits here. To read it, ask: read my peerlink messages");
     expect(await say(appFor("terminal"), "status")).toContain(`Your session "one" (${e.dir}) is shared with Sara.`);
   });

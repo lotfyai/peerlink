@@ -153,7 +153,7 @@ describe("the same words in the terminal", () => {
     for (const args of [["message", "sara:", "hi"], ["invite", "omar"], ["accept", "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv"], ["level", "auto"], ["share", "with", "sara"]]) {
       const r = await cli(args);
       expect(r.code, args.join(" ")).toBe(2);
-      expect(r.err).toContain("so a person must type it");
+      expect(r.err).toContain("is for a person, so it does not run in an agent's shell");
     }
     const req = await cli(["requests"]);
     expect(req.code, req.err).toBe(0);

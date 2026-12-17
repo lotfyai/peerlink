@@ -200,6 +200,29 @@ while IFS='=' read -r k v; do
 done < "$f"
 # The Node.js of setup is gone (an update, or a version switch): the one on PATH, until setup runs again.
 [ -n "$node" ] && [ -x "$node" ] || node=$(command -v node 2>/dev/null)
+# --only <folder>: an entry in the settings for every project (Codex opened in the home folder). It works in that
+# folder only; in every other folder the helper is this small loop with no tools, and a hook does nothing.
+if [ "$1" = "--only" ]; then
+  here=$(pwd -P)
+  want=$(cd "$2" 2>/dev/null && pwd -P)
+  shift 2
+  if [ "$here" != "$want" ]; then
+    [ "$1" = "--serve" ] || exit 0
+    while IFS= read -r l; do
+      case "$l" in *'"id":'*'"method":'* | *'"method":'*'"id":'*) ;; *) continue ;; esac
+      id=\${l#*'"id":'}
+      id=\${id%%[,\\}]*}
+      case "$l" in
+        *'"method":"initialize"'*)
+          v=\${l#*'"protocolVersion":"'}
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{"tools":{},"experimental":{"codex/tool-catalog-cache":{"cacheable":false}}},"serverInfo":{"name":"peerlink","version":"off"}}}\\n' "$id" "\${v%%\\"*}" ;;
+        *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\\n' "$id" ;;
+        *) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\\n' "$id" ;;
+      esac
+    done
+    exit 0
+  fi
+fi
 # --serve: peerlink's helper (an MCP server) for a project that names this path (Codex .codex/config.toml).
 if [ "$1" = "--serve" ]; then
   [ -n "$node" ] && [ -x "$node" ] && [ -f "$app/dist/cli.js" ] || exit 1
@@ -339,8 +362,11 @@ export function whichBin(name: string): string {
 export const CODEX_PROJECT_BEGIN = '# >>> peerlink (added when you first used peerlink in this project; "peerlink uninstall" removes it)';
 export const CODEX_PROJECT_END = "# <<< peerlink";
 
-/** Codex, one project: peerlink's MCP server, started through the path that never changes (the shim). */
-export function codexProjectToml(): string {
+/**
+ * Codex, one project: peerlink's MCP server, started through the path that never changes (the shim).
+ * `only`: the home folder, whose .codex holds the settings for every project: on in that folder alone.
+ */
+export function codexProjectToml(only?: string): string {
   const t = (s: string) => JSON.stringify(s);
   const env: Record<string, string> = { PEERLINK_AGENT: "codex", PEERLINK_CODEX_BIN: whichBin(codexBin()), CODEX_HOME: codexHome() };
   if (process.env.PEERLINK_HOME) env.PEERLINK_HOME = process.env.PEERLINK_HOME;
@@ -348,7 +374,7 @@ export function codexProjectToml(): string {
     CODEX_PROJECT_BEGIN,
     "[mcp_servers.peerlink]",
     `command = ${t(hookShimPath())}`,
-    'args = ["--serve"]',
+    `args = [${[...(only ? ["--only", only] : []), "--serve"].map(t).join(", ")}]`,
     `env = { ${Object.entries(env).map(([k, v]) => `${k} = ${t(v)}`).join(", ")} }`,
     // PEERLINK_PASSPHRASE opens the key file on a computer with no password store (the name only, never the value).
     'env_vars = ["HOME", "PATH", "USER", "LANG", "TMPDIR", "PEERLINK_PASSPHRASE", "PEERLINK_KEYSTORE", "PEERLINK_NO_CLIPBOARD", "PEERLINK_RELAY"]',
@@ -360,12 +386,12 @@ export function codexProjectToml(): string {
   ].join("\n");
 }
 
-/** Codex, one project: peerlink's hooks for .codex/hooks.json (the same commands in every version). */
-export function codexProjectHooks(): Record<string, Array<{ hooks: Array<{ type: "command"; command: string; timeout: number }> }>> {
+/** Codex, one project: peerlink's hooks for .codex/hooks.json (the same commands in every version). `only`: as above. */
+export function codexProjectHooks(only?: string): Record<string, Array<{ hooks: Array<{ type: "command"; command: string; timeout: number }> }>> {
   const sh = shq;
   const hookEnv = `/usr/bin/env ${process.env.PEERLINK_HOME ? `PEERLINK_HOME=${sh(process.env.PEERLINK_HOME)} ` : ""}CODEX_HOME=${sh(codexHome())} `;
   const one = (event: string, script = "signal.mjs", arg = event) => [
-    { hooks: [{ type: "command" as const, command: `${hookEnv}${sh(hookShimPath())} ${script}${arg ? ` ${arg}` : ""} --codex`, timeout: event === "SessionEnd" ? 3 : event === "UserPromptSubmit" ? 25 : 10 }] },
+    { hooks: [{ type: "command" as const, command: `${hookEnv}${sh(hookShimPath())} ${only ? `--only ${sh(only)} ` : ""}${script}${arg ? ` ${arg}` : ""} --codex`, timeout: event === "SessionEnd" ? 3 : event === "UserPromptSubmit" ? 25 : 10 }] },
   ];
   return { SessionStart: one("SessionStart"), UserPromptSubmit: one("UserPromptSubmit"), PreToolUse: one("PreToolUse", "guard.mjs", ""), Stop: one("Stop"), SessionEnd: one("SessionEnd") };
 }

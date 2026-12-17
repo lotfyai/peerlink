@@ -9,7 +9,7 @@
 //
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
-import { codexFit, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { clearLines, codexFit, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
@@ -38,19 +38,18 @@ const LIMIT_MS = 20_000;
 const AGAIN_MS = 30_000;
 
 export const RECEIVE_LINE = "To receive messages in this session, type: /reload-plugins";
-const CODEX_RECEIVE_LINE = "To receive messages here, start Codex again in this folder. Then type: peerlink status";
+const CODEX_RECEIVE_LINE = "To receive messages here:\n1. Start Codex again in this folder.\n2. Type: peerlink status";
 /** Windows with no terminal (VS Code, the desktop app): there /reload-plugins starts no helper in an open conversation. */
 const noReload = (): boolean => !["", "cli"].includes(process.env.CLAUDE_CODE_ENTRYPOINT ?? "");
 const NEW_WINDOW = "open a new Claude Code conversation in this project";
 const inWindow = (line: string): string => (noReload() ? line.replace("To receive messages in this session, type: /reload-plugins", `To receive messages, ${NEW_WINDOW}.`).replace("until you type: /reload-plugins", `until you ${NEW_WINDOW}.`) : line);
-/** Is peerlink on in a project: turned on now, before, not possible there ("shared", "home", "bad-settings"), or no (null). */
-export type Activation = "on" | "already" | "shared" | "home" | "bad-settings" | null;
+/** Is peerlink on in a project: turned on now, before, not possible there ("shared", "bad-settings"), or no (null). */
+export type Activation = "on" | "already" | "shared" | "bad-settings" | null;
 /** The first peerlink command in a project turned peerlink on there. */
 export const ACTIVATED_LINE = "peerlink is on in this project now. To receive messages in this session, type: /reload-plugins";
 /** Codex: the first peerlink command in a project turned peerlink on there (Codex loads it at its next start). */
-export const CODEX_ACTIVATED_LINE = 'peerlink is on in this project now. To receive messages here, start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue". Then type: peerlink status';
-/** Codex in the home folder: its .codex holds the settings for every project. */
-const HOME_LINE = "peerlink turns on in one project at a time, and this is your home folder. Start Codex in a project folder, then type the command there.";
+export const CODEX_ACTIVATED_LINE =
+  'peerlink is on in this project now. To receive messages here:\n1. Start Codex again in this folder. If it asks, choose "Trust all and continue".\n2. Type: peerlink status';
 /** The filter ran this with another Node.js, because the one of setup is gone (filter.sh). */
 const REPAIR_LINE = "peerlink needs a repair: the Node.js that it used is gone (an update or a version switch). In a terminal, run: npx -y peerlink-cli setup. Then type the command again.";
 export const STILL_WORKING = "peerlink did not finish in 20 seconds, so it stopped. Check your internet connection, then type the command again. For a message, first type: peerlink status (it shows if the message went out).";
@@ -361,7 +360,7 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   const codex = argv.includes("--codex") || typeof input.turn_id === "string";
   if (await helperOfThisSession(input, codex)) return null;
   // Codex: decision and reason only (no additionalContext: it would stay in the model's history).
-  const block = (reason: string): string =>
+  const block = (say: string, reason = clearLines(say)): string =>
     // Claude Code: a stopped prompt leaves the input box empty (a blocked one comes back into it). A long text
     // is blocked: a stopped prompt stays in the model's history.
     JSON.stringify(codex ? { decision: "block", reason } : String(input.prompt).length <= 2000 ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
@@ -380,11 +379,9 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
     on === "on" ? (codex ? CODEX_ACTIVATED_LINE : inWindow(ACTIVATED_LINE))
     : on === "already" ? (codex ? CODEX_RECEIVE_LINE : inWindow(RECEIVE_LINE))
     : on === "shared" ? `This project shares its ${codex ? ".codex settings" : ".claude/settings.local.json"} through git, so peerlink did not turn itself on here. You can still send messages from here. To receive messages, use peerlink in ${codex ? "Claude Code" : "Codex"} or in another folder.${codex ? "" : " (That file is for one person: your team can take it out of git with: git rm --cached .claude/settings.local.json)"}`
-    : on === "home" ? HOME_LINE
     : on === "bad-settings" ? `peerlink could not turn itself on in this project: ${codex ? ".codex/config.toml or .codex/hooks.json" : ".claude/settings.local.json"} cannot be read or changed. Check that it is yours and has no mistake, then type the command again.`
     : "peerlink could not turn itself on in this project. In a terminal, run: npx -y peerlink-cli setup";
   // An invite link works one time: in the home folder it stays good for the project folder.
-  if (on === "home" && form.kind === "accept") return block(`Nothing was done, and the link still works.\n${HOME_LINE}`);
   if (form.kind === "load") return block(ready ? loadFirst(form.words, codex) : next);
   const text = form.kind === "help" ? ANYWHERE_HELP : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null } : null);
   // One next step, as the last line.
@@ -775,8 +772,9 @@ async function isCodexHome(project: string): Promise<boolean> {
 export async function activateCodexProject(project: string): Promise<Activation> {
   const rec = await readAnywhereRecord();
   if (!rec?.codex || !path.isAbsolute(project) || !existsSync(project)) return null;
-  // The home folder: its .codex is Codex's own folder, with the settings for every project.
-  if (await isCodexHome(project)) return "home";
+  // The home folder: its .codex is Codex's own folder, with the settings for every project. There peerlink's entries
+  // work in the home folder alone.
+  const only = (await isCodexHome(project)) ? project : undefined;
   const { CODEX_PROJECT_BEGIN, codexProjectHooks, codexProjectToml } = await import("./install.ts");
   const dir = path.join(project, ".codex");
   const cfg = path.join(dir, "config.toml");
@@ -810,11 +808,11 @@ export async function activateCodexProject(project: string): Promise<Activation>
   // The hooks first: peerlink's server must never be on in a project without its guard.
   if (!hasHooks) {
     const groups = isObj(hooks.hooks) ? (hooks.hooks as Record<string, unknown>) : {};
-    for (const [event, list] of Object.entries(codexProjectHooks())) groups[event] = [...(Array.isArray(groups[event]) ? (groups[event] as unknown[]) : []), ...list];
+    for (const [event, list] of Object.entries(codexProjectHooks(only))) groups[event] = [...(Array.isArray(groups[event]) ? (groups[event] as unknown[]) : []), ...list];
     hooks.hooks = groups;
     await writeFileAtomic(hooksFile, json(hooks));
   }
-  if (!hasTable) await writeFileAtomic(cfg, `${cfgText ? `${cfgText.trimEnd()}\n\n` : ""}${codexProjectToml()}`);
+  if (!hasTable) await writeFileAtomic(cfg, `${cfgText ? `${cfgText.trimEnd()}\n\n` : ""}${codexProjectToml(only)}`);
   const before = (rec.codexProjects ?? []).find((p) => p.dir === project);
   const created = { createdConfig: cfgText === null || before?.createdConfig === true, createdHooks: hooksText === null || before?.createdHooks === true };
   await excludeFromGit(project, [...(created.createdConfig ? [".codex/config.toml"] : []), ...(created.createdHooks ? [".codex/hooks.json"] : [])]);
@@ -827,6 +825,7 @@ export async function activateCodexProject(project: string): Promise<Activation>
 /** Setup: peerlink's table in a project's .codex/config.toml gets what this version writes. */
 async function refreshCodexProject(project: string): Promise<void> {
   const { CODEX_PROJECT_BEGIN, CODEX_PROJECT_END, codexProjectHooks, codexProjectToml } = await import("./install.ts");
+  const only = (await isCodexHome(project)) ? project : undefined;
   // The hooks too (a new time limit, for example): peerlink's entries are replaced, the user's own ones stay.
   const hf = path.join(project, ".codex", "hooks.json");
   const ht = await fs.readFile(hf, "utf8").catch(() => null);
@@ -834,7 +833,7 @@ async function refreshCodexProject(project: string): Promise<void> {
     const v = JSON.parse(ht) as { hooks?: Record<string, Array<{ hooks?: Array<{ command?: unknown }> }>> };
     const groups = { ...(v.hooks ?? {}) };
     const own = (g: { hooks?: Array<{ command?: unknown }> }) => (g.hooks ?? []).some((h) => typeof h.command === "string" && h.command.includes("peerlink-hook"));
-    for (const [event, list] of Object.entries(codexProjectHooks())) groups[event] = [...(Array.isArray(groups[event]) ? groups[event]!.filter((g) => !own(g)) : []), ...list];
+    for (const [event, list] of Object.entries(codexProjectHooks(only))) groups[event] = [...(Array.isArray(groups[event]) ? groups[event]!.filter((g) => !own(g)) : []), ...list];
     const next = json({ ...v, hooks: groups });
     if (next !== ht) await writeFileAtomic(hf, next);
   }
@@ -843,7 +842,7 @@ async function refreshCodexProject(project: string): Promise<void> {
   const i = text.indexOf(CODEX_PROJECT_BEGIN);
   const j = text.indexOf(CODEX_PROJECT_END, i);
   if (i < 0 || j < i) return;
-  const next = `${text.slice(0, i)}${codexProjectToml().trimEnd()}${text.slice(j + CODEX_PROJECT_END.length)}`;
+  const next = `${text.slice(0, i)}${codexProjectToml(only).trimEnd()}${text.slice(j + CODEX_PROJECT_END.length)}`;
   if (next !== text && !(await tracked(project, ".codex/config.toml"))) await writeFileAtomic(cfg, next);
 }
 
@@ -1066,14 +1065,7 @@ export async function installAnywhere(app: string, agents: string[]): Promise<{ 
   await fs.mkdir(path.dirname(filterPath()), { recursive: true, mode: 0o700 });
   await replaceFile(filterPath(), await fs.readFile(path.join(src, "hooks", "filter.sh")), 0o755, undefined);
   const rec: AnywhereRecord = (await readAnywhereRecord()) ?? { v: 1 };
-  // 0.3.0-rc.1 turned peerlink on in the home folder, so in Codex's settings for all projects: undo that.
-  const undone = new Set<string>();
-  for (const p of rec.codexProjects ?? []) {
-    if (await isCodexHome(p.dir)) {
-      await deactivateCodexProject(p).catch(() => {});
-      undone.add(p.dir);
-    } else await refreshCodexProject(p.dir).catch(() => {});
-  }
+  for (const p of rec.codexProjects ?? []) await refreshCodexProject(p.dir).catch(() => {});
   // CODEX_HOME changed since the last setup: peerlink's entry leaves the old folder first.
   if (agents.includes("codex") && rec.codex) {
     const now = await realTarget(path.join(codexHome(), "hooks.json")).catch(() => null);
@@ -1109,7 +1101,7 @@ export async function installAnywhere(app: string, agents: string[]): Promise<{ 
       // A session can have turned peerlink on in a project while setup ran: the lists in the file count.
       const now = await readAnywhereRecord();
       if (now?.projects) rec.projects = now.projects;
-      if (now?.codexProjects) rec.codexProjects = now.codexProjects.filter((p) => !undone.has(p.dir));
+      if (now?.codexProjects) rec.codexProjects = now.codexProjects;
       await writeFileAtomic(recordFile(), json(rec));
     });
   return { installed, lines };

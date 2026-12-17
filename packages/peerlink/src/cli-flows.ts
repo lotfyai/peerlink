@@ -8,6 +8,8 @@ import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, u
 import { wrap, bold, cmd, confirm, dim, green, header, interactive, line, red, step, stepTitle, oneLineChoice } from "./ui.ts";
 import { LEVELS, updateApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import { peerName } from "./app.ts";
+import { clearLines } from "../../../plugin/hooks/lib.mjs";
+import { agentNamed } from "./app.ts";
 import { SessionApp } from "./session-app.ts";
 import { runCommand } from "./command.ts";
 import { loadIdentity } from "./identity.ts";
@@ -146,7 +148,6 @@ export async function runSetup(typed: string[]): Promise<void> {
   const notes = [...(r.notes ?? []), ...(r.nameIsLogin ? [`Your contacts see the name "${r.name}". To change it, run: npx -y peerlink-cli setup --name <name>`] : [])];
   // peerlink commands in every Claude Code and Codex session: added in setup's main step (no question).
   const filterOn = r.anywhere?.installed ?? [];
-  const codexTrust = filterOn.includes("codex") ? 'Codex asks you to trust peerlink at its next start, and in each project where peerlink turns on: choose "Trust all and continue".' : null;
   if (!r.ok) {
     if (tty) {
       // The one-line screen: stop its spinner with the failure (else the process never ends).
@@ -167,49 +168,43 @@ export async function runSetup(typed: string[]): Promise<void> {
     const inSessions = r.line.startsWith("Ready. In any ") && !filterOn.length;
     const again = args.includes("--no-anywhere") ? "run setup again without --no-anywhere" : "run setup again";
     const text = !inSessions ? r.line : process.platform === "win32" ? `Ready. ${WINDOWS}` : `Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, ${again}.`;
-    const extra = [...(codexTrust ? [codexTrust] : []), ...(r.anywhere?.lines ?? [])];
+    const extra = r.anywhere?.lines ?? [];
     process.stdout.write(`${text}\n${extra.length ? `${extra.join(" ")}\n` : ""}`);
     for (const w of [...warnings, ...notes]) process.stdout.write(`${w}\n`);
     if (r.tab) process.stdout.write(`For the Tab key in zsh, add this line at the end of ${r.tab.file}: ${r.tab.line}\n`);
     return;
   }
-  // Also OpenCode or Gemini CLI from an earlier setup, connected again.
+  // Also OpenCode or Gemini CLI from an earlier setup, connected again. The screen says only: it is ready, and what to
+  // type next. (Everything else is in "peerlink status", "peerlink whoami" and the README.)
   const all = r.agents ?? agents;
   const start = r.start ?? "peerlink";
-  if (compact) compact.done(`peerlink is ready for ${all.map((a) => AGENT_NAMES[a]).join(" and ")}.`);
-  else stepTitle(3, 3, "Done. peerlink is ready.");
-  for (const w of warnings) wrap(w, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
-  // The code: the one thing this person gives to others (it is also inside every invite link).
-  if (r.code) {
-    line();
-    line(`Your peerlink code   ${bold(r.code)}`);
-  }
-  // [commands anywhere] Added in setup's main step: one line here (and Codex's one-time trust step).
-  const anywhere = { installed: filterOn.length > 0 };
-  if (filterOn.length) {
-    line(`${green("✓")} peerlink commands work in every ${filterOn.map((a) => AGENT_NAMES[a as SetupAgent] ?? a).join(" and ")} session.`);
-    if (codexTrust) for (const l of wrap(codexTrust, 74)) line(`  ${l}`);
-  }
-  for (const l of r.anywhere?.lines ?? []) wrap(l, 74).forEach((x, i) => line(i ? `  ${x}` : `${red("✗")} ${x}`));
+  if (compact) compact.done("peerlink is ready.");
+  else stepTitle(3, 3, "peerlink is ready.");
+  for (const x of [...warnings, ...(r.anywhere?.lines ?? [])]) wrap(x, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
   line();
-  // No start command: Claude Code and Codex start as usual; the first peerlink command in a project turns
-  // peerlink on there (one restart, then the sharing bar and new messages).
   const main = all.filter((a) => a === "claude-code" || a === "codex");
-  if (main.length && !anywhere.installed) {
-    // Said no: without the prompt filter, peerlink cannot turn itself on in a project.
-    line("In the terminal, type:");
-    line(`  ${cmd(`${start} invite <name>`)}    to invite someone`);
-    line(`  ${cmd(`${start} accept <link>`)}    if you got an invite link`);
+  const next = (rows: Array<[string, string]>) => {
+    const width = Math.max(...rows.map(([c]) => c.length));
+    for (const [c, what] of rows) line(`  ${cmd(c)}${" ".repeat(width - c.length)}   ${what}`);
     line();
-    for (const l of wrap(process.platform === "win32" ? WINDOWS : "peerlink does not catch commands in your coding sessions, so it cannot turn itself on in your projects. To change it, run setup again.")) line(dim(l));
+  };
+  if (main.length && filterOn.length) {
+    line(`Type this in ${main.map((a) => AGENT_NAMES[a]).join(" or ")}:`);
+    next([
+      ["peerlink invite <name>", "connect with a person"],
+      ["peerlink accept <link>", "use an invite link"],
+      ...(main.length === 2 ? ([["peerlink message codex: <text>", "from Claude Code to your own Codex"]] as Array<[string, string]>) : []),
+    ]);
+    line(dim("Is a session open now? Start it again first."));
     line();
   } else if (main.length) {
-    line(`In any ${main.map((a) => AGENT_NAMES[a]).join(" or ")} session, type:`);
-    line(`  ${cmd("peerlink invite <name>")}    to invite someone`);
-    line(`  ${cmd("peerlink accept <link>")}    if you got an invite link`);
-    line();
-    for (const l of wrap("The first time in a project, peerlink turns itself on there.")) line(l);
-    for (const l of wrap(`Sessions that are open now: ${[main.includes("claude-code") ? "in Claude Code, type /reload-plugins" : "", main.includes("codex") ? "start Codex again" : ""].filter(Boolean).join("; ")}.`)) line(l);
+    // Without the prompt filter, peerlink cannot turn itself on in a project.
+    line("In the terminal, type:");
+    next([
+      [`${start} invite <name>`, "connect with a person"],
+      [`${start} accept <link>`, "use an invite link"],
+    ]);
+    for (const l of wrap(process.platform === "win32" ? WINDOWS : "peerlink does not catch commands in your coding sessions, so it cannot turn itself on in your projects. To change it, run setup again.")) line(dim(l));
     line();
   }
   // OpenCode and Gemini CLI: started with the peerlink command, for now.
@@ -226,11 +221,6 @@ export async function runSetup(typed: string[]): Promise<void> {
     line();
   }
   for (const n of notes) for (const l of wrap(n)) line(dim(l));
-  if (compact) {
-    line();
-    for (const l of wrap("Using OpenCode or Gemini CLI? Run: npx -y peerlink-cli setup --agent opencode (or --agent gemini)")) line(dim(l));
-  }
-  line();
 }
 
 const WINDOWS = "On Windows, peerlink works only in the terminal for now: peerlink invite <name>, peerlink accept <link>, peerlink message <name>: <text>. To use it in your coding sessions, run your agent and peerlink in WSL.";
@@ -377,27 +367,21 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
       text = [typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r), ...(options.length ? ["Type one of:", ...options.map((t) => `  peerlink ${t}`)] : [])].join("\n");
     } else if (kind === "status") text = String((await runCommand(app, "status")).say);
     else {
-      const inv = await app.createInvite(name!);
-      // "ali" is shown as "Ali" (as in a session); a session name such as my-codex stays as typed.
+      // "ali" is shown as "Ali" (as in a session); another form stays as typed.
       const shown = /^\p{L}+( \p{L}+)*$/u.test(name!) ? name!.charAt(0).toUpperCase() + name!.slice(1) : name!;
+      const inv = agentNamed(name!) ? null : await app.createInvite(shown);
       // The whole accept command on its own line (highlighted), so the other person pastes it as it is.
-      text = [
-        `${green("✓")} Invite for ${shown} · works once, for 24 hours`,
-        "",
-        `  Send this line to ${shown}:`,
+      text = !inv ? String((await runCommand(app, `invite ${name!}`, true)).say) : [
+        `Send this line to ${shown} (it works once, for 24 hours):`,
         "",
         `    ${cmd(`peerlink accept ${String(inv.link)}`)}`,
         "",
-        `  ${dim("A person pastes it in a terminal, or in a Claude Code or Codex session.")}`,
-        `  ${dim("New to peerlink? They first run: npx -y peerlink-cli setup")}`,
-        `  ${dim(`To let them send to you, type in a session: peerlink share with ${name}`)}`,
-        "",
-        `  ${dim("Is it for your own session? Paste the line in that session.")}`,
-        `  ${dim(`Then the session has the name ${name}.`)}`,
-        ...(inv.note ? ["", `  ${dim(`You already have a contact named ${shown}. If another person accepts, peerlink adds a code to the new name.`)}`] : []),
+        `  ${dim("New to peerlink? First run: npx -y peerlink-cli setup")}`,
+        `  ${dim(`To get their messages, type in a session: peerlink share with ${name!.toLowerCase()}`)}`,
+        ...(inv.note ? [`  ${dim(`You already have a contact named ${shown}. If another person accepts, peerlink adds a code to the new name.`)}`] : []),
       ].join("\n");
     }
-    process.stdout.write(`${text}\n`);
+    process.stdout.write(`${clearLines(text)}\n`);
   } finally {
     await app.goodbye().catch(() => {});
     await app.stop().catch(() => {});

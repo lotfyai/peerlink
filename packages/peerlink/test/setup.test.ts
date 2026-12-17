@@ -296,7 +296,7 @@ describe("setup for Codex", () => {
     const prof = path.join(codexHome, "peerlink.config.toml");
     await fs.writeFile(prof, `${CODEX_PROFILE_HEADER} Only sessions started with "peerlink codex" load it.\n[mcp_servers.peerlink]\n`);
     const r = await cli(["setup", "--agent", "codex", "--relay", relay.url, "--name", "Cody"], env);
-    expect(r.out).toBe("Ready. In any Codex session, type: peerlink invite <name> to invite someone, or peerlink accept <link> if you got an invite link. The first time in a project, peerlink turns itself on there.\nCodex asks you to trust peerlink at its next start, and in each project where peerlink turns on: choose \"Trust all and continue\".\n");
+    expect(r.out).toBe("Ready. In any Codex session, type: peerlink invite <name> to invite someone, or peerlink accept <link> if you got an invite link. The first time in a project, peerlink turns itself on there.\n");
     expect(existsSync(prof)).toBe(false);
     // Only peerlink's prompt filter (Codex's own hooks.json), added in setup's main step.
     expect((await fs.readdir(codexHome)).sort()).toEqual(["hooks.json", "skills"]);

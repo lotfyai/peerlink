@@ -10,6 +10,8 @@ let hooks: Record<string, Hook> = {};
 let box = { text: "", cursor: 0 };
 let motion: { env?: string; reader?: boolean; config?: boolean } = {};
 let redraws = 0;
+let ran: string[][] = [];
+let answers = { filter: "", hook: "" };
 
 const $ = {
   env: { get: async (n: string) => ({ PEERLINK_HOME: home, HOME: home, PEERLINK_MOTION: motion.env })[n] },
@@ -20,8 +22,17 @@ const $ = {
   },
   session: { info: async () => ({ isScreenReader: motion.reader }) },
   config: { list: async () => [{ key: "prefersReducedMotion", value: motion.config === true }] },
+  command: { register: async () => ({}), run: async (c: { command: string }) => void ran.push([`/${c.command}`]) },
+  process: {
+    hookEnv: async () => ({ CLAUDE_CODE_SESSION_ID: "s", CLAUDE_PROJECT_DIR: "/p" }),
+    run: async (argv: string[], init: { stdin: string }) => {
+      ran.push([argv.map((a) => path.basename(a)).join(" "), JSON.parse(init.stdin).prompt]);
+      return { stdout: argv[0] === "sh" ? answers.filter : answers.hook };
+    },
+  },
   ui: { invalidate: () => void redraws++ },
   clock: {
+    sleep: async () => {},
     every: (ms: number, fn: () => void) => {
       const t = setInterval(fn, ms);
       return { cancel: () => clearInterval(t) };
@@ -32,7 +43,7 @@ const same = async (e: unknown) => e;
 const type = (text: string) => void (box = { text, cursor: text.length });
 const tab = async () => {
   let passed = false;
-  await hooks["ui.key"]!($, { component: "Prompt", key: "tab" }, async () => void (passed = true));
+  await hooks["ui.key tab"]!($, { component: "Prompt", key: "tab" }, async () => void (passed = true));
   return passed ? null : box.text;
 };
 
@@ -41,7 +52,7 @@ beforeAll(async () => {
   await fs.writeFile(path.join(home, "contacts.json"), JSON.stringify({ contacts: [{ name: "Sara", code: "a" }, { name: "Omar", code: "b" }, { name: "Eve", code: "c", blocked: true }] }));
   await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ reachable: [{ code: "a", name: "payments" }, { code: "a", name: "web" }, { code: "b", name: "api" }] }));
   const { register } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { register: (on: unknown) => void };
-  register((event: string, a: unknown, b?: Hook) => void (hooks[event] = (b ?? a) as Hook));
+  register((event: string, a: unknown, b?: Hook) => void (hooks[event === "ui.key" ? `ui.key ${(a as { key: string }).key}` : event === "ui.render" ? `ui.render ${(a as { component: string }).component}` : event] = (b ?? a) as Hook));
 });
 afterAll(() => fs.rm(home, { recursive: true, force: true }));
 beforeEach(() => {
@@ -85,7 +96,7 @@ it("the rows under the prompt: names while typing, never a blocked person, and o
 
 describe("the moving dot", () => {
   const bar = async (text = "peer>\u001b[34m●\u001b[39m<link  online") =>
-    (await hooks["ui.render"]!($, { props: { text } }, same)).props.text.replace(/\u001b\[\d+m/g, "");
+    (await hooks["ui.render StatusLine"]!($, { props: { text } }, same)).props.text.replace(/\u001b\[\d+m/g, "");
   const submit = (text: string) => hooks["prompt.submit"]!($, { text }, same);
   const run = async () => {
     const seen: string[] = [];
@@ -125,5 +136,43 @@ describe("the moving dot", () => {
       await new Promise((r) => setTimeout(r, 250));
       expect(redraws, JSON.stringify(m)).toBe(0);
     }
+  });
+});
+
+describe("peerlink ... and Enter", () => {
+  const enter = async (text: string) => {
+    type(text);
+    await hooks["ui.key return"]!($, { component: "Prompt", key: "return" }, same);
+    return box.text;
+  };
+  const run = (args: string) => hooks["command.run"]!($, { command: "peerlink", args }, same);
+
+  it("becomes Claude Code's own command; a sentence, a task, a paste and other text stay as typed", async () => {
+    expect(await enter("peerlink status")).toBe("/peerlink status");
+    expect(await enter("peerlink message sara: hi\nsecond line")).toBe("/peerlink message sara: hi\nsecond line");
+    for (const t of ["fix the bug", "peerlink share is broken, please find out why it fails", "peerlink read a.md", "peerlink task sara: run the tests", "peerlink message sara: [Pasted text #1 +20 lines]", "yes"])
+      expect(await enter(t), t).toBe(t);
+  });
+
+  it("shows peerlink's answer to the person only; yes answers its question; no answer says what to do", async () => {
+    ran = [];
+    answers = { filter: "", hook: JSON.stringify({ decision: "block", reason: "First message to Sara.\n\nSend it? (yes or no)" }) };
+    expect(await run("message sara: hi")).toEqual({ text: "First message to Sara.\n\nSend it? (yes or no)", isTextDisplayOnly: true });
+    expect(ran).toEqual([["sh peerlink-filter", "peerlink message sara: hi"], ["peerlink-hook signal.mjs UserPromptSubmit", "peerlink message sara: hi"]]);
+    expect(await enter("yes")).toBe("/peerlink yes");
+    ran = [];
+    answers.hook = JSON.stringify({ continue: false, stopReason: "Sent." });
+    expect((await run("yes")).text).toBe("Sent.");
+    expect(ran).toEqual([["peerlink-hook signal.mjs UserPromptSubmit", "yes"]]);
+    expect(await enter("yes")).toBe("yes");
+    answers = { filter: "", hook: "" };
+    expect((await run("dance")).text).toBe('peerlink does not know "dance".\nTo see all commands, type: peerlink help');
+  });
+
+  it("the first command in a project: peerlink loads itself, with no /reload-plugins to type", async () => {
+    ran = [];
+    answers = { filter: JSON.stringify({ continue: false, stopReason: "Contacts: Sara.\npeerlink is on in this project now.\nTo receive messages in this session, type: /reload-plugins" }), hook: "" };
+    expect((await run("status")).text).toBe("Contacts: Sara.\npeerlink is on in this project and in this session now.");
+    await vi.waitFor(() => expect(ran.at(-1)).toEqual(["/reload-plugins"]));
   });
 });

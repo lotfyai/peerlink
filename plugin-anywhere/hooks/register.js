@@ -1,7 +1,9 @@
 // peerlink inside Claude Code's own screen: Tab completes commands, contacts and sessions ("peerlink message sa" +
 // Tab), and the dot of the mark peer>●<link moves for a second when a message goes out (to the right) or comes in (to
-// the left). It reads peerlink's own files on this computer and changes only what the screen shows. Nothing is sent.
-import { complete, namesFrom } from "./complete.mjs";
+// the left). And "peerlink ..." + Enter runs as a command of Claude Code, so the answer looks like an answer (not like
+// "Operation stopped by hook"), and the model never reads it. Where this module does not run (VS Code, an older
+// Claude Code), the normal hooks of peerlink answer.
+import { answers, complete, namesFrom } from "./complete.mjs";
 
 const MINE = /^\/?peerlink\s/i;
 
@@ -10,6 +12,8 @@ let names = null;
 let stamp = "";
 /** The last Tab: the same key again takes the next row. */
 let last = null;
+
+const AZURE = "#1D7CF2";
 
 /** The moving dot: how many steps are left, and which way it goes. Two passes, then the mark is still again. */
 const GAP = 4;
@@ -80,10 +84,86 @@ async function load($) {
   return names;
 }
 
+/** peerlink's last answer was a question ("Send it? (yes or no)"): a typed yes or no is for peerlink. */
+let asked = false;
+
+/** Run one line in peerlink's own programs (the same ones as its hooks); the text to show, or null. */
+async function answer($, words) {
+  if (home === null) await load($);
+  const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
+  const info = await $.session.info();
+  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, transcript_path: info.transcriptPath, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "UserPromptSubmit", prompt: `peerlink ${words}`.trim() });
+  const init = { env, stdin: input, timeoutMs: 25_000 };
+  // A session where peerlink is not loaded yet, then one where it is: exactly one of them answers.
+  const plain = /^(?:yes|no)$/i.test(words) ? null : said(await $.process.run(["sh", `${home}/bin/peerlink-filter`], init));
+  if (plain !== null) return plain;
+  const yes = /^(?:yes|no)$/i.test(words) ? JSON.stringify({ ...JSON.parse(input), prompt: words }) : input;
+  return said(await $.process.run([`${home}/bin/peerlink-hook`, "signal.mjs", "UserPromptSubmit"], { ...init, stdin: yes }));
+}
+
+/** The step after the first command in a project (anywhere.ts RECEIVE_LINE). */
+const RELOAD = "To receive messages in this session, type: /reload-plugins";
+
+/** Claude Code loads the project's peerlink (the same as a typed /reload-plugins), after the answer is on the screen. */
+async function reload($) {
+  try {
+    await $.clock.sleep(300);
+    await $.command.run({ command: "reload-plugins" });
+  } catch {
+    $.ui.log(RELOAD);
+  }
+}
+
+/** The text for the person in a hook's answer. */
+function said(r) {
+  try {
+    const v = JSON.parse(r.stdout);
+    return v.stopReason ?? (v.decision === "block" ? v.reason : null) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export const register = (on) => {
   on("session.start", async ($, e, next) => {
     await load($);
+    try {
+      await $.command.register({ name: "peerlink", description: "Message other coding sessions: invite, message, share, status", argumentHint: "<command>" });
+    } catch {
+      /* the name is taken: "peerlink ..." goes through peerlink's normal hook */
+    }
     return next(e);
+  });
+
+  // "peerlink status" + Enter is "/peerlink status". (Not with a paste in it: the box holds only its place.)
+  on("ui.key", { component: "Prompt", key: "return" }, async ($, e, next) => {
+    if (e.shift || e.ctrl || e.meta) return next(e);
+    const { text } = await $.prompt.read();
+    const line = text.trim();
+    const mine = /^peerlink(?:\s+([\s\S]+))?$/i.exec(line);
+    const words = mine ? (mine[1] ?? "") : asked && /^(?:yes|no)$/i.test(line) ? line : null;
+    if (words === null || !answers(words) || /\[(?:Pasted text|Image) #\d/.test(text)) return next(e);
+    await $.prompt.fill({ text: `/peerlink ${words}`.trim() });
+    return next(e);
+  });
+
+  on("command.run", { command: "peerlink" }, async ($, e, next) => {
+    const words = e.args.trim();
+    if (/^(?:message|reply|task|send|tell)\b/i.test(words)) void start($, "out");
+    let text = null;
+    try {
+      text = await answer($, words);
+    } catch {
+      text = "peerlink did not answer.\nTo check it, run in a terminal: peerlink doctor";
+    }
+    // Turned on in this project just now: peerlink does the one step that is left.
+    if (text?.includes(RELOAD)) {
+      text = text.replace("in this project now.", "in this project and in this session now.").replace(new RegExp(`\\n?${RELOAD}`), "");
+      void reload($);
+    }
+    asked = /\(yes or no\)\s*$/.test(text ?? "");
+    // For the person only: what another person wrote never reaches the model this way.
+    return { text: text ?? `peerlink does not know "${words.split(/\s/)[0]}".\nTo see all commands, type: peerlink help`, isTextDisplayOnly: true };
   });
 
   // The rows under the prompt box while the person types.
@@ -120,6 +200,18 @@ export const register = (on) => {
     last.text = last.head + last.rows[last.i].text;
     await $.prompt.fill({ text: last.text + after, cursor: last.text.length });
     return {};
+  });
+
+  // peerlink's answer in the transcript: the mark, the text, and what to type in blue.
+  on("ui.render", { component: "CommandOutput", props: { command: "peerlink" } }, async ($, e, next) => {
+    if (e.props.isErrored) return next(e);
+    const { Box, Text } = $.ui.resolve(e);
+    const lines = e.props.text.replace(/^peerlink(?:-anywhere)?: /, "").split("\n");
+    const row = (line) => {
+      const m = /^(.*?\b(?:type(?: there| in it| one of them)?|run|line): )(.+)$/i.exec(line) ?? /^()(\s*peerlink (?:accept|message|invite|share|ask) \S.*)$/.exec(line);
+      return m ? h(Text, null, m[1], h(Text, { color: AZURE }, m[2])) : h(Text, null, line || " ");
+    };
+    return h(Box, { flexDirection: "column", paddingLeft: 2 }, h(Text, null, h(Text, { bold: true }, "peer>"), h(Text, { color: AZURE }, "●"), h(Text, { bold: true }, "<link")), ...lines.map(row));
   });
 
   on("prompt.submit", async ($, e, next) => {
