@@ -5,7 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { CLOSE, type Limits } from "@peerlink/protocol";
 import type { Mailbox } from "../src/presence.ts";
 import { networkOf } from "../src/util.ts";
-import { call, connect, newClient, newInstance, peerEnvelope, register, sleep } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, newInstance, peerEnvelope, register, signedPost, sleep } from "./helpers.ts";
 
 /** Lower one limit inside a Mailbox (tests only). */
 async function setLimit(code: string, patch: Partial<Limits>): Promise<void> {
@@ -105,6 +105,24 @@ describe("one code cannot use up the relay's quota", () => {
     expect((await conn.req("create_invite", { payload: "p" })).ok).toBe(true);
     expect(await conn.req("create_invite", { payload: "p" })).toMatchObject({ ok: false, error: "rate_limited" });
     conn.close();
+  });
+
+  it("a full contact list, on either side, does not use up an invite link", async () => {
+    const a = newClient();
+    const b = newClient();
+    await register(a);
+    await register(b);
+    const ac = await connect(a, "main");
+    const { token } = (await ac.req("create_invite", { payload: "p" })).data as { token: string };
+    const accept = () => signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "x" });
+    await setLimit(b.code, { maxContacts: 0 });
+    expect((await accept()).status).toBe(429);
+    await setLimit(b.code, { maxContacts: 5 });
+    await setLimit(a.code, { maxContacts: 0 });
+    expect((await accept()).status).toBe(429);
+    await setLimit(a.code, { maxContacts: 5 });
+    expect((await accept()).status).toBe(200);
+    ac.close();
   });
 
   it("caps webhook events for all hooks of one code together", async () => {
