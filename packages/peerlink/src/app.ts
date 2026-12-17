@@ -2463,8 +2463,10 @@ export class PeerApp {
     try {
       if (c.key_mismatch || c.key_confirm) throw new Error("their keys changed");
       await this.conn?.waitOnline(3000);
-      const { id } = await this.sendControl(c, op, extra);
-      if (op !== "access_answer" && extra.endpoint) await this.rememberControl(id, c.code, op, extra.endpoint);
+      await this.inOrder(async () => {
+        const { id } = await this.sendControl(c, op, extra);
+        if (op !== "access_answer" && extra.endpoint) await this.rememberControl(id, c.code, op, extra.endpoint);
+      });
     } catch (e) {
       this.log(`${op} notice to ${c.code} waits: ${(e as Error).message}`);
       this.noticeWaits = true;
@@ -2507,10 +2509,13 @@ export class PeerApp {
         try {
         if (x.op === "access_answer") await this.sendControl(c, x.op, { ...(x.endpoint ? { endpoint: x.endpoint } : {}), ...(x.name ? { name: x.name } : {}), allowed: x.allowed === true });
         else if (x.endpoint) {
-          const ep = await endpointById(x.endpoint);
-          const op = ep && !ep.parked && ep.shares.includes(c.code) ? "share" : "unshare";
-          const { id } = await this.sendControl(c, op, op === "share" ? { endpoint: ep!.id, name: ep!.name } : { endpoint: x.endpoint });
-          await this.rememberControl(id, c.code, op, x.endpoint);
+          const endpoint = x.endpoint;
+          await this.inOrder(async () => {
+            const ep = await endpointById(endpoint);
+            const op = ep && !ep.parked && ep.shares.includes(c.code) ? "share" : "unshare";
+            const { id } = await this.sendControl(c, op, op === "share" ? { endpoint: ep!.id, name: ep!.name } : { endpoint });
+            await this.rememberControl(id, c.code, op, endpoint);
+          });
         }
         } catch (e) {
           // This one waits for the next connection; the others go now. A person who left the server gets none.
@@ -2621,28 +2626,44 @@ export class PeerApp {
       ? [{ id: this.session, shares: (await loadContacts()).filter((c) => !c.blocked).map((c) => c.code) }]
       : (await allEndpoints()).filter((e) => (ids ? ids.includes(e.id) : e.id === this.session || e.shares.length > 0 || e.unshared !== undefined));
     // (A further window that closed without a goodbye is no session any more.)
-    for (const e of lists) await this.sayList(e.id, "window" in e && e.window && folderGone(e) ? [] : e.shares);
+    for (const e of lists) await this.sayList(e.id, this.openAccess ? e.shares : undefined);
   }
 
-  /** One list. false: it must be said again later. */
-  private async sayList(session: string, codes: string[]): Promise<boolean> {
-    if (this.noShareLists) return true;
-    try {
-      await this.conn!.request("set_shares", { session, codes }, 5000);
-      return true;
-    } catch (e) {
-      if (/does not know this request/.test((e as Error).message)) return (this.noShareLists = true);
-      this.log(`share list not sent: ${(e as Error).message}`);
-      return false;
-    }
+  /**
+   * One list. false: it must be said again later. The lists go one after another, and each is read in the moment when it
+   * goes: a share that the person types while an old list is on its way must never be overwritten by that list.
+   */
+  private sayList(session: string, fixed?: string[]): Promise<boolean> {
+    return this.inOrder(async () => {
+      if (this.noShareLists) return true;
+      const ep = fixed ? null : await endpointById(session);
+      // (A further window that closed without a goodbye is no session any more.)
+      const codes = fixed ?? (ep && !ep.parked && !(ep.window && folderGone(ep)) ? ep.shares : []);
+      try {
+        await this.conn!.request("set_shares", { session, codes }, 5000);
+        return true;
+      } catch (e) {
+        if (/does not know this request/.test((e as Error).message)) return (this.noShareLists = true);
+        this.log(`share list not sent: ${(e as Error).message}`);
+        return false;
+      }
+    });
   }
+
+  /** What other people and the server hear about my shares: one after another, in the order in which it happened. */
+  private inOrder<T>(say: () => Promise<T>): Promise<T> {
+    const turn = this.saying.then(say);
+    this.saying = turn.catch(() => {});
+    return turn;
+  }
+  private saying: Promise<unknown> = Promise.resolve();
 
   /** Further windows that closed: nobody can see their sessions any more. */
   private async sayEnded(): Promise<void> {
     const ids = (await loadState()).shares_ended ?? [];
     if (!ids.length || this.conn?.state !== "online") return;
     const said = new Set<string>();
-    for (const id of ids) if (await this.sayList(id, [])) said.add(id);
+    for (const id of ids) if (await this.sayList(id)) said.add(id);
     await updateState((s) => {
       s.shares_ended = (s.shares_ended ?? []).filter((id) => !said.has(id));
       if (!s.shares_ended.length) delete s.shares_ended;
