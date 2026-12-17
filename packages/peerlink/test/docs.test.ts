@@ -1,0 +1,67 @@
+// The documents say what the code does: the facts that went wrong before are compared with the code here.
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { DEFAULT_LIMITS, MAX_TEXT_BYTES } from "@peerlink/protocol";
+import { allowRules } from "../src/install.ts";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const read = (f: string) => readFileSync(path.join(ROOT, f), "utf8");
+const DOCS = ["README.md", "packages/peerlink/README.md", "docs/README.md", "docs/SECURITY.md", "docs/PROTOCOL.md", "docs/RELEASING.md"];
+
+describe("documents", () => {
+  it("name no private path and no private note (the repository is public)", () => {
+    for (const f of DOCS) expect(read(f), f).not.toMatch(/\/Users\/|\/home\/[a-z]|peerlink-private|CASES\.md|DECISIONS\.md|scratchpad|owner decision|review finding/i);
+  });
+
+  it("README shows exactly the allow rules that peerlink writes into a project", () => {
+    const shown = read("README.md").match(/"mcp__plugin_peerlink_peerlink__[a-z_]+"/g)!.map((x) => x.slice(1, -1));
+    expect([...shown].sort()).toEqual([...allowRules()].sort());
+  });
+
+  it("every peerlink tool that README names exists", () => {
+    const line = /## What your coding agent can do with peerlink\n\n(.+)/.exec(read("README.md"))![1]!;
+    const server = read("packages/peerlink/src/server.ts");
+    const names = [...line.matchAll(/`([a-z_]+)`/g)].map((m) => m[1]!);
+    expect(names.length).toBeGreaterThan(20);
+    for (const n of names) expect(server, n).toContain(`"${n}"`);
+  });
+
+  it("the limits in PROTOCOL.md and SECURITY.md are the relay's defaults", () => {
+    const l = DEFAULT_LIMITS;
+    const kb = (n: number) => `${n / 1024} KB`;
+    const limits = /## Limits \(defaults\)\n\n(.+)/.exec(read("docs/PROTOCOL.md"))![1]!;
+    for (const part of [
+      `${kb(l.maxEnvelopeBytes)} envelope, ${kb(MAX_TEXT_BYTES)} text`,
+      `${l.peerPerMinute} messages/min per sender`,
+      `${l.peerPerDayPair}/day per pair`,
+      `${l.hookPerMinute} hook events/min per hook, off after ${l.hookDisableAfterMinutes} minutes above`,
+      `${l.maxPendingRequests} pending requests per recipient, ${l.maxRequestsPerSender} per sender`,
+      `${l.requestsPerSenderDay} new requests/day per sender, ${l.requestsPerRecipientDay} per recipient`,
+      `proof of work ${l.powBits} bits`,
+      `at most ${l.newCodesPerIpDay} new codes per network per day`,
+      `${l.maxSessions} open sessions per code`,
+    ])
+      expect(limits).toContain(part);
+    const abuse = read("docs/SECURITY.md");
+    for (const part of [`with at most ${l.newCodesPerIpDay},`, `${l.hookEventsPerMinuteTotal} a minute and ${l.hookEventsPerDay} a day for all hooks`, `envelopes up to ${kb(l.maxEnvelopeBytes)}`]) expect(abuse).toContain(part);
+  });
+
+  it("setup asks no question, and no document says it does", () => {
+    for (const f of DOCS) expect(read(f), f).not.toMatch(/one question about|if you said yes|asks the approval level|start Claude Code with peerlink/i);
+  });
+});
+
+describe("the relay's configuration", () => {
+  it("stores no request URL anywhere: a webhook URL holds its secret", () => {
+    const c = read("packages/relay/wrangler.jsonc");
+    expect(c).toMatch(/"logs": \{ "invocation_logs": false \}/);
+    expect(c).toMatch(/"traces": \{ "enabled": false \}/);
+    expect(c).toMatch(/"issues": \{ "enabled": false \}/);
+    expect(c).toMatch(/"logpush": false/);
+    // And no log line of the relay's own code names a URL, a path or a code.
+    for (const f of ["index", "mailbox", "presence", "directory", "util", "hooks"])
+      for (const m of read(`packages/relay/src/${f}.ts`).matchAll(/console\.\w+\((.*)\)/g)) expect(m[1], f).not.toMatch(/\burl\b|\.url|pathname|fromCode|me\.code|\btoken\b|\bsecret\b/i);
+  });
+});

@@ -50,7 +50,7 @@ export const ADAPTERS: Record<AgentKind, AdapterInfo> = {
     capabilities: ALL,
     limits: [
       "Messages arrive only while the peerlink OpenCode plugin is loaded; until then they wait and you can read them with read_held.",
-      "In --auto mode OpenCode can approve the guard's questions by itself. Do not use --auto with peerlink.",
+      "In --auto mode OpenCode asks you nothing in your own turns. peerlink's guard still blocks in a turn that handles a message.",
     ],
   },
   codex: {
