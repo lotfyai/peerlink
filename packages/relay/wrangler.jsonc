@@ -29,11 +29,16 @@
   // "/") and per code and network (signed routes). Exact limits live in the Durable Objects.
   "ratelimits": [
     { "name": "RL_IP", "namespace_id": "1001", "simple": { "limit": 300, "period": 60 } },
-    { "name": "RL_CODE", "namespace_id": "1002", "simple": { "limit": 600, "period": 60 } }
+    { "name": "RL_CODE", "namespace_id": "1002", "simple": { "limit": 600, "period": 60 } },
+    // A whole IPv6 /56 and /48: one customer can have thousands of /64 networks.
+    { "name": "RL_IP56", "namespace_id": "1003", "simple": { "limit": 600, "period": 60 } },
+    { "name": "RL_IP48", "namespace_id": "1004", "simple": { "limit": 1200, "period": 60 } }
   ],
   "vars": {
     // Code (pl-XXXX-XXXX) of the operator allowed to read GET /stats. Empty = /stats disabled.
     "OPERATOR_CODE": "",
+    // Your Cloudflare Workers plan, "paid" or "free": only for the numbers and sentences of /stats and the alerts.
+    "PLAN": "paid",
     // Optional JSON overrides of the limits in packages/protocol/src/limits.ts.
     "LIMITS": ""
   }

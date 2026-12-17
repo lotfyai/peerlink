@@ -152,8 +152,8 @@ export function sourceLevel(src, approval, contacts) {
     // Not a contact, blocked, or their keys changed and nobody compared them yet: always "ask".
     if (!c || c.blocked || c.key_mismatch || c.key_confirm) return "ask";
     const lvl = approval.contacts[src.code] ?? approval.level;
-    if (lvl === "trusted") return verified(c) ? "auto" : "ask";
-    return lvl === "auto" ? "auto" : "ask";
+    // Saved by code only: nobody checked that the keys are this person's. Always "ask", also when the level is "auto".
+    return (lvl === "trusted" || lvl === "auto") && verified(c) ? "auto" : "ask";
   }
   if (src?.kind === "hook" && typeof src.name === "string") {
     const lvl = approval.hooks[src.name] ?? approval.level;

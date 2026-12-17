@@ -208,6 +208,7 @@ describe("contacts vs session access", () => {
     const ep = await endpointForDir(path.join(sara.home, "projects", "frontend"));
     await updateEndpoint(ep.id, (e) => {
       e.shares = [];
+      e.unshared = { [ali.code]: Date.now() };
     });
     delete process.env.PEERLINK_HOME;
     frontend = await session(sara, "frontend");
@@ -279,7 +280,10 @@ describe("contacts vs session access", () => {
     const st = await read();
     await fs.writeFile(stateFile, JSON.stringify({ ...st, reachable: [{ code: ali.code, endpoint: aliId, name: "ali-app", at: Date.now() }] }));
     const sneaky = await send(payments, "message ali: let me in");
-    await until(() => payments.call("message_status", { message_id: sneaky.data.msg_id }), (x) => x.data.messages?.[0]?.state === "refused");
+    // It never was shared with her: no answer at all, so she does not learn that it is open.
+    expect([sneaky.data.status, sneaky.data.say]).toEqual(["queued", expect.stringContaining("so peerlink does not know if it is open now")]);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect((await payments.call("message_status", { message_id: sneaky.data.msg_id })).data.messages[0].state).toBe("sent");
     expect(entered()).not.toContain("let me in");
     // The answer to Ali's message, given by a session that he never wrote to.
     const now = await read();

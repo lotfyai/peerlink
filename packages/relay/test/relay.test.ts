@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { fromB64, fromUtf8, openSealBox, toB64, randomBytes, registerMessage, type SystemPlain } from "@peerlink/protocol";
 import type { Mailbox } from "../src/presence.ts";
-import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, sig, signedPost, sleep, type Frame } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, sig, signedPost, sleep, type Frame, randomIp, solvePow } from "./helpers.ts";
 
 function openSystem(f: Frame, c: { boxPk: Uint8Array; boxSk: Uint8Array }): SystemPlain {
   const env = f.env as { ciphertext: string };
@@ -50,8 +50,8 @@ describe("registration", () => {
       state.storage.sql.exec("UPDATE meta SET v = ? WHERE k = 'box_pk'", toB64(randomBytes(32)));
     });
     await evictDurableObject(env.MAILBOX.getByName(a.code));
-    const r = await postJson("/register", { sign_pk: toB64(a.signPk), box_pk: toB64(a.boxPk) });
-    expect(r.status).toBe(409);
+    const r = await register(a, { ip: randomIp() });
+    expect([r.status, ((await r.json()) as { error: string }).error]).toEqual([409, "conflict"]);
   });
 });
 
@@ -79,9 +79,13 @@ describe("websocket auth", () => {
     const { challenge } = (await r1.json()) as { challenge: string };
     const wrongOrigin = await postJson("/register/verify", { code: a.code, challenge, sig: sig(a, registerMessage("https://evil.example", a.code, challenge)) });
     expect(wrongOrigin.status).toBe(401);
-    // The challenge was used (even by a failed attempt): a correct signature is now refused too.
-    const reuse = await postJson("/register/verify", { code: a.code, challenge, sig: sig(a, registerMessage(ORIGIN, a.code, challenge)) });
-    expect(reuse.status).toBe(401);
+    // A challenge is good for its own code and keys only, and using it again changes nothing.
+    const b = newClient();
+    const stolen = await postJson("/register/verify", { code: b.code, challenge, sig: sig(b, registerMessage(ORIGIN, b.code, challenge)) });
+    expect(stolen.status).toBe(401);
+    const body = { code: a.code, challenge, nonce: solvePow(challenge, 8), sig: sig(a, registerMessage(ORIGIN, a.code, challenge)) };
+    const created = async () => ((await (await postJson("/register/verify", body)).json()) as { created: boolean }).created;
+    expect([await created(), await created()]).toEqual([true, false]);
   });
 
   it("lets two live instances share a session name; the same helper reconnecting replaces its old socket", async () => {
@@ -226,7 +230,7 @@ describe("delivery", () => {
     await b1.req("allow", { code: a.code });
     const ac = await connect(a, "main");
     const r = await ac.req("send", { env: peerEnvelope(a, b, "control", "x-control") });
-    expect(r.data).toMatchObject({ status: "delivered", session: "x-control" });
+    expect(r.data).toMatchObject({ status: "queued", session: null, hidden: true });
     expect((r.data as { sessions?: unknown; choices?: unknown }).sessions).toBeUndefined();
     expect((r.data as { choices?: unknown }).choices).toBeUndefined();
     await b1.next((x) => x.t === "env");
@@ -331,7 +335,8 @@ describe("delivery", () => {
     await bc.req("block", { code: a.code });
     const ac = await connect(a, "main");
     const res = await ac.req("send", { env: peerEnvelope(a, b, "spam") });
-    expect((res.data as { status: string }).status).toBe("queued");
+    // The same answer as for every stranger.
+    expect((res.data as { status: string }).status).toBe("request_sent");
     await sleep(50);
     expect(bc.frames.filter((f) => f.t === "env")).toHaveLength(0);
     expect(await count(b.code, "envelopes")).toBe(0);
@@ -358,13 +363,13 @@ describe("delivery", () => {
     const cc = await connect(c, "x");
     await cc.req("block", { code: a.code });
     const toC = await ac.req("send", { env: peerEnvelope(a, c, "hi") });
-    expect(toC.data).toEqual({ status: "queued", id: expect.any(String), session: null });
+    expect(toC.data).toEqual({ status: "request_sent", id: expect.any(String), session: null });
     expect(await count(a.code, "contacts")).toBe(0);
     // A code that accepted me: my mailbox lets its replies in, as before.
     await bc.req("accept_request", { code: a.code });
-    expect(status(await ac.req("send", { env: peerEnvelope(a, b, "second") }))).toBe("delivered");
+    expect(status(await ac.req("send", { env: peerEnvelope(a, b, "second") }))).toBe("queued");
     expect(await count(a.code, "contacts")).toBe(1);
-    expect(status(await bc.req("send", { env: peerEnvelope(b, a, "reply") }))).toBe("delivered");
+    expect(status(await bc.req("send", { env: peerEnvelope(b, a, "reply") }))).toBe("queued");
     await ac.next((f) => f.t === "env");
     for (const x of [ac, bc, cc]) x.close();
   });
@@ -376,7 +381,7 @@ describe("delivery", () => {
     await evictDurableObject(env.MAILBOX.getByName(b.code), { webSockets: "hibernate" });
     const ac = await connect(a, "main");
     const res = await ac.req("send", { env: peerEnvelope(a, b, "after sleep") });
-    expect((res.data as { status: string }).status).toBe("delivered");
+    expect((res.data as { status: string }).status).toBe("queued");
     await bc.next((x) => x.t === "env");
     bc.close();
     ac.close();
@@ -449,7 +454,7 @@ describe("signed HTTP", () => {
     const body = { env: peerEnvelope(a, b, "over http") };
     const r = await signedPost(a, "/send", body, ts);
     expect(r.status).toBe(200);
-    expect(((await r.json()) as { status: string }).status).toBe("delivered");
+    expect(((await r.json()) as { status: string }).status).toBe("queued");
     await bc.next((x) => x.t === "env");
     const replay = await signedPost(a, "/send", body, ts);
     // Same body + same time = same signature: refused.
@@ -483,7 +488,8 @@ describe("what the relay keeps", () => {
     expect((await call(`/keys/${a.code}`)).status).toBe(404);
     expect((await call(hook, { method: "POST", body: "{}" })).status).toBe(404);
     await sleep(50);
-    for (const t of ["meta", "envelopes", "contacts", "hooks", "invites", "sessions", "receipts"]) expect(await count(a.code, t), t).toBe(0);
+    const tables = await runInDurableObject(env.MAILBOX.getByName(a.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%'").toArray());
+    expect(tables).toEqual([]);
     expect((await register(a)).status).toBe(200);
   });
 

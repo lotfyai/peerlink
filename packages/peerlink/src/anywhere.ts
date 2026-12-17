@@ -168,10 +168,10 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   if (/^(status|help)$/i.test(w)) return { kind: w.toLowerCase() as AnywhereKind, words: w.toLowerCase() };
   if (new RegExp(`^(?:invite|add|connect)(?: +${NAME})?$`, "iu").test(one)) return { kind: "invite", words: one };
   if (/^username(?: +@?[\p{L}\p{N}._@-]{1,60}(?: +yes)?)?$/iu.test(one)) return { kind: "username", words: one };
-  if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME})?$`, "iu").test(one)) return { kind: "accept", words: one };
+  if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME}| +yes)?$`, "iu").test(one)) return { kind: "accept", words: one };
   if (/^(?:message|tell) +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
   // "peerlink message" shows the list; "peerlink 2: hello" takes a row of it.
-  if (/^(?:message|tell|task|sessions)$/i.test(w) || NUMBER.test(w)) return { kind: "message", words: w };
+  if (/^(?:message|tell|task|sessions|uninvite(?: +all| +[0-9a-f]{8,64})?)$/i.test(w) || NUMBER.test(w)) return { kind: "message", words: w };
   if (/^send +(?!.*\bfiles?\b[^:]*:)[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
   if (/^task +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "task", words: w };
   if (/^reply(?: +[^:\n]{1,40}?)?\s*:\s*\S/i.test(w)) return { kind: "reply", words: w };

@@ -17,11 +17,8 @@ import {
   isSessionName,
   isSessionTarget,
   keysFromB64,
-  leadingZeroBits,
-  powInput,
   originOf,
   randomToken,
-  registerMessage,
   rotateMessage,
   sealBox,
   splitTarget,
@@ -36,7 +33,7 @@ import {
   type SendResult,
   type SystemPlain,
 } from "@peerlink/protocol";
-import { RelayError, limitsFromEnv, parseRelayError, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
+import { RelayError, limitsFromEnv, parseRelayError, passFor, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
 import {
   SIGNING_KINDS,
   dedupeKeys,
@@ -67,6 +64,8 @@ export interface Attachment {
   origin: string;
   /** Connect time, then login time. */
   at: number;
+  /** The networks of this connection as daily hashes (the Worker says it, never the client). */
+  net?: string;
   /** busy | idle | waiting_permission, reported by the helper (kept here, not in SQLite: no rows written). */
   status?: string;
   status_since?: number;
@@ -105,6 +104,8 @@ export interface DeliverOpts {
   prefer?: string | null;
   /** Sender's session (for notices back to it). */
   fromSession?: string | null;
+  /** The networks the sender writes from, as daily hashes (for contact requests). */
+  net?: string;
 }
 
 /** What the person who accepts a link gets about its owner. `username`: null for none; absent on a relay with no usernames. */
@@ -113,6 +114,12 @@ type InviteOwner = Keys & { payload: string; username?: string | null };
 type UsernameAnswer = { username: string | null; change_after?: number; free?: boolean };
 
 const MAX_INVITE_HOURS = 24 * 7;
+/** Files that one request can refuse: the most that one person sends in a day. */
+const MAX_REJECT = 50;
+/** An upload link works for 1 hour: an upload that is still unfinished a little later holds no space. */
+const UPLOAD_MS = 65 * 60_000;
+
+const keysHash = (k: { sign_pk: string; box_pk: string }): Promise<string> => sha256Hex(`${k.sign_pk}\n${k.box_pk}`);
 const DAY_MS = 24 * 3600 * 1000;
 /** A session that did not connect for this long is forgotten (its random id and last-seen time). */
 const SESSION_KEEP_MS = 30 * DAY_MS;
@@ -130,6 +137,7 @@ export const HTTP_OPS = new Set([
   "rotate_keys",
   "whoami",
   "create_invite",
+  "cancel_invite",
   "accept_invite",
   "get_status",
   "set_shares",
@@ -167,17 +175,21 @@ const FILE_OUT_GRACE_MS = 3600 * 1000;
 const newestOf = <T extends { a: Attachment }>(m: T[]): T | null => [...m].sort((x, y) => y.a.at - x.a.at)[0] ?? null;
 
 
-/** Extra proof-of-work bits for the next new code from a network that made `today` codes today. */
-export function powExtraBits(today: number, l: { freeCodesPerIpDay: number; codesPerExtraPowBit: number; maxExtraPowBits: number }): number {
-  if (today < l.freeCodesPerIpDay) return 0;
-  return Math.min(l.maxExtraPowBits, 1 + Math.floor((today - l.freeCodesPerIpDay) / Math.max(1, l.codesPerExtraPowBit)));
-}
+/** What one code may do in one UTC day (limits.ts). In memory, written as one row about 5 s after the first change. */
+type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames";
+const DAY_WORDS: Record<DayKind, string> = {
+  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests",
+};
+
+/** Operations that only read: they cost no row and do not count for opsPerDay. (Messages and receipts have their own counts.) */
+const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stats", "get_status", "list_hooks", "file_put_status", "unregister", "_http"]);
 
 export class MailboxBase extends DurableObject<Env> {
   protected sql: SqlStorage;
   protected limits: Limits;
   private keyCache: Keys | null | undefined;
-  private challenges = new Map<string, { keys: Keys; exp: number; pow?: number }>();
+  /** Does this object have its tables? A code that nobody registered has none, and stores nothing. */
+  private open = false;
   /** Send times of this sender in the last minute (in memory; resets on eviction). */
   private sendTimes: number[] = [];
   /** Cached alarm time: undefined = not loaded. */
@@ -192,10 +204,13 @@ export class MailboxBase extends DurableObject<Env> {
     super(ctx, env);
     const real = ctx.storage.sql;
     // Count rows written by every statement (rowsWritten is final right after exec).
+    this.open = real.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
     this.sql = new Proxy(real, {
       get: (t, prop) => {
         if (prop === "exec") {
           return (q: string, ...args: SqlStorageValue[]) => {
+            // Every way in ends here for a made-up code: no table, so no row and no stored object.
+            if (!this.open) throw new RelayError(404, "unknown_code", "this code is not registered");
             const c = t.exec(q, ...args);
             if (c.rowsWritten) {
               this.stat.rows_written! += c.rowsWritten;
@@ -209,7 +224,7 @@ export class MailboxBase extends DurableObject<Env> {
       },
     });
     this.limits = limitsFromEnv(env);
-    this.migrate();
+    if (this.open) this.migrate();
     // Keepalive: clients send WebSocket protocol ping frames. The runtime answers
     // them without waking this object, so no auto-response string is needed.
   }
@@ -241,6 +256,7 @@ export class MailboxBase extends DurableObject<Env> {
         id TEXT PRIMARY KEY, from_code TEXT NOT NULL, session TEXT NOT NULL, obj TEXT NOT NULL, size INTEGER NOT NULL,
         state TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS file_tokens (h TEXT PRIMARY KEY, id TEXT NOT NULL, kind TEXT NOT NULL, exp INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS strangers (code TEXT PRIMARY KEY, net TEXT NOT NULL, ts INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0);
     `);
   }
 
@@ -256,9 +272,13 @@ export class MailboxBase extends DurableObject<Env> {
    * row written per burst of activity (not per message). STATS=off turns it off.
    */
   private scheduleFlush(): void {
-    if (this.flushTimer || this.env.STATS === "off") return;
+    // (A made-up code counts nothing: its flush would write a row for each one.)
+    if (this.flushTimer || !this.open || (this.env.STATS === "off" && !this.dayDirty)) return;
     this.flushTimer = setTimeout(() => {
+      if (this.dayDirty && this.open) this.setMeta("day", JSON.stringify(this.day));
+      this.dayDirty = false;
       this.flushTimer = null;
+      if (this.env.STATS === "off") return;
       const deltas = this.stat;
       this.stat = { do_requests: 0, ws_messages: 0, rows_written: 0, probes_sent: 0, probes_failed: 0, alarms: 0 };
       deltas.do_requests! += 1; // the flush itself is a request to the Directory
@@ -266,6 +286,25 @@ export class MailboxBase extends DurableObject<Env> {
         .addCounters(utcDay(), deltas)
         .catch(() => {});
     }, 5000);
+  }
+
+  // ---------------------------------------------------------------- one code, one day
+
+  private day: { day: string; n: Partial<Record<DayKind, number>> } | null = null;
+  private dayDirty = false;
+
+  /** Count `n` for today. An error with one sentence when the day is used up (then nothing is counted). */
+  protected spend(kind: DayKind, n: number, max: number): void {
+    const today = utcDay();
+    if (this.day?.day !== today) {
+      const saved = JSON.parse(this.getMeta("day") ?? "null") as { day: string; n: Partial<Record<DayKind, number>> } | null;
+      this.day = saved?.day === today ? saved : { day: today, n: {} };
+    }
+    const used = this.day.n[kind] ?? 0;
+    if (used + n > max) throw new RelayError(429, "rate_limited", `you reached the most ${DAY_WORDS[kind]} for today (${max.toLocaleString("en-US")}). It starts again at 00:00 UTC`);
+    this.day.n[kind] = Math.max(0, used + n);
+    this.dayDirty = true;
+    this.scheduleFlush();
   }
 
   /** Operator usage alerts (from the Directory). */
@@ -279,6 +318,7 @@ export class MailboxBase extends DurableObject<Env> {
   // ---------------------------------------------------------------- keys
 
   protected keys(): Keys | null {
+    if (!this.open) return null;
     if (this.keyCache !== undefined) return this.keyCache;
     const rows = this.sql.exec<{ k: string; v: string }>("SELECT k, v FROM meta WHERE k IN ('code','sign_pk','box_pk')").toArray();
     const m = Object.fromEntries(rows.map((r) => [r.k, r.v]));
@@ -306,48 +346,33 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   /**
-   * Step 1 of registration: a random single-use challenge and the proof of work for it. A NEW code
-   * costs about 1 s of work; on a network with many sign-ups today the work doubles every
-   * `codesPerExtraPowBit` codes (an office team still signs up; a script pays more and more).
+   * The last step of the sign-up. The Worker checked the challenge, the signature and that the work fits the challenge;
+   * `work` is the number of bits that were really done. Only now a new code gets its tables.
    */
-  async registerStart(code: string, sign_pk: string, box_pk: string, ipHash = ""): Promise<{ challenge: string; pow: number }> {
+  async registerFinish(code: string, sign_pk: string, box_pk: string, nets: string, work: number): Promise<{ code: string; created: boolean }> {
     this.req();
-    const keys = keysFromB64({ sign_pk, box_pk });
-    if (deriveCode(keys) !== code) throw new RelayError(400, "bad_request", "code does not match keys");
-    const cur = this.keys();
-    if (cur && (cur.sign_pk !== sign_pk || cur.box_pk !== box_pk)) throw new RelayError(409, "conflict", "this code has other keys here: its keys were changed after this copy was made. Use a backup from after that key change");
-    const now = Date.now();
-    for (const [c, v] of this.challenges) if (v.exp < now) this.challenges.delete(c);
-    const challenge = randomToken(256);
-    // Re-registration is free. A new code: the base work, plus extra bits on a busy network.
-    const today = cur ? 0 : await this.env.DIRECTORY.getByName("global").codesToday(ipHash || "unknown");
-    const extra = cur ? 0 : powExtraBits(today, this.limits);
-    const pow = cur ? 0 : this.limits.powBits + extra;
-    // More work needs more time: the challenge lives 60 s, doubled for each extra bit.
-    this.challenges.set(challenge, { keys: { code, sign_pk, box_pk }, exp: now + CHALLENGE_TTL_MS * 2 ** extra, pow });
-    return { challenge, pow };
-  }
-
-  /** Step 2: verify the signature over the challenge (bound to this relay's origin) and store code -> keys. */
-  async registerFinish(code: string, challenge: string, sig: string, origin: string, nonce = "", ipHash = ""): Promise<{ code: string; created: boolean }> {
-    this.req();
-    const c = this.challenges.get(challenge);
-    this.challenges.delete(challenge);
-    if (!c || c.exp < Date.now() || c.keys.code !== code) throw new RelayError(401, "unauthorized", "unknown or expired challenge");
-    if (!(await verifyEd25519(c.keys.sign_pk, sig, registerMessage(origin, code, challenge)))) throw new RelayError(401, "unauthorized", "bad signature");
-    const cur = this.keys();
-    if (cur) {
-      if (cur.sign_pk !== c.keys.sign_pk || cur.box_pk !== c.keys.box_pk) throw new RelayError(409, "conflict", "code already registered with different keys");
+    if (deriveCode(keysFromB64({ sign_pk, box_pk })) !== code) throw new RelayError(400, "bad_request", "code does not match keys");
+    const same = (): { code: string; created: boolean } | null => {
+      const cur = this.keys();
+      if (!cur) return null;
+      if (cur.sign_pk !== sign_pk || cur.box_pk !== box_pk)
+        throw new RelayError(409, "conflict", "this code has other keys here: its keys were changed after this copy was made. Use a backup from after that key change");
       return { code, created: false };
-    }
-    const work = new Uint8Array(await crypto.subtle.digest("SHA-256", powInput(challenge, nonce)));
-    if (leadingZeroBits(work) < (c.pow ?? this.limits.powBits)) throw new RelayError(401, "unauthorized", "proof of work missing or too weak");
-    if (!(await this.env.DIRECTORY.getByName("global").allowNewCode(ipHash || "unknown"))) {
-      throw new RelayError(429, "rate_limited", `max ${this.limits.newCodesPerIpDay} new codes per network per day`);
-    }
+    };
+    const known = same();
+    if (known) return known;
+    const r = await this.env.DIRECTORY.getByName("global").allowNewCode(nets, work, code, await keysHash({ sign_pk, box_pk }));
+    if (r === "other_keys") throw new RelayError(409, "conflict", "this code belonged to other keys on this server, and nobody else can get it. Make new keys");
+    if (r === "limit") throw new RelayError(429, "rate_limited", `max ${this.limits.newCodesPerIpDay} new codes per network per day`);
+    if (r === "work") throw new RelayError(401, "unauthorized", "unknown or expired challenge: many people of this network sign up now, so the work is larger");
+    // (The same sign-up can run two times at the same moment.)
+    const raced = same();
+    if (raced) return raced;
+    this.open = true;
+    this.migrate();
     this.setMeta("code", code);
-    this.setMeta("sign_pk", c.keys.sign_pk);
-    this.setMeta("box_pk", c.keys.box_pk);
+    this.setMeta("sign_pk", sign_pk);
+    this.setMeta("box_pk", box_pk);
     this.setMeta("created", String(Date.now()));
     this.keyCache = undefined;
     return { code, created: true };
@@ -383,6 +408,7 @@ export class MailboxBase extends DurableObject<Env> {
       nonce,
       origin: originOf(url),
       at: Date.now(),
+      net: req.headers.get("x-relay-net") ?? "",
     };
     server.serializeAttachment(att);
     server.send(JSON.stringify({ t: "challenge", nonce, ts: Date.now() }));
@@ -513,10 +539,12 @@ export class MailboxBase extends DurableObject<Env> {
       return;
     }
     if (f.t === "probe_ok") return;
+    // Confirming a message is always possible: else it would come again and again.
     if (f.t === "ack") return this.onAck(ws, att, f);
     if (f.t === "req") {
       const rid = typeof f.rid === "string" ? f.rid.slice(0, 64) : "";
       try {
+        this.spend("frames", 1, this.limits.framesPerDay);
         const data = await this.op(String(f.op), (f.args as Record<string, unknown>) ?? {}, att);
         ws.send(JSON.stringify({ t: "res", rid, ok: true, data }));
       } catch (e) {
@@ -539,6 +567,13 @@ export class MailboxBase extends DurableObject<Env> {
     const target = `${att.session}~${att.instance}`;
     const ok = typeof f.sig === "string" && (await verifyEd25519(keys.sign_pk, f.sig, wsAuthMessage(att.origin, att.code, target, att.nonce)));
     if (!ok) return ws.close(CLOSE.AUTH_FAILED, "auth failed");
+    const pass = await passFor(this.env, att.code).catch(() => "");
+    // Before the old socket of this helper goes: a session that cannot come in must not close one that works.
+    try {
+      this.spend("logins", 1, this.limits.loginsPerDay);
+    } catch (e) {
+      return ws.close(CLOSE.RATE_LIMITED, parseRelayError(e).message.slice(0, 120));
+    }
     // The same helper reconnecting (same instance id): its old socket is dead. Replace it.
     for (const other of this.ctx.getWebSockets(`i:${att.instance}`)) {
       if (other === ws) continue;
@@ -581,6 +616,8 @@ export class MailboxBase extends DurableObject<Env> {
         share_status: this.getMeta("share_status") === "off" ? "invisible" : "contacts",
         // Absent: this relay has no usernames. null: this person has none yet.
         ...(this.usernamesOn() ? { username: this.myUsername() } : {}),
+        // For the next connection (the Worker then knows that this code is registered). None without the relay's secret.
+        ...(pass ? { pass } : {}),
         ts: Date.now(),
       }),
     );
@@ -646,6 +683,8 @@ export class MailboxBase extends DurableObject<Env> {
   /** A live socket ended. */
   protected async sessionGone(ws: WebSocket, att: Attachment, code: number): Promise<void> {
     ws.serializeAttachment({ ...att, state: "auth", at: 0 });
+    // This person left peerlink: nothing is stored any more.
+    if (!this.open) return;
     const stillLive = this.sockets().some((s) => s.a.session === att.session && s.ws !== ws);
     if (!stillLive) this.sql.exec("UPDATE sessions SET last_seen = ? WHERE name = ?", Date.now(), att.session);
     await this.onSessionClosed(att, code, stillLive);
@@ -665,8 +704,11 @@ export class MailboxBase extends DurableObject<Env> {
     if (!Number.isFinite(ts) || Math.abs(skew) > REQUEST_MAX_SKEW_MS)
       throw new RelayError(401, "unauthorized", `the clock of this computer is about ${Math.round(Math.abs(skew) / 60_000)} minutes ${skew > 0 ? "ahead" : "behind"}. Set the correct time, then try again`);
     if (!(await verifyEd25519(keys.sign_pk, sig, fromB64(msgB64)))) throw new RelayError(401, "unauthorized", "bad signature");
-    const h = await sha256Hex(sig);
+    // The bytes, not the text: base64 has several spellings for the same bytes.
+    const h = await sha256Hex(fromB64(sig));
     const now = Date.now();
+    // Each signed request writes a row, also one that only reads. (Leaving is always possible.)
+    if (String(args.op) !== "unregister") this.spend("ops", 1, this.limits.opsPerDay);
     this.sql.exec("DELETE FROM seen_sigs WHERE exp < ?", now);
     if (this.sql.exec("SELECT 1 FROM seen_sigs WHERE h = ?", h).toArray().length) throw new RelayError(401, "unauthorized", "replayed request");
     this.sql.exec("INSERT INTO seen_sigs (h, exp) VALUES (?, ?)", h, now + REQUEST_MAX_SKEW_MS * 2);
@@ -675,16 +717,25 @@ export class MailboxBase extends DurableObject<Env> {
 
   /** Operations for the authenticated owner of this mailbox. `att` is null for signed HTTP requests. */
   protected async op(op: string, args: Record<string, unknown>, att: Attachment | null): Promise<unknown> {
+    // (A signed request counted already.)
+    if (att && !READS.has(op)) this.spend("ops", 1, this.limits.opsPerDay);
     switch (op) {
       case "_http": {
+        // Only the Worker says it (`net` is its word): never a frame of a session.
+        if (att) throw new RelayError(400, "bad_request", "unknown op _http");
         const inner = String(args.op ?? "");
         if (!HTTP_OPS.has(inner)) throw new RelayError(400, "bad_request", `op ${inner} is not available over HTTP`);
         // Only here: the Worker knows the network of this request, for the limits per network.
         if (inner === "username_claim") return this.claimUsername((args.args as Record<string, unknown>) ?? {}, str(args.net, "net", 100));
-        return this.op(inner, (args.args as Record<string, unknown>) ?? {}, null);
+        // `net` is the Worker's word, never the client's.
+        return this.op(inner, { ...((args.args as Record<string, unknown>) ?? {}), net: args.net }, null);
       }
       case "send":
-        return this.sendEnvelope(args.env, { prefer: typeof args.prefer === "string" && isSessionTarget(args.prefer) ? args.prefer : null, fromSession: att?.session ?? null });
+        return this.sendEnvelope(args.env, {
+          prefer: typeof args.prefer === "string" && isSessionTarget(args.prefer) ? args.prefer : null,
+          fromSession: att?.session ?? null,
+          net: att ? (att.net ?? "") : typeof args.net === "string" ? args.net : "",
+        });
       case "list_sessions":
         return this.listSessionsOf(codeArg(args.code));
       case "allow":
@@ -692,12 +743,15 @@ export class MailboxBase extends DurableObject<Env> {
         return { ok: true };
       case "block": {
         const c = codeArg(args.code);
+        // Somebody who never was a contact goes on as a stranger whose request waits: the same answers as before.
+        if (this.contactState(c) === null) this.sql.exec("INSERT INTO strangers (code, net, ts, blocked) VALUES (?, '', ?, 1) ON CONFLICT(code) DO UPDATE SET blocked = 1", c, 0);
         this.setContact(c, "blocked");
         this.sql.exec("DELETE FROM requests WHERE from_code = ?", c);
         return { ok: true };
       }
       case "unblock":
         this.sql.exec("DELETE FROM contacts WHERE code = ? AND state = 'blocked'", codeArg(args.code));
+        this.sql.exec("DELETE FROM strangers WHERE code = ?", codeArg(args.code));
         return { ok: true };
       case "list_requests":
         return {
@@ -717,6 +771,8 @@ export class MailboxBase extends DurableObject<Env> {
         return this.createInvite(args);
       case "accept_invite":
         return this.acceptInviteOut(args);
+      case "cancel_invite":
+        return this.cancelInvite(str(args.hash, "hash", 64));
       case "username_get":
         this.needUsernames();
         return this.syncUsername();
@@ -749,6 +805,7 @@ export class MailboxBase extends DurableObject<Env> {
     }
     await dir.deleteInvitesOf(me.code);
     await dir.releaseUsername(me.code);
+    await dir.codeLeft(me.code, await keysHash(me));
     // Files: waiting files to me are deleted (their senders learn it); my uploads are aborted.
     for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in").toArray()) await this.fileFinish(f.id, "refused", "the recipient left peerlink").catch(() => {});
     for (const f of this.sql.exec<{ id: string; to_code: string; obj: string; upload_id: string; state: string }>("SELECT id, to_code, obj, upload_id, state FROM files_out").toArray()) {
@@ -762,13 +819,12 @@ export class MailboxBase extends DurableObject<Env> {
         /* already closed */
       }
     }
-    const tables = this.sql
-      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")
-      .toArray()
-      .map((t) => t.name);
-    for (const t of tables) this.sql.exec(`DELETE FROM "${t.replace(/"/g, "")}"`);
+    // The whole database goes: the code is unknown afterwards, and Cloudflare stores nothing for it.
+    this.open = false;
     this.keyCache = undefined;
+    [this.day, this.dayDirty] = [null, false];
     await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
     this.alarmAt = null;
     return { deleted: true };
   }
@@ -810,7 +866,7 @@ export class MailboxBase extends DurableObject<Env> {
     const id = ulid();
     const obj = `f/${randomToken(128)}`;
     // The recipient's mailbox checks that we are an accepted contact and that the session has room.
-    await this.env.MAILBOX.getByName(to).fileReserve(me.code, toSession, size, id, obj);
+    await this.env.MAILBOX.getByName(to).fileReserve(me.code, toSession, size, id, obj, att?.net ?? "");
     let uploadId: string;
     try {
       uploadId = (await bucket.createMultipartUpload(obj)).uploadId;
@@ -914,7 +970,7 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   /** Recipient side (called by the sender's mailbox): room for one more file in this session? */
-  async fileReserve(from: string, session: string, size: number, id: string, obj: string): Promise<void> {
+  async fileReserve(from: string, session: string, size: number, id: string, obj: string, nets = ""): Promise<void> {
     this.req();
     this.requireKeys();
     const state = this.contactState(from);
@@ -922,8 +978,7 @@ export class MailboxBase extends DurableObject<Env> {
     // A blocked sender must not learn that it is blocked (as for messages). Its file is taken under no
     // session, deleted when the upload is complete (fileReady), and "expires" like a file nobody fetched.
     if (state === "blocked") session = "";
-    // An upload link works for 1 hour: an upload that is still unfinished after that holds no space.
-    for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in WHERE state = 'uploading' AND expires < ?", Date.now() + this.limits.fileTtlMs - 65 * 60_000).toArray()) await this.fileDrop(f.id);
+    await this.dropUnfinished();
     const waiting = this.sql.exec<{ n: number | null }>("SELECT SUM(size) AS n FROM files_in WHERE session = ?", session).one().n ?? 0;
     // The relay counts encrypted bytes (about 0.03% more than the files): 1% margin for that.
     if (waiting + size > this.limits.waitingBytesPerSession * 1.01)
@@ -932,8 +987,9 @@ export class MailboxBase extends DurableObject<Env> {
     const mine = this.sql.exec<{ n: number | null }>("SELECT SUM(size) AS n FROM files_in WHERE session = ? AND from_code = ?", session, from).one().n ?? 0;
     if (mine + size > this.limits.waitingBytesPerSession * 0.75)
       throw new RelayError(429, "session_full", `you already have ${Math.round(mine / 1_000_000)} MB of files waiting for that session, the most from one person is ${Math.round((this.limits.waitingBytesPerSession * 0.75) / 1_000_000)} MB; try again when they are downloaded or expire`);
-    if (!(await this.env.DIRECTORY.getByName("global").bytesReserve(size)))
-      throw new RelayError(507, "bucket_full", "the peerlink server's file storage is full right now; try again later");
+    const room = await this.env.DIRECTORY.getByName("global").bytesReserve(size, nets);
+    if (room === "network") throw new RelayError(429, "files_limit", `your network already sent ${Math.round(this.limits.fileBytesPerNetworkDay / 1_000_000)} MB of files today, the most for one day; the limit resets at ${MailboxBase.nextUtcMidnight()} (midnight UTC)`);
+    if (room === "full") throw new RelayError(507, "bucket_full", "the peerlink server's file storage is full right now; try again later");
     this.sql.exec("INSERT INTO files_in (id, from_code, session, obj, size, state, expires) VALUES (?, ?, ?, ?, ?, 'uploading', ?)", id, from, session, obj, size, Date.now() + this.limits.fileTtlMs);
     await this.scheduleAlarm();
   }
@@ -1015,8 +1071,21 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   /** Expire files that waited 24 hours (alarm). */
+  /** Uploads that never ended: their space is free again (by the alarm too, so it needs no next file). */
+  private async dropUnfinished(): Promise<void> {
+    for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in WHERE state = 'uploading' AND expires < ?", Date.now() + this.limits.fileTtlMs - UPLOAD_MS).toArray()) await this.fileDrop(f.id);
+  }
+
+  /** "That session is not shared": all files of one message with one request. */
+  private async rejectFiles(ids: unknown, reason: string): Promise<{ ok: true }> {
+    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_REJECT) throw new RelayError(400, "bad_request", `ids must be a list of 1 to ${MAX_REJECT} files`);
+    for (const id of new Set(ids)) await this.fileFinish(str(id, "id", 64), "refused", reason);
+    return { ok: true };
+  }
+
   private async expireFiles(): Promise<void> {
     const now = Date.now();
+    await this.dropUnfinished();
     for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in WHERE expires < ?", now).toArray()) await this.fileFinish(f.id, "expired").catch(() => {});
     for (const f of this.sql.exec<{ id: string; obj: string; upload_id: string; state: string }>("SELECT id, obj, upload_id, state FROM files_out WHERE expires < ?", now - FILE_OUT_GRACE_MS).toArray()) {
       if (f.state === "uploading") await this.env.FILES?.resumeMultipartUpload(f.obj, f.upload_id).abort().catch(() => {});
@@ -1040,7 +1109,7 @@ export class MailboxBase extends DurableObject<Env> {
       case "file_done":
         return this.fileFinish(str(args.id, "id", 64), "downloaded");
       case "file_reject":
-        return this.fileFinish(str(args.id, "id", 64), "refused", typeof args.reason === "string" ? args.reason.slice(0, 200) : "refused");
+        return this.rejectFiles(args.ids ?? [args.id], typeof args.reason === "string" ? args.reason.slice(0, 200) : "refused");
       case "create_hook":
         return this.createHook(args, att);
       case "list_hooks":
@@ -1312,8 +1381,10 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   protected setContact(code: string, state: "allowed" | "blocked"): void {
+    if (this.contactState(code) === state) return; // nothing new: nothing is written
     if (state === "allowed" && !this.hasRoomFor(code)) throw new RelayError(429, "rate_limited", `max ${this.limits.maxContacts} contacts per code`);
     this.sql.exec("INSERT INTO contacts (code, state, ts) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET state = excluded.state, ts = excluded.ts", code, state, Date.now());
+    if (state === "allowed") this.sql.exec("DELETE FROM strangers WHERE code = ?", code);
   }
 
   private contactCount(): number {
@@ -1433,6 +1504,14 @@ export class MailboxBase extends DurableObject<Env> {
     return { token, expires };
   }
 
+  /** The owner takes an open link back (it went to the wrong person), named by the hash of its token. false: used, over, or not one of mine. */
+  private async cancelInvite(hash: string): Promise<{ cancelled: boolean }> {
+    if (!this.sql.exec("SELECT 1 FROM invites WHERE hash = ? AND expires >= ?", hash, Date.now()).toArray().length) return { cancelled: false };
+    this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
+    await this.env.DIRECTORY.getByName("global").deleteInvite(hash);
+    return { cancelled: true };
+  }
+
   /**
    * In the ACCEPTER's mailbox (signed request already verified): look up the
    * invite and accept it in the owner's mailbox, in one round trip for the client.
@@ -1515,6 +1594,9 @@ export class MailboxBase extends DurableObject<Env> {
     if (n >= this.limits.peerPerDayPair) throw new RelayError(429, "rate_limited", `max ${this.limits.peerPerDayPair} messages per day to one code`);
     const reqKey = `req_out:${utcDay(now)}`;
     const reqOut = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", reqKey).toArray()[0]?.n ?? 0;
+    const bytes = envelopeBytes(env);
+    this.spend("messages", 1, this.limits.messagesPerDay);
+    this.spend("bytes", bytes, this.limits.envelopeBytesPerDay);
     // Reserve before the await: sends that run at the same time must not all pass the same check.
     const slot = now + Math.random();
     this.sendTimes.push(slot);
@@ -1523,6 +1605,8 @@ export class MailboxBase extends DurableObject<Env> {
     const release = (requestToo: boolean) => {
       this.sendTimes = this.sendTimes.filter((t) => t !== slot);
       this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", k);
+      this.spend("messages", -1, this.limits.messagesPerDay);
+      this.spend("bytes", -bytes, this.limits.envelopeBytesPerDay);
       if (requestToo && reqOut < this.limits.requestsPerSenderDay) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
     };
 
@@ -1561,6 +1645,7 @@ export class MailboxBase extends DurableObject<Env> {
    */
   private async sendReceipt(env: Envelope): Promise<DeliverResult> {
     if (envelopeBytes(env) > 4096) throw new RelayError(413, "too_large", "receipt over 4096 bytes");
+    this.spend("receipts", 1, this.limits.receiptsPerDay);
     const now = Date.now();
     this.receiptTimes = this.receiptTimes.filter((t) => now - t < 60_000);
     if (this.receiptTimes.length >= this.limits.receiptsPerMinute) throw new RelayError(429, "rate_limited", `max ${this.limits.receiptsPerMinute} receipts per minute`);
@@ -1595,16 +1680,31 @@ export class MailboxBase extends DurableObject<Env> {
     const me = this.requireKeys();
     if (env.to !== me.code) throw new RelayError(400, "bad_request", "wrong mailbox");
     const state = env.from === me.code ? "allowed" : this.contactState(env.from);
-    // Do not tell a blocked sender that it is blocked.
-    if (state === "blocked") return { status: "queued", id: env.id, session: env.session };
+    // Do not tell a blocked sender that it is blocked: a person who was a contact gets the answer for a session that is not
+    // shared; somebody who never was one gets the answers for a request that waits.
+    if (state === "blocked") {
+      if (this.sql.exec("SELECT 1 FROM strangers WHERE code = ? AND blocked = 1", env.from).toArray().length)
+        return env.session === CONTROL_SESSION ? { status: "request_sent", id: env.id, session: null } : this.storeRequest(env, opts, true);
+      return MailboxBase.unseen(env);
+    }
     // A hidden notice (share, rename, access) from someone who is not a contact is no contact request.
     if (state === null && env.session === CONTROL_SESSION) return { status: "request_sent", id: env.id, session: null };
     if (state === null) return this.storeRequest(env, opts);
     if (this.queuedCount() >= this.limits.maxQueued) throw new RelayError(429, "rate_limited", "the recipient's mailbox is full");
     const r = this.route(env, opts);
-    // The sender named no session: the answer does not say which one took it (sessions are private).
-    if (env.session === null && env.from !== me.code) r.session = null;
+    // Not shared with the sender (an answer, a hidden notice, no session named): open or closed, the answer is the same.
+    if (env.from !== me.code && this.hiddenFrom(env.from, env.session)) return { ...MailboxBase.unseen(env), accepted: true };
     return { ...r, accepted: true };
+  }
+
+  /** "It waits or it arrived": the sender does not learn which. */
+  private static unseen(env: Envelope): DeliverResult {
+    return { status: "queued", id: env.id, session: env.session === CONTROL_SESSION ? null : env.session, hidden: true };
+  }
+
+  /** Extension point (share lists): may this sender not see the state of this session? */
+  protected hiddenFrom(_from: string, session: string | null): boolean {
+    return session === null || session === CONTROL_SESSION;
   }
 
   /** Pick the target session and store + push. */
@@ -1727,29 +1827,50 @@ export class MailboxBase extends DurableObject<Env> {
     return this.sql.exec<{ n: number }>("SELECT COUNT(DISTINCT from_code) AS n FROM requests").one().n;
   }
 
-  private async storeRequest(env: Envelope, opts: DeliverOpts): Promise<DeliverResult> {
-    const mineBefore = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM requests WHERE from_code = ?", env.from).one().n;
-    // A new contact request: 5 per sender per day, 20 per recipient per day.
-    if (mineBefore === 0) {
+  /**
+   * A message from somebody who is not a contact: a contact request. One message of each stranger waits, the newest. One
+   * network can place few new ones a day, and when the list is full, the network with the most loses its oldest: so
+   * nobody can close this way for honest people. `drop`: the sender is blocked; the answers stay the same, and nothing waits.
+   */
+  private async storeRequest(env: Envelope, opts: DeliverOpts, drop = false): Promise<DeliverResult> {
+    const now = Date.now();
+    const row = this.sql.exec<{ ts: number }>("SELECT ts FROM strangers WHERE code = ?", env.from).toArray()[0];
+    // (ts 0: blocked before the first message, or again after its request ended.)
+    const isNew = !row || row.ts === 0;
+    if (isNew) {
       if (opts.noNewRequests) throw new RelayError(429, "rate_limited", "max 5 new contact requests per day");
-      const k = `req_in:${utcDay()}`;
-      const n = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", k).toArray()[0]?.n ?? 0;
-      if (n >= this.limits.requestsPerRecipientDay) throw new RelayError(429, "rate_limited", "the recipient got too many contact requests today");
-      this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, Date.now() + 2 * 24 * 3600 * 1000);
+      const net = (opts.net ?? "").split(",").pop()!;
+      const [all, mine] = [`req_in:${utcDay()}`, `req_net:${utcDay()}:${net}`];
+      const count = (k: string) => this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", k).toArray()[0]?.n ?? 0;
+      if (count(all) >= this.limits.requestsPerRecipientDay) throw new RelayError(429, "rate_limited", "the recipient got too many contact requests today");
+      if (net && count(mine) >= this.limits.requestsPerNetworkDay) throw new RelayError(429, "rate_limited", "the recipient got too many contact requests from your network today");
+      for (const k of net ? [all, mine] : [all]) this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, now + 2 * DAY_MS);
+      this.sql.exec("INSERT INTO strangers (code, net, ts) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET net = excluded.net, ts = excluded.ts", env.from, net, now);
+      this.dropFullest();
     }
-    const total = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM requests").one().n;
-    if (total >= this.limits.maxPendingRequests) throw new RelayError(429, "rate_limited", "recipient has too many pending contact requests");
-    const mine = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM requests WHERE from_code = ?", env.from).one().n;
-    if (mine >= this.limits.maxRequestsPerSender) throw new RelayError(429, "rate_limited", "too many messages before the recipient accepts you");
-    this.checkRequestBudget(env.from);
-    this.sql.exec("INSERT INTO requests (from_code, ts, body) VALUES (?, ?, ?)", env.from, Date.now(), JSON.stringify(env));
-    this.scheduleAlarm().catch((e) => console.error("alarm", e));
-    if (mine === 0) this.onNewRequest(env.from);
+    if (!drop) {
+      this.sql.exec("INSERT INTO requests (from_code, ts, body) VALUES (?, ?, ?)", env.from, now, JSON.stringify(env));
+      this.sql.exec("DELETE FROM requests WHERE from_code = ? AND seq NOT IN (SELECT seq FROM requests WHERE from_code = ? ORDER BY seq DESC LIMIT ?)", env.from, env.from, this.limits.maxRequestsPerSender);
+      this.scheduleAlarm().catch((e) => console.error("alarm", e));
+      if (isNew) this.onNewRequest(env.from);
+    }
     return { status: "request_sent", id: env.id, session: null };
   }
 
-  /** Extension point (request limits per day). */
-  protected checkRequestBudget(_from: string): void {}
+  /** More strangers wait than fit: the network with the most loses its oldest (a blocked one first). */
+  private dropFullest(): void {
+    for (;;) {
+      if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM strangers WHERE ts > 0").one().n <= this.limits.maxPendingRequests) return;
+      const out = this.sql
+        .exec<{ code: string }>(
+          "SELECT code FROM strangers s WHERE ts > 0 ORDER BY blocked DESC, (SELECT COUNT(*) FROM strangers x WHERE x.ts > 0 AND x.net = s.net) DESC, ts LIMIT 1",
+        )
+        .one().code;
+      this.sql.exec("DELETE FROM requests WHERE from_code = ?", out);
+      this.sql.exec("UPDATE strangers SET ts = 0 WHERE code = ? AND blocked = 1", out);
+      this.sql.exec("DELETE FROM strangers WHERE code = ? AND blocked = 0", out);
+    }
+  }
 
   /**
    * A new contact request never wakes Claude. Online helpers get a small frame
@@ -1773,6 +1894,7 @@ export class MailboxBase extends DurableObject<Env> {
     const rows = this.sql.exec<{ seq: number; body: string }>("SELECT seq, body FROM requests WHERE from_code = ? ORDER BY seq", code).toArray();
     for (const r of rows) this.store(JSON.parse(r.body) as Envelope, sock?.a.session ?? null, sock);
     this.sql.exec("DELETE FROM requests WHERE from_code = ?", code);
+    this.sql.exec("DELETE FROM strangers WHERE code = ?", code);
     return { moved: rows.length };
   }
 
@@ -1799,6 +1921,8 @@ export class MailboxBase extends DurableObject<Env> {
     this.onExpire(cutoff);
     this.sql.exec("DELETE FROM envelopes WHERE ts < ?", cutoff);
     this.sql.exec("DELETE FROM requests WHERE ts < ?", cutoff);
+    this.sql.exec("DELETE FROM strangers WHERE ts < ? AND blocked = 0", cutoff);
+    this.sql.exec("UPDATE strangers SET ts = 0 WHERE ts > 0 AND ts < ?", cutoff);
     const now = Date.now();
     this.sql.exec("DELETE FROM counters WHERE exp < ?", now);
     const live = new Set(this.onlineNames());
@@ -1816,7 +1940,7 @@ export class MailboxBase extends DurableObject<Env> {
       .exec<{ t: number | null }>("SELECT MIN(t) AS t FROM (SELECT MIN(ts) AS t FROM envelopes UNION ALL SELECT MIN(ts) AS t FROM requests)")
       .one();
     const envExpiry = r.t === null ? null : r.t + this.limits.envelopeTtlMs + 1000;
-    const fileT = this.sql.exec<{ t: number | null }>(`SELECT MIN(t) AS t FROM (SELECT MIN(expires) AS t FROM files_in UNION ALL SELECT MIN(expires) + ${FILE_OUT_GRACE_MS} AS t FROM files_out)`).one().t;
+    const fileT = this.sql.exec<{ t: number | null }>(`SELECT MIN(t) AS t FROM (SELECT MIN(expires) AS t FROM files_in UNION ALL SELECT MIN(expires) - ${this.limits.fileTtlMs - UPLOAD_MS} AS t FROM files_in WHERE state = 'uploading' UNION ALL SELECT MIN(expires) + ${FILE_OUT_GRACE_MS} AS t FROM files_out)`).one().t;
     const fileExpiry = fileT === null ? null : fileT + 1000;
     const expiry = envExpiry === null ? fileExpiry : fileExpiry === null ? envExpiry : Math.min(envExpiry, fileExpiry);
     const extra = this.nextExtraDeadline();
@@ -1852,6 +1976,7 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    if (!this.open) return;
     this.alarmAt = null;
     this.countAlarm();
     this.purgeExpired();

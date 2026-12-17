@@ -1,20 +1,26 @@
 // peerlink relay: Cloudflare Worker entry. Routes HTTP requests to the
 // Mailbox (one per code) and Directory (global index) Durable Objects.
 import {
+  CHALLENGE_TTL_MS,
   HDR_CODE,
+  HDR_PASS,
   HDR_SIG,
   HDR_TIME,
   deriveCode,
   isCode,
   keysFromB64,
+  leadingZeroBits,
   normalizeCode,
   originOf,
+  powInput,
+  registerMessage,
   requestMessage,
   toB64,
 } from "@peerlink/protocol";
 import { Mailbox } from "./presence.ts";
-import { Directory } from "./directory.ts";
-import { RelayError, errorResponse, ipHash, json, limitsFromEnv, networkOf, parseRelayError, readBodyLimited, sha256Hex, utcDay, type Env } from "./util.ts";
+import { Directory, powExtraBits } from "./directory.ts";
+import { countRequest } from "./budget.ts";
+import { RelayError, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readChallenge, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
 import { hookHeaders } from "./hooks.ts";
 
 /** Per-isolate request counters, sent to the Directory about once a minute. */
@@ -96,7 +102,8 @@ export default {
     const p = url.pathname;
     countAndMaybeFlush(env, ctx);
     const ip = req.headers.get("cf-connecting-ip") ?? "unknown";
-    const net = networkOf(ip);
+    const nets = networksOf(ip);
+    const net = nets[0]!;
     try {
       // Cheap checks first: unknown routes and bad methods never reach a Durable Object.
       // No invite page here: invite links open a static page on peerlink-cli.com, so a relay never
@@ -115,7 +122,13 @@ export default {
       // Every route but "/" counts per network, signed ones too: a fake signature header must not skip it.
       // A webhook URL that exists has its own budget: one provider (GitHub) sends the events of many
       // people from the same few addresses, and one person's events must not stop the others.
-      if (p !== "/" && (await limited(env.RL_IP, knownHook ? `hook:${hookHash}` : `ip:${net}`))) {
+      // (A whole IPv6 /56 and /48 have their own limits: one customer can have thousands of /64 networks.)
+      if (
+        p !== "/" &&
+        ((await limited(env.RL_IP, knownHook ? `hook:${hookHash}` : `ip:${net}`)) ||
+          (!knownHook && nets[1] !== undefined && env.RL_IP56 !== undefined && (await limited(env.RL_IP56, `ip:${nets[1]}`))) ||
+          (!knownHook && nets[2] !== undefined && env.RL_IP48 !== undefined && (await limited(env.RL_IP48, `ip:${nets[2]}`))))
+      ) {
         counts.rate_limited! += 1;
         return json({ ok: false, error: "rate_limited", message: "too many requests from this network" }, 429, { "retry-after": "60" });
       }
@@ -125,6 +138,22 @@ export default {
       if (signed && codeKey && (await limited(env.RL_CODE, `code:${codeKey}:${net}`))) {
         counts.rate_limited! += 1;
         return json({ ok: false, error: "rate_limited", message: "too many requests for this code" }, 429, { "retry-after": "60" });
+      }
+
+      // The whole day of this network, before any mailbox opens. A pass tells a registered code from a made-up one.
+      const limits = limitsFromEnv(env);
+      const signUp = p.startsWith("/register");
+      const passed = req.headers.has(HDR_PASS) && (await goodPass(env, codeKey || null, req.headers.get(HDR_PASS)));
+      if (p !== "/" && !knownHook) {
+        const over = countRequest(env, ctx, ip, nets, passed || (signUp && limits.unknownRequestsPerDay === 0), limits);
+        if (over) {
+          counts.rate_limited! += 1;
+          const message =
+            over === "unknown" && limits.unknownRequestsPerDay === 0
+              ? "this peerlink server needs a newer peerlink. To update it, run in a terminal: npx -y peerlink-cli setup"
+              : `this network sent too many requests to the peerlink server today. The limit ends at 00:00 UTC.${over === "unknown" ? " A newer peerlink has a higher limit: npx -y peerlink-cli setup" : ""}`;
+          return json({ ok: false, error: "rate_limited", message }, 429, { "retry-after": String(Math.ceil((nextUtcDay() - Date.now()) / 1000)) });
+        }
       }
 
       if (req.method === "GET" && p === "/") {
@@ -141,7 +170,14 @@ export default {
         } catch {
           throw new RelayError(400, "bad_request", "sign_pk and box_pk must be base64 32-byte keys");
         }
-        const { challenge, pow } = await mailbox(env, code).registerStart(code, sign_pk, box_pk, await ipHash(env, ip));
+        // No mailbox opens here: anybody can ask for a challenge for any keys. The same keys again (with their pass) cost no
+        // work. A new code: the base work, and more on a network with many sign-ups today.
+        const known = await goodPass(env, code, req.headers.get(HDR_PASS));
+        const net = await ipHash(env, ip);
+        const extra = known ? 0 : powExtraBits(await env.DIRECTORY.getByName("global").codesToday(net), limits);
+        const pow = known ? 0 : limits.powBits + extra;
+        // More work needs more time: the challenge lives 60 s, doubled for each extra bit.
+        const challenge = await makeChallenge(env, { code, sign_pk, box_pk, pow, exp: Date.now() + CHALLENGE_TTL_MS * 2 ** extra });
         return json({ ok: true, code, challenge, pow });
       }
 
@@ -149,14 +185,23 @@ export default {
         const { data } = await readJsonBody(req, 4096);
         if (!isCode(data.code) || typeof data.challenge !== "string" || typeof data.sig !== "string") throw new RelayError(400, "bad_request", "need code, challenge, sig");
         const nonce = typeof data.nonce === "string" ? data.nonce.slice(0, 64) : "";
-        const r = await mailbox(env, data.code).registerFinish(data.code, data.challenge, data.sig, originOf(url), nonce, await ipHash(env, ip));
-        return json({ ok: true, ...r });
+        // Everything that the Worker can check alone comes first: the relay's own challenge, the signature, the work.
+        const c = await readChallenge(env, data.challenge);
+        if (!c || c.code !== data.code) throw new RelayError(401, "unauthorized", "unknown or expired challenge");
+        if (!(await verifyEd25519(c.sign_pk, data.sig, registerMessage(originOf(url), c.code, data.challenge)))) throw new RelayError(401, "unauthorized", "bad signature");
+        const work = leadingZeroBits(new Uint8Array(await crypto.subtle.digest("SHA-256", powInput(data.challenge, nonce))));
+        if (work < c.pow) throw new RelayError(401, "unauthorized", "proof of work missing or too weak");
+        const r = await mailbox(env, c.code).registerFinish(c.code, c.sign_pk, c.box_pk, await ipHash(env, ip), work);
+        return json({ ok: true, ...r, pass: await passFor(env, c.code) });
       }
 
       if (req.method === "GET" && p === "/ws") {
         const code = normalizeCode(url.searchParams.get("code") ?? "");
         if (!code) return json({ ok: false, error: "bad_request", message: "need ?code=" }, 400);
-        return mailbox(env, code).fetch(req);
+        // The mailbox learns the network as a daily hash (for contact requests) and gives the pass at the login.
+        const headers = new Headers(req.headers);
+        headers.set("x-relay-net", await ipHash(env, ip).catch(() => ""));
+        return mailbox(env, code).fetch(new Request(req, { headers }));
       }
 
       // Files: a token in the path authorizes one upload (its parts) or one download. Only ciphertext.
@@ -202,7 +247,7 @@ export default {
       }
 
       if (req.method === "POST" && p === "/send") {
-        const r = await signedOp(req, url, env, "send", (b) => ({ env: b.env ?? b }));
+        const r = await signedOp(req, url, env, "send", async (b) => ({ env: b.env ?? b, net: await ipHash(env, ip).catch(() => "") }));
         return json({ ok: true, ...(r as object) });
       }
 
@@ -220,7 +265,7 @@ export default {
         // Some providers open the URL with GET or HEAD before they save it.
         const check = req.method === "GET" || req.method === "HEAD";
         if (!check && req.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405, { allow: "GET, HEAD, POST" });
-        const body = check ? new Uint8Array() : await readBodyLimited(req, limitsFromEnv(env).maxHookBodyBytes);
+        const body = check ? new Uint8Array() : await readBodyLimited(req, limits.maxHookBodyBytes);
         let hit = knownHook ? cached : undefined;
         if (!hit) {
           const code = await env.DIRECTORY.getByName("global").getHook(hookHash);
@@ -245,7 +290,7 @@ export default {
       }
 
       if (req.method === "POST" && p === "/op") {
-        const r = await signedOp(req, url, env, "_http", async (b) => ({ op: b.op, args: b.args, net: b.op === "username_claim" ? await ipHash(env, ip) : "" }));
+        const r = await signedOp(req, url, env, "_http", async (b) => ({ op: b.op, args: b.args, net: b.op === "username_claim" ? await ipHash(env, ip) : b.op === "send" ? await ipHash(env, ip).catch(() => "") : "" }));
         return json({ ok: true, data: r });
       }
 

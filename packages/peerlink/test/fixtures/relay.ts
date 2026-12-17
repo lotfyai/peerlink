@@ -23,7 +23,7 @@ export async function startRelay(opts: { limits?: Record<string, number>; operat
     // PEERLINK_RELAY_LOG=warn shows them when a test needs debugging.
     logLevel: (process.env.PEERLINK_RELAY_LOG as "warn" | "none" | undefined) ?? "none",
     // Tests create many identities from 127.0.0.1: lift the per-network limit, keep a small proof of work.
-    vars: { IP_HASH_KEY: `local-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`, OPERATOR_CODE: opts.operator ?? "", LIMITS: JSON.stringify({ newCodesPerIpDay: 1000, powBits: 12, newUsernamesPerIpDay: opts.usernames ? 1000 : 0, usernameTriesPerIpDay: 1000, ...(opts.limits ?? {}) }) },
+    vars: { IP_HASH_KEY: `local-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`, OPERATOR_CODE: opts.operator ?? "", LIMITS: JSON.stringify({ newCodesPerIpDay: 1000, powBits: 12, newUsernamesPerIpDay: opts.usernames ? 1000 : 0, usernameTriesPerIpDay: 1000, requestsPerNetworkDay: 1000, networkRequestsPerDay: 0, unknownRequestsPerDay: 100_000, ...(opts.limits ?? {}) }) },
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true },
   });
   // unstable_dev can wait forever when the runtime fails to start: fail the test instead.

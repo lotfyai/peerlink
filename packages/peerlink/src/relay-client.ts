@@ -25,6 +25,7 @@ import WebSocket from "ws";
 import {
   CLOSE,
   HDR_CODE,
+  HDR_PASS,
   HDR_SIG,
   HDR_TIME,
   originOf,
@@ -37,6 +38,7 @@ import {
 } from "@peerlink/protocol";
 import { sign } from "@peerlink/protocol/sodium";
 import type { Identity } from "./identity.ts";
+import { keepPass, passOf } from "./pass.ts";
 import { relayText } from "./safety.ts";
 
 /** About 1 s at 20 bits on a laptop; every extra bit doubles the time. */
@@ -83,6 +85,12 @@ export class RelayHttp {
     this.origin = originOf(base);
   }
 
+  /** Tells the server that this code is registered (nothing for a server that gave no pass). */
+  private pass(): Record<string, string> {
+    const p = passOf(this.origin, this.id.code);
+    return p ? { [HDR_PASS]: p, [HDR_CODE]: this.id.code } : {};
+  }
+
   /** One HTTP request with a time limit; no answer and no connection are errors that name the cause. */
   private async http(path: string, init: RequestInit = {}): Promise<Response> {
     try {
@@ -119,7 +127,7 @@ export class RelayHttp {
   }
 
   async getKeys(code: string): Promise<{ code: string; sign_pk: string; box_pk: string } | null> {
-    const res = await this.http(`/keys/${code}`, { headers: { "user-agent": UA } });
+    const res = await this.http(`/keys/${code}`, { headers: { "user-agent": UA, ...this.pass() } });
     if (res.status === 404) return null;
     const j = await this.parse(res);
     return { code: String(j.code), sign_pk: String(j.sign_pk), box_pk: String(j.box_pk) };
@@ -132,8 +140,9 @@ export class RelayHttp {
    */
   async register(contacts: Array<{ code: string; blocked?: boolean }> = []): Promise<{ created: boolean }> {
     const r = await this.signUp().catch((e: unknown) => {
-      // The server forgot the challenge (it restarted, or the work took too long): one new try.
-      if (e instanceof RelayCallError && /unknown or expired challenge/i.test(e.message)) return this.signUp();
+      // The challenge is over (the work took too long, or many people signed up from this network), or the server knows this
+      // code no more and wants the work of a new one: one new try.
+      if (e instanceof RelayCallError && /unknown or expired challenge|proof of work/i.test(e.message)) return this.signUp(false);
       throw e;
     });
     if (r.created) for (const c of contacts) await this.op(c.blocked ? "block" : "allow", { code: c.code }).catch(() => {});
@@ -141,11 +150,11 @@ export class RelayHttp {
   }
 
   /** Challenge, signature, done. */
-  private async signUp(): Promise<{ created: boolean }> {
+  private async signUp(withPass = true): Promise<{ created: boolean }> {
     const r1 = await this.parse(
       await this.http("/register", {
         method: "POST",
-        headers: { "content-type": "application/json", "user-agent": UA },
+        headers: { "content-type": "application/json", "user-agent": UA, ...(withPass ? this.pass() : {}) },
         body: JSON.stringify(this.id.publicKeysB64),
       }),
     );
@@ -168,6 +177,7 @@ export class RelayHttp {
         body: JSON.stringify({ code: this.id.code, challenge, sig, nonce }),
       }),
     );
+    await keepPass(this.origin, this.id.code, r2.pass);
     return { created: Boolean(r2.created) };
   }
 
@@ -179,7 +189,7 @@ export class RelayHttp {
     const sig = toB64(sign(requestMessage(method, this.origin, path, ts, hash), this.id.signSk));
     const res = await this.http(path, {
       method,
-      headers: { "content-type": "application/json", "user-agent": UA, [HDR_CODE]: this.id.code, [HDR_TIME]: String(ts), [HDR_SIG]: sig },
+      headers: { "content-type": "application/json", "user-agent": UA, ...this.pass(), [HDR_CODE]: this.id.code, [HDR_TIME]: String(ts), [HDR_SIG]: sig },
       ...(method === "POST" ? { body: raw } : {}),
     });
     return this.parse(res);
@@ -284,9 +294,10 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     url.pathname = "/ws";
     url.search = `?${new URLSearchParams({ code: this.id.code, session: this.session, instance: this.instance, machine: this.meta.machine, folder: this.meta.folder })}`;
     this.setState("connecting");
-    const ws = new WebSocket(url.toString(), { headers: { "user-agent": UA }, handshakeTimeout: 15000 });
-    this.ws = ws;
     const origin = originOf(this.base);
+    const pass = passOf(origin, this.id.code);
+    const ws = new WebSocket(url.toString(), { headers: { "user-agent": UA, ...(pass ? { [HDR_PASS]: pass } : {}) }, handshakeTimeout: 15000 });
+    this.ws = ws;
     const host = new URL(this.base).host;
     // A socket that never got through the login: keep the "error" text (the cause), not "dropped".
     let loggedIn = false;
@@ -327,6 +338,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         this.backoff = 1000;
         this.lastPong = Date.now();
         this.setState("online");
+        void keepPass(origin, this.id.code, f.pass);
         this.startPing();
         this.emit("ready", {
           online: (f.online as string[]) ?? [],
@@ -365,6 +377,10 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         // The only SESSION_TAKEN today: this identity already has the most open sessions the relay allows.
         const max = /\((\d+)\)/.exec(reason)?.[1] ?? "10";
         this.setState("offline", `you already have ${max} peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again in 30 seconds.`);
+      } else if (code === CLOSE.RATE_LIMITED && /today/.test(reason)) {
+        // The day of this code is used up: asking again every 30 seconds changes nothing.
+        delay = 10 * 60_000;
+        this.setState("offline", `the peerlink server (${host}) says: ${relayText(reason)}. This session tries again every 10 minutes.`);
       } else if (code === CLOSE.DELETED) {
         this.stopped = true;
         this.setState("stopped", "this peerlink identity was deleted (peerlink uninstall, on this computer or on another one with the same identity). To use peerlink again, run: npx -y peerlink-cli setup");

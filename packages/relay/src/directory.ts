@@ -6,23 +6,43 @@
 //   approximate daily usage counters for GET /stats (one row per day)
 // Secrets, tokens and IP addresses are stored only as SHA-256 hashes.
 import { DurableObject } from "cloudflare:workers";
-import { FREE_PLAN, SKELETON_RULE, normalizeCode, usernameSkeleton } from "@peerlink/protocol";
+import { FREE_PLAN, PAID_PLAN, SKELETON_RULE, normalizeCode, usernameSkeleton } from "@peerlink/protocol";
 import type { Env } from "./util.ts";
-import { limitsFromEnv, utcDay } from "./util.ts";
+import { limitsFromEnv, netFactor, utcDay } from "./util.ts";
 import { reservedUsername } from "./usernames.ts";
 
 export type Counters = Record<string, number>;
 
+/** Extra proof-of-work bits for the next new code from a network that made `today` codes today. */
+export function powExtraBits(today: number, l: { freeCodesPerIpDay: number; codesPerExtraPowBit: number; maxExtraPowBits: number }): number {
+  if (today < l.freeCodesPerIpDay) return 0;
+  return Math.min(l.maxExtraPowBits, 1 + Math.floor((today - l.freeCodesPerIpDay) / Math.max(1, l.codesPerExtraPowBit)));
+}
+
+/** Sign-ups that may end between a challenge and its answer: people of one office at the same moment lose no work. */
+const POW_SLACK_CODES = 1;
+
 export interface Stats {
   day: string;
   counters: Counters;
-  percent_of_free_plan: { worker_requests: number; durable_object_requests: number; rows_written: number };
+  plan: Plan;
+  /** Of one day: the Free plan's hard limits, or a day's share of what the Paid plan includes. */
+  percent_of_plan: { worker_requests: number; durable_object_requests: number; rows_written: number };
   hooks: number;
   invites: number;
   note: string;
 }
 
-const ALERT_LEVELS = [70, 90];
+export type Plan = "free" | "paid";
+const planOf = (env: { PLAN?: string }): Plan => (env.PLAN === "paid" ? "paid" : "free");
+/** Free: before everything stops. Paid: nothing stops, so the operator hears about a day that costs more, and about one far above that. */
+const ALERT_LEVELS: Record<Plan, number[]> = { free: [70, 90], paid: [100, 500] };
+
+/** The operator's alert. Also in the client (onSystemEvent), which never shows a sentence that a relay wrote. */
+export const usageText = (plan: Plan, percent: number, metric: string): string =>
+  plan === "paid"
+    ? `The relay used ${percent}% of one day's share of what the Workers Paid plan includes for ${metric}. Nothing stops; Cloudflare charges for what is above the month's amount.`
+    : `The relay used ${percent}% of today's Workers Free plan limit for ${metric}. Above 100%, requests fail until 00:00 UTC.`;
 const DAY_MS = 24 * 3600 * 1000;
 
 export interface OwnUsername {
@@ -55,6 +75,7 @@ export class Directory extends DurableObject<Env> {
         name TEXT PRIMARY KEY, skel TEXT NOT NULL UNIQUE, rule INTEGER NOT NULL, code TEXT NOT NULL, state TEXT NOT NULL,
         since INTEGER NOT NULL, changed INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS usernames_code ON usernames (code);
+      CREATE TABLE IF NOT EXISTS left_codes (code TEXT PRIMARY KEY, keys TEXT NOT NULL);
     `);
   }
 
@@ -91,20 +112,44 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
   }
 
-  /** New codes from this IP (hash) today. */
-  codesToday(ipHash: string): number {
-    return this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${utcDay()}:${ipHash}`).toArray()[0]?.n ?? 0;
+  private countOf(k: string): number {
+    return this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${utcDay()}:${k}`).toArray()[0]?.n ?? 0;
+  }
+
+  /** New codes today from these networks (ipHash): the largest of /64, half of /56 and a quarter of /48. */
+  codesToday(nets: string): number {
+    return Math.max(...nets.split(",").map((h, i) => Math.floor(this.countOf(h) / netFactor(i))));
+  }
+
+  /** Requests of networks, told by the Worker's isolates: add them, and give the sums of today back. */
+  addRequests(list: Array<{ k: string; n: number }>): number[] {
+    const day = utcDay();
+    return list.map(({ k, n }) => {
+      const before = this.countOf(k);
+      this.sql.exec("INSERT INTO ip_codes (k, n, day) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = n + excluded.n", `${day}:${k}`, n, day);
+      if (!before) this.sql.exec("DELETE FROM ip_codes WHERE day < ?", day);
+      return before + n;
+    });
   }
 
   /** When the count was last compared with the real storage. */
   private recounted = 0;
 
   /** Reserve bytes in the file bucket (the bucket has no size API, so the relay counts). */
-  async bytesReserve(n: number): Promise<boolean> {
+  async bytesReserve(n: number, nets = ""): Promise<"ok" | "full" | "network"> {
+    // What one network announced today counts, also when the upload never came.
+    const hs = nets ? nets.split(",") : [];
+    if (hs.some((h, i) => this.countOf(`file:${h}`) + n > limitsFromEnv(this.env).fileBytesPerNetworkDay * 1.01 * netFactor(i))) return "network";
+    if (!(await this.reserveOrRecount(n))) return "full";
+    if (hs.length) this.addRequests(hs.map((h) => ({ k: `file:${h}`, n })));
+    return "ok";
+  }
+
+  private async reserveOrRecount(n: number): Promise<boolean> {
     if (this.reserve(n)) return true;
     // Full by the count. A failure between two objects can leave bytes in the count that are not stored any
-    // more: add up the real objects (at most once an hour) and try again.
-    if (!this.env.FILES || Date.now() - this.recounted < 3600_000) return false;
+    // more: add up the real objects (at most every 10 minutes) and try again.
+    if (!this.env.FILES || Date.now() - this.recounted < 600_000) return false;
     this.recounted = Date.now();
     let real = 0;
     let cursor: string | undefined;
@@ -136,18 +181,37 @@ export class Directory extends DurableObject<Env> {
     return this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = 'bucket:bytes'").toArray()[0]?.n ?? 0;
   }
 
-  /** Count a NEW code for this IP (hash) today. Returns false above the daily limit. */
-  allowNewCode(ipHash: string): boolean {
-    const day = utcDay();
-    const k = `${day}:${ipHash}`;
-    const n = this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", k).toArray()[0]?.n ?? 0;
-    if (n >= limitsFromEnv(this.env).newCodesPerIpDay) return false;
-    this.sql.exec("INSERT INTO ip_codes (k, n, day) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, day);
-    this.sql.exec("DELETE FROM ip_codes WHERE day < ?", day);
-    return true;
+  /**
+   * Count a NEW code for these networks today. "limit": too many today. "work": the work was for a moment with fewer
+   * sign-ups (many challenges asked at once): a new challenge names the work of now.
+   */
+  allowNewCode(nets: string, work: number, code: string, keys: string): "ok" | "limit" | "work" | "other_keys" {
+    const l = limitsFromEnv(this.env);
+    const left = this.sql.exec<{ keys: string }>("SELECT keys FROM left_codes WHERE code = ?", code).toArray()[0];
+    if (left && left.keys !== keys) return "other_keys";
+    if (!this.countNets("", nets, l.newCodesPerIpDay, false)) return "limit";
+    if (work < l.powBits + powExtraBits(Math.max(0, this.codesToday(nets) - POW_SLACK_CODES), l)) return "work";
+    this.countNets("", nets, l.newCodesPerIpDay);
+    return "ok";
+  }
+
+  /**
+   * A person left. A code has 40 bits, so other keys with the same code can be found with much work: the hash of the last
+   * keys stays, and only these keys can sign up for this code again. So nobody gets the code or its username.
+   */
+  codeLeft(code: string, keys: string): void {
+    this.sql.exec("INSERT INTO left_codes (code, keys) VALUES (?, ?) ON CONFLICT(code) DO UPDATE SET keys = excluded.keys", code, keys);
   }
 
   // ---------------------------------------------------------------- usernames
+
+  /** Count one more for each network of ipHash (/64, /56, /48: the limit, 2 and 4 times); false (and not counted) when one is full. */
+  private countNets(prefix: string, nets: string, max: number, add = true): boolean {
+    const hs = nets.split(",");
+    if (hs.some((h, i) => this.countOf(prefix + h) >= max * netFactor(i))) return false;
+    if (add) for (const h of hs) this.countToday(prefix + h, Infinity);
+    return true;
+  }
 
   /** Count one more of `k` today; false (and not counted) at the limit. */
   private countToday(k: string, max: number): boolean {
@@ -193,7 +257,7 @@ export class Directory extends DurableObject<Env> {
     const active = own.find((r) => r.state === "active");
     if (active?.name === name) return { ok: true, ...this.ownName(active) };
     if (!this.countToday(`name-code:${code}`, l.usernameTriesPerCodeDay)) return { ok: false, why: "code_limit" };
-    if (!this.countToday(`name-ip:${ipHash}`, l.usernameTriesPerIpDay)) return { ok: false, why: "network_limit" };
+    if (!this.countNets("name-ip:", ipHash, l.usernameTriesPerIpDay)) return { ok: false, why: "network_limit" };
     const skel = usernameSkeleton(name);
     const hit = this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM usernames WHERE skel = ?`, skel).toArray()[0];
     // (The reserved list can grow: a person's own name is never taken away by it.)
@@ -203,7 +267,7 @@ export class Directory extends DurableObject<Env> {
     const change = own.length > 0 && !correction && !(hit && !active);
     const changed = Math.max(0, ...own.map((r) => r.changed));
     if (change && changed && changed + l.usernameChangeMs > now) return { ok: false, why: "early", change_after: changed + l.usernameChangeMs };
-    if (!this.countToday(`name-new:${ipHash}`, l.newUsernamesPerIpDay)) return { ok: false, why: "network_limit" };
+    if (!this.countNets("name-new:", ipHash, l.newUsernamesPerIpDay)) return { ok: false, why: "network_limit" };
     if (hit) this.sql.exec("DELETE FROM usernames WHERE skel = ?", skel);
     if (active && active.name !== hit?.name) this.leave(active);
     const row: NameRow = { name, code, state: "active", since: hit?.since ?? now, changed: change ? now : changed, seen: hit?.seen ?? 0 };
@@ -227,21 +291,22 @@ export class Directory extends DurableObject<Env> {
     const row = this.sql.exec<{ data: string; alerted: number }>("SELECT data, alerted FROM usage WHERE day = ?", day).toArray()[0];
     const data: Counters = row ? (JSON.parse(row.data) as Counters) : {};
     for (const [k, n] of Object.entries(deltas)) if (n) data[k] = (data[k] ?? 0) + n;
-    const pct = percentages(data);
+    const plan = planOf(this.env);
+    const pct = percentages(data, plan);
     const max = Math.max(pct.worker_requests, pct.durable_object_requests, pct.rows_written);
     let alerted = row?.alerted ?? 0;
-    const crossed = ALERT_LEVELS.filter((l) => max >= l && alerted < l).pop();
+    const crossed = ALERT_LEVELS[plan].filter((l) => max >= l && alerted < l).pop();
     if (crossed) alerted = crossed;
     this.sql.exec("INSERT INTO usage (day, data, alerted) VALUES (?, ?, ?) ON CONFLICT(day) DO UPDATE SET data = excluded.data, alerted = excluded.alerted", day, JSON.stringify(data), alerted);
     if (!row) this.sql.exec("DELETE FROM usage WHERE day < ?", utcDay(Date.now() - 14 * 24 * 3600 * 1000));
     if (crossed) {
       const which = Object.entries(pct).sort((a, b) => b[1] - a[1])[0]!;
-      const text = `The relay used ${Math.floor(which[1])}% of today's Workers Free plan limit for ${which[0].replace(/_/g, " ")}. Above 100%, requests fail until 00:00 UTC.`;
+      const text = usageText(plan, Math.floor(which[1]), which[0].replace(/_/g, " "));
       const operator = normalizeCode(this.env.OPERATOR_CODE ?? "");
       const told =
         operator !== null &&
         (await this.env.MAILBOX.getByName(operator)
-          .operatorNotice("usage_alert", text, { percent: Math.floor(which[1]), metric: which[0], level: crossed })
+          .operatorNotice("usage_alert", text, { percent: Math.floor(which[1]), metric: which[0], level: crossed, plan })
           .catch(() => false));
       // Nobody to tell: the log is the only place left.
       if (!told) console.warn(`${text} No operator got this alert: set OPERATOR_CODE to the peerlink code of someone who is signed up on this relay.`);
@@ -256,7 +321,8 @@ export class Directory extends DurableObject<Env> {
     return {
       day,
       counters,
-      percent_of_free_plan: percentages(counters),
+      plan: planOf(this.env),
+      percent_of_plan: percentages(counters, planOf(this.env)),
       hooks,
       invites,
       note: "Approximate: each Worker isolate and Durable Object sends its counts about once a minute; counts kept only in memory are lost when it is evicted.",
@@ -265,12 +331,13 @@ export class Directory extends DurableObject<Env> {
 }
 
 /** Durable Object requests as billed: incoming WebSocket messages count 20:1. */
-export function percentages(c: Counters): Stats["percent_of_free_plan"] {
+export function percentages(c: Counters, plan: Plan = "free"): Stats["percent_of_plan"] {
+  const has = plan === "paid" ? PAID_PLAN : FREE_PLAN;
   const doReq = (c.do_requests ?? 0) + (c.ws_messages ?? 0) / 20;
   const r = (n: number, max: number) => Math.round((n / max) * 1000) / 10;
   return {
-    worker_requests: r(c.worker_requests ?? 0, FREE_PLAN.workerRequests),
-    durable_object_requests: r(doReq, FREE_PLAN.doRequests),
-    rows_written: r(c.rows_written ?? 0, FREE_PLAN.rowsWritten),
+    worker_requests: r(c.worker_requests ?? 0, has.workerRequests),
+    durable_object_requests: r(doReq, has.doRequests),
+    rows_written: r(c.rows_written ?? 0, has.rowsWritten),
   };
 }

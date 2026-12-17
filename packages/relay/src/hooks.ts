@@ -197,8 +197,9 @@ export async function dedupeKeys(kind: SigningKind, headers: HookHeaders, parsed
     const ts = (headers[hmacTimestampHeader(tsHeader)] ?? "").trim();
     return [{ k: `hmac:${await sha256Hex(withPrefix(`${ts}.`, body))}`, ttlMs: 15 * 60_000 }];
   }
-  const gh = headers["x-github-delivery"];
-  if (kind === "github" || gh) {
+  // (Only for this kind: the header is not signed, so on another webhook anybody could make a repeat look new with it.)
+  const gh = kind === "github" ? headers["x-github-delivery"] : undefined;
+  if (kind === "github") {
     const keys = [{ k: `ghbody:${await sha256Hex(body)}`, ttlMs: 30 * DAY_MS }];
     if (gh) keys.unshift({ k: `gh:${gh.slice(0, 100)}`, ttlMs: 30 * DAY_MS });
     return keys;

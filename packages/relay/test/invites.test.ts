@@ -74,10 +74,10 @@ describe("invites", () => {
     const plain = openSystem(notice, a);
     expect(plain.event).toBe("invite_accepted");
     expect(plain.data).toMatchObject({ code: b.code, payload: "accepter-payload", relay: ORIGIN });
-    // Both directions deliver at once (no contact request).
+    // Both directions arrive at once (no contact request; the answer does not say if the other side is open).
     const bc = await connect(b, "work");
-    expect(((await ac.req("send", { env: peerEnvelope(a, b, "hi b") })).data as { status: string }).status).toBe("delivered");
-    expect(((await bc.req("send", { env: peerEnvelope(b, a, "hi a") })).data as { status: string }).status).toBe("delivered");
+    expect(((await ac.req("send", { env: peerEnvelope(a, b, "hi b") })).data as { status: string }).status).toBe("queued");
+    expect(((await bc.req("send", { env: peerEnvelope(b, a, "hi a") })).data as { status: string }).status).toBe("queued");
     // Single use.
     const c = newClient();
     await register(c);

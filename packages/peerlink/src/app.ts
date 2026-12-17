@@ -53,6 +53,7 @@ import {
 } from "@peerlink/protocol/sodium";
 import { Identity, applyRotation, finishKeyChange, identityPath, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
 import { RelayCallError, RelayConnection, RelayHttp } from "./relay-client.ts";
+import { isPrivateHost } from "./private-host.ts";
 import { matchName, nameScore, normalizeName, pickSession, typedName } from "./names.ts";
 import { findSecret, findSecretPattern, neutralize, relaySafe } from "./safety.ts";
 import { FileRefused, agentInstructionLines, pdfText, prepareFile, sizeText, textAsFile, textSummary, type CheckedFile } from "./files.ts";
@@ -118,6 +119,17 @@ export interface AppOptions {
 }
 
 export class UserError extends Error {}
+
+/** Files that one message can carry: the most that one person sends in a day. */
+export const MAX_FILES_IN = 50;
+
+/** Before my first message: did the link reach the right person? */
+const usedMyLink = (c: Contact): string => {
+  if (!c.used_my_link || c.first_sent_at || Date.now() - c.used_my_link > 30 * 24 * 3_600_000) return "";
+  const min = Math.round((Date.now() - c.used_my_link) / 60_000);
+  const ago = min < 2 ? "just now" : min < 120 ? `${min} minutes ago` : min < 48 * 60 ? `${Math.round(min / 60)} hours ago` : `${Math.round(min / 1440)} days ago`;
+  return `\n${c.name} used your invite link ${ago}. Is this the person you sent it to? If not, type no, then: peerlink remove ${shortName(c)}\n`;
+};
 
 /**
  * Invite links open a static page on this site, never a page the relay serves: a relay could add a
@@ -1235,8 +1247,14 @@ export class PeerApp {
     if (s.event === "usage_alert") {
       const pct = Math.round(Number(s.data?.percent));
       const metric = ({ worker_requests: "worker requests", durable_object_requests: "Durable Object requests", rows_written: "rows written" } as Record<string, string>)[String(s.data?.metric)];
-      if (!Number.isFinite(pct) || pct < 0 || pct > 1000 || !metric) return false;
-      return { text: `The relay used ${pct}% of today's Workers Free plan limit for ${metric}. Above 100%, requests fail until 00:00 UTC.`, meta: {} };
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100_000 || !metric) return false;
+      return {
+        text:
+          s.data?.plan === "paid"
+            ? `The relay used ${pct}% of one day's share of what the Workers Paid plan includes for ${metric}. Nothing stops; Cloudflare charges for what is above the month's amount.`
+            : `The relay used ${pct}% of today's Workers Free plan limit for ${metric}. Above 100%, requests fail until 00:00 UTC.`,
+        meta: {},
+      };
     }
   }
 
@@ -1526,6 +1544,31 @@ export class PeerApp {
     };
   }
 
+  /** My links that nobody used yet, the newest first. */
+  async openInvites(): Promise<Array<{ hash: string; created: number; where: string | null; name: string | null }>> {
+    const all = Object.entries((await loadState()).invites).filter(([, i]) => i.secret && !i.used_local && !i.cancelled && i.expires > Date.now());
+    return (await Promise.all(all.map(async ([hash, i]) => ({ hash, created: i.created, where: i.endpoint ? ((await endpointById(i.endpoint))?.name ?? null) : null, name: i.name })))).sort((a, b) => b.created - a.created);
+  }
+
+  /**
+   * Take a link back. It stops at once on this computer (who uses it is not connected, also when the server cannot be
+   * reached now), and at the server. false: somebody used it already.
+   */
+  async cancelInvite(hash: string): Promise<"cancelled" | "used" | "later"> {
+    this.assertUserTurn("uninvite");
+    await updateState((s) => {
+      const i = s.invites[hash];
+      if (i) (i.cancelled = true), delete i.secret;
+    });
+    try {
+      const r = (await this.requireConn().request("cancel_invite", { hash })) as { cancelled?: unknown };
+      return r.cancelled === true ? "cancelled" : "used";
+    } catch (e) {
+      this.log(`cancel_invite: ${(e as Error).message}`);
+      return "later";
+    }
+  }
+
   /** An invite link. `known`: a saved contact with new keys (only a link made for that contact can give it new keys). */
   async createInvite(known?: Contact, hours = 24): Promise<Record<string, unknown>> {
     this.assertUserTurn("making an invite link");
@@ -1559,7 +1602,8 @@ export class PeerApp {
     };
   }
 
-  async acceptInvite(link: string): Promise<Record<string, unknown>> {
+  /** `sure`: the person typed "yes" behind a link to a server that this computer never used. */
+  async acceptInvite(link: string, sure = false): Promise<Record<string, unknown>> {
     this.assertUserTurn("accepting an invite");
     let url: URL;
     try {
@@ -1601,6 +1645,14 @@ export class PeerApp {
     // A link to a server on this computer: only for a peerlink that already uses one (a test server).
     if (onThisComputer(relay) && !(this.identity.relay && onThisComputer(this.identity.relay)))
       throw new UserError(`This link names a peerlink server on your own computer (${new URL(relay).host}), so it cannot come from another person, and peerlink did not connect. Ask the person for a new link.`);
+    // A link can name any server. One that is not the public one, not mine and never used: the person decides.
+    const host = new URL(relay).host;
+    if (relay !== PUBLIC_RELAY && relay !== (this.identity.relay && normalizeRelay(this.identity.relay)) && !onThisComputer(relay) && !(await loadState()).relays[relay]) {
+      if (await isPrivateHost(new URL(relay).hostname))
+        throw new UserError(`This link names a peerlink server inside a private network (${host}), so peerlink did not connect. If this is the server of your own company, set it first. In a terminal, run: npx -y peerlink-cli setup --relay ${relay}`);
+      if (!sure)
+        throw new UserError(`This link uses another peerlink server: ${host}. It is not the public one, and you never used it, so nothing was done.\nThat server sees your internet address and when you write, but not your messages.\nIf you know this server, type: peerlink accept ${link.replace(/\s+/g, "")} yes`);
+    }
     const down = (e: unknown): unknown =>
       UNREACHABLE.test((e as Error).message) ? new UserError(`The peerlink server of this link (${new URL(relay).host}) cannot be reached. Check the internet connection, then accept the link again.`) : e;
     if (!this.identity.relay) {
@@ -1676,7 +1728,7 @@ export class PeerApp {
       inv = i ? { ...i } : undefined;
       if (i?.secret) i.claimed = Date.now();
     });
-    if (!inv?.secret && !inv?.used_local) return false;
+    if (!inv?.secret && !inv?.used_local && !inv?.cancelled) return false;
     try {
       const r = await this.connectAccepter(s, inv);
       if (inv.secret) await updateState((x) => void delete x.invites[hash]);
@@ -1695,6 +1747,10 @@ export class PeerApp {
     const refuse = async () => {
       if (!had) await this.requireConn().request("block", { code: String(d.code) }).catch(() => {});
     };
+    if (inv.cancelled) {
+      await refuse();
+      return "Someone used an invite link that you took back, so peerlink did not connect them.";
+    }
     if (inv.used_local || !inv.secret) {
       // Accepted in another of my sessions already: whoever uses it now gets nothing.
       await refuse();
@@ -1721,10 +1777,15 @@ export class PeerApp {
     let theirRelay: string;
     try {
       theirRelay = normalizeRelay(String(d.relay));
+      if (theirRelay !== PUBLIC_RELAY && theirRelay !== normalizeRelay(this.identity.relay!) && !onThisComputer(theirRelay) && (await isPrivateHost(new URL(theirRelay).hostname))) throw new Error("a private address");
     } catch {
       return "Someone used your invite link, but the peerlink server address they gave is not valid, so peerlink did not connect them.";
     }
     const { saved, wanted } = await this.storeInvited({ code: String(d.code), relay: theirRelay, ...keys }, d.username, info.name);
+    await updateContacts((list) => {
+      const x = list.find((y) => isPerson(y, saved.code));
+      if (x) x.used_my_link = at;
+    });
     const name = saved.name;
     const low = shortName({ name });
     return {
@@ -1955,7 +2016,8 @@ export class PeerApp {
     const lines: string[] = [];
     const keep: FileIn[] = [];
     const max = fileMaxBytes();
-    for (const m of files.slice(0, 200)) {
+    // (One person can send 50 files a day. More entries than that are no files.)
+    for (const m of files.slice(0, MAX_FILES_IN)) {
       // The same message again after a stop in the middle: its file is listed already.
       if ((st.files_in ?? []).some((x) => x.id === m?.id && x.session === this.session)) {
         lines.push(`${c.name} sent ${oneLine(String(m.name), 120)}. To see it, type: peerlink files`);
@@ -3138,7 +3200,7 @@ export class PeerApp {
       const shown = (guarded ? text : preview).split("\n").map((l) => `> ${l}`).join("\n");
       return {
         status: "needs_confirmation",
-        say: `${why}\n${shown}\n\nSend it? (yes or no)`,
+        say: `${why}\n${shown}\n${usedMyLink(c)}\nSend it? (yes or no)`,
         to: label(c),
         ...(session ? { session } : {}),
         preview,
@@ -3890,7 +3952,9 @@ export class PeerApp {
       });
     }
     this.afterSent(t, env, r, info);
-    const first = r.status === "delivered" ? await this.firstReceipt(r.id) : null;
+    // `hidden`: the server does not say if that session is open; its helper says it, when it takes the message.
+    const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id) : null;
+    if (r.hidden && first && first !== "waiting_open" && first !== "refused") r = { status: "delivered", id: r.id, session: r.session };
     if (first === "waiting_open")
       return { ...this.describeSend(t, r, auto, extra.task ? "task" : "message"), say: `Sent. ${t.name}'s Codex window is open, but Codex shows nothing in it before the first prompt there. It shows then.` };
     if (first === "refused")
@@ -3926,6 +3990,16 @@ export class PeerApp {
           ...warn,
         };
       case "queued":
+        if ((r as SendResult).hidden)
+          return {
+            status: "queued",
+            say: `Sent. ${t.name} gets ${kind === "task" ? "the task" : "it"} when that session is open. (It is not shared with you, so peerlink does not know if it is open now.)`,
+            to: who,
+            session: r.session,
+            msg_id: r.id,
+            ...task,
+            ...warn,
+          };
         return {
           status: "queued",
           say: `${t.name}'s session is not open, so the ${kind} is waiting for the session to open. peerlink never opens it; it arrives when ${t.name} opens it.${kind === "task" ? " To see its state, type: peerlink tasks" : ""}`,

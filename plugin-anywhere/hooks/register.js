@@ -175,7 +175,7 @@ function said(r) {
 }
 
 /** "/pe" in Claude Code's own list: every command, and every session to write to, is a slash command of its own. */
-const SLASH = { message: "Send a message: choose who gets it", sessions: "All sessions that are shared with you", status: "This session, contacts, last messages", invite: "Connect with a person: make an invite link", username: "Your username: see it, choose it", accept: "Use an invite link", share: "Let a contact write to this session", unshare: "Stop that", ask: "Ask a contact for access to a session", requests: "Who asks for access", reply: "Answer the last message", task: "Give a contact's agent a task", send: "Send a file", files: "Files that you sent and got", tasks: "Tasks that you sent and got", rename: "Name this session", webhook: "A URL that wakes this session", help: "All commands" };
+const SLASH = { message: "Send a message: choose who gets it", sessions: "All sessions that are shared with you", status: "This session, contacts, last messages", invite: "Connect with a person: make an invite link", username: "Your username: see it, choose it", uninvite: "Take an invite link back", accept: "Use an invite link", share: "Let a contact write to this session", unshare: "Stop that", ask: "Ask a contact for access to a session", requests: "Who asks for access", reply: "Answer the last message", task: "Give a contact's agent a task", send: "Send a file", files: "Files that you sent and got", tasks: "Tasks that you sent and got", rename: "Name this session", webhook: "A URL that wakes this session", help: "All commands" };
 /** The slash commands for sessions: name -> the words of the line ("message sara/payments:"). */
 let direct = new Map();
 

@@ -57,6 +57,7 @@ export const COMMAND_HELP = [
   "  remove sara                 delete a contact",
   "  ask sara for access         ask Sara to share a session with you",
   "  allow omar / deny omar      answer a request for access",
+  "  peerlink uninvite           take an invite link back that nobody used yet",
   "  peerlink sessions           all sessions that are shared with you",
   "  peerlink status             this session and your last messages",
   "  webhook deploy              a URL that wakes this session (CI, deploys, any API)",
@@ -253,7 +254,7 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
   else if (first === "allow" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `on ${fm[1]}`];
   // Rule 14: actions that change who can reach the user, or what leaves this computer, run only in a
   // turn the user typed, never in a turn that a message, a file or a webhook started.
-  const gated: Record<string, string> = { add: "add", invite: "add", connect: "add", accept: "accept", share: "share", allow: "allow", disallow: "disallow", deny: "deny", rename: "rename", name: "rename", ask: "ask", webhook: "webhook", block: "block", unblock: "unblock", remove: "remove" };
+  const gated: Record<string, string> = { add: "add", invite: "add", uninvite: "uninvite", connect: "add", accept: "accept", share: "share", allow: "allow", disallow: "disallow", deny: "deny", rename: "rename", name: "rename", ask: "ask", webhook: "webhook", block: "block", unblock: "unblock", remove: "remove" };
   if (gated[first] && !(first === "name" && !rest1)) app.assertUserTurn(gated[first]!);
   if (first === "files" && /^on\b/i.test(rest1)) app.assertUserTurn("files on");
   // Tasks change what a contact's message may do here: on and off both need the user's own turn.
@@ -430,8 +431,10 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
     const as = /^([\s\S]+?)\s+as\s+(\S.{0,39})$/i.exec(rest1);
     const what = (as?.[1] ?? rest1).trim();
     if (parseAddress(what)) return as ? contactRequest(app, what, true, as[2]) : { say: `Type the person's name too: peerlink accept ${what} as <name>` };
-    return app.acceptInvite(what);
+    // "yes" behind the link: the person knows that other server (only a typed line counts, never the model's).
+    return app.acceptInvite(what.replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(what));
   }
+  if (first === "uninvite") return uninvite(app, rest1);
   if (first === "username") return app.usernameCommand(rest1.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(rest1));
   if (first === "deny" && parseAddress(rest1)) return contactRequest(app, rest1, false);
   if (first === "block" || first === "unblock" || first === "remove") {
@@ -552,6 +555,27 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
 }
 
 /** An invite link, copied to the clipboard when possible. `known`: a contact with new keys connects again. */
+/** "uninvite": the one open link is taken back; with several, a list. */
+async function uninvite(app: SessionApp, which: string): Promise<Record<string, unknown>> {
+  const open = await app.openInvites();
+  if (!open.length) return { say: "You have no open invite link, so nothing was done." };
+  const hits = /^all$/i.test(which) ? open : which ? open.filter((i) => /^[0-9a-f]{8,}$/i.test(which) && i.hash.startsWith(which.toLowerCase())) : open.length === 1 ? open : [];
+  const ago = (t: number): string => {
+    const min = Math.max(1, Math.round((Date.now() - t) / 60_000));
+    return min < 120 ? `${min} minute${min === 1 ? "" : "s"} ago` : `${Math.round(min / 60)} hours ago`;
+  };
+  const label = (i: (typeof open)[number]): string => `made ${ago(i.created)}${i.where ? ` in "${i.where}"` : ""}${i.name ? ` for ${i.name}` : ""}`;
+  if (!hits.length) {
+    const question = "Which invite link do you take back?";
+    return { say: question, choose: { question, options: [...open.slice(0, 18).map((i) => ({ label: label(i), then: `uninvite ${i.hash.slice(0, 12)}` })), { label: "all of them", then: "uninvite all" }] } };
+  }
+  const done = await Promise.all(hits.map((i) => app.cancelInvite(i.hash)));
+  const used = done.filter((x) => x === "used").length;
+  const what = hits.length === 1 ? `The invite link (${label(hits[0]!)})` : `${hits.length - used} invite links`;
+  if (used === hits.length) return { say: `${hits.length === 1 ? "Somebody used this link" : "Somebody used these links"} already, or it ended. To see your contacts, type: peerlink status\nTo remove a wrong person, type: peerlink remove <name>` };
+  return { say: `${what} ${hits.length - used === 1 ? "does" : "do"} not work any more.${used ? ` ${used} ${used === 1 ? "was" : "were"} used already: look at your contacts with: peerlink status` : ""}` };
+}
+
 async function invite(app: SessionApp, known?: Contact): Promise<Record<string, unknown>> {
   const inv = await app.createInvite(known);
   // The one line to send: the whole accept command, so the other person pastes it as it is.
@@ -742,7 +766,7 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   else if (st.username) lines.push(`You are ${st.username}.`);
   const invites = Object.values(st.invites).filter((i) => i.secret && !i.used_local && Date.now() - i.created < 48 * 3_600_000);
   const open = invites.filter((i) => i.expires > Date.now()).length;
-  if (open) lines.push(`${open} invite${open === 1 ? "" : "s"} that nobody used yet.`);
+  if (open) lines.push(`${open} invite${open === 1 ? "" : "s"} that nobody used yet. To take one back, type: peerlink uninvite`);
   const ended = invites.length - open;
   if (ended) lines.push(`${ended} invite${ended === 1 ? "" : "s"} ended, and nobody used ${ended === 1 ? "it" : "them"}. To make a new one, type: peerlink invite`);
   const waits = (st.held ?? []).filter((h) => h.session === app.session && h.meta.kind !== "system").length;

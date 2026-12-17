@@ -21,6 +21,8 @@ export interface Contact {
   key_changed_at?: number;
   /** The keys changed (signed rotation or relay mismatch): every send is blocked until the user confirms the new safety number. */
   key_confirm?: { since: number; kind: "rotated" | "relay_mismatch" };
+  /** This person used an invite link of mine (time). The question before my first message says it: a link can reach the wrong person. */
+  used_my_link?: number;
   /** Time of the first message sent to this contact (the first one needs the user's yes). */
   first_sent_at?: number;
   /** When the first file to this contact was sent (the first one waits for the user's OK). */
@@ -146,6 +148,8 @@ export interface StateFile {
   v: 1;
   /** Relays where this identity is registered. */
   relays: Record<string, { registered_at: number }>;
+  /** The pass of my code at each server (pass.ts). */
+  passes?: Record<string, string>;
   sessions: Record<string, SessionState>;
   /** Receiver budgets per sender key (contact code or hook:<name>). */
   budgets?: Record<string, { times: number[]; noticed_at: number }>;
@@ -192,7 +196,7 @@ export interface StateFile {
   files_ok?: string[];
   /** Invites this identity created: token hash -> the saved contact it is for (new keys; else null), the link secret, and the
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
-  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean; /** A helper connects the person now (time). */ claimed?: number; /** The session that used it. */ used_by?: string }>;
+  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean; /** Taken back by its owner: whoever uses it is not connected. */ cancelled?: boolean; /** A helper connects the person now (time). */ claimed?: number; /** The session that used it. */ used_by?: string }>;
   /** Links between two sessions of this person (an own invite link accepted in another session):
    * `from` calls `to` by `name`. Each link is saved in both directions. Their messages go on this
    * computer (helper to helper, or a waiting file in run/), never through the relay; the receiver

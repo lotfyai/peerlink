@@ -33,6 +33,8 @@ export function rotateMessage(code: string, newSignPk: string, newBoxPk: string,
 export const HDR_CODE = "x-peerlink-code";
 export const HDR_TIME = "x-peerlink-time";
 export const HDR_SIG = "x-peerlink-signature";
+/** The relay's pass for a registered code (see docs/PROTOCOL.md, "Pass"). */
+export const HDR_PASS = "x-peerlink-pass";
 
 /** Max clock difference for signed HTTP requests. */
 export const REQUEST_MAX_SKEW_MS = 5 * 60 * 1000;

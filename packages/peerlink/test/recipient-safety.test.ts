@@ -128,7 +128,7 @@ describe("confirm before sending (three cases only)", () => {
     const first = await me.p.call("send_message", { contact_id: dan.code, user_words: "Dan", text: "hello Dan\nsecond line\nthird line\nfourth line" });
     expect(first.data).toMatchObject({ status: "needs_confirmation", to: `Dan (${dan.code})`, reasons: ["it is the first message to this contact"] });
     expect(first.data.preview).toBe("hello Dan\nsecond line\nthird line\n…");
-    expect(first.data.say).toBe("This is your first message to Dan, so it waits for your OK:\n> hello Dan\n> second line\n> third line\n> …\n\nSend it? (yes or no)");
+    expect(first.data.say).toBe("This is your first message to Dan, so it waits for your OK:\n> hello Dan\n> second line\n> third line\n> …\n\nDan used your invite link just now. Is this the person you sent it to? If not, type no, then: peerlink remove dan\n\nSend it? (yes or no)");
     const early = await me.p.call("confirm_send", { confirm_id: first.data.confirm_id });
     expect(early.isError).toBe(true);
     expect(early.text).toContain("The user has not answered yet");

@@ -9,7 +9,12 @@ export interface Env {
   LIMITS?: string;
   /** "off" turns off the Durable Object usage counters for /stats. */
   STATS?: string;
+  /** The Cloudflare plan of this relay: "paid", or "free" (also when it is missing). For /stats and the alerts only. */
+  PLAN?: string;
   RL_IP?: RateLimit;
+  /** The same per IPv6 /56 and /48 (optional). */
+  RL_IP56?: RateLimit;
+  RL_IP48?: RateLimit;
   RL_CODE?: RateLimit;
   /** Worker secret (wrangler secret put IP_HASH_KEY): key of the daily IP hash used for new-code limits. */
   IP_HASH_KEY?: string;
@@ -150,31 +155,84 @@ export async function readBodyLimited(req: Request, max: number): Promise<Uint8A
 }
 
 /**
- * Daily IP hash for the "new codes per IP per day" limit. HMAC with a Worker secret, so the
- * stored value cannot be reversed by hashing every IPv4 address, and the day is part of the
- * input, so hashes of different days cannot be linked. Without the secret the relay refuses
- * new registrations instead of falling back to a weak hash.
+ * The networks a request comes from, for limits per network, the smallest first: an IPv4 address, or the /64, the /56
+ * and the /48 of an IPv6 address. One home or office can change addresses freely inside its /64, and a customer or a free
+ * tunnel can have a whole /56 or /48. Each one has its own count: the limit, 2 times and 4 times the limit.
  */
-/**
- * The network a request comes from, for limits per network: an IPv4 address, or the /64 prefix of
- * an IPv6 address (one home or office can change addresses freely inside its /64).
- */
-export function networkOf(ip: string): string {
-  if (!ip.includes(":")) return ip;
+export function networksOf(ip: string): string[] {
+  if (!ip.includes(":")) return [ip];
+  const v4 = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (v4) return [v4[1]!];
   const [head = "", tail = ""] = ip.toLowerCase().split("::");
   const h = head ? head.split(":") : [];
   const t = tail ? tail.split(":") : [];
-  const full = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
-  return `${full
-    .slice(0, 4)
-    .map((x) => (x || "0").replace(/^0+(?=.)/, ""))
-    .join(":")}::/64`;
+  const full = (ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h).slice(0, 4).map((x) => (x || "0").replace(/^0+(?=.)/, ""));
+  const fourth = parseInt(full[3] ?? "0", 16) || 0;
+  return [`${full.join(":")}::/64`, `${[...full.slice(0, 3), (fourth & 0xff00).toString(16)].join(":")}::/56`, `${full.slice(0, 3).join(":")}::/48`];
 }
 
-export async function ipHash(env: Pick<Env, "IP_HASH_KEY">, ip: string, now = new Date()): Promise<string> {
-  if (!env.IP_HASH_KEY || env.IP_HASH_KEY.length < 16) {
+/** The smallest network of an address: one IPv4 address or an IPv6 /64. */
+export const networkOf = (ip: string): string => networksOf(ip)[0]!;
+
+/** The limit of the n-th network of networksOf (or of ipHash): 1, 2 and 4 times. */
+export const netFactor = (n: number): number => 2 ** n;
+
+/** The operator's secret: key of the daily network hash, of the sign-up challenges and of the passes. */
+function secretKey(env: Pick<Env, "IP_HASH_KEY">): string {
+  if (!env.IP_HASH_KEY || env.IP_HASH_KEY.length < 16)
     throw new RelayError(503, "not_configured", "this relay has no IP_HASH_KEY secret; the operator must run: wrangler secret put IP_HASH_KEY");
-  }
-  const day = now.toISOString().slice(0, 10);
-  return toHex(await hmacSha256(env.IP_HASH_KEY, utf8(`ip:${day}:${networkOf(ip)}`)));
+  return env.IP_HASH_KEY;
 }
+
+/**
+ * The networks of an address as daily hashes, joined with a comma (IPv4: one, IPv6: three). HMAC with a Worker secret, so
+ * a stored value cannot be reversed by hashing every IPv4 address, and the day is part of the input, so hashes of
+ * different days cannot be linked. Without the secret the relay refuses new registrations instead of using a weak hash.
+ */
+export async function ipHash(env: Pick<Env, "IP_HASH_KEY">, ip: string, now = new Date()): Promise<string> {
+  const key = secretKey(env);
+  const day = now.toISOString().slice(0, 10);
+  return (await Promise.all(networksOf(ip).map(async (n) => toHex(await hmacSha256(key, utf8(`ip:${day}:${n}`))).slice(0, 32)))).join(",");
+}
+
+// ---------------------------------------------------------------- what the Worker can check with no Durable Object
+
+const b64url = (b: Uint8Array): string => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const tag = async (env: Pick<Env, "IP_HASH_KEY">, text: string): Promise<string> => b64url((await hmacSha256(secretKey(env), utf8(text))).slice(0, 18));
+const sameText = (a: string, b: string): boolean => timingSafeEqual(utf8(a), utf8(b));
+
+/**
+ * A pass says "this relay registered this code". The helper gets it at the sign-up and at each login and sends it with each
+ * request. It opens nothing (a login and a request still need the signature): it only tells a registered code from a made-up
+ * one before a mailbox opens.
+ */
+export const passFor = (env: Pick<Env, "IP_HASH_KEY">, code: string): Promise<string> => tag(env, `pass-v1\n${code}`);
+
+export async function goodPass(env: Pick<Env, "IP_HASH_KEY">, code: string | null, pass: string | null): Promise<boolean> {
+  if (!code || !pass || pass.length > 64) return false;
+  return sameText(await passFor(env, code).catch(() => ""), pass);
+}
+
+/** A sign-up challenge that the Worker can check alone: what it was made for, the work it asks, and its time, with the relay's tag. */
+export interface Challenge {
+  code: string;
+  sign_pk: string;
+  box_pk: string;
+  pow: number;
+  exp: number;
+}
+
+export async function makeChallenge(env: Pick<Env, "IP_HASH_KEY">, c: Challenge): Promise<string> {
+  const body = b64url(utf8(JSON.stringify([c.code, c.sign_pk, c.box_pk, c.pow, c.exp, b64url(crypto.getRandomValues(new Uint8Array(16)))])));
+  return `${body}.${await tag(env, `challenge-v1\n${body}`)}`;
+}
+
+export async function readChallenge(env: Pick<Env, "IP_HASH_KEY">, text: string): Promise<Challenge | null> {
+  const [body = "", mac = "", more] = text.split(".");
+  if (more !== undefined || !body || !sameText(await tag(env, `challenge-v1\n${body}`), mac)) return null;
+  const [code, sign_pk, box_pk, pow, exp] = JSON.parse(atob(body.replace(/-/g, "+").replace(/_/g, "/"))) as [string, string, string, number, number];
+  return exp < Date.now() ? null : { code, sign_pk, box_pk, pow, exp };
+}
+
+/** The next 00:00 UTC, when every daily count starts again. */
+export const nextUtcDay = (now = Date.now()): number => (Math.floor(now / 86_400_000) + 1) * 86_400_000;

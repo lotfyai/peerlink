@@ -1,8 +1,8 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
 import { PREFIXED_COMMAND, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
-import { isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
+import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
-import { HOOK_NAME, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
+import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
 import { readApproval, readContactList, sourceLevel, taskCommands, tasksOn, turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
 import { taskView, viewKey, waitTask } from "./task-wait.ts";
 import { TaskBoard, type PeerTask } from "./tasks.ts";
@@ -909,11 +909,19 @@ export class SessionApp extends PeerApp {
     };
   }
 
-  /** A message for a session that is not shared with its sender: nothing entered; the sender sees "refused". */
-  protected override async onNotShared(env: Envelope, c: { code: string }, plain: { from_session?: string; files?: unknown }): Promise<void> {
-    // Its files go back too: the sender hears it now, and their space is free.
-    for (const f of Array.isArray(plain.files) ? plain.files.slice(0, 200) : []) await this.conn?.request("file_reject", { id: String((f as { id?: unknown })?.id ?? ""), reason: "that session is not shared any more" }).catch(() => {});
+  /**
+   * A message for a session that is not shared with its sender: nothing entered. The sender sees "refused" when the session
+   * was shared with them before, or when they answer a message of this session (too late). Somebody else only guessed or
+   * kept the id: an answer would show that this session is open, so there is none.
+   */
+  protected override async onNotShared(env: Envelope, c: { code: string }, plain: { from_session?: string; files?: unknown; reply_to?: unknown }): Promise<void> {
     this.log(`message ${env.id} from ${c.code} dropped: this session is not shared with them`);
+    const knew = (await endpointById(this.session))?.unshared?.[c.code] !== undefined || ((await loadState()).outgoing ?? []).some((o) => o.id === plain.reply_to && o.to === c.code && o.from === this.session);
+    if (!knew) return;
+    // Its files go back too: the sender hears it now, and their space is free.
+    // (One request for all: many made-up files must not use up this person's requests.)
+    const ids = [...new Set((Array.isArray(plain.files) ? plain.files.slice(0, MAX_FILES_IN) : []).map((f) => String((f as { id?: unknown })?.id ?? "")))].filter((id) => ULID_RE.test(id));
+    if (ids.length) await this.conn?.request("file_reject", { ids, reason: "that session is not shared any more" }).catch(() => {});
     this.sendReceipt(env.id, { from: c.code, session: plain.from_session && isSessionTarget(plain.from_session) ? plain.from_session : null }, "not_shared");
   }
 
@@ -1420,7 +1428,7 @@ export class SessionApp extends PeerApp {
         if (/^no$/i.test(a)) return { handled: true, say: "No invite was made." };
         args = "invite";
       } else args = a.toLowerCase();
-    } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?$/i.test(a)) args = a;
+    } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39}|\s+yes)?$/i.test(a)) args = a;
     else if ((m = /^reply(?:\s+([^:]{1,40}?))?\s*:\s*\S/is.exec(a)) && (await this.replyTarget(m[1] ?? "", true))) args = a;
     else if ((m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && ((await contact(m[1]!.trim())) || (!m[2] && (agentNamed(m[1]!) !== null || (await this.localLink(m[1]!.trim()).then(Boolean, () => true)))))) args = a;
     // "task sara: <text>", "task sara/payments: <text>": a saved contact only (tasks go to contacts).
@@ -2132,7 +2140,7 @@ export class SessionApp extends PeerApp {
     if (r.status === "needs_session_choice") return;
     const note = r.status === "request_sent" ? REQUEST_NOTE : undefined;
     // Not open yet (rule 2: nothing opens a session): the message waits at the relay for it.
-    const waiting = r.status === "queued" ? [{ state: "waiting_open" as const, at: env.ts }] : [];
+    const waiting = r.status === "queued" && !r.hidden ? [{ state: "waiting_open" as const, at: env.ts }] : [];
     this.record({
       id: env.id,
       to: t.code,

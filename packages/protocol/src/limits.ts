@@ -34,7 +34,9 @@ export interface Limits {
   freeCodesPerIpDay: number;
   codesPerExtraPowBit: number;
   maxExtraPowBits: number;
+  /** New contact requests: one person gets at most this many a day, and at most `requestsPerNetworkDay` of one network. */
   requestsPerRecipientDay: number;
+  requestsPerNetworkDay: number;
   requestsPerSenderDay: number;
   /** WebSocket frames per minute from all sessions of one code, after login. */
   framesPerMinute: number;
@@ -54,6 +56,26 @@ export interface Limits {
   maxQueued: number;
   /** End-to-end encrypted receipts one code can send per minute. */
   receiptsPerMinute: number;
+  // One code in one UTC day, all its sessions together (see "Daily limits" in docs/SECURITY.md for the numbers of real use).
+  /** Messages to all people together (and 300 to one, peerPerDayPair). */
+  messagesPerDay: number;
+  /** Encrypted receipts. */
+  receiptsPerDay: number;
+  /** Bytes of all envelopes that this code sends. */
+  envelopeBytesPerDay: number;
+  /** Operations that can write (allow, share lists, invites, webhooks, files ...). Reading is free. */
+  opsPerDay: number;
+  /** Logins of sessions (a computer with a bad connection logs in often). */
+  loginsPerDay: number;
+  /** WebSocket frames. Confirming a message that came stays possible. */
+  framesPerDay: number;
+  // One network in one UTC day: an IPv4 address or an IPv6 /64. A /56 has 2 times and a /48 4 times the number.
+  /** Bytes of files announced from one network (each upload start counts, also one that never ends). */
+  fileBytesPerNetworkDay: number;
+  /** Requests to the relay, known webhook URLs not counted. 0: no limit. */
+  networkRequestsPerDay: number;
+  /** Requests with no pass of a registered code (sign-up, an older peerlink, a script). 0: none: only a peerlink with a pass can connect. */
+  unknownRequestsPerDay: number;
   /** Usernames: names one code may try per day, and names tried and new names per network (IP) per day. 0 new names: this relay has no usernames. */
   usernameTriesPerCodeDay: number;
   usernameTriesPerIpDay: number;
@@ -71,7 +93,7 @@ export const DEFAULT_LIMITS: Limits = {
   hookDisableAfterMinutes: 10,
   envelopeTtlMs: 7 * 24 * 3600 * 1000,
   maxPendingRequests: 100,
-  maxRequestsPerSender: 10,
+  maxRequestsPerSender: 1,
   maxHookBodyBytes: 1024 * 1024,
   hookSummaryBytes: 8 * 1024,
   powBits: 20,
@@ -86,7 +108,8 @@ export const DEFAULT_LIMITS: Limits = {
   freeCodesPerIpDay: 20,
   codesPerExtraPowBit: 20,
   maxExtraPowBits: 4,
-  requestsPerRecipientDay: 20,
+  requestsPerRecipientDay: 100,
+  requestsPerNetworkDay: 2,
   requestsPerSenderDay: 5,
   framesPerMinute: 600,
   maxPendingLogins: 5,
@@ -98,14 +121,25 @@ export const DEFAULT_LIMITS: Limits = {
   hookEventsPerDay: 2000,
   maxQueued: 2000,
   receiptsPerMinute: 600,
+  messagesPerDay: 2000,
+  receiptsPerDay: 10_000,
+  envelopeBytesPerDay: 100_000_000,
+  opsPerDay: 3000,
+  loginsPerDay: 3000,
+  framesPerDay: 60_000,
+  fileBytesPerNetworkDay: 1_000_000_000,
+  networkRequestsPerDay: 20_000,
+  unknownRequestsPerDay: 5000,
   usernameTriesPerCodeDay: 10,
   usernameTriesPerIpDay: 60,
   newUsernamesPerIpDay: 20,
   usernameChangeMs: 365 * 24 * 3600 * 1000,
 };
 
-/** Workers Free plan daily limits (for /stats percentages). */
+/** What Cloudflare includes for one day (for /stats and the alerts). Free: a hard end until 00:00 UTC. */
 export const FREE_PLAN = { workerRequests: 100_000, doRequests: 100_000, rowsWritten: 100_000, rowsRead: 5_000_000 };
+/** Workers Paid: one day's share of what a month includes (10 million, 1 million, 50 million). More than that goes on and costs money. */
+export const PAID_PLAN = { workerRequests: 333_333, doRequests: 33_333, rowsWritten: 1_666_666, rowsRead: 833_333_333 };
 
 export const MAX_HOP = 6;
 /** Text in one message, in UTF-8 bytes; longer text goes as a file. */

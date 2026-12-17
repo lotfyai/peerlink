@@ -7,7 +7,8 @@ import type { Mailbox } from "../src/presence.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, sig, signedGet, solvePow } from "./helpers.ts";
 import { OP_BOX_SK, OP_CODE, OP_SIGN_SK } from "./operator.ts";
 import { errorResponse, ipHash, limitsFromEnv } from "../src/util.ts";
-import { DEFAULT_LIMITS } from "@peerlink/protocol";
+import { DEFAULT_LIMITS, type Limits } from "@peerlink/protocol";
+import { percentages, usageText } from "../src/directory.ts";
 
 describe("IP hash for the new-code limit (open design)", () => {
   it("is keyed by a Worker secret and by the day; without the secret the relay refuses", async () => {
@@ -56,8 +57,8 @@ describe("registration abuse", () => {
     const bad = await postJson("/register/verify", { code: c.code, challenge: j.challenge, nonce: "", sig: sig(c, registerMessage(ORIGIN, c.code, j.challenge)) });
     // With 8 bits an empty nonce passes 1 time in 256: try a nonce known to fail instead.
     expect([200, 401]).toContain(bad.status);
-    await register(c);
-    const again = await postJson("/register", { sign_pk: toB64(c.signPk), box_pk: toB64(c.boxPk) });
+    const { pass } = (await (await register(c)).json()) as { pass: string };
+    const again = await postJson("/register", { sign_pk: toB64(c.signPk), box_pk: toB64(c.boxPk) }, { "x-peerlink-pass": pass });
     expect(((await again.json()) as { pow: number }).pow).toBe(0);
   });
 
@@ -113,11 +114,12 @@ describe("contact request limits", () => {
     sc.close();
   });
 
-  it("20 new contact requests per recipient per day", async () => {
+  it("a limited number of new contact requests per recipient per day", async () => {
     const r = newClient();
     await register(r);
+    await runInDurableObject(env.MAILBOX.getByName(r.code), async (i: Mailbox) => void ((i as unknown as { limits: Limits }).limits = { ...DEFAULT_LIMITS, requestsPerRecipientDay: 5 }));
     const results: string[] = [];
-    for (let i = 0; i < 21; i++) {
+    for (let i = 0; i < 6; i++) {
       const s = newClient();
       await register(s);
       const sc = await connect(s, "x");
@@ -125,8 +127,8 @@ describe("contact request limits", () => {
       results.push(res.ok ? (res.data as { status: string }).status : String(res.error));
       sc.close();
     }
-    expect(results.filter((x) => x === "request_sent")).toHaveLength(20);
-    expect(results[20]).toBe("rate_limited");
+    expect(results.filter((x) => x === "request_sent")).toHaveLength(5);
+    expect(results[5]).toBe("rate_limited");
   });
 });
 
@@ -168,10 +170,11 @@ describe("/stats", () => {
     const dir = env.DIRECTORY.getByName("global");
     const day = utcDayForTest();
     await dir.addCounters(day, { worker_requests: 1000, do_requests: 500, ws_messages: 2000, rows_written: 300, probes_sent: 4, probes_failed: 1, alarms: 6 });
-    const s = (await (await signedGet(op, "/stats")).json()) as { counters: Record<string, number>; percent_of_free_plan: Record<string, number>; note: string };
+    const s = (await (await signedGet(op, "/stats")).json()) as { counters: Record<string, number>; plan: string; percent_of_plan: Record<string, number>; note: string };
     expect(s.note).toContain("Approximate");
     expect(s.counters).toMatchObject({ worker_requests: expect.any(Number), probes_sent: 4, probes_failed: 1, alarms: 6 });
-    expect(s.percent_of_free_plan.durable_object_requests).toBeGreaterThan(0);
+    expect(s.plan).toBe("free");
+    expect(s.percent_of_plan.durable_object_requests).toBeGreaterThan(0);
     const oc = await connect(op, "ops");
     await dir.addCounters(day, { worker_requests: 70_000 });
     const n1 = await oc.next((f) => f.t === "env");
@@ -187,5 +190,13 @@ describe("/stats", () => {
     oc.close();
     // OPERATOR_CODE names a code that never signed up: nobody is told, and the Directory learns it (it writes a log line).
     expect(await env.MAILBOX.getByName(newClient().code).operatorNotice("usage_alert", "x", {})).toBe(false);
+  });
+
+  it("on the paid plan the numbers and the sentence are about money, not about an end at midnight", () => {
+    const day = { worker_requests: 100_000, do_requests: 100_000, rows_written: 100_000 };
+    expect(percentages(day, "free")).toEqual({ worker_requests: 100, durable_object_requests: 100, rows_written: 100 });
+    expect(percentages(day, "paid")).toEqual({ worker_requests: 30, durable_object_requests: 300, rows_written: 6 });
+    expect(usageText("paid", 300, "durable object requests")).not.toContain("00:00");
+    expect(usageText("free", 90, "rows written")).toContain("requests fail until 00:00 UTC");
   });
 });

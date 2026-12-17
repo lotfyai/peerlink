@@ -164,11 +164,11 @@ export class Conn {
 export async function connect(
   c: Client,
   session: string,
-  opts: { lastSeq?: number; badSig?: boolean; instance?: string; origin?: string; folder?: string; machine?: string } = {},
+  opts: { lastSeq?: number; badSig?: boolean; instance?: string; origin?: string; folder?: string; machine?: string; ip?: string; pass?: string } = {},
 ): Promise<Conn> {
   const instance = opts.instance ?? newInstance();
   const q = new URLSearchParams({ code: c.code, session, instance, folder: opts.folder ?? session, machine: opts.machine ?? "test-mac" });
-  const res = await call(`/ws?${q}`, { headers: { Upgrade: "websocket" } });
+  const res = await call(`/ws?${q}`, { headers: { Upgrade: "websocket", ...(opts.ip ? { "cf-connecting-ip": opts.ip } : {}), ...(opts.pass ? { "x-peerlink-pass": opts.pass } : {}) } });
   const ws = res.webSocket;
   if (!ws) throw new Error(`no websocket: ${res.status} ${await res.text()}`);
   ws.accept();

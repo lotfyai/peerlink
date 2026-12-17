@@ -138,7 +138,7 @@ describe("files (relay)", () => {
     const used = await env.DIRECTORY.getByName("global").bytesUsed();
     const fill = 40_000_000 * 1.01 - used;
     const ok = await env.DIRECTORY.getByName("global").bytesReserve(fill);
-    expect(ok).toBe(true);
+    expect(ok).toBe("ok");
     const { b, ac } = await pair();
     expect(JSON.stringify(await ac.req("file_put_start", { to: b.code, to_session: SESSION, size: 100 }))).toContain("file storage is full");
     await env.DIRECTORY.getByName("global").bytesRelease(fill);
@@ -200,7 +200,7 @@ describe("files (relay)", () => {
     const dir = env.DIRECTORY.getByName("global");
     await runInDurableObject(dir, (inst: Directory) => void ((inst as unknown as { recounted: number }).recounted = 0));
     const used = await dir.bytesUsed();
-    expect(await dir.bytesReserve(40_000_000 * 1.01 - used)).toBe(true); // bytes that no object has
+    expect(await dir.bytesReserve(40_000_000 * 1.01 - used)).toBe("ok"); // bytes that no object has
     const { b, ac } = await pair();
     expect((await ac.req("file_put_start", { to: b.code, to_session: SESSION, size: 100 })).ok).toBe(true);
     expect(await dir.bytesUsed()).toBeLessThan(20_000_000);

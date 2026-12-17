@@ -91,7 +91,7 @@ describe("on-demand liveness", () => {
     const { a, b, ac, bc } = await setup();
     bc.frozen = true; // no probe answers, no acks
     const r = await sendTo(ac, a, b, "are you there?");
-    expect(r.status).toBe("delivered");
+    expect(r.status).toBe("queued");
     await sql(b.code, "UPDATE envelopes SET pushed_at = ?", Date.now() - 11_000);
     const t0 = Date.now();
     expect(await runDurableObjectAlarm(env.MAILBOX.getByName(b.code))).toBe(true);

@@ -129,6 +129,7 @@ Each session is private until its owner shares it:
 | `peerlink block sara`, `peerlink unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
 | `peerlink remove sara` | Delete a contact. |
 | `peerlink message sara/payments: <text>` | Send to one of the sessions Sara shared with you. |
+| `peerlink uninvite` | Take an invite link back that nobody used yet (a list when there are several). |
 | `peerlink sessions` | All sessions that are shared with you (online, working or closed), and your own sessions that you share. |
 | `peerlink ask sara for access` | Ask Sara for access. Her peerlink bar shows it beside the sharing status until she answers with `peerlink allow <name>` or `peerlink deny <name>`. |
 
@@ -376,11 +377,12 @@ Every request is signed for the address of the relay. So give everyone the same 
 
 Optional settings in `packages/relay/wrangler.jsonc` (`vars`):
 
-- `OPERATOR_CODE`: your peerlink code (`peerlink whoami`). Only this code can read `GET /stats` (signed), and it gets a system notice when the relay passes 70% and 90% of a daily Free plan limit. The code must be signed up on this relay. With no operator, the alert is only a line in the Worker's log.
+- `OPERATOR_CODE`: your peerlink code (`peerlink whoami`). Only this code can read `GET /stats` (signed), and it gets a system notice about the use of the plan: on the Free plan at 70% and 90% of a daily limit, on the Paid plan when a day uses more than its share of what the plan includes (and at 5 times that). The code must be signed up on this relay. With no operator, the alert is only a line in the Worker's log.
 - `LIMITS`: JSON overrides, for example `{"peerPerMinute": 30, "hookPerMinute": 60, "powBits": 20}`. Defaults are in `packages/protocol/src/limits.ts`. A wrong value keeps its default, and the Worker's log names it.
+- `PLAN`: `"paid"` or `"free"`, your Cloudflare Workers plan. It changes only the numbers and sentences of `/stats` and of the alerts. The file in this repository says `paid` (the public relay); write `free` for the Free plan.
 - `STATS`: `"off"` turns off the Durable Object usage counters (saves one request per burst of activity).
 
-On the Free plan, requests above a daily limit fail and cost nothing. On a paid plan, peerlink does not watch the cost: set a billing alert in the Cloudflare dashboard. Stored files never pass `bucketBytes` (5 GB) and are gone after a day.
+On the Free plan, requests above a daily limit fail and cost nothing. (One code that uses all its daily limits writes about 98,000 rows, 6% of a day of the Paid plan but a whole day of the Free plan. On the Free plan, set lower ones, for example `LIMITS` `{"messagesPerDay": 300, "receiptsPerDay": 1500, "opsPerDay": 300, "loginsPerDay": 300}`.) On the Paid plan they go on and cost money: peerlink warns you (`PLAN`), and you should also set a billing alert in the Cloudflare dashboard. Stored files never pass `bucketBytes` (5 GB) and are gone after a day.
 
 ### Custom domain (recommended for webhooks)
 
@@ -388,11 +390,11 @@ Every `*.workers.dev` request passes Cloudflare's Browser Integrity Check, which
 
 ### Rate limiting in front of the Worker
 
-The Worker already uses the Workers Rate Limiting binding (300 requests a minute per network for every route but `/`, or per webhook URL for a URL that exists, and 600 per code and network for signed routes) and rejects unknown routes before touching a Durable Object. On a custom domain you can add one free WAF rule in front:
+The Worker already uses the Workers Rate Limiting binding (300 requests a minute per network for every route but `/`, or per webhook URL for a URL that exists, and 600 per code and network for signed routes), counts the requests of one network for the whole day (`networkRequestsPerDay`), and rejects all of that before it touches a Durable Object. But a refused request has already started the Worker. On a custom domain, add one free WAF rule in front, which stops a flood before the Worker:
 
 1. Cloudflare dashboard > your zone > Security > WAF > Rate limiting rules > Create rule.
-2. If incoming requests match: `URI Path starts with "/h/"` (or `"/register"`).
-3. Characteristics: IP. Period and mitigation timeout: 10 seconds (Free plan). Requests: for example 50. Action: Block.
+2. If incoming requests match (Edit expression): `(http.host eq "relay.example.com" and not starts_with(http.request.uri.path, "/h/"))`, with your own host name. Webhook URLs stay out: one service sends the events of many people from few addresses.
+3. Characteristics: IP. Requests: 100. Period: 10 seconds. Action: Block. Duration: 10 seconds. (Normal use of one office is far below that: an open session is one request.)
 
 Free plan WAF rules count by IP only, use a 10-second window, allow one rule, and work on your own zone only (not on `workers.dev`). **Do blocked requests count toward the Workers daily limit?** No: Cloudflare's pricing page says "Only requests that hit a Worker will count against your limits and your bill", and a WAF block stops the request before the Worker. (This is from the docs; it was not measured, because it needs a deployed custom domain.)
 

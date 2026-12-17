@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `peerlink uninvite` takes an invite link back that nobody used yet, with a list when there are several. The question before your first message to a person says when they used your link. (server)
+- A link to another peerlink server stops and names that server. Only a line that you type yourself goes on: `peerlink accept <link> yes`. A server inside a private network is refused.
+- A contact whose keys nobody checked is always at level "ask", also when the level is "auto".
+- The answer to a message says if a session is open only when that session is shared with you. A blocked person cannot see the block. (server)
+- The server: daily limits for one code and one network, counted before a mailbox opens; nothing is stored for a code that nobody registered; the proof of work is checked again at the end of a sign-up; one IPv6 customer counts as one network; strangers of one network cannot fill your contact requests or the file storage; a code that somebody gave up opens only for the same keys. (server)
+- A message with many made-up files cannot cut the connection of its receiver any more.
+- The operator's numbers and alerts fit the Workers Paid plan (`PLAN` in `wrangler.jsonc`).
+
 ## 0.3.0-rc.8
 
 - **Usernames.** Each person has one unique username, for ever (`peerlink username sara`; setup asks for it one time). It can be corrected on the first day and changed once a year; nobody else gets a name that was left. (server)

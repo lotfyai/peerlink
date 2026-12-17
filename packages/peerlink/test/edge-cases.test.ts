@@ -286,6 +286,25 @@ describe("accepting a link", () => {
     expect(await loadContacts()).toEqual([]);
   });
 
+  it("a link to a server that I never used: nothing connects before the typed yes, the model cannot give it, and never a private address", async () => {
+    const omar = await newIdentity("Omar");
+    const { link, relay } = linkOf(omar);
+    const a = appFor((await project("one")).id);
+    const asked: string[] = [];
+    a.relayFor = (b: string) => (asked.push(b), relay);
+    const other = link.replace("r=relay.test", "r=evil.example");
+    const question = /^This link uses another peerlink server: evil\.example\.[\s\S]*type: peerlink accept https:\S+ yes$/;
+    await expect(runCommand(a, `accept ${other}`, true)).rejects.toThrow(question);
+    await expect(runCommand(a, `accept ${other} yes`)).rejects.toThrow(question);
+    await expect(a.acceptInvite(other)).rejects.toThrow(question);
+    expect(asked).toEqual([]);
+    for (const inside of ["192.168.1.10", "10.0.0.5:8443", "169.254.169.254", "nas.local", "https://[fd00::1]"])
+      await expect(runCommand(a, `accept ${link.replace("r=relay.test", `r=${encodeURIComponent(inside)}`)} yes`, true), inside).rejects.toThrow(/inside a private network/);
+    expect(asked).toEqual([]);
+    expect((await runCommand(a, `accept ${other} yes`, true)).say).toContain("Connected with Omar.");
+    expect(new Set(asked)).toEqual(new Set(["https://evil.example"]));
+  });
+
   it("a person accepts my link: the notice has their own name, goes to the session of the invite, and nothing is shared", async () => {
     const e = await project("one");
     const a = appFor(e.id);
@@ -315,6 +334,66 @@ describe("accepting a link", () => {
     await updateState((s) => void (Object.values(s.invites)[0]!.expires = Date.now() - 40 * 3_600_000));
     expect((await run()).text).toContain("Omar");
     expect((await loadContacts()).map((c) => c.code)).toEqual([omar.code]);
+  });
+
+  it("uninvite: the one open link at once, several with a list; who uses it later is not connected, also when the server was away", async () => {
+    const a = appFor((await project("one")).id);
+    expect(await say(a, "uninvite")).toBe("You have no open invite link, so nothing was done.");
+    await a.createInvite();
+    const { notice, omar } = await accepted(a, Date.now());
+    answers.cancel_invite = () => ({ cancelled: true });
+    expect(await say(a, "uninvite")).toBe('The invite link (made 1 minute ago in "one") does not work any more.');
+    const hash = notice.data.token_hash;
+    expect(ops.at(-1)).toEqual(["cancel_invite", { hash }]);
+    expect((await loadState()).invites[hash]!.secret).toBeUndefined();
+    expect(await a.onInviteAccepted(notice)).toBe("Someone used an invite link that you took back, so peerlink did not connect them.");
+    expect(ops.at(-1)).toEqual(["block", { code: omar.code }]);
+    expect(await loadContacts()).toEqual([]);
+    // Two links: a list, with one row for all.
+    await a.createInvite();
+    await a.createInvite();
+    const r = (await runCommand(a, "uninvite")) as { choose: { options: Array<{ label: string; then: string }> } };
+    expect(r.choose.options.map((o) => o.label)).toEqual(['made 1 minute ago in "one"', 'made 1 minute ago in "one"', "all of them"]);
+    expect(await say(a, r.choose.options[0]!.then)).toContain("does not work any more");
+    delete answers.cancel_invite;
+    online = false;
+    expect(await say(a, "uninvite all")).toContain("does not work any more");
+    online = true;
+    expect(await say(a, "status")).not.toContain("nobody used yet");
+    // Somebody was faster.
+    await a.createInvite();
+    answers.cancel_invite = () => ({ cancelled: false });
+    expect(await say(a, "uninvite")).toMatch(/^Somebody used this link already/);
+    delete answers.cancel_invite;
+  });
+
+  it("before my first message: who used my link, and when", async () => {
+    const a = appFor((await project("one")).id);
+    await a.createInvite();
+    const { run, omar } = await accepted(a, Date.now() - 5 * 60_000);
+    await run();
+    await updateState((s) => addReachable(s, omar.code, "e".repeat(20), "web"));
+    const ask = async () => String((await a.sendMessage(omar.code, "Omar", "hello")).say);
+    expect(await ask()).toBe("This is your first message to Omar, so it waits for your OK:\n> hello\n\nOmar used your invite link 5 minutes ago. Is this the person you sent it to? If not, type no, then: peerlink remove omar\n\nSend it? (yes or no)");
+    await updateContacts((l) => void (l[0]!.used_my_link = undefined));
+    expect(await ask()).toBe("This is your first message to Omar, so it waits for your OK:\n> hello\n\nSend it? (yes or no)");
+  });
+
+  it("made-up files in a message for a session that is not shared: one request to the server, not hundreds", async () => {
+    const e = await project("one");
+    await updateEndpoint(e.id, (x) => void (x.unshared = { "pl-AAAA-AAAA": 1 }));
+    const a = appFor(e.id);
+    const files = Array.from({ length: 200 }, (_, i) => ({ id: i % 2 ? ulid() : `fake${i}` }));
+    await a.onNotShared({ id: ulid() }, { code: "pl-AAAA-AAAA" }, { files });
+    const sent = ops.filter(([op]) => op === "file_reject");
+    expect(sent).toHaveLength(1);
+    expect((sent[0]![1].ids as string[]).length).toBe(25);
+  });
+
+  it("a contact saved by code only is always at level ask", async () => {
+    const { sourceLevel } = await import("../../../plugin/hooks/approval.mjs");
+    const level = (general: string, verified: string) => sourceLevel({ kind: "peer", code: "pl-AAAA-AAAA" }, { level: general, contacts: {}, hooks: {} } as never, [{ code: "pl-AAAA-AAAA", verified }] as never);
+    expect([level("auto", "unverified"), level("trusted", "unverified"), level("auto", "invite"), level("trusted", "invite"), level("ask", "invite")]).toEqual(["ask", "ask", "auto", "auto", "ask"]);
   });
 
   it("accepted after the end: not connected, and the sentence reaches the person whole", async () => {

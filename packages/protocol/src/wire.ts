@@ -39,4 +39,6 @@ export interface SendResult {
   id: string;
   session: string | null;
   sessions?: string[];
+  /** The session is not shared with the sender, so the answer does not say if it is open ("queued" in any case). */
+  hidden?: true;
 }

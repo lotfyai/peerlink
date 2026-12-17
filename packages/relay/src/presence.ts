@@ -119,6 +119,12 @@ export class Mailbox extends MailboxBase {
       .toArray();
   }
 
+  /** Shared with the sender: they see if it is open. Every other session: not. (No list from an older peerlink: as before.) */
+  protected override hiddenFrom(from: string, session: string | null): boolean {
+    if (super.hiddenFrom(from, session) || this.invisible()) return true;
+    return this.sharesOf(session!.split("~")[0]!)?.includes(from) === false;
+  }
+
   /** Invisible: senders learn nothing about this mailbox's sessions (no closed, lost or back). */
   private invisible(): boolean {
     return this.getMeta("share_status") === "off";
@@ -350,7 +356,7 @@ export class Mailbox extends MailboxBase {
         // "invisible" (= "off"): nobody sees status, sessions or last-seen times; sending and receiving still work.
         const mode = args.mode === "off" || args.mode === "invisible" ? "off" : args.mode === "contacts" ? "contacts" : null;
         if (!mode) throw new RelayError(400, "bad_request", 'mode must be "contacts" or "invisible"');
-        this.setMeta("share_status", mode);
+        if ((this.getMeta("share_status") ?? "contacts") !== mode) this.setMeta("share_status", mode);
         return { share_status: mode === "off" ? "invisible" : "contacts" };
       }
       default:
