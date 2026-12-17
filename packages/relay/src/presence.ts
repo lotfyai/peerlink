@@ -347,7 +347,9 @@ export class Mailbox extends MailboxBase {
         const a = (s.ws.deserializeAttachment() as Attachment | null) ?? s.a;
         out.push({ session: s.a.session, target, status: (a.status as StatusEntry["status"]) ?? "idle", since: a.status_since ?? a.at });
       } else {
-        await this.markLost(s.ws, s.a);
+        // Only the owner's own check closes the socket: a contact that asks again and again must not be able
+        // to cut off a session that is only slow (the regular check decides about it).
+        if (requester === me.code) await this.markLost(s.ws, s.a);
         out.push({ session: s.a.session, target, status: "lost", since: Date.now() });
       }
     }
