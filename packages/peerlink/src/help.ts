@@ -5,7 +5,7 @@ const GROUPS = (session: string | null): Group[] => [
   {
     title: "Talk",
     rows: [
-      ["message sara: <text>", "write to a session that Sara shared, or to your own"],
+      ["message sara: <text>", "write to a session of Sara, or to your own"],
       ["reply sara: <text>", "answer the last message"],
       ["task sara: <text>", "a task that Sara's session may run"],
       ["send sara the file a.png", "text, code, pictures, PDF, 10 MB each"],
@@ -20,7 +20,7 @@ const GROUPS = (session: string | null): Group[] => [
       ["share with sara", "Sara can write to this session"],
       ["unshare sara", "stop it"],
       ["ask sara for access", "ask for one of Sara's sessions"],
-      ["requests", "who asks you"],
+      ["requests", "who asks you (allow sara, deny sara)"],
       ["block sara", "stop everything from Sara (unblock: undo it)"],
       ["remove sara", "delete a contact"],
     ],
@@ -28,17 +28,19 @@ const GROUPS = (session: string | null): Group[] => [
   {
     title: "See",
     rows: [
-      ["status", "this session, and what did not arrive (status all: everything)"],
+      ["status", "this session, now (status all: everything)"],
       ["sessions", "all sessions, yours and shared ones"],
-      ["tasks", "tasks that you sent and got (tasks on sara: let Sara send them)"],
-      ["files", "files that you sent and got (get a.png, read a.md)"],
+      ["tasks", "tasks that you sent and got"],
+      ["tasks on sara", "Sara may send tasks (allow sara to run: <cmd>)"],
+      ["files", "files that you sent and got (get, read a.png)"],
+      ["save a.png as img/a.png", "put a received file into the project"],
     ],
   },
   {
     title: "Other ways in",
     rows: [
-      ["mcp start", "Claude, ChatGPT or another chat app can ask this session"],
-      ["webhook start", "GitHub, Stripe or a script can wake this session"],
+      ["mcp start", "Claude or ChatGPT can ask this session"],
+      ["webhook start", "GitHub, Stripe or a script can wake it"],
     ],
   },
   {

@@ -160,7 +160,7 @@ export async function main() {
   // A notice (for example "Sara accepted your invite"); on equal times it wins.
   const n = st?.notice && typeof st.notice.text === "string" && Number.isFinite(st.notice.at) && now - st.notice.at < 600_000 ? st.notice : null;
   if (n) {
-    const full = String(n.text).replace(/: peerlink .*$/, "").replace(/[\u0000-\u001f\u007f<>]/g, " ").slice(0, 80);
+    const full = String(n.text).replace(/(?:[.,;] (?:To|If) [^:]*)?: peerlink .*$/, "").replace(/[\u0000-\u001f\u007f<>]/g, " ").slice(0, 80);
     const who = shared.find((x) => full.startsWith(`${x} `));
     items.push({ at: n.at, who, full, short: who ? full.slice(who.length + 1) : full });
   }
@@ -204,7 +204,7 @@ export async function main() {
     const order = listed ? [...others.slice(0, names - 1), item.who, ...others.slice(names - 1)] : shared;
     const m = insideMark(status, order, { names, color });
     const text = item && (listed ? item.short : item.full);
-    const words = [m.quiet ? dim(m.words) : m.words, ...(here && full ? [chat, text && (color && item.color ? paint(palette[item.color], text) : text)].filter(Boolean) : [])].join(" · ");
+    const words = [m.quiet ? dim(m.words) : m.words, ...(here && full ? [text && (color && item.color ? paint(palette[item.color], text) : text), chat].filter(Boolean) : [])].join(" · ");
     return `${before}peer>${color ? paint(status ? palette[status] : AZURE, m.sign) : m.sign} ${words}<link`;
   };
   const tries = [line(2, true), line(2, false), line(1, false), line(0, false)];

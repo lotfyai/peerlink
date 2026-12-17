@@ -23,7 +23,7 @@ const MAX_ANSWER_BYTES = 140_000;
 /** One new app for each "mcp start", in this time. */
 const NEW_APP_MS = 10 * 60_000;
 
-export const NO_ENCRYPTION = ["Not end-to-end encrypted: our server sees the messages for a moment,", "and the company of the chat app keeps them as part of your chat."];
+export const NO_ENCRYPTION = "Not end-to-end encrypted: our server and the chat company can read it.";
 
 /** A name from another company's page: letters, digits, spaces and . _ - only. */
 const cleanName = (s: unknown): string => String(s ?? "").normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 40) || "An app";
@@ -131,7 +131,7 @@ async function start(app: SessionApp): Promise<Record<string, unknown>> {
   const before = last ? doors.get(from!.id)! : [];
   return {
     say: [
-      `${done(`One new chat app can connect until ${clock(until)}`)}${copied ? `   ${done("copied")}` : ""}`,
+      `Add this address in your chat app${copied ? `   ${done("copied")}` : ""}`,
       "",
       `  ${url}`,
       "",
@@ -140,8 +140,8 @@ async function start(app: SessionApp): Promise<Record<string, unknown>> {
       "  In ChatGPT: chatgpt.com/plugins > + > Add custom MCP server",
       "",
       ...(last ? [`  This is the address of your last session here${before.length ? `: ${and(before)} must connect again` : ""}.`] : old ? ["  The address is the same as before, and the connected chat apps stay."] : []),
-      "  Give the address to nobody: the first app that uses it gets in, and you see it here.",
-      ...NO_ENCRYPTION.map((x) => `  ${x}`),
+      "  Keep it private: the first app that connects in 10 minutes gets in.",
+      `  ${NO_ENCRYPTION}`,
       ...(window ? ["  It ends when you close this window."] : []),
       `  ${step("close it", "peerlink mcp stop")}`,
     ].join("\n"),

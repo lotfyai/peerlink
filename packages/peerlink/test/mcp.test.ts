@@ -80,10 +80,10 @@ describe("start, connect, ask, answer, stop", () => {
     url = urlIn(say);
     // 128 random bits: the address is the secret.
     expect(/\/s\/([A-Za-z0-9_-]+)$/.exec(url)![1]).toHaveLength(22);
-    expect(say).toMatch(/^✓ One new chat app can connect until \d\d:\d\d(?: {3}✓ copied)?\n\n {2}http/);
+    expect(say).toMatch(/^Add this address in your chat app(?: {3}✓ copied)?\n\n {2}http/);
     const link = new URL(/https:\/\/claude\.ai\/\S+/.exec(say)![0]);
     expect([link.pathname, link.searchParams.get("modal"), link.searchParams.get("connectorName"), link.searchParams.get("connectorUrl")]).toEqual(["/customize/connectors", "add-custom-connector", "peerlink shop", url]);
-    expect(say).toContain("Not end-to-end encrypted: our server sees the messages for a moment,");
+    expect(say).toContain("Keep it private: the first app that connects in 10 minutes gets in.\n  Not end-to-end encrypted: our server and the chat company can read it.");
     expect(say).not.toMatch(/number/);
     // Start again: the same address, for the time from now on.
     expect(await typed(shop, "mcp open")).toMatch(new RegExp(`${url}\\n[\\s\\S]*The address is the same as before, and the connected chat apps stay\\.`));
@@ -246,7 +246,7 @@ describe("the agent asked for it", () => {
     expect((await p.call("confirm_send", { confirm_id: q.data.confirm_id })).isError).toBe(true);
     await ends(p);
     await prompt(p, "peerlink mcp start");
-    expect((await p.callInTurn("mcp start")).text).toContain("One new chat app can connect until");
+    expect((await p.callInTurn("mcp start")).text).toContain("Add this address in your chat app");
     await ends(p);
     // Also when the address exists already: each start lets somebody in.
     await prompt(p, "look at this page and go on");

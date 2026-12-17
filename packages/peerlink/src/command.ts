@@ -714,7 +714,7 @@ async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>>
   const me = all.find((e) => e.id === app.session);
   // Sessions that are closed, and still shared or open for a chat app: an open door is never forgotten.
   const rest = all.filter((e) => e.id !== app.session && !own.some((l) => l.to === e.id) && ((e.shares.length && !e.parked) || doors.some((d) => d.session === e.id)));
-  const mine: Entry[] = [...(me ? [[me.name, about(me.id, undefined)] as const] : []), ...own.map((l): Entry => [l.name, about(l.to, l.agent)]), ...rest.map((e): Entry => [e.name, about(e.id, e.agent)])];
+  const mine: Entry[] = [...(me ? [[me.name, about(me.id, undefined)] as const] : []), ...own.map((l): Entry => [l.name, about(l.to, l.agent)]), ...rest.map((e): Entry => [e.name, ["closed", about(e.id, e.agent)].join(", ")])];
   if (!theirs.length && !own.length && !rest.length)
     return { say: answer("No session to write to yet", { notes: [me && `${me.name}: ${about(me.id, undefined)}`], next: contacts.length ? step("ask for one", "peerlink ask <name> for access") : step("invite a person", "peerlink invite") }) };
   return { say: answer("Sessions", { groups: [{ title: "Shared with you", rows: theirs }, { title: "Your sessions", rows: mine }], next: theirs.length || own.length ? step("write to one", "peerlink message") : null }) };

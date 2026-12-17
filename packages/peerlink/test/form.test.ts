@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
+import { helpText } from "../src/help.ts";
 import { width } from "../src/say.ts";
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
@@ -36,6 +37,10 @@ describe("every answer that is written as sentences", () => {
     const t = "Nothing was sent: the text looks like it contains a secret (AWS access key). Take it out, then send the text again. Ask the user before you send another version.";
     expect(clearLines(t)).toBe("✗ Not sent\n\n  The text looks like it contains a secret (AWS access key). Take it out, then\n  send the text again.");
     expect(clearLines(t, Infinity)).toContain("Ask the user before you send another version.");
+  });
+
+  it("the help fits 80 columns, also the groups and the last step", () => {
+    for (const t of [helpText(null, false), helpText("payments", true)]) for (const l of t.split("\n")) expect(width(l), l).toBeLessThanOrEqual(80);
   });
 
   it("no text has the old words: brackets around a state, \"type:\" before one of peerlink's commands after \"To\"", () => {

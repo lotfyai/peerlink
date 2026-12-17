@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_LIMITS, MAX_TEXT_BYTES } from "@peerlink/protocol";
-import { COMMAND_HELP } from "../src/command.ts";
+import { helpText } from "../src/help.ts";
 import { allowRules } from "../src/install.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -63,7 +63,7 @@ describe("documents", () => {
   });
 
   it("every command in the README is a command of peerlink", () => {
-    const known = new Set(`${COMMAND_HELP} opencode`.match(/[a-z]+/g));
+    const known = new Set(`${helpText(null, false)} opencode`.match(/[a-z]+/g));
     const used = [...read("README.md").matchAll(/`peerlink ([a-z]+)/g)].map((m) => m[1]!);
     expect(used.length).toBeGreaterThan(20);
     for (const w of used) expect(known.has(w), w).toBe(true);
