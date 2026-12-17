@@ -130,11 +130,16 @@ export function guardDecision(
       if (res.some((r) => isSecretPath(r.replace(/\/\*$/, ""), cwd))) return secret;
       const kinds = res.map((r) => persistentKind(r.replace(/\/\*$/, ""), cwd));
       if (kinds.includes("always")) return always;
-      if (auto) return kinds.includes("ci") && !ciAllowed ? ci : null;
-      if (kinds.some((k) => k !== null)) {
+      if (auto && kinds.includes("ci") && !ciAllowed) return ci;
+      if (!auto && kinds.some((k) => k !== null)) {
         return deny(
           `peerlink (approval level "ask"): this turn handles a message from ${from}, so changes to files that act later (agent instructions, editor and agent settings, CI, .git) are blocked. If the user really wants this, they must ask for it directly.`,
         );
+      }
+      // The project and the temporary folder only: the same rule as for the other agents' file tools.
+      for (const r of res) {
+        const d = decide("Write", { file_path: r.replace(/\/\*$/, "") }, from, cwd, { level, ci: ciAllowed });
+        if (d) return deny(d.permissionDecisionReason);
       }
       return null;
     }

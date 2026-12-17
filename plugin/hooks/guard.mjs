@@ -27,7 +27,7 @@
 // Level "auto": nothing but the "always" list.
 // It fails closed: in a guarded turn, a tool call it cannot read or a crash is denied.
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -310,6 +310,11 @@ export function folderProblem(dir, cwd = process.cwd()) {
         if (secretAbs(full)) return "secret";
         stack.push(full);
       } else if (secretAbs(full)) return "secret";
+      // A link (a repository can hold one): what it points to counts, as a file and as a folder.
+      else if (e.isSymbolicLink()) {
+        const to = realPath(full);
+        if (secretAbs(to) || holdsSecretRoot(to, "/")) return "secret";
+      }
     }
   }
   return null;
@@ -438,6 +443,47 @@ export function persistentKind(p, cwd = process.cwd()) {
   return found;
 }
 
+/** The folders of this session's project: the agent's folder, the folder it was started in, and the repository they are in. */
+function projectRoots(cwd) {
+  const out = [cwd, process.env.CLAUDE_PROJECT_DIR].filter((d) => typeof d === "string" && path.isAbsolute(d));
+  for (const d of [...out]) {
+    for (let at = d, i = 0; i < 64; i++) {
+      if (existsSync(path.join(at, ".git"))) {
+        out.push(at);
+        break;
+      }
+      const up = path.dirname(at);
+      if (up === at) break;
+      at = up;
+    }
+  }
+  return [...new Set(out.flatMap((d) => [plainPath(d, "/"), realPath(d, "/")]))];
+}
+
+const under = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+
+/**
+ * Where a file edit of a guarded turn may go: the project and the temporary folder (null). "outside": another place.
+ * "runs": a place whose files run or act later by themselves: a folder with programs (PATH), the hidden files of the
+ * home folder (~/.vimrc, ~/.oh-my-zsh, ~/.config), and the system's folders.
+ */
+export function outsideProject(p, cwd = process.cwd()) {
+  const homes = [plainPath(HOME, "/"), realPath(HOME, "/")];
+  const temps = [os.tmpdir(), "/tmp"].flatMap((d) => [plainPath(d, "/"), realPath(d, "/")]);
+  const roots = projectRoots(cwd);
+  // The home folder (or a folder above it) as the project: its normal files only.
+  const wide = roots.filter((d) => homes.some((h) => under(h, d)));
+  const programs = (process.env.PATH ?? "").split(path.delimiter).filter((d) => path.isAbsolute(d)).flatMap((d) => [plainPath(d, "/"), realPath(d, "/")]);
+  let found = null;
+  for (const abs of [plainPath(p, cwd), realPath(p, cwd)]) {
+    if (roots.some((d) => !wide.includes(d) && under(abs, d))) continue;
+    const hidden = homes.some((h) => under(abs, h) && path.relative(h, abs).startsWith("."));
+    if (hidden || programs.some((d) => under(abs, d)) || /^\/(usr|opt|etc|bin|sbin|lib|library|system|private\/etc)(\/|$)/i.test(abs) || /^[a-z]:\\(windows|program files|programdata)/i.test(abs)) return "runs";
+    if (![...wide, ...temps].some((d) => under(abs, d))) found = "outside";
+  }
+  return found;
+}
+
 /** Any file whose edits act later (see persistentKind). */
 export function isPersistentPath(p, cwd = process.cwd()) {
   return persistentKind(p, cwd) !== null;
@@ -539,7 +585,7 @@ function shellParts(cmd) {
 /** Options that a search may have: alone, with a value as the next word, or joined (-rn, --glob=x). */
 const SEARCH = {
   rg: { alone: /^(--files|--hidden|--no-heading|--line-number|--ignore-case|--files-with-matches|--count|--sort=path|--color=never|-[niSlcwFH]+)$/, value: /^(-g|--glob|-t|--type|-e|-m|--max-count|-A|-B|-C|--max-depth)$/, joined: /^(--glob=|--type=|--max-count=|--max-depth=|-[ABCm]\d)/ },
-  grep: { alone: /^(--color=never|-[rRnilcwFEHIhos]+)$/, value: /^(-e|-m|-A|-B|-C)$/, joined: /^(--include=|--exclude=|--exclude-dir=|-[ABCm]\d)/ },
+  grep: { alone: /^(--color=never|-[rnilcwFEHIhos]+)$/, value: /^(-e|-m|-A|-B|-C)$/, joined: /^(--include=|--exclude=|--exclude-dir=|-[ABCm]\d)/ },
 };
 
 function safeWords(w, piped, cwd) {
@@ -559,16 +605,18 @@ function safeWords(w, piped, cwd) {
     }
     return true;
   }
-  if (/^(cat|head|tail|nl|wc|sed|sort|uniq)$/.test(name)) {
+  // (Not uniq: its second name is written.)
+  if (/^(cat|head|tail|nl|wc|sed|sort)$/.test(name)) {
     let files = rest;
     if (name === "sed") {
       if (rest[0] !== "-n" || !/^\d{1,6}(,\d{1,6})?p$/.test(rest[1] ?? "")) return false;
       files = rest.slice(2);
     } else {
       // Options for numbers and counts only (never tail -f, which does not end, or sort -o, which writes).
-      const flags = name === "sort" ? /^-[nru]+$/ : name === "uniq" ? /^-c$/ : /^(?:-[nblwcmqs]\d{0,6}|-\d{1,6}|-ba)$/;
-      files = rest.filter((a, i) => !(flags.test(a) || (/^\d{1,6}$/.test(a) && /^-[nc]$/.test(rest[i - 1] ?? ""))));
-      if (name === "uniq" && files.length > 1) return false; // the second name is written
+      const flags = name === "sort" ? /^-[nru]+$/ : /^(?:-[nblwcmqs]\d{0,6}|-\d{1,6}|-ba)$/;
+      // A number as the next word only where it is one: for "cat -n 5" it is a file with the name 5.
+      const counts = name === "head" || name === "tail";
+      files = rest.filter((a, i) => !(flags.test(a) || (counts && /^\d{1,6}$/.test(a) && /^-[nc]$/.test(rest[i - 1] ?? ""))));
     }
     // At the end of a pipe no file is named: it reads what the safe command before it printed.
     return (piped || files.length > 0) && files.every((f) => !f.startsWith("-") && plainFile(f, cwd));
@@ -797,7 +845,11 @@ export function decide(tool, input, from, cwd, turn = {}) {
     const kind = persistentKind(p, cwd);
     if (kind === "always") return always;
     if (kind === "ci") return auto ? (turn.ci ? null : ci) : persistent;
-    if (kind === "later") return auto ? null : persistent;
+    if (kind === "later" && !auto) return persistent;
+    const out = outsideProject(p, cwd);
+    if (out === "runs")
+      return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot change files in the hidden folders of the home folder, in folders with programs, or in the system (in every approval level). If the user really wants this, they must ask for it in their own turn.`);
+    if (out && !auto) return reason(`${needsUser.permissionDecisionReason} (This file is outside this project.)`);
     return null;
   }
   if (shell) {
@@ -873,19 +925,28 @@ export function opensInbox(input, cwd = process.cwd()) {
   return shellForms(cmd).some((t) => inbox.some((d) => t.includes(d)) || /\.peerlink\/inbox\b/.test(t)) || (/\bcd\b/.test(cmd) && /\.peerlink\b/.test(cmd));
 }
 
+const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/;
+const PATCH_OTHER = /^\*\*\* (?:Begin Patch|End Patch|End of File)$/;
+
+/** The lines of a Codex patch that start with "*** ". Codex drops white space around them before it reads them. */
+function patchMarkers(input) {
+  const texts = [];
+  for (const v of Object.values(input ?? {})) if (typeof v === "string") texts.push(v);
+    else if (Array.isArray(v)) texts.push(v.filter((x) => typeof x === "string").join("\n"));
+  return texts.flatMap((t) => t.split(/[\n\u2028\u2029]/)).map((l) => l.replace(/^[\s\u0085]+|[\s\u0085]+$/g, "")).filter((l) => /^\*\*\* ?\S/.test(l) && !/^\*\*\* ?\*/.test(l));
+}
+
 /** The files a Codex apply_patch names ("*** Add File: x", "*** Update File: x", "*** Delete File: x", "*** Move to: x"). */
 export function patchPaths(input) {
-  const text = Array.isArray(input?.command) ? input.command.join("\n") : typeof input?.command === "string" ? input.command : typeof input?.patch === "string" ? input.patch : typeof input?.input === "string" ? input.input : "";
-  const out = [];
-  for (const m of text.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm)) out.push((m[1] ?? m[2]).trim());
-  return out;
+  return patchMarkers(input).flatMap((l) => PATCH_FILE.exec(l)?.[1]?.trim() ?? []);
 }
 
 /** A Codex patch in a guarded turn: the strictest answer for any of its files (no file named: ask). */
 export function decidePatch(input, from, cwd, turn) {
   const paths = patchPaths(input);
-  // A patch that names no file: blocked in every level (the guard cannot say what it changes).
-  if (!paths.length) return decide("Write", {}, from, cwd, turn);
+  // A patch that names no file, or has a marker that the guard does not know: blocked in every level (the guard
+  // cannot say what it changes).
+  if (!paths.length || patchMarkers(input).some((l) => !PATCH_FILE.test(l) && !PATCH_OTHER.test(l))) return decide("Write", {}, from, cwd, turn);
   for (const p of paths) {
     const d = decide("Write", { file_path: p }, from, cwd, turn);
     if (d) return d;

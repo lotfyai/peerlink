@@ -5,6 +5,8 @@ export function isSecretPath(p: unknown, cwd?: string): boolean;
 export function mentionsSecret(text: unknown): boolean;
 export function isPersistentPath(p: unknown, cwd?: string): boolean;
 export function persistentKind(p: unknown, cwd?: string): "always" | "ci" | "later" | null;
+/** Where a file edit of a guarded turn goes: null (the project, the temporary folder), "outside", or "runs" (files that run or act later). */
+export function outsideProject(p: string, cwd?: string): "outside" | "runs" | null;
 export function mentionsPersistent(text: unknown): "always" | "ci" | null;
 export function isOutbound(cmd: unknown): boolean;
 export function isSafeCommand(cmd: unknown, cwd?: string): boolean;
