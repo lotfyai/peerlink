@@ -58,7 +58,7 @@ import { anywhereChecks, installAnywhere, removeAnywhere } from "./anywhere.ts";
 import { installCompletions, removeCompletions } from "./completion-install.ts";
 
 
-export const VERSION = "0.3.0-rc.12";
+export const VERSION = "0.3.0-rc.13";
 const PKG_NAME = "peerlink-cli";
 /**
  * The oldest Claude Code that was tried with everything: typed commands, a message that wakes an idle session (plugin

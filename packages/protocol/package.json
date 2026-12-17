@@ -1,7 +1,7 @@
 {
   "name": "@peerlink/protocol",
   "description": "peerlink protocol (private workspace package). Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.",
-  "version": "0.3.0-rc.12",
+  "version": "0.3.0-rc.13",
   "private": true,
   "type": "module",
   "license": "MIT",
