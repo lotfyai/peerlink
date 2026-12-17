@@ -495,46 +495,123 @@ export function isOutbound(cmd) {
 
 /**
  * The shell commands that run without a question in a guarded turn: they change nothing and cannot reach the
- * network. Reading a normal file is what the Read tool may do too (Codex has no such tool: it reads with cat,
- * head or sed). No variables, globs, pipes, redirects or chaining.
+ * network. Reading and searching normal files is what the Read, Grep and Glob tools may do too (Codex has no
+ * such tools: it uses cat, sed -n, rg). Only plain words and quoted texts; parts joined with |, && or ; are
+ * checked one by one. No variables, globs outside quotes, redirects, or unknown options.
  */
 export function isSafeCommand(cmd, cwd = process.cwd()) {
-  if (typeof cmd !== "string") return false;
-  const c = cmd.trim().replace(/^sed -n (['"])(\d{1,6}(?:,\d{1,6})?p)\1 /, "sed -n $2 ");
-  if (!c || c.length > 300 || !/^[A-Za-z0-9 ._/,+@%:-]+$/.test(c)) return false;
-  const w = c.split(/ +/);
-  if (w[0] === "pwd") return w.length === 1;
-  if (w[0] === "ls") {
-    for (const a of w.slice(1)) {
+  if (typeof cmd !== "string" || cmd.length > 600) return false;
+  const parts = shellParts(cmd.trim());
+  return parts !== null && parts.every((p) => safeWords(p.words, p.piped, cwd));
+}
+
+/** The commands of a simple line as words, or null when it has anything that the shell would act on. */
+function shellParts(cmd) {
+  const parts = [{ words: [], piped: false }];
+  let word = null;
+  const end = () => {
+    if (word !== null) parts.at(-1).words.push(word);
+    word = null;
+  };
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (c === "'" || c === '"') {
+      const j = cmd.indexOf(c, i + 1);
+      const text = j < 0 ? "" : cmd.slice(i + 1, j);
+      if (j < 0 || /[\n\r]/.test(text) || (c === '"' && /[$`\\!]/.test(text))) return null;
+      word = (word ?? "") + text;
+      i = j;
+    } else if (c === " ") end();
+    else if (c === "|" || c === ";" || c === "&") {
+      const two = cmd[i + 1] === c;
+      if ((c === "&" && !two) || (c === "|" && two) || (c === ";" && two)) return null;
+      end();
+      if (!parts.at(-1).words.length) return null;
+      parts.push({ words: [], piped: c === "|" });
+      if (two) i++;
+    } else if (/[A-Za-z0-9._/,+@%:=-]/.test(c)) word = (word ?? "") + c;
+    else return null;
+  }
+  end();
+  return parts.at(-1).words.length ? parts : null;
+}
+
+/** Options that a search may have: alone, with a value as the next word, or joined (-rn, --glob=x). */
+const SEARCH = {
+  rg: { alone: /^(--files|--hidden|--no-heading|--line-number|--ignore-case|--files-with-matches|--count|--sort=path|--color=never|-[niSlcwFH]+)$/, value: /^(-g|--glob|-t|--type|-e|-m|--max-count|-A|-B|-C|--max-depth)$/, joined: /^(--glob=|--type=|--max-count=|--max-depth=|-[ABCm]\d)/ },
+  grep: { alone: /^(--color=never|-[rRnilcwFEHIhos]+)$/, value: /^(-e|-m|-A|-B|-C)$/, joined: /^(--include=|--exclude=|--exclude-dir=|-[ABCm]\d)/ },
+};
+
+function safeWords(w, piped, cwd) {
+  const name = w[0];
+  const rest = w.slice(1);
+  if (name === "pwd") return w.length === 1;
+  if (name === "ls") {
+    for (const a of rest) {
       if (a.startsWith("-")) {
         if (!/^-[aAlhF1dtrSGpR]+$/.test(a)) return false;
       } else if (isSecretPath(a, cwd)) return false;
     }
     // ls -R over the home folder would list the names inside ~/.ssh and the like.
-    if (w.slice(1).some((a) => /^-.*R/.test(a))) {
-      const dirs = w.slice(1).filter((a) => !a.startsWith("-"));
+    if (rest.some((a) => /^-.*R/.test(a))) {
+      const dirs = rest.filter((a) => !a.startsWith("-"));
       if ((dirs.length ? dirs : ["."]).some((d) => holdsSecretRoot(d, cwd))) return false;
     }
     return true;
   }
-  if (/^(cat|head|tail|nl|wc|sed)$/.test(w[0])) {
-    let files = w.slice(1);
-    if (w[0] === "sed") {
-      if (w[1] !== "-n" || !/^\d+(,\d+)?p$/.test(w[2] ?? "")) return false;
-      files = w.slice(3);
+  if (/^(cat|head|tail|nl|wc|sed|sort|uniq)$/.test(name)) {
+    let files = rest;
+    if (name === "sed") {
+      if (rest[0] !== "-n" || !/^\d{1,6}(,\d{1,6})?p$/.test(rest[1] ?? "")) return false;
+      files = rest.slice(2);
     } else {
-      // Flags for numbers and counts only (never tail -f, which does not end).
-      const flags = /^(?:-[nblwcmqs]\d{0,6}|-\d{1,6}|-ba)$/;
-      files = files.filter((a, i) => !(flags.test(a) || (/^\d{1,6}$/.test(a) && /^-[nc]$/.test(w[i] ?? ""))));
+      // Options for numbers and counts only (never tail -f, which does not end, or sort -o, which writes).
+      const flags = name === "sort" ? /^-[nru]+$/ : name === "uniq" ? /^-c$/ : /^(?:-[nblwcmqs]\d{0,6}|-\d{1,6}|-ba)$/;
+      files = rest.filter((a, i) => !(flags.test(a) || (/^\d{1,6}$/.test(a) && /^-[nc]$/.test(rest[i - 1] ?? ""))));
+      if (name === "uniq" && files.length > 1) return false; // the second name is written
     }
-    return files.length > 0 && files.every((f) => !f.startsWith("-") && plainFile(f, cwd));
+    // At the end of a pipe no file is named: it reads what the safe command before it printed.
+    return (piped || files.length > 0) && files.every((f) => !f.startsWith("-") && plainFile(f, cwd));
   }
-  if (w[0] === "git") {
-    const rest = w.slice(1).join(" ");
+  if (name === "rg" || name === "grep") {
+    const opt = SEARCH[name];
+    const names = [];
+    let listing = false;
+    let pattern = false;
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i];
+      if (opt.value.test(a)) {
+        if (a === "-e") pattern = true;
+        if (rest[++i] === undefined) return false;
+      } else if (a.startsWith("-")) {
+        if (!opt.alone.test(a) && !opt.joined.test(a)) return false;
+        if (a === "--files") listing = true;
+      } else names.push(a);
+    }
+    const where = listing || pattern ? names : names.slice(1);
+    if (!listing && !pattern && !names.length) return false;
+    if (piped && !where.length && !listing) return true; // it searches what the pipe brings
+    if (name === "grep" && !where.length) return false; // it would wait for input
+    return (where.length ? where : ["."]).every((p) => plainFile(p, cwd) || (isFolder(realPath(p, cwd)) && !isSecretPath(p, cwd) && (listing ? !holdsSecretRoot(p, cwd) : folderProblem(p, cwd) === null)));
+  }
+  if (name === "find") {
+    // Folders, then tests that only choose names (never -exec, -delete, -fprint, ...).
+    let i = 0;
+    while (i < rest.length && !rest[i].startsWith("-")) if (isSecretPath(rest[i], cwd) || holdsSecretRoot(rest[i++], cwd)) return false;
+    if (i === 0) return false;
+    for (; i < rest.length; i++) {
+      if (/^-(name|iname|path|type|maxdepth|mindepth|not)$/.test(rest[i])) {
+        if (rest[i] !== "-not" && rest[++i] === undefined) return false;
+      } else if (rest[i] !== "-print") return false;
+    }
+    return true;
+  }
+  if (name === "git") {
+    const r = rest.join(" ");
     return (
-      /^status( (-s|--short|-b|--branch|-sb|--porcelain))*$/.test(rest) ||
-      /^diff (--stat|--name-only|--name-status|--shortstat)( (--cached|--staged))?$/.test(rest) ||
-      /^branch --show-current$/.test(rest)
+      /^status( (-s|--short|-b|--branch|-sb|--porcelain))*$/.test(r) ||
+      /^diff (--stat|--name-only|--name-status|--shortstat)( (--cached|--staged))?$/.test(r) ||
+      /^branch --show-current$/.test(r)
     );
   }
   return false;
