@@ -78,6 +78,8 @@ export interface Registry {
   session: string;
   instance: string;
   claude_session_id: string | null;
+  /** Codex: the conversation this helper serves, once it is known (all Codex windows share one process). */
+  thread?: string;
   /** Working folder: an agent's plugin that serves many folders (OpenCode) picks its helper by it. */
   cwd: string;
   started_at: number;
@@ -344,6 +346,13 @@ export class HookBridge {
     await writeFileAtomic(this.file, JSON.stringify(this.reg)).catch(() => {});
   }
 
+  /** Codex: the conversation this helper serves. */
+  async setThread(thread: string): Promise<void> {
+    if (!this.file || this.reg.thread === thread) return;
+    this.reg = { ...this.reg, thread };
+    await writeFileAtomic(this.file, JSON.stringify(this.reg)).catch(() => {});
+  }
+
   /** Record a push (the hooks use it for the "turn starts within 5 s after a push" rule). */
   async notePush(kind: string, from: string): Promise<void> {
     if (!this.file) return;
@@ -361,7 +370,7 @@ export class HookBridge {
         for (const x of [f, `monitor-${mon[1]}.log`]) await fs.unlink(path.join(runDir(), x)).catch(() => {});
         continue;
       }
-      const m = /^h-(\d+)\.json$/.exec(f) ?? /^taint-(\d+)\.json$/.exec(f) ?? /^sub-(\d+)-[A-Za-z0-9_-]+\.json$/.exec(f);
+      const m = /^h-(\d+)\.json$/.exec(f) ?? /^taint-(\d+)(?:-[A-Za-z0-9_-]+)?\.json$/.exec(f) ?? /^sub-(\d+)-[A-Za-z0-9_-]+\.json$/.exec(f);
       if (!m) continue;
       const pid = Number(m[1]);
       if (!alive(pid)) {

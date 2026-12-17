@@ -3,7 +3,7 @@
 // error; guard.mjs fails closed in a guarded turn (see guard.mjs).
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -61,6 +61,32 @@ export const claudePid = () => {
   return codexPid;
 };
 
+/**
+ * Codex runs the hooks and MCP servers of ALL its windows from one background process, with the environment of
+ * the first window. So the process id names no session there: the conversation (and the folder, until the helper
+ * knows its conversation) does. readInput fills this in.
+ */
+const codexNow = { thread: null, cwd: null };
+const THREAD = /^[A-Za-z0-9_-]{1,100}$/;
+
+const realDir = (d) => {
+  try {
+    return realpathSync(d);
+  } catch {
+    return path.resolve(d);
+  }
+};
+
+/** How well a helper fits a Codex conversation: 3 its own, 2 the same folder, 1 a folder inside the other, 0 not its helper. */
+export function codexFit(r, thread, cwd) {
+  if (typeof r.thread === "string" && r.thread) return r.thread === thread ? 3 : 0;
+  if (!cwd || typeof r.cwd !== "string") return 2;
+  const [a, b] = [realDir(cwd), realDir(r.cwd)];
+  if (a === b) return 2;
+  const inside = (x, y) => x.startsWith(y.endsWith(path.sep) ? y : y + path.sep);
+  return inside(a, b) || inside(b, a) ? 1 : 0;
+}
+
 /** Read the hook's JSON input from stdin (bounded in time and size). null when it is missing or not JSON. */
 export function readInput(timeoutMs = 3000) {
   return new Promise((resolve) => {
@@ -69,8 +95,13 @@ export function readInput(timeoutMs = 3000) {
     const done = () => {
       if (over) return resolve(null);
       try {
-        const v = buf ? JSON.parse(buf) : null;
-        resolve(v && typeof v === "object" && !Array.isArray(v) ? v : null);
+        const j = buf ? JSON.parse(buf) : null;
+        const v = j && typeof j === "object" && !Array.isArray(j) ? j : null;
+        if (v && isCodexHook()) {
+          codexNow.thread = typeof v.session_id === "string" && THREAD.test(v.session_id) ? v.session_id : null;
+          codexNow.cwd = typeof v.cwd === "string" ? v.cwd : process.cwd();
+        }
+        resolve(v);
       } catch {
         resolve(null);
       }
@@ -108,12 +139,12 @@ function alive(pid) {
  * agent's session has both processes among its helper's parents, so a helper that named another agent
  * process (agent_pid, from its SessionStart hook) is left out, and the nearest one wins. Normally one
  * helper; two when peerlink is loaded twice in one session (two plugin copies), the newest first.
- * Fallback: the same Claude session id.
+ * Fallback: the same Claude session id. Codex: only the helpers that fit this conversation best (codexFit).
  */
 export function findHelpers(sessionId) {
   const pid = claudePid();
   let byId = null;
-  const mine = [];
+  let mine = [];
   let files = [];
   try {
     files = readdirSync(runDir()).filter((f) => /^h-\d+\.json$/.test(f));
@@ -130,10 +161,14 @@ export function findHelpers(sessionId) {
     if (!r || typeof r !== "object" || !alive(r.pid)) continue;
     const depth = pid && Array.isArray(r.ancestors) ? r.ancestors.indexOf(pid) : -1;
     const other = Number.isInteger(r.agent_pid) && r.agent_pid !== pid;
-    if (depth >= 0 && !other) mine.push({ r, depth, exact: r.agent_pid === pid });
+    const fit = isCodexHook() ? codexFit(r, sessionId, codexNow.cwd) : 2;
+    if (!fit) continue;
+    if (depth >= 0 && !other) mine.push({ r, depth, fit, exact: r.agent_pid === pid });
     else if (depth < 0 && sessionId && r.claude_session_id === sessionId) byId = r;
   }
   if (!mine.length) return byId ? [byId] : [];
+  const fit = Math.max(...mine.map((x) => x.fit));
+  mine = mine.filter((x) => x.fit === fit);
   mine.sort((a, b) => Number(b.exact) - Number(a.exact) || a.depth - b.depth || (b.r.started_at ?? 0) - (a.r.started_at ?? 0));
   const best = mine[0].r;
   return mine.map((x) => x.r).filter((r) => r === best || (typeof r.session === "string" && r.session === best.session)).slice(0, 3);
@@ -204,7 +239,7 @@ export async function signal(helper, msg, waitMs = 60) {
   return (await request(helper, msg, waitMs)) !== null;
 }
 
-const taintFile = () => (claudePid() ? path.join(runDir(), `taint-${claudePid()}.json`) : null);
+const taintFile = () => (claudePid() ? path.join(runDir(), `taint-${claudePid()}${isCodexHook() && codexNow.thread ? `-${codexNow.thread}` : ""}.json`) : null);
 
 /**
  * The guard state of this session's current turn, or null when the turn is not guarded.

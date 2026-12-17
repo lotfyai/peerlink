@@ -122,7 +122,7 @@ function fail(e: unknown) {
 /** Run a tool. A waiting contact request is mentioned once, in one short line, in the next result. */
 /** What the MCP SDK passes a tool handler besides its arguments (only the parts used here). */
 interface ToolExtra {
-  _meta?: { progressToken?: string | number };
+  _meta?: { progressToken?: string | number; [key: string]: unknown };
   sendNotification?: (n: { method: "notifications/progress"; params: { progressToken: string | number; progress: number; total: number; message: string } }) => Promise<void>;
 }
 
@@ -140,11 +140,26 @@ async function withProgress<T>(a: SessionApp, extra: ToolExtra | undefined, fn: 
   }
 }
 
-export function wrapWith(hint: () => string | null, before?: () => Promise<void>, after?: (v: unknown) => void) {
+/** The conversation that a Codex tool call belongs to (the same id as "session_id" in Codex's hooks), or null. */
+export function codexThreadOf(meta: Record<string, unknown>): string | null {
+  let turn = meta["x-codex-turn-metadata"];
+  if (typeof turn === "string") {
+    try {
+      turn = JSON.parse(turn) as unknown;
+    } catch {
+      turn = null;
+    }
+  }
+  const id = (turn as { session_id?: unknown } | null | undefined)?.session_id ?? meta.threadId;
+  return typeof id === "string" && id ? id : null;
+}
+
+export function wrapWith(hint: () => string | null, before?: () => Promise<void>, after?: (v: unknown) => void, seen?: (meta: Record<string, unknown>) => void) {
   return function wrap<A>(fn: (a: A, extra?: ToolExtra) => Promise<unknown> | unknown) {
     return async (a: A, extra?: ToolExtra) => {
       let r: ReturnType<typeof ok> | ReturnType<typeof fail>;
       try {
+        if (extra?._meta) seen?.(extra._meta);
         // A session that was not connected yet connects now: a peerlink tool needs the server.
         await before?.().catch(() => {});
         const v = await fn(a, extra);
@@ -190,6 +205,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
     },
     () => getApp().ensureConnected(),
     (v) => getApp().noteQuestion(v),
+    (meta) => getApp().noteCodexThread(codexThreadOf(meta), true),
   );
 
   mcp.registerTool(
@@ -460,9 +476,12 @@ export function createServer(getApp: () => SessionApp): McpServer {
       return { say: r.shared.length || r.linked.length ? `This session is ${[r.shared.length ? `shared with ${r.shared.join(", ")}` : "", r.linked.length ? `linked with ${r.linked.join(", ")}` : ""].filter(Boolean).join(" and ")}.` : "This session is not shared." };
     }),
   );
-  mcp.registerResource("peerlink status bar", STATUS_BAR_URI, { mimeType: "application/json" }, async (uri, extra) => ({
-    contents: [{ uri: uri.href, mimeType: "application/json", text: await codexStatusBar(app(), (extra?._meta as Record<string, unknown> | undefined)?.["com.openai/codex-statusline-state"] ?? null) }],
-  }));
+  mcp.registerResource("peerlink status bar", STATUS_BAR_URI, { mimeType: "application/json" }, async (uri, extra) => {
+    const state = (extra?._meta as Record<string, unknown> | undefined)?.["com.openai/codex-statusline-state"] ?? null;
+    // Codex reads the bar from the start: the helper knows its conversation before the first tool call.
+    app().noteCodexThread((state as { thread?: { id?: unknown } } | null)?.thread?.id, true);
+    return { contents: [{ uri: uri.href, mimeType: "application/json", text: await codexStatusBar(app(), state) }] };
+  });
 
   mcp.registerTool(
     "doctor",

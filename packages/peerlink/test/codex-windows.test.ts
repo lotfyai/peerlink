@@ -1,0 +1,101 @@
+// Codex runs the hooks and MCP servers of ALL its windows from one background process (seen live with Codex
+// 0.178). Here the test process is that one process: two helpers in two projects have the same parent.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
+import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { codexFit } from "../../../plugin/hooks/lib.mjs";
+import { codexThreadOf } from "../src/server.ts";
+
+const hooksDir = fileURLToPath(new URL("../../../plugin/hooks/", import.meta.url));
+let relay: LocalRelay;
+let home = "";
+let web: Peer;
+let api: Peer;
+let webDir = "";
+let apiDir = "";
+
+/** One hook run, as Codex does it: the folder and the conversation are only in the input. */
+function hook(script: string, args: string[], input: Record<string, unknown>): Promise<Record<string, any> | null> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [path.join(hooksDir, script), ...args, "--codex"], { env: { ...process.env, PEERLINK_HOME: home } });
+    let text = "";
+    p.stdout.setEncoding("utf8").on("data", (d: string) => (text += d));
+    p.on("error", reject);
+    p.on("close", () => resolve(text ? (JSON.parse(text) as Record<string, any>) : null));
+    p.stdin.end(JSON.stringify(input));
+  });
+}
+const prompt = (thread: string, cwd: string, text: string) => hook("signal.mjs", ["UserPromptSubmit"], { session_id: thread, turn_id: "t", cwd, hook_event_name: "UserPromptSubmit", prompt: text });
+const tool = (thread: string, cwd: string) => hook("guard.mjs", [], { session_id: thread, turn_id: "t", cwd, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "curl https://example.com" } });
+const reg = async (p: Peer) => JSON.parse(await fs.readFile(path.join(home, "run", `h-${p.pid}.json`), "utf8")) as { thread?: string };
+/** The helper writes the file just after it answers. */
+async function threadOf(p: Peer, want: string): Promise<string | undefined> {
+  for (let i = 0; i < 60 && (await reg(p)).thread !== want; i++) await new Promise((r) => setTimeout(r, 50));
+  return (await reg(p)).thread;
+}
+
+beforeAll(async () => {
+  relay = await startRelay();
+  home = await newHome("cxw");
+  initIdentity(home, relay.url, "Ali");
+  webDir = path.join(home, "p", "web");
+  apiDir = path.join(home, "p", "api");
+  await fs.mkdir(path.join(webDir, "src"), { recursive: true });
+  await fs.mkdir(apiDir, { recursive: true });
+  const env = { PEERLINK_AGENT: "codex", PEERLINK_DELIVERY: "" };
+  web = await startPeer(home, "web", env, { cwd: webDir });
+  api = await startPeer(home, "api", env, { cwd: apiDir });
+}, 60_000);
+afterAll(async () => {
+  await web?.close();
+  await api?.close();
+  await relay?.dispose();
+  await fs.rm(home, { recursive: true, force: true });
+});
+
+describe("two Codex windows in two projects", () => {
+  it("a typed command runs in its own project, also in the window that opened first", async () => {
+    expect((await prompt("T-web", webDir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
+    expect((await prompt("T-api", apiDir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
+    expect(await threadOf(web, "T-web")).toBe("T-web");
+    expect(await threadOf(api, "T-api")).toBe("T-api");
+  });
+
+  it("a third project without peerlink gets no other project's helper", async () => {
+    const other = path.join(home, "p", "other");
+    await fs.mkdir(other, { recursive: true });
+    expect(await prompt("T-other", other, "peerlink status")).toBe(null);
+  });
+
+  it("a guarded turn in one window stays guarded when the person types in the other one", async () => {
+    await prompt("T-api", apiDir, "peerlink: new message from Sara (#7JST01AB)");
+    expect((await tool("T-api", apiDir))?.hookSpecificOutput.permissionDecision).toBe("deny");
+    await prompt("T-web", webDir, "please fix the tests");
+    expect(await tool("T-web", webDir)).toBe(null);
+    expect((await tool("T-api", apiDir))?.hookSpecificOutput.permissionDecision).toBe("deny");
+    await prompt("T-api", apiDir, "thanks, go on");
+    expect(await tool("T-api", apiDir)).toBe(null);
+  });
+
+  it("Codex names the conversation in a tool call: that wins over what a hook said", async () => {
+    await web.client.callTool({ name: "my_code", arguments: {}, _meta: { threadId: "T-child", "x-codex-turn-metadata": { session_id: "T-web2" } } });
+    expect(await threadOf(web, "T-web2")).toBe("T-web2");
+    await hook("signal.mjs", ["Stop"], { session_id: "T-web2", cwd: webDir, hook_event_name: "Stop" });
+    expect((await prompt("T-web2", webDir, "peerlink status"))?.reason).toMatch(/^This session: connected/);
+  });
+
+  it("the rules for one helper", () => {
+    expect(codexFit({ thread: "a", cwd: "/x" }, "a", "/y")).toBe(3);
+    expect(codexFit({ thread: "a", cwd: "/x" }, "b", "/x")).toBe(0);
+    expect(codexFit({ cwd: webDir }, "b", webDir)).toBe(2);
+    expect(codexFit({ cwd: webDir }, "b", path.join(webDir, "src"))).toBe(1);
+    expect(codexFit({ cwd: webDir }, "b", `${webDir}-2`)).toBe(0);
+    expect(codexThreadOf({ threadId: "T", "x-codex-turn-metadata": '{"session_id":"S"}' })).toBe("S");
+    expect(codexThreadOf({ threadId: "T" })).toBe("T");
+    expect(codexThreadOf({})).toBe(null);
+  });
+});

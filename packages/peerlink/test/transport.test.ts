@@ -88,7 +88,7 @@ describe("hook and helper", () => {
   });
 
   it("both agents give the prompt hook more time than peerlink takes", () => {
-    const own = Number(/request\(helper, req, (\d+)/.exec(readFileSync(path.join(hooksDir, "signal.mjs"), "utf8"))![1]);
+    const own = Number(/request\(helper, \{ \.\.\.req, [^}]*\}, (\d+)/.exec(readFileSync(path.join(hooksDir, "signal.mjs"), "utf8"))![1]);
     expect(codexProjectHooks().UserPromptSubmit![0]!.hooks[0]!.timeout * 1000).toBeGreaterThan(own);
   });
 

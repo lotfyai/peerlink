@@ -9,7 +9,7 @@
 //
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
-import { processInfo } from "../../../plugin/hooks/lib.mjs";
+import { codexFit, processInfo } from "../../../plugin/hooks/lib.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
@@ -206,15 +206,17 @@ async function typedByPerson(input: Record<string, unknown>): Promise<boolean> {
 }
 
 /** Is a live peerlink helper a child of this agent process (peerlink is on in this session)? */
-async function helperOfThisSession(): Promise<boolean> {
+async function helperOfThisSession(input: Record<string, unknown>, codex: boolean): Promise<boolean> {
   if (!agentPid) return false;
   const dir = path.join(peerlinkHome(), "run");
   const files = await fs.readdir(dir).catch(() => [] as string[]);
   for (const f of files) {
     if (!/^h-\d+\.json$/.test(f)) continue;
     try {
-      const r = JSON.parse(await fs.readFile(path.join(dir, f), "utf8")) as { pid?: unknown; ancestors?: unknown };
+      const r = JSON.parse(await fs.readFile(path.join(dir, f), "utf8")) as { pid?: unknown; ancestors?: unknown; thread?: unknown; cwd?: unknown };
       if (typeof r.pid !== "number" || !Array.isArray(r.ancestors) || !r.ancestors.includes(agentPid)) continue;
+      // All Codex windows share one process: another project's helper is not this session's.
+      if (codex && !codexFit(r, typeof input.session_id === "string" ? input.session_id : null, typeof input.cwd === "string" ? input.cwd : null)) continue;
       process.kill(r.pid, 0); // throws when that helper is gone
       return true;
     } catch {
@@ -325,9 +327,9 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   if (!(await typedByPerson(input))) return null;
   // peerlink is on in this session (a helper of this agent process): the plugin's own fast path runs
   // the command; it must never run twice.
-  if (await helperOfThisSession()) return null;
-  // Codex: decision and reason only (no additionalContext: it would stay in the model's history).
   const codex = argv.includes("--codex") || typeof input.turn_id === "string";
+  if (await helperOfThisSession(input, codex)) return null;
+  // Codex: decision and reason only (no additionalContext: it would stay in the model's history).
   const block = (reason: string): string =>
     // Claude Code: a stopped prompt leaves the input box empty (a blocked one comes back into it). A long text
     // is blocked: a stopped prompt stays in the model's history.

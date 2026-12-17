@@ -111,7 +111,7 @@ async function main() {
         } catch {
           /* the run folder cannot be written: answered below */
         }
-        const r = req ? await request(helper, req, 20000, "timeout") : null;
+        const r = req ? await request(helper, { ...req, session_id: input.session_id }, 20000, "timeout") : null;
         if (r === "timeout") {
           block("peerlink is still working on this. In a moment, type: peerlink status");
           return;

@@ -163,6 +163,20 @@ export class SessionApp extends PeerApp {
 
   /** Codex: this session's thread id (from its hooks); a line queued there wakes the session. */
   codexThread: string | null = null;
+  /** Codex itself named the conversation (in a tool call or the status bar), not a hook. */
+  private codexThreadSure = false;
+
+  /** Codex: the conversation this helper serves. Codex's own word wins over a hook's. */
+  noteCodexThread(thread: unknown, sure: boolean): void {
+    if (this.agentNow !== "codex" || typeof thread !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(thread)) return;
+    if (this.codexThreadSure && !sure) return;
+    this.codexThreadSure ||= sure;
+    if (thread === this.codexThread) return;
+    this.codexThread = thread;
+    this.log(`codex thread ${thread}`);
+    void this.bridge?.setThread(thread);
+    void this.announceHeld();
+  }
 
   /** One short line into the session: Claude Code through the monitor, Codex through `codex queue`. */
   private async sendLine(line: string): Promise<boolean> {
@@ -1194,12 +1208,15 @@ export class SessionApp extends PeerApp {
   /** The guard file for this turn (the same format as the hooks' writeTaint). Best effort, synchronous. */
   private writeTaintFile(from: string, hook: string | null): void {
     const pid = this.claudePid ?? (process.ppid > 1 ? process.ppid : null);
-    if (!pid) return;
+    // Codex: all windows share one process, so the file names the conversation too. Not known yet: the guard
+    // asks this helper (TurnState) instead.
+    const codex = this.agentNow === "codex";
+    if (!pid || (codex && !this.codexThread)) return;
     try {
       const dir = path.join(peerlinkHome(), "run");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const t = { tainted: true, from, exposed: this.status === "busy", hook, level: this.turnLevel(), since: Date.now(), ...(this.taskTurn ? { task: true, allow: this.taskAllow() } : {}) };
-      writeFileSync(path.join(dir, `taint-${pid}.json`), JSON.stringify(t), { mode: 0o600 });
+      writeFileSync(path.join(dir, `taint-${pid}${codex ? `-${this.codexThread}` : ""}.json`), JSON.stringify(t), { mode: 0o600 });
     } catch (e) {
       this.log(`taint file not written: ${(e as Error).message}`);
     }
@@ -1409,11 +1426,7 @@ export class SessionApp extends PeerApp {
     // Claude Code's session id (it changes after /clear): the file monitor is named by one of them.
     if (typeof s.session_id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(s.session_id) && this.claudeSessionIds[0] !== s.session_id)
       this.claudeSessionIds = [s.session_id, ...this.claudeSessionIds.filter((x) => x !== s.session_id)].slice(0, 5);
-    if (this.agentNow === "codex" && typeof s.session_id === "string" && s.session_id && s.session_id !== this.codexThread) {
-      this.codexThread = s.session_id;
-      this.log(`codex thread ${s.session_id}`);
-      void this.announceHeld();
-    }
+    this.noteCodexThread(s.session_id, false);
     switch (s.event) {
       case "SessionStart": {
         this.setStatus("idle");

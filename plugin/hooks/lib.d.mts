@@ -23,3 +23,5 @@ export function processInfo(pid: number): { ppid: number; args: string };
 export function lastTurnStopped(file: unknown): boolean;
 /** Send one JSON line to the helper; its answer, null (no helper, or it ended), or `onTimeout` after waitMs. */
 export function request(helper: { sock?: string } | null, msg: unknown, waitMs?: number, onTimeout?: unknown): Promise<unknown>;
+/** How well a helper fits a Codex conversation: 3 its own, 2 the same folder, 1 a folder inside the other, 0 not its helper. */
+export function codexFit(r: { thread?: unknown; cwd?: unknown }, thread: string | null | undefined, cwd: string | null | undefined): number;

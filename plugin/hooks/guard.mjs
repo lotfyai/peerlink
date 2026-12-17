@@ -905,13 +905,17 @@ async function main() {
     input = await readInput();
     if (input && typeof input.agent_id === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(input.agent_id) && (await taskSubagentCall(input))) return;
   }
+  // Codex: the guard file is named by the conversation, which only the input tells.
+  if (isCodexHook()) {
+    input ??= await readInput();
+    // Input that cannot be read is answered with a deny (Codex would let the tool run).
+    if (!input) throw new Error("unreadable hook input");
+  }
   let taint = readTaint();
   if (!taint) {
     // No guard file. The helper may still know of a peer message in this turn (pushed into a
     // running turn, or read with read_held); without a helper no message can arrive.
     input ??= await readInput();
-    // Codex: input that cannot be read is answered with a deny (Codex would let the tool run).
-    if (!input && isCodexHook()) throw new Error("unreadable hook input");
     const helpers = findHelpers(input?.session_id);
     if (!helpers.length) return;
     const r = await turnStateOf(helpers);
