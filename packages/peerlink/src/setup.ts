@@ -23,7 +23,6 @@ import {
   codexHome,
   codexProfilePath,
   currentEnvPath,
-  codexHooksTrusted,
   forgetAgents,
   geminiExtensionInstalled,
   hookShimPath,
@@ -460,8 +459,8 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
         } else if (a === "opencode") {
           await connectOpenCode(before);
         } else if (a === "codex") {
-          // Nothing global for Codex any more: the first peerlink command in a project turns it on
-          // there (.codex/ in that project). The profile of peerlink 0.2.x ("peerlink codex") goes.
+          // Its hooks and its sleeping server come with the prompt filter below. The profile of peerlink 0.2.x
+          // ("peerlink codex") goes.
           const file = codexProfilePath();
           const old = await fs.readFile(file, "utf8").catch(() => null);
           if (old !== null && old.startsWith(CODEX_PROFILE_HEADER)) await fs.rm(file, { force: true });
@@ -613,8 +612,6 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
     if (!v) checks.push({ name: `${AGENT_NAMES[a]} installed`, ok: false, fix: `${AGENT_NAMES[a]} is not installed. Install it, then run: npx -y ${PKG_NAME} setup` });
     else checks.push({ name: `${AGENT_NAMES[a]} ${v}`, ok: compareVersions(v, min) >= 0, fix: `${AGENT_NAMES[a]} ${v} is too old for peerlink (it needs ${min} or newer). Update it, then run peerlink again.` });
   }
-  // Codex: peerlink is turned on per project (.codex/ there); Codex asks to trust it at its next start in
-  // that folder, so there is no global trust to check here.
   let listed = "";
   if (agents.includes("claude-code")) {
     // The old marketplace plugin next to the launcher: two peerlink copies (two helpers, double hooks) in one session.

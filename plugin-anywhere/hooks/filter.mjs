@@ -28,12 +28,30 @@ function loadedHere() {
   return false;
 }
 
+/**
+ * Codex: this conversation has an awake helper (run/t-<conversation> has its process id). Then every prompt goes to peerlink's
+ * prompt hook. This entry is the only one for prompts, so a command never runs twice.
+ */
+function awake(input) {
+  const id = String(JSON.parse(input).session_id ?? "");
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) return false;
+  try {
+    process.kill(Number(readFileSync(path.join(home, "run", `t-${id}`), "utf8")), 0);
+  } catch {
+    return false;
+  }
+  const r = spawnSync(process.execPath, [path.join(home, "bin", "peerlink-hook.mjs"), "--user", "signal.mjs", "UserPromptSubmit", "--codex"], { input, encoding: "utf8", windowsHide: true, maxBuffer: 16 << 20 });
+  if (r.stdout) process.stdout.write(r.stdout);
+  return true;
+}
+
 /** A value that setup wrote in anywhere.env (NAME='...', as a shell reads it). */
 const setting = (text, name) => new RegExp(`^${name}='(.*)'$`, "m").exec(text)?.[1]?.replaceAll("'\\''", "'") ?? "";
 
 function main(input) {
   // Sessions of peerlink 0.2.x have their own fast path; a shell that Codex started for the model: nobody typed this.
   if (process.env.PEERLINK_LAUNCHER || process.env.CODEX_TOOL_CALL_ID) return;
+  if (codex && awake(input)) return;
   // ("$peerlink-message" is a row of Codex's "$" list.)
   if (!/^\s*(?:peerlink(?:\s|$)|[/$]peerlink(?:[\s:-]|$))/i.test(String(JSON.parse(input).prompt ?? ""))) return;
   try {

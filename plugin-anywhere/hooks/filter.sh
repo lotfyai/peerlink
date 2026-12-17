@@ -16,6 +16,27 @@
 # All of the input: `head -c` on a pipe can read past its count and drop the rest (a big paste).
 input=$(cat)
 
+# Where peerlink lives: the folder of this copy (<home>/bin/peerlink-filter), else PEERLINK_HOME or ~/.peerlink.
+case $0 in
+  */bin/peerlink-filter) home=${0%/bin/peerlink-filter} ;;
+  *) home=${PEERLINK_HOME:-$HOME/.peerlink} ;;
+esac
+# Codex: this conversation has an awake helper (run/t-<conversation> has its process id). Then every prompt goes to
+# peerlink's prompt hook. This entry is the only one for prompts, so a command never runs twice.
+case " $* " in
+  *" --codex "*)
+    id=${input#*'"session_id":'}
+    id=${id# }
+    id=${id#'"'}
+    id=${id%%'"'*}
+    case $id in '' | *[!A-Za-z0-9_-]*) ;; *)
+      if [ -f "$home/run/t-$id" ] && read -r pid < "$home/run/t-$id" && kill -0 "$pid" 2>/dev/null; then
+        printf '%s' "$input" | "$home/bin/peerlink-hook" --user signal.mjs UserPromptSubmit --codex
+        exit 0
+      fi ;;
+    esac ;;
+esac
+
 # The text from the "prompt" key on. Claude Code and Codex write compact JSON; one space is fine too.
 rest=${input#*\"prompt\":}
 [ "$rest" = "$input" ] && exit 0
@@ -50,11 +71,6 @@ case $rest in
   *) exit 0 ;;
 esac
 
-# Where peerlink lives: the folder of this copy (<home>/bin/peerlink-filter), else PEERLINK_HOME or ~/.peerlink.
-case $0 in
-  */bin/peerlink-filter) home=${0%/bin/peerlink-filter} ;;
-  *) home=${PEERLINK_HOME:-$HOME/.peerlink} ;;
-esac
 # peerlink is on in this session (its helper names this Claude Code process): the plugin's own fast
 # path runs the command; it must never run twice.
 # (Claude Code only: in Codex a CLAUDE_PID can come from a Claude Code session that started its terminal;

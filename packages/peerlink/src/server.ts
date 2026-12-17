@@ -96,6 +96,9 @@ If a tool says peerlink is not connected, tell the user that sentence as it is (
 
 If loop protection refuses a reply, stop and ask the user before you send anything else in that thread.`;
 
+/** For a Codex session whose helper woke later: the rules alone (the first part), at its first turn with the model. */
+export const WOKEN_RULES = `peerlink is on in this session now. ${INSTRUCTIONS.split("\n\nDetails. ")[0]}`;
+
 /** Every agent calls the command tool directly (one step: no skill, no tool search first). */
 export function instructionsFor(_agent: string | undefined): string {
   return INSTRUCTIONS;

@@ -9,7 +9,7 @@ import { detectAgent, type AgentKind } from "./adapters.ts";
 import { ResumedTransport, callsFromOtherWindow } from "./codex-resume.ts";
 import { codexOwnWindow, takeWake, wakeCodex } from "./codex-sleeper.ts";
 import { SessionApp } from "./session-app.ts";
-import { createServer, pushChannel, VERSION } from "./server.ts";
+import { WOKEN_RULES, createServer, pushChannel, VERSION } from "./server.ts";
 import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
 import { MIN_PASSPHRASE, backup, restore } from "./backup.ts";
 import { emailScreen, runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
@@ -113,7 +113,10 @@ async function serve(): Promise<void> {
   const stdio = codexOwnWindow() ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null) : new StdioServerTransport();
   await mcp.connect(stdio);
   app = new SessionApp({ notify: (content, meta) => pushChannel(mcp, content, meta) });
-  if (woken) app.codexThread = woken.thread;
+  if (woken) {
+    app.codexThread = woken.thread;
+    app.rules = WOKEN_RULES;
+  }
   app.forwardedCall = callsFromOtherWindow(() => createServer(() => app!));
   app.agentKind = agentKind;
   // Only a real Claude Code client has a version worth checking.

@@ -219,7 +219,10 @@ async function main() {
       // A notice from the helper for the user (for example: the inbox monitor stopped), and in Codex
       // (no bar) the notices for the person ("Sara accepted your invite"). Never to the model.
       const lines = [r && typeof r === "object" && typeof r.notice === "string" ? r.notice.slice(0, 600) : "", ...(await personNotices(helper))].filter(Boolean);
-      if (lines.length) out({ systemMessage: lines.join("\n") });
+      // Codex, the first turn after the helper woke: peerlink's rules for the model (session-app.ts).
+      const context = isCodexHook() && r && typeof r === "object" && typeof r.context === "string" ? r.context.slice(0, 8000) : "";
+      if (lines.length || context)
+        out({ ...(lines.length ? { systemMessage: lines.join("\n") } : {}), ...(context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } } : {}) });
       return;
     }
     case "Stop": {

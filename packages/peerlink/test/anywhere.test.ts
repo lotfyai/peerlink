@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
-import { ANYWHERE_HELP, FULL_PLUGIN, RECEIVE_LINE, activateClaudeProject, activateCodexProject, anywhereChecks, anywhereForm, codexHookCommand, installAnywhere, removeAnywhere, runForm } from "../src/anywhere.ts";
+import { ANYWHERE_HELP, FULL_PLUGIN, RECEIVE_LINE, activateClaudeProject, anywhereChecks, anywhereForm, codexHookCommand, installAnywhere, removeAnywhere, runForm } from "../src/anywhere.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const FILTER = path.join(ROOT, "plugin-anywhere", "hooks", "filter.sh");
@@ -279,9 +279,9 @@ exit 0
     const s = await sandbox("cx-new");
     expect(await installAnywhere(fakeApp, ["codex"])).toEqual({ installed: ["codex"], lines: [] });
     expect(codexHookCommand()).toBe(`[ ! -f "${s.filter}" ] || sh "${s.filter}" --codex`);
-    expect(JSON.parse(await fs.readFile(s.hooks, "utf8"))).toEqual({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: `[ ! -f "${s.filter}" ] || sh "${s.filter}" --codex`, timeout: 25 }] }] } });
+    expect(JSON.parse(await fs.readFile(s.hooks, "utf8"))).toMatchObject({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: `[ ! -f "${s.filter}" ] || sh "${s.filter}" --codex`, timeout: 25 }] }] } });
     // Codex writes its own trust records when the user says so: peerlink writes nothing else there.
-    expect((await fs.readdir(s.codex)).sort()).toEqual(["hooks.json", "skills"]);
+    expect((await fs.readdir(s.codex)).sort()).toEqual(["config.toml", "hooks.json", "skills"]);
     const skill = await fs.readFile(path.join(s.codex, "skills", "add-invite-or-message-a-person-with-peerlink", "SKILL.md"), "utf8");
     expect(skill).toMatch(/^---\nname: add-invite-or-message-a-person-with-peerlink\ndescription: .+\n---\n/);
     expect((await fs.stat(s.filter)).mode & 0o777).toBe(0o755);
@@ -305,7 +305,8 @@ exit 0
     await fs.chmod(s.hooks, 0o644);
     expect((await installAnywhere(fakeApp, ["codex"])).installed).toEqual(["codex"]);
     const j = JSON.parse(await fs.readFile(s.hooks, "utf8"));
-    expect(j.hooks.Stop).toEqual([{ hooks: [{ type: "command", command: "say done" }] }]);
+    expect(j.hooks.Stop[0]).toEqual({ hooks: [{ type: "command", command: "say done" }] });
+    expect(j.hooks.Stop[1].hooks[0].command).toContain("--user signal.mjs Stop --codex");
     expect(j.hooks.UserPromptSubmit.map((g: { hooks: Array<{ command: string }> }) => g.hooks[0]!.command)).toEqual(["echo mine", codexHookCommand()]);
     expect((await fs.stat(s.hooks)).mode & 0o777).toBe(0o644);
     const after = await fs.readFile(s.hooks, "utf8");
@@ -417,152 +418,121 @@ exit 0
     expect([r.status, r.stdout, r.stderr]).toEqual([0, "", ""]);
   });
 
-  it("Codex in the home folder: peerlink is on there, and in every other folder its entries do nothing", async () => {
-    const s = await sandbox("cx-home");
-    const homeDir = await tmpDir("cx-home-dir");
+  /** What peerlink 0.3.0-rc.13 and older wrote in a Codex project. */
+  const oldServer = (only = "") => `# >>> peerlink (added when you first used peerlink in this project; "peerlink uninstall" removes it)\n[mcp_servers.peerlink]\ncommand = "/x/bin/peerlink-hook"\nargs = [${only}"--serve"]\n\n[mcp_servers.peerlink.tools.command]\napproval_mode = "approve"\n\n# <<< peerlink\n`;
+  const oldHook = (event: string) => ({ hooks: [{ type: "command", command: `/usr/bin/env CODEX_HOME='/c' '/x/bin/peerlink-hook' signal.mjs ${event} --codex`, timeout: 10 }] });
+
+  it("Codex: setup adds a sleeping server and four hooks to the user's own settings, one time; uninstall gives the same bytes back", async () => {
+    const s = await sandbox("cx-user");
+    const cfg = path.join(s.codex, "config.toml");
+    const mine = '# mine\nmodel = "x"\n\n[projects."/a"]\ntrust_level = "trusted"';
+    await fs.writeFile(cfg, mine, { mode: 0o640 });
+    expect(await installAnywhere(fakeApp, ["codex"])).toEqual({ installed: ["codex"], lines: [] });
+    const on = await fs.readFile(cfg, "utf8");
+    expect(on).toContain('args = ["--user", "--serve"]');
+    expect((await fs.stat(cfg)).mode & 0o777).toBe(0o640);
+    const hooks = JSON.parse(await fs.readFile(s.hooks, "utf8")) as { hooks: Record<string, unknown[]> };
+    expect(Object.fromEntries(Object.entries(hooks.hooks).map(([k, v]) => [k, v.length]))).toEqual({ UserPromptSubmit: 1, SessionStart: 1, PreToolUse: 1, Stop: 1, SessionEnd: 1 });
+    expect(JSON.parse(await fs.readFile(path.join(s.home, "codex-tools.json"), "utf8"))).toHaveLength(3);
+    // Again: nothing changes (Codex keeps its trust).
+    const before = await fs.readFile(s.hooks, "utf8");
+    await installAnywhere(fakeApp, ["codex"]);
+    expect([await fs.readFile(cfg, "utf8"), await fs.readFile(s.hooks, "utf8")]).toEqual([on, before]);
+    expect(await removeAnywhere()).toEqual([]);
+    expect(await fs.readFile(cfg, "utf8")).toBe(mine);
+    expect(existsSync(s.hooks)).toBe(false);
+  });
+
+  it("Codex: doctor says when Codex does not trust the hooks, and a typed command wakes nothing then", async () => {
+    const s = await sandbox("cx-trust");
+    await installAnywhere(fakeApp, ["codex"]);
+    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([true, true, true, false]);
+    const { hooksTrusted } = await import("../src/codex-user.ts");
+    const cfg = path.join(s.codex, "config.toml");
+    const trust = (event: string) => `\n[hooks.state."${s.hooks}:${event}:0:0"]\ntrusted_hash = "sha256:${"a".repeat(64)}"\n`;
+    const base = await fs.readFile(cfg, "utf8");
+    await fs.writeFile(cfg, base + ["session_start", "stop", "session_end"].map(trust).join(""));
+    expect(await hooksTrusted(), "the guard is not trusted").toBe(false);
+    const all = base + ["session_start", "pre_tool_use", "stop", "session_end"].map(trust).join("");
+    await fs.writeFile(cfg, all);
+    expect(await hooksTrusted()).toBe(true);
+    await fs.writeFile(cfg, all.replace(`pre_tool_use:0:0"]\n`, `pre_tool_use:0:0"]\nenabled = false\n`));
+    expect(await hooksTrusted(), "turned off in /hooks").toBe(false);
+    await removeAnywhere();
+  });
+
+  it("Codex: an update from the version that was on per project takes its entries out of the projects and the home folder, and keeps the user's own", async () => {
+    const s = await sandbox("cx-old");
+    const homeDir = await tmpDir("cx-old-home");
     const codex = path.join(homeDir, ".codex");
     await fs.mkdir(codex, { recursive: true });
     process.env.CODEX_HOME = codex;
-    const cfg = path.join(codex, "config.toml");
-    await fs.writeFile(cfg, 'model = "x"\n');
+    const hooksFile = path.join(codex, "hooks.json");
+    const own = { hooks: [{ type: "command", command: "my-hook" }] };
+    // What an old setup left: the filter, a project, and the home folder (its files are the user's own ones).
+    await fs.writeFile(path.join(codex, "config.toml"), `model = "x"\n\n${oldServer('"--only", "/h", ')}\n[projects."/b"]\ntrust_level = "trusted"\n`);
+    await fs.writeFile(hooksFile, JSON.stringify({ hooks: { UserPromptSubmit: [own, { hooks: [{ type: "command", command: codexHookCommand(), timeout: 25 }] }, oldHook("UserPromptSubmit")], Stop: [oldHook("Stop"), own] } }));
+    const proj = await tmpDir("cx-old-proj");
+    await fs.mkdir(path.join(proj, ".codex"));
+    await fs.writeFile(path.join(proj, ".codex", "config.toml"), oldServer());
+    await fs.writeFile(path.join(proj, ".codex", "hooks.json"), JSON.stringify({ hooks: { Stop: [oldHook("Stop")] } }));
+    await fs.mkdir(s.home, { recursive: true });
+    await fs.writeFile(
+      path.join(s.home, "anywhere.json"),
+      JSON.stringify({ v: 1, codex: { path: await fs.realpath(hooksFile), command: codexHookCommand(), created: false, backup: null, hash: "" }, codexProjects: [{ dir: proj, createdConfig: true, createdHooks: true }, { dir: homeDir, createdConfig: false, createdHooks: false }] }),
+    );
+    expect((await installAnywhere(fakeApp, ["codex"])).lines).toEqual([]);
+    expect(await fs.readdir(path.join(proj, ".codex"))).toEqual([]);
+    const cfg = await fs.readFile(path.join(codex, "config.toml"), "utf8");
+    expect(cfg.match(/\[mcp_servers\.peerlink\]/g)).toHaveLength(1);
+    expect(cfg).not.toContain("--only");
+    expect(cfg).toContain('[projects."/b"]');
+    const now = JSON.parse(await fs.readFile(hooksFile, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
+    expect(now.hooks.UserPromptSubmit!.map((g) => g.hooks[0]!.command)).toEqual(["my-hook", codexHookCommand()]);
+    expect(now.hooks.Stop).toHaveLength(2);
+    expect(now.hooks.Stop![0]).toEqual(own);
+    expect(JSON.parse(await fs.readFile(path.join(s.home, "anywhere.json"), "utf8")).codexProjects).toBeUndefined();
+    expect(await removeAnywhere()).toEqual([]);
+    expect(await fs.readFile(path.join(codex, "config.toml"), "utf8")).toBe('model = "x"\n\n[projects."/b"]\ntrust_level = "trusted"\n');
+    expect(JSON.parse(await fs.readFile(hooksFile, "utf8"))).toEqual({ hooks: { UserPromptSubmit: [own], Stop: [own] } });
+  });
+
+  it("Codex: a session of the old version that is still open works with the new shim (an entry for the home folder is silent elsewhere)", async () => {
+    await sandbox("cx-open");
     await installAnywhere(fakeApp, ["codex"]);
-    expect(await activateCodexProject(homeDir)).toBe("on");
-    expect(await activateCodexProject(homeDir)).toBe("already");
-    expect(await fs.readFile(cfg, "utf8")).toContain(`args = ["--only", ${JSON.stringify(homeDir)}, "--serve"]`);
-    const { hookShimPath, codexProjectToml, writeCurrent } = await import("../src/install.ts");
+    const { hookShimPath, writeCurrent } = await import("../src/install.ts");
     await writeCurrent(fakeApp);
-    // Another folder: a helper with no tools that starts no Node.js, and silent hooks.
-    const other = await tmpDir("cx-other");
-    const off = (args: string[], input: string) => spawnSync(hookShimPath(), ["--only", homeDir, ...args], { cwd: other, input, encoding: "utf8" });
-    const r = off(["--serve"], `${[
-      { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "1" } } },
-      { jsonrpc: "2.0", method: "notifications/initialized" },
-      { jsonrpc: "2.0", id: 1, method: "tools/list" },
-      { jsonrpc: "2.0", id: "p", method: "ping" },
-    ].map((m) => JSON.stringify(m)).join("\n")}\n`);
-    const said = r.stdout.trim().split("\n").map((l) => JSON.parse(l));
-    expect(said.map((m) => m.id)).toEqual([0, 1, "p"]);
-    expect(said[0].result).toMatchObject({ protocolVersion: "2025-06-18", capabilities: { tools: {}, experimental: { "codex/tool-catalog-cache": { cacheable: false } } } });
-    expect(said[1].result).toEqual({ tools: [] });
-    expect([r.status, r.stderr]).toEqual([0, ""]);
+    const homeDir = await tmpDir("cx-open-home");
+    const off = (args: string[], input: string) => spawnSync(hookShimPath(), ["--only", homeDir, ...args], { cwd: os.tmpdir(), input, encoding: "utf8" });
+    const r = off(["--serve"], `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+    expect(JSON.parse(r.stdout).result).toEqual({ tools: [] });
     const hook = off(["signal.mjs", "UserPromptSubmit", "--codex"], "{}");
     expect([hook.status, hook.stdout, hook.stderr]).toEqual([0, "", ""]);
-    // What rc.1 wrote there (on in every project) becomes the entry for this folder only.
-    const text = await fs.readFile(cfg, "utf8");
-    await fs.writeFile(cfg, `model = "x"\n\n${codexProjectToml()}`);
-    await installAnywhere(fakeApp, ["codex"]);
-    expect(await fs.readFile(cfg, "utf8")).toBe(text);
-    // Uninstall: the user's own settings stay.
-    await removeAnywhere();
-    expect(await fs.readFile(cfg, "utf8")).toBe('model = "x"\n');
-    expect(existsSync(s.filter)).toBe(false);
   });
 
-  it("Codex: the first peerlink command in a project writes .codex/ there (between marker lines); a project that shares .codex through git is left alone; uninstall removes only peerlink's parts", async () => {
-    const s = await sandbox("cx-proj");
-    await installAnywhere(fakeApp, ["codex"]);
-    const proj = await tmpDir("cxp");
-    expect(spawnSync("git", ["init", "-q", proj]).status).toBe(0);
-    await fs.mkdir(path.join(proj, ".codex"), { recursive: true });
-    await fs.writeFile(path.join(proj, ".codex", "config.toml"), 'model = "mine"\n');
-    expect(await activateCodexProject(proj)).toBe("on");
-    const cfg = await fs.readFile(path.join(proj, ".codex", "config.toml"), "utf8");
-    expect(cfg.startsWith('model = "mine"\n\n# >>> peerlink')).toBe(true);
-    expect(cfg).toContain("[mcp_servers.peerlink]");
-    expect(cfg).toContain(`command = ${JSON.stringify(path.join(s.home, "bin", "peerlink-hook"))}`);
-    expect(cfg).toContain('args = ["--serve"]');
-    expect(cfg).toContain('[mcp_servers.peerlink.tools.command]\napproval_mode = "approve"');
-    const hooks = JSON.parse(await fs.readFile(path.join(proj, ".codex", "hooks.json"), "utf8"));
-    expect(Object.keys(hooks.hooks)).toEqual(["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SessionEnd"]);
-    for (const list of Object.values(hooks.hooks) as Array<Array<{ hooks: Array<{ command: string }> }>>) expect(list[0]!.hooks[0]!.command).toContain("peerlink-hook' ");
-    // Only the file that peerlink created is kept out of git (the project's own config.toml was there before).
-    expect(await fs.readFile(path.join(proj, ".git", "info", "exclude"), "utf8")).toContain(".codex/hooks.json");
-    expect(await fs.readFile(path.join(proj, ".git", "info", "exclude"), "utf8")).not.toContain(".codex/config.toml");
-    expect(await activateCodexProject(proj)).toBe("already");
-    // A project that shares its .codex settings through git: nothing written.
-    const shared = await tmpDir("cxs");
-    spawnSync("git", ["init", "-q", shared]);
-    await fs.mkdir(path.join(shared, ".codex"), { recursive: true });
-    await fs.writeFile(path.join(shared, ".codex", "config.toml"), "# team\n");
-    spawnSync("git", ["-C", shared, "add", ".codex/config.toml"]);
-    expect(await activateCodexProject(shared)).toBe("shared");
-    expect(await fs.readFile(path.join(shared, ".codex", "config.toml"), "utf8")).toBe("# team\n");
-    expect(existsSync(path.join(shared, ".codex", "hooks.json"))).toBe(false);
-    // Uninstall: the project's own line stays; the file peerlink created goes.
-    expect(await removeAnywhere()).toEqual([]);
-    expect(await fs.readFile(path.join(proj, ".codex", "config.toml"), "utf8")).toBe('model = "mine"\n');
-    expect(existsSync(path.join(proj, ".codex", "hooks.json"))).toBe(false);
-  });
-
-  it("Codex: files that git clean removed come back with the next command; a half-written project gets its hooks; setup refreshes peerlink's table; another CODEX_HOME leaves nothing in the old one", async () => {
+  it("Codex: a config.toml that peerlink must not change gets one line that says what to do; another CODEX_HOME leaves nothing in the old one", async () => {
     const s = await sandbox("cx-again");
+    const cfg = path.join(s.codex, "config.toml");
+    await fs.writeFile(cfg, "mcp_servers = { a = { command = \"x\" } }\n");
+    const r = await installAnywhere(fakeApp, ["codex"]);
+    expect(r.installed).toEqual(["codex"]);
+    expect(r.lines).toEqual([expect.stringMatching(/in one line.*You can send messages from Codex, but they cannot come in\./)]);
+    expect(await fs.readFile(cfg, "utf8")).toBe("mcp_servers = { a = { command = \"x\" } }\n");
+    await fs.writeFile(cfg, "a = 1\n");
     await installAnywhere(fakeApp, ["codex"]);
-    const proj = await tmpDir("cxa");
-    const cfg = path.join(proj, ".codex", "config.toml");
-    const hooks = path.join(proj, ".codex", "hooks.json");
-    expect(await activateCodexProject(proj)).toBe("on");
-    const fresh = await fs.readFile(cfg, "utf8");
-    expect(fresh).toContain('"PEERLINK_PASSPHRASE"');
-    await fs.rm(path.join(proj, ".codex"), { recursive: true });
-    expect(await activateCodexProject(proj)).toBe("on");
-    // peerlink's server without its guard hooks is never "already on".
-    await fs.rm(hooks);
-    expect(await activateCodexProject(proj)).toBe("on");
-    expect(await fs.readFile(hooks, "utf8")).toContain("guard.mjs");
-    expect(await fs.readFile(cfg, "utf8")).toBe(fresh);
-    expect(await activateCodexProject(proj)).toBe("already");
-    expect(JSON.parse(await fs.readFile(path.join(s.home, "anywhere.json"), "utf8")).codexProjects).toEqual([{ dir: proj, createdConfig: true, createdHooks: true }]);
-    // A table from an older version (other lines): setup writes the present one, and keeps the rest.
-    await fs.writeFile(cfg, `model = "x"\n\n${fresh.replace('"PEERLINK_PASSPHRASE", ', "")}\n[tail]\na = 1\n`);
-    await installAnywhere(fakeApp, ["codex"]);
-    expect(await fs.readFile(cfg, "utf8")).toBe(`model = "x"\n\n${fresh}\n[tail]\na = 1\n`);
-    // Hooks from an older version (a shorter time limit) next to the user's own: only peerlink's are replaced.
-    const own = { hooks: [{ type: "command", command: "my-hook" }] };
-    const oldHooks = JSON.parse((await fs.readFile(hooks, "utf8")).replace(/"timeout": 25/g, '"timeout": 10')) as { hooks: Record<string, unknown[]> };
-    oldHooks.hooks.UserPromptSubmit!.unshift(own);
-    await fs.writeFile(hooks, JSON.stringify(oldHooks));
-    await installAnywhere(fakeApp, ["codex"]);
-    const now = JSON.parse(await fs.readFile(hooks, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ timeout: number }> }>> };
-    expect(now.hooks.UserPromptSubmit).toEqual([own, expect.objectContaining({ hooks: [expect.objectContaining({ timeout: 25 })] })]);
-    // CODEX_HOME changes.
     const other = path.join(s.dir, "codex-home-2");
     process.env.CODEX_HOME = other;
     await installAnywhere(fakeApp, ["codex"]);
     expect(existsSync(s.hooks)).toBe(false);
+    expect(await fs.readFile(cfg, "utf8")).toBe("a = 1\n");
     expect(existsSync(path.join(s.codex, "skills", "add-invite-or-message-a-person-with-peerlink"))).toBe(false);
     expect(await fs.readFile(path.join(other, "hooks.json"), "utf8")).toContain("peerlink-filter");
-    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([true, true]);
+    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([true, true, true, false]);
     process.env.CODEX_HOME = s.codex;
-    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([true, false]);
+    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([true, false, false, false]);
     process.env.CODEX_HOME = other;
     expect(await removeAnywhere()).toEqual([]);
-  });
-
-  it("a project inside a repository and a linked worktree: peerlink's files stay out of git; team files in a subfolder are left alone", async () => {
-    await sandbox("subdir");
-    await installAnywhere(fakeApp, ["codex"]);
-    const repo = await tmpDir("repo");
-    const git = (...a: string[]) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
-    expect(spawnSync("git", ["init", "-q", repo]).status).toBe(0);
-    const sub = path.join(repo, "packages", "app");
-    const team = path.join(repo, "packages", "team");
-    await fs.mkdir(sub, { recursive: true });
-    await fs.mkdir(path.join(team, ".codex"), { recursive: true });
-    await fs.writeFile(path.join(team, ".codex", "config.toml"), "# team\n");
-    git("add", ".");
-    expect(git("commit", "-q", "-m", "x", "--no-verify").status).toBe(0);
-    expect(await activateCodexProject(team)).toBe("shared");
-    expect(await activateCodexProject(sub)).toBe("on");
-    expect(git("status", "--porcelain").stdout).toBe("");
-    const tree = path.join(await tmpDir("tree"), "wt");
-    expect(git("worktree", "add", "-q", tree).status).toBe(0);
-    expect(await activateCodexProject(tree)).toBe("on");
-    expect(spawnSync("git", ["-C", tree, "status", "--porcelain"], { encoding: "utf8" }).stdout).toBe("");
-    // No repository at all: it works, and nothing is written outside .codex.
-    const plain = await tmpDir("plain");
-    expect(await activateCodexProject(plain)).toBe("on");
-    expect(await fs.readdir(plain)).toEqual([".codex"]);
-    expect(await removeAnywhere()).toEqual([]);
+    expect(existsSync(path.join(other, "config.toml"))).toBe(false);
   });
 
   it("settings that peerlink must not write: shared with the team, not readable, or in a folder that git refuses", async () => {
@@ -580,17 +550,12 @@ exit 0
       expect(await activateClaudeProject(team)).toBe("shared");
       expect(await fs.readFile(file, "utf8")).toBe('{"model":"x"}');
 
-      const inline = await tmpDir("inline");
-      await fs.mkdir(path.join(inline, ".codex"));
-      await fs.writeFile(path.join(inline, ".codex", "config.toml"), "mcp_servers = { a = { command = \"x\" } }\n");
-      expect(await activateCodexProject(inline)).toBe("bad-settings");
-
       // Git gives no answer (missing, or "dubious ownership"): files that are there count as shared.
       const odd = await tmpDir("odd");
       await fs.mkdir(path.join(odd, ".git"));
-      await fs.mkdir(path.join(odd, ".codex"));
-      await fs.writeFile(path.join(odd, ".codex", "config.toml"), "model = \"x\"\n");
-      expect(await activateCodexProject(odd)).toBe("shared");
+      await fs.mkdir(path.join(odd, ".claude"));
+      await fs.writeFile(path.join(odd, ".claude", "settings.local.json"), "{}");
+      expect(await activateClaudeProject(odd)).toBe("shared");
 
       if (process.getuid?.() !== 0) {
         const locked = await tmpDir("locked");
@@ -679,7 +644,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     initIdentity(sara, relay.url, "Sara");
     for (const h of [ali, sara]) {
       await fs.mkdir(project(h), { recursive: true });
-      await fs.writeFile(path.join(h, "anywhere.json"), JSON.stringify({ v: 1, claude: true, claudeFull: true, codex: { path: "/nonexistent", command: "x", created: false, backup: null, hash: "" } }));
+      await fs.writeFile(path.join(h, "anywhere.json"), JSON.stringify({ v: 1, claude: true, claudeFull: true, codex: { path: "/nonexistent", command: "x", created: false, backup: null, hash: "" }, codexServer: { path: "/nonexistent", created: false } }));
     }
   }, 120_000);
 

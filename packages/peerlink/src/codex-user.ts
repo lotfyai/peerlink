@@ -1,6 +1,8 @@
 // Codex: peerlink's entries in the user's own settings ($CODEX_HOME/config.toml and hooks.json), for every session. What
 // runs there sleeps until the person types a peerlink command (codex-sleeper.ts). Codex itself writes config.toml often
 // (folders and hooks that the person trusts), so only peerlink's own tables are added and removed, by their names.
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { CODEX_TOOLS } from "./codex-sleeper.ts";
 import { codexBin, codexHome, hookShimPath, shimCommand } from "./install.ts";
 import { whichBin } from "./program.ts";
@@ -33,7 +35,9 @@ export function userServerToml(): string {
  * before and after waking, so a command never runs twice.
  */
 export function userHooks(): Record<string, Array<{ hooks: Array<{ type: "command"; command: string; timeout: number }> }>> {
-  const one = (words: string, timeout: number) => [{ hooks: [{ type: "command" as const, command: shimCommand(`--user ${words} --codex`), timeout }] }];
+  // The guard protects Codex's folder by its path, and Codex gives its hooks only some variables. (On Windows it gives this one.)
+  const env = process.platform === "win32" ? "" : `/usr/bin/env CODEX_HOME='${codexHome().replace(/'/g, "'\\''")}' `;
+  const one = (words: string, timeout: number) => [{ hooks: [{ type: "command" as const, command: `${env}${shimCommand(`--user ${words} --codex`)}`, timeout }] }];
   return {
     SessionStart: one("signal.mjs SessionStart", 10),
     PreToolUse: one("guard.mjs", 10),
@@ -88,4 +92,32 @@ export function withServer(text: string): string | "inline" | "own" {
   // One empty line between: withoutServer takes it away again.
   const head = rest === "" ? "" : rest.endsWith(eol) ? `${rest}${eol}` : `${rest}${eol}${eol}`;
   return head + userServerToml().replaceAll("\n", eol);
+}
+
+/**
+ * Did the person let Codex run peerlink's guard (its review screen)? Codex skips a hook that is not trusted, without a word,
+ * and then no message may come in. It writes a record for each trusted hook into config.toml:
+ * [hooks.state."<hooks.json>:pre_tool_use:<group>:<hook>"]. peerlink only reads it. (The commands are the same in every
+ * version, so a record means these commands.)
+ */
+export async function hooksTrusted(): Promise<boolean> {
+  try {
+    const file = path.join(codexHome(), "hooks.json");
+    const paths = [file, await fs.realpath(file)];
+    const list = (JSON.parse(await fs.readFile(file, "utf8")) as { hooks: Record<string, Array<{ hooks?: Array<{ command?: unknown }> }>> }).hooks;
+    const config = (await fs.readFile(path.join(codexHome(), "config.toml"), "utf8")).split(/\r?\n/);
+    return Object.entries(userHooks()).every(([event, [own]]) => {
+      const g = (list[event] ?? []).findIndex((x) => x.hooks?.some((h) => h.command === own!.hooks[0]!.command));
+      const key = `:${event.replace(/(?!^)[A-Z]/g, "_$&").toLowerCase()}:${g}:0`;
+      // (A basic string has \\\\ for a \\ of Windows, a literal one has not.)
+      const heads = paths.flatMap((p) => [JSON.stringify(p + key), `'${p + key}'`]).map((k) => `[hooks.state.${k}]`);
+      const at = config.findIndex((l) => heads.includes(l.trim()));
+      if (g < 0 || at < 0) return false;
+      const end = config.findIndex((l, i) => i > at && header(l) !== null);
+      const body = config.slice(at + 1, end < 0 ? undefined : end);
+      return body.some((l) => /^\s*trusted_hash\s*=/.test(l)) && !body.some((l) => /^\s*enabled\s*=\s*false/.test(l));
+    });
+  } catch {
+    return false;
+  }
 }

@@ -18,15 +18,12 @@ import {
   OPENCODE_COMMAND,
   appsDir,
   checkLauncherSlot,
-  codexHookTables,
-  codexProfile,
   currentEnvPath,
   hookShimPath,
   hookShimScript,
   installLauncher,
   isOwnLauncher,
   isOwnOpencodeCommand,
-  keepCodexState,
   launcherScript,
   liveAppDirs,
   opencodeRunConfig,
@@ -145,42 +142,7 @@ describe("numbers from the environment", () => {
   });
 });
 
-describe("Codex profile and the hook shim", () => {
-  it("the hook commands are the same for two app versions, and name neither the version nor Node.js", () => {
-    const a = codexProfile(path.join(home, "app", "0.2.6"));
-    const b = codexProfile(path.join(home, "app", "0.2.7"));
-    expect(a).not.toBe(b); // the MCP server lines point to the new copy
-    expect(codexHookTables(a)).toBe(codexHookTables(b));
-    const hooks = codexHookTables(a);
-    for (const ev of ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SessionEnd"]) expect(hooks).toContain(`[[hooks.${ev}]]`);
-    expect(hooks).toContain(hookShimPath());
-    expect(hooks).toContain("guard.mjs --codex");
-    expect(hooks).not.toContain(process.execPath);
-    expect(hooks).not.toContain("0.2.6");
-    expect(hooks).toContain(`CODEX_HOME='${process.env.CODEX_HOME}'`);
-    expect(a.startsWith(CODEX_PROFILE_HEADER)).toBe(true);
-  });
-
-  it("a new version keeps Codex's trust records; changed hooks drop only them; Codex's own tables and keys stay", () => {
-    const prof = path.join(process.env.CODEX_HOME!, "peerlink.config.toml");
-    const trust = `[hooks.state]\n\n[hooks.state."${prof}:pre_tool_use:0:0"]\ntrusted_hash = "sha256:${"a".repeat(64)}"\n`;
-    const codexOwn = `[projects."/work/app"]\ntrust_level = "trusted"\n`;
-    const old = `${codexProfile(path.join(home, "app", "0.2.6"))}\n${trust}\n${codexOwn}`.replace(/^(# peerlink[^\n]*\n)/, `$1model_reasoning_effort = "high"\n`);
-    const kept = keepCodexState(old, codexProfile(path.join(home, "app", "0.2.7")));
-    expect(kept).toContain(`[hooks.state."${prof}:pre_tool_use:0:0"]`);
-    expect(kept).toContain('[projects."/work/app"]');
-    expect(kept).toContain('model_reasoning_effort = "high"');
-    expect(kept).toContain(path.join(home, "app", "0.2.7", "dist", "cli.js"));
-    expect(kept).not.toContain(path.join(home, "app", "0.2.6", "dist", "cli.js"));
-    // peerlink's own tables appear once.
-    expect(kept.match(/\[mcp_servers\.peerlink\]/g)).toHaveLength(1);
-    expect(kept.match(/\[\[hooks\.PreToolUse\]\]/g)).toHaveLength(1);
-    // Other hooks (a hand edit, or an old peerlink with version paths): the trust records go, the rest stays.
-    const changed = keepCodexState(old.replace("guard.mjs --codex", "guard.mjs --codex --old"), codexProfile(path.join(home, "app", "0.2.7")));
-    expect(changed).not.toContain("hooks.state");
-    expect(changed).toContain('[projects."/work/app"]');
-  });
-
+describe("the hook shim", () => {
   it("the shim runs the hook script of the current copy with the current Node.js, and does nothing without current.env", async () => {
     const app = path.join(home, "app", "9.9.9");
     await fs.mkdir(path.join(app, "claude-plugin", "hooks"), { recursive: true });

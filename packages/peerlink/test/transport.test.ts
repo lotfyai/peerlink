@@ -8,7 +8,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HookBridge, socketPath } from "../src/bridge.ts";
-import { codexProjectHooks } from "../src/install.ts";
 import { request } from "../../../plugin/hooks/lib.mjs";
 
 const hooksDir = fileURLToPath(new URL("../../../plugin/hooks/", import.meta.url));
@@ -89,7 +88,9 @@ describe("hook and helper", () => {
 
   it("both agents give the prompt hook more time than peerlink takes", () => {
     const own = Number(/request\(helper, \{ \.\.\.req, [^}]*\}, (\d+)/.exec(readFileSync(path.join(hooksDir, "signal.mjs"), "utf8"))![1]);
-    expect(codexProjectHooks().UserPromptSubmit![0]!.hooks[0]!.timeout * 1000).toBeGreaterThan(own);
+    // (The timeout of the prompt filter in Codex's hooks.json; waking a helper takes up to 4 s of it.)
+    const s = Number(/const HOOK_TIMEOUT_S = (\d+)/.exec(readFileSync(new URL("../src/anywhere.ts", import.meta.url), "utf8"))![1]);
+    expect(s * 1000).toBeGreaterThan(own + 4000);
   });
 
   it.skipIf(process.platform === "win32")("the socket path limit counts bytes, not letters", () => {

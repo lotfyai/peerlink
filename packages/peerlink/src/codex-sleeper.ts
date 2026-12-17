@@ -312,7 +312,7 @@ function isLoop(pid: number): boolean {
  * process comes first; when one Codex process has several windows, the one in the same folder. true: it runs and its
  * hooks' mark is there. false: this session has no sleeping helper (it was open before peerlink came).
  */
-export async function wakeCodex(thread: string, cwd: string, waitMs = 8000): Promise<boolean> {
+export async function wakeCodex(thread: string, cwd: string, waitMs = 4000): Promise<boolean> {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(thread)) return false;
   if (awakeHelper(thread)) return true;
   const real = async (d: string): Promise<string> => {

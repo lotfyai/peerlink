@@ -183,6 +183,17 @@ export class SessionApp extends PeerApp {
 
   /** Codex: this session's thread id (from its hooks); a line queued there wakes the session. */
   codexThread: string | null = null;
+  /**
+   * Codex reads a server's instructions only when the session starts, and this helper slept then. So its first turn with the
+   * model gets them here, one time. (cli.ts sets them.)
+   */
+  rules: string | null = null;
+  private rulesOnce(): string | null {
+    const r = this.rules;
+    this.rules = null;
+    return r;
+  }
+
   /** Codex: runs a tool call that another window's sleeping helper passed on (codex-sleep.ts). */
   forwardedCall: ((call: unknown) => Promise<unknown>) | null = null;
   /** Codex itself named the conversation (in a tool call or the status bar), not a hook. */
@@ -1875,7 +1886,8 @@ export class SessionApp extends PeerApp {
           this.monitorNoticeShown = true;
           return { ...(turn as object), notice: `peerlink: ${problem}${unanswered ? `\n${unanswered}` : ""}` };
         }
-        return unanswered ? { ...(turn as object), notice: unanswered } : turn;
+        const context = this.rulesOnce();
+        return unanswered || context ? { ...(turn as object), ...(unanswered ? { notice: unanswered } : {}), ...(context ? { context } : {}) } : turn;
       }
       case "Turn":
         // Adapter plugins (OpenCode): a peer message was added, or the user typed a prompt.
