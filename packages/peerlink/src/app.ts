@@ -3202,6 +3202,8 @@ export class PeerApp {
    */
   notePrompt(said: string | undefined): string | null {
     this.lastSaid = said ?? "";
+    // A yes that the agent did not use ends here: "no", "wait" or another wish takes it back.
+    for (const q of this.questions.values()) if (q.yes) (q.yes = false), (q.passed = true);
     const open = [...this.questions].filter(([id]) => this.isOpen(id)).map(([, q]) => q).reverse();
     if (!open.length) return null;
     const rows = (q: Question) => open.filter((x) => x.group === q.group);

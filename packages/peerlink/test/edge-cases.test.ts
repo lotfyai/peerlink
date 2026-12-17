@@ -295,13 +295,20 @@ describe("accepting a link", () => {
     const other = link.replace("r=relay.test", "r=evil.example");
     const question = /^This link uses another peerlink server: evil\.example\.[\s\S]*type: peerlink accept https:\S+ yes$/;
     await expect(runCommand(a, `accept ${other}`, true)).rejects.toThrow(question);
-    await expect(runCommand(a, `accept ${other} yes`)).rejects.toThrow(question);
+    // The agent passes it on: the person is asked, and that yes is no yes to the other server.
+    const q = await runCommand(a, `accept ${other} yes`);
+    expect(q).toMatchObject({ status: "needs_confirmation", opens: true });
+    expect(String(q.say)).toMatch(/r=evil\.example\n/);
+    a.lastUserPromptAt = Date.now();
+    a.notePrompt("yes");
+    await expect(a.confirmSend(String(q.confirm_id))).rejects.toThrow(question);
     await expect(a.acceptInvite(other)).rejects.toThrow(question);
     expect(asked).toEqual([]);
     for (const inside of ["192.168.1.10", "10.0.0.5:8443", "169.254.169.254", "nas.local", "https://[fd00::1]"])
       await expect(runCommand(a, `accept ${link.replace("r=relay.test", `r=${encodeURIComponent(inside)}`)} yes`, true), inside).rejects.toThrow(/inside a private network/);
     expect(asked).toEqual([]);
-    expect((await runCommand(a, `accept ${other} yes`, true)).say).toContain("Connected with Omar.");
+    // A contact from another server has that server in the name.
+    expect((await runCommand(a, `accept ${other} yes`, true)).say).toContain("Connected with Omar@evil.example.");
     expect(new Set(asked)).toEqual(new Set(["https://evil.example"]));
   });
 

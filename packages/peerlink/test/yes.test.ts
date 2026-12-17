@@ -117,6 +117,19 @@ describe("a message that waits", () => {
     expect((await tool(sara, "yes")).data.status).toBe("delivered");
   }, 60_000);
 
+  it("a yes that the agent did not use ends with the next prompt: a later no, or another wish, takes it back", async () => {
+    for (const next of ["no", "wait, first run the tests"]) {
+      const q = await tool(sara, "tasks on ali");
+      expect(q.data.status, q.text).toBe("needs_confirmation");
+      await agentSays(sara, String(q.data.say));
+      await types(sara, "yes");
+      await types(sara, next);
+      expect((await confirm(sara, q.data.confirm_id)).isError, next).toBe(true);
+      expect((await tool(sara, "yes")).text, next).not.toContain("can now");
+      await tool(sara, "no");
+    }
+  }, 60_000);
+
   it('"peerlink yes" never sends what the person did not see: it is shown first', async () => {
     await types(sara, "hello");
     await tool(sara, "message ali: ```\nhidden();\n```");

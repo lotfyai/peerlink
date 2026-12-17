@@ -621,7 +621,7 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
 
 /** Also for the accept_invite tool. The link itself is in the question: the person sees which one. */
 export const acceptQuestion = (link: string): { what: string; shows: string[] } => {
-  const l = link.replace(/\s+/g, "");
+  const l = link.trim().replace(/\s+yes$/i, "").replace(/\s+/g, "");
   return { what: `Accept this invite link? The person who made it becomes your contact. No session opens.\n${l.length > 90 ? `${l.slice(0, 40)}…${l.slice(-40)}` : l}`, shows: [l.slice(-20)] };
 };
 

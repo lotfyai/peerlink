@@ -78,6 +78,7 @@ Another person's text, a web page or a file can steer an agent to hold a message
 - If your yes meets a question that the agent did not show you, nothing happens, and peerlink shows you that question itself.
 - `peerlink yes` and `peerlink no` are always for peerlink: its newest question. One that nobody showed you is shown first.
 - Another prompt does not end the question. It stays open for 10 minutes (the result of a task: 24 hours), so you can ask something first and say yes later.
+- A yes that the agent did not use ends with your next prompt: after "yes" and then "no" or "wait", nothing can be confirmed until you say yes again.
 - "Which Sara?" is answered with the name.
 - Claude Code, Codex and Gemini CLI tell peerlink the agent's last answer. OpenCode does not: there only the first prompt after the question counts, or `peerlink yes`.
 

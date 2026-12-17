@@ -96,8 +96,12 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
   it("Codex: before the user's first prompt there is no thread, so nothing is queued; the sender sees 'waiting for the session to open'", async () => {
     const fake = path.join(sara.home, "fake-codex.sh");
     await fs.writeFile(fake, `#!/bin/sh\necho "$@" >> '${fakeCodexLog}'\n`, { mode: 0o755 });
-    const codexSession = await session(sara, "codex-proj", { PEERLINK_AGENT: "codex", PEERLINK_CODEX_BIN: fake, PEERLINK_DELIVERY: "" });
-    await cmd(codexSession, "share with ali");
+    const env = { PEERLINK_AGENT: "codex", PEERLINK_CODEX_BIN: fake, PEERLINK_DELIVERY: "" };
+    // The yes for the share is typed in an earlier window of this project: the tested one has no prompt yet.
+    const earlier = await session(sara, "codex-proj", env);
+    await yes(earlier, "share with ali");
+    await earlier.close();
+    const codexSession = await session(sara, "codex-proj", env);
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/codex-proj-codex"));
     await aliApp.userSays();
     const r = await yes(aliApp, "message sara/codex-proj-codex: hello codex");
@@ -357,14 +361,14 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
   it("yes works only in a new prompt and answers the newest question; no cancels", async () => {
     const kim = await person("ikim", "Kim");
     const kimApp = await session(kim, "k");
-    await aliApp.userSays();
+    await aliApp.userSays("connect me with kim");
     const inv = await cmd(aliApp, "add kim");
     await yes(kimApp, `accept ${String(inv.data.link)}`);
     await barNotice(ali.home, "Kim accepted your invite");
     await aliApp.userSays();
     await shareBoth(aliApp, "kim", kimApp, "ali");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (x) => x.includes("kim/k"));
-    await aliApp.userSays();
+    await aliApp.userSays("say hello to kim");
     const q = await cmd(aliApp, "message kim: first hello");
     expect(q.data.status).toBe("needs_confirmation");
     expect(String(q.data.next)).toContain("call the command tool with: yes");
@@ -374,11 +378,11 @@ describe("plain yes and no answer peerlink's one open question (any agent)", () 
     await aliApp.peerTurn("Kim");
     expect((await cmd(aliApp, "yes")).text).toContain("works only in a turn the user started");
     // The user types no: cancelled, nothing sent.
-    await aliApp.userSays();
+    await aliApp.userSays("no");
     expect(String((await cmd(aliApp, "no")).data.say)).toContain("Nothing was sent");
     expect(String((await cmd(aliApp, "yes")).data.say)).toContain("no open question");
     // Ask again; the user types yes: sent.
-    await aliApp.userSays();
+    await aliApp.userSays("say hello to kim");
     await cmd(aliApp, "message kim: second hello");
     await aliApp.userSays();
     const sent = await cmd(aliApp, "yes");
@@ -462,7 +466,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     // A question that the model path asked: the user's typed yes answers it with no model.
     const asked = await cmd(aliApp, `message sara/payments: ${"more long text ".repeat(160)}`);
     expect(asked.data.status, asked.text).toBe("needs_confirmation");
-    await new Promise((r) => setTimeout(r, 5)); // a yes must come after the question, not in the same millisecond
+    await aliApp.signal({ event: "Stop", last: asked.data.say }); // the agent shows the question
     const yes = await run("yes");
     expect(yes.handled).toBe(true);
     expect(yes.say).toMatch(/^Sent\./);
