@@ -444,7 +444,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
         s.relays[identity.relay!] = { registered_at: Date.now() };
       });
     },
-    () => (created ? `Signed up as ${identity.displayName}. Your contacts see this name.` : `Your peerlink account is active (your name: ${identity.displayName}).`),
+    () => (created ? "Signed up with the peerlink server." : "Your peerlink account is active."),
   );
   // 4. The app copy (everything runs from it) and the hook shim.
   await updateRecord({ version: VERSION, app: appDir(VERSION), shim: hookShimPath() });
@@ -528,11 +528,11 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : (opts.agents[0] ?? "claude-code");
   const cmd = launcherOnPath(launcher) ? "peerlink" : launcher;
   const where = opts.agents.filter((a) => a === "claude-code" || a === "codex").map((a) => AGENT_NAMES[a]).join(" or ");
-  const add = `In any ${where} session, type: peerlink invite <name> to invite someone, or peerlink accept <link> if you got an invite link.`;
+  const add = `In any ${where} session, type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link.`;
   // OpenCode and Gemini CLI alone: started with the peerlink command, for now.
   const next: Next = where
     ? { command: first === "codex" ? "codex" : "claude", sentence: add }
-    : { command: `${cmd} ${AGENT_WORD[first]}`, sentence: "Then type: /peerlink invite <name> to invite someone, or /peerlink accept <link> if you got an invite link." };
+    : { command: `${cmd} ${AGENT_WORD[first]}`, sentence: "Then type: /peerlink invite to connect with a person, or /peerlink accept <link> if you got an invite link." };
   const line = where
     ? `Ready. ${add} The first time in a project, peerlink turns itself on there.`
     : `Ready. Start ${AGENT_NAMES[first]} with: ${next.command} (a plain ${AGENT_WORD[first]} session has no peerlink)`;

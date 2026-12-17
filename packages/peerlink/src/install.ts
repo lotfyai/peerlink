@@ -434,7 +434,7 @@ export const CODEX_TUI_TABLE = '[tui]\nstatus_line_provider = { server = "peerli
 
 /** Low-risk peerlink tools that sessions started with `peerlink` may use without a permission question. */
 export const SAFE_TOOLS = [
-  "command", "my_code", "list_contacts", "find_contact", "rename_contact", "list_sessions", "create_invite", "accept_invite", "send_message",
+  "command", "my_code", "list_contacts", "find_contact", "list_sessions", "create_invite", "accept_invite", "send_message",
   "reply", "confirm_send", "get_status", "message_status", "list_hooks", "list_requests", "read_held", "doctor", "check_github",
   // The task-watch subagent's only tool (it reads a sent task's state; a background subagent cannot ask).
   "wait_task",
@@ -676,7 +676,7 @@ export async function launcherHome(file: string): Promise<string | null> {
 const CLI_COMMANDS = [
   "setup", "doctor", "codex-check", "status", "invite", "level", "uninstall", "backup", "restore", "whoami", "stats", "version", "help", "--help", "-h", "init", "serve", "status-line",
   // The session words also work in the terminal (peerlink message sara: hi).
-  "add", "accept", "message", "tell", "send", "reply", "share", "unshare", "ask", "allow", "deny", "requests", "file", "get", "read", "files", "rename", "yes", "no",
+  "add", "accept", "message", "tell", "send", "reply", "share", "unshare", "ask", "allow", "deny", "requests", "file", "get", "read", "files", "rename", "username", "yes", "no",
 ];
 
 /** The agents that `peerlink <agent>` starts. */
@@ -771,7 +771,7 @@ export function launcherScript(app: string): string {
   };
   return `#!/bin/sh
 # ${LAUNCHER_MARKER}
-# peerlink: the peerlink command line (peerlink status, peerlink invite <name>, peerlink doctor, ...).
+# peerlink: the peerlink command line (peerlink status, peerlink invite, peerlink doctor, ...).
 # Claude Code and Codex start as usual: the first peerlink command in a project turns peerlink on there.
 #   peerlink opencode  OpenCode          peerlink gemini    Gemini CLI   (these two, for now)
 ${home}
@@ -785,7 +785,7 @@ tty_or_stop() {
   # Scripts may run the agent without a session screen: claude -p/--print, codex exec, gemini -p/--prompt, opencode run.
   for a in "$@"; do case "$a" in -p|--print|--prompt|exec|e|run) return 0 ;; esac; done
   if [ ! -t 0 ] || [ ! -t 1 ]; then
-    echo "peerlink starts a coding session, so it needs a terminal. In a session, ask in plain words (add <name>, message <name>: <text>). Terminal commands: peerlink help" >&2
+    echo "peerlink starts a coding session, so it needs a terminal. In a session, ask in plain words (invite, message <name>: <text>). Terminal commands: peerlink help" >&2
     exit 2
   fi
 }
@@ -877,7 +877,7 @@ export const opencodeConfigDir = (): string => path.join(process.env.XDG_CONFIG_
 /** peerlink 0.2.6 and older wrote a /peerlink command file here (every OpenCode session saw it). */
 export const opencodeCommandPath = (): string => path.join(opencodeConfigDir(), "commands", "peerlink.md");
 
-const OPENCODE_COMMAND_DESCRIPTION = "peerlink (typed form). You can also just write in plain words: add sara, message sara: hi, peerlink status";
+const OPENCODE_COMMAND_DESCRIPTION = "peerlink (typed form). You can also just write in plain words: invite, message sara: hi, peerlink status";
 const OPENCODE_COMMAND_TEMPLATE = `Call the peerlink command tool with args set to exactly: $ARGUMENTS
 Show its "say" text to the user exactly as it is. If it returns "ask", ask the user that question. If it returns "choose", show its question and options to the user, let the user pick one, then call the command tool again with args set to the "then" text of the chosen option. If it returns status "needs_confirmation", show its "say" text, and call confirm_send only after the user says yes.`;
 

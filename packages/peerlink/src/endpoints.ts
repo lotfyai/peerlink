@@ -188,6 +188,7 @@ async function forgetSessions(list: Endpoint[]): Promise<void> {
   const ids = new Set(list.map((e) => e.id));
   await updateState((s) => {
     s.control_out = [...(s.control_out ?? []), ...list.flatMap((e) => e.shares.map((code) => ({ code, op: "unshare" as const, endpoint: e.id, at: Date.now() })))].slice(-200);
+    s.shares_ended = [...(s.shares_ended ?? []), ...list.filter((e) => e.shares.length).map((e) => e.id)].slice(-200);
     if (s.links) s.links = s.links.filter((l) => !ids.has(l.from) && !ids.has(l.to));
     if (s.held) s.held = s.held.filter((h) => !h.session || !ids.has(h.session));
     if (s.shown) s.shown = s.shown.filter((h) => !h.session || !ids.has(h.session));

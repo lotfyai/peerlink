@@ -167,3 +167,22 @@ export async function confirm(question: string, defaultYes = false): Promise<boo
   rl.close();
   return a === "" ? defaultYes : /^(y|yes|نعم|اه|أيوه|ايوه)$/.test(a);
 }
+
+/** One line of text. Enter alone takes `fallback`. null: Ctrl+C, or the input ended. */
+export async function askLine(question: string, fallback = ""): Promise<string | null> {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise((resolve) => {
+    let answered = false;
+    rl.on("SIGINT", () => rl.close());
+    rl.on("close", () => {
+      if (answered) return;
+      process.stdout.write("\n");
+      resolve(null);
+    });
+    rl.question(`  ${question}${fallback ? ` ${dim(`(Enter: ${fallback})`)}` : ""} `, (a) => {
+      answered = true;
+      rl.close();
+      resolve(a.trim() || fallback);
+    });
+  });
+}

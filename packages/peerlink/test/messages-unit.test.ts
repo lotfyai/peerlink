@@ -153,7 +153,7 @@ describe("the relay does not answer, or refuses", () => {
     const say = (code: string, message: string) => sendProblem(new RelayCallError(0, code, message), { name: "Sara Ali" })?.say;
     expect(say("rate_limited", "max 300 messages per day to one code")).toContain("The limit ends at midnight UTC");
     expect(say("rate_limited", "max 30 messages per minute")).toContain("Wait a minute");
-    expect(say("rate_limited", "max 5 new contact requests per day")).toContain("peerlink invite sara");
+    expect(say("rate_limited", "max 5 new contact requests per day")).toContain("peerlink invite");
     expect(say("unknown_code", "this code is not registered")).toContain("not on the peerlink server any more");
     expect(say("unauthorized", "request time too far from relay time")).toContain("clock is wrong");
     expect(say("offline", "no internet")).toBe("peerlink is not connected, so nothing was sent to Sara Ali: no internet");
@@ -240,7 +240,7 @@ describe("replies and reading", () => {
     const id = ulid();
     await updateState((s) => void (s.sessions.main = { last_seq: 0, seen: {}, inbox: { [id]: entry(ids.Sara!.code) } }));
     await updateContacts((l) => void (l.find((c) => c.name === "Sara")!.blocked = true));
-    await expect(app.reply(id, "hi")).rejects.toThrow("Sara is blocked, so nothing was sent. To connect again, type: peerlink invite sara");
+    await expect(app.reply(id, "hi")).rejects.toThrow("Sara is blocked, so nothing was sent. To undo that, type: peerlink unblock sara");
     await expect(app.reply(ulid(), "hi")).rejects.toThrow(/in the last 7 days/);
   });
 

@@ -218,12 +218,12 @@ describe("peer tasks, Codex receiver (the main thread does the task)", () => {
     const bin = await fs.mkdtemp(path.join(os.tmpdir(), "pl-fake-codex-"));
     const log = path.join(bin, "log");
     await fs.writeFile(path.join(bin, "codex"), `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 });
-    const cx = await person("tc-cx", "Codex Sara", "codex", { PEERLINK_CODEX_BIN: path.join(bin, "codex"), PEERLINK_DELIVERY: "" });
+    const cx = await person("tc-cx", "Sara", "codex", { PEERLINK_CODEX_BIN: path.join(bin, "codex"), PEERLINK_DELIVERY: "" });
     await cx.p.signal({ event: "SessionStart", session_id: "thread-cx" });
     const inv = await cmd(ali.p, "invite sara");
     await cmd(cx.p, `accept ${String(inv.data.link)}`);
     await shareBoth(ali.p, "sara", cx.p, "ali");
-    await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /Codex Sara|sara\//i.test(s));
+    await until(() => cmd(ali.p, "status").then((r) => String(r.data.say)), (s) => /sara\//i.test(s));
     await cx.p.signal({ event: "UserPromptSubmit", user_typed: true });
     await cmd(cx.p, "tasks on ali");
     await cmd(cx.p, "allow ali to run: npm test");

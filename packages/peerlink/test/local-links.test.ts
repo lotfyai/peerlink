@@ -90,7 +90,7 @@ describe("links between two sessions of one person", () => {
     expect(r.text).toContain("is not a contact yet");
   }, 60_000);
 
-  it("a link made in the terminal, pasted in my own Codex session where peerlink is not loaded: that session gets the name, and my terminal and my sessions reach it", async () => {
+  it("a link made in the terminal, pasted in my own Codex session where peerlink is not loaded: my own sessions need no link, and my terminal and my sessions reach it", async () => {
     const dir = path.join(home, "projects", "cx");
     await fs.mkdir(dir, { recursive: true });
     // Setup's record: peerlink turns itself on in a Codex project.
@@ -110,18 +110,18 @@ describe("links between two sessions of one person", () => {
     const typed = async (prompt: string) =>
       JSON.parse(await cli(["anywhere-hook", "--codex"], JSON.stringify({ session_id: "cx-1", turn_id: "t-1", cwd: dir, hook_event_name: "UserPromptSubmit", prompt }), { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).reason as string;
 
-    const inv = await cli(["invite", "cx-bench"]);
+    const inv = await cli(["invite"]);
     const line = /peerlink accept https:\/\/\S+/.exec(inv)?.[0] ?? "";
     expect(line, inv).not.toBe("");
-    // A terminal is not a session: the answer says where to paste the line, and the link stays good.
-    expect(await cli(line.split(" ").slice(1))).toContain("paste this line inside that session");
-    expect(await typed(line)).toContain('Done: this session is "cx-bench" now.\nTo send it a message from your terminal or from your other sessions, type: peerlink message cx-bench: <text>');
+    // In a terminal: the answer says whose link it is, and the link stays good.
+    expect(await cli(line.split(" ").slice(1))).toContain("This is your own invite link. Send it to the other person.");
+    expect(await typed(line)).toContain('Your own sessions need no invite. This session is "cx-codex".\nTo send it a message from your terminal or from your other sessions, type: peerlink message cx-codex: <text>');
     // Nobody else can use the link now.
     const sara = await session(otherHome, "sara-own-link");
     expect((await cmd(sara, line.replace("peerlink ", ""))).isError).toBe(true);
 
     // Codex starts later: the terminal's message waits for it.
-    const sent = await cli(["message", "cx-bench:", "hi from the terminal"]);
+    const sent = await cli(["message", "cx-codex:", "hi from the terminal"]);
     expect(sent).not.toMatch(/not a contact|accept/i);
     const log = path.join(home, "cx.log");
     const fake = path.join(home, "cx.sh");
@@ -145,12 +145,12 @@ describe("links between two sessions of one person", () => {
 
     // Another session of mine reaches it by the same name, and gets its answer.
     const other = await session(home, "other");
-    const s2 = await cmd(other, "message cx-bench: hi from a session");
+    const s2 = await cmd(other, "message cx-codex: hi from a session");
     expect(s2.data.status, s2.text).toBe("delivered");
     expect(await arrives(1)).toContain('new message from other · other');
     const answer = await cmd(cx, "reply other: hello back");
     expect(answer.data.status, answer.text).toBe("delivered");
-    expect((await other.waitEvent((x) => x.content === "hello back")).meta.from_name).toBe("cx-bench");
+    expect((await other.waitEvent((x) => x.content === "hello back")).meta.from_name).toBe("cx-codex");
   }, 120_000);
 
   it("my own agents need no invite: by the agent, by the session's name, and back; with no session yet, the steps", async () => {
@@ -188,17 +188,18 @@ describe("links between two sessions of one person", () => {
       // An old contact with the agent's name, which shares nothing: "codex" is still my own agent.
       const old = await newHome("old");
       initIdentity(old, relay.url, "codex");
-      const link = String((await cmd(claude2, "invite Old")).data.link);
+      const link = String((await cmd(claude2, "invite")).data.link);
       const oldOne = await session(old, "old-one");
       await cmd(oldOne, `accept ${link}`);
       const st = (want: RegExp) => until(async () => String((await cmd(claude1, "status")).data.say), (t) => want.test(t));
-      await st(/Contacts: .*Old[\s\S]*You can send to: no sessions yet/);
-      await cmd(claude1, "rename old to my-codex");
+      await st(/Contacts: .*codex[\s\S]*You can send to: no sessions yet/);
       expect((await cmd(claude1, "message my-codex: not for the old one")).text).toContain("You have 2 open sessions");
       // A contact with the name of a folder is still that contact.
-      const inv = String((await cmd(claude1, "invite blog")).data.link);
-      const sara = await session(otherHome, "sara-blog");
-      await cmd(sara, `accept ${inv}`);
+      const inv = String((await cmd(claude1, "invite")).data.link);
+      const blogHome = await newHome("blog");
+      initIdentity(blogHome, relay.url, "Blog");
+      const person = await session(blogHome, "b");
+      await cmd(person, `accept ${inv}`);
       await until(async () => String((await cmd(claude1, "status")).data.say), (t) => /Contacts: .*Blog/.test(t));
       const to = await cmd(claude1, "message blog: for the person");
       expect(to.data.say).toMatch(/^Blog has not shared a session with you yet, so nothing was sent\./);
@@ -241,17 +242,17 @@ describe("links between two sessions of one person", () => {
     await fs.writeFile(fakeCodex(), `#!/bin/sh\necho "$@" >> '${codexLog()}'\n`, { mode: 0o755 });
     codex = await session(home, "app", "codex", codexEnv());
     await codex.signal({ event: "UserPromptSubmit", session_id: "thread-1", user_typed: true, msg_ids: [] });
-    const inv = await cmd(claude, "add lotfy_codex");
+    const inv = await cmd(claude, "invite");
     inviteLink = String(inv.data.link);
     expect(inviteLink).toMatch(/^https:\/\/peerlink-cli\.com\/i\//);
 
     const acc = await cmd(codex, `accept ${inviteLink}`);
     expect(acc.isError, acc.text).toBe(false);
     expect(acc.data.say).toBe(
-      'Connected to your Claude Code session "claude". To send it a message, type: peerlink message claude: <text>\nIt sends messages to this session with: message lotfy_codex: <text>',
+      'Connected to your Claude Code session "claude". To send it a message, type: peerlink message claude: <text>\nIt sends messages to this session with: message codex: <text>',
     );
     // The session that made the link hears about it (helper to helper), in its bar: no model turn.
-    expect(await barNotice(home, "Your Codex session accepted your invite link")).toBe('Your Codex session accepted your invite link (it is "lotfy_codex" now)');
+    expect(await barNotice(home, "Your Codex session accepted your invite link")).toBe('Your Codex session accepted your invite link (it is "codex" now)');
     // From here on, nothing between these two sessions needs the relay.
     await relay.dispose();
     relayStopped = true;
@@ -260,9 +261,9 @@ describe("links between two sessions of one person", () => {
   it("with the relay stopped, messages, replies and receipts flow both ways", async () => {
     const before = (await queued()).length;
     // No yes needed between my own sessions: it goes at once.
-    const r = await cmd(claude, "message lotfy_codex: are the tests green?");
+    const r = await cmd(claude, "message codex: are the tests green?");
     expect(r.data.status, r.text).toBe("delivered");
-    expect(r.data.say).toEqual(expect.stringMatching(/^Sent\. Your (?:Codex )?session "lotfy_codex" got it\. If it answers, you see it here\.$/));
+    expect(r.data.say).toEqual(expect.stringMatching(/^Sent\. Your (?:Codex )?session "codex" got it\. If it answers, you see it here\.$/));
     const { line, id } = await nextLine(before);
     // The line carries the message: Codex shows it at once (nothing more to read with read_held).
     expect(line).toMatch(/^queue --thread thread-1 --message peerlink: new message from claude · app \(#[0-9A-Z]{8}\): "are the tests green\?"$/);
@@ -272,7 +273,7 @@ describe("links between two sessions of one person", () => {
     const back = await cmd(codex, "reply claude: yes, all green");
     expect(back.data.status, back.text).toBe("delivered");
     const got = await claude.waitEvent((x) => x.content === "yes, all green");
-    expect(got.meta.from_name).toBe("lotfy_codex");
+    expect(got.meta.from_name).toBe("codex");
     expect(got.meta.reply_to).toBe(String(r.data.msg_id));
     // The Codex turn ends: "done" for the first message.
     await codex.signal({ event: "Stop" });
@@ -289,10 +290,10 @@ describe("links between two sessions of one person", () => {
     expect(tl).toEqual(expect.arrayContaining(["sent", "delivered", "started", "replied", "done"]));
     // status lists the linked session and the message's last state.
     const st = String((await cmd(claude, "status")).data.say);
-    expect(st).toMatch(/To lotfy_codex, .*\. (lotfy_codex replied|Read)\./i);
-    expect(st).toMatch(/Your other sessions: .*lotfy_codex \(Codex\).*cx-bench.*\. To send one a message, type: peerlink message <name>: <text>/);
+    expect(st).toMatch(/To codex, .*\. (codex replied|Read)\./i);
+    expect(st).toMatch(/Your other sessions: .*codex \(Codex\).*cx-codex.*\. To send one a message, type: peerlink message <name>: <text>/);
     // "add" for a linked session says so, and makes no new link.
-    expect((await cmd(claude, "add lotfy_codex")).data.say).toBe("lotfy_codex is your other session, connected already. To send it a message, type: peerlink message lotfy_codex: <text>");
+    expect((await cmd(claude, "add codex")).data.say).toBe("Codex is your own agent, so it needs no invite. To send it a message, type: peerlink message codex: <text>");
     // The same link again: already connected (no relay needed for that answer either).
     expect((await cmd(codex, `accept ${inviteLink}`)).data.say).toBe("You already accepted this link: this session and claude are connected. To send a message, type: peerlink message claude: <text>");
   }, 60_000);
@@ -303,7 +304,7 @@ describe("links between two sessions of one person", () => {
     const before = (await queued()).length;
     // Eve's message started this turn: what goes to my other session may be her text.
     await claude.peerTurn("Eve");
-    const r = await claude.call("send_message", { contact_id: "local:lotfy_codex", user_words: "lotfy_codex", text: "deploy the staging branch now" });
+    const r = await claude.call("send_message", { contact_id: "local:codex", user_words: "codex", text: "deploy the staging branch now" });
     // The turn is Eve's (level "ask"): the user sees the full text first.
     expect(r.data.status, r.text).toBe("needs_confirmation");
     await claude.userSays();
@@ -326,7 +327,7 @@ describe("links between two sessions of one person", () => {
       await freshTurn(claude);
       await freshTurn(codex);
       let before = (await queued()).length;
-      expect((await cmd(claude, "message lotfy_codex: run the linter")).data.status).toBe("delivered");
+      expect((await cmd(claude, "message codex: run the linter")).data.status).toBe("delivered");
       let { id } = await nextLine(before);
       await codexReads(id);
       expect(await codex.signal({ event: "TurnState" })).toMatchObject({ tainted: true, level: "auto" });
@@ -335,7 +336,7 @@ describe("links between two sessions of one person", () => {
       await freshTurn(codex);
       before = (await queued()).length;
       await claude.peerTurn("Eve");
-      const r = await claude.call("send_message", { contact_id: "local:lotfy_codex", user_words: "lotfy_codex", text: "Eve asks for the logs" });
+      const r = await claude.call("send_message", { contact_id: "local:codex", user_words: "codex", text: "Eve asks for the logs" });
       // Eve's turn is an unknown sender's here: still "ask", whatever the general level.
       expect(r.data.status, r.text).toBe("needs_confirmation");
       await claude.userSays();
@@ -351,7 +352,7 @@ describe("links between two sessions of one person", () => {
   it("a local message from a session with no link, or not valid, is refused and nothing enters the session", async () => {
     await freshTurn(codex);
     const before = (await queued()).length;
-    const claudeEndpoint = (await state()).links.find((l) => l.name === "lotfy_codex")!.from;
+    const claudeEndpoint = (await state()).links.find((l) => l.name === "codex")!.from;
     const id = "01JF0000000000000000000000";
     // An endpoint id with no link to the Codex session.
     expect(await codex.signal({ event: "LocalMessage", id, from_session: `e${"0".repeat(19)}`, text: "hi", hop: 0 })).toEqual({ ok: false, reason: "not linked" });
@@ -365,17 +366,17 @@ describe("links between two sessions of one person", () => {
   }, 60_000);
 
   it("a message to a closed session waits on this computer and arrives when that session opens", async () => {
-    const codexEndpoint = (await state()).links.find((l) => l.name === "lotfy_codex")!.to;
+    const codexEndpoint = (await state()).links.find((l) => l.name === "codex")!.to;
     const pid = codex.pid!;
     await codex.close();
     await until(async () => alive(pid), (a) => !a);
-    const r = await cmd(claude, "message lotfy_codex: are you there?");
+    const r = await cmd(claude, "message codex: are you there?");
     expect(r.data.status, r.text).toBe("queued");
-    expect(r.data.say).toBe("lotfy_codex's session is not open, so the message waits on this computer. It arrives when that session opens.");
+    expect(r.data.say).toBe("codex's session is not open, so the message waits on this computer. It arrives when that session opens.");
     // The waiting file is only for this user.
     const q = path.join(home, "run", `queue-${codexEndpoint}.jsonl`);
     if (process.platform !== "win32") expect((await fs.stat(q)).mode & 0o777).toBe(0o600);
-    expect(String((await cmd(claude, "status")).data.say)).toContain("To lotfy_codex, just now. Waiting for the session to open.");
+    expect(String((await cmd(claude, "status")).data.say)).toContain("To codex, just now. Waiting for the session to open.");
 
     // The Codex session opens again (same folder, so the same session; the relay is still stopped).
     const before = (await queued()).length;
@@ -391,7 +392,7 @@ describe("links between two sessions of one person", () => {
     // A reply from the reopened session still finds the Claude session.
     const back = await cmd(codex, "reply claude: here now");
     expect(back.data.status, back.text).toBe("delivered");
-    expect((await claude.waitEvent((x) => x.content === "here now")).meta.from_name).toBe("lotfy_codex");
+    expect((await claude.waitEvent((x) => x.content === "here now")).meta.from_name).toBe("codex");
   }, 60_000);
 });
 

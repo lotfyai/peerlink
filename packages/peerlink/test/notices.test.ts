@@ -42,7 +42,7 @@ async function run(file: string, args: string[], home: string, input: Record<str
 }
 
 async function connect(a: { p: Peer }, b: { p: Peer }, name: string): Promise<void> {
-  const inv = await a.p.call("create_invite", { name });
+  const inv = await a.p.call("create_invite", {});
   const acc = await b.p.call("accept_invite", { link: inv.data.link });
   expect(acc.isError, acc.text).toBe(false);
 }

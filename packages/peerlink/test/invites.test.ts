@@ -30,9 +30,9 @@ afterAll(async () => {
 describe("invite links", () => {
   it("connect me with Ahmed: one link, one paste, both sides saved by name and verified", async () => {
     const mo = await person("mo", "Mohamed", "shop");
-    const ahmed = await person("ahmed", "أحمد", "api");
-    const inv = await mo.p.call("create_invite", { name: "Ahmed" });
-    expect(inv.data.say).toBe("Send this link to Ahmed:");
+    const ahmed = await person("ahmed", "Ahmed", "api");
+    const inv = await mo.p.call("create_invite", {});
+    expect(inv.data.say).toBe("Send this link to the person:");
     // Short link: a static page on peerlink-cli.com; only the secret (and a relay that is not the
     // public one) after "#". No token in the path, so the website never sees anything of it.
     expect(inv.data.link).toMatch(new RegExp(`^https://peerlink-cli\\.com/i/#[A-Za-z0-9_-]{22},r=${encodeURIComponent(relay.url).replace(/[.]/g, "\\.")}$`));
@@ -45,7 +45,7 @@ describe("invite links", () => {
     expect(acc.data).toMatchObject({ connected: `Mohamed (${mo.code})` });
     expect(acc.text).not.toMatch(/\d{5} \d{5}/);
 
-    // The inviter learns it in the bar (no model turn), and saves the contact under the name it chose ("Ahmed").
+    // The inviter learns it in the bar (no model turn), and saves the contact under the name of the person ("Ahmed").
     expect(await barNotice(mo.home, "accepted your invite")).toBe("Ahmed accepted your invite");
     expect(mo.p.events.some((e) => e.meta.event === "invite_accepted")).toBe(false);
 
@@ -121,7 +121,7 @@ describe("invite links", () => {
   it("refuses to send when the relay keys for a pinned contact change, and says so", async () => {
     const a = await person("ka", "Kamal", "k1");
     const b = await person("kb", "Basma", "k2");
-    const inv = await a.p.call("create_invite", { name: "Basma" });
+    const inv = await a.p.call("create_invite", {});
     await b.p.call("accept_invite", { link: inv.data.link });
     await nextBarNotice(a.home, "accepted your invite");
     // Corrupt Kamal's pinned keys for Basma (as if the relay had swapped them earlier).
@@ -139,7 +139,7 @@ describe("invite links", () => {
     expect(s.text).toContain("Basma has new peerlink keys");
     expect(s.text).toContain("nothing was sent");
     // A new invite link re-verifies and clears the block.
-    const inv2 = await a.p.call("create_invite", { name: "Basma" });
+    const inv2 = await a.p.call("command", { args: "invite basma" });
     await b.p.call("accept_invite", { link: inv2.data.link });
     await nextBarNotice(a.home, "accepted your invite");
     expect((await a.p.send("Basma", "fixed")).data.status).toBe("delivered");

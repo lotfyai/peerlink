@@ -84,6 +84,11 @@ export class Peer {
     return { data, isError: Boolean(r.isError), text };
   }
 
+  /** A command in the turn that runs now (call() first plays the person's own prompt). */
+  callInTurn(args: string): Promise<{ data: any; isError: boolean; text: string }> {
+    return this.callRaw("command", { args });
+  }
+
   async waitEvent(pred: (e: Event) => boolean = () => true, timeoutMs = 8000): Promise<Event> {
     const end = Date.now() + timeoutMs;
     for (;;) {

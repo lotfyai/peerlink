@@ -103,7 +103,7 @@ describe("the setup screen in a terminal", () => {
     expect(r.code, r.out + r.err).toBe(0);
     expect(r.out).toContain("✓ peerlink is ready.");
     expect(r.out).toContain("Type this in Claude Code or Codex:");
-    for (const c of ["peerlink invite <name>", "peerlink accept <link>", "peerlink message codex: <text>"]) expect(r.out).toContain(c);
+    for (const c of ["peerlink invite  ", "peerlink accept <link>", "peerlink message codex: <text>"]) expect(r.out).toContain(c);
     // Nothing about how it works inside.
     expect(r.out).not.toMatch(/trust|OpenCode|Gemini|reload-plugins|peerlink code/);
     expect((await read(path.join(env.PEERLINK_HOME, "install.json"))).agents.sort()).toEqual(["claude-code", "codex"]);

@@ -57,7 +57,7 @@ const PLAIN_SESSION = "peerlink is not loaded in this session yet. Messages to i
 
 export const ANYWHERE_HELP = [
   "peerlink in this session (start with the word peerlink):",
-  "  peerlink invite sara            invite Sara (you get a link to send her)",
+  "  peerlink invite                 connect with a person (you get a link to send)",
   "  peerlink accept <link>          accept an invite link",
   "  peerlink message sara: <text>   send Sara a message",
   "  peerlink reply sara: <text>     answer Sara's last message",
@@ -95,15 +95,16 @@ const firstLine = (e: unknown): string => {
 
 // ------------------------------------------------------------------ the runner (peerlink anywhere-hook)
 
-export type AnywhereKind = "invite" | "accept" | "message" | "reply" | "task" | "status" | "help" | "load" | "hint";
+export type AnywhereKind = "invite" | "username" | "accept" | "message" | "reply" | "task" | "status" | "help" | "load" | "hint";
 
 /** Commands that need peerlink loaded in the session: the answer says how to load it. */
 const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|level|doctor|files?|get|read|webhooks?|send|stop +files)\b/i;
 /** A command word with a wrong form: the answer is the line to type. */
 const HINTS: Record<string, string> = {
-  invite: "Type the person's name: peerlink invite <name>",
-  add: "Type the person's name: peerlink invite <name>",
-  connect: "Type the person's name: peerlink invite <name>",
+  invite: "To make an invite link, type: peerlink invite",
+  add: "To make an invite link, type: peerlink invite",
+  connect: "To make an invite link, type: peerlink invite",
+  username: "Type one name: peerlink username <name>",
   accept: "Type the whole invite link: peerlink accept <link> (it starts with https://peerlink-cli.com/i/)",
   message: "Type a name, then a colon, then the text: peerlink message <name>: <text>",
   tell: "Type a name, then a colon, then the text: peerlink message <name>: <text>",
@@ -115,7 +116,7 @@ function hintFor(words: string): string | null {
   const first = /^[a-z]*/i.exec(words)![0].toLowerCase();
   const rest = words.slice(first.length).trim();
   if (/^(invite|add|connect)$/.test(first) && /[,،;@]|\sand\s/i.test(rest))
-    return "One invite link is for one person: type one name, with no comma and no email address: peerlink invite <name>";
+    return "One invite link is for one person. For each person, type: peerlink invite";
   if (/^(setup|uninstall|backup|restore|whoami|version|stats)$/.test(first)) return `"${first}" works only in a terminal. Run there: ${first === "setup" ? "npx -y peerlink-cli setup" : `peerlink ${first}`}`;
   if (/^(mute|off|stop|pause|leave)$/.test(first))
     return `To stop one person's messages to this session, type: peerlink unshare <name>. To stop them everywhere, type: peerlink block <name>. To remove peerlink from this computer, run in a terminal: peerlink uninstall`;
@@ -165,7 +166,8 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   const bare = w.toLowerCase().replace(/(?: +please)?[.!?]*$/, "");
   if (/^(status|help)$/.test(bare)) return { kind: bare as AnywhereKind, words: bare };
   if (/^(status|help)$/i.test(w)) return { kind: w.toLowerCase() as AnywhereKind, words: w.toLowerCase() };
-  if (new RegExp(`^(?:invite|add|connect) +${NAME}$`, "iu").test(one)) return { kind: "invite", words: one };
+  if (new RegExp(`^(?:invite|add|connect)(?: +${NAME})?$`, "iu").test(one)) return { kind: "invite", words: one };
+  if (/^username(?: +@?[\p{L}\p{N}._@-]{1,60}(?: +yes)?)?$/iu.test(one)) return { kind: "username", words: one };
   if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME})?$`, "iu").test(one)) return { kind: "accept", words: one };
   if (/^(?:message|tell) +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
   // "peerlink message" shows the list; "peerlink 2: hello" takes a row of it.
@@ -281,6 +283,8 @@ export async function runForm(app: SessionApp, runCommand: RunCommand, form: { k
   app.lastUserPromptAt = Date.now();
   // "peerlink add logging": the word peerlink makes it clear that this is an invite, not a coding task.
   let r = await runCommand(app, form.kind === "invite" ? form.words.replace(/^add\b/i, "invite") : form.words, true);
+  // A question about the person, not about a text: one more line to type, because this run ends with its answer.
+  if (r.status === "needs_confirmation" && typeof r.yes === "string") return `${String(r.change)}\nTo do it, type: peerlink ${r.yes}`;
   if (r.status === "needs_confirmation") {
     // The person typed the whole command with its text, so the command is the answer to the question.
     // (A yes must come after the question: wait 2 ms so the times differ.)

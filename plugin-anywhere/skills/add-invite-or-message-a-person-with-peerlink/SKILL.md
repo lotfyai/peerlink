@@ -8,7 +8,8 @@ If a peerlink command tool is loaded in this session, use that tool and ignore t
 
 peerlink is installed on this computer, but it is not loaded in this session, so you cannot do the request. The user types one line, and peerlink runs it. Answer with that exact line, with the user's names and text filled in:
 
-- Add, invite or connect with Ali: `peerlink invite ali`
+- Add, invite or connect with a person: `peerlink invite` (no name: the contact gets that person's own username)
+- Choose the user's own username: `peerlink username <name>`
 - Send Sara a message: `peerlink message sara: <the text>`
 - Answer Sara: `peerlink reply sara: <the text>`
 - Give Sara a task: `peerlink task sara: <the text>`
@@ -17,7 +18,7 @@ peerlink is installed on this computer, but it is not loaded in this session, so
 - See contacts and last messages: `peerlink status`
 - Share this session, rename it, or allow tasks: `peerlink share with ali`, `peerlink rename <name>`, `peerlink tasks on ali`. peerlink then says how to load it in this session.
 
-Example of a full answer: To invite Ali with peerlink, type: peerlink invite ali
+Example of a full answer: To connect with Ali, type: peerlink invite
 
 Rules:
 - Do not run peerlink yourself (no shell command, no script). It works only when the user types the line.

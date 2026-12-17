@@ -191,6 +191,12 @@ describe("peerlink ... and Enter", () => {
     await slash("peerlink-to-sara-web", "hello");
     await slash("peerlink-status");
     expect(ran.map((x) => x[1])).toEqual(["peerlink message sara/web: hello", "peerlink status"]);
+    // An invite and the own username take no name from a list: they run at once.
+    for (const name of ["invite", "username"]) {
+      ran = [];
+      await slash(`peerlink-${name}`);
+      expect(ran[0]?.[1], name).toBe(`peerlink ${name}`);
+    }
   });
 
   it("becomes Claude Code's own command; a sentence, a task, a paste and other text stay as typed", async () => {

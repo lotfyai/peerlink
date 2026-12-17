@@ -49,21 +49,18 @@ afterAll(async () => {
 });
 
 describe("unique contact names", () => {
-  it("two contacts never share a name; a clash asks for another name", async () => {
-    const clash = await me.p.call("create_invite", { name: "sara" });
-    expect(clash.data.note).toContain(`You already have a contact named "sara" (${sara.code})`);
+  it("two contacts never share a name; a clash gets a number", async () => {
     const save = await me.p.call("save_contact", { name: "SARA", code: sarah.code });
     expect(save.isError).toBe(true);
-    const ren = await me.p.call("rename_contact", { contact_id: sarah.code, name: "Sara" });
-    expect(ren.isError).toBe(true);
-    // An invite accepted from someone who calls themselves "Sara" gets a temporary name with the code,
-    // and the agent is told to ask the user for a different name.
+    // An invite accepted from another "Sara": the next free name, and the answer says it.
     const other = await person("sara2", "Sara", "s2");
     const inv = await other.p.call("create_invite", {});
     const acc = await me.p.call("accept_invite", { link: inv.data.link });
-    expect(acc.data.connected).toBe(`Sara (${other.code})`);
-    expect(acc.data.ask_user).toContain("Ask the user for a different name");
-    expect((await me.p.call("rename_contact", { contact_id: other.code, name: "Layla" })).data.renamed).toBe(`Layla (${other.code})`);
+    expect(acc.data.connected).toBe(`Sara-2 (${other.code})`);
+    expect(acc.data.say).toContain("(You have another contact named Sara, so this one is Sara-2 here.)");
+    expect(await nextBarNotice(other.p.home)).toBe("Me accepted your invite");
+    await me.p.userSays();
+    expect((await me.p.call("command", { args: "remove sara-2" })).text).toContain("not a contact any more");
   });
 });
 
@@ -105,7 +102,7 @@ describe("no guessing", () => {
     expect(sarah.p.events.filter((e) => e.content.includes("typed to"))).toHaveLength(0);
     // A name that only looks like one: nothing is sent, and the sentence names the contacts.
     expect((await typed("message sarra: hi")).say).toMatch(/Nothing was done/);
-    expect((await typed("message zainab: hi")).say).toMatch(/Zainab is not a contact yet.*peerlink invite zainab/);
+    expect((await typed("message zainab: hi")).say).toMatch(/Zainab is not a contact yet.*peerlink invite/);
   });
 
   it("send_message takes a contact ID, never free text; words that match no contact exactly send nothing", async () => {

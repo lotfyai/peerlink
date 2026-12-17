@@ -5,15 +5,17 @@ import path from "node:path";
 import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
-import { wrap, bold, cmd, confirm, dim, green, header, interactive, line, red, step, stepTitle } from "./ui.ts";
+import { askLine, wrap, bold, cmd, confirm, dim, green, header, interactive, line, red, step, stepTitle } from "./ui.ts";
 import { withNumbers } from "./pick.ts";
 import { LEVELS, updateApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import { peerName } from "./app.ts";
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
-import { agentNamed } from "./app.ts";
 import { SessionApp } from "./session-app.ts";
 import { runCommand } from "./command.ts";
-import { loadIdentity } from "./identity.ts";
+import { loadIdentity, loginName } from "./identity.ts";
+import { loadState } from "./store.ts";
+import { claimUsername, fetchUsername, usernameProblem, type Username } from "./usernames.ts";
+import { usernameLike } from "@peerlink/protocol";
 
 const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "opencode", "gemini"];
 
@@ -25,6 +27,7 @@ function flag(args: string[], name: string): string | undefined {
 const OPTION_EXAMPLE: Record<string, string> = {
   "--agent": "--agent codex",
   "--relay": "--relay https://<server>",
+  "--username": "--username sara",
   "--name": "--name Sara",
   "--level": "--level ask",
 };
@@ -75,12 +78,19 @@ function agentsFlag(args: string[]): SetupAgent[] | null | false {
 }
 
 export async function runSetup(typed: string[]): Promise<void> {
-  const args = options("setup", typed, ["--agent", "--relay", "--name", "--level"], ["--no-anywhere", "--yes", "-y"]);
+  const args = options("setup", typed, ["--agent", "--relay", "--username", "--name", "--level"], ["--no-anywhere", "--yes", "-y"]);
   if (!args) return;
   const tty = interactive();
   const name = flag(args, "name") === undefined ? undefined : peerName(flag(args, "name"), "");
   if (name === "") {
     process.stdout.write("--name needs letters or digits, and it cannot start with \"peerlink\", for example: --name Sara. Nothing was changed.\n");
+    process.exitCode = 1;
+    return;
+  }
+  const wantedName = flag(args, "username");
+  const wrong = wantedName === undefined ? null : usernameProblem(wantedName);
+  if (wrong) {
+    process.stdout.write(`${wrong.problem}${wrong.like ? ` Use: --username ${wrong.like}.` : ""} Nothing was changed.\n`);
     process.exitCode = 1;
     return;
   }
@@ -145,8 +155,10 @@ export async function runSetup(typed: string[]): Promise<void> {
   process.off("SIGINT", stopped);
   // An agent that is too old was left out while the other one works: say it.
   const warnings = [...(found?.old ?? []).map((o) => `${o}. Then run setup again.`), ...(r.warnings ?? [])];
-  // Nobody chose the name that contacts see.
-  const notes = [...(r.notes ?? []), ...(r.nameIsLogin ? [`Your contacts see the name "${r.name}". To change it, run: npx -y peerlink-cli setup --name <name>`] : [])];
+  if (r.ok && tty) compact?.clear();
+  const username = r.ok ? await chooseUsername(wantedName, tty) : { lines: [] };
+  // A server with no usernames, and nobody chose the name that contacts see.
+  const notes = [...(r.notes ?? []), ...username.lines, ...(r.nameIsLogin && username.name === undefined && !username.lines.length ? [`Your contacts see the name "${r.name}". To change it, run: npx -y peerlink-cli setup --name <name>`] : [])];
   // peerlink commands in every Claude Code and Codex session: added in setup's main step (no question).
   const filterOn = r.anywhere?.installed ?? [];
   if (!r.ok) {
@@ -168,7 +180,7 @@ export async function runSetup(typed: string[]): Promise<void> {
     // Without the prompt filter, peerlink cannot turn itself on in a project: say what works instead.
     const inSessions = r.line.startsWith("Ready. In any ") && !filterOn.length;
     const again = args.includes("--no-anywhere") ? "run setup again without --no-anywhere" : "run setup again";
-    const text = !inSessions ? r.line : process.platform === "win32" ? `Ready. ${WINDOWS}` : `Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, ${again}.`;
+    const text = !inSessions ? r.line : process.platform === "win32" ? `Ready. ${WINDOWS}` : `Ready. peerlink works in the terminal: peerlink invite, peerlink accept <link>. To use it in your coding sessions too, ${again}.`;
     const extra = r.anywhere?.lines ?? [];
     process.stdout.write(`${text}\n${extra.length ? `${extra.join(" ")}\n` : ""}`);
     for (const w of [...warnings, ...notes]) process.stdout.write(`${w}\n`);
@@ -179,8 +191,9 @@ export async function runSetup(typed: string[]): Promise<void> {
   // type next. (Everything else is in "peerlink status", "peerlink whoami" and the README.)
   const all = r.agents ?? agents;
   const start = r.start ?? "peerlink";
-  if (compact) compact.done("peerlink is ready.");
-  else stepTitle(3, 3, "peerlink is ready.");
+  const ready = `peerlink is ready.${username.name ? ` You are ${username.name}.` : ""}`;
+  if (compact) line(`${green("✓")} ${ready}`);
+  else stepTitle(3, 3, ready);
   for (const x of [...warnings, ...(r.anywhere?.lines ?? [])]) wrap(x, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
   line();
   const main = all.filter((a) => a === "claude-code" || a === "codex");
@@ -192,7 +205,7 @@ export async function runSetup(typed: string[]): Promise<void> {
   if (main.length && filterOn.length) {
     line(`Type this in ${main.map((a) => AGENT_NAMES[a]).join(" or ")}:`);
     next([
-      ["peerlink invite <name>", "connect with a person"],
+      ["peerlink invite", "connect with a person"],
       ["peerlink accept <link>", "use an invite link"],
       ...(main.length === 2 ? ([["peerlink message codex: <text>", "from Claude Code to your own Codex"]] as Array<[string, string]>) : []),
     ]);
@@ -202,7 +215,7 @@ export async function runSetup(typed: string[]): Promise<void> {
     // Without the prompt filter, peerlink cannot turn itself on in a project.
     line("In the terminal, type:");
     next([
-      [`${start} invite <name>`, "connect with a person"],
+      [`${start} invite`, "connect with a person"],
       [`${start} accept <link>`, "use an invite link"],
     ]);
     for (const l of wrap(process.platform === "win32" ? WINDOWS : "peerlink does not catch commands in your coding sessions, so it cannot turn itself on in your projects. To change it, run setup again.")) line(dim(l));
@@ -224,7 +237,46 @@ export async function runSetup(typed: string[]): Promise<void> {
   for (const n of notes) for (const l of wrap(n)) line(dim(l));
 }
 
-const WINDOWS = "On Windows, peerlink works only in the terminal for now: peerlink invite <name>, peerlink accept <link>, peerlink message <name>: <text>. To use it in your coding sessions, run your agent and peerlink in WSL.";
+/**
+ * The username, the last step of setup: the one from --username, or one question in a terminal. Nothing for a
+ * person who has one, and on a server with no usernames.
+ */
+async function chooseUsername(wanted: string | undefined, tty: boolean): Promise<{ name?: Username; lines: string[] }> {
+  const id = await loadIdentity();
+  if (!id?.relay) return { lines: [] };
+  const now = await fetchUsername(id).catch(() => null);
+  const later = { name: null, lines: ["You have no username yet. Before your first invite, type: peerlink username <name>"] };
+  if (!now) return { lines: wanted === undefined ? [] : ["The peerlink server did not answer, so the username was not chosen. Type: peerlink username <name>"] };
+  if (now.name === undefined) return { lines: [] };
+  if (wanted !== undefined && now.name !== wanted.toLowerCase().replace(/^@/, "")) {
+    if (now.name && !now.free) return { name: now.name, lines: [`You are ${now.name}, so --username changed nothing. To change your username, run: peerlink username ${wanted}`] };
+    const r = await claimUsername(id, wanted);
+    if ("name" in r) return { name: r.name, lines: [] };
+    process.exitCode = 1;
+    return { name: now.name, lines: [`${r.problem} To choose your username, run: peerlink username <name>`] };
+  }
+  if (now.name) return { name: now.name, lines: [] };
+  if (!tty) return later;
+  line("Choose your username. People see it when you invite them.");
+  line("It is yours for ever, and nobody else can get it.");
+  let suggestion = usernameLike(loginName()) ?? "";
+  for (let i = 0; i < 5; i++) {
+    const typed = await askLine("Username:", suggestion);
+    if (!typed) return later;
+    const r = await claimUsername(id, typed);
+    if ("name" in r) {
+      line();
+      return { name: r.name, lines: [] };
+    }
+    for (const l of wrap(r.problem)) line(l);
+    if (!r.again) return later;
+    // The nearest correct form is taken with Enter, never in silence.
+    suggestion = r.like ?? "";
+  }
+  return later;
+}
+
+const WINDOWS = "On Windows, peerlink works only in the terminal for now: peerlink invite, peerlink accept <link>, peerlink message <name>: <text>. To use it in your coding sessions, run your agent and peerlink in WSL.";
 
 export async function runDoctor(typed: string[]): Promise<void> {
   const args = options("doctor", typed, ["--agent"], []);
@@ -284,11 +336,12 @@ export async function runUninstall(typed: string[]): Promise<void> {
     }
     header();
     line();
+    const username = (await loadState().catch(() => null))?.username;
     for (const l of wrap(
       `This removes peerlink from this computer: your keys, contacts and messages, the files you received (in ${path.join(peerlinkHome(), "inbox")}: copy the ones you want to keep first), the peerlink command, and peerlink in your coding agents. ${
         args.includes("--local")
           ? "Your peerlink account stays on the server (--local): peerlink does not contact the server."
-          : "Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working."
+          : `Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.${username ? ` Nobody can use the name ${username} again, also not you.` : ""}`
       }`,
     ))
       line(l);
@@ -324,7 +377,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
 }
 
 // [commands anywhere] Exported: anywhere.ts runs the commands typed in plain sessions with it.
-/** A one-shot connection from the terminal (no coding agent): `peerlink invite <name>`, `peerlink status`. */
+/** A one-shot connection from the terminal (no coding agent): `peerlink invite`, `peerlink status`. */
 export async function terminalApp(opts: { offlineOk?: boolean } = {}): Promise<SessionApp> {
   await sodiumReady();
   if (!(await loadIdentity())) throw new Error("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup");
@@ -341,13 +394,8 @@ export async function terminalApp(opts: { offlineOk?: boolean } = {}): Promise<S
   return app;
 }
 
-/** `peerlink invite <name>` (always a new invite link) and `peerlink status`. */
+/** `peerlink invite` (always a new invite link) and `peerlink status`. */
 export async function runTerminalCommand(kind: "invite" | "status" | "do", name?: string): Promise<void> {
-  if (kind === "invite" && !name) {
-    process.stdout.write("Type the person's name: peerlink invite <name>\n");
-    process.exitCode = 2;
-    return;
-  }
   const s = step("Connecting to the peerlink server…", { logo: true });
   const app = await terminalApp({ offlineOk: kind === "status" }).finally(() => s.clear());
   try {
@@ -367,19 +415,11 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
       text = (await withNumbers(app, r, typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r))).say;
     } else if (kind === "status") text = String((await runCommand(app, "status")).say);
     else {
-      // "ali" is shown as "Ali" (as in a session); another form stays as typed.
-      const shown = /^\p{L}+( \p{L}+)*$/u.test(name!) ? name!.charAt(0).toUpperCase() + name!.slice(1) : name!;
-      const inv = agentNamed(name!) ? null : await app.createInvite(shown);
-      // The whole accept command on its own line (highlighted), so the other person pastes it as it is.
-      text = !inv ? String((await runCommand(app, `invite ${name!}`, true)).say) : [
-        `Send this line to ${shown} (it works once, for 24 hours):`,
-        "",
-        `    ${cmd(`peerlink accept ${String(inv.link)}`)}`,
-        "",
-        `  ${dim("New to peerlink? First run: npx -y peerlink-cli setup")}`,
-        `  ${dim(`To get their messages, type in a session: peerlink share with ${name!.toLowerCase()}`)}`,
-        ...(inv.note ? [`  ${dim(`You already have a contact named ${shown}. If another person accepts, peerlink adds a code to the new name.`)}`] : []),
-      ].join("\n");
+      // The link is shown, not copied (the clipboard keeps a history). Its line is highlighted.
+      process.env.PEERLINK_NO_CLIPBOARD = "1";
+      const r = await runCommand(app, `invite ${name ?? ""}`, true);
+      text = String(r.say);
+      if (typeof r.line === "string") text = text.replace(r.line, `\n    ${cmd(r.line)}\n`);
     }
     process.stdout.write(`${clearLines(text)}\n`);
   } finally {

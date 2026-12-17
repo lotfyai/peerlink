@@ -28,7 +28,7 @@ import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } 
 import { codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
 import { typedName } from "./names.ts";
-import { REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
+import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { endWindow, endpointById, isEndpointId } from "./endpoints.ts";
 import { thisWindow } from "./window.ts";
 
@@ -267,7 +267,7 @@ export class SessionApp extends PeerApp {
 
   /** Tasks are on for this contact, and the contact is not blocked. Read each time: another session can change it. */
   private static tasksAllowed(code: string): boolean {
-    return tasksOn(code, readApproval(peerlinkHome())) && !readContactList(peerlinkHome()).some((c) => c.code === code && c.blocked === true);
+    return tasksOn(code, readApproval(peerlinkHome())) && !readContactList(peerlinkHome()).some((c) => isPerson(c, code) && c.blocked === true);
   }
 
   /**
@@ -514,7 +514,7 @@ export class SessionApp extends PeerApp {
     const linked: string[] = [];
     for (const l of await this.localLinks()) if (!(await this.isTerminalEndpoint(l.to))) linked.push(l.name);
     return {
-      shared_with: (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked).map((code) => contacts.find((c) => c.code === code)?.name ?? code),
+      shared_with: (ep?.shares ?? []).filter((code) => !contacts.find((c) => isPerson(c, code))?.blocked).map((code) => contacts.find((c) => isPerson(c, code))?.name ?? code),
       linked_with: linked,
     };
   }
@@ -1365,7 +1365,7 @@ export class SessionApp extends PeerApp {
    * them). Only forms that cannot mean anything else: accept <peerlink link>, message <saved contact>:
    * <text>, task <saved contact>: <text>, share with / unshare <saved contact>, tasks, tasks on/off
    * <saved contact>, allow/disallow <saved contact> to run: <command>, peerlink status, peerlink help,
-   * and yes/no to a question the user saw. "add <name>" asks first ("add stripe" may be a coding task); "invite <name>" runs.
+   * and yes/no to a question the user saw. "add <name>" asks first ("add stripe" may be a coding task); "invite" runs.
    * Checks first, then runs: { handled: false } means nothing was done.
    */
   async runFromHook(raw: string, opts: { prefixed?: boolean } = {}): Promise<{ handled: boolean; say?: string; watch?: string }> {
@@ -1418,7 +1418,7 @@ export class SessionApp extends PeerApp {
       if (q.id.startsWith("add:")) {
         this.hookQuestion = null;
         if (/^no$/i.test(a)) return { handled: true, say: "No invite was made." };
-        args = `invite ${q.id.slice("add:".length)}`;
+        args = "invite";
       } else args = a.toLowerCase();
     } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?$/i.test(a)) args = a;
     else if ((m = /^reply(?:\s+([^:]{1,40}?))?\s*:\s*\S/is.exec(a)) && (await this.replyTarget(m[1] ?? "", true))) args = a;
@@ -1431,7 +1431,8 @@ export class SessionApp extends PeerApp {
     // A row of the list that peerlink showed here, and the commands that show one.
     else if (opts.prefixed && (NUMBER.test(a) || /^(?:message|tell|task)$/i.test(a))) args = a;
     else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone, type: peerlink message <name>: <text>" };
-    // "invite sara" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
+    // "invite" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
+    else if (opts.prefixed && /^(?:invite|username(?:\s+\S{1,60}(?:\s+yes)?)?)$/i.test(a)) args = a;
     else if ((m = /^(add|invite)\s+([\p{L}\p{N}][\p{L}\p{N}_.-]{0,39})$/iu.exec(a)) && (m[1]!.toLowerCase() === "invite" || addLooksLikeName(m[2]!))) {
       const word = m[2]!;
       if (m[1]!.toLowerCase() === "add" && !(await contact(word)) && !agentNamed(word) && !(await this.localLink(word).catch(() => null))) {
@@ -1443,8 +1444,7 @@ export class SessionApp extends PeerApp {
           return { handled: false };
         }
         this.hookQuestion = { id: key, at: Date.now() };
-        const shown = word.charAt(0).toUpperCase() + word.slice(1);
-        return { handled: true, say: `Invite ${shown}? Type yes to make an invite link for ${shown}, or no.\nIf you meant a coding task, press Enter again.` };
+        return { handled: true, say: "Make an invite link to connect with a person? Type yes or no.\nIf you meant a coding task, press Enter again." };
       }
       args = a;
     }
@@ -1816,7 +1816,7 @@ export class SessionApp extends PeerApp {
     }
     // "Sara accepted your invite": for the person only. It never starts a model turn (owner's rule):
     // the bar shows it; an agent with no bar gets it at its next hook, as a line for the user.
-    if (env.kind === "system" && (out.meta.event === "linked" || (out.meta.event === "invite_accepted" && / accepted your invite/.test(out.content))) && !/already have a contact/.test(out.content)) {
+    if (env.kind === "system" && (out.meta.event === "linked" || (out.meta.event === "invite_accepted" && / accepted your invite/.test(out.content)))) {
       await this.noticeFor(out.meta.for_session ?? null, barNotice(out.content));
       return;
     }
@@ -2189,7 +2189,7 @@ export class SessionApp extends PeerApp {
   async getStatus(query: string, session?: string): Promise<Record<string, unknown>> {
     const t = await this.resolveTarget(query);
     // A session by its name ("payments"), or every session this contact shared with me: the server knows only ids.
-    const known = ((await loadState()).reachable ?? []).filter((x) => x.code === t.code);
+    const known = ((await loadState()).reachable ?? []).filter((x) => isPerson(x, t.code));
     const named = session ? known.filter((x) => x.endpoint === session || x.name.toLowerCase() === session.toLowerCase()) : known.slice(0, 10);
     const ask = async (id?: string) => {
       const r = (await this.relayOp(t.relay, "get_status", { code: t.code, ...(id ? { session: id } : {}) })) as {
@@ -2236,7 +2236,7 @@ export class SessionApp extends PeerApp {
     } else if (a.contact) {
       const contacts = await loadContacts();
       const addr = parseAddress(a.contact);
-      const m = addr ? { exact: contacts.filter((c) => c.code === addr.code), close: [] } : nameMatches(contacts, a.contact);
+      const m = addr ? { exact: contacts.filter((c) => isPerson(c, addr.code)), close: [] } : nameMatches(contacts, a.contact);
       if (m.exact.length !== 1) {
         throw new UserError(`"${a.contact}" does not name exactly one contact${m.exact.length + m.close.length ? ` (it could be: ${[...m.exact, ...m.close].map(label).join(", ")})` : ""}. Ask the user which one.`);
       }

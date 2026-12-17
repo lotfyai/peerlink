@@ -55,13 +55,19 @@ export function parseAddress(input: string): { code: string; host: string | null
   return { code, host: host ? host.toLowerCase() : null };
 }
 
+/**
+ * Is this saved contact the person behind this code? Every check of a person goes through here: one person can get
+ * more than one computer later, and so more than one code.
+ */
+export const isPerson = (c: { code?: unknown }, code: string | null | undefined): boolean => c.code === code;
+
 /** Find by exact name (case-insensitive), by code, or by code@host. */
 export function findContact(list: Contact[], query: string): Contact | null {
   const q = query.trim();
   const byName = list.find((c) => c.name.toLowerCase() === q.toLowerCase());
   if (byName) return byName;
   const addr = parseAddress(q);
-  if (addr) return list.find((c) => c.code === addr.code) ?? null;
+  if (addr) return list.find((c) => isPerson(c, addr.code)) ?? null;
   return null;
 }
 
@@ -170,6 +176,10 @@ export interface StateFile {
   outgoing?: OutgoingRecord[];
   /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */
   share_status?: "contacts" | "invisible";
+  /** Sessions that ended while somebody could reach them (a closed further window): the server has their list still. */
+  shares_ended?: string[];
+  /** My username at the server: null for none yet; absent when the server has no usernames. */
+  username?: string | null;
   /** sha256 of invite tokens this identity accepted (last 50), to say "you already accepted this link". */
   accepted_invites?: Array<{ h: string; code: string }>;
   /** Files received (0.2.0): waiting on the relay, downloaded to the quarantine folder, or refused. */
@@ -180,7 +190,7 @@ export interface StateFile {
   files_sent?: Array<{ id: string; msg_id: string; name: string; size: number; to: string; to_name: string; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string; at: number }>;
   /** "<contact code>|<session>": the receiver allowed the first file from that contact in that session. */
   files_ok?: string[];
-  /** Invites this identity created: token hash -> name for the person who accepts, the link secret, and the
+  /** Invites this identity created: token hash -> the saved contact it is for (new keys; else null), the link secret, and the
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
   invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean; /** A helper connects the person now (time). */ claimed?: number; /** The session that used it. */ used_by?: string }>;
   /** Links between two sessions of this person (an own invite link accepted in another session):

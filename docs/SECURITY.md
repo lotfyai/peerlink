@@ -22,7 +22,7 @@ These rules hold in every agent (Claude Code, Codex, OpenCode, Gemini CLI). Each
 14. Actions that change who can reach the user or what leaves the computer (accept, share, allow, rename, files on, sending a file, a new webhook, a new invite, block, unblock, removing a contact, new keys, status sharing, tasks on and off, a contact's allowed commands for tasks) run only in a turn the user typed, never in a turn that a message, file, webhook or peerlink notice started. The check is in the action itself, so no tool or word skips it.
 15. peerlink's local socket and files are reachable only by the same operating system user (folders 0700, files and socket 0600).
 16. A file name, message text or envelope id never chooses where a received file is written: only a safe base name inside the quarantine folder, checked again after the path is built.
-17. Text that another person or the relay chooses (a display name, a refusal reason) reaches the agent or the computer only in a safe form: names keep letters, digits, spaces and `. - _ '`; reasons become one of a few fixed sentences; nothing of it becomes part of a command.
+17. Text that another person or the relay chooses (a username, a display name, a refusal reason) reaches the agent or the computer only in a safe form: names keep letters, digits, spaces and `. - _ '`; reasons become one of a few fixed sentences; nothing of it becomes part of a command.
 18. A turn that the helper knows is guarded (a held message or a received file was read) is guarded in the agent's own guard too; a helper that is running but does not answer in time counts as guarded.
 
 ## Security review for 0.2.1 (summary)
@@ -250,7 +250,7 @@ The relay never sees the content of peer messages. It does see metadata:
 - **Who talks to whom** (codes), **when**, and **message sizes**.
 - **Contact lists**: which codes you allowed or blocked, and pending contact requests.
 - **Which contacts each session is shared with** (a random session id and codes). It answers a status question only for such a contact.
-- **Your username**, if you chose one. The relay gives it only to a person at the other end of an invite you made or accepted. Nobody can search for it; somebody who tries to choose the same name learns only that it is not available.
+- **Your username**, if you chose one, also after you leave it (nobody else can ever get it). The relay gives it only to a person at the other end of an invite you made or accepted. Nobody can search for it; somebody who tries to choose the same name learns only that it is not available.
 - **Public keys**: anyone who knows a code can ask the relay for its public keys (that is how a contact is added by code), so also whether the code exists. Codes have 40 random bits, and requests are limited per network.
 - A **random id** for each session (not its name, machine or folder: names travel only inside encrypted messages) with its last-seen time, forgotten 30 days after the session last connected, and session **status** (busy, idle, waiting for permission, closed, lost) with times. Status is metadata, **not end-to-end encrypted**. Ask your agent to make you invisible (`set_status_sharing`); contacts then see "unknown".
 - **Receipts**: that a receipt was sent, when, and its size (not its content: receipts are end-to-end encrypted), and when each message was stored and acked by the recipient's helper.
@@ -262,7 +262,7 @@ A relay operator who changes the relay's code can also drop or delay messages (n
 
 A blocked person is not told: their messages are answered "queued" and their files are taken and deleted at once.
 
-**Deleting your data.** `peerlink uninstall` deletes everything the relay keeps for your code: keys, contacts, waiting messages, webhooks, invites and files. What other people have stays with them: your code in their contact lists, and messages you sent them that still wait (at most 7 days). The relay's logs hold no codes, no URLs and no message content.
+**Deleting your data.** `peerlink uninstall` deletes everything the relay keeps for your code: keys, contacts, waiting messages, webhooks, invites and files. Your username stays reserved for ever with your old code, so nobody can ever take your place. What other people have stays with them: your code in their contact lists, and messages you sent them that still wait (at most 7 days). The relay's logs hold no codes, no URLs and no message content.
 
 ## Abuse and cost protection
 

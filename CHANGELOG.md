@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.3.0-rc.8
+
+- **Usernames.** Each person has one unique username, for ever (`peerlink username sara`; setup asks for it one time). It can be corrected on the first day and changed once a year; nobody else gets a name that was left. (server)
+- `peerlink invite` takes no name. The invite shows your username, and each side gets the other one's username as the contact's name.
+- A contact has no other name any more: `peerlink rename` changes only the session, and two contacts never have one name.
+- The server answers a status question about a session only to a contact that the session is shared with now. (server)
+
 ## 0.3.0-rc.7
 
 (0.3.0-rc.5 and rc.6 were not published; this version has their changes.)

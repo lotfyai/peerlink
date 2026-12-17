@@ -29,7 +29,7 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
    npx -y peerlink-cli setup
    ```
 
-   You do not need to open a terminal for this: in Claude Code you can ask "run npx -y peerlink-cli setup". (Not in Codex: its sandbox has no network and no password store, so there setup stops and tells you to use your own terminal.)
+   In a terminal, setup asks one question: your **username** (3 to 20 letters a-z, numbers and single hyphens). It is unique and yours for ever, and people see it when you invite them. You do not need to open a terminal for this: in Claude Code you can ask "run npx -y peerlink-cli setup", and choose the username later with `peerlink username <name>`. (Not in Codex: its sandbox has no network and no password store, so there setup stops and tells you to use your own terminal.)
 
    It copies one version of peerlink to `~/.peerlink/app/<version>`, creates your keys, signs you up with the peerlink server, shows your peerlink code, and adds the `peerlink` terminal command. It connects Claude Code and Codex if they are installed (no question: neither loads peerlink in a project until you type a `peerlink …` command there; OpenCode and Gemini CLI connect with `--agent opencode` or `--agent gemini`). It also adds the peerlink commands to every Claude Code and Codex session (see [Commands anywhere](#commands-in-any-session-commands-anywhere)); `--no-anywhere` leaves them out. In sessions that are open now, type `/reload-plugins` (Claude Code in a terminal), open a new conversation (Claude Code in VS Code or the desktop app), or start Codex again.
 
@@ -44,7 +44,7 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
 3. Connect with someone:
 
    ```
-   peerlink invite sara
+   peerlink invite
    ```
 
    You get one line, `peerlink accept <link>`. Send it to Sara in a private chat. She pastes it in her session or in a terminal. The page behind the link shows the steps for a person who has no peerlink yet. Now you are contacts, and no session is open yet. To let Sara write to a session, type in that session: `peerlink share with sara`. Sara does the same for you in hers. Each side can undo it with `peerlink unshare <name>`.
@@ -125,7 +125,7 @@ Each session is private until its owner shares it:
 | `peerlink share with ali` | Ali can send to this session. No link, no keys. |
 | `peerlink unshare ali` | Ali loses access at once. |
 | `peerlink rename payments` | Give this session a new name. `peerlink rename` alone shows its name now (at first: the name of the project folder). |
-| `peerlink rename sara to Sara Ali` | Your name for a contact. Only you see it. |
+| `peerlink username sara` | Choose or change your username. `peerlink username` alone shows it; `peerlink username off` gives it up. |
 | `peerlink block sara`, `peerlink unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
 | `peerlink remove sara` | Delete a contact. |
 | `peerlink message sara/payments: <text>` | Send to one of the sessions Sara shared with you. |
@@ -134,7 +134,11 @@ Each session is private until its owner shares it:
 
 There is no mute for one person. To stop a person's messages to one session, use `peerlink unshare <name>` there. To stop them everywhere, use `peerlink block <name>`; in an open session it works at once, also while the server cannot be reached.
 
-When a contact has new keys (a new computer, or new keys made by hand), nothing is sent to that contact until you connect again with a new link: `peerlink invite <name>`.
+When a contact has new keys (a new computer, or new keys made by hand), nothing is sent to that contact until you connect again with a new link: `peerlink invite <contact>`.
+
+A contact always has its own username as its name, so nobody types or changes the name of a contact, and two contacts never have one name.
+
+**A username belongs to one person for ever.** You can correct it on the first day, while nobody else has seen it. Later you can change it once a year (`peerlink username <new name>`; peerlink asks first). Nobody else ever gets a name that you left, also not after an uninstall. Your contacts stay connected, because a contact is a code and keys, not a name. They see a new username when you connect again with a new link. An uninstall deletes your keys, and only your keys can take the name back: make a backup first (`peerlink backup`).
 
 A message never enters or wakes a session that is not shared with its sender. A shared session keeps its name and access list when you open the same project again, also after you move or rename the folder; the sharing bar or the start line says who can reach it. The peerlink server never sees session names: it routes by a random id, and names travel inside the encrypted messages.
 
@@ -278,8 +282,8 @@ Good to know:
 
 | Command | What it does |
 | :- | :- |
-| `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--name NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--name`: the name your contacts see (without it, your login name on this computer). It asks no question. Writes no project files: the first `peerlink …` command in a project does that, for that project only. Safe to run again: it repairs. |
-| `peerlink invite <name>` / `peerlink status` | An invite link, or your status, from the terminal. |
+| `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--username NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--username` chooses your username; without it, setup asks for it in a terminal, and asks nothing in a script. (On a server with no usernames, `--name` is the name your contacts see.) Writes no project files: the first `peerlink …` command in a project does that, for that project only. Safe to run again: it repairs. |
+| `peerlink invite` / `peerlink status` | An invite link, or your status, from the terminal. |
 | `peerlink level [ask\|trusted\|auto]` / `peerlink level auto for <name>` | Show or change how much peerlink asks: for everyone, or for one contact ([Safety](#safety-read-this)). The answer says for whom it changed. |
 | `peerlink tasks` / `peerlink tasks on <name>` / `peerlink tasks off <name>` / `peerlink allow <name> to run: <command>` / `peerlink disallow <name> to run: <command>` | The tasks list and the task settings, from the terminal, with the same words as in a session ([Tasks](#tasks)). `peerlink tasks` also works from a script; the settings need a person at the terminal. |
 | `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. `--agent codex` (or claude, opencode, gemini): only from that agent; your account and the others stay. |
@@ -303,7 +307,7 @@ A lost or stolen computer holds your keys, so act soon.
 
 1. On the new computer, run `npx -y peerlink-cli restore <file>`, then `npx -y peerlink-cli setup`.
 2. In a session where peerlink is on, ask: "rotate my peerlink keys". The server then refuses the old keys, and your contacts get a notice.
-3. Connect with each contact again: `peerlink invite <name>` (or they send you a link). Until then they cannot send to you.
+3. Connect with each contact again: `peerlink invite` (or they send you a link). Until then they cannot send to you.
 4. Make a new backup. The old one does not work any more.
 
 **You have no backup:** nobody can restore or delete the old identity.
@@ -315,7 +319,7 @@ A lost or stolen computer holds your keys, so act soon.
 
 ## What your coding agent can do with peerlink
 
-`command` (every peerlink command in one tool), `create_invite`, `accept_invite`, `find_contact` (by name, Arabic or English spelling), `send_message`, `confirm_send`, `reply`, `list_contacts`, `rename_contact`, `confirm_safety_number`, `list_sessions`, `create_hook`, `list_hooks`, `revoke_hook`, `rotate_hook`, `get_status`, `message_status`, `set_status_sharing`, `list_requests`, `accept_request`, `block`, `save_contact` (advanced: add by raw code), `approval_level`, `confirm_approval_level`, `rotate_keys`, `read_held`, `wait_task` (Claude Code: the task-watch subagent follows a task this session sent), `doctor`, `check_github`, `my_code`.
+`command` (every peerlink command in one tool), `create_invite`, `accept_invite`, `find_contact` (by name, Arabic or English spelling), `send_message`, `confirm_send`, `reply`, `list_contacts`, `confirm_safety_number`, `list_sessions`, `create_hook`, `list_hooks`, `revoke_hook`, `rotate_hook`, `get_status`, `message_status`, `set_status_sharing`, `list_requests`, `accept_request`, `block`, `save_contact` (advanced: add by raw code), `approval_level`, `confirm_approval_level`, `rotate_keys`, `read_held`, `wait_task` (Claude Code: the task-watch subagent follows a task this session sent), `doctor`, `check_github`, `my_code`.
 
 Normal use shows you only links, names, and event URLs. Codes, keys, safety numbers, receipts and statuses appear only when you ask, or when something fails.
 
@@ -335,7 +339,7 @@ Normal use shows you only links, names, and event URLs. Codes, keys, safety numb
   { "permissions": { "allow": [
     "mcp__plugin_peerlink_peerlink__command", "mcp__plugin_peerlink_peerlink__my_code",
     "mcp__plugin_peerlink_peerlink__list_contacts", "mcp__plugin_peerlink_peerlink__find_contact",
-    "mcp__plugin_peerlink_peerlink__rename_contact", "mcp__plugin_peerlink_peerlink__list_sessions",
+    "mcp__plugin_peerlink_peerlink__list_sessions",
     "mcp__plugin_peerlink_peerlink__create_invite", "mcp__plugin_peerlink_peerlink__accept_invite",
     "mcp__plugin_peerlink_peerlink__send_message", "mcp__plugin_peerlink_peerlink__reply",
     "mcp__plugin_peerlink_peerlink__confirm_send", "mcp__plugin_peerlink_peerlink__get_status",
@@ -399,9 +403,9 @@ Free plan WAF rules count by IP only, use a 10-second window, allow one rule, an
 
 ## Fast commands and the status line (Claude Code)
 
-In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second), also with the word `peerlink` first: `invite <name>`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `level ask|trusted|auto`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <name>` first asks "Invite <Name>? (yes or no)", because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. Claude Code shows the answer under the label "Operation stopped by hook"; your line stays in the conversation, so the model can see it later. After a text of more than 2,000 characters the label is "UserPromptSubmit operation blocked by hook", and Claude Code puts the text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, these commands go to the model (except a pasted message, see below), and they never run in `claude -p`. Anything else goes to the model as usual.
+In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second), also with the word `peerlink` first: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `level ask|trusted|auto`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <word>` first asks if you want an invite link, because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. After a text of more than 2,000 characters the label is "UserPromptSubmit operation blocked by hook", and Claude Code puts the text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, these commands go to the model (except a pasted message, see below), and they never run in `claude -p`. Anything else goes to the model as usual.
 
-The same forms with the word `peerlink` first (`peerlink invite <name>`, `peerlink accept <link>`, `peerlink message <contact>: <text>`, ...) run in the same fast path. The "commands anywhere" filter steps aside there, because it sees a peerlink helper of this Claude Code process. `peerlink add <name>` is an invite with no question: the word peerlink makes it clear.
+The same forms with the word `peerlink` first (`peerlink invite`, `peerlink accept <link>`, `peerlink message <contact>: <text>`, ...) run in the same fast path. The "commands anywhere" filter steps aside there, because it sees a peerlink helper of this Claude Code process. `peerlink add` is an invite with no question: the word peerlink makes it clear.
 
 A message or reply can hold line breaks in two cases: they came in a paste (`message sara: ` and then paste), or you typed the word `peerlink` first (`peerlink message sara: ...`). A line break that you type yourself in the short form sends the prompt to the model, because a coding request may follow. Codex gives a paste as raw text with no wrapper, and its fast path runs only the `peerlink …` forms, so in Codex use `peerlink message <name>:` before a paste. A pasted message never falls through to the model, which would have to copy all of it: an unknown name, a running turn, or a helper that does not answer gets one plain sentence (for example "A turn is running, so nothing was sent. When it ends, press Enter again (your text is still in the input box)."), and Claude Code keeps your text in the input box for another Enter. Sizes and long texts: [Long messages](#long-messages-pasted-text).
 
@@ -446,7 +450,7 @@ The first window that you open in a folder has the folder's session: its name, a
 
 ### Commands in any session ("Commands anywhere")
 
-Setup adds this by itself (`--no-anywhere` leaves it out). A session where peerlink is not loaded yet runs these exact commands as a script, in about a second, with no model: `peerlink invite <name>`, `peerlink accept <link>`, `peerlink message <name>: <text>`, `peerlink reply <name>: <text>`, `peerlink task <name>: <text>`, `peerlink status`, `peerlink help`. They need the word `peerlink` first, so a coding prompt never matches. Another peerlink command (for example `peerlink share with sara`) gets an answer with the steps to load peerlink; a long sentence that starts with peerlink goes to the model. For plain words ("please add Ali") a small skill, `add-invite-or-message-a-person-with-peerlink`, lets the model answer with the exact line to type. A task's result comes back as a message, so that session gets it only after peerlink is on there (the answer says how). Only the text of a message, reply or task may have line breaks (a paste, also a big one: the filter passes the whole prompt on); every other command is one line. Any other prompt costs one short shell check (a few milliseconds). The filter is a tiny shell script in each prompt hook: in Claude Code the `peerlink-anywhere` plugin, in Codex one entry in `$CODEX_HOME/hooks.json`. The first such command in a project also turns peerlink on in that project ([On in one project at a time](#on-in-one-project-at-a-time)). Until then the session cannot receive messages; after it, type `/reload-plugins` (Claude Code; in VS Code open a new conversation) or start Codex again in that folder. A name can have up to 4 words, in any script, and a link can have `< >` or quotes around it. In a Claude Code session where peerlink is on, the filter steps aside and the plugin runs the command. `peerlink uninstall` removes this filter and puts Codex's `hooks.json` back as it was.
+Setup adds this by itself (`--no-anywhere` leaves it out). A session where peerlink is not loaded yet runs these exact commands as a script, in about a second, with no model: `peerlink invite`, `peerlink username <name>`, `peerlink accept <link>`, `peerlink message <name>: <text>`, `peerlink reply <name>: <text>`, `peerlink task <name>: <text>`, `peerlink status`, `peerlink help`. They need the word `peerlink` first, so a coding prompt never matches. Another peerlink command (for example `peerlink share with sara`) gets an answer with the steps to load peerlink; a long sentence that starts with peerlink goes to the model. For plain words ("please add Ali") a small skill, `add-invite-or-message-a-person-with-peerlink`, lets the model answer with the exact line to type. A task's result comes back as a message, so that session gets it only after peerlink is on there (the answer says how). Only the text of a message, reply or task may have line breaks (a paste, also a big one: the filter passes the whole prompt on); every other command is one line. Any other prompt costs one short shell check (a few milliseconds). The filter is a tiny shell script in each prompt hook: in Claude Code the `peerlink-anywhere` plugin, in Codex one entry in `$CODEX_HOME/hooks.json`. The first such command in a project also turns peerlink on in that project ([On in one project at a time](#on-in-one-project-at-a-time)). Until then the session cannot receive messages; after it, type `/reload-plugins` (Claude Code; in VS Code open a new conversation) or start Codex again in that folder. A name can have up to 4 words, in any script, and a link can have `< >` or quotes around it. In a Claude Code session where peerlink is on, the filter steps aside and the plugin runs the command. `peerlink uninstall` removes this filter and puts Codex's `hooks.json` back as it was.
 
 ## How messages reach Claude Code
 

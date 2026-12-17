@@ -31,6 +31,7 @@ import {
   registerMessage,
   requestMessage,
   toB64,
+  usernameOf,
   wsAuthMessage,
   type Envelope,
 } from "@peerlink/protocol";
@@ -207,7 +208,7 @@ interface Pending {
 
 export interface RelayConnectionEvents {
   envelope: [seq: number, env: Envelope];
-  ready: [info: { online: string[]; requests: number; share_status: "contacts" | "invisible" | null }];
+  ready: [info: { online: string[]; requests: number; share_status: "contacts" | "invisible" | null; username: string | null | undefined }];
   state: [state: ConnState, detail?: string];
   frame: [frame: Record<string, unknown>];
 }
@@ -331,6 +332,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
           online: (f.online as string[]) ?? [],
           requests: Number(f.requests ?? 0),
           share_status: f.share_status === "invisible" || f.share_status === "contacts" ? f.share_status : null,
+          username: "username" in f ? usernameOf(f.username) : undefined,
         });
       } else if (f.t === "env") {
         this.emit("envelope", Number(f.seq), f.env as Envelope);

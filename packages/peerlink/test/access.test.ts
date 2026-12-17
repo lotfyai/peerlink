@@ -89,13 +89,13 @@ afterAll(async () => {
 
 describe("contacts vs session access", () => {
   it("an invite makes a contact and opens no session, on neither side; each side opens one session by itself; the others stay private", async () => {
-    const inv = await cmd(aliApp, "add sara");
+    const inv = await cmd(aliApp, "invite");
     const link = String(inv.data.link);
     expect(inv.data.say.split("\n")).toEqual([
-      "Send this line to Sara (it works once, for 24 hours):",
+      "Send this line to the person (it works once, for 24 hours):",
       `peerlink accept ${link}`,
       "New to peerlink? First run: npx -y peerlink-cli setup",
-      "Sara becomes your contact, and sees none of your sessions until you share one.",
+      "An accepted invite makes a contact. The contact sees none of your sessions until you share one.",
     ]);
     const acc = await cmd(payments, `accept ${link}`);
     expect(acc.data.say).toBe('Connected with Ali. No session is shared yet.\nTo let Ali send to this session ("payments"), type: peerlink share with ali\nTo ask for one of Ali\'s sessions, type: peerlink ask ali for access');

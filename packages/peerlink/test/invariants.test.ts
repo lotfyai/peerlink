@@ -191,11 +191,10 @@ describe("rule 8: agent config and secrets in a peer turn", () => {
 });
 
 describe("rule 14: the check is inside each action", () => {
-  it("rename contact, block, status sharing, new keys and webhook changes are refused in a turn a message started", async () => {
+  it("block, status sharing, new keys and webhook changes are refused in a turn a message started", async () => {
     await saraApp.peerTurn("Ali");
     const ali = await saraApp.contactId("ali");
     for (const [tool, a] of [
-      ["rename_contact", { contact_id: ali, name: "Boss" }],
       ["block", { code: ali }],
       ["set_status_sharing", { mode: "invisible" }],
       ["rotate_keys", {}],
@@ -212,7 +211,7 @@ describe("rule 14: the check is inside each action", () => {
     await saraApp.userSays();
     const r = await cmd(saraApp, "zed");
     expect(r.text).not.toMatch(/peerlink-cli\.com\/i\//);
-    expect(String(r.data?.say ?? r.text)).toContain("type: peerlink invite zed");
+    expect(String(r.data?.say ?? r.text)).toContain("type: peerlink invite");
   });
 });
 
@@ -404,7 +403,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     const t0 = Date.now();
     const inv = await run("invite omar2");
     expect(inv.handled).toBe(true);
-    expect(inv.say).toMatch(/^Send this line to omar2 \(it works once, for 24 hours\):\npeerlink accept https:\/\/peerlink-cli\.com\/i\//i);
+    expect(inv.say).toMatch(/^Send this line to the person \(it works once, for 24 hours\):\npeerlink accept https:\/\/peerlink-cli\.com\/i\//i);
     expect(Date.now() - t0).toBeLessThan(1500);
     // Exact: runs at once and returns peerlink's own text.
     const st = await run("peerlink status");
@@ -453,8 +452,8 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     await aliApp.signal({ event: "Stop" });
     expect((await run("peerlink status")).handled).toBe(true);
     // "add <word>" asks before an invite link exists; yes makes it, no makes nothing.
-    expect((await run("add omar3")).say).toBe("Invite Omar3? Type yes to make an invite link for Omar3, or no.\nIf you meant a coding task, press Enter again.");
-    expect((await run("yes")).say).toMatch(/^Send this line to omar3\b[^\n]*\npeerlink accept https:\/\/peerlink-cli\.com\/i\//i);
+    expect((await run("add omar3")).say).toBe("Make an invite link to connect with a person? Type yes or no.\nIf you meant a coding task, press Enter again.");
+    expect((await run("yes")).say).toMatch(/^Send this line to the person\b[^\n]*\npeerlink accept https:\/\/peerlink-cli\.com\/i\//i);
     await run("add omar4");
     expect((await run("no")).say).toBe("No invite was made.");
     // A coding task ("add stripe"): Enter again on the same words sends it to the model.

@@ -1,0 +1,360 @@
+// Usernames with real helpers, the real CLI and a relay that has them: choosing one, an invite with no name, the
+// names on both sides, a change, and which contacts the server answers about a session.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { spawn, type ChildProcess } from "node:child_process";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { sodiumReady } from "@peerlink/protocol/sodium";
+import { SessionApp } from "../src/session-app.ts";
+import { endpointForDir, updateEndpoint } from "../src/endpoints.ts";
+import { MIN_CODEX } from "../src/setup.ts";
+import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
+import { CLI, initIdentity, newHome, nextBarNotice, shareBoth, startPeer, type Peer } from "./fixtures/peer.ts";
+
+const TTY = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/tty.mjs");
+let relay: LocalRelay;
+let tmp = "";
+const homes: string[] = [];
+const peers: Peer[] = [];
+const kids: ChildProcess[] = [];
+
+async function person(name: string): Promise<string> {
+  const h = await newHome(name.toLowerCase());
+  homes.push(h);
+  initIdentity(h, relay.url, name);
+  return h;
+}
+async function session(h: string, project: string, windowPid?: number): Promise<Peer> {
+  const dir = path.join(h, "projects", project);
+  await fs.mkdir(dir, { recursive: true });
+  const p = await startPeer(h, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, ...(windowPid ? { PEERLINK_TEST_AGENT_PID: String(windowPid), PEERLINK_TEST_CLAUDE_ARGS: "claude" } : {}) });
+  peers.push(p);
+  return p;
+}
+const cmd = async (p: Peer, args: string) => {
+  const r = await p.call("command", { args });
+  return { ...r, say: String(r.data?.say ?? r.text) };
+};
+const linkIn = (say: string) => /https:\/\/\S+/.exec(say)![0];
+const names = async (h: string) => (JSON.parse(await fs.readFile(path.join(h, "contacts.json"), "utf8")) as { contacts: Array<{ name: string }> }).contacts.map((c) => c.name).sort();
+async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 8000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (ok(v)) return v;
+    if (Date.now() > end) throw new Error(`condition not met in ${ms} ms: ${JSON.stringify(v)}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+/** The real CLI. `answers`: what a person types, one after the other, each after the question shows. */
+function cli(args: string[], env: Record<string, string>, opts: { tty?: boolean; answers?: string[]; ask?: string } = {}): Promise<{ code: number | null; out: string }> {
+  return new Promise((resolve) => {
+    const c = spawn(process.execPath, [CLI, ...args], { env: { ...(process.env as Record<string, string>), ...(opts.tty ? { TERM: "xterm", NO_COLOR: "1", NODE_OPTIONS: `--import=${TTY}`, PEERLINK_TEST_TTY: "1" } : {}), ...env } });
+    kids.push(c);
+    let out = "";
+    const answers = [...(opts.answers ?? [])];
+    let seen = 0;
+    const on = (d: Buffer) => {
+      out += d.toString();
+      const n = out.split(opts.ask ?? "Username:").length - 1;
+      if (n > seen && answers.length) {
+        seen = n;
+        c.stdin.write(`${answers.shift()!}\n`);
+        if (!answers.length) c.stdin.end();
+      }
+    };
+    c.stdout.on("data", on);
+    c.stderr.on("data", on);
+    if (!opts.answers?.length) c.stdin.end();
+    const late = setTimeout(() => c.kill("SIGKILL"), 25_000);
+    c.on("close", (code) => {
+      clearTimeout(late);
+      resolve({ code, out });
+    });
+  });
+}
+
+beforeAll(async () => {
+  relay = await startRelay({ usernames: true });
+  tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pl-user-")));
+}, 60_000);
+afterAll(async () => {
+  for (const p of peers) await p.close().catch(() => {});
+  for (const k of kids) k.kill("SIGKILL");
+  await relay?.dispose().catch(() => {});
+  for (const h of [...homes, tmp]) if (h) await fs.rm(h, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+});
+
+describe("an invite with usernames", () => {
+  let lotfyHome = "";
+  let saraHome = "";
+  let lotfy: Peer;
+  let sara: Peer;
+
+  it("no username yet: invite and accept say the one step, and the link still works after it", async () => {
+    lotfyHome = await person("Lotfy Login");
+    saraHome = await person("Sara Login");
+    [lotfy, sara] = [await session(lotfyHome, "shop"), await session(saraHome, "web")];
+    const step = "To choose it, type: peerlink username <name>";
+    expect((await cmd(lotfy, "invite")).say).toBe(`First choose your username: the other person sees it. Then type this again.\n${step}`);
+    expect((await cmd(lotfy, "username")).say).toBe(`You have no username yet. ${step}`);
+    expect((await cmd(lotfy, "status")).say).toContain(`You have no username yet. ${step}`);
+    for (const [typed, want] of [
+      ["Lotfy Ali", "A username has letters a-z, numbers and single hyphens.\nType: peerlink username lotfy-ali"],
+      ["José", "A username has only the letters a-z, numbers and single hyphens.\nType: peerlink username jose"],
+      ["لطفي", "A username has only the letters a-z, numbers and single hyphens.\nType: peerlink username <name>"],
+      ["al", "Too short: a username has 3 to 20 characters.\nType: peerlink username <name>"],
+      ["a-very-long-username-for-me", "Too long: a username has 3 to 20 characters.\nType: peerlink username a-very-long-username"],
+      ["5ara", "A username starts with a letter, and has no hyphen at the end and no two hyphens together.\nType: peerlink username ara"],
+      ["me@example.com", "That is an email address. A username is a short word, for example: sara\nType: peerlink username <name>"],
+      ["lot\u200bfy", "A username has only the letters a-z, numbers and single hyphens.\nType: peerlink username lot-fy"],
+    ] as const) expect((await cmd(lotfy, `username ${typed}`)).say, typed).toBe(want);
+    expect((await cmd(lotfy, "username @Lotfy")).say).toBe("You are lotfy. This name is yours for ever, and nobody else can get it. To connect with a person, type: peerlink invite");
+    const inv = await cmd(lotfy, "invite");
+    expect(inv.say).toMatch(/^Send this line to the person \(.*it works once, for 24 hours\):\npeerlink accept https:\S+\nNew to peerlink\? First run: npx -y peerlink-cli setup\nThe person sees your username: lotfy\. An accepted invite makes a contact\. The contact sees none of your sessions until you share one\.$/);
+    const line = `accept ${linkIn(inv.say)}`;
+    expect((await cmd(sara, line)).say).toBe(`First choose your username: the other person sees it. The link still works: accept it again after that.\n${step}`);
+    await cmd(sara, "username sara");
+    // Each side gets the other one's username, never the computer's login name. Nothing is shared.
+    expect((await cmd(sara, line)).say).toBe('Connected with lotfy. No session is shared yet.\nTo let lotfy send to this session ("web"), type: peerlink share with lotfy\nTo ask for one of lotfy\'s sessions, type: peerlink ask lotfy for access');
+    expect(await nextBarNotice(lotfyHome)).toBe("sara accepted your invite");
+    expect([await names(saraHome), await names(lotfyHome)]).toEqual([["lotfy"], ["sara"]]);
+    expect((await cmd(lotfy, "message sara: hi")).say).toContain("sara has not shared a session with you yet");
+    await shareBoth(lotfy, "sara", sara, "lotfy");
+    await until(() => cmd(lotfy, "status"), (r) => r.say.includes("You can send to: sara/web"));
+    const sent = await lotfy.send("sara", "hi");
+    expect(sent.data.status, sent.text).toBe("delivered");
+    expect((await sara.waitEvent((e) => e.content === "hi")).meta.from_name).toBe("lotfy");
+  }, 60_000);
+
+  it("a word after invite is no name; a contact and an own agent answer as before", async () => {
+    const r = await cmd(lotfy, "invite omar");
+    expect(r.say).toMatch(/peerlink accept https:/);
+    expect(r.say).toContain('"omar" is not saved as a name: peerlink calls each person by their own username.');
+    expect((await cmd(lotfy, "invite sara")).say).toMatch(/^sara is already a contact\./);
+    expect((await cmd(lotfy, "invite codex")).say).toMatch(/^Codex is your own agent/);
+    expect((await cmd(lotfy, "status")).say).toContain("1 invite that nobody used yet.");
+  }, 30_000);
+
+  it("a contact has no other name: rename changes only the session", async () => {
+    expect((await cmd(lotfy, "rename sara to boss")).say).toContain("sara is a contact, and a contact has its own username, so you cannot change it. Nothing was changed. To rename this session, type: peerlink rename boss");
+    expect((await cmd(lotfy, "rename boss")).say).toBe('This session is now called "boss".');
+    expect(await names(lotfyHome)).toEqual(["sara"]);
+  }, 30_000);
+
+  it("the same name or one that looks the same: not available, and it does not say why", async () => {
+    const other = await session(await person("Other"), "x");
+    for (const n of ["sara", "s-ara", "codex", "playmaker1", "pl-abcd-efgh", "again"]) expect((await cmd(other, `username ${n}`)).say).toBe(`${n} is not available. Choose another name.\nType: peerlink username <name>`);
+    expect((await cmd(other, "username")).say).toContain("You have no username yet.");
+  }, 30_000);
+
+  it("another contact has that name here already: the new one is sara-2, and peerlink says so", async () => {
+    const h = await person("Mona");
+    const mona = await session(h, "m");
+    await cmd(mona, "username mona");
+    // A contact with a name from before usernames.
+    const file = path.join(h, "contacts.json");
+    await fs.writeFile(file, JSON.stringify({ v: 1, contacts: [{ name: "Lotfy", code: "pl-0000-0000", relay: relay.url, sign_pk: "", box_pk: "", added_at: 1, verified: "invite" }] }));
+    const inv = await cmd(lotfy, "invite");
+    const r = await cmd(mona, `accept ${linkIn(inv.say)}`);
+    expect(r.say).toContain("Connected with lotfy-2. (You have another contact named lotfy, so this one is lotfy-2 here.) No session is shared yet.");
+    expect(await names(h)).toEqual(["Lotfy", "lotfy-2"]);
+    expect(await nextBarNotice(lotfyHome)).toBe("mona accepted your invite");
+  }, 30_000);
+
+  it("a new username: contacts stay connected with the saved name; a new link brings the new one, and what was shared stays", async () => {
+    // Lotfy saw the name: the change asks first, and no changes nothing.
+    const asked = await cmd(sara, "username sara-ali");
+    expect(asked.say).toBe("Change sara to sara-ali? Nobody can use sara again, also not a new person. You can change again in one year.\n\nChange it? (yes or no)");
+    expect((await cmd(sara, "no")).say).toMatch(/^OK\./);
+    expect((await cmd(sara, "username")).say).toMatch(/^You are sara\./);
+    await cmd(sara, "username sara-ali");
+    await sara.userSays();
+    expect((await cmd(sara, "yes")).say).toBe("You are sara-ali now. Your contacts stay connected. They keep the name sara for you until you connect again with a new link.");
+    await lotfy.send("sara", "still there?");
+    await sara.waitEvent((e) => e.content === "still there?");
+    const r = await cmd(lotfy, `accept ${linkIn((await cmd(sara, "invite")).say)}`);
+    expect(r.say).toMatch(/^Connected with sara-ali\. The sessions that were shared before stay shared\./);
+    expect((await names(lotfyHome)).filter((n) => n.startsWith("sara"))).toEqual(["sara-ali"]);
+  }, 30_000);
+
+  it("a turn that another person started cannot choose, change or give up the username", async () => {
+    await sara.peerTurn("lotfy");
+    for (const a of ["username hacked", "username off"]) expect((await sara.callInTurn(a)).isError, a).toBe(true);
+    await sara.signal({ event: "Stop" });
+    expect((await cmd(sara, "username")).say).toMatch(/^You are sara-ali\./);
+    expect((await cmd(sara, "username off")).say).toBe("Give up sara-ali? Nobody can use sara-ali again, also not a new person. Only you can take it back, on this computer.\n\nChange it? (yes or no)");
+    await sara.userSays();
+    expect((await cmd(sara, "yes")).say).toBe("You gave up the username sara-ali. Your contacts stay connected. To choose it, type: peerlink username <name>");
+    expect((await cmd(sara, "invite")).say).toMatch(/^First choose your username/);
+    // Its person takes it back at any time.
+    expect((await cmd(sara, "username sara-ali")).say).toMatch(/^You are sara-ali\./);
+  }, 30_000);
+});
+
+describe("the server answers about a session only to the people it is shared with", () => {
+  const status = async (p: Peer, who: string) => {
+    const r = await p.call("get_status", { contact: who });
+    return (r.data.sessions as Array<{ status: string }>).map((s) => s.status);
+  };
+
+  it("share: the live state; unshare, block or remove, also from a terminal: hidden at once", async () => {
+    const [ah, bh] = [await person("Ann"), await person("Ben")];
+    const [a, b] = [await session(ah, "one"), await session(bh, "two")];
+    await cmd(a, "username annika");
+    await cmd(b, "username benno");
+    await cmd(b, `accept ${linkIn((await cmd(a, "invite")).say)}`);
+    await nextBarNotice(ah);
+    await shareBoth(a, "benno", b, "annika");
+    await until(() => status(a, "benno"), (s) => s.join() === "idle");
+    const id = (JSON.parse(await fs.readFile(path.join(ah, "state.json"), "utf8")) as { reachable: Array<{ endpoint: string }> }).reachable[0]!.endpoint;
+    const raw = async () => ((await a.call("get_status", { contact: "benno", session: id })).data.sessions as Array<{ status: string }>)[0]!.status;
+    expect(await raw()).toBe("idle");
+    await cmd(b, "unshare annika");
+    expect(await raw()).toBe("unknown");
+    await cmd(b, "share with annika");
+    expect(await raw()).toBe("idle");
+    // Removed in a terminal: the list of the open session changes too.
+    const r = await cli(["remove", "annika"], { PEERLINK_HOME: bh, PEERLINK_NAME: "" }, { tty: true });
+    expect(r.out, r.out).toContain("annika is not a contact any more");
+    expect(await raw()).toBe("unknown");
+  }, 60_000);
+
+  it("a further window closes: its session is nobody's any more, also when its helper could not say goodbye", async () => {
+    const [ah, bh] = [await person("Cleo"), await person("Dora")];
+    const win = async () => {
+      const c = spawn("sleep", ["300"], { stdio: "ignore" });
+      kids.push(c);
+      await new Promise((r) => c.once("spawn", r));
+      return c;
+    };
+    const [w1, w2] = [await win(), await win()];
+    const first = await session(ah, "shop", w1.pid);
+    const second = await session(ah, "shop", w2.pid);
+    const b = await session(bh, "two");
+    await cmd(first, "username cleo-c");
+    await cmd(b, "username dora-d");
+    await cmd(b, `accept ${linkIn((await cmd(first, "invite")).say)}`);
+    await nextBarNotice(ah);
+    await until(() => cmd(second, "share with dora-d"), (r) => /can now send to this session \("shop-2"\)/.test(r.say));
+    const id = (await until(async () => (JSON.parse(await fs.readFile(path.join(bh, "state.json"), "utf8")) as { reachable?: Array<{ endpoint: string }> }).reachable ?? [], (x) => x.length > 0))[0]!.endpoint;
+    const raw = async () => ((await b.call("get_status", { contact: "cleo-c", session: id })).data.sessions as Array<{ status: string }>)[0]!.status;
+    expect(await raw()).toBe("idle");
+    // The window and its helper are killed: nobody said goodbye.
+    await new Promise((r) => (w2.once("exit", r), w2.kill("SIGKILL")));
+    process.kill(second.pid!, "SIGKILL");
+    await until(raw, (s) => s === "lost");
+    // The next start of any session of this person tells the server.
+    await session(ah, "shop", w1.pid);
+    await until(raw, (s) => s === "unknown");
+    expect((JSON.parse(await fs.readFile(path.join(ah, "state.json"), "utf8")) as { shares_ended?: string[] }).shares_ended).toBeUndefined();
+  }, 60_000);
+
+  it("an older server does not know share lists: nothing is shown, and it is asked one time for each login", async () => {
+    await sodiumReady();
+    const old = process.env.PEERLINK_HOME;
+    process.env.PEERLINK_HOME = await fs.mkdtemp(path.join(tmp, "old-"));
+    try {
+      const logs: string[] = [];
+      const app = new SessionApp({ notify: async () => {}, bridge: false, log: (l: string) => void logs.push(l) } as never);
+      const asked: Array<{ session: string; codes: string[] }> = [];
+      const ids: string[] = [];
+      for (const d of ["a", "b", "c"]) {
+        const dir = path.join(tmp, `p-${d}`);
+        await fs.mkdir(dir, { recursive: true });
+        ids.push((await endpointForDir(dir, null)).id);
+      }
+      await updateEndpoint(ids[1]!, (e) => void (e.shares = ["pl-AAAA-AAAA"]));
+      app.session = ids[0]!;
+      let answer = async (_a: unknown): Promise<unknown> => ({ ok: true });
+      const inner = app as unknown as { conn: unknown; sayShares(ids?: string[]): Promise<void> };
+      inner.conn = { state: "online", request: async (_op: string, args: { session: string; codes: string[] }) => (asked.push(args), answer(args)) };
+      // A login: this session (also with nobody on its list) and the one that is shared; not the one nobody ever shared.
+      await inner.sayShares();
+      expect(asked.sort((x, y) => x.codes.length - y.codes.length)).toEqual([{ session: ids[0], codes: [] }, { session: ids[1], codes: ["pl-AAAA-AAAA"] }]);
+      asked.length = 0;
+      answer = async () => {
+        throw new Error("the peerlink server (relay.test) is older than this peerlink and does not know this request. The person who runs that server must update it.");
+      };
+      await inner.sayShares();
+      await inner.sayShares([ids[1]!]);
+      expect(asked).toHaveLength(1);
+      expect(logs).toEqual([]);
+    } finally {
+      if (old === undefined) delete process.env.PEERLINK_HOME;
+      else process.env.PEERLINK_HOME = old;
+    }
+  });
+});
+
+describe("the terminal", () => {
+  const envFor = async (name: string) => {
+    const codex = path.join(tmp, "codex");
+    await fs.writeFile(codex, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "codex-cli ${MIN_CODEX}"; exit 0; }\nexit 1\n`, { mode: 0o755 });
+    const d = path.join(tmp, name);
+    return {
+      PEERLINK_HOME: path.join(d, ".peerlink"), PEERLINK_BIN_DIR: path.join(d, "bin"), PEERLINK_CLAUDE_BIN: path.join(d, "no-claude"), CLAUDE_CONFIG_DIR: path.join(d, "claude"),
+      PEERLINK_CODEX_BIN: codex, CODEX_HOME: path.join(d, "codex-home"), XDG_CONFIG_HOME: path.join(d, "xdg"), XDG_DATA_HOME: path.join(d, "data"), PEERLINK_ZSH_DIRS: path.join(d, "zsh"), GEMINI_CLI_HOME: path.join(d, "gem"),
+      PEERLINK_OPENCODE_BIN: path.join(d, "no-oc"), PEERLINK_GEMINI_BIN: path.join(d, "no-gm"), PEERLINK_DEFAULT_RELAY: relay.url, SHELL: "/bin/sh", PATH: `${path.join(d, "bin")}:${process.env.PATH}`,
+    };
+  };
+
+  it("setup in a terminal asks one question until a name is free, and never again; the last screen shows the name", async () => {
+    const env = await envFor("ask");
+    const r = await cli(["setup"], env, { tty: true, answers: ["codex", "Zeina K", "zeina"] });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("Choose your username. People see it when you invite them.");
+    expect(r.out).toContain("codex is not available. Choose another name.");
+    expect(r.out).toContain("(Enter: zeina-k)");
+    expect(r.out).toContain("✓ peerlink is ready. You are zeina.");
+    const again = await cli(["setup"], env, { tty: true, answers: [] });
+    expect(again.out).not.toContain("Choose your username");
+    expect(again.out).toContain("You are zeina.");
+    // A lost local file with the keys still there: the server knows the name, so nothing is asked.
+    await fs.rm(path.join(env.PEERLINK_HOME, "state.json"), { force: true });
+    const keys = await cli(["setup"], env, { tty: true, answers: [] });
+    expect(keys.out).not.toContain("Choose your username");
+    expect(keys.out).toContain("You are zeina.");
+    // The session where peerlink is not loaded: a change is one line more, because a "yes" would come too late there.
+    // The terminal's own commands.
+    expect((await cli(["username"], env)).out).toMatch(/^You are zeina\./);
+    expect((await cli(["whoami"], env)).out).toMatch(/username: +zeina\n/);
+    const inv = await cli(["invite"], env, { tty: true });
+    expect(inv.out).toMatch(/Send this line to the person \(it works once, for 24 hours\):\n+ +peerlink accept https:\S+\n/);
+    expect(inv.out).toContain("The person sees your username: zeina.");
+    // Uninstall names it in its question.
+    const un = await cli(["uninstall"], env, { tty: true, answers: ["n"], ask: "Remove peerlink?" });
+    expect(un.out.replace(/\s+/g, " ")).toContain("Nobody can use the name zeina again, also not you.");
+  }, 90_000);
+
+  it("a script: --username chooses it, a wrong or taken one is said, and with no flag nothing is asked", async () => {
+    const env = await envFor("script");
+    const bad = await cli(["setup", "--username", "No Good"], env);
+    expect([bad.code, bad.out]).toEqual([1, "A username has letters a-z, numbers and single hyphens. Use: --username no-good. Nothing was changed.\n"]);
+    const none = await cli(["setup"], env);
+    expect(none.code, none.out).toBe(0);
+    expect(none.out).toContain("You have no username yet. Before your first invite, type: peerlink username <name>");
+    const taken = await cli(["setup", "--username", "zeina"], env);
+    expect(taken.code).toBe(1);
+    expect(taken.out).toContain('zeina is not available. Choose another name. To choose your username, run: peerlink username <name>');
+    const ok = await cli(["setup", "--username", "karim-s"], env);
+    expect(ok.code, ok.out).toBe(0);
+    expect(ok.out).not.toContain("no username");
+    expect((await cli(["username"], env)).out).toMatch(/^You are karim-s\./);
+    // An agent's shell cannot change it.
+    const agent = await cli(["username", "other-name"], env);
+    expect(agent.code).toBe(2);
+    expect(agent.out).toContain("is for a person");
+    // A session where peerlink is not loaded: the same commands.
+    const plain = await new Promise<string>((resolve) => {
+      const c = spawn(process.execPath, [CLI, "anywhere-hook"], { env: { ...(process.env as Record<string, string>), ...env, PEERLINK_TEST_CLAUDE_ARGS: "claude" } });
+      let out = "";
+      c.stdout.on("data", (d: Buffer) => (out += d.toString()));
+      c.on("close", () => resolve(out));
+      c.stdin.end(JSON.stringify({ session_id: "s-1", cwd: tmp, hook_event_name: "UserPromptSubmit", prompt: "peerlink username" }));
+    });
+    expect(plain).toContain("You are karim-s.");
+  }, 90_000);
+});

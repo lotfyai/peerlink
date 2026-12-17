@@ -142,27 +142,28 @@ describe("the session of a folder", () => {
 });
 
 describe("my own invite link from the terminal", () => {
-  it("accepted in two sessions at the same time: only one gets the name", async () => {
-    const link = String((await appFor("terminal").createInvite("my-codex")).link);
+  it("accepted in two sessions at the same time: only one uses it, and it keeps its own name", async () => {
+    const link = String((await appFor("terminal").createInvite()).link);
     const apps = [appFor((await project("one")).id), appFor((await project("two")).id)];
     const r = await Promise.allSettled(apps.map((a) => a.acceptInvite(link)));
     expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
     expect(String((r.find((x) => x.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/used/);
     const named = (await allEndpoints()).filter((e) => e.named);
-    expect(named.map((e) => e.name)).toEqual(["my-codex"]);
-    // The session knows its new name at once. The same link again: said so there, refused in the other one.
+    expect(named).toHaveLength(1);
+    // The same link again: said so there, refused in the other one.
     const won = apps.find((a) => a.session === named[0]!.id)!;
-    expect(won.sessionLabel).toBe("my-codex");
+    expect(["one", "two"]).toContain(named[0]!.name);
     expect((await won.acceptInvite(link)).say).toContain("You already accepted this link in this session");
     await expect(apps.find((a) => a !== won)!.acceptInvite(link)).rejects.toThrow(/already used/);
   });
 
-  it("never gives a session the name of a contact, and a name that means both sends nothing", async () => {
+  it("a session with the name of a contact: the name means the contact; a name that the person gave to both sends nothing", async () => {
     await contact("Sara");
     const term = appFor("terminal");
     const one = appFor((await project("one")).id);
-    await expect(one.acceptInvite(String((await term.createInvite("sara")).link))).rejects.toThrow(/You have a contact named "sara"/);
-    expect(Object.values((await loadState()).invites).some((i) => i.used_local)).toBe(false);
+    const same = await project("sara");
+    expect((await appFor(same.id).acceptInvite(String((await term.createInvite()).link))).named).toBe("sara");
+    expect((await allEndpoints()).some((e) => e.named)).toBe(false);
     // The contact came later than the session's name.
     expect(await nameEndpoint(one.session, "omar")).toBe("ok");
     await contact("Omar");
@@ -183,15 +184,15 @@ describe("my own invite link from the terminal", () => {
 });
 
 describe("names", () => {
-  it("rename: a session in all its windows, a contact by name, and never the wrong one of the two", async () => {
+  it("rename: a session in all its windows, and never a contact", async () => {
     await contact("Sara");
     const e = await project("one");
     const [w1, w2] = [appFor(e.id), appFor(e.id)];
     expect(await say(w1, "rename this session to api")).toBe('This session is now called "api".');
     expect(await say(w2, "name")).toContain('This session is called "api"');
-    expect(await say(w1, "rename sara to Sara Ali")).toContain('Sara is now called "Sara Ali" here');
-    expect((await loadContacts()).map((c) => c.name)).toEqual(["Sara Ali"]);
-    await expect(runCommand(w1, "rename nobody to x")).rejects.toThrow(/No contact is named exactly "nobody"\. Nothing was changed/);
+    await expect(runCommand(w1, "rename sara to Sara Ali")).rejects.toThrow(/Sara is a contact, and a contact has its own username, so you cannot change it\. Nothing was changed/);
+    expect((await loadContacts()).map((c) => c.name)).toEqual(["Sara"]);
+    await expect(runCommand(w1, "rename nobody to x")).rejects.toThrow(/This session is not called "nobody"\. Nothing was changed/);
     expect(await say(w1, "rename api to web")).toBe('This session is now called "web".');
     await expect(w1.renameSession("🎉")).rejects.toThrow(/Type the new name/);
     expect(await w1.renameSession("a".repeat(50))).toBe("a".repeat(40));
@@ -199,7 +200,7 @@ describe("names", () => {
     await nameEndpoint(e.id, "main");
     await nameEndpoint((await project("two")).id, "other");
     await expect(w1.renameSession("other")).rejects.toThrow(/already named "other"/);
-    await expect(w1.renameSession("sara ali")).rejects.toThrow(/contact named "Sara Ali"/);
+    await expect(w1.renameSession("sara")).rejects.toThrow(/contact named "Sara"/);
   });
 
   it("hints name a contact with the whole name, and that form works, also with a session after it", async () => {
@@ -235,14 +236,14 @@ describe("names", () => {
     expect(Object.fromEntries((await loadState()).reachable!.map((r) => [r.endpoint, r.name]))).toEqual({ e1: "web", e2: "Web-2", e3: "web" });
   });
 
-  it("invite: no name, a code, and a coding word make no invite", async () => {
+  it("invite: no name is needed; a coding word makes no invite", async () => {
     const a = appFor((await project("one")).id);
-    expect(await say(a, "add")).toBe("Type the person's name: peerlink invite <name>");
-    expect(await say(a, "add pl-ABCD-EFGH")).toContain("is a peerlink code, not a name");
     expect(await say(a, "add logging")).toContain("looks like a coding task");
     expect(ops.filter(([op]) => op === "create_invite")).toHaveLength(0);
+    expect(await say(a, "add")).toContain("Send this line to the person");
+    expect(await say(a, "add pl-ABCD-EFGH")).toContain('"pl-ABCD-EFGH" is not saved as a name');
     // The word peerlink makes it clear.
-    expect(await say(a, "peerlink add logging")).toContain("Send this line to Logging");
+    expect(await say(a, "peerlink add logging")).toContain("Send this line to the person");
   });
 });
 
@@ -257,15 +258,15 @@ describe("accepting a link", () => {
     };
   }
 
-  it("an old long link works, with another name and with marks around it; in a terminal the answer says how to share a session", async () => {
+  it("an old long link works, with marks around it (the name after "as" does not count); in a terminal the answer says how to share a session", async () => {
     const omar = await newIdentity("Omar");
     const { link, relay } = linkOf(omar);
     const term = appFor("terminal");
     term.relayFor = () => relay;
     const text = await say(term, `accept <${link}>. as Boss`);
-    expect(text).toContain("Connected with Boss.");
-    expect(text).toContain("No session is shared yet.\nTo let Boss send to one of your sessions, type in that session: peerlink share with boss");
-    expect((await loadContacts()).map((c) => [c.name, c.code, c.verified])).toEqual([["Boss", omar.code, "invite"]]);
+    expect(text).toContain("Connected with Omar. No session is shared yet.");
+    expect(text).toContain("To let Omar send to one of your sessions, type in that session: peerlink share with omar");
+    expect((await loadContacts()).map((c) => [c.name, c.code, c.verified])).toEqual([["Omar", omar.code, "invite"]]);
   });
 
   it("other keys from the server are refused, and a server that does not answer is named", async () => {
@@ -285,15 +286,15 @@ describe("accepting a link", () => {
     expect(await loadContacts()).toEqual([]);
   });
 
-  it("someone with another name accepts my link: the notice says so, and it goes to the session of the invite", async () => {
+  it("a person accepts my link: the notice has their own name, goes to the session of the invite, and nothing is shared", async () => {
     const e = await project("one");
     const a = appFor(e.id);
-    await a.createInvite("Sara");
+    await a.createInvite();
     const [hash, inv] = Object.entries((await loadState()).invites)[0]!;
     const omar = await newIdentity("Omar");
     const payload = toB64(secretSeal(utf8(JSON.stringify({ name: "Omar", fp: keyFingerprint(keysFromB64(omar.publicKeysB64)), code: omar.code })), deriveKey(new Uint8Array(Buffer.from(inv.secret!, "base64")), "invite")));
     const r = await a.onInviteAccepted({ event: "invite_accepted", data: { token_hash: hash, code: omar.code, relay: RELAY, ...omar.publicKeysB64, payload } });
-    expect(r.text).toContain('accepted your invite (their own name: "Omar"). ');
+    expect(r.text).toMatch(/^Omar \(pl-\S+\) accepted your invite\. No session is shared yet\./);
     expect(r.meta).toEqual({ for_session: e.id });
     expect((await allEndpoints()).find((x) => x.id === e.id)!.shares).toEqual([]);
   });
@@ -309,7 +310,7 @@ describe("accepting a link", () => {
 
   it("accepted in time, read days later (the computer was off): connected", async () => {
     const a = appFor((await project("one")).id);
-    await a.createInvite("Omar");
+    await a.createInvite();
     const { run, omar } = await accepted(a, Date.now() - 50 * 3_600_000);
     await updateState((s) => void (Object.values(s.invites)[0]!.expires = Date.now() - 40 * 3_600_000));
     expect((await run()).text).toContain("Omar");
@@ -318,7 +319,7 @@ describe("accepting a link", () => {
 
   it("accepted after the end: not connected, and the sentence reaches the person whole", async () => {
     const a = appFor((await project("one")).id);
-    await a.createInvite("Omar");
+    await a.createInvite();
     const { run } = await accepted(a, Date.now());
     await updateState((s) => void (Object.values(s.invites)[0]!.expires = Date.now() - 1000));
     expect(await run()).toMatch(/after it expired, so peerlink did not connect them\. Make a new link/);
@@ -327,7 +328,7 @@ describe("accepting a link", () => {
 
   it("the helper stops in the middle of an accepted invite: the notice works again", async () => {
     const a = appFor((await project("one")).id);
-    await a.createInvite("Omar");
+    await a.createInvite();
     const { run, omar } = await accepted(a, Date.now());
     const store = a.storeContact;
     a.storeContact = async () => {
@@ -497,7 +498,7 @@ describe("sharing", () => {
     answers.send = () => {
       throw new RelayCallError(0, "unknown_code", "this code is not registered");
     };
-    await expect(runCommand(appFor((await project("one")).id), "message sara: hi")).rejects.toThrow(/type: peerlink remove sara, then: peerlink invite sara/);
+    await expect(runCommand(appFor((await project("one")).id), "message sara: hi")).rejects.toThrow(/type: peerlink remove sara, then: peerlink invite$/);
   });
 });
 
@@ -505,7 +506,7 @@ describe("status and notices", () => {
   it("status with no contacts and with many; a subfolder says that the project's own session is another one", async () => {
     const a = appFor((await project("one")).id);
     expect(await say(a, "status")).toBe(
-      'This session ("one"): connected.\nWho can send to this session: nobody yet. To share it, type: peerlink share with <name>\nContacts: none yet. To invite someone, type: peerlink invite <name>',
+      'This session ("one"): connected.\nWho can send to this session: nobody yet. To share it, type: peerlink share with <name>\nContacts: none yet. To invite someone, type: peerlink invite',
     );
     await updateContacts((l) => void l.push(...(Array.from({ length: 25 }, (_, i) => ({ name: `P${i}`, code: `pl-AAAA-00${String(i).padStart(2, "0")}`, relay: RELAY, sign_pk: "x", box_pk: "y", added_at: 1, verified: "invite" })) as never[])));
     expect(await say(a, "status")).toMatch(/Contacts: P0, .*P19 and 5 more\./);
@@ -638,10 +639,10 @@ describe("what status tells", () => {
     const e = await project("one");
     await updateEndpoint(e.id, (x) => void x.shares.push(sara.code));
     const a = appFor(e.id);
-    await a.createInvite("Omar");
+    await a.createInvite();
     await updateState((s) => void (s.held = [{ id: "M1", key: sara.code, name: "Sara", content: "x", meta: { kind: "peer" }, at: Date.now(), session: e.id }]));
     const here = await say(a, "status");
-    expect(here).toMatch(/Invites that nobody used yet: .*Omar/);
+    expect(here).toContain("1 invite that nobody used yet.");
     expect(here).toContain("1 message waits here. To read it, ask: read my peerlink messages");
     expect(await say(appFor("terminal"), "status")).toContain(`Your session "one" (${e.dir}) is shared with Sara.`);
   });

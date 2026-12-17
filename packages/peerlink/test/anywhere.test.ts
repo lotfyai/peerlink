@@ -698,9 +698,9 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(answer((await hook(ali, hookInput("peerlink share with ali", { cwd: dir }), [], { CLAUDE_CODE_ENTRYPOINT: "claude-vscode" })).out).reason).toBe(
       "peerlink must load in this session first.\n1. Open a new Claude Code conversation in this project.\n2. Type again: peerlink share with ali",
     );
-    expect(await say("peerlink invite")).toBe("Type the person's name: peerlink invite <name>");
+    expect(await say("peerlink invite sara, omar")).toBe("One invite link is for one person. For each person, type: peerlink invite");
     expect(await say("peerlink message sara hi")).toBe("Type a name, then a colon, then the text: peerlink message <name>: <text>");
-    expect(await say("peerlink")).toContain("peerlink invite sara");
+    expect(await say("peerlink")).toContain("peerlink invite  ");
   }, 60_000);
 
   it("refuses a sentence about peerlink and every prompt a person did not type: no output, exit 0", async () => {
@@ -751,7 +751,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(c.continue).toBe(false);
     expect(c.reason).toMatch(/^This session \("project"\): connected\./);
     expect(c.reason.endsWith(RECEIVE_LINE), c.reason).toBe(true);
-    expect(c.reason).toContain("type: peerlink invite <name>");
+    expect(c.reason).toContain("type: peerlink invite");
     const raw = (await hook(ali, hookInput("peerlink status", { turn_id: "t-1" }), ["--codex"], { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).out;
     expect(raw).not.toContain("additionalContext");
     expect(Object.keys(JSON.parse(raw))).toEqual(["decision", "reason"]);
@@ -759,7 +759,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
 
   it("invite and accept before peerlink loads belong to each project's session: both directions work, and an answer waits until it loads; the same prompt again does nothing", async () => {
     const inv = answer((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
-    expect(inv.reason).toContain("Send this line to Sara");
+    expect(inv.reason).toContain("Send this line to the person");
     expect(inv.reason.endsWith(RECEIVE_LINE), inv.reason).toBe(true);
     const line = /peerlink accept https?:\/\/\S+\/i\/\S+/.exec(inv.reason)?.[0];
     expect(line).toBeTruthy();

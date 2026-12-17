@@ -8,7 +8,7 @@ Your coding sessions message each other, and any API or webhook can wake one up.
 npx -y peerlink-cli setup        # once: your keys, sign-up, Claude Code and Codex connected (no questions)
 ```
 
-Then open Claude Code or Codex as usual and type `peerlink invite <name>` (or `peerlink accept <link>`). The first `peerlink …` command in a project turns peerlink on in that project only.
+Then open Claude Code or Codex as usual and type `peerlink invite` (or `peerlink accept <link>`). The first `peerlink …` command in a project turns peerlink on in that project only.
 
 For OpenCode 2: `npx -y peerlink-cli setup --agent opencode`, then start it with `peerlink opencode`. Gemini CLI: `--agent gemini`, then `peerlink gemini`.
 

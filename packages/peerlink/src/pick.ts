@@ -3,7 +3,7 @@
 import { UserError, agentWord } from "./app.ts";
 import { typedName } from "./names.ts";
 import type { SessionApp } from "./session-app.ts";
-import { loadContacts, loadState, updateState, type PickList } from "./store.ts";
+import { isPerson, loadContacts, loadState, updateState, type PickList } from "./store.ts";
 
 const OPEN_MS = 10 * 60_000;
 const MAX = 20;
@@ -17,7 +17,7 @@ interface Option {
 export async function recipients(app: SessionApp, word: "message" | "task"): Promise<Option[]> {
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
   const open = ((await loadState()).reachable ?? []).flatMap((r) => {
-    const c = contacts.find((x) => x.code === r.code);
+    const c = contacts.find((x) => isPerson(x, r.code));
     return c ? [`${typedName(c)}/${r.name}`] : [];
   });
   const own = word === "task" || app.outsideTurn ? [] : await app.otherSessions();

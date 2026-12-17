@@ -1,6 +1,7 @@
 // peerlink CLI. With no command (or "serve") it runs the MCP channel server
 // on stdio; Claude Code starts one per session.
 import "./complete-first.ts"; // stays the first import: "peerlink __complete" (the Tab key) ends there
+import { fetchUsername } from "./usernames.ts";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgent, type AgentKind } from "./adapters.ts";
@@ -10,7 +11,7 @@ import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, s
 import { MIN_PASSPHRASE, backup, restore } from "./backup.ts";
 import { runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
 import { RelayHttp } from "./relay-client.ts";
-import { loadContacts, loadState, parseAddress, updateState } from "./store.ts";
+import { isPerson, loadContacts, loadState, parseAddress, updateState } from "./store.ts";
 import { normalizeName } from "./names.ts";
 import { fullHomePath, homeFile, peerlinkHome, readJson } from "./fsutil.ts";
 import { askHidden } from "./ui.ts";
@@ -35,7 +36,7 @@ Start:
   npx -y peerlink-cli setup       set up peerlink on this computer (once)
 
 In any Claude Code or Codex session, type (the first time in a project, peerlink turns itself on there):
-  peerlink invite sara         invite Sara (you get a link to send her)
+  peerlink invite              connect with a person (you get a link to send)
   peerlink accept <link>       accept an invite link
   peerlink message sara: <text>   send Sara a message
   peerlink share with sara     let Sara send to this session (peerlink unshare sara: stop)
@@ -45,7 +46,8 @@ OpenCode and Gemini CLI, for now:
   peerlink opencode | gemini   start that agent with peerlink
 
 In the terminal:
-  peerlink invite <name>       make an invite link
+  peerlink username <name>     choose your username (people see it when you invite them)
+  peerlink invite              make an invite link
   peerlink accept <link>       accept an invite link (then share a session with that person, in the session)
   peerlink message sara: hi    the session words work here too (reply, files, ...); share and unshare: in the session;
                                put text with ? or * in quotes
@@ -57,7 +59,7 @@ In the terminal:
   peerlink whoami              your peerlink address and safety fingerprint
 
 Advanced:
-  peerlink setup --agent claude-code,opencode,gemini [--relay <url>] [--name <you>] [--level ask|trusted|auto]
+  peerlink setup --agent claude-code,opencode,gemini [--relay <url>] [--username <name>] [--level ask|trusted|auto]
   peerlink setup --no-anywhere   do not add the peerlink commands to every Claude Code and Codex session
   peerlink serve               the MCP server (your coding agent starts it)
   peerlink status-line         one line about your last message (for Claude Code's statusLine)
@@ -150,12 +152,13 @@ async function init(args: string[]): Promise<void> {
       s.relays[identity.relay!] = { registered_at: Date.now() };
     });
   }
+  const username = identity.relay ? (await fetchUsername(identity).catch(() => null))?.name : undefined;
   for (const w of keystoreWarnings) process.stdout.write(`WARNING: ${w}\n`);
   process.stdout.write(
     `${created ? "Created" : "Loaded"} identity in ${process.env.PEERLINK_HOME ?? "~/.peerlink"}\n` +
       `  code:                ${identity.code}\n` +
       `  safety fingerprint:  ${identity.digits()}\n` +
-      `  name:                ${identity.displayName}\n` +
+      (username === undefined ? `  name:                ${identity.displayName}\n` : `  username:            ${username ?? "(none yet: peerlink username <name>)"}\n`) +
       `  relay:               ${identity.relay ?? "(none yet: run npx -y peerlink-cli setup)"}\n`,
   );
 }
@@ -217,7 +220,8 @@ async function whoami(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  process.stdout.write(`code: ${id.code}\nsafety fingerprint: ${id.digits()}\nkey fingerprint: ${id.fingerprint()}\nrelay: ${id.relay ?? "(none)"}\n`);
+  const { username } = await loadState();
+  process.stdout.write(`${username === undefined ? "" : `username: ${username ?? "(none yet: peerlink username <name>)"}\n`}code: ${id.code}\nsafety fingerprint: ${id.digits()}\nkey fingerprint: ${id.fingerprint()}\nrelay: ${id.relay ?? "(none)"}\n`);
 }
 
 async function stats(): Promise<void> {
@@ -258,7 +262,7 @@ function needsPerson(what: string): boolean {
 }
 
 /** The session command words that also work in the terminal (peerlink message sara: hi). */
-const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "sessions", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no"]);
+const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "sessions", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username"]);
 
 async function level(typed: string[]): Promise<void> {
   // "level auto for sara": the form that peerlink teaches, the same as --contact sara.
@@ -283,9 +287,9 @@ async function level(typed: string[]): Promise<void> {
   if (!lvl && !clear && ci === undefined) {
     process.stdout.write(`General level: ${a.level}\n`);
     const contacts = await loadContacts();
-    for (const [code, l] of Object.entries(a.contacts)) process.stdout.write(`  contact ${contacts.find((c) => c.code === code)?.name ?? code} (${code}): ${l}\n`);
+    for (const [code, l] of Object.entries(a.contacts)) process.stdout.write(`  contact ${contacts.find((c) => isPerson(c, code))?.name ?? code} (${code}): ${l}\n`);
     for (const [name, l] of Object.entries(a.hooks)) process.stdout.write(`  hook ${name}: ${l}\n`);
-    for (const code of Object.keys(a.ci.contacts)) process.stdout.write(`  contact ${contacts.find((c) => c.code === code)?.name ?? code} (${code}): may change CI files in level auto\n`);
+    for (const code of Object.keys(a.ci.contacts)) process.stdout.write(`  contact ${contacts.find((c) => isPerson(c, code))?.name ?? code} (${code}): may change CI files in level auto\n`);
     for (const name of Object.keys(a.ci.hooks)) process.stdout.write(`  hook ${name}: may change CI files in level auto\n`);
     process.stdout.write(`${Object.values(LEVEL_HELP).join("\n")}\n`);
     return;
@@ -297,7 +301,7 @@ async function level(typed: string[]): Promise<void> {
   if (contactArg) {
     const contacts = await loadContacts();
     const addr = parseAddress(contactArg);
-    const m = addr ? contacts.filter((c) => c.code === addr.code) : contacts.filter((c) => normalizeName(c.name) === normalizeName(contactArg));
+    const m = addr ? contacts.filter((c) => isPerson(c, addr.code)) : contacts.filter((c) => normalizeName(c.name) === normalizeName(contactArg));
     if (m.length !== 1) throw new Error(`"${contactArg}" does not name exactly one contact.`);
     const code = m[0]!.code;
     scope = m[0]!.name;
@@ -382,13 +386,13 @@ async function main(): Promise<void> {
       // "peerlink 2: hello": a row of the list that "peerlink message" showed here.
       if (SESSION_WORDS.has(cmd.toLowerCase()) || /^\d{1,2}:?$/.test(cmd)) {
         // The same words as in a session. Reading (requests, files) is fine from a script; the rest needs a person.
-        const readOnly = cmd === "requests" || cmd === "sessions" || (/^(?:message|task)$/i.test(cmd) && !rest.length) || ((cmd === "files" || cmd === "tasks") && !rest.length);
+        const readOnly = cmd === "requests" || (cmd === "username" && !rest.length) || cmd === "sessions" || (/^(?:message|task)$/i.test(cmd) && !rest.length) || ((cmd === "files" || cmd === "tasks") && !rest.length);
         if (!readOnly && needsPerson(`peerlink ${cmd}`)) return;
         return runTerminalCommand("do", [cmd, ...rest].join(" "));
       }
       if (cmd === "claude" || cmd === "codex") {
         // peerlink 0.2.x started these; now they start as usual and turn peerlink on per project.
-        process.stdout.write(`Start ${cmd} as usual. In a session, type: peerlink invite <name> or peerlink accept <link>; the first time in a project, peerlink turns itself on there.\n`);
+        process.stdout.write(`Start ${cmd} as usual. In a session, type: peerlink invite or peerlink accept <link>; the first time in a project, peerlink turns itself on there.\n`);
         return;
       }
       process.stderr.write(`peerlink: there is no command "${cmd}". To see every command, type: peerlink help\n`);
