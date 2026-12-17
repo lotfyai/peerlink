@@ -203,11 +203,11 @@ export async function runSetup(typed: string[]): Promise<void> {
     line();
   };
   if (main.length && filterOn.length) {
-    line(`Type this in ${main.map((a) => AGENT_NAMES[a]).join(" or ")}:`);
+    line("In your coding session, type:");
     next([
       ["peerlink invite", "connect with a person"],
       ["peerlink accept <link>", "use an invite link"],
-      ...(main.length === 2 ? ([["peerlink message codex: <text>", "from Claude Code to your own Codex"]] as Array<[string, string]>) : []),
+      ["peerlink message", "choose a session from a list and write to it"],
     ]);
     line(dim("Is a session open now? Start it again first."));
     line();

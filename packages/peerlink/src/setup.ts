@@ -453,7 +453,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   // halfway still leaves uninstall a complete list.
   const connectOne = async (a: SetupAgent) =>
     withStep(
-      `Connecting ${AGENT_NAMES[a]}…`,
+      "Getting peerlink ready…",
       async () => {
         await updateRecord({ agents: [a] });
         if (a === "claude-code") {
@@ -488,7 +488,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
       : Promise.resolve(null);
   if (compactStep) {
     // One loading line: all agents at the same time.
-    compactStep.label(`Connecting ${agents.map((a) => AGENT_NAMES[a]).join(" and ")}…`);
+    compactStep.label("Getting peerlink ready…");
     await Promise.all(agents.map((a) => connect(a)));
   } else for (const a of agents) await connect(a);
   const anywhere = await anywhereRun;

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The setup screen names no agent: one waiting line, then what to type next.
 - `peerlink uninvite` takes an invite link back that nobody used yet, with a list when there are several. The question before your first message to a person says when they used your link. (server)
 - A link to another peerlink server stops and names that server. Only a line that you type yourself goes on: `peerlink accept <link> yes`. A server inside a private network is refused.
 - A contact whose keys nobody checked is always at level "ask", also when the level is "auto".
@@ -11,7 +12,6 @@
 - The operator's numbers and alerts fit the Workers Paid plan (`PLAN` in `wrangler.jsonc`).
 
 ## 0.3.0-rc.8
-
 - **Usernames.** Each person has one unique username, for ever (`peerlink username sara`; setup asks for it one time). It can be corrected on the first day and changed once a year; nobody else gets a name that was left. (server)
 - A username has 4 to 20 characters. Words that are no names (about 600 plain words, about 1,100 offensive words in 9 languages, rows of keys) are refused, also with numbers. (server)
 - `peerlink invite` takes no name. The invite shows your username, and each side gets the other one's username as the contact's name.
