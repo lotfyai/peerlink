@@ -208,10 +208,12 @@ export const USER_SHIM_JS = `if (args[0] === "--user") {
     if (!on) process.exit(0);
     if (/^[A-Za-z0-9._-]+$/.test(args[0] ?? "") && app && existsSync(script)) {
       const r = spawnSync(process.execPath, [script, ...args.slice(1)], { input, encoding: "utf8", windowsHide: true, maxBuffer: 16 << 20, env: { ...process.env, ${USER_HOOK}: "1" } });
-      if (r.stdout) process.stdout.write(r.stdout);
-      process.exit(r.status ?? 0);
+      if (!r.error && r.status !== null) {
+        if (r.stdout) process.stdout.write(r.stdout);
+        process.exit(r.status);
+      }
     }
-    // (The script is gone: the rest of the shim says what then happens.)
+    // (The script is gone, or did not run to its end: the rest of the shim says what then happens. The guard stops the call.)
   }
 }
 `;
