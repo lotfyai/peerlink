@@ -7,7 +7,7 @@
 // ancestors contain its CLAUDE_PID, connects, sends one line, and exits.
 // The MCP server's own CLAUDE_PID variable is NOT used: it is inherited from
 // whatever started Claude Code and can name another process.
-import { agentPpid, again, windowPid } from "./parent.ts";
+import { agentPpid, again, kept, windowPid } from "./parent.ts";
 import { pidSpace, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS, parentsIn, processesSoon } from "../../../plugin/hooks/windows.mjs";
 import { execFile } from "node:child_process";
@@ -90,6 +90,8 @@ export interface InjectResult {
 
 export interface Registry {
   pid: number;
+  /** Behind a keeper: `pid` is the keeper's, and a helper that ended comes back with a new socket (the hooks wait for it). */
+  kept?: true;
   ancestors: number[];
   /** The coding agent's process, once its SessionStart hook named it (agents started inside another agent's session share ancestors). */
   agent_pid?: number;
@@ -360,6 +362,7 @@ export class HookBridge {
     const all = WINDOWS && codex ? [agentPpid(), CODEX_ON_WINDOWS] : WINDOWS ? [agentPpid()] : await processAncestors();
     this.reg = {
       pid: windowPid(),
+      ...(kept() ? { kept: true as const } : {}),
       ancestors: all,
       ...(WINDOWS ? { app: APP } : {}),
       ...(codex && codexOwnWindow() ? { own: true as const } : {}),

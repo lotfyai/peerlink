@@ -368,9 +368,34 @@ export async function turnStateOf(helpers, waitMs = 1500) {
  * Send one JSON line to the helper; its answer (parsed JSON, or true for "ok"), or null after waitMs
  * or on a connection error. `onTimeout`: the value for "the helper is there but did not answer in time".
  */
-export function request(helper, msg, waitMs = 60, onTimeout = null) {
+export async function request(helper, msg, waitMs = 60, onTimeout = null) {
+  const first = await requestOnce(helper, msg, waitMs, onTimeout);
+  if (first !== NO_HELPER) return first;
+  // Behind a keeper (packages/peerlink/src/keeper.ts) a helper that ended comes back in about a second, with a new socket:
+  // the hook waits for it. A turn's start or end must not get lost because the helper was just killed.
+  if (helper?.kept !== true) return null;
+  for (const end = Date.now() + KEPT_WAIT_MS; Date.now() < end; ) {
+    await new Promise((r) => setTimeout(r, 100));
+    let now = null;
+    try {
+      now = JSON.parse(readFileSync(path.join(runDir(), `h-${helper.pid}.json`), "utf8"));
+    } catch {
+      /* being written */
+    }
+    if (!now?.sock || now.sock === helper.sock || !alive(now.pid)) continue;
+    const r = await requestOnce(now, msg, waitMs, onTimeout);
+    if (r !== NO_HELPER) return r;
+  }
+  return null;
+}
+const NO_HELPER = Symbol("no helper");
+/** Under the time of the shortest hook that matters (Stop: 5 s). */
+const KEPT_WAIT_MS = 3500;
+
+function requestOnce(helper, msg, waitMs, onTimeout) {
   return new Promise((resolve) => {
     if (!helper?.sock) return resolve(null);
+    let connected = false;
     const c = net.connect(helper.sock);
     c.setEncoding("utf8");
     let buf = "";
@@ -378,7 +403,10 @@ export function request(helper, msg, waitMs = 60, onTimeout = null) {
       c.destroy();
       resolve(onTimeout);
     }, waitMs);
-    c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
+    c.on("connect", () => {
+      connected = true;
+      c.write(`${JSON.stringify(msg)}\n`);
+    });
     c.on("data", (d) => {
       buf += d;
       const i = buf.indexOf("\n");
@@ -397,7 +425,8 @@ export function request(helper, msg, waitMs = 60, onTimeout = null) {
     for (const end of ["error", "close"])
       c.on(end, () => {
         clearTimeout(t);
-        resolve(null);
+        // Never reached it: nobody listens on this socket (the helper ended).
+        resolve(connected ? null : NO_HELPER);
       });
   });
 }

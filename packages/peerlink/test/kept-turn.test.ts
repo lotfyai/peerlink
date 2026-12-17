@@ -52,6 +52,22 @@ const hook = (p: Peer, script: string, args: string[], input: object): Promise<{
 const states = async (id: string): Promise<string[]> => ((await alice.call("message_status", { message_id: id })).data.messages[0].timeline as Array<{ state: string }>).map((x) => x.state);
 const line = (id: string, text: string) => `<channel source="peerlink" kind="peer" from_name="Alice" session="main" msg_id="${id}">${text}</channel>`;
 
+describe("a hook fires while no helper lives", () => {
+  it("the end of a turn is not lost: the hook waits for the new helper, and the sender hears 'read'", async () => {
+    const s = await alice.send("Bob", "before the gap");
+    const id = s.data.msg_id as string;
+    await hook(bob, "signal.mjs", ["UserPromptSubmit"], { prompt: line(id, "before the gap") });
+    await new Promise((r) => setTimeout(r, 400));
+    process.kill(helperOf(bob), "SIGKILL");
+    // At once, while the keeper still waits to start the next one.
+    const t0 = Date.now();
+    await hook(bob, "signal.mjs", ["Stop"], {});
+    expect(Date.now() - t0).toBeLessThan(4500);
+    await until(async () => (await states(id)).includes("done"));
+    await until(async () => /online/.test(String((await bob.call("command", { args: "status" })).data.say)));
+  }, 60_000);
+});
+
 describe("the helper is killed in a turn that reads a message", () => {
   it("the guard stays, the sender hears 'read' at the end, and nothing is shown two times", async () => {
     const s = await alice.send("Bob", "please look at the build");

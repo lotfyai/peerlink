@@ -2611,6 +2611,7 @@ export class SessionApp extends PeerApp {
       sure: this.codexThreadSure,
       agy: this.agy ? { ...this.agy } : null,
       claudePid: this.claudePid,
+      hooks: this.hookSeen,
       status: this.status,
       turn: this.turn.tainted ? { ...this.turn, asked: [] } : null,
       reading: [...this.startedThisTurn],
@@ -2621,12 +2622,14 @@ export class SessionApp extends PeerApp {
 
   /** Started again in the middle of a window's life. The guard never gets weaker by that: see guardFromFile. */
   takeNote(n: unknown): void {
-    const x = (n && typeof n === "object" ? n : {}) as { v?: unknown; thread?: string | null; sure?: boolean; agy?: SessionApp["agy"]; claudePid?: number | null; status?: Status; turn?: SessionApp["turn"] | null; reading?: Array<[string, Origin]>; waiting?: Array<[string, Origin]>; sources?: Array<[string, Source]> };
+    const x = (n && typeof n === "object" ? n : {}) as { v?: unknown; thread?: string | null; sure?: boolean; agy?: SessionApp["agy"]; claudePid?: number | null; hooks?: boolean; status?: Status; turn?: SessionApp["turn"] | null; reading?: Array<[string, Origin]>; waiting?: Array<[string, Origin]>; sources?: Array<[string, Source]> };
     this.startedAgain = true;
     if (x.v !== 1) return;
     if (x.thread) [this.codexThread, this.codexThreadSure] = [x.thread, x.sure === true];
     if (x.agy) this.agy = x.agy;
     if (x.claudePid) this.claudePid = x.claudePid;
+    // The hooks of this window answered before: the guard works, so a line can show its text.
+    if (x.hooks) this.hookSeen = true;
     if (x.status) this.status = x.status;
     if (x.turn) this.turn = { ...x.turn, asked: new Set() };
     for (const [id, o] of x.reading ?? []) this.startedThisTurn.set(id, o);
