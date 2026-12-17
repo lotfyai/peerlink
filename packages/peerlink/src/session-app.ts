@@ -72,6 +72,8 @@ const OWN_HELPERS = new Set(["LocalMessage", "LocalQueue", "UserNotice", "Releas
 
 /** The sender's watcher shows a task's result within seconds; else the session gets the normal line after this time. */
 const WATCH_SHOWS_MS = 20_000;
+/** A turn shorter than this sends no "started" (each receipt is a billed request of the relay). Tests do not wait so long. */
+const STARTED_AFTER_MS = process.env.VITEST ? 100 : 8000;
 
 type Status = "idle" | "busy" | "waiting_permission";
 
@@ -2106,9 +2108,20 @@ export class SessionApp extends PeerApp {
     this.statusTimer.unref();
   }
 
+  /** Who may ask for this session's state: nobody, when it is shared with nobody and no message came lately. Then the server does not get it. */
+  private sharedWith = 1;
+  private lastFromServer = 0;
+  protected override onShareList(people: number): void {
+    this.sharedWith = people;
+    // ("Busy" of a moment ago is sent only when it stays.)
+    if (!this.statusTimer) this.flushStatus();
+  }
+
   private flushStatus(): void {
     if (this.sentStatus === this.status) return;
-    if (this.conn?.sendFrame({ t: "status", status: this.status, since: this.statusSince })) this.sentStatus = this.status;
+    // ("Idle" goes out always: the server must not keep an old "busy".)
+    if (this.status !== "idle" && !this.sharedWith && Date.now() - this.lastFromServer > 3600_000) return;
+    if (this.conn?.sendFrame?.({ t: "status", status: this.status, since: this.statusSince })) this.sentStatus = this.status;
   }
 
   /**
@@ -2144,6 +2157,31 @@ export class SessionApp extends PeerApp {
 
   private sendReceipt(id: string, to: Origin, state: ReceiptState, place: Place = {}): void {
     if (CHAT_CODE.test(to.from)) return this.tellChat(id, state);
+    // "Being read" only for a turn that takes some seconds: in a short one the answer, or "read", comes next. (A task shows it at once.)
+    const other = to.from !== this.identity?.code;
+    if (other && state === "started" && !this.isTask(id)) {
+      const t = setTimeout(() => (this.startedSoon.delete(id), this.receiptNow(id, to, state, place)), STARTED_AFTER_MS);
+      t.unref();
+      this.startedSoon.set(id, t);
+      return;
+    }
+    if (state === "done" || state === "dropped" || state === "waiting_approval") {
+      clearTimeout(this.startedSoon.get(id));
+      this.startedSoon.delete(id);
+    }
+    // An answer says more than "read".
+    if (other && state === "done" && this.answered.delete(id) && !this.isTask(id)) return;
+    this.receiptNow(id, to, state, place);
+  }
+  private startedSoon = new Map<string, NodeJS.Timeout>();
+  private answered = new Set<string>();
+  /** Messages that came with the task flag. */
+  private tasksIn = new Set<string>();
+  private isTask(id: string): boolean {
+    return this.tasksIn.has(id);
+  }
+
+  private receiptNow(id: string, to: Origin, state: ReceiptState, place: Place = {}): void {
     // A message from my other session (a local link): the receipt goes into its record on this computer.
     if (to.from === this.identity?.code) {
       this.receiptChain = this.receiptChain
@@ -2176,6 +2214,7 @@ export class SessionApp extends PeerApp {
 
   protected override async deliverToClaude(env: Envelope, out: Out): Promise<void> {
     // The result of a task that a task-watch subagent follows: the watcher shows it (one row, no second line).
+    if (out.inbox?.task) this.tasksIn.add(env.id);
     const resultFor = env.kind === "peer" ? out.inbox?.plain.result_for : undefined;
     if (typeof resultFor === "string" && this.isWatched(resultFor) && out.inbox) {
       const from: Origin = { from: env.from, session: out.inbox.plain.from_session ?? null };
@@ -2192,7 +2231,8 @@ export class SessionApp extends PeerApp {
     }
     // "delivered": this helper got and decrypted the message (also when it is kept for later).
     const who: Origin | null = env.kind === "peer" && out.inbox ? { from: env.from, session: out.inbox.plain.from_session ?? null } : null;
-    if (who) this.sendReceipt(env.id, who, "delivered");
+    this.lastFromServer = Date.now();
+    if (who && !this.senderKnows.has(env.id)) this.sendReceipt(env.id, who, "delivered");
     // (A chat app has its own limits at the server, and its owner writes there by hand.)
     if (((env.kind === "peer" && out.inbox) || env.kind === "hook") && !CHAT_CODE.test(env.from)) {
       const key = env.kind === "hook" ? env.from : env.from;
@@ -2337,7 +2377,11 @@ export class SessionApp extends PeerApp {
   /** The result of a peer's task, sent by its subagent: an answer to the task's sender, not part of the main thread's turn. */
   override async reply(msgId: string, text: string, files: string[] = []): Promise<Record<string, unknown>> {
     const t = this.taskFor(msgId);
-    if (!t || t.state !== "running") return super.reply(msgId, text, files);
+    if (!t || t.state !== "running") {
+      const r = await super.reply(msgId, text, files);
+      if (["delivered", "queued", "waiting_connection"].includes(String(r.status))) this.answered.add(msgId);
+      return r;
+    }
     const saved = this.turn;
     this.turn = { tainted: true, from: t.name, exposed: t.exposed, asked: new Set(), hook: null, sources: [{ kind: "peer", code: t.code }] };
     try {
@@ -2483,7 +2527,8 @@ export class SessionApp extends PeerApp {
     if (r.status === "needs_session_choice") return;
     const note = r.status === "request_sent" ? REQUEST_NOTE : undefined;
     // Not open yet (rule 2: nothing opens a session): the message waits at the relay for it.
-    const waiting = r.status === "queued" && !r.hidden ? [{ state: "waiting_open" as const, at: env.ts }] : [];
+    // "delivered": their helper confirmed it to the server.
+    const waiting = r.status === "queued" && !r.hidden ? [{ state: "waiting_open" as const, at: env.ts }] : r.status === "delivered" && !r.hidden ? [{ state: "delivered" as const, at: Date.now() }] : [];
     this.record({
       id: env.id,
       to: t.code,

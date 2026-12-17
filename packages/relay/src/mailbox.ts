@@ -2205,7 +2205,7 @@ export class MailboxBase extends DurableObject<Env> {
   private storedLate = new Map<number, number>();
   private sameId = new Map<string, Promise<boolean>>();
 
-  private hand(env: Envelope, ws: WebSocket, seq: number, waitMs: number): Promise<boolean> {
+  private hand(env: Envelope, ws: WebSocket, seq: number, waitMs: number, tells: boolean): Promise<boolean> {
     return new Promise((resolve) => {
       const done = (confirmed: boolean) => {
         if (!this.onWay.delete(seq)) return;
@@ -2218,7 +2218,8 @@ export class MailboxBase extends DurableObject<Env> {
       const list = this.waitingOn.get(ws) ?? new Set();
       this.waitingOn.set(ws, list.add(done));
       try {
-        ws.send(`{"t":"env","seq":${seq},"live":1,"env":${JSON.stringify(env)}}`);
+        // "live": the sender hears from this relay that it arrived, so its helper needs no receipt for that.
+        ws.send(`{"t":"env","seq":${seq},${tells ? '"live":1,' : ""}"env":${JSON.stringify(env)}}`);
       } catch {
         done(false);
       }
@@ -2234,7 +2235,7 @@ export class MailboxBase extends DurableObject<Env> {
     const seq = -(1 + Math.floor(Math.random() * 2 ** 46));
     // (The sender asks again while the first one is on its way.)
     const twin = this.sameId.get(`${target} ${env.id}`);
-    const on = twin ?? this.hand(env, sock.ws, seq, Math.min(waitMs, this.limits.confirmMs));
+    const on = twin ?? this.hand(env, sock.ws, seq, Math.min(waitMs, this.limits.confirmMs), waitMs === this.limits.confirmMs);
     if (!twin) this.sameId.set(`${target} ${env.id}`, on);
     const confirmed = await on;
     this.sameId.delete(`${target} ${env.id}`);

@@ -62,6 +62,7 @@ it("over the receive limit of a day: kept with one notice; the sender sees queue
   expect(peerTexts()).not.toContain("five");
   await until(() => states(s.data.msg_id), (x) => x.includes("queued"));
   expect((await bob.call("read_held", { from: "Alice" })).data.map((h: { text: string }) => h.text)).toEqual(["five"]);
+  await until(() => states(s.data.msg_id), (x) => x.includes("started"));
   await bob.signal({ event: "Stop" });
   expect(await until(() => states(s.data.msg_id), (x) => x.includes("done"))).toEqual(["sent", "delivered", "queued", "started", "done"]);
 }, 30_000);

@@ -224,7 +224,8 @@ interface Pending {
 }
 
 export interface RelayConnectionEvents {
-  envelope: [seq: number, env: Envelope];
+  /** `live`: the relay waits for the confirmation and then tells the sender that it arrived. */
+  envelope: [seq: number, env: Envelope, live?: boolean];
   ready: [info: { online: string[]; requests: number; share_status: "contacts" | "invisible" | null; username: string | null | undefined }];
   state: [state: ConnState, detail?: string];
   frame: [frame: Record<string, unknown>];
@@ -354,7 +355,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
           username: "username" in f ? usernameOf(f.username) : undefined,
         });
       } else if (f.t === "env") {
-        this.emit("envelope", Number(f.seq), f.env as Envelope);
+        this.emit("envelope", Number(f.seq), f.env as Envelope, f.live === 1);
       } else if (f.t === "res") {
         const p = this.pending.get(String(f.rid));
         if (!p) return;

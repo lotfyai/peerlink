@@ -85,6 +85,7 @@ describe("receipts and status", () => {
     expect(s.data.status).toBe("delivered");
     const e = await bob.p.waitEvent((x) => x.content === "please check the build");
     await hook(bob.home, "signal.mjs", ["UserPromptSubmit"], { prompt: channelPrompt(e.meta.msg_id!, "Alice") });
+    await new Promise((r) => setTimeout(r, 300)); // (a shorter turn sends no "started")
     await hook(bob.home, "signal.mjs", ["Stop"], {});
     await new Promise((r) => setTimeout(r, 300));
     const st = (await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0];

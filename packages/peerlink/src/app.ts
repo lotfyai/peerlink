@@ -597,6 +597,8 @@ export class PeerApp {
   }
 
   private connecting: Promise<void> | null = null;
+  /** Messages that come in now, whose sender hears from the relay that they arrived: no "delivered" receipt is necessary. */
+  protected senderKnows = new Set<string>();
 
   /** Connect now when there is no connection yet (setup or the first invite gave this session a server). */
   async ensureConnected(ms = 5000): Promise<void> {
@@ -640,7 +642,8 @@ export class PeerApp {
       },
     });
     const as = this.connectedAs;
-    conn.on("envelope", (seq, env) => {
+    conn.on("envelope", (seq, env, live) => {
+      if (live && typeof env?.id === "string") this.senderKnows.add(env.id);
       // This window went on to another conversation: what comes late for the last one waits for it at the server.
       if (this.connectedAs !== as) return;
       this.queue = this.queue
@@ -648,7 +651,8 @@ export class PeerApp {
         .then((s) => {
           if (s) lastSeq = Math.max(lastSeq, s);
         })
-        .catch((e) => this.log(`envelope ${env?.id} failed: ${(e as Error).stack ?? e}`));
+        .catch((e) => this.log(`envelope ${env?.id} failed: ${(e as Error).stack ?? e}`))
+        .finally(() => this.senderKnows.delete(String(env?.id)));
     });
     conn.on("ready", (info) => {
       if (info.requests > 0) this.requestHint = info.requests;
@@ -2737,16 +2741,21 @@ export class PeerApp {
       const ep = fixed ? null : await endpointById(session);
       // (A further window that closed without a goodbye is no session any more.)
       const codes = fixed ?? (ep && !ep.parked && !(ep.window && folderGone(ep)) ? ep.shares : []);
+      let said = false;
       try {
         await this.conn!.request("set_shares", { session, codes }, 5000);
-        return true;
+        said = true;
       } catch (e) {
         if (/does not know this request/.test((e as Error).message)) return (this.noShareLists = true);
         this.log(`share list not sent: ${(e as Error).message}`);
-        return false;
       }
+      if (said && session === this.session) this.onShareList(codes.length);
+      return said;
     });
   }
+
+  /** Extension point: the server knows now that this session is shared with so many people. */
+  protected onShareList(_people: number): void {}
 
   /** What other people and the server hear about my shares: one after another, in the order in which it happened. */
   private inOrder<T>(say: () => Promise<T>): Promise<T> {
