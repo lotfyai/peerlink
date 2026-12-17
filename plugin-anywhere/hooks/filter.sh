@@ -33,7 +33,7 @@ done
 p='"[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk] '
 # A message, reply or task may carry line breaks (a paste); every other command is one line.
 case $rest in
-  $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:* | $p[Tt][Aa][Ss][Kk]' '*) ;;
+  $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:* | $p[Tt][Aa][Ss][Kk]' '* | $p[0-9]:* | $p[0-9][0-9]:*) ;;
   *'\n'* | *'\r'*) exit 0 ;;
   $p* | ${p% }'"'*) ;;
   *) exit 0 ;;

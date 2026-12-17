@@ -7,6 +7,10 @@
 - **Access is now one session, one direction, and only after you share it.** An invite and its accept make a contact and open no session, on neither side. Before, both sessions were opened by themselves.
 - If a person shared a session with you, you can write to it. That person can only answer your message: from that session, for 24 hours, at most 20 times.
 - A turn that another person's message started gets no list of your contacts and sessions. It needs your yes before it writes to another of your sessions, at every approval level.
+- **Nobody needs to type a name.** Claude Code in a terminal: while you type `peerlink ...`, a list over the input box shows the commands, then the people and their sessions that are shared with you (`sara/payments`). Arrow keys, then Enter.
+- Every other window (Codex, VS Code, OpenCode, Gemini CLI, a terminal): `peerlink message` shows the same list with numbers. `peerlink 2: hello` writes to row 2.
+- Claude Code: `/pe` lists every peerlink command and every session you can write to (`/peerlink-message`, `/peerlink-to-sara-payments`, ...).
+- `peerlink sessions` shows all sessions that are shared with you, with their state, and which of yours you share with whom.
 - When a person shares a session with you, you see it in the bar (or as one line), with the command to write to it. You can write to it from any of your sessions and from the terminal.
 - `peerlink share with sara` also answers an open access request of Sara.
 - `peerlink message codex: ...` with more than one open Codex session sends nothing and lists them.

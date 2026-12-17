@@ -18,7 +18,7 @@ import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
-import { oneLineChoice } from "./ui.ts";
+import { NUMBER, withNumbers } from "./pick.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
 import { projectDir } from "./session-name.ts";
@@ -1392,7 +1392,7 @@ export class SessionApp extends PeerApp {
     const a = u.text.trim();
     // Line breaks belong to a message, reply or task only when they came in a paste, or after "peerlink
     // message" (the word peerlink makes it clear); a typed line break may start a coding request.
-    const isMessage = /^(message|reply|task)\b/i.test(a);
+    const isMessage = /^(?:(?:message|reply|task)\b|\d{1,2}\s*:)/i.test(a);
     const longOk = isMessage && (u.pastes > 0 ? !u.typed.trim().includes("\n") && u.typed.length <= 4000 : opts.prefixed === true);
     if (!a || (!longOk && (a.includes("\n") || a.length > 4000))) return { handled: false };
     // "message sara: tell her the plan we discussed": an order to the agent, which must write the text itself.
@@ -1427,6 +1427,8 @@ export class SessionApp extends PeerApp {
     // A message or task to a name that is not exactly one contact: the command says why (blocked, unknown, a
     // similar name, an own session). The model would have to copy the whole text to do the same.
     else if (longOk && /^(?:message|task)\s+[^:/]{1,40}?(?:\/[^:]{1,40})?\s*:/is.test(a)) args = a;
+    // A row of the list that peerlink showed here, and the commands that show one.
+    else if (opts.prefixed && (NUMBER.test(a) || /^(?:message|tell|task)$/i.test(a))) args = a;
     else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone, type: peerlink message <name>: <text>" };
     // "invite sara" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
     else if ((m = /^(add|invite)\s+([\p{L}\p{N}][\p{L}\p{N}_.-]{0,39})$/iu.exec(a)) && (m[1]!.toLowerCase() === "invite" || addLooksLikeName(m[2]!))) {
@@ -1468,7 +1470,7 @@ export class SessionApp extends PeerApp {
     if (!args && opts.prefixed && !a.includes("\n") && a.split(/\s+/).length <= 8 && PREFIXED_COMMAND.test(a)) args = a;
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
-    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(peerlink (status|help)|tasks)$/i.test(a);
+    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink (?:status|help)|tasks|sessions|message|tell|task)$/i.test(a);
     if (again) return { handled: true, say: `Already done a moment ago, so nothing was done again (to do it again, wait 30 seconds):\n${this.lastHookRun!.say}` };
     // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows).
     this.turn = cleanTurn();
@@ -1485,15 +1487,14 @@ export class SessionApp extends PeerApp {
     if (/^(yes|no)$/.test(args)) this.hookQuestion = null;
     if (r.status === "needs_confirmation" && typeof r.confirm_id === "string") this.hookQuestion = { id: r.confirm_id, at: Date.now() };
     let say = typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r);
-    // A choice (which of Sara's sessions): one line to type for each option.
-    const options = (r.choose as { options?: Array<{ then?: unknown }> } | undefined)?.options ?? [];
-    const lines = options.map((o) => o.then).filter((t): t is string => typeof t === "string").map(oneLineChoice);
-    if (lines.length) say = `${say}\nType one of:\n${lines.map((t) => `  peerlink ${t}`).join("\n")}`;
+    // A choice (which of Sara's sessions): a numbered list.
+    const list = await withNumbers(this, r, say);
+    say = list.say;
     // What the tool path adds to an answer (a contact request waits, a message was dropped): the person types only commands.
     const hint = this.takeHint();
     if (hint) say = `${say}\n${hint}`;
     // Only something that was done counts as "already done": a question, a choice or a refusal can be typed again at once.
-    const done = !lines.length && typeof r.ask !== "string" && !/^(not_|no_|needs_choice)/.test(String(r.status ?? "")) && !/doctor$/i.test(a);
+    const done = !list.listed && typeof r.ask !== "string" && !/^(not_|no_|needs_choice)/.test(String(r.status ?? "")) && !/doctor$/i.test(a);
     this.lastHookRun = done ? { args: a, at: Date.now(), say } : null;
     // A task went out: Claude Code follows it with a task-watch subagent (the hook hands the model that one step).
     const sentLike = ["delivered", "queued", "waiting_open", "sent"].includes(String(r.status ?? ""));

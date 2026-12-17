@@ -7,11 +7,13 @@ export interface Names {
 export interface Row {
   text: string;
   about: string;
+  /** This row is another command: it replaces the whole line after the word peerlink. */
+  line?: string;
 }
 /** The names in peerlink's own files (each one as parsed JSON, or null). */
 export function namesFrom(files: { contacts?: unknown; state?: unknown; endpoints?: unknown; here?: string }): Names;
 /** What can follow `before` (from the word peerlink on): where the replaced part starts, and the rows. null: nothing. */
-export function complete(before: string, names: Names, opts?: { terminal?: boolean }): { start: number; rows: Row[] } | null;
+export function complete(before: string, names: Names, opts?: { terminal?: boolean }): { start: number; rows: Row[]; exact: boolean } | null;
 export function commonStart(rows: Row[]): string;
 
 /** Is this line (after the word peerlink) one that peerlink answers by itself, with no model? */

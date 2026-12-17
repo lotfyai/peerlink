@@ -264,7 +264,7 @@ describe("accepting a link", () => {
     term.relayFor = () => relay;
     const text = await say(term, `accept <${link}>. as Boss`);
     expect(text).toContain("Connected with Boss.");
-    expect(text).toContain("Boss cannot send to you yet. Type in the session that you want to share: peerlink share with boss");
+    expect(text).toContain("No session is shared yet.\nTo let Boss send to one of your sessions, type in that session: peerlink share with boss");
     expect((await loadContacts()).map((c) => [c.name, c.code, c.verified])).toEqual([["Boss", omar.code, "invite"]]);
   });
 
@@ -295,7 +295,7 @@ describe("accepting a link", () => {
     const r = await a.onInviteAccepted({ event: "invite_accepted", data: { token_hash: hash, code: omar.code, relay: RELAY, ...omar.publicKeysB64, payload } });
     expect(r.text).toContain('accepted your invite (their own name: "Omar"). ');
     expect(r.meta).toEqual({ for_session: e.id });
-    expect((await allEndpoints()).find((x) => x.id === e.id)!.shares).toEqual([omar.code]);
+    expect((await allEndpoints()).find((x) => x.id === e.id)!.shares).toEqual([]);
   });
 
   /** Omar uses my newest link; the notice carries the time of the accept. */
@@ -412,10 +412,10 @@ describe("sharing", () => {
     await runCommand(a, "share with sara");
     const sent = async () => {
       const id = ulid();
-      await updateState((s) => void (s.outgoing = [...(s.outgoing ?? []), { id, to: sara.code, name: "Sara", relay: RELAY, session: null, from: a.session, sent_at: Date.now() }]));
+      await updateState((s) => void (s.outgoing = [...(s.outgoing ?? []), { id, to: sara.code, name: "Sara", relay: RELAY, session: "etheirs", from: a.session, sent_at: Date.now() }]));
       return id;
     };
-    const reaches = (id: string) => a.mayReachThisSession({ name: "Sara", code: sara.code }, { session: a.session }, { reply_to: id });
+    const reaches = (id: string) => a.mayReachThisSession({ name: "Sara", code: sara.code }, { session: a.session }, { reply_to: id, from_session: "etheirs" });
     const old = await sent();
     await new Promise((r) => setTimeout(r, 5));
     await runCommand(a, "unshare sara");

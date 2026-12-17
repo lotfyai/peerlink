@@ -96,6 +96,12 @@ export interface SessionState {
   inbox: Record<string, InboxEntry>;
 }
 
+export interface PickList {
+  at: number;
+  /** The command of each row ("message sara/payments:"). */
+  then: string[];
+}
+
 /** A file someone sent to one of this person's sessions. */
 export interface FileIn {
   id: string;
@@ -182,6 +188,8 @@ export interface StateFile {
    * computer (helper to helper, or a waiting file in run/), never through the relay; the receiver
    * writes its receipts into the sender's outgoing record here. */
   links?: LocalLink[];
+  /** The last numbered list of each session (pick.ts): "peerlink 2: hello" takes a row of it. */
+  picks?: Record<string, PickList>;
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
   reachable?: Array<{ code: string; endpoint: string; name: string; at: number; since?: number }>;
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */

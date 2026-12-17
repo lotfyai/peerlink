@@ -11,6 +11,7 @@ let box = { text: "", cursor: 0 };
 let motion: { env?: string; reader?: boolean; config?: boolean } = {};
 let redraws = 0;
 let ran: string[][] = [];
+let registered: string[] = [];
 let answers = { filter: "", hook: "" };
 
 const $ = {
@@ -22,7 +23,7 @@ const $ = {
   },
   session: { info: async () => ({ isScreenReader: motion.reader }) },
   config: { list: async () => [{ key: "prefersReducedMotion", value: motion.config === true }] },
-  command: { register: async () => ({}), run: async (c: { command: string }) => void ran.push([`/${c.command}`]) },
+  command: { register: async (c: { name: string }) => (registered.push(c.name), { dispose: async () => {} }), run: async (c: { command: string }) => void ran.push([`/${c.command}`]) },
   process: {
     hookEnv: async () => ({ CLAUDE_CODE_SESSION_ID: "s", CLAUDE_PROJECT_DIR: "/p" }),
     run: async (argv: string[], init: { stdin: string }) => {
@@ -41,11 +42,6 @@ const $ = {
 };
 const same = async (e: unknown) => e;
 const type = (text: string) => void (box = { text, cursor: text.length });
-const tab = async () => {
-  let passed = false;
-  await hooks["ui.key tab"]!($, { component: "Prompt", key: "tab" }, async () => void (passed = true));
-  return passed ? null : box.text;
-};
 
 beforeAll(async () => {
   home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-reg-"));
@@ -60,38 +56,72 @@ beforeEach(() => {
   type("");
 });
 
-describe("the Tab key", () => {
-  it("goes step by step: the person, one of their sessions, the next session", async () => {
-    type("peerlink message s");
-    expect(await tab()).toBe("peerlink message sara/");
-    expect(await tab()).toBe("peerlink message sara/payments: ");
-    expect(await tab()).toBe("peerlink message sara/web: ");
-    expect(await tab()).toBe("peerlink message sara/payments: ");
+describe("the list over the input box", () => {
+  /** The person's text in the box, as Claude Code tells it. */
+  const typed = async (text: string) => {
+    type(text);
+    await hooks["prompt.edit"]!($, {}, same);
+    return list();
+  };
+  const el = (tag: unknown, _props: unknown, ...kids: unknown[]): string => `${kids.flat().filter((k) => typeof k === "string").join("")}${tag === "Text" ? "" : "\n"}`;
+  const list = async (): Promise<string[]> => {
+    (globalThis as { h?: unknown }).h = (tag: unknown, props: unknown, ...kids: unknown[]) => (tag === "Box" ? (kids.flat() as string[]).join("\n") : el(tag, props, ...kids));
+    const r = await hooks["ui.render AbovePrompt"]!({ ...$, ui: { ...$.ui, resolve: () => ({ Box: "Box", Text: "Text" }) } }, { component: "AbovePrompt", props: {} }, async () => null);
+    return typeof r === "string" ? r.split("\n").map((x) => x.trim().replace(/ {2,}/g, " | ")) : [];
+  };
+  const key = async (k: string) => {
+    let passed = false;
+    await hooks[`ui.key ${k}`]!($, { component: "Prompt", key: k === "enter" ? "return" : k }, async () => void (passed = true));
+    return passed;
+  };
+
+  it("one row for each shared session and each session of mine; arrows move, Enter writes the name, and the list closes", async () => {
+    const l = await typed("peerlink message ");
+    expect(l[0]).toBe("Who gets the message?");
+    expect(l.slice(1, 4)).toEqual(["● sara/payments | sara's session", "sara/web | sara's session", "omar/api | omar's session"]);
+    expect(l.join()).not.toContain("eve");
+    expect(await key("down")).toBe(false);
+    expect((await list())[2]).toBe("● sara/web | sara's session");
+    expect(await key("return")).toBe(false);
+    expect(box.text).toBe("peerlink message sara/web: ");
+    expect(await list()).toEqual([]);
   });
 
-  it("is Claude Code's own key for every other text, and after the colon", async () => {
+  it("it filters while typing; Up goes round; Tab takes the row too; Esc closes it until the text changes", async () => {
+    expect((await typed("peerlink message o")).slice(1, 2)).toEqual(["● omar/api | omar's session"]);
+    await key("tab");
+    expect(box.text).toBe("peerlink message omar/api: ");
+    await typed("peerlink message ");
+    await key("up");
+    expect((await list()).find((x) => x.startsWith("●"))).toBe("● omar/api | omar's session");
+    expect(await key("escape")).toBe(false);
+    expect(await list()).toEqual([]);
+    expect(await typed("peerlink message ")).toEqual([]);
+    expect((await typed("peerlink message s")).length).toBeGreaterThan(1);
+  });
+
+  it("a command with no name opens the list and runs nothing; a complete row runs with one Enter", async () => {
+    for (const [line, open] of [["peerlink", "peerlink "], ["peerlink message", "peerlink message "], ["peerlink share", "peerlink share with "]] as const) {
+      await typed(line);
+      expect(await key("return"), line).toBe(false);
+      expect(box.text).toBe(open);
+      expect((await list()).length, line).toBeGreaterThan(1);
+    }
+    await typed("peerlink stat");
+    expect(await key("return")).toBe(true);
+    expect(box.text).toBe("/peerlink status");
+    // Not for what is hard to undo.
+    await typed("peerlink remove sa");
+    expect(await key("return")).toBe(false);
+    expect(box.text).toBe("peerlink remove sara");
+  });
+
+  it("every other text has no list, and its keys are Claude Code's own", async () => {
     for (const t of ["fix the bug", "please peerlink message s", "peerlink message sara/web: hi", "peerlink message zed"]) {
-      type(t);
-      expect(await tab(), t).toBeNull();
+      expect(await typed(t), t).toEqual([]);
+      for (const k of ["tab", "up", "down", "escape"]) expect(await key(k), `${t} ${k}`).toBe(true);
     }
   });
-
-  it("keeps the text after the cursor", async () => {
-    box = { text: "peerlink message om hello", cursor: "peerlink message om".length };
-    expect(await tab()).toBe("peerlink message omar:  hello");
-  });
-});
-
-it("the rows under the prompt: names while typing, never a blocked person, and other rows stay", async () => {
-  const ask = async (text: string) => {
-    const start = text.lastIndexOf(" ") + 1;
-    const r = await hooks["prompt.autocomplete"]!($, { text, cursor: text.length, token: text.slice(start), start }, async () => ({ suggestions: [{ text: "@x" }] }));
-    return r.suggestions.map((s: { text: string }) => s.text);
-  };
-  expect(await ask("peerlink message s")).toEqual(["sara/", "@x"]);
-  expect(await ask("peerlink message sara/p")).toEqual(["sara/payments: ", "@x"]);
-  expect(await ask("peerlink message e")).toEqual(["@x"]);
-  expect(await ask("look at s")).toEqual(["@x"]);
 });
 
 describe("the moving dot", () => {
@@ -146,6 +176,22 @@ describe("peerlink ... and Enter", () => {
     return box.text;
   };
   const run = (args: string) => hooks["command.run"]!($, { command: "peerlink", args }, same);
+
+  it("/pe: each command and each shared session is a slash command; with something missing, the line goes into the box", async () => {
+    registered = [];
+    await hooks["session.start"]!($, {}, same);
+    expect(registered).toEqual(expect.arrayContaining(["peerlink", "peerlink-message", "peerlink-sessions", "peerlink-status", "peerlink-to-sara-payments", "peerlink-to-sara-web", "peerlink-to-omar-api"]));
+    const slash = (command: string, args = "") => hooks["command.run"]!($, { command, args }, same);
+    await slash("peerlink-to-sara-web");
+    await vi.waitFor(() => expect(box.text).toBe("peerlink message sara/web: "));
+    await slash("peerlink-share");
+    await vi.waitFor(() => expect(box.text).toBe("peerlink share with "));
+    ran = [];
+    answers = { filter: JSON.stringify({ continue: false, stopReason: "ok" }), hook: "" };
+    await slash("peerlink-to-sara-web", "hello");
+    await slash("peerlink-status");
+    expect(ran.map((x) => x[1])).toEqual(["peerlink message sara/web: hello", "peerlink status"]);
+  });
 
   it("becomes Claude Code's own command; a sentence, a task, a paste and other text stay as typed", async () => {
     expect(await enter("peerlink status")).toBe("/peerlink status");

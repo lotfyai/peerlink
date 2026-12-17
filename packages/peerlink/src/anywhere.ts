@@ -21,7 +21,7 @@ import { ensureHome, peerlinkHome, withLock, writeFileAtomic } from "./fsutil.ts
 import { claudeBin, codexHome, packageRoot, readRecord } from "./install.ts";
 import { confirm, line, red, step, wrap } from "./ui.ts";
 import type { SessionApp } from "./session-app.ts";
-import { oneLineChoice } from "./ui.ts";
+import { NUMBER, withNumbers } from "./pick.ts";
 
 const run = promisify(execFile);
 
@@ -149,7 +149,7 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   const p = bareLink(u.text);
   // "peerlink message sara: <text>" (or reply, or task): after the word peerlink, line breaks are the
   // text's (Codex gives a paste as raw text, with no wrapper): then only the first line is what was typed.
-  const messageForm = /^peerlink +(message|reply|task)\b/i.test(p);
+  const messageForm = /^peerlink +(?:(?:message|reply|task)\b|\d{1,2}\s*:)/i.test(p);
   const typed = (messageForm && !u.pastes ? (u.typed.trim().split(LINE_BREAK)[0] ?? "") : bareLink(u.typed)).trim();
   if (!typed || typed.length > 4000) return null;
   if (LINE_BREAK.test(typed) || /<[A-Za-z/!?]/.test(typed)) return null;
@@ -159,7 +159,7 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   if (!m) return null;
   const w = m[1]!.trim();
   // Everything but a message, a reply or a task is one line.
-  if (LINE_BREAK.test(w) && !/^(message|reply|task)\b/i.test(w)) return null;
+  if (LINE_BREAK.test(w) && !messageForm) return null;
   // A name or a link in quotes or < >, "please" at the end, "with" before the name.
   const one = plainWords(w).replace(/<(\S+)>/, "$1").replace(/^(invite|add|connect) +(?:with|to) +/i, "$1 ").replace(/^((?:invite|add|connect) +\S.*?) +please[.!]?$/i, "$1").trim();
   const bare = w.toLowerCase().replace(/(?: +please)?[.!?]*$/, "");
@@ -168,6 +168,8 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   if (new RegExp(`^(?:invite|add|connect) +${NAME}$`, "iu").test(one)) return { kind: "invite", words: one };
   if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME})?$`, "iu").test(one)) return { kind: "accept", words: one };
   if (/^(?:message|tell) +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
+  // "peerlink message" shows the list; "peerlink 2: hello" takes a row of it.
+  if (/^(?:message|tell|task|sessions)$/i.test(w) || NUMBER.test(w)) return { kind: "message", words: w };
   if (/^send +(?!.*\bfiles?\b[^:]*:)[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
   if (/^task +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "task", words: w };
   if (/^reply(?: +[^:\n]{1,40}?)?\s*:\s*\S/i.test(w)) return { kind: "reply", words: w };
@@ -287,12 +289,8 @@ export async function runForm(app: SessionApp, runCommand: RunCommand, form: { k
     r = await app.answerOpenQuestion(true);
   }
   let say = typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : typeof r.note === "string" ? r.note : "Done.";
-  // A choice (which of Sara's sessions): nothing was sent; one line to type for each option.
-  const options = ((r.choose as { options?: Array<{ then?: unknown }> } | undefined)?.options ?? [])
-    .map((o) => o.then)
-    .filter((t): t is string => typeof t === "string")
-    .map(oneLineChoice);
-  if (options.length) say = `${say}\nType one of:\n${options.map((t) => `  peerlink ${t}`).join("\n")}`;
+  // A choice (which of Sara's sessions): nothing was sent; a numbered list.
+  say = (await withNumbers(app, r, say)).say;
   if (form.kind === "status") say = plainStatus(say);
   return say;
 }
@@ -369,7 +367,7 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   // The project's folder, as peerlink's helper will see it there (in Claude Code the model can change cwd).
   const at = typeof input.cwd === "string" ? input.cwd : null;
   const cwd = codex ? at && (await fs.realpath(at).catch(() => at)) : process.env.CLAUDE_PROJECT_DIR || at;
-  if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
+  if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && !/^(?:message|tell|task|sessions)$/i.test(form.words) && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
     return block("Already done a moment ago, so nothing was done again. The answer above still applies. To do it again, wait 30 seconds.");
   // The first peerlink command in this project: peerlink turns itself on here, in this agent. Then the
   // command acts as this project's session, so answers wait for it until peerlink loads.

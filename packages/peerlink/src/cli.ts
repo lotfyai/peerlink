@@ -258,7 +258,7 @@ function needsPerson(what: string): boolean {
 }
 
 /** The session command words that also work in the terminal (peerlink message sara: hi). */
-const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no"]);
+const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "sessions", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no"]);
 
 async function level(typed: string[]): Promise<void> {
   // "level auto for sara": the form that peerlink teaches, the same as --contact sara.
@@ -379,9 +379,10 @@ async function main(): Promise<void> {
     case "-h":
       return usage();
     default:
-      if (SESSION_WORDS.has(cmd.toLowerCase())) {
+      // "peerlink 2: hello": a row of the list that "peerlink message" showed here.
+      if (SESSION_WORDS.has(cmd.toLowerCase()) || /^\d{1,2}:?$/.test(cmd)) {
         // The same words as in a session. Reading (requests, files) is fine from a script; the rest needs a person.
-        const readOnly = cmd === "requests" || ((cmd === "files" || cmd === "tasks") && !rest.length);
+        const readOnly = cmd === "requests" || cmd === "sessions" || (/^(?:message|task)$/i.test(cmd) && !rest.length) || ((cmd === "files" || cmd === "tasks") && !rest.length);
         if (!readOnly && needsPerson(`peerlink ${cmd}`)) return;
         return runTerminalCommand("do", [cmd, ...rest].join(" "));
       }

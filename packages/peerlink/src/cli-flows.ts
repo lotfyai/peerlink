@@ -5,7 +5,8 @@ import path from "node:path";
 import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
-import { wrap, bold, cmd, confirm, dim, green, header, interactive, line, red, step, stepTitle, oneLineChoice } from "./ui.ts";
+import { wrap, bold, cmd, confirm, dim, green, header, interactive, line, red, step, stepTitle } from "./ui.ts";
+import { withNumbers } from "./pick.ts";
 import { LEVELS, updateApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import { peerName } from "./app.ts";
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
@@ -363,8 +364,7 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
         app.lastUserPromptAt = Date.now();
         r = await app.answerOpenQuestion(yes);
       }
-      const options = ((r.choose as { options?: Array<{ then?: unknown }> } | undefined)?.options ?? []).map((o) => o.then).filter((t): t is string => typeof t === "string").map(oneLineChoice);
-      text = [typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r), ...(options.length ? ["Type one of:", ...options.map((t) => `  peerlink ${t}`)] : [])].join("\n");
+      text = (await withNumbers(app, r, typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r))).say;
     } else if (kind === "status") text = String((await runCommand(app, "status")).say);
     else {
       // "ali" is shown as "Ali" (as in a session); another form stays as typed.

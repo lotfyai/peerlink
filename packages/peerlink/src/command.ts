@@ -33,6 +33,7 @@ import { commandsSentence, createHook, hmacTestCommand, listHooks, revokeHook, r
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { typedName } from "./names.ts";
+import { fromNumber, recipients } from "./pick.ts";
 import { loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
 
 export const COMMAND_HELP = [
@@ -55,6 +56,7 @@ export const COMMAND_HELP = [
   "  remove sara                 delete a contact",
   "  ask sara for access         ask Sara to share a session with you",
   "  allow omar / deny omar      answer a request for access",
+  "  peerlink sessions           all sessions that are shared with you",
   "  peerlink status             this session and your last messages",
   "  webhook deploy              a URL that wakes this session (CI, deploys, any API)",
   "  send sara the file a.png    send files (text, code, images, PDF; 10 MB each)",
@@ -172,6 +174,15 @@ async function oneContact(app: SessionApp, words: string): Promise<Contact> {
   throw new UserError(`${capital(words)} is not a contact yet. To invite ${capital(words)}, type: peerlink invite ${words}`);
 }
 
+/** "message" with no name: everyone I can write to now. */
+async function whoList(app: SessionApp, word: "message" | "task"): Promise<Record<string, unknown>> {
+  const options = await recipients(app, word);
+  if (!options.length)
+    return { say: (await loadContacts()).some((c) => !c.blocked) ? "No contact shared a session with you yet. To ask for one, type: peerlink ask <name> for access" : "You have no contacts yet. To invite someone, type: peerlink invite <name>" };
+  const question = word === "task" ? "Who gets the task?" : "Who gets the message?";
+  return { say: question, choose: { question, options } };
+}
+
 /** One contact by its exact name or code, blocked or not (block, unblock, remove). */
 async function anyContact(words: string): Promise<Contact> {
   const m = nameMatches(await loadContacts(), words);
@@ -215,6 +226,7 @@ const later = (app: SessionApp, who: string): string => (app.noticeWaits ? `\npe
  * name is similar (Sara and Sarah). Words from the agent can hold its own spelling: then peerlink asks.
  */
 export async function runCommand(app: SessionApp, input: string, typed = false): Promise<Record<string, unknown>> {
+  if (typed) input = await fromNumber(app, input);
   // "reply: yes" (the newest message, no name): the colon is no part of the word.
   const args = input.trim().replace(/^reply:/i, "reply :");
   const words = args.split(/\s+/).filter(Boolean);
@@ -326,6 +338,7 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
   if (first === "message" || first === "send" || first === "tell") {
     // "message sara: hello", "message sara/payments: hello". The colon ends the name.
     const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
+    if (!m && !rest1 && first !== "send") return whoList(app, "message");
     if (!m) {
       // "tell sara the build is fixed": a contact and a text, with no colon between them.
       const s = words.length > 2 ? await splitName(app, words.slice(1), typed) : null;
@@ -351,6 +364,7 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
     // "task sara: run the tests", "task sara/payments: ...": like a message, with the task flag. The text
     // keeps its line breaks. Tasks go to contacts only (not to my own linked sessions).
     const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
+    if (!m && !rest1) return whoList(app, "task");
     if (!m) return { ask: `What is the task${rest1 ? ` for ${rest1}` : ""}?`, next: "Then call the command tool with: task <name>: <text>" };
     const [, who, text] = m as unknown as [string, string, string];
     const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
@@ -390,6 +404,7 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
     return app.replyByName(m[1]!, m[2]!.trim(), typed);
   }
   if (first === "status" && words.length === 1) return statusReport(app);
+  if (first === "sessions" && words.length === 1) return sessionsReport(app);
   if (first === "doctor" && words.length === 1) {
     const r = (await app.doctorTool()) as { agent: string; relay: string; problems: string[]; test_event: string };
     const none = r.problems.length === 1 && r.problems[0] === "none found";
@@ -653,6 +668,31 @@ async function answer(app: SessionApp, allow: boolean, who: string): Promise<Rec
 /** At most 20 names, then how many more. */
 const some = (names: string[]): string => `${names.slice(0, 20).join(", ")}${names.length > 20 ? ` and ${names.length - 20} more` : ""}`;
 const inside = (dir: string, parent: string): boolean => dir.startsWith(`${parent.replace(/[\\/]+$/, "")}${path.sep}`);
+
+/** Every session that I can write to, by person, with its state now; then who can write to this one. */
+async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>> {
+  if (app.outsideTurn) return { say: "This turn handles a message from another person, so peerlink does not show your sessions in it." };
+  const contacts = (await loadContacts()).filter((c) => !c.blocked);
+  const reach = (await loadState()).reachable ?? [];
+  const lines: string[] = [];
+  const people = contacts.filter((c) => reach.some((r) => r.code === c.code)).slice(0, 20);
+  // Asked now, for at most 2 seconds: with no answer the line has no state.
+  const states = await Promise.all(people.map((c) => Promise.race([app.sessionsStatus(c).catch(() => []), new Promise<Array<Record<string, unknown>>>((r) => setTimeout(() => r([]), 2000).unref())])));
+  if (people.length) lines.push("Shared with you:");
+  people.forEach((c, i) => {
+    for (const r of reach.filter((x) => x.code === c.code)) {
+      const now = String(states[i]!.find((x) => x.session === r.name)?.status ?? "hidden");
+      lines.push(`  ${short(c)}/${r.name}${now === "hidden" ? "" : `  (${now})`}`);
+    }
+  });
+  const own = await app.otherSessions();
+  if (own.length) lines.push("Your other sessions:", ...own.slice(0, 20).map((l) => `  ${l.name}${l.agent ? `  (${agentWord(l.agent)})` : ""}`));
+  if (!lines.length) lines.push(contacts.length ? "No session is shared with you yet. To ask for one, type: peerlink ask <name> for access" : "You have no contacts yet. To invite someone, type: peerlink invite <name>");
+  else lines.push("To write to one of them, type: peerlink message");
+  const mine = (await allEndpoints()).filter((e) => e.shares.length);
+  if (mine.length) lines.push("Your sessions that you share:", ...mine.slice(0, 20).map((e) => `  ${e.name}${e.id === app.session ? " (this one)" : ""}: ${some(e.shares.map((code) => contacts.find((c) => c.code === code)?.name ?? code))}`));
+  return { say: lines.join("\n") };
+}
 
 async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   await app.sendsSaved();

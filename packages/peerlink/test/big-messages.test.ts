@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 import { textSize, unwrapPastes } from "../src/paste.ts";
 
 /** The exact shape Claude Code 2.1.350 gave the hook for "message sara: " + a paste. */
@@ -85,6 +85,7 @@ describe("big messages through the fast path", () => {
     payments = s.p;
     const inv = await cmd(ali, "invite sara");
     expect((await cmd(payments, `accept ${String(inv.data.link)}`)).isError).toBe(false);
+    await shareBoth(ali, "sara", payments, "ali");
     for (let i = 0; i < 100 && !String((await cmd(ali, "status")).data.say).includes("sara/payments"); i++) await new Promise((r) => setTimeout(r, 100));
     // The first message to Sara waits for a yes: done here, so each test sees only its own question.
     const first = await fast(ali, "message sara/payments: hello");

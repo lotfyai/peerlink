@@ -88,7 +88,9 @@ describe("notices for the person only", () => {
     await barNotice(ali.home, "Sara accepted your invite");
     const out = await run(GEMINI_HOOK, ["BeforeAgent"], ali.home, { hook_event_name: "BeforeAgent", prompt: "hello" });
     expect(out).toEqual({ systemMessage: "peerlink: Sara accepted your invite." });
-    // No bar in Gemini CLI: at a session's start, the user sees who can reach it.
+    // No bar in Gemini CLI: at a session's start, the user sees who can reach it (nobody, before a share).
+    expect(JSON.stringify(await run(GEMINI_HOOK, ["SessionStart"], ali.home, { hook_event_name: "SessionStart" }))).not.toContain("shared with");
+    await ali.p.call("command", { args: "share with sara" });
     const start = await run(GEMINI_HOOK, ["SessionStart"], ali.home, { hook_event_name: "SessionStart" });
     expect(start).toEqual({ systemMessage: "peerlink: this session is shared with Sara. They can send messages to it. To stop: peerlink unshare <name>." });
   }, 60_000);
@@ -107,7 +109,7 @@ describe("notices for the person only", () => {
       c.on("close", () => resolve(o));
       c.stdin.end(JSON.stringify({ workspace: { project_dir: proj } }));
     });
-    expect(bar.trim()).toMatch(/^peer>●<link  ● online · shared with Sara · Sara accepted your invite now$/);
+    expect(bar.trim()).toMatch(/^peer>●<link  ● online · not shared · Sara accepted your invite now$/);
     expect(ali.p.events.some((e) => e.content.includes("accepted your invite"))).toBe(false);
   }, 60_000);
 });

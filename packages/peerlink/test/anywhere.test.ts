@@ -821,7 +821,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
       choose: { options: [{ label: "sara/api", then: "message sara/api: hi" }, { label: "sara/web", then: "message sara/web: hi" }] },
     });
     expect(await runForm(app as never, choice as never, { kind: "message", words: "message sara: hi" })).toBe(
-      "Sara shared 2 sessions with you. Which one should get it?\nType one of:\n  peerlink message sara/api: hi\n  peerlink message sara/web: hi",
+      "Sara shared 2 sessions with you. Which one should get it?\n  1  sara/api\n  2  sara/web\nType the number: peerlink 1",
     );
     expect(answered).toHaveLength(1);
   });

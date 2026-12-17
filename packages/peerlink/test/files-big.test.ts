@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 
 const big = process.env.PEERLINK_BIG_TEST === "1";
 let relay: LocalRelay;
@@ -30,6 +30,7 @@ describe.skipIf(!big)("the daily maximum", () => {
     sara = await setup("bsara", "Sara", "payments");
     const inv = await ali.peer.call("command", { args: "add sara" });
     await sara.peer.call("command", { args: `accept ${String(inv.data.link)}` });
+    await shareBoth(ali.peer, "sara", sara.peer, "ali");
     for (let i = 0; i < 60 && !String((await ali.peer.call("command", { args: "status" })).data.say).includes("sara/payments"); i++) await new Promise((r) => setTimeout(r, 250));
     const line = "All payment tests are green on main. ".repeat(4).slice(0, 99) + "\n";
     const body = line.repeat(Math.floor(10_000_000 / line.length)).padEnd(10_000_000, "x");

@@ -1,0 +1,56 @@
+// Nobody types a name: a command with no name answers with a numbered list, and "peerlink 2: hello" (or "peerlink 2")
+// takes a row. For every window that cannot draw a list of its own (Codex, VS Code, OpenCode, Gemini CLI, a terminal).
+import { UserError, agentWord } from "./app.ts";
+import { typedName } from "./names.ts";
+import type { SessionApp } from "./session-app.ts";
+import { loadContacts, loadState, updateState, type PickList } from "./store.ts";
+
+const OPEN_MS = 10 * 60_000;
+const MAX = 20;
+
+interface Option {
+  label: string;
+  then: string;
+}
+
+/** The rows for "message" or "task" with no name: each session that a contact shared with me, then my own sessions. */
+export async function recipients(app: SessionApp, word: "message" | "task"): Promise<Option[]> {
+  const contacts = (await loadContacts()).filter((c) => !c.blocked);
+  const open = ((await loadState()).reachable ?? []).flatMap((r) => {
+    const c = contacts.find((x) => x.code === r.code);
+    return c ? [`${typedName(c)}/${r.name}`] : [];
+  });
+  const own = word === "task" || app.outsideTurn ? [] : await app.otherSessions();
+  return [...open.map((x) => ({ label: x, then: `${word} ${x}:` })), ...own.map((l) => ({ label: `${l.name} (your ${l.agent ? `${agentWord(l.agent)} ` : ""}session)`, then: `${word} ${l.name}:` }))].slice(0, MAX);
+}
+
+/** The text of an answer. A choice becomes a numbered list, and this session remembers it for 10 minutes. */
+export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string): Promise<{ say: string; listed: boolean }> {
+  const options = ((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string").slice(0, MAX);
+  if (!options.length) return { say, listed: false };
+  await updateState((s) => {
+    const fresh = Object.entries(s.picks ?? {}).filter(([, p]) => Date.now() - p.at < OPEN_MS);
+    s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), then: options.map((o) => o.then) } };
+  });
+  const text = options[0]!.then.endsWith(":") ? ": <text>" : "";
+  return { say: `${say}\n${options.map((o, i) => `  ${i + 1}  ${o.label}`).join("\n")}\nType the number: peerlink 1${text}`, listed: true };
+}
+
+export const NUMBER = /^(\d{1,2})\s*(?::\s*([\s\S]*))?$/;
+
+/** "2" or "2: hello" as the command of that row; any other words stay as they are. */
+export async function fromNumber(app: SessionApp, words: string): Promise<string> {
+  const m = NUMBER.exec(words.trim().replace(/^peerlink\s+/i, ""));
+  if (!m) return words;
+  const list: PickList | undefined = (await loadState()).picks?.[app.session];
+  if (!list || Date.now() - list.at > OPEN_MS) throw new UserError("There is no open list in this session, so nothing was done.\nTo see who you can write to, type: peerlink message");
+  const row = list.then[Number(m[1]) - 1];
+  if (!row) throw new UserError(`The list has ${list.then.length} ${list.then.length === 1 ? "row" : "rows"}, so nothing was done. Type a number from 1 to ${list.then.length}.`);
+  const text = m[2]?.trim() ?? "";
+  if (row.endsWith(":")) {
+    if (!text) throw new UserError(`Write your text after the number: peerlink ${m[1]}: <text>\nIt goes to ${row.replace(/^\S+\s+|:$/g, "")}.`);
+    return `${row} ${text}`;
+  }
+  if (text) throw new UserError(`Row ${m[1]} takes no text, so nothing was done. Type: peerlink ${m[1]}`);
+  return row;
+}

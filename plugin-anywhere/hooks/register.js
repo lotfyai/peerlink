@@ -1,5 +1,5 @@
-// peerlink inside Claude Code's own screen: Tab completes commands, contacts and sessions ("peerlink message sa" +
-// Tab), and the dot of the mark peer>●<link moves for a second when a message goes out (to the right) or comes in (to
+// peerlink inside Claude Code's own screen: while the person types "peerlink ...", a list over the input box shows the
+// commands, contacts and sessions (arrow keys, then Enter or Tab: nobody types a name), and the dot of the mark peer>●<link moves for a second when a message goes out (to the right) or comes in (to
 // the left). And "peerlink ..." + Enter runs as a command of Claude Code, so the answer looks like an answer (not like
 // "Operation stopped by hook"), and the model never reads it. Where this module does not run (VS Code, an older
 // Claude Code), the normal hooks of peerlink answer.
@@ -10,8 +10,58 @@ const MINE = /^\/?peerlink\s/i;
 let home = null;
 let names = null;
 let stamp = "";
-/** The last Tab: the same key again takes the next row. */
-let last = null;
+/**
+ * The open list: `head` (the line before the chosen part), its rows, the chosen row, and whether the person moved in it.
+ * `closed`: the text where the person closed it with Esc.
+ */
+let menu = null;
+let closed = null;
+const SHOWN = 8;
+/** What the list asks, by the command. */
+const ASKS = { message: "Who gets the message?", tell: "Who gets the message?", reply: "Answer whom?", task: "Who gets the task?", share: "Share this session with whom?", unshare: "Stop sharing this session with whom?", ask: "Ask whom for access?", allow: "Allow whom?", deny: "Deny whom?", send: "Who gets the file?", block: "Block whom?", unblock: "Unblock whom?", remove: "Remove whom?" };
+
+/** The list for the text in the box now (or none), drawn again when it changed. */
+async function refresh($) {
+  const had = menu;
+  const { text, cursor } = await $.prompt.read();
+  const found = MINE.test(text) && cursor === text.length && text !== closed ? complete(text, await load($)) : null;
+  if (text !== closed) closed = null;
+  if (!found) menu = null;
+  else if (!had || had.text !== text) {
+    const word = /^\/?peerlink\s+([a-z]+)\s/i.exec(text)?.[1]?.toLowerCase();
+    menu = { text, head: text.slice(0, found.start), rows: found.rows, exact: found.exact, i: 0, moved: false, title: ASKS[word] ?? (word ? "Choose one:" : "What do you want to do?") };
+  }
+  if (menu !== had) $.ui.invalidate("ui.render");
+}
+
+/** The same, after a change of the text: typing never fails because of the list. */
+async function follow($) {
+  try {
+    await refresh($);
+    // "/": the sessions may have changed since this window opened.
+    if ((await $.prompt.read()).text === "/") await slash($);
+  } catch {
+    menu = null;
+  }
+}
+
+/** Up or down in the list, round at its ends. */
+function step($, by) {
+  menu = { ...menu, i: (menu.i + by + menu.rows.length) % menu.rows.length, moved: true };
+  $.ui.invalidate("ui.render");
+}
+
+/** Put the chosen row into the box; the list for the next part opens by itself. */
+async function take($) {
+  const row = menu.rows[menu.i];
+  const text = row.line ? `peerlink ${row.line}` : menu.head + row.text;
+  menu = null;
+  await $.prompt.fill({ text, cursor: text.length });
+  await refresh($);
+  $.ui.invalidate("ui.render");
+  // Complete, and easy to undo: Enter on the row also runs it ("status", "share with ali").
+  return !row.line && !/\s$/.test(text) && !/^\/?peerlink\s+(?:block|remove|level)\b/i.test(text) ? text : null;
+}
 
 const AZURE = "#1D7CF2";
 
@@ -124,13 +174,44 @@ function said(r) {
   }
 }
 
+/** "/pe" in Claude Code's own list: every command, and every session to write to, is a slash command of its own. */
+const SLASH = { message: "Send a message: choose who gets it", sessions: "All sessions that are shared with you", status: "This session, contacts, last messages", invite: "Make an invite link", accept: "Use an invite link", share: "Let a contact write to this session", unshare: "Stop that", ask: "Ask a contact for access to a session", requests: "Who asks for access", reply: "Answer the last message", task: "Give a contact's agent a task", send: "Send a file", files: "Files that you sent and got", tasks: "Tasks that you sent and got", rename: "Name this session", webhook: "A URL that wakes this session", help: "All commands" };
+/** The slash commands for sessions: name -> the words of the line ("message sara/payments:"). */
+let direct = new Map();
+
+async function slash($) {
+  const rows = complete("peerlink message ", await load($))?.rows.filter((x) => !x.line) ?? [];
+  const next = new Map();
+  for (const x of rows.slice(0, 20)) {
+    const name = `peerlink-to-${x.text.replace(/:\s*$/, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "")}`.slice(0, 64);
+    if (name !== "peerlink-to-") next.set(name, { words: `message ${x.text}`, about: `Write to ${x.text.replace(/:\s*$/, "")} (${x.about})` });
+  }
+  for (const [name, x] of next) if (!direct.has(name)) x.off = (await $.command.register({ name, description: x.about, argumentHint: "<text>" })).dispose;
+  for (const [name, x] of direct) {
+    if (!next.has(name)) await x.off?.();
+    else next.get(name).off = x.off;
+  }
+  direct = next;
+}
+
+/** The line is not complete yet: it goes back into the box, with the list open. */
+async function ask($, words) {
+  await $.clock.sleep(60);
+  closed = null;
+  const text = `peerlink ${words}`;
+  await $.prompt.fill({ text, cursor: text.length });
+  await refresh($);
+}
+
 export const register = (on) => {
   on("session.start", async ($, e, next) => {
     await load($);
     try {
-      await $.command.register({ name: "peerlink", description: "Message other coding sessions: invite, message, share, status", argumentHint: "<command>" });
+      await $.command.register({ name: "peerlink", description: "All peerlink commands, in a list", argumentHint: "<command>" });
+      for (const name of Object.keys(SLASH)) await $.command.register({ name: `peerlink-${name}`, description: SLASH[name] });
+      await slash($);
     } catch {
-      /* the name is taken: "peerlink ..." goes through peerlink's normal hook */
+      /* a name is taken: "peerlink ..." goes through peerlink's normal hook */
     }
     return next(e);
   });
@@ -139,7 +220,25 @@ export const register = (on) => {
   on("ui.key", { component: "Prompt", key: "return" }, async ($, e, next) => {
     if (e.shift || e.ctrl || e.meta) return next(e);
     const { text } = await $.prompt.read();
+    // The list is open: Enter takes the row. (A name that is complete already runs, if the person did not move.)
+    if (menu?.text === text && (menu.moved || !menu.exact)) {
+      const ready = await take($);
+      if (!ready) return {};
+      menu = null;
+      await $.prompt.fill({ text: ready.replace(/^\/?peerlink/i, "/peerlink") });
+      return next(e);
+    }
     const line = text.trim();
+    // A command with no name yet: the list opens, nothing runs.
+    if (/^peerlink$|^peerlink\s+(?:message|tell|reply|task|share(?:\s+with)?|unshare|ask|allow|deny|send|block|unblock|remove)$/i.test(line)) {
+      const open = `${line.replace(/^(peerlink\s+share)$/i, "$1 with")} `;
+      if (complete(open, await load($))) {
+        closed = null;
+        await $.prompt.fill({ text: open, cursor: open.length });
+        await refresh($);
+        return {};
+      }
+    }
     const mine = /^peerlink(?:\s+([\s\S]+))?$/i.exec(line);
     const words = mine ? (mine[1] ?? "") : asked && /^(?:yes|no)$/i.test(line) ? line : null;
     if (words === null || !answers(words) || /\[(?:Pasted text|Image) #\d/.test(text)) return next(e);
@@ -147,8 +246,14 @@ export const register = (on) => {
     return next(e);
   });
 
-  on("command.run", { command: "peerlink" }, async ($, e, next) => {
-    const words = e.args.trim();
+  on("command.run", { command: /^peerlink(?:-|$)/ }, async ($, e, next) => {
+    const own = direct.get(e.command)?.words ?? e.command.slice("peerlink-".length);
+    const words = `${own.trim()} ${e.args.trim()}`.trim();
+    // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
+    if (!words || /^(?:message|reply|task|send|share(?: with)?|unshare|ask|invite|accept|rename|webhook)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
+      void ask($, !words ? "" : `${words === "share" ? "share with" : words} `);
+      return { text: direct.has(e.command) ? "Type your text, then press Enter." : "Choose in the list, then press Enter.", isTextDisplayOnly: true };
+    }
     if (/^(?:message|reply|task|send|tell)\b/i.test(words)) void start($, "out");
     let text = null;
     try {
@@ -166,44 +271,63 @@ export const register = (on) => {
     return { text: text ?? `peerlink does not know "${words.split(/\s/)[0]}".\nTo see all commands, type: peerlink help`, isTextDisplayOnly: true };
   });
 
-  // The rows under the prompt box while the person types.
-  on("prompt.autocomplete", async ($, e, next) => {
-    const rest = await next(e);
-    const before = e.text.slice(0, e.cursor);
-    if (!MINE.test(before)) return rest;
-    const r = complete(before, await load($));
-    if (!r) return rest;
-    // A taken row replaces the token at the cursor; the completed part can start before it (a name of two words) or
-    // inside it (after the slash).
-    const mine = r.rows
-      .map((row) => ({ full: before.slice(0, r.start) + row.text, row }))
-      .filter(({ full }) => full.toLowerCase().startsWith(before.slice(0, e.start).toLowerCase()))
-      .slice(0, 8)
-      .map(({ full, row }) => ({ text: full.slice(e.start), label: row.text.trim(), description: row.about }));
-    return { suggestions: [...mine, ...rest.suggestions] };
+  // The list opens and changes while the person types.
+  on("prompt.edit", async ($, e, next) => {
+    const r = await next(e);
+    await follow($);
+    return r;
+  });
+  on("prompt.change", async ($, e, next) => {
+    const r = await next(e);
+    await follow($);
+    return r;
   });
 
-  on("ui.key", { component: "Prompt", key: "tab" }, async ($, e, next) => {
-    if (e.shift || e.ctrl || e.meta) return next(e);
-    const box = await $.prompt.read();
-    if (!MINE.test(box.text)) return next(e);
-    const before = box.text.slice(0, box.cursor);
-    const after = box.text.slice(box.cursor);
-    // Tab again: the next row. After "sara/" the next step is one of Sara's sessions.
-    if (last && last.text === before && !before.endsWith("/")) {
-      last.i = (last.i + 1) % last.rows.length;
-    } else {
-      const r = complete(before, names ?? (await load($)));
-      if (!r) return next(e);
-      last = { head: before.slice(0, r.start), rows: r.rows, i: 0, text: "" };
-    }
-    last.text = last.head + last.rows[last.i].text;
-    await $.prompt.fill({ text: last.text + after, cursor: last.text.length });
+  on("ui.key", { component: "Prompt", key: "up" }, async ($, e, next) => {
+    if (!menu || e.shift || e.ctrl || e.meta) return next(e);
+    step($, -1);
+    return {};
+  });
+  on("ui.key", { component: "Prompt", key: "down" }, async ($, e, next) => {
+    if (!menu || e.shift || e.ctrl || e.meta) return next(e);
+    step($, 1);
     return {};
   });
 
+  on("ui.key", { component: "Prompt", key: "tab" }, async ($, e, next) => {
+    if (!menu || e.shift || e.ctrl || e.meta) return next(e);
+    await take($);
+    return {};
+  });
+
+  on("ui.key", { component: "Prompt", key: "escape" }, async ($, e, next) => {
+    if (!menu) return next(e);
+    closed = menu.text;
+    menu = null;
+    $.ui.invalidate("ui.render");
+    return {};
+  });
+
+  on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
+    if (!menu || e.props.hasSurvey) return next(e);
+    const { Box, Text } = $.ui.resolve(e);
+    const from = Math.max(0, Math.min(menu.i - SHOWN + 1, menu.rows.length - SHOWN));
+    const rows = menu.rows.slice(from, from + SHOWN);
+    const wide = Math.max(...rows.map((x) => x.text.trim().replace(/:$/, "").length)) + 3;
+    return h(
+      Box,
+      { flexDirection: "column", paddingLeft: 2 },
+      h(Text, { bold: true }, menu.title),
+      ...rows.map((x, n) => {
+        const here = from + n === menu.i;
+        return h(Text, null, h(Text, here ? { color: AZURE, bold: true } : null, `${here ? "●" : " "} ${x.text.trim().replace(/:$/, "").padEnd(wide)}`), h(Text, { dimColor: true }, x.about));
+      }),
+      h(Text, { dimColor: true }, `↑ ↓ choose · Enter select · Esc close${menu.rows.length > SHOWN ? ` · ${menu.i + 1} of ${menu.rows.length}` : ""}`),
+    );
+  });
+
   // peerlink's answer in the transcript: the mark, the text, and what to type in blue.
-  on("ui.render", { component: "CommandOutput", props: { command: "peerlink" } }, async ($, e, next) => {
+  on("ui.render", { component: "CommandOutput", props: { command: /^peerlink(?:-|$)/ } }, async ($, e, next) => {
     if (e.props.isErrored) return next(e);
     const { Box, Text } = $.ui.resolve(e);
     const lines = e.props.text.replace(/^peerlink(?:-anywhere)?: /, "").split("\n");

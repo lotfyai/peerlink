@@ -8,6 +8,7 @@ const COMMANDS = [
   ["invite ", "make an invite link"],
   ["accept ", "use an invite link"],
   ["status", "this session, contacts, last messages"],
+  ["sessions", "all sessions that are shared with you"],
   ["share with ", "let a contact send to this session"],
   ["unshare ", "stop that"],
   ["ask ", "ask a contact for access"],
@@ -76,7 +77,8 @@ export function complete(before, names, { terminal = false } = {}) {
   const at = (rest) => before.length - rest.length;
   const rows = (rest, all) => {
     const hit = all.filter((r) => low(r.text).startsWith(low(rest)) && low(r.text) !== low(rest));
-    return hit.length ? { start: at(rest), rows: hit } : null;
+    // `exact`: what is typed is one of the rows already ("share with ali", and there is also "ali ahmed").
+    return hit.length ? { start: at(rest), rows: hit, exact: all.some((r) => low(r.text).trim() === low(rest).trim() && rest.trim() !== "") } : null;
   };
   const m = /^([a-z]+) +([\s\S]*)$/i.exec(typed);
   if (!m) return rows(typed, (terminal ? [...COMMANDS.filter(([text]) => text !== "webhook "), ...TERMINAL] : COMMANDS).map(([text, about]) => ({ text, about })));
@@ -91,18 +93,23 @@ export function complete(before, names, { terminal = false } = {}) {
     case "task": {
       // After the colon comes the person's own text.
       if (rest.includes(":") || rest.includes("\n")) return null;
-      const slash = rest.indexOf("/");
-      if (slash >= 0) {
-        const who = people.find((c) => c.name === low(rest.slice(0, slash)));
-        return who ? rows(rest.slice(slash + 1), who.sessions.map((s) => ({ text: `${s}: `, about: `${who.name}'s session` }))) : null;
+      const own = word === "task" ? [] : names.own.map((x) => ({ text: `${x}: `, about: "your session" }));
+      // The Tab key of a shell adds to the line step by step: the person, then one of their sessions.
+      if (terminal) {
+        const slash = rest.indexOf("/");
+        if (slash >= 0) {
+          const who = people.find((c) => c.name === low(rest.slice(0, slash)));
+          return who ? rows(rest.slice(slash + 1), who.sessions.map((x) => ({ text: `${x}: `, about: `${who.name}'s session` }))) : null;
+        }
+        const step = (c) => (word !== "reply" && c.sessions.length > 1 ? { text: `${c.name}/`, about: `${c.sessions.length} sessions: ${c.sessions.slice(0, 3).join(", ")}${c.sessions.length > 3 ? " ..." : ""}` } : { text: `${c.name}: `, about: c.sessions[0] ? `contact, session ${c.sessions[0]}` : "contact" });
+        return rows(rest, [...people.map(step), ...own]);
       }
       const all = [
-        ...people.map((c) =>
-          word !== "reply" && c.sessions.length > 1
-            ? { text: `${c.name}/`, about: `${c.sessions.length} sessions: ${c.sessions.slice(0, 3).join(", ")}${c.sessions.length > 3 ? " ..." : ""}` }
-            : { text: `${c.name}: `, about: c.sessions[0] ? `contact, session ${c.sessions[0]}` : "contact" },
-        ),
-        ...(word === "task" ? [] : names.own.map((s) => ({ text: `${s}: `, about: "your session" }))),
+        // One row for each session that a contact shared with me.
+        ...people.flatMap((c) => (word === "reply" ? [{ text: `${c.name}: `, about: "answer the last message" }] : c.sessions.map((s) => ({ text: `${c.name}/${s}: `, about: `${c.name}'s session` })))),
+        ...own,
+        // Nothing to write to yet: the row asks for it.
+        ...(word === "reply" ? [] : people.filter((c) => !c.sessions.length).map((c) => ({ text: c.name, line: `ask ${c.name} for access`, about: "shared no session with you: ask for access" }))),
       ];
       return rows(rest, all);
     }
@@ -147,9 +154,10 @@ export function complete(before, names, { terminal = false } = {}) {
 export function answers(words) {
   const w = String(words ?? "").trim();
   if (!w) return true;
-  if (/^(?:message|reply|tell)\b[^:\n]*:\s*\S/i.test(w)) return true;
+  // ("2: hello": a row of the list that peerlink showed.)
+  if (/^(?:(?:message|reply|tell)\b[^:\n]*|\d{1,2}\s*):\s*\S/i.test(w) || /^\d{1,2}$/.test(w)) return true;
   if (w.includes("\n") || w.split(/\s+/).length > 8 || /^remove\s+(?:the|this|it|from)\b/i.test(w)) return false;
-  return /^(?:message|reply|tell|invite|add|connect|accept|status|share|unshare|ask|allow|deny|requests|send|get|files|tasks|rename|webhooks?|level|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
+  return /^(?:message|reply|tell|invite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|send|get|files|tasks|rename|webhooks?|level|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
 }
 
 /** The longest text that all rows start with (what Tab can write when several rows fit). */

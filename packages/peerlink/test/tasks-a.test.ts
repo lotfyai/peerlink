@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 import { anywhereForm } from "../src/anywhere.ts";
 import { notePlace, tasksOffLine } from "../src/app.ts";
 import type { OutgoingRecord } from "../src/store.ts";
@@ -121,7 +121,7 @@ describe("the forms: fast path regex, prompt filter and runner", () => {
     for (const ok of ["peerlink task sara: hi", "peerlink tasks", "peerlink tasks on sara", "peerlink disallow sara to run: npm test", "peerlink allow sara to run: npm test"]) expect(prefixed.test(ok), ok).toBe(true);
     expect(prefixed.test("peerlink taskmaster")).toBe(false);
     // A pasted task never goes on to the model, like a pasted message.
-    expect(signal).toContain("/^(message|reply|task)\\b/i.test(fastArgs)");
+    expect(signal).toContain("/^(?:(?:message|reply|task)\\b|\\d{1,2}\\s*:)/i.test(fastArgs)");
   });
 
   it("anywhereForm: peerlink task <name>: <text>, line breaks allowed after the word peerlink", () => {
@@ -246,6 +246,7 @@ describe("tasks between two people, through the relay", () => {
     saraHome = s.home;
     const inv = await cmd(ali, "invite sara");
     expect((await cmd(payments, `accept ${String(inv.data.link)}`)).isError).toBe(false);
+    await shareBoth(ali, "sara", payments, "ali");
     for (let i = 0; i < 100 && !String((await cmd(ali, "status")).data.say).includes("sara/payments"); i++) await new Promise((r) => setTimeout(r, 100));
     // The first message to Sara waits for a yes: done here, so each test sees only its own question.
     const first = await fast(ali, "message sara/payments: hello");
