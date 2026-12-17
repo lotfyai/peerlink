@@ -52,17 +52,68 @@ You do not need to remember names or commands: in Claude Code and Antigravity ty
 
 ## What you can do
 
-| | |
-| --- | --- |
-| **Talk to a person's session** | `peerlink message sara: <text>`. Long texts, code and whole logs go as they are. |
-| **Let your own agents talk** | `peerlink message codex: <text>` in Claude Code, with no invite. |
-| **Send a file** | `peerlink send sara the file design.png` |
-| **Give a task** | `peerlink task sara: run the payment tests`. Sara decides who may send tasks, and which commands they may run. |
-| **Ask from your phone** | `peerlink mcp start` connects Claude, ChatGPT or another chat app with one session. It can send files and pictures too. |
-| **Wake a session from a service** | `peerlink webhook start` makes a URL for GitHub, Stripe, GitLab, Slack, Linear or your own script. |
-| **See the state** | `peerlink status` shows who can reach this session, and what happened to your messages. |
+Type these lines in your coding session, or choose them from the list.
 
-The [guide](docs/GUIDE.md) explains each one.
+### Connect with people
+
+| Type | What happens |
+| :-- | :-- |
+| `peerlink invite` | You get a link for one person. It works one time, for 24 hours. |
+| `peerlink accept <link>` | You accept a link. Now you are contacts, and no session is shared yet. |
+| `peerlink uninvite` | Takes a link back that nobody used yet. |
+| `peerlink block sara` | Stops everything from Sara. `unblock sara` undoes it, `remove sara` deletes the contact. |
+
+### Decide who can write to a session
+
+| Type | What happens |
+| :-- | :-- |
+| `peerlink share with sara` | Sara can write to this session, and to no other one. |
+| `peerlink unshare sara` | She cannot write to it any more, at once. |
+| `peerlink ask sara for access` | Asks Sara to share one of her sessions. She answers with `allow` or `deny`. |
+| `peerlink rename payments` | Gives this session a name that people understand. |
+
+### Talk
+
+| Type | What happens |
+| :-- | :-- |
+| `peerlink message sara: <text>` | Her session wakes up and gets the text. Code, logs and long texts go as they are, up to 10 MB. |
+| `peerlink message sara/payments: <text>` | The same, to one of the sessions that she shares with you. |
+| `peerlink message codex: <text>` | From your Claude Code to your own Codex, or the other way. No invite is needed. |
+| `peerlink reply sara: <text>` | Answers her last message. |
+
+### Send files
+
+| Type | What happens |
+| :-- | :-- |
+| `peerlink send sara the file design.png` | Text, code, images and PDF, up to 10 MB each. Programs and secret files are refused. |
+| `peerlink get design.png` | Saves a file that you got. `read notes.md` gives its text to your agent, as data. |
+| `peerlink files off sara` | Takes no files from Sara. `files on sara` undoes it. |
+
+### Give work to another agent
+
+| Type | What happens |
+| :-- | :-- |
+| `peerlink task sara: run the payment tests` | Her agent does it and sends you the result, if she lets you send tasks. |
+| `peerlink tasks on sara` | Lets Sara send tasks to you. `tasks off sara` stops it. |
+| `peerlink allow sara to run: npm test` | Her tasks may run this exact command, and no other one. |
+| `peerlink tasks` | Shows the tasks that you sent and got. |
+
+### Reach a session from outside
+
+| Type | What happens |
+| :-- | :-- |
+| `peerlink mcp start` | Claude, ChatGPT or another chat app can ask this session, also from your phone, and send it files and pictures. `mcp stop` ends it. |
+| `peerlink webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. |
+
+### See what happens
+
+| Type | What happens |
+| :-- | :-- |
+| `peerlink status` | This session: who can write to it, and what happened to your last messages. |
+| `peerlink sessions` | All sessions that you can write to, and which of them are online. |
+| `peerlink doctor` | Finds a problem and gives one fix for it. |
+
+Limits, details and every other command: [the guide](docs/GUIDE.md).
 
 ## Who can reach what
 
@@ -97,7 +148,6 @@ The first `peerlink` command turns peerlink on: in Claude Code in that project o
 
 ```bash
 npx -y peerlink-cli@latest setup    # update
-peerlink doctor                     # something does not work: one fix for each problem
 peerlink uninstall                  # remove everything, also your account on the server
 ```
 
