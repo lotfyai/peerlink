@@ -174,4 +174,22 @@ describe("invite links", () => {
     expect((await a.p.send("Nour", "me too")).data.status).toBe("delivered");
     await b.p.waitEvent((e) => e.content === "me too");
   });
+
+  it("rotate_keys in one session: my other open session takes the new keys and still opens messages", async () => {
+    const a = await person("rc", "Rana", "s1");
+    const b = await person("rd", "Nader", "s2");
+    const inv = await a.p.call("create_invite", { name: "Nader" });
+    await b.p.call("accept_invite", { link: inv.data.link });
+    await barNotice(a.home, "accepted your invite");
+    const second = await startPeer(a.home, "s3");
+    peers.push(second);
+    expect((await a.p.call("rotate_keys")).data).toMatchObject({ rotated: true, failed: [] });
+    await b.p.waitEvent((e) => e.meta.event === "key_change");
+    const blocked = await b.p.send("Rana", "to the other session", { session: "s3" });
+    const sn = /New safety number: ([\d ]+)\./.exec(blocked.text)![1]!;
+    await b.p.userSays();
+    await b.p.call("confirm_safety_number", { contact_id: a.code, safety_number: sn });
+    expect((await b.p.send("Rana", "to the other session", { session: "s3" })).data.status).toBe("delivered");
+    await second.waitEvent((e) => e.content === "to the other session");
+  });
 });

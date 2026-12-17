@@ -55,6 +55,12 @@ export class RelayCallError extends Error {
 }
 
 const UA = "peerlink/0.1";
+/** A server that takes a request but never answers must not hang a command. */
+const httpMs = (): number => (process.env.VITEST && Number(process.env.PEERLINK_TEST_HTTP_MS)) || 30_000;
+
+/** A server that does not know a request is older than this peerlink: say who can fix it. */
+const serverText = (host: string, message: string): string =>
+  /^unknown op |^no such route$/.test(message) ? `the peerlink server (${host}) is older than this peerlink and does not know this request. The person who runs that server must update it.` : message;
 
 export class RelayHttp {
   readonly host: string;
@@ -68,6 +74,15 @@ export class RelayHttp {
     this.origin = originOf(base);
   }
 
+  private async call(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetch(url, { ...init, signal: AbortSignal.timeout(httpMs()) });
+    } catch (e) {
+      if ((e as Error).name === "TimeoutError") throw new Error(`fetch failed: the peerlink server (${this.host}) did not answer (timed out)`);
+      throw e;
+    }
+  }
+
   private async parse(res: Response): Promise<Record<string, unknown>> {
     let j: Record<string, unknown> = {};
     try {
@@ -75,21 +90,36 @@ export class RelayHttp {
     } catch {
       /* not json */
     }
-    if (!res.ok || j.ok === false) throw new RelayCallError(res.status, String(j.error ?? "http_error"), String(j.message ?? `HTTP ${res.status} from ${this.host}`));
+    if (!res.ok || j.ok === false) throw new RelayCallError(res.status, String(j.error ?? "http_error"), serverText(this.host, String(j.message ?? `HTTP ${res.status} from ${this.host}`)));
     return j;
   }
 
   async getKeys(code: string): Promise<{ code: string; sign_pk: string; box_pk: string } | null> {
-    const res = await fetch(`${this.base}/keys/${code}`, { headers: { "user-agent": UA } });
+    const res = await this.call(`${this.base}/keys/${code}`, { headers: { "user-agent": UA } });
     if (res.status === 404) return null;
     const j = await this.parse(res);
     return { code: String(j.code), sign_pk: String(j.sign_pk), box_pk: String(j.box_pk) };
   }
 
-  /** Register (idempotent): challenge, signature, done. */
-  async register(): Promise<{ created: boolean }> {
+  /**
+   * Register (idempotent). `contacts`: the people saved on this computer. A server that did not know this
+   * code (a reset, or an account deleted elsewhere) has no contacts either, and would keep their messages
+   * back as contact requests: it learns them again.
+   */
+  async register(contacts: Array<{ code: string; blocked?: boolean }> = []): Promise<{ created: boolean }> {
+    const r = await this.signUp().catch((e: unknown) => {
+      // The server forgot the challenge (it restarted, or the work took too long): one new try.
+      if (e instanceof RelayCallError && /unknown or expired challenge/i.test(e.message)) return this.signUp();
+      throw e;
+    });
+    if (r.created) for (const c of contacts) await this.op(c.blocked ? "block" : "allow", { code: c.code }).catch(() => {});
+    return r;
+  }
+
+  /** Challenge, signature, done. */
+  private async signUp(): Promise<{ created: boolean }> {
     const r1 = await this.parse(
-      await fetch(`${this.base}/register`, {
+      await this.call(`${this.base}/register`, {
         method: "POST",
         headers: { "content-type": "application/json", "user-agent": UA },
         body: JSON.stringify(this.id.publicKeysB64),
@@ -99,7 +129,7 @@ export class RelayHttp {
       // After a key rotation the code no longer derives from the current keys; the relay already knows us.
       const known = await this.getKeys(this.id.code);
       if (known && known.sign_pk === this.id.publicKeysB64.sign_pk) return { created: false };
-      throw new RelayCallError(409, "conflict", "this relay does not know the rotated keys of this code");
+      throw new RelayCallError(409, "conflict", `the peerlink server (${this.host}) does not know this code with its present keys. A code works only on the servers that knew it before its keys were changed`);
     }
     const challenge = String(r1.challenge);
     // A relay sets the difficulty: refuse an amount of work that would hang this machine.
@@ -108,7 +138,7 @@ export class RelayHttp {
     const nonce = solvePow(challenge, bits);
     const sig = toB64(sign(registerMessage(this.origin, this.id.code, challenge), this.id.signSk));
     const r2 = await this.parse(
-      await fetch(`${this.base}/register/verify`, {
+      await this.call(`${this.base}/register/verify`, {
         method: "POST",
         headers: { "content-type": "application/json", "user-agent": UA },
         body: JSON.stringify({ code: this.id.code, challenge, sig, nonce }),
@@ -123,7 +153,7 @@ export class RelayHttp {
     const ts = Date.now();
     const hash = createHash("sha256").update(raw).digest("hex");
     const sig = toB64(sign(requestMessage(method, this.origin, path, ts, hash), this.id.signSk));
-    const res = await fetch(`${this.base}${path}`, {
+    const res = await this.call(`${this.base}${path}`, {
       method,
       headers: { "content-type": "application/json", "user-agent": UA, [HDR_CODE]: this.id.code, [HDR_TIME]: String(ts), [HDR_SIG]: sig },
       ...(method === "POST" ? { body: raw } : {}),
@@ -136,7 +166,7 @@ export class RelayHttp {
   }
 
   async get(path: string): Promise<Record<string, unknown>> {
-    return this.parse(await fetch(`${this.base}${path}`, { headers: { accept: "application/json", "user-agent": UA } }));
+    return this.parse(await this.call(`${this.base}${path}`, { headers: { accept: "application/json", "user-agent": UA } }));
   }
 
   async postSigned(path: string, body: unknown): Promise<Record<string, unknown>> {
@@ -255,7 +285,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         this.pending.delete(String(f.rid));
         clearTimeout(p.timer);
         if (f.ok) p.resolve(f.data);
-        else p.reject(new RelayCallError(0, String(f.error), String(f.message)));
+        else p.reject(new RelayCallError(0, String(f.error), serverText(new URL(this.base).host, String(f.message))));
       } else {
         this.emit("frame", f);
       }
@@ -279,7 +309,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         this.setState("offline", `you already have ${max} peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again in 30 seconds.`);
       } else if (code === CLOSE.DELETED) {
         this.stopped = true;
-        this.setState("stopped", "this peerlink identity was deleted from this computer (peerlink uninstall). To use peerlink again, run: npx -y peerlink-cli setup");
+        this.setState("stopped", "this peerlink identity was deleted (peerlink uninstall, on this computer or on another one with the same identity). To use peerlink again, run: npx -y peerlink-cli setup");
         return;
       } else if (code === CLOSE.AUTH_FAILED) {
         this.setState("offline", "the peerlink server did not accept this device's login, so peerlink is signing up again.");

@@ -13,6 +13,8 @@ export interface Secrets {
   box_sk: string;
   /** Old key pairs after rotation, kept 7 days to open messages already in flight. */
   previous?: Array<{ sign_pk: string; sign_sk: string; box_pk: string; box_sk: string; until: number }>;
+  /** New keys of a rotation that the server did not confirm yet: saved first, so they are never lost. */
+  next?: { sign_pk: string; sign_sk: string; box_pk: string; box_sk: string; at: number };
 }
 
 export interface KeyStore {
@@ -71,7 +73,13 @@ export class OsKeyStore implements KeyStore {
     return new this.mod.Entry(SERVICE, account(this.code));
   }
   async load(): Promise<Secrets | null> {
-    const v = this.entry().getPassword();
+    let v: string | null;
+    try {
+      v = this.entry().getPassword();
+    } catch (e) {
+      if (noEntry(e)) return null;
+      throw new Error(`The system password store did not give peerlink its keys (${(e as Error).message}). Unlock it, then try again. In a sandbox or a remote session, use a normal terminal of this computer.`);
+    }
     return v ? (JSON.parse(v) as Secrets) : null;
   }
   async save(s: Secrets): Promise<void> {
@@ -139,8 +147,10 @@ export class KeyStoreError extends Error {}
 export async function openKeyStore(code: string, existing?: "os" | "file"): Promise<{ store: KeyStore; warning: string | null }> {
   const forced = process.env.PEERLINK_KEYSTORE;
   const wantFile = forced === "file" || existing === "file";
+  let moduleMissing = false;
   if (!wantFile) {
     const mod = await keyring();
+    moduleMissing = mod === null;
     if (mod) {
       const os = new OsKeyStore(mod, code);
       try {
@@ -159,6 +169,10 @@ export async function openKeyStore(code: string, existing?: "os" | "file"): Prom
   }
   const pass = process.env.PEERLINK_PASSPHRASE;
   if (!pass) {
+    if (moduleMissing)
+      throw new KeyStoreError(
+        "peerlink cannot open the system password store: its part for this computer is not installed (npm left out optional packages, or there is none for this processor). Run: npm config delete omit, then: npx -y peerlink-cli setup. Or set PEERLINK_PASSPHRASE to a strong passphrase (the private keys are then kept in a file encrypted with it), and run the command again.",
+      );
     throw new KeyStoreError("No OS credential store was found. Set PEERLINK_PASSPHRASE to a strong passphrase (the private keys are kept in a file encrypted with it), then run the command again.");
   }
   return {

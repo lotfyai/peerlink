@@ -86,6 +86,15 @@ export class Identity {
   }
 }
 
+/** This computer's login name (a container can run with a user id that has no name). */
+export function loginName(): string {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return process.env.USER || "peerlink user";
+  }
+}
+
 export const identityPath = (): string => homeFile("identity.json");
 
 export function normalizeRelay(url: string): string {
@@ -107,14 +116,18 @@ export async function loadIdentity(): Promise<Identity | null> {
   if ((st.mode & 0o077) !== 0) await fs.chmod(identityPath(), 0o600);
   if (raw.v === 1) return migrateV1(raw);
   const { store } = await openKeyStore(raw.code, raw.keystore);
-  const secrets = await store.load();
+  const sandbox = raw.keystore === "os" && Boolean(process.env.CODEX_SANDBOX || process.env.CODEX_SANDBOX_NETWORK_DISABLED);
+  const secrets = await store.load().catch((e: unknown) => {
+    if (sandbox) return null;
+    throw e;
+  });
   if (!secrets) {
     // Inside an agent's sandbox (for example a Codex shell command) the OS credential store is closed:
     // the keys are not missing, peerlink only cannot read them there.
-    if (raw.keystore === "os" && (process.env.CODEX_SANDBOX || process.env.CODEX_SANDBOX_NETWORK_DISABLED))
+    if (sandbox)
       throw new Error("peerlink cannot read its keys inside the Codex sandbox (the sandbox closes the system keychain). Use peerlink in Codex through its tools: type a peerlink command in a Codex session, then start Codex again in that folder.");
     throw new Error(
-      `peerlink could not read the private keys for ${raw.code} from the ${raw.keystore === "os" ? "OS credential store" : "key file"}. If this runs inside a sandbox, run it in a normal terminal. If the keys are really gone, restore a backup: peerlink restore <file>`,
+      `peerlink could not read the private keys for ${raw.code} from the ${raw.keystore === "os" ? "OS credential store" : "key file"}. If this runs inside a sandbox, run it in a normal terminal. If the keys are really gone, restore a backup: peerlink restore <file>. With no backup, start again with a new code: peerlink uninstall --yes --local, then: npx -y peerlink-cli setup`,
     );
   }
   return new Identity(raw, secrets, store);
@@ -156,7 +169,7 @@ export async function loadOrCreateIdentity(opts: { relay?: string | null; displa
     const file: IdentityFile = {
       v: 2,
       code,
-      display_name: opts.displayName || process.env.PEERLINK_DISPLAY_NAME || os.userInfo().username,
+      display_name: opts.displayName || process.env.PEERLINK_DISPLAY_NAME || loginName(),
       relay,
       sign_pk: toB64(sign.pk),
       box_pk: toB64(box.pk),
@@ -176,6 +189,7 @@ export async function saveIdentity(id: Identity, opts: { keysToo?: boolean } = {
 }
 
 export function applyRotation(id: Identity, next: { sign: { pk: Uint8Array; sk: Uint8Array }; box: { pk: Uint8Array; sk: Uint8Array } }): void {
+  delete id.secrets.next;
   const prev = id.secrets.previous ?? [];
   prev.unshift({ sign_pk: id.file.sign_pk, sign_sk: id.secrets.sign_sk, box_pk: id.file.box_pk, box_sk: id.secrets.box_sk, until: Date.now() + 7 * 24 * 3600 * 1000 });
   id.secrets.previous = prev.slice(0, 3);

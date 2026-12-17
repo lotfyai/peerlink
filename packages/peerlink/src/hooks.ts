@@ -157,7 +157,9 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
   const local = await loadLocal();
   const approval = readApproval();
   return r.hooks.map((h) => {
-    const sec = sealOpen(fromB64(String(h.secret_sealed)), app.identity.boxPk, app.identity.boxSk);
+    // Sealed to the keys of that day: after a key change the old keys still open it (7 days).
+    let sec: Uint8Array | null = null;
+    for (const kp of app.identity.boxKeyPairs) sec ??= sealOpen(fromB64(String(h.secret_sealed)), kp.pk, kp.sk);
     const { secret_sealed: _s, ...rest } = h;
     const mine = local.hooks[String(h.name)];
     const name = String(h.name);
@@ -167,7 +169,7 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
         level: approval.hooks[name] ?? `general (${approval.level})`,
         ci_edits_in_auto: approval.ci.hooks[name] ? "allowed (override)" : "blocked",
       },
-      url: sec ? `${originOf(app.identity.relay!)}/h/${fromUtf8(sec)}` : "(cannot open)",
+      url: sec ? `${originOf(app.identity.relay!)}/h/${fromUtf8(sec)}` : "(made before your last key change, so peerlink cannot show it; it still works. rotate_hook gives a new URL)",
       instruction: mine?.instruction ?? "(not on this device)",
       allowed_commands: mine?.allowed_commands ?? [],
       ...(mine?.github_repo ? { github_repo: mine.github_repo } : {}),

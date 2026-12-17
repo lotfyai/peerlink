@@ -100,6 +100,13 @@ describe("event URLs", () => {
     expect((await fetch(rot.data.url, unsigned)).status).toBe(404);
   });
 
+  it("after a key change, the URL of an older webhook is still shown", async () => {
+    const made = await p.call("create_hook", { name: "older" });
+    expect((await p.call("rotate_keys")).data.rotated).toBe(true);
+    const list = (await p.call("list_hooks")).data as Array<{ name: string; url: string }>;
+    expect(list.find((h) => h.name === "older")!.url).toBe(made.data.url);
+  });
+
   it("warns for an unsigned URL", async () => {
     const r = await p.call("create_hook", { name: "open", provider: "none" });
     expect(r.data.warning).toContain("no signature check");

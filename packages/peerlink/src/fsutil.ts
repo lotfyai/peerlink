@@ -8,6 +8,35 @@ export function peerlinkHome(): string {
   return process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
 }
 
+/**
+ * The command line calls this once: a PEERLINK_HOME with "~" or a relative path becomes a full path, because
+ * setup writes it into files that run in other folders. A full path stays exactly as typed (the name of
+ * the keychain item is made from it).
+ */
+export function fullHomePath(): void {
+  const h = process.env.PEERLINK_HOME;
+  if (!h || path.isAbsolute(h)) return;
+  process.env.PEERLINK_HOME = /^~(?=$|[\\/])/.test(h) ? path.join(os.homedir(), h.slice(1)) : path.resolve(h);
+}
+
+/** A number from the environment; a value that is not a number (or is negative) gives the default. */
+export function envNumber(name: string, fallback: number): number {
+  const v = process.env[name]?.trim();
+  const n = Number(v);
+  return v && Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+/** Is this process running? (Another user's process counts as running.) */
+export function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export async function ensureHome(): Promise<string> {
   const dir = peerlinkHome();
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
@@ -73,6 +102,8 @@ export const HOME_ENTRIES = [
   "secrets.enc", "current.env", "app", "run", "inbox", "bin",
   // Commands anywhere (anywhere.ts).
   "anywhere.env", "anywhere.json", "anywhere-codex-hooks.backup", "anywhere-marketplace", "anywhere-last.json",
+  // The files of an identity that "peerlink restore --force" replaced (backup.ts).
+  "contacts.json.old", "state.json.old", "endpoints.json.old", "hooks.json.old",
 ];
 
 /** A name in PEERLINK_HOME that peerlink made: a known entry, a lock, or a temp file of writeFileAtomic. */
@@ -81,44 +112,70 @@ export function isHomeEntry(name: string): boolean {
 }
 
 export async function readJson<T>(file: string): Promise<T | null> {
+  let text: string;
   try {
-    return JSON.parse(await fs.readFile(file, "utf8")) as T;
+    text = await fs.readFile(file, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(
+      `${file} is damaged (it is not valid JSON). ${
+        path.basename(file) === "identity.json" ? "If you have a backup, run: peerlink restore <file>" : "Correct the file, or move it to another folder: peerlink then starts a new one."
+      }`,
+    );
   }
 }
 
 /**
  * Cross-process lock with a lock file. Several Claude Code sessions run their own
  * helper and share contacts.json and state.json, so read-modify-write needs a lock.
+ * The holder renews the file's time every 2 s, so only the lock of a process that stopped gets old.
  */
-export async function withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+export async function withLock<T>(name: string, fn: () => Promise<T>, opts: { waitMs?: number; busy?: string } = {}): Promise<T> {
   await ensureHome();
   const lock = homeFile(`${name}.lock`);
+  const mine = `${process.pid} ${randomBytes(6).toString("hex")}`;
   const start = Date.now();
   for (;;) {
     try {
       const fh = await fs.open(lock, fsc.O_CREAT | fsc.O_EXCL | fsc.O_WRONLY, 0o600);
-      await fh.writeFile(String(process.pid));
-      await fh.close();
+      try {
+        await fh.writeFile(mine);
+      } catch (e) {
+        await fs.unlink(lock).catch(() => {});
+        throw e;
+      } finally {
+        await fh.close();
+      }
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      // Break a stale lock (holder crashed).
+      // Break a stale lock: the holder crashed, or (after a minute) its process id belongs to another program.
+      const holder = await fs.readFile(lock, "utf8").catch(() => null);
       const st = await fs.stat(lock).catch(() => null);
-      if (st && Date.now() - st.mtimeMs > 5000) {
-        await fs.unlink(lock).catch(() => {});
-        continue;
+      if (holder !== null && st && Date.now() - st.mtimeMs > (pidAlive(Number.parseInt(holder, 10)) ? 60_000 : 5000)) {
+        // Read again: another process may have broken it and taken it meanwhile.
+        if ((await fs.readFile(lock, "utf8").catch(() => null)) === holder) await fs.unlink(lock).catch(() => {});
       }
-      if (Date.now() - start > 10000) throw new Error(`could not lock ${name}`);
+      if (Date.now() - start > (opts.waitMs ?? 10_000)) throw new Error(opts.busy ?? `could not lock ${name}`);
       await new Promise((r) => setTimeout(r, 20 + Math.random() * 30));
     }
   }
+  const renew = setInterval(() => {
+    const now = new Date();
+    void fs.utimes(lock, now, now).catch(() => {});
+  }, 2000);
+  renew.unref();
   try {
     return await fn();
   } finally {
-    await fs.unlink(lock).catch(() => {});
+    clearInterval(renew);
+    // Only my own lock (another process may have broken it while this computer slept).
+    if ((await fs.readFile(lock, "utf8").catch(() => null)) === mine) await fs.unlink(lock).catch(() => {});
   }
 }
 

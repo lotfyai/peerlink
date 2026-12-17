@@ -17,7 +17,7 @@ import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
-import { peerlinkHome } from "./fsutil.ts";
+import { envNumber, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
 import { projectDir } from "./session-name.ts";
 import { promisify } from "node:util";
@@ -107,7 +107,7 @@ export function addLooksLikeName(word: string, dir = projectDir()): boolean {
 
 const STATUS_DEBOUNCE_MS = 2000;
 /** Receiver-side budgets per contact and per hook, independent of the relay and of hop. */
-export const BUDGET = { perHour: Number(process.env.PEERLINK_BUDGET_HOUR ?? 20), perDay: Number(process.env.PEERLINK_BUDGET_DAY ?? 100) };
+export const BUDGET = { perHour: envNumber("PEERLINK_BUDGET_HOUR", 20), perDay: envNumber("PEERLINK_BUDGET_DAY", 100) };
 
 export class SessionApp extends PeerApp {
   bridge: HookBridge | null = null;
