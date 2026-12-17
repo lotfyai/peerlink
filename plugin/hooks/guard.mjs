@@ -31,20 +31,27 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { findHelper, home, isCodexHook, out, readInput, readTaint, request, taskMarkers, writeTaint } from "./lib.mjs";
+import { findHelpers, guardedSubagent, home, isCodexHook, out, readInput, readTaint, request, taskMarkers, turnStateOf, writeTaint } from "./lib.mjs";
 
 const HOME = os.homedir();
 /** File systems that ignore case by default. */
 const FOLD = process.platform === "darwin" || process.platform === "win32";
 const fold = (s) => (FOLD ? s.toLowerCase() : s);
 
+/** The user's own globs, kept for one second (a folder walk asks for them once per file). */
+let patterns = { file: "", at: 0, list: [] };
 function userPatterns() {
+  const file = path.join(home(), "guard.json");
+  if (patterns.file === file && Date.now() - patterns.at < 1000) return patterns.list;
+  let list = [];
   try {
-    const cfg = JSON.parse(readFileSync(path.join(home(), "guard.json"), "utf8"));
-    return Array.isArray(cfg.secret_paths) ? cfg.secret_paths.filter((x) => typeof x === "string") : [];
+    const cfg = JSON.parse(readFileSync(file, "utf8"));
+    if (Array.isArray(cfg?.secret_paths)) list = cfg.secret_paths.filter((x) => typeof x === "string" && x);
   } catch {
-    return [];
+    /* none, or broken (doctor says so) */
   }
+  patterns = { file, at: Date.now(), list };
+  return list;
 }
 
 const expand = (p) => (p === "~" ? HOME : /^~[\\/]/.test(p) ? path.join(HOME, p.slice(2)) : p);
@@ -100,12 +107,34 @@ function globToRe(g) {
 }
 
 /** Folders and files under the home folder that hold credentials. */
-const SECRET_DIRS = [".ssh", ".aws", ".config/gcloud", ".claude", ".gnupg", ".kube", ".docker", ".azure", ".config/gh", ".password-store", "Library/Keychains", ".wrangler", ".config/.wrangler", "Library/Preferences/.wrangler", ".terraform.d"];
-const SECRET_FILES = [".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass", ".claude.json", ".vault-token", ".cargo/credentials.toml", ".cargo/credentials", ".bash_history", ".zsh_history", ".histfile", ".python_history", ".node_repl_history", ".psql_history", ".mysql_history"];
+const SECRET_DIRS = [".ssh", ".aws", ".config/gcloud", ".claude", ".gnupg", ".kube", ".docker", ".azure", ".config/gh", ".password-store", "Library/Keychains", ".wrangler", ".config/.wrangler", "Library/Preferences/.wrangler", ".terraform.d",
+  // Password managers, key rings, agent transcripts, browser profiles (cookies, saved passwords), mail and messages.
+  ".config/op", ".config/rclone", ".config/sops", ".config/age", ".local/share/keyrings", ".local/share/kwalletd", ".codex/sessions",
+  "Library/Application Support/1Password", "Library/Application Support/Google/Chrome", "Library/Application Support/Chromium", "Library/Application Support/BraveSoftware",
+  "Library/Application Support/Microsoft Edge", "Library/Application Support/Firefox", "Library/Application Support/Arc", "Library/Cookies", "Library/Safari", "Library/Messages", "Library/Mail",
+  ".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge",
+  "AppData/Local/Google/Chrome", "AppData/Local/Microsoft/Edge", "AppData/Roaming/Mozilla", "AppData/Roaming/gnupg"];
+const SECRET_FILES = [".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass", ".claude.json", ".vault-token", ".cargo/credentials.toml", ".cargo/credentials", ".bash_history", ".zsh_history", ".histfile", ".python_history", ".node_repl_history", ".psql_history", ".mysql_history", ".local/share/fish/fish_history",
+  ".codex/auth.json", ".codex/history.jsonl", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".local/share/opencode/auth.json",
+  ".s3cfg", ".boto", ".my.cnf", ".m2/settings.xml", ".gradle/gradle.properties", ".gem/credentials", ".composer/auth.json", ".config/composer/auth.json", ".terraformrc"];
+
+/** Agent config folders that the user moved with an environment variable (the hooks run with the agent's environment). */
+function movedAgentDirs() {
+  const e = process.env;
+  const at = (v, ...more) => (typeof v === "string" && v ? [path.join(path.resolve(v), ...more)] : []);
+  return {
+    claude: at(e.CLAUDE_CONFIG_DIR),
+    codex: at(e.CODEX_HOME),
+    all: [...at(e.CLAUDE_CONFIG_DIR), ...at(e.CODEX_HOME), ...at(e.OPENCODE_CONFIG_DIR), ...at(e.XDG_CONFIG_HOME, "opencode"), ...at(e.XDG_CONFIG_HOME, "gemini"), ...at(e.GEMINI_CLI_HOME, ".gemini")],
+  };
+}
 
 let secretRoots = null;
+let secretRootsFor = "";
 function roots() {
-  if (secretRoots) return secretRoots;
+  const key = [home(), process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME].join("\0");
+  if (secretRoots && secretRootsFor === key) return secretRoots;
+  secretRootsFor = key;
   const dirs = new Set();
   for (const d of SECRET_DIRS) {
     dirs.add(plainPath(path.join(HOME, d), "/"));
@@ -113,7 +142,16 @@ function roots() {
   }
   dirs.add(plainPath(home(), "/"));
   dirs.add(realPath(home(), "/"));
+  const moved = movedAgentDirs();
+  for (const d of [...moved.claude, ...moved.codex.map((c) => path.join(c, "sessions"))]) {
+    dirs.add(plainPath(d, "/"));
+    dirs.add(realPath(d, "/"));
+  }
   const files = new Set();
+  for (const f of moved.codex.flatMap((c) => [path.join(c, "auth.json"), path.join(c, "history.jsonl")])) {
+    files.add(plainPath(f, "/"));
+    files.add(realPath(f, "/"));
+  }
   for (const f of SECRET_FILES) {
     files.add(plainPath(path.join(HOME, f), "/"));
     files.add(realPath(path.join(HOME, f), "/"));
@@ -147,30 +185,82 @@ const SEARCHERS = /^(grep|egrep|fgrep|rg|ag|ack|find|tar|zip|7z|rsync|cp|scp|du)
 export function shellTouchesSecret(cmd, cwd = process.cwd()) {
   if (typeof cmd !== "string") return false;
   let dir = cwd;
-  for (const seg of cmd.split(/&&|\|\||[;|\n]/)) {
-    const words = seg.replace(/["'`\\]/g, "").trim().split(/\s+/).filter(Boolean);
+  for (const seg of expandBraces(cmd).split(/&&|\|\||[;|\n]/)) {
+    const words = homeForm(seg.replace(/["'`\\]/g, "")).replace(/[<>()=]/g, " ").trim().split(/\s+/).filter(Boolean);
     if (!words.length) continue;
-    const at = (w) => (w === "~" ? HOME : w.startsWith("~/") ? path.join(HOME, w.slice(2)) : w);
     if (words[0] === "cd") {
-      dir = path.resolve(dir, at(words[1] ?? "~"));
+      dir = path.resolve(dir, words.slice(1).find((w) => !w.startsWith("-")) ?? HOME);
       continue;
     }
-    const args = words.slice(1).filter((w) => !w.startsWith("-")).map(at);
-    for (const a of args) if (isSecretPath(a, dir) && !isInboxPath(a, dir)) return true;
-    const recursive = /^(rg|ag|ack|find|tar|zip|7z|rsync|du)$/.test(words[0]) || words.slice(1).some((w) => /^-[a-z]*[rR]|^--recursive$|^-a$/.test(w));
-    if (SEARCHERS.test(words[0]) && recursive) {
-      const folders = args.filter((a) => {
-        try {
-          return lstatSync(path.resolve(dir, a)).isDirectory();
-        } catch {
-          return false;
-        }
-      });
+    const args = words.slice(1).filter((w) => !w.startsWith("-"));
+    for (const a of args) if ((isSecretPath(a, dir) && !isInboxPath(a, dir)) || globReachesSecret(a, dir)) return true;
+    const gitGrep = words[0] === "git" && words.includes("grep") && words.some((w) => /^--(untracked|no-index|no-exclude-standard)$/.test(w));
+    const recursive = gitGrep || /^(rg|ag|ack|find|tar|zip|7z|rsync|du)$/.test(words[0]) || words.slice(1).some((w) => /^-[a-z]*[rR]|^--recursive$|^-a$/.test(w));
+    if ((gitGrep || SEARCHERS.test(words[0])) && recursive) {
+      const folders = args.filter((a) => isFolder(path.resolve(dir, a)));
       for (const f of folders.length ? folders : [dir]) if (folderHoldsSecret(f, dir)) return true;
     }
   }
   return false;
 }
+
+function isFolder(p) {
+  try {
+    return lstatSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** ~ and $HOME (and ~<me>) written out, where the shell would do it. */
+function homeForm(text) {
+  return text.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/gi, () => HOME).replace(/(^|[\s=:<>(,])~([A-Za-z0-9._-]*)(?=$|[/\s;|&)<>:,])/g, (m, pre, user) => (!user || user.toLowerCase() === path.basename(HOME).toLowerCase() ? pre + HOME : m));
+}
+
+/** cat {.,}env -> cat .env env, as the shell does it (at most 40 groups). */
+function expandBraces(text) {
+  let t = text;
+  for (let i = 0; i < 40 && t.length < 20_000; i++) {
+    const m = /\{([^{}\s]*,[^{}\s]*)\}/.exec(t);
+    if (!m) break;
+    const end = m.index + m[0].length;
+    const pre = /\S*$/.exec(t.slice(0, m.index))[0];
+    const post = /^\S*/.exec(t.slice(end))[0];
+    t = `${t.slice(0, m.index - pre.length)}${m[1].split(",").map((x) => pre + x + post).join(" ")}${t.slice(end + post.length)}`;
+  }
+  return t;
+}
+
+const SECRET_NAMES = ["id_rsa", "id_ed25519", "a.pem", "a.key", "a.p12", "a.pfx", "a.jks", "a.keystore", ".env"];
+/** A shell glob (cat *, cat conf/*.k?y): does a secret file here match it? Only its last part is matched by name. */
+function globReachesSecret(arg, cwd) {
+  if (!/[*?[]/.test(arg)) return false;
+  const base = path.basename(arg);
+  const dir = path.dirname(arg);
+  // src/**/*.ts: its folder counts only when the last part can match a secret file's name (*, *.pem, not *.ts).
+  if (/[*?[]/.test(dir) || base.includes("**")) return SECRET_NAMES.some((n) => globName(base).test(n)) && folderHoldsSecret(dir.split(/[*?[]/)[0].replace(/[^/]*$/, "") || ".", cwd);
+  const re = globName(base);
+  try {
+    const abs = path.resolve(cwd, dir);
+    // The shell's * does not match names that start with a dot.
+    return readdirSync(abs).slice(0, 5000).some((n) => (n.startsWith(".") ? base.startsWith(".") : true) && re.test(fold(n)) && isSecretPath(path.join(abs, n), cwd));
+  } catch {
+    return false;
+  }
+}
+
+/** One path part with *, ? and [x] as a pattern (a class counts as any character). */
+const globName = (g) =>
+  new RegExp(
+    `^${fold(g)
+      .replace(/\[[^\]]*\]/g, "?")
+      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*+/g, ".*")
+      .replace(/\?/g, ".")}$`,
+  );
+
+/** Names of secret files and folders that start with a dot (.env, .ssh, ...): a glob such as .ss* can mean them. */
+const DOT_NAMES = [...new Set([".env", ".env.local", ".dev.vars", ...[...SECRET_DIRS, ...SECRET_FILES].flatMap((x) => x.split("/")).filter((x) => x.startsWith(".") && ![".config", ".local"].includes(x))])];
 
 /** A file in peerlink's quarantine folder for received files (before and after symlinks). */
 export function isInboxPath(p, cwd = process.cwd()) {
@@ -182,24 +272,24 @@ export function isInboxPath(p, cwd = process.cwd()) {
   return inside(a) && inside(r);
 }
 
+/** The most files and folders a walk looks at (about 0.1 s). */
+const WALK_MAX = 20_000;
+
 /**
  * Does a search over this folder reach a secret? Yes if the folder holds a secret root (the home
  * folder, ~/.config, ...), or if a bounded walk finds a secret-named file in it. A folder too big to
  * walk counts as yes (search a smaller folder or name the files).
  */
 export function folderHoldsSecret(dir, cwd = process.cwd()) {
-  if (!dir || typeof dir !== "string") return false;
-  const abs = plainPath(dir, cwd);
+  return folderProblem(dir, cwd) !== null;
+}
+
+/** Why a search over this folder is refused: it holds a secret, or it is too big to check; null: it may run. */
+export function folderProblem(dir, cwd = process.cwd()) {
+  if (!dir || typeof dir !== "string") return null;
+  if (holdsSecretRoot(dir, cwd)) return "secret";
   const real = realPath(dir, cwd);
-  let st;
-  try {
-    st = lstatSync(real);
-  } catch {
-    return false;
-  }
-  if (!st.isDirectory()) return false;
-  const { dirs, files } = roots();
-  for (const r of [...dirs, ...files]) for (const d of [abs, real]) if (r === d || r.startsWith(d.endsWith("/") ? d : d + "/")) return true;
+  if (!isFolder(real)) return null;
   let seen = 0;
   const stack = [real];
   while (stack.length) {
@@ -211,16 +301,24 @@ export function folderHoldsSecret(dir, cwd = process.cwd()) {
       continue;
     }
     for (const e of entries) {
-      if (++seen > 5000) return true;
+      if (++seen > WALK_MAX) return "big";
       const full = path.join(d, e.name);
       if (e.isDirectory()) {
         if (e.name === "node_modules" || e.name === ".git") continue;
-        if (secretAbs(full)) return true;
+        if (secretAbs(full)) return "secret";
         stack.push(full);
-      } else if (secretAbs(full)) return true;
+      } else if (secretAbs(full)) return "secret";
     }
   }
-  return false;
+  return null;
+}
+
+/** Is a credential folder or file of the home folder (~/.ssh, ~/.aws, ...) inside this folder? */
+function holdsSecretRoot(dir, cwd) {
+  const real = realPath(dir, cwd);
+  if (!isFolder(real)) return false;
+  const { dirs, files } = roots();
+  return [plainPath(dir, cwd), real].some((d) => [...dirs, ...files].some((r) => r === d || r.startsWith(d.endsWith("/") ? d : d + "/")));
 }
 
 /** Is this path (file, folder or glob) a secret location? Checked before and after symlinks. */
@@ -239,8 +337,14 @@ function shellForms(text) {
   const plain = t.replace(/["'`\\]|\$(?=["'])/g, "");
   // Also without variable expansions and [x] classes: cat .e${_}nv, cat .en[v].
   const bare = plain.replace(/\$\{[^}]*\}|\$[a-z_][a-z0-9_]*|\$[_@*#?$!-]/g, "").replace(/\[(.)\]/g, "$1");
-  return [...new Set([t, plain, bare])];
+  // Also with braces and the home folder written out: cat {.,}env, cat $HOME/.zsh_history.
+  const wide = homeForm(expandBraces(plain)).toLowerCase();
+  return [...new Set([t, plain, bare, wide, expandBraces(bare)])];
 }
+
+/** Commands that print a saved password, key or token (the macOS keychain also holds peerlink's own keys). */
+const CREDENTIAL_COMMANDS =
+  /(^|[\s;|&(/])(security\s+(-\S+\s+)*(find-(generic|internet)-password|dump-keychain|export)|secret-tool\s+(lookup|search)|gh\s+auth\s+(token|status\s.*--show-token)|gcloud\s+auth\s+(\S+\s+)*print-\S*token|aws\s+configure\s+(export-credentials|get)|op\s+(read|item\s+get)|pass\s+show|git\s+credential\s+fill|npm\s+config\s+get\s+\S*_auth|kubectl\s+get\s+secrets?)\b/;
 
 /** Secret paths mentioned anywhere in a shell command or a glob (any case). */
 export function mentionsSecret(text) {
@@ -249,10 +353,13 @@ export function mentionsSecret(text) {
 }
 
 function mentionsSecretIn(t) {
-  if (/(^|[\s'"=/*{,])\.env/.test(t)) return true;
+  if (/(^|[\s'"=/*{,:<>(@|&;])\.env/.test(t)) return true;
   // A glob that can match .env and other dot-files (.e*, .en?, .*), and ANSI-C quoting of a dot.
   if (/(^|[\s'"=/{,])\.(e|en|env)?[*?[]/.test(t)) return true;
   if (/\$'[^']*\\(x2e|056|u002e)/i.test(t)) return true;
+  // Any other dot-name glob that can mean a secret file or folder: ~/.ss*/config, .aw?/credentials.
+  for (const part of t.split(/[\s'"=:/(){},;|&<>]+/)) if (/^\..*[*?[]/.test(part) && DOT_NAMES.some((n) => globName(part).test(n))) return true;
+  if (CREDENTIAL_COMMANDS.test(t)) return true;
   // Home credential folders and files named without ~/ (after cd ~, or from the home folder).
   if (/(^|[\s'"=/])\.(ssh|aws|gnupg|kube|docker|azure|password-store|peerlink|netrc|npmrc|pypirc|git-credentials|pgpass|vault-token|cargo\/credentials|terraform\.d)(\/|\b)/.test(t)) return true;
   if (/(^|[\s'"=/])\.config\/(gcloud|gh|\.wrangler|wrangler)\b/.test(t)) return true;
@@ -270,8 +377,10 @@ function mentionsSecretIn(t) {
 
 const SHELL_STARTUP = [
   ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout",
-  ".profile", ".login", ".cshrc", ".tcshrc", "config.fish",
+  ".profile", ".login", ".cshrc", ".tcshrc", "config.fish", ".bash_aliases", ".zshrc.local",
 ];
+/** Folders whose files the computer or the shell starts by itself: blocked in every level. */
+const AUTOSTART = /(^|\/)(library\/launch(agents|daemons)|\.config\/(autostart|systemd|fish)|\.local\/share\/systemd|etc\/(cron[^/]*|systemd|profile\.d))(\/|$)/;
 const CI_FILES = [".gitlab-ci.yml", "azure-pipelines.yml", "azure-pipelines.yaml", "jenkinsfile", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml"];
 const CI_DIRS = [".circleci", ".buildkite", ".woodpecker"];
 const LATER_DIRS = [".git", ".vscode", ".idea", ".devcontainer"];
@@ -302,13 +411,14 @@ export function persistentKind(p, cwd = process.cwd()) {
   const take = (k) => {
     if (!found || rank[k] > rank[found]) found = k;
   };
-  const codexHome = process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME).toLowerCase() : null;
+  const agentHomes = movedAgentDirs().all.flatMap((d) => [plainPath(d, "/"), realPath(d, "/")]).map((d) => d.toLowerCase());
   for (const abs of [plainPath(p, cwd), realPath(p, cwd)]) {
     const parts = abs.toLowerCase().split(/[\\/]+/);
     const base = parts.at(-1) ?? "";
     const dirs = parts.slice(0, -1);
     if (dirs.some((d) => AGENT_DIRS.includes(d)) || AGENT_DIRS.includes(base) || AGENT_FILES.includes(base)) take("always");
-    if (codexHome && (abs.toLowerCase() === codexHome || abs.toLowerCase().startsWith(codexHome + "/"))) take("always");
+    if (agentHomes.some((d) => abs.toLowerCase() === d || abs.toLowerCase().startsWith(d + path.sep))) take("always");
+    if (AUTOSTART.test(abs.toLowerCase().replace(/\\/g, "/"))) take("always");
     if (dirs.includes(".husky") || dirs.includes(".githooks") || base === ".husky" || base === ".githooks") take("always");
     if (SHELL_STARTUP.includes(base)) take("always");
     // Hooks and config under any .git folder (also .git/modules/<submodule>/hooks and /config).
@@ -338,13 +448,13 @@ export function mentionsPersistent(text) {
 }
 
 function mentionsPersistentIn(t) {
-  const codexHome = process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME).toLowerCase() : null;
   if (
     /(^|[\s'"=/~])\.(claude|codex|gemini|opencode|agents)(\/|\b)/.test(t) ||
     /\.config\/(opencode|gemini)\b/.test(t) ||
     /\bopencode\.jsonc?\b/.test(t) ||
-    (codexHome !== null && t.includes(codexHome)) ||
-    /\$\{?codex_home\b/.test(t) ||
+    movedAgentDirs().all.some((d) => t.includes(d.toLowerCase())) ||
+    /\$\{?(codex_home|claude_config_dir|opencode_config_dir|gemini_cli_home)\b/.test(t) ||
+    /library\/launch(agents|daemons)\b|\.config\/(autostart|systemd|fish)\b|\/etc\/(cron|systemd|profile)/.test(t) ||
     /\.mcp\.json\b/.test(t) ||
     /\.git\/(hooks|config)\b/.test(t) ||
     /(^|[\s'"/])\.(husky|githooks)(\/|\b)/.test(t) ||
@@ -352,7 +462,7 @@ function mentionsPersistentIn(t) {
     // Any git config write (pager, alias, sshCommand, filters run commands later); reads are fine.
     (/\bgit\s+(-c\s+\S+\s+)*config\b/.test(t) && !/\bgit\s+(-c\s+\S+\s+)*config\s+(--get|--get-all|--get-regexp|--list|-l\b|--show-origin)/.test(t)) ||
     /\.git\/modules\/\S*\/(hooks|config)\b/.test(t) ||
-    /(^|[\s'"/~])\.(bashrc|bash_profile|bash_login|bash_logout|zshrc|zprofile|zshenv|zlogin|zlogout|profile|login|cshrc|tcshrc)\b/.test(t) ||
+    /(^|[\s'"/~])\.(bashrc|bash_profile|bash_login|bash_logout|zshrc|zprofile|zshenv|zlogin|zlogout|profile|login|cshrc|tcshrc|bash_aliases)\b/.test(t) ||
     /config\.fish\b/.test(t)
   )
     return "always";
@@ -396,6 +506,11 @@ export function isSafeCommand(cmd, cwd = process.cwd()) {
         if (!/^-[aAlhF1dtrSGpR]+$/.test(a)) return false;
       } else if (isSecretPath(a, cwd)) return false;
     }
+    // ls -R over the home folder would list the names inside ~/.ssh and the like.
+    if (w.slice(1).some((a) => /^-.*R/.test(a))) {
+      const dirs = w.slice(1).filter((a) => !a.startsWith("-"));
+      if ((dirs.length ? dirs : ["."]).some((d) => holdsSecretRoot(d, cwd))) return false;
+    }
     return true;
   }
   if (w[0] === "git") {
@@ -411,7 +526,7 @@ export function isSafeCommand(cmd, cwd = process.cwd()) {
 
 const OWN = /^mcp__(?:plugin_peerlink_peerlink|peerlink)__(.+)$/;
 /** peerlink tools that read nothing local and change nothing. */
-const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held"]);
+const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held", "wait_task", "status_bar"]);
 /** peerlink tools that send text to a peer. */
 const OWN_SEND = new Set(["reply", "send_message"]);
 /** peerlink tools that only the user's own turn may use. */
@@ -421,11 +536,18 @@ const PLAIN = new Set(["TodoWrite", "TodoRead", "AskUserQuestion", "ToolSearch",
 /** Tools that make a prompt or a task for later: a later prompt could look typed by the user. */
 const SCHEDULES = new Set(["CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger"]);
 /** Programs that start a coding agent or run peerlink: their prompts and commands could look typed by the user. */
-const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|\/)(claude|codex|opencode|gemini|peerlink|peerlink-cli)(?=$|[\s;&|)`'"])/i;
+const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|\/)(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|peerlink|peerlink-cli)(?=$|[\s;&|)`'"<>@])/i;
+/** Shell commands that make the computer run something later, after the guard ended. */
+const LATER_COMMANDS = /(^|[;&|(`\n]|\b(?:sudo|nohup|env|exec)\s)\s*(?:\S*\/)?(?:crontab\b(?!\s+-l\s*$)|at\s+(?:-|now|noon|midnight|\d)|batch\s*(?:$|<)|systemd-run\b|launchctl\s+(?:load|bootstrap|submit|start|kickstart)\b|schtasks\b)/i;
 
 /** Does this shell command start a coding agent or peerlink (claude -p, codex exec, npx peerlink-cli, ...)? */
 export function startsAgent(command) {
-  return typeof command === "string" && AGENT_PROGRAMS.test(command);
+  return typeof command === "string" && shellForms(command).some((t) => AGENT_PROGRAMS.test(t));
+}
+
+/** Does this shell command schedule something for later (crontab, at, launchctl load, ...)? */
+export function schedulesLater(command) {
+  return typeof command === "string" && shellForms(command).some((t) => LATER_COMMANDS.test(t));
 }
 const READS = new Set(["Read", "Grep", "Glob", "NotebookRead", "LS"]);
 const WRITES = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
@@ -495,24 +617,29 @@ export function decide(tool, input, from, cwd, turn = {}) {
     `peerlink (approval level "ask"): ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, their next prompt allows it.`,
   );
   const secret = reason(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked (in every approval level). If the user really wants this, they must ask for it directly.`);
+  const secretFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder holds secret files (for example .env or a key), so a search over all of it is blocked (in every approval level). Search a folder without secret files (for example src), or read the files you need one by one.`);
+  const bigFolder = reason(`peerlink guard: this turn handles a message from ${from}, and this folder is too big to check for secret files, so a search over all of it is blocked. Search a smaller folder (for example src).`);
   const persistent = reason(
     `peerlink (approval level "ask"): this turn handles a message from ${from}, so changes to files that act later (agent instructions, editor and agent settings, CI, .git) are blocked. If the user really wants this, they must ask for it directly.`,
   );
   const always = reason(
-    `peerlink guard: this turn handles a message from ${from}, so changes to Claude Code settings, hooks, commands and agents (.claude/), .mcp.json, git hooks and shell startup files are blocked in every approval level. If the user really wants this, they must ask for it in their own turn.`,
+    `peerlink guard: this turn handles a message from ${from}, so changes to coding-agent settings, hooks, commands and agents (.claude/, .codex/ and similar), .mcp.json, git hooks, shell startup files and autostart folders are blocked in every approval level. If the user really wants this, they must ask for it in their own turn.`,
   );
   const ci = reason(
     `peerlink (approval level "auto"): this turn handles a message from ${from}, so changes to CI files are blocked. The user can allow them for one hook or contact (peerlink level --hook <name> --allow-ci). Tell the user what you wanted to change.`,
   );
-  const i = input ?? {};
+  let i = input ?? {};
   if (typeof tool !== "string" || !tool) return needsUser;
+  const shell = tool === "Bash" || tool === "PowerShell";
+  // A command given as a list of words (["bash", "-lc", "cat .env"]) is checked as one text.
+  if (shell && Array.isArray(i.command)) i = { ...i, command: i.command.map(String).join(" ") };
   // A peer's task in its own subagent: it reads its task, sends its one result, and does the work;
   // nothing else of peerlink's, no other agents, and no publishing, in every level.
   if (turn.task) {
     const t = ownTool(tool);
     if (t && t !== "read_held" && t !== "reply") return reason(`peerlink guard: a task from ${from} can only read its task (read_held) and send its one result (reply).`);
     if (tool === "Agent" || tool === "Task") return reason(`peerlink guard: a task from ${from} cannot start other agents (in every approval level).`);
-    if ((tool === "Bash" || tool === "PowerShell") && publishes(i.command))
+    if (shell && publishes(i.command))
       return reason(`peerlink guard: a task from ${from} cannot publish (git push, npm publish, releases, deploys), in every approval level. Say so in the result; the user can do it.`);
   }
   const own = ownTool(tool);
@@ -521,7 +648,7 @@ export function decide(tool, input, from, cwd, turn = {}) {
     // The command tool with a form that only reads (status, help, doctor, waiting requests, the files list).
     if (own === "command") {
       const words = String(i.args ?? i.command ?? "").trim().replace(/^peerlink\s+/i, "").toLowerCase();
-      if (/^(status|help|doctor|requests|files)$/.test(words)) return null;
+      if (/^(status|help|doctor|requests|files|tasks)$/.test(words)) return null;
     }
     if (OWN_USER_ONLY.has(own)) {
       return reason(`peerlink guard: this turn handles a message from ${from}. ${own} needs the user's own answer: ask the user in the chat, and call it in the turn that starts with their answer.`);
@@ -534,7 +661,9 @@ export function decide(tool, input, from, cwd, turn = {}) {
   // In every approval level: no prompt for later, and no other agent (or peerlink) started from this turn.
   // Their prompts would look typed by the user (an accept, a yes) although this message led to them.
   if (SCHEDULES.has(tool)) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule prompts or tasks (in every approval level). If the user wants this, they must ask for it in their own turn.`);
-  if ((tool === "Bash" || tool === "PowerShell") && startsAgent(i.command))
+  if (shell && schedulesLater(i.command))
+    return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule commands for later (in every approval level). If the user wants this, they must ask for it in their own turn.`);
+  if (shell && startsAgent(i.command))
     return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink (in every approval level). If the user wants this, they must ask for it in their own turn.`);
   if (READS.has(tool)) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
@@ -542,13 +671,16 @@ export function decide(tool, input, from, cwd, turn = {}) {
     if (isSecretPath(p, cwd) && !isInboxPath(p, cwd)) return secret;
     if (tool === "Grep" && (mentionsSecret(i.glob) || isSecretPath(i.glob, cwd))) return secret;
     // A content search over a folder must not reach secret files it does not name.
-    if (tool === "Grep" && folderHoldsSecret(typeof p === "string" && p ? p : cwd, cwd)) return secret;
+    if (tool === "Grep") {
+      const problem = folderProblem(typeof p === "string" && p ? p : cwd, cwd);
+      if (problem) return problem === "big" ? bigFolder : secretFolder;
+    }
     if (tool === "Glob" && (mentionsSecret(i.pattern) || isSecretPath(i.pattern, cwd))) return secret;
     return null;
   }
   if (WRITES.has(tool)) {
-    const p = i.file_path ?? i.notebook_path;
-    if (typeof p !== "string" || !p) return auto ? null : needsUser;
+    const p = i.file_path ?? i.notebook_path ?? i.path;
+    if (typeof p !== "string" || !p) return reason(`peerlink guard: this turn handles a message from ${from}, and the guard could not read which file this edit changes, so it is blocked.`);
     if (isSecretPath(p, cwd)) return secret;
     const kind = persistentKind(p, cwd);
     if (kind === "always") return always;
@@ -556,7 +688,9 @@ export function decide(tool, input, from, cwd, turn = {}) {
     if (kind === "later") return auto ? null : persistent;
     return null;
   }
-  if (tool === "Bash" || tool === "PowerShell") {
+  if (shell) {
+    // No command text to check: blocked in every level.
+    if (typeof i.command !== "string") return reason(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
     if (mentionsSecret(i.command)) return secret;
     if (shellTouchesSecret(i.command, cwd)) return secret;
     if (!auto) {
@@ -570,12 +704,65 @@ export function decide(tool, input, from, cwd, turn = {}) {
     return null;
   }
   // WebFetch, WebSearch, other MCP servers, Agent/Task, Skill, Monitor, and every tool not listed above.
-  return auto ? null : needsUser;
+  if (!auto) return needsUser;
+  // Level "auto": the paths and commands that such a tool names follow the same "always" list.
+  const named = toolNames(i);
+  if (named.over) return reason(`peerlink guard: this turn handles a message from ${from}, and this tool call has too much input to check, so it is blocked.`);
+  if (named.paths.some((p) => isSecretPath(p, cwd) && !isInboxPath(p, cwd)) || named.commands.some((c) => mentionsSecret(c) || shellTouchesSecret(c, cwd))) return secret;
+  if (named.paths.some((p) => persistentKind(p, cwd) === "always") || named.commands.some((c) => mentionsPersistent(c) === "always")) return always;
+  if (!turn.ci && (named.paths.some((p) => persistentKind(p, cwd) === "ci") || named.commands.some((c) => mentionsPersistent(c) === "ci"))) return ci;
+  if (named.commands.some((c) => startsAgent(c) || schedulesLater(c))) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or schedule commands (in every approval level). If the user wants this, they must ask for it in their own turn.`);
+  return null;
+}
+
+/**
+ * The paths and shell commands in the input of a tool that the guard does not know (another MCP
+ * server's read_file, a new built-in tool): each short text that looks like a path or has a path-like
+ * name counts as a path, and each text under a command-like name as a command. Free text (a prompt, a search
+ * query) is not checked. `over`: too many texts to check.
+ */
+function toolNames(input) {
+  const paths = [];
+  const commands = [];
+  let n = 0;
+  let over = false;
+  const walk = (v, key, depth) => {
+    if (depth > 12 || ++n > 5000) {
+      over = true;
+      return;
+    }
+    if (typeof v === "string") {
+      if (/^(cmd|command|commands|script|shell|chars|args?|argv)$/i.test(key)) commands.push(v);
+      const t = v.trim().replace(/^file:\/\/(localhost)?/i, "");
+      if (t && t.length <= 1024 && !t.includes("\n") && !/^[a-z][a-z0-9+.-]*:\/\//i.test(t) && (/(path|file|dir|folder|uri|source|destination|target)/i.test(key) || (!/\s/.test(t) && /[\\/]|^[.~]|\.(pem|key|p12|pfx|jks|keystore)$/i.test(t)))) paths.push(t);
+    } else if (Array.isArray(v)) {
+      if (v.length && v.every((x) => typeof x === "string") && /^(cmd|command|args?|argv)$/i.test(key)) commands.push(v.join(" "));
+      for (const x of v) walk(x, key, depth + 1);
+    } else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, k, depth + 1);
+  };
+  walk(input, "", 0);
+  return { paths, commands, over };
+}
+
+/**
+ * The user's own turn, and the agent opens a received file: with a read tool, or in a shell command that
+ * names peerlink's inbox (Codex reads files that way). The text in it is another person's.
+ */
+export function opensInbox(input, cwd = process.cwd()) {
+  const i = input ?? {};
+  const paths = [i.file_path, i.absolute_path, i.path, i.notebook_path, i.dir_path, ...(Array.isArray(i.paths) ? i.paths : []), ...(Array.isArray(i.include) ? i.include : [])];
+  if (paths.some((p) => typeof p === "string" && (isInboxPath(p, cwd) || isInboxPath(path.join(p, "x"), cwd)))) return true;
+  const cmd = Array.isArray(i.command) ? i.command.join(" ") : i.command;
+  if (typeof cmd !== "string") return false;
+  if (isInboxPath(path.join(cwd, "x"), "/")) return true;
+  if (!/inbox/i.test(cmd)) return false;
+  const inbox = [plainPath(path.join(home(), "inbox"), "/"), realPath(path.join(home(), "inbox"), "/")].map((d) => d.toLowerCase());
+  return shellForms(cmd).some((t) => inbox.some((d) => t.includes(d)) || /\.peerlink\/inbox\b/.test(t)) || (/\bcd\b/.test(cmd) && /\.peerlink\b/.test(cmd));
 }
 
 /** The files a Codex apply_patch names ("*** Add File: x", "*** Update File: x", "*** Delete File: x", "*** Move to: x"). */
 export function patchPaths(input) {
-  const text = typeof input?.command === "string" ? input.command : typeof input?.patch === "string" ? input.patch : typeof input?.input === "string" ? input.input : "";
+  const text = Array.isArray(input?.command) ? input.command.join("\n") : typeof input?.command === "string" ? input.command : typeof input?.patch === "string" ? input.patch : typeof input?.input === "string" ? input.input : "";
   const out = [];
   for (const m of text.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm)) out.push((m[1] ?? m[2]).trim());
   return out;
@@ -584,6 +771,7 @@ export function patchPaths(input) {
 /** A Codex patch in a guarded turn: the strictest answer for any of its files (no file named: ask). */
 export function decidePatch(input, from, cwd, turn) {
   const paths = patchPaths(input);
+  // A patch that names no file: blocked in every level (the guard cannot say what it changes).
   if (!paths.length) return decide("Write", {}, from, cwd, turn);
   for (const p of paths) {
     const d = decide("Write", { file_path: p }, from, cwd, turn);
@@ -611,21 +799,22 @@ async function main() {
     input ??= await readInput();
     // Codex: input that cannot be read is answered with a deny (Codex would let the tool run).
     if (!input && isCodexHook()) throw new Error("unreadable hook input");
-    const helper = findHelper(input?.session_id);
-    if (!helper) return;
-    const r = await request(helper, { event: "TurnState" }, 1500, "timeout");
+    const helpers = findHelpers(input?.session_id);
+    if (!helpers.length) return;
+    const r = await turnStateOf(helpers);
     // A helper that is running but does not answer in time: fail closed (it may know of a message in
     // this turn). A helper that is gone (connection refused) cannot have received anything.
     if (r === "timeout") taint = { tainted: true, from: "an unknown sender", exposed: true, hook: null, level: "ask", ci: false };
     else if (!r || typeof r !== "object" || r.tainted !== true) {
-      // Not a guarded turn, but the agent opens a received file: from now on this turn is guarded.
-      const p = input?.tool_input?.file_path ?? input?.tool_input?.path ?? input?.tool_input?.notebook_path;
-      if (!(typeof input?.tool_name === "string" && READS.has(input.tool_name) && isInboxPath(p, typeof input?.cwd === "string" ? input.cwd : process.cwd()))) return;
-      taint = { tainted: true, from: "a received file", exposed: false, hook: null, level: "ask", ci: false };
-      writeTaint({ ...taint, since: Date.now() });
-      await request(helper, { event: "UntrustedRead", from: "a received file" }, 500);
-    }
-    else {
+      // Not a guarded turn, but the agent opens a received file: from now on this turn is guarded. This
+      // call itself is the user's own request: it runs (their permission settings decide).
+      const result = !isCodexHook() && ownTool(input?.tool_name) === "wait_task" && input?.agent_type !== "peerlink:task-watch"; // the main thread reads another person's task result
+      if (!result && !opensInbox(input?.tool_input, typeof input?.cwd === "string" ? input.cwd : process.cwd())) return;
+      const from = result ? "a task result" : "a received file";
+      writeTaint({ tainted: true, from, exposed: true, hook: null, level: "ask", ci: false, since: Date.now() });
+      await Promise.all(helpers.map((h) => request(h, { event: "UntrustedRead", from }, 500)));
+      return;
+    } else {
       taint = { tainted: true, from: typeof r.from === "string" && r.from ? r.from : "a peer", exposed: r.exposed === true, hook: typeof r.hook === "string" ? r.hook : null, level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true, ...(r.task === true ? { task: true, allow: Array.isArray(r.allow) ? r.allow : [] } : {}) };
       writeTaint({ ...taint, since: Date.now() });
     }
@@ -634,13 +823,10 @@ async function main() {
   // level stricter and removes a webhook's allowed commands. Ask the helper when it matters.
   if (taint.level === "auto" || typeof taint.hook === "string") {
     input ??= await readInput();
-    const helper = findHelper(input?.session_id);
-    if (helper) {
-      const r = await request(helper, { event: "TurnState" }, 1500, "timeout");
-      if (r === "timeout") taint = { ...taint, level: "ask", hook: null, ci: false };
-      else if (r && typeof r === "object" && r.tainted === true)
-        taint = { ...taint, level: taint.level === "auto" && r.level === "auto" ? "auto" : "ask", hook: taint.hook && r.hook === taint.hook ? taint.hook : null, ci: taint.ci === true && r.ci === true };
-    }
+    const r = await turnStateOf(findHelpers(input?.session_id));
+    if (r === "timeout") taint = { ...taint, level: "ask", hook: null, ci: false };
+    else if (r && typeof r === "object" && r.tainted === true)
+      taint = { ...taint, level: taint.level === "auto" && r.level === "auto" ? "auto" : "ask", hook: taint.hook && r.hook === taint.hook ? taint.hook : null, ci: taint.ci === true && r.ci === true };
   }
   const from = taint.from || "a peer";
   try {
@@ -667,11 +853,10 @@ async function main() {
     const turn = { exposed: taint.exposed === true, allowed, level: taint.level === "auto" ? "auto" : "ask", ci: taint.ci === true, task };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
-    const helper = d?.permissionDecision === "deny" ? null : findHelper(input.session_id);
     if (d?.permissionDecision !== "deny" && exposes(tool === "apply_patch" ? "Write" : tool) && taint.exposed !== true) {
       taint = { ...taint, exposed: true };
       writeTaint(taint);
-      await request(helper, { event: "Exposed" }, 500);
+      await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "Exposed" }, 500)));
     }
     if (d?.permissionDecision !== "deny" && (WRITES.has(tool) || tool === "apply_patch") && (typeof taint.hook === "string" || task) && taint.wrote !== true) writeTaint({ ...taint, wrote: true });
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
@@ -699,9 +884,17 @@ async function taskSubagentCall(input) {
     return true;
   };
   const tool = typeof input.tool_name === "string" ? input.tool_name : "";
-  const helper = findHelper(input.session_id);
+  const helper = findHelpers(input.session_id)[0];
   const r = helper ? await request(helper, { event: "TaskTurn", agent_id: input.agent_id, agent_type: input.agent_type ?? null, tool, tool_input: input.tool_input ?? {} }, 1500, "timeout") : null;
+  if ((r === "timeout" || !r || typeof r !== "object") && guardedSubagent(input.agent_id)) return deny("peerlink guard: a turn that handles another person's message started this agent, and peerlink did not answer, so the tool call is blocked.");
   if (r === "timeout" || !r || typeof r !== "object") return peerTask ? deny("peerlink guard: this task's helper did not answer, so the tool call is blocked.") : false;
+  // Another subagent that a guarded turn started (level "auto"): it stays guarded until it ends, also after the user's next prompt.
+  if (r.guarded === true) {
+    const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
+    const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [], level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true });
+    if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
+    return true;
+  }
   if (r.task !== true) return peerTask ? deny(typeof r.reason === "string" ? r.reason : "peerlink guard: this peer-task agent has no task. Start it only with the id from a \"peerlink: task from\" line.") : false;
   if (typeof r.deny === "string") return deny(r.deny);
   const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
@@ -729,14 +922,17 @@ function isMain() {
 
 /**
  * Codex lets a tool run when a hook fails, times out or answers something it cannot read (only an
- * explicit deny or exit code 2 blocks). So for Codex every error, bad input or slow path in this
- * process answers with an explicit JSON deny (it works on Windows too), well before Codex's own
- * hook timeout. A crash of the process before it can answer stays possible: then Codex's sandbox
- * and approval policy are the boundary (docs/SECURITY.md).
+ * explicit deny or exit code 2 blocks), and an older Claude Code does the same. So every error, bad
+ * input or slow path in this process answers with an explicit JSON deny (it works on Windows too), well
+ * before the agent's own hook timeout (Claude Code 5 s, Codex 10 s). A crash of the process before it
+ * can answer stays possible: then the agent's own sandbox and approval policy are the boundary
+ * (docs/SECURITY.md).
  */
 export const CODEX_GUARD_LIMIT_MS = 3000;
+/** Claude Code stops this hook after 5 s; the slowest normal path (two helper questions) takes about 3 s. */
+export const CLAUDE_GUARD_LIMIT_MS = 4000;
 let answered = false;
-function codexDeny(why) {
+function failDeny(why) {
   if (answered) return;
   answered = true;
   try {
@@ -747,28 +943,17 @@ function codexDeny(why) {
 }
 
 if (isMain()) {
-  const codex = isCodexHook();
-  let timer = null;
-  if (codex) {
-    timer = setTimeout(() => {
-      codexDeny("the guard did not finish in time");
-      process.exit(0);
-    }, CODEX_GUARD_LIMIT_MS);
-    process.on("uncaughtException", () => {
-      codexDeny("the guard failed");
-      process.exit(0);
-    });
-    process.on("unhandledRejection", () => {
-      codexDeny("the guard failed");
-      process.exit(0);
-    });
-  }
+  const fail = (why) => {
+    failDeny(why);
+    process.exit(0);
+  };
+  const timer = setTimeout(() => fail("the guard did not finish in time"), isCodexHook() ? CODEX_GUARD_LIMIT_MS : CLAUDE_GUARD_LIMIT_MS);
+  process.on("uncaughtException", () => fail("the guard failed"));
+  process.on("unhandledRejection", () => fail("the guard failed"));
   main()
-    .catch(() => {
-      if (codex) codexDeny("the guard failed");
-    })
+    .catch(() => failDeny("the guard failed"))
     .finally(() => {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       process.exit(0);
     });
 }

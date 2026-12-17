@@ -20,6 +20,8 @@ export function tasksOn(code: string, approval?: Approval): boolean;
 export function taskCommands(code: string, approval?: Approval): string[];
 export function readApproval(dir?: string): Approval;
 export function writeApproval(a: Approval, dir?: string): void;
+/** Read, change and write the settings under a lock. */
+export function updateApproval(change: (a: Approval) => void, dir?: string): Approval;
 export function readContactList(dir?: string): Array<Record<string, unknown>>;
 export function sourceLevel(src: Source, approval: Approval, contacts: Array<Record<string, unknown>>): "ask" | "auto";
 export function turnLevel(sources: Source[] | undefined, approval?: Approval, contacts?: Array<Record<string, unknown>>): "ask" | "auto";

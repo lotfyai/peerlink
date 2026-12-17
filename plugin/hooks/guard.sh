@@ -1,26 +1,33 @@
 #!/bin/sh
 # peerlink's guard, first step, in plain shell (Claude Code runs it before every tool call).
 # Node starts only when this turn may carry a peer's or a webhook's message (the taint file of this
-# Claude Code process exists), or when the tool touches peerlink's inbox of received files. In every
-# other turn the tool call is allowed here, in a few milliseconds, with no Node process.
+# Claude Code process exists), or when the tool touches peerlink's inbox of received files or reads a task's
+# result. In every other turn the tool call is allowed here, in a few milliseconds, with no Node process.
 here=$(dirname "$0")
 node_bin() {
   # The Node.js that peerlink's setup chose (the plugin's .mcp.json names it); else node on PATH.
   n=$(sed -n 's/.*"command": *"\([^"]*\)".*/\1/p' "$here/../.mcp.json" 2>/dev/null | head -n 1)
   if [ -n "$n" ] && [ -x "$n" ]; then printf '%s' "$n"; else printf 'node'; fi
 }
+# The full guard. Without Node.js it cannot run: in a guarded turn the tool call is blocked.
+full() {
+  n=$(node_bin)
+  if command -v "$n" >/dev/null 2>&1; then exec "$n" "$here/guard.mjs" "$@"; fi
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"peerlink guard: this turn may handle a message from another person, and Node.js was not found, so the guard cannot check this tool call and it is blocked. The user can repair peerlink in a terminal: npx -y peerlink-cli setup"}}'
+  exit 0
+}
 # No Claude Code process id: the taint file cannot be named, so the full guard decides (as before).
 if [ -z "${CLAUDE_PID:-}" ]; then exec "$(node_bin)" "$here/guard.mjs" "$@"; fi
 run=${PEERLINK_HOME:-$HOME/.peerlink}/run
-if [ -e "$run/taint-$CLAUDE_PID.json" ]; then exec "$(node_bin)" "$here/guard.mjs" "$@"; fi
-# A peer task waits for its subagent or runs in one: the full guard decides (each task has its own state).
-for f in "$run"/task-"$CLAUDE_PID"-*.json; do
-  if [ -e "$f" ]; then exec "$(node_bin)" "$here/guard.mjs" "$@"; fi
-  break
+if [ -e "$run/taint-$CLAUDE_PID.json" ]; then full "$@"; fi
+# A peer task waits for its subagent or runs in one, or a subagent that a guarded turn started runs: the
+# full guard decides (each of them has its own state).
+for f in "$run"/task-"$CLAUDE_PID"-*.json "$run"/sub-"$CLAUDE_PID"-*.json; do
+  if [ -e "$f" ]; then full "$@"; fi
 done
 # All of the input: `head -c` on a pipe can read past its count and drop the rest.
 input=$(cat)
 case "$input" in
-  *inbox*) printf '%s' "$input" | exec "$(node_bin)" "$here/guard.mjs" "$@" ;;
+  *inbox* | *__wait_task\"*) printf '%s' "$input" | exec "$(node_bin)" "$here/guard.mjs" "$@" ;;
 esac
 exit 0

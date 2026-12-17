@@ -51,6 +51,16 @@ describe("the guard's first step is plain shell", () => {
     const guarded = await sh(path.join(HOOKS, "guard.sh"), [], { PEERLINK_HOME: home, CLAUDE_PID: "424242" }, read, 10_000);
     expect(guarded.code).toBe(0);
     expect(JSON.parse(guarded.out).hookSpecificOutput.permissionDecision).toBe("deny");
+    // Node.js is gone (an update moved it): a guarded turn is blocked by the shell step itself; a normal turn is not.
+    const bare = path.join(tmp, "bare-bin");
+    await fs.mkdir(bare, { recursive: true });
+    for (const t of ["sh", "dirname", "sed", "head", "cat", "printf"]) {
+      const real = ["/bin", "/usr/bin"].map((d) => path.join(d, t)).find((f) => existsSync(f));
+      if (real) await fs.symlink(real, path.join(bare, t));
+    }
+    const noNode = await sh(path.join(HOOKS, "guard.sh"), [], { PATH: bare, PEERLINK_HOME: home, CLAUDE_PID: "424242" }, read);
+    expect(JSON.parse(noNode.out).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Node.js was not found") });
+    expect(await sh(path.join(HOOKS, "guard.sh"), [], { PATH: bare, PEERLINK_HOME: home, CLAUDE_PID: "424299" }, read)).toMatchObject({ code: 0, out: "" });
   });
 
   it("a peer task waits or runs (its marker file): the full guard decides; a peer-task agent with no helper is blocked; other calls pass", async () => {

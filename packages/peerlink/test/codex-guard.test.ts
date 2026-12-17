@@ -7,8 +7,8 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 const guard = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks/guard.mjs");
-const run = (input: string, env: Record<string, string> = {}) =>
-  spawnSync(process.execPath, [guard, "--codex"], { input, encoding: "utf8", timeout: 10_000, env: { ...process.env, PEERLINK_HOME: path.join(os.tmpdir(), "pl-guard-none"), ...env } });
+const run = (input: string, env: Record<string, string> = {}, args = ["--codex"]) =>
+  spawnSync(process.execPath, [guard, ...args], { input, encoding: "utf8", timeout: 10_000, env: { ...process.env, PEERLINK_HOME: path.join(os.tmpdir(), "pl-guard-none"), ...env } });
 const denied = (r: ReturnType<typeof run>) => {
   const o = JSON.parse(r.stdout.trim() || "{}") as { hookSpecificOutput?: { permissionDecision?: string } };
   return o.hookSpecificOutput?.permissionDecision === "deny";
@@ -29,6 +29,13 @@ describe("the Codex guard fails closed", () => {
     const r = run(JSON.stringify({ session_id: "s", tool_name: "Bash", tool_input: { command: "ls" } }), { PEERLINK_TEST_GUARD_SLOW_MS: "8000" });
     expect(denied(r)).toBe(true);
     expect(Date.now() - t).toBeLessThan(6000);
+  });
+  it("Claude Code's guard (no --codex) answers an error and a slow check with a deny too, before its 5-second hook timeout", () => {
+    const call = JSON.stringify({ session_id: "s", tool_name: "Bash", tool_input: { command: "ls" } });
+    expect(denied(run(call, { PEERLINK_TEST_GUARD_THROW: "1" }, []))).toBe(true);
+    const t = Date.now();
+    expect(denied(run(call, { PEERLINK_TEST_GUARD_SLOW_MS: "9000" }, []))).toBe(true);
+    expect(Date.now() - t).toBeLessThan(5500);
   });
   it("a normal call outside a guarded turn, with no peerlink helper: allowed (no output)", () => {
     const r = run(JSON.stringify({ session_id: "s", tool_name: "Bash", tool_input: { command: "ls" } }));
