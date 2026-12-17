@@ -54,6 +54,12 @@ export interface Limits {
   maxQueued: number;
   /** End-to-end encrypted receipts one code can send per minute. */
   receiptsPerMinute: number;
+  /** Usernames: names one code may try per day, and names tried and new names per network (IP) per day. 0 new names: this relay has no usernames. */
+  usernameTriesPerCodeDay: number;
+  usernameTriesPerIpDay: number;
+  newUsernamesPerIpDay: number;
+  /** One change of the username in this time. (A correction on the first day, before anybody saw the name, does not count.) */
+  usernameChangeMs: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -92,6 +98,10 @@ export const DEFAULT_LIMITS: Limits = {
   hookEventsPerDay: 2000,
   maxQueued: 2000,
   receiptsPerMinute: 600,
+  usernameTriesPerCodeDay: 10,
+  usernameTriesPerIpDay: 60,
+  newUsernamesPerIpDay: 20,
+  usernameChangeMs: 365 * 24 * 3600 * 1000,
 };
 
 /** Workers Free plan daily limits (for /stats percentages). */

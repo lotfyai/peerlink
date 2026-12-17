@@ -5,7 +5,7 @@
 //   - 10 s after a push that was not acked (one probe, 5 s timeout),
 //   - while a message is being worked on (probes at 2, 4, 8, 16, then every
 //     30 minutes),
-//   - when a contact asks with get_status (3 s timeout).
+//   - when a contact asks with get_status about a session that is shared with them (3 s timeout).
 // One alarm per Mailbox; its time is computed from the data (pending pushes,
 // work in progress, waiting-for-permission). No pending work -> no alarm.
 import { CLOSE, isCode, isSessionName, type Envelope } from "@peerlink/protocol";
@@ -19,6 +19,8 @@ const STATUS_PROBE_MS = 3_000;
 const STATUS_PER_MINUTE = 30;
 /** Delivered messages count as possibly in progress for this long (for lost and closed notices). */
 const RECENT_MS = 3600_000;
+/** Share lists kept for one person: more sessions than anybody has; the oldest go first. */
+const MAX_SHARE_LISTS = 500;
 /** Work-in-progress probes: 2, 4, 8, 16 minutes, then every 30 minutes. */
 const WIP_BACKOFF_MIN = [2, 4, 8, 16, 30];
 
@@ -47,6 +49,7 @@ export class Mailbox extends MailboxBase {
         id TEXT PRIMARY KEY, from_code TEXT NOT NULL, from_session TEXT, session TEXT, state TEXT NOT NULL,
         accepted_at INTEGER, delivered_at INTEGER, started_at INTEGER, done_at INTEGER, failed_at INTEGER,
         sig_delivered TEXT, sig_started TEXT, sig_done TEXT, told TEXT, perm_told INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS shares (session TEXT PRIMARY KEY, codes TEXT NOT NULL, at INTEGER NOT NULL);
     `);
   }
 
@@ -121,6 +124,27 @@ export class Mailbox extends MailboxBase {
     return this.getMeta("share_status") === "off";
   }
 
+  // ---------------------------------------------------------------- who may see a session
+
+  /** The codes a session is shared with now, or null: its helper never said (an older peerlink). */
+  private sharesOf(session: string): string[] | null {
+    const r = this.sql.exec<{ codes: string }>("SELECT codes FROM shares WHERE session = ?", session).toArray()[0];
+    return r ? (JSON.parse(r.codes) as string[]) : null;
+  }
+
+  /** The owner's helper says it at login and after each share or unshare: the whole list for one session, also an empty one. */
+  private setShares(args: Record<string, unknown>): { ok: true } {
+    if (typeof args.session !== "string" || !isSessionName(args.session)) throw new RelayError(400, "bad_request", "session must be a session name");
+    const codes = args.codes;
+    if (!Array.isArray(codes) || codes.length > this.limits.maxContacts || !codes.every((c) => isCode(c))) throw new RelayError(400, "bad_request", `codes must be a list of at most ${this.limits.maxContacts} codes`);
+    const list = JSON.stringify([...new Set(codes as string[])].sort());
+    // The same list again (every login says it): nothing is written.
+    if (this.sql.exec<{ codes: string }>("SELECT codes FROM shares WHERE session = ?", args.session).toArray()[0]?.codes === list) return { ok: true };
+    this.sql.exec("INSERT INTO shares (session, codes, at) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET codes = excluded.codes, at = excluded.at", args.session, list, Date.now());
+    this.sql.exec("DELETE FROM shares WHERE session IN (SELECT session FROM shares ORDER BY at DESC LIMIT -1 OFFSET ?)", MAX_SHARE_LISTS);
+    return { ok: true };
+  }
+
   // ---------------------------------------------------------------- sessions come and go
 
   protected override async onSessionOnline(_ws: WebSocket, att: Attachment): Promise<void> {
@@ -147,6 +171,7 @@ export class Mailbox extends MailboxBase {
     if (this.invisible()) return;
     const pending = `(state IN ('accepted','failed')${withDelivered ? " OR (state = 'delivered' AND delivered_at > ?)" : ""})`;
     const args = withDelivered ? [Date.now() - RECENT_MS] : [];
+    const shares = this.sharesOf(session);
     const rows = this.sql
       .exec<{ id: string; from_code: string; from_session: string | null }>(
         `SELECT id, from_code, from_session FROM receipts WHERE session = ? AND ${pending} AND (told IS NULL OR told != ?) ORDER BY accepted_at`,
@@ -154,7 +179,9 @@ export class Mailbox extends MailboxBase {
         ...args,
         state,
       )
-      .toArray();
+      .toArray()
+      // Not shared with that person any more: they do not learn when the session closes.
+      .filter((r) => r.from_code === this.keys()?.code || shares === null || shares.includes(r.from_code));
     if (!rows.length) return;
     this.sql.exec(`UPDATE receipts SET told = ? WHERE session = ? AND ${pending}`, state, session, ...args);
     const groups = new Map<string, { from_code: string; from_session: string | null; ids: string[] }>();
@@ -231,6 +258,8 @@ export class Mailbox extends MailboxBase {
 
   protected override purgeExpired(): void {
     super.purgeExpired();
+    // A session that the relay forgot (30 days without a login): its share list goes too. The helper says it again at a login.
+    this.sql.exec("DELETE FROM shares WHERE at < ? AND session NOT IN (SELECT name FROM sessions)", Date.now() - 30 * 24 * 3600_000);
     this.sql.exec("DELETE FROM receipts WHERE accepted_at < ?", Date.now() - this.limits.envelopeTtlMs);
   }
 
@@ -315,6 +344,8 @@ export class Mailbox extends MailboxBase {
         if (args.code === me.code) return this.statusFor(me.code, session);
         return this.env.MAILBOX.getByName(args.code).statusFor(me.code, session);
       }
+      case "set_shares":
+        return this.setShares(args);
       case "set_status_sharing": {
         // "invisible" (= "off"): nobody sees status, sessions or last-seen times; sending and receiving still work.
         const mode = args.mode === "off" || args.mode === "invisible" ? "off" : args.mode === "contacts" ? "contacts" : null;
@@ -330,7 +361,9 @@ export class Mailbox extends MailboxBase {
   private statusAsks = new Map<string, { minute: number; n: number }>();
 
   /**
-   * Live status: probe the requested sessions now (3 s). Contacts only; "off" -> unknown. A session that
+   * Live status: probe the requested sessions now (3 s). Another person gets an answer only about a session
+   * that is shared with them at this moment: to be a contact, to know its id, or to have got a message from it is
+   * not enough. Every other question has the same answer, "unknown" (also with sharing "off"). A session that
    * does not answer in time is shown as "lost" but stays connected: a contact's question must not close
    * a busy session. (The delivery check closes a dead one.)
    */
@@ -339,8 +372,8 @@ export class Mailbox extends MailboxBase {
     const me = this.requireKeys();
     const allowed = requester === me.code || this.contactState(requester) === "allowed";
     const share = this.getMeta("share_status") ?? "contacts";
-    // A contact may ask about one session it knows (shared with it), never about all of them.
-    if (!allowed || (share === "off" && requester !== me.code) || (requester !== me.code && session === null)) {
+    const shared = requester === me.code || (session !== null && (this.sharesOf(session)?.includes(requester) ?? false));
+    if (!allowed || !shared || (share === "off" && requester !== me.code)) {
       return { sessions: [{ session: session ?? "*", target: session ?? "*", status: "unknown", since: null }] };
     }
     if (requester !== me.code) {

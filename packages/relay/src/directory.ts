@@ -2,12 +2,14 @@
 //   hook secret hash  -> owner code
 //   invite token hash -> owner code, expiry
 //   new codes per IP hash per day (registration abuse)
+//   usernames         -> owner code (here, because a name is unique on the whole relay)
 //   approximate daily usage counters for GET /stats (one row per day)
 // Secrets, tokens and IP addresses are stored only as SHA-256 hashes.
 import { DurableObject } from "cloudflare:workers";
-import { FREE_PLAN, normalizeCode } from "@peerlink/protocol";
+import { FREE_PLAN, SKELETON_RULE, normalizeCode, usernameSkeleton } from "@peerlink/protocol";
 import type { Env } from "./util.ts";
 import { limitsFromEnv, utcDay } from "./util.ts";
+import { reservedUsername } from "./usernames.ts";
 
 export type Counters = Record<string, number>;
 
@@ -21,6 +23,22 @@ export interface Stats {
 }
 
 const ALERT_LEVELS = [70, 90];
+const DAY_MS = 24 * 3600 * 1000;
+
+export interface OwnUsername {
+  name: string;
+  /** When the name can change again (0: now). */
+  change_after: number;
+  /** A change now is a correction: the first day of this name, and nobody saw it. The old name is then free again. */
+  free: boolean;
+}
+
+/** "unavailable" never says why: taken, retired, reserved and look-alike give the same answer. */
+export type ClaimResult = ({ ok: true } & OwnUsername) | { ok: false; why: "unavailable" | "early" | "code_limit" | "network_limit"; change_after?: number };
+
+/** A name belongs to one person for ever: "retired" is a name that its person left. Nobody else gets it, and silence changes nothing. */
+type NameRow = { name: string; code: string; state: "active" | "retired"; since: number; changed: number; seen: number };
+const NAME_COLUMNS = "name, code, state, since, changed, seen";
 
 export class Directory extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -33,6 +51,10 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS invites (hash TEXT PRIMARY KEY, code TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, data TEXT NOT NULL, alerted INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS ip_codes (k TEXT PRIMARY KEY, n INTEGER NOT NULL, day TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS usernames (
+        name TEXT PRIMARY KEY, skel TEXT NOT NULL UNIQUE, rule INTEGER NOT NULL, code TEXT NOT NULL, state TEXT NOT NULL,
+        since INTEGER NOT NULL, changed INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS usernames_code ON usernames (code);
     `);
   }
 
@@ -123,6 +145,81 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("INSERT INTO ip_codes (k, n, day) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, day);
     this.sql.exec("DELETE FROM ip_codes WHERE day < ?", day);
     return true;
+  }
+
+  // ---------------------------------------------------------------- usernames
+
+  /** Count one more of `k` today; false (and not counted) at the limit. */
+  private countToday(k: string, max: number): boolean {
+    const day = utcDay();
+    const key = `${day}:${k}`;
+    const n = this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", key).toArray()[0]?.n ?? 0;
+    if (n >= max) return false;
+    this.sql.exec("INSERT INTO ip_codes (k, n, day) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", key, day);
+    if (!n) this.sql.exec("DELETE FROM ip_codes WHERE day < ?", day);
+    return true;
+  }
+
+  private namesOf(code: string): NameRow[] {
+    return this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM usernames WHERE code = ?`, code).toArray();
+  }
+
+  /** A typing mistake (also in a changed name): the first day of this name, and no other person saw it. */
+  private correctable(r: NameRow): boolean {
+    return Date.now() - r.since < DAY_MS && !r.seen;
+  }
+
+  private ownName(r: NameRow): OwnUsername {
+    const free = this.correctable(r);
+    return { name: r.name, free, change_after: free || !r.changed ? 0 : r.changed + limitsFromEnv(this.env).usernameChangeMs };
+  }
+
+  /** The name of this code, or null. */
+  getUsername(code: string): OwnUsername | null {
+    const r = this.namesOf(code).find((x) => x.state === "active");
+    return r ? this.ownName(r) : null;
+  }
+
+  /** These people show their names to each other now (an accepted invite): from here on a name is never free again. */
+  namesShown(codes: string[]): void {
+    for (const code of codes) this.sql.exec("UPDATE usernames SET seen = 1 WHERE code = ? AND seen = 0", code);
+  }
+
+  /** Claim or change a username, in one step with no wait in it: two people can never both get a name. */
+  claimUsername(code: string, name: string, ipHash: string): ClaimResult {
+    const l = limitsFromEnv(this.env);
+    const now = Date.now();
+    const own = this.namesOf(code);
+    const active = own.find((r) => r.state === "active");
+    if (active?.name === name) return { ok: true, ...this.ownName(active) };
+    if (!this.countToday(`name-code:${code}`, l.usernameTriesPerCodeDay)) return { ok: false, why: "code_limit" };
+    if (!this.countToday(`name-ip:${ipHash}`, l.usernameTriesPerIpDay)) return { ok: false, why: "network_limit" };
+    const skel = usernameSkeleton(name);
+    const hit = this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM usernames WHERE skel = ?`, skel).toArray()[0];
+    // (The reserved list can grow: a person's own name is never taken away by it.)
+    if (hit ? hit.code !== code : reservedUsername(name)) return { ok: false, why: "unavailable" };
+    const correction = active !== undefined && this.correctable(active);
+    // A change: from one name to another, also with "off" between them. Back to an own old name with none now: no change.
+    const change = own.length > 0 && !correction && !(hit && !active);
+    const changed = Math.max(0, ...own.map((r) => r.changed));
+    if (change && changed && changed + l.usernameChangeMs > now) return { ok: false, why: "early", change_after: changed + l.usernameChangeMs };
+    if (!this.countToday(`name-new:${ipHash}`, l.newUsernamesPerIpDay)) return { ok: false, why: "network_limit" };
+    if (hit) this.sql.exec("DELETE FROM usernames WHERE skel = ?", skel);
+    if (active && active.name !== hit?.name) this.leave(active);
+    const row: NameRow = { name, code, state: "active", since: hit?.since ?? now, changed: change ? now : changed, seen: hit?.seen ?? 0 };
+    this.sql.exec("INSERT INTO usernames (name, skel, rule, code, state, since, changed, seen) VALUES (?, ?, ?, ?, 'active', ?, ?, ?)", name, skel, SKELETON_RULE, code, row.since, row.changed, row.seen);
+    return { ok: true, ...this.ownName(row) };
+  }
+
+  /** The owner gives the name up, or leaves peerlink. */
+  releaseUsername(code: string): void {
+    for (const r of this.namesOf(code)) if (r.state === "active") this.leave(r);
+  }
+
+  /** Retired for ever; only a correction makes the old name free. */
+  private leave(r: NameRow): void {
+    if (this.correctable(r)) this.sql.exec("DELETE FROM usernames WHERE name = ?", r.name);
+    else this.sql.exec("UPDATE usernames SET state = 'retired' WHERE name = ?", r.name);
   }
 
   /** Add batched counter deltas (one row per day, so one row written per flush). */

@@ -72,7 +72,7 @@ function mailbox(env: Env, code: string) {
 }
 
 /** Verify a signed HTTP request inside the signer's Mailbox and run `op`. */
-async function signedOp(req: Request, url: URL, env: Env, op: string, argsOf: (body: Record<string, unknown>) => Record<string, unknown>): Promise<unknown> {
+async function signedOp(req: Request, url: URL, env: Env, op: string, argsOf: (body: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>): Promise<unknown> {
   const code = normalizeCode(req.headers.get(HDR_CODE) ?? "");
   const ts = Number(req.headers.get(HDR_TIME));
   const sig = req.headers.get(HDR_SIG) ?? "";
@@ -80,7 +80,7 @@ async function signedOp(req: Request, url: URL, env: Env, op: string, argsOf: (b
   const { raw, data } = req.method === "GET" ? { raw: new Uint8Array(), data: {} } : await readJsonBody(req);
   const msg = requestMessage(req.method, originOf(url), url.pathname + url.search, ts, await sha256Hex(raw));
   try {
-    return await mailbox(env, code).signedOp(code, toB64(msg), sig, ts, op, argsOf(data));
+    return await mailbox(env, code).signedOp(code, toB64(msg), sig, ts, op, await argsOf(data));
   } catch (e) {
     // The address is part of what the client signs: behind a proxy that changes the host name, every signature fails.
     const r = parseRelayError(e);
@@ -245,7 +245,7 @@ export default {
       }
 
       if (req.method === "POST" && p === "/op") {
-        const r = await signedOp(req, url, env, "_http", (b) => b);
+        const r = await signedOp(req, url, env, "_http", async (b) => ({ op: b.op, args: b.args, net: b.op === "username_claim" ? await ipHash(env, ip) : "" }));
         return json({ ok: true, data: r });
       }
 

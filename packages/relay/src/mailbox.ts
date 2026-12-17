@@ -27,6 +27,7 @@ import {
   splitTarget,
   toB64,
   ulid,
+  usernameOf,
   utf8,
   validateEnvelope,
   wsAuthMessage,
@@ -106,6 +107,11 @@ export interface DeliverOpts {
   fromSession?: string | null;
 }
 
+/** What the person who accepts a link gets about its owner. `username`: null for none; absent on a relay with no usernames. */
+type InviteOwner = Keys & { payload: string; username?: string | null };
+
+type UsernameAnswer = { username: string | null; change_after?: number; free?: boolean };
+
 const MAX_INVITE_HOURS = 24 * 7;
 const DAY_MS = 24 * 3600 * 1000;
 /** A session that did not connect for this long is forgotten (its random id and last-seen time). */
@@ -126,6 +132,10 @@ export const HTTP_OPS = new Set([
   "create_invite",
   "accept_invite",
   "get_status",
+  "set_shares",
+  "username_claim",
+  "username_release",
+  "username_get",
 ]);
 
 function str(v: unknown, name: string, max = 4096): string {
@@ -569,6 +579,8 @@ export class MailboxBase extends DurableObject<Env> {
         online: this.onlineNames(),
         requests: this.pendingRequestCount(),
         share_status: this.getMeta("share_status") === "off" ? "invisible" : "contacts",
+        // Absent: this relay has no usernames. null: this person has none yet.
+        ...(this.usernamesOn() ? { username: this.myUsername() } : {}),
         ts: Date.now(),
       }),
     );
@@ -667,6 +679,8 @@ export class MailboxBase extends DurableObject<Env> {
       case "_http": {
         const inner = String(args.op ?? "");
         if (!HTTP_OPS.has(inner)) throw new RelayError(400, "bad_request", `op ${inner} is not available over HTTP`);
+        // Only here: the Worker knows the network of this request, for the limits per network.
+        if (inner === "username_claim") return this.claimUsername((args.args as Record<string, unknown>) ?? {}, str(args.net, "net", 100));
         return this.op(inner, (args.args as Record<string, unknown>) ?? {}, null);
       }
       case "send":
@@ -703,6 +717,13 @@ export class MailboxBase extends DurableObject<Env> {
         return this.createInvite(args);
       case "accept_invite":
         return this.acceptInviteOut(args);
+      case "username_get":
+        this.needUsernames();
+        return this.syncUsername();
+      case "username_release":
+        this.needUsernames();
+        await this.env.DIRECTORY.getByName("global").releaseUsername(this.requireKeys().code);
+        return this.syncUsername();
       case "unregister":
         return this.unregister();
       case "stats": {
@@ -727,6 +748,7 @@ export class MailboxBase extends DurableObject<Env> {
       if (h.prev_hash) await dir.deleteHook(h.prev_hash);
     }
     await dir.deleteInvitesOf(me.code);
+    await dir.releaseUsername(me.code);
     // Files: waiting files to me are deleted (their senders learn it); my uploads are aborted.
     for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in").toArray()) await this.fileFinish(f.id, "refused", "the recipient left peerlink").catch(() => {});
     for (const f of this.sql.exec<{ id: string; to_code: string; obj: string; upload_id: string; state: string }>("SELECT id, to_code, obj, upload_id, state FROM files_out").toArray()) {
@@ -1342,6 +1364,46 @@ export class MailboxBase extends DurableObject<Env> {
     return { ok: true };
   }
 
+  // ---------------------------------------------------------------- usernames
+  //
+  // The Directory has the one list of names. This mailbox keeps a copy of its owner's name, so a login or an
+  // accepted invite costs no extra request. A username goes to one other person only: the one at the other
+  // end of an accepted invite link. There is no operation that looks a name up.
+
+  private usernamesOn(): boolean {
+    return this.limits.newUsernamesPerIpDay > 0;
+  }
+
+  private needUsernames(): void {
+    if (!this.usernamesOn()) throw new RelayError(501, "usernames_off", "this peerlink server has no usernames");
+  }
+
+  /** The owner's username, or null. */
+  private myUsername(): string | null {
+    return this.usernamesOn() ? this.getMeta("username") : null;
+  }
+
+  /** The Directory's answer into this mailbox's copy (also after a claim whose second half failed). */
+  private async syncUsername(): Promise<UsernameAnswer> {
+    const r = await this.env.DIRECTORY.getByName("global").getUsername(this.requireKeys().code);
+    if (!r) this.sql.exec("DELETE FROM meta WHERE k = 'username'");
+    else if (this.getMeta("username") !== r.name) this.setMeta("username", r.name);
+    return r ? { username: r.name, change_after: r.change_after, free: r.free } : { username: null };
+  }
+
+  private async claimUsername(args: Record<string, unknown>, net: string): Promise<UsernameAnswer> {
+    this.needUsernames();
+    const name = usernameOf(args.name);
+    if (!name) throw new RelayError(400, "bad_request", "a username has 3 to 20 letters a-z, numbers and single hyphens, and starts with a letter");
+    const r = await this.env.DIRECTORY.getByName("global").claimUsername(this.requireKeys().code, name, net);
+    if (!r.ok) {
+      if (r.why === "unavailable") throw new RelayError(409, "name_unavailable", `@${name} is not available`);
+      if (r.why === "early") throw new RelayError(409, "name_early", String(r.change_after));
+      throw new RelayError(429, "rate_limited", r.why === "code_limit" ? `you tried ${this.limits.usernameTriesPerCodeDay} names today, the most for one day` : "too many usernames came from this network today");
+    }
+    return this.syncUsername();
+  }
+
   // ---------------------------------------------------------------- invites
 
   /** Owner creates a single-use invite. The payload is encrypted by the owner with a key the relay never sees. */
@@ -1393,20 +1455,25 @@ export class MailboxBase extends DurableObject<Env> {
     }
     // Before the link is used up: a full contact list here would leave the inviter with a one-sided contact.
     if (!this.hasRoomFor(inv.code)) throw new RelayError(429, "rate_limited", `you have ${this.limits.maxContacts} contacts, the most for one person. Remove one, then accept the link again`);
-    const owner = (await this.env.MAILBOX.getByName(inv.code).acceptInvite(hash, me, relay, payload)) as { code: string; sign_pk: string; box_pk: string; payload: string };
+    // Each side gets the other one's username from the relay's own list, never from what a client says.
+    const username = this.usernamesOn() ? this.myUsername() : undefined;
+    // Before the names go out: from now on somebody saw them.
+    if (this.usernamesOn()) await this.env.DIRECTORY.getByName("global").namesShown([me.code, inv.code]);
+    const owner = (await this.env.MAILBOX.getByName(inv.code).acceptInvite(hash, me, relay, payload, username)) as InviteOwner;
     // Messages from the inviter must not land in "requests".
     this.setContact(owner.code, "allowed");
     return owner;
   }
 
   /** In the OWNER's mailbox: consume the token, allow the accepter, tell the owner. */
-  async acceptInvite(hash: string, accepter: Keys, relay: string, payload: string): Promise<{ code: string; sign_pk: string; box_pk: string; payload: string }> {
+  async acceptInvite(hash: string, accepter: Keys, relay: string, payload: string, theirName?: string | null): Promise<InviteOwner> {
     this.req();
     const me = this.requireKeys();
+    const mine = this.usernamesOn() ? { username: this.myUsername() } : {};
     const now = Date.now();
     this.sql.exec("DELETE FROM invites_used WHERE expires < ?", now);
     const used = this.sql.exec<{ payload: string }>("SELECT payload FROM invites_used WHERE hash = ? AND code = ?", hash, accepter.code).toArray()[0];
-    if (used && this.contactState(accepter.code) === "allowed") return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: used.payload };
+    if (used && this.contactState(accepter.code) === "allowed") return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: used.payload, ...mine };
     const row = this.sql.exec<{ expires: number; payload: string }>("SELECT expires, payload FROM invites WHERE hash = ?", hash).toArray()[0];
     if (row && row.expires >= Date.now() && !this.hasRoomFor(accepter.code))
       throw new RelayError(429, "rate_limited", `the person who made this link has ${this.limits.maxContacts} contacts, the most for one person. The link still works after they remove one`);
@@ -1418,10 +1485,10 @@ export class MailboxBase extends DurableObject<Env> {
     await this.notify(
       "invite_accepted",
       `${accepter.code} accepted your invite.`,
-      { code: accepter.code, sign_pk: accepter.sign_pk, box_pk: accepter.box_pk, relay, payload, token_hash: hash },
+      { code: accepter.code, sign_pk: accepter.sign_pk, box_pk: accepter.box_pk, relay, payload, token_hash: hash, ...(theirName === undefined ? {} : { username: theirName }) },
       null,
     );
-    return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: row.payload };
+    return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: row.payload, ...mine };
   }
 
   // ---------------------------------------------------------------- send and deliver

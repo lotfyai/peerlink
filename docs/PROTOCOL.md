@@ -55,7 +55,7 @@
 
 ## WebSocket (`GET /ws?code&session&instance`)
 
-Server → client: `challenge {nonce}`, `ready {code, session, instance, online, requests, share_status}`, `env {seq, env}`, `res {rid, ok, data|error}`, `probe {n}`, `requests {n, from}`.
+Server → client: `challenge {nonce}`, `ready {code, session, instance, online, requests, share_status, username}` (`username`: null for none yet; absent on a relay with no usernames), `env {seq, env}`, `res {rid, ok, data|error}`, `probe {n}`, `requests {n, from}`.
 
 Client → server: `auth {sig, last_seq}`, `ack {seqs}`, `req {rid, op, args}`, `status {status, since}`, `bye`, `probe_ok {n}`.
 
@@ -68,6 +68,7 @@ Delivery is at-least-once: the Mailbox keeps each envelope until it is acked, an
 - `session` = `name~instance`: that instance. `name` (an endpoint id): the newest live instance with that id, else queued for that id.
 - `session` = `x-control`: every live session of the recipient (see Session access).
 - `session` = null from another person: the recipient's most recently active live session, else the first session that logs in; the helper there checks access, and the answer names no session. The relay never returns a list of another person's sessions (`list_sessions` answers an empty list), and `get_status` without a session answers `unknown`.
+- `get_status` about one session of another person answers only when that session is shared with the asker now. The owner's helper says who that is with `set_shares {session, codes}` (the whole list, also an empty one): at each login and after each share, unshare, block or removal, for any of its own sessions. No list known, not on the list, blocked, invisible or no such session: the same answer, `unknown`. A person who is not on a known list gets no `closed` or `lost` notice about that session either.
 - Webhook events and notices for one session: the newest live instance, like a message.
 - Unknown sender: stored in `requests`; the recipient's helper mentions it in one line of its next answer (a tool result or a typed command). Blocked sender: dropped, and the sender is told "queued"; its file uploads are accepted and deleted when complete.
 
@@ -81,6 +82,15 @@ Link: `https://peerlink-cli.com/i/#<secret>` for the public relay (50 characters
 4. Each side opens the other's payload (only the secret opens it) and checks that the keys the relay returned match the fingerprint inside. A relay that swaps keys cannot make a payload that opens. The contact is saved by name, verified.
 
 The older long form `https://peerlink-cli.com/i/<token>#k=<fingerprint>.<secret>&r=<relay>` (0.1.0) is still accepted.
+
+## Usernames
+
+One name for one person, unique on a relay: 3 to 20 letters a-z, numbers and single hyphens, starting with a letter. Names that look the same (`sara`, `s-a-r-a`, `5ara`) count as one name. Names of peerlink, agents, companies and commands are reserved.
+
+- Operations, signed `POST /op`: `username_claim {name}`, `username_release`, `username_get` → `{username, change_after?}`. `username_claim` works over HTTP only, because the Worker adds the network for the limits. Errors: `name_unavailable` (taken, held, reserved or look-alike: never which), `name_early` (the message is the time of the next change, in ms), `usernames_off`.
+- The first day is free for corrections; then one change in 30 days (`usernameChangeMs`). A name that was given up, also by `unregister`, is nobody else's for 90 days (`usernameHoldMs`); its old owner can take it back. A name of the first day is free at once. A code with no login for 180 days (`usernameUnusedMs`) gives its name up, and then the 90 days start.
+- Limits per day: 10 names tried per code, 60 per network, 20 new names per network. `newUsernamesPerIpDay: 0` turns usernames off: the relay then answers like a relay without them.
+- **Who learns a username:** only the person at the other end of an accepted invite. `POST /invite/accept` returns the inviter's `username`, and the `invite_accepted` notice has the accepter's (null: none), both from the relay's own list and never from what a client sends. There is no operation that looks a name up or lists names.
 
 ## Files
 

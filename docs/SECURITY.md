@@ -249,6 +249,8 @@ The relay never sees the content of peer messages. It does see metadata:
 
 - **Who talks to whom** (codes), **when**, and **message sizes**.
 - **Contact lists**: which codes you allowed or blocked, and pending contact requests.
+- **Which contacts each session is shared with** (a random session id and codes). It answers a status question only for such a contact.
+- **Your username**, if you chose one. The relay gives it only to a person at the other end of an invite you made or accepted. Nobody can search for it; somebody who tries to choose the same name learns only that it is not available.
 - **Public keys**: anyone who knows a code can ask the relay for its public keys (that is how a contact is added by code), so also whether the code exists. Codes have 40 random bits, and requests are limited per network.
 - A **random id** for each session (not its name, machine or folder: names travel only inside encrypted messages) with its last-seen time, forgotten 30 days after the session last connected, and session **status** (busy, idle, waiting for permission, closed, lost) with times. Status is metadata, **not end-to-end encrypted**. Ask your agent to make you invisible (`set_status_sharing`); contacts then see "unknown".
 - **Receipts**: that a receipt was sent, when, and its size (not its content: receipts are end-to-end encrypted), and when each message was stored and acked by the recipient's helper.

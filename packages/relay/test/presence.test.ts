@@ -22,6 +22,7 @@ async function setup() {
   const bc = await connect(b, "worker");
   await bc.req("allow", { code: a.code });
   await ac.req("allow", { code: b.code });
+  await bc.req("set_shares", { session: "worker", codes: [a.code] });
   return { a, b, ac, bc };
 }
 
@@ -204,6 +205,86 @@ describe("get_status", () => {
     await b2.req("set_status_sharing", { mode: "contacts" });
     expect(((await sc.req("get_status", { code: b.code })).data as { sessions: Array<{ status: string }> }).sessions[0]!.status).toBe("unknown");
     for (const x of [ac, b2, sc]) x.close();
+  });
+});
+
+describe("a contact sees only a session that is shared with them now", () => {
+  const status = async (c: Conn, code: string, session: string) => ((await c.req("get_status", { code, session })).data as { sessions: Array<{ session: string; status: string; since: number | null }> }).sessions;
+  const hidden = (session: string) => [{ session, target: session, status: "unknown", since: null }];
+
+  it("no list yet (an older peerlink): unknown; shared: the live state; unshared: unknown at once, with the same answer as for a session that does not exist", async () => {
+    const { a, b, ac, bc } = await setup();
+    const other = await connect(b, "private");
+    expect(await status(ac, b.code, "private")).toEqual(hidden("private"));
+    await other.req("set_shares", { session: "private", codes: [] });
+    expect(await status(ac, b.code, "private")).toEqual(hidden("private"));
+    // The session wrote to the contact: that shows nothing either.
+    await other.req("send", { env: peerEnvelope(b, a, "from a session that is not shared", "sender") });
+    expect(await status(ac, b.code, "private")).toEqual(hidden("private"));
+    await other.req("set_shares", { session: "private", codes: [a.code] });
+    expect((await status(ac, b.code, "private"))[0]).toMatchObject({ session: "private", status: "idle" });
+    // An unshare, typed in another session or a terminal of the owner.
+    await bc.req("set_shares", { session: "private", codes: [] });
+    expect(await status(ac, b.code, "private")).toEqual(hidden("private"));
+    expect(await status(ac, b.code, "nothing-here")).toEqual(hidden("nothing-here"));
+    // Closed: still nothing; the shared one says it.
+    for (const x of [other, bc]) {
+      x.ws.send(JSON.stringify({ t: "bye" }));
+      x.close();
+    }
+    await sleep(100);
+    expect(await status(ac, b.code, "private")).toEqual(hidden("private"));
+    expect((await status(ac, b.code, "worker"))[0]).toMatchObject({ status: "closed" });
+    // The owner sees all of the own sessions.
+    const own = await connect(b, "third");
+    expect((await status(own, b.code, "private"))[0]).toMatchObject({ status: "closed" });
+    for (const x of [ac, own]) x.close();
+  });
+
+  it("a blocked contact on an old list sees nothing; only the owner's own list counts; a bad list is refused", async () => {
+    const { a, b, ac, bc } = await setup();
+    // The asker cannot make a list in the other person's mailbox: this is the asker's own "worker".
+    await bc.req("set_shares", { session: "worker", codes: [] });
+    expect((await ac.req("set_shares", { session: "worker", codes: [a.code, b.code] })).ok).toBe(true);
+    expect(await status(ac, b.code, "worker")).toEqual(hidden("worker"));
+    await bc.req("set_shares", { session: "worker", codes: [a.code, a.code] });
+    expect((await status(ac, b.code, "worker"))[0]!.status).toBe("idle");
+    await bc.req("block", { code: a.code });
+    expect(await status(ac, b.code, "worker")).toEqual(hidden("worker"));
+    for (const bad of [{ session: "worker" }, { session: "worker", codes: "pl-x" }, { session: "worker", codes: ["sara"] }, { session: "no spaces", codes: [] }, { codes: [] }])
+      expect(await bc.req("set_shares", bad), JSON.stringify(bad)).toMatchObject({ ok: false, error: "bad_request" });
+    for (const x of [ac, bc]) x.close();
+  });
+
+  it("the same list again writes nothing", async () => {
+    const { a, b, ac, bc } = await setup();
+    const at = async () => (await sql<{ at: number }>(b.code, "SELECT at FROM shares WHERE session = 'worker'"))[0]!.at;
+    const before = await at();
+    await sleep(5);
+    await bc.req("set_shares", { session: "worker", codes: [a.code] });
+    expect(await at()).toBe(before);
+    for (const x of [ac, bc]) x.close();
+  });
+
+  it("a session that the relay forgot takes its share list with it; a closed one keeps it", async () => {
+    const { b, ac, bc } = await setup();
+    await bc.req("set_shares", { session: "gone", codes: [] });
+    await sql(b.code, "UPDATE shares SET at = 1");
+    await (await connect(b, "other")).req("whoami");
+    expect((await sql<{ session: string }>(b.code, "SELECT session FROM shares")).map((r) => r.session)).toEqual(["worker"]);
+    for (const x of [ac, bc]) x.close();
+  });
+
+  it("unshared with a message still open: the sender does not hear that the session closed", async () => {
+    const { a, b, ac, bc } = await setup();
+    await sendTo(ac, a, b, "pending work");
+    await bc.next((x) => x.t === "env");
+    await bc.req("set_shares", { session: "worker", codes: [] });
+    bc.ws.send(JSON.stringify({ t: "bye" }));
+    bc.close();
+    await sleep(300);
+    expect(ac.frames.filter(isSys)).toHaveLength(0);
+    ac.close();
   });
 });
 

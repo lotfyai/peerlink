@@ -78,6 +78,10 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     length_required: 411,
     bad_range: 416,
     not_configured: 503,
+    // Usernames
+    name_unavailable: 409,
+    name_early: 409,
+    usernames_off: 501,
   };
   if (m && STATUS[m[1]!]) return { status: STATUS[m[1]!]!, code: m[1]!, message: m[2]! };
   return { status: 500, code: "internal", message: "internal error" };
