@@ -89,9 +89,10 @@ const part = (s: string): Record<string, unknown> | null => {
 
 /**
  * The claims of a good token, or why it is refused (one short reason for the sender's log). `hash`: of the secret part of
- * this webhook's URL; `origin`: this server. The cheap checks come first, the signature last, and nothing is used before it.
+ * this webhook's URL; `origin`: this server; `fileHash`: of a file that comes with it (the token names it in its audience:
+ * "<URL>?sha256=<hex>", so nobody can put another file beside a good token). The cheap checks come first, the signature last, and nothing is used before it.
  */
-export async function checkActionsToken(authorization: string | undefined, rule: ActionsRule, hash: string, origin: string, nowMs: number): Promise<ActionsClaims | string> {
+export async function checkActionsToken(authorization: string | undefined, rule: ActionsRule, hash: string, origin: string, nowMs: number, fileHash: string | null = null): Promise<ActionsClaims | string> {
   const token = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/i.exec((authorization ?? "").trim());
   if (!token) return "missing GitHub Actions token (Authorization: Bearer ...)";
   const [head, c] = [part(token[1]!), part(token[2]!)];
@@ -102,7 +103,9 @@ export async function checkActionsToken(authorization: string | undefined, rule:
   const now = nowMs / 1000;
   if (typeof c.exp !== "number" || typeof c.iat !== "number" || c.exp < now - SKEW_S || c.iat > now + SKEW_S || now - c.iat > MAX_AGE_S || (typeof c.nbf === "number" && c.nbf > now + SKEW_S)) return "timestamp outside tolerance";
   const aud = typeof c.aud === "string" && c.aud.startsWith(`${origin}/h/`) ? c.aud.slice(origin.length + 3) : "";
-  if (!aud || (await sha256Hex(aud)) !== hash) return "the token is for another webhook: its audience must be this URL";
+  const [url = "", named] = aud.split("?sha256=");
+  if (!url || (await sha256Hex(url)) !== hash) return "the token is for another webhook: its audience must be this URL";
+  if ((named ?? null) !== fileHash) return fileHash ? "the token is not for this file: its audience must be this URL with ?sha256=<hash of the file>" : "the token is for a file, and no file came";
   const s = (k: string): string => (typeof c[k] === "string" ? (c[k] as string) : "");
   if (!/^[A-Za-z0-9_-]{8,100}$/.test(s("jti")) || !REPO.test(s("repository")) || !/^\d{1,20}$/.test(s("repository_id"))) return "malformed token";
   const key = await keyFor(head.kid, nowMs).catch(() => null);

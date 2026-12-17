@@ -21,7 +21,7 @@ import { Mailbox } from "./presence.ts";
 import { Directory, powExtraBits } from "./directory.ts";
 import { countRequest } from "./budget.ts";
 import { RelayError, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readChallenge, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
-import { hookHeaders } from "./hooks.ts";
+import { fileRequest, hookHeaders } from "./hooks.ts";
 
 /** Per-isolate request counters, sent to the Directory about once a minute. */
 let counts: Record<string, number> = { worker_requests: 0, rejected_early: 0, rate_limited: 0 };
@@ -267,7 +267,9 @@ export default {
         // Some providers open the URL with GET or HEAD before they save it.
         const check = req.method === "GET" || req.method === "HEAD";
         if (!check && req.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405, { allow: "GET, HEAD, POST" });
-        const body = check ? new Uint8Array() : await readBodyLimited(req, limits.maxHookBodyBytes);
+        // (A file is bigger than an event: it is read only for a webhook that exists.)
+        const file = check ? null : fileRequest(req, url);
+        let body = check || file ? new Uint8Array() : await readBodyLimited(req, limits.maxHookBodyBytes);
         let hit = knownHook ? cached : undefined;
         if (!hit) {
           const code = await env.DIRECTORY.getByName("global").getHook(hookHash);
@@ -282,7 +284,8 @@ export default {
           if (CHALLENGE.test(challenge)) return new Response(challenge, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
           return json({ ok: true, message: "this webhook URL works; send events with POST" });
         }
-        const r = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body, url.origin);
+        if (file) body = await readBodyLimited(req, limits.maxFileBytes + 64 * 1024);
+        const r = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body, url.origin, file);
         return json(r.body, r.status, r.status === 429 ? { "retry-after": "60" } : {});
       }
 

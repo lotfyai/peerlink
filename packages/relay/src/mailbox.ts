@@ -22,6 +22,7 @@ import {
   randomToken,
   rotateMessage,
   sealBox,
+  sealOutsideFile,
   splitTarget,
   toB64,
   ulid,
@@ -49,6 +50,9 @@ import {
   urlChallenge,
   verifyHookSignature,
   type HookHeaders,
+  type HookFile,
+  FILE_SIGNING,
+  readHookFile,
   quarantine,
   type SigningKind,
 } from "./hooks.ts";
@@ -1479,7 +1483,7 @@ export class MailboxBase extends DurableObject<Env> {
    * POST /h/<secret>: verify the signature before anything else, then rate
    * limit, dedupe, summarize, seal to the owner, and queue for the bound session.
    */
-  async hookIn(hash: string, headers: HookHeaders, body: ArrayBuffer | Uint8Array, origin = ""): Promise<HookResult> {
+  async hookIn(hash: string, headers: HookHeaders, body: ArrayBuffer | Uint8Array, origin = "", file: { name: string | null } | null = null): Promise<HookResult> {
     this.req();
     const me = this.keys();
     if (!me) return { status: 404, body: { ok: false, error: "not_found" } };
@@ -1496,11 +1500,16 @@ export class MailboxBase extends DurableObject<Env> {
       return { status: 404, body: { ok: false, error: "not_found" } };
     }
     const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
+    if (file && !FILE_SIGNING.includes(row.signing as SigningKind)) return { status: 415, body: { ok: false, error: "no_files", message: "this webhook takes no files. Files work with a webhook of the kind github-actions or hmac-sha256" } };
     let claims: ActionsClaims | null = null;
+    let sent: HookFile | string | null = null;
+    const readFile = async () => (file ? readHookFile(file.name, headers["content-type"] ?? "", bytes, this.limits.maxFileBytes) : null);
     let bad: string | null;
     if (row.signing === "github-actions") {
       const rule = JSON.parse(row.signing_secret ?? "{}") as ActionsRule;
-      const got = await checkActionsToken(headers.authorization, rule, hash, origin, now);
+      // GitHub's token covers no body: for a file it must name the file's hash.
+      sent = await readFile();
+      const got = await checkActionsToken(headers.authorization, rule, hash, origin, now, sent && typeof sent !== "string" ? await sha256Hex(sent.bytes) : null);
       if (typeof got === "string") bad = got;
       else {
         [claims, bad] = [got, null];
@@ -1512,12 +1521,14 @@ export class MailboxBase extends DurableObject<Env> {
       return { status: 401, body: { ok: false, error: "unauthorized", message: bad } };
     }
     if (!row.enabled) return { status: 410, body: { ok: false, error: "gone", message: "hook disabled" } };
+    sent ??= await readFile();
+    if (typeof sent === "string") return { status: 400, body: { ok: false, error: "bad_file", message: `${sent}. Nothing was delivered` } };
 
     // A repeat (a provider retry, or a replay of a captured request) is answered before any limit
     // counts it, and is never delivered twice.
-    const parsed = parseHookBody(headers, bytes);
+    const parsed = sent ? sent.fields : parseHookBody(headers, bytes);
     this.sql.exec("DELETE FROM meta WHERE k = ?", `hook_refused:${row.name}`);
-    const challenge = urlChallenge(parsed);
+    const challenge = sent ? null : urlChallenge(parsed);
     if (challenge !== null) return { status: 200, body: { ok: true, challenge } };
     if (!claims && githubNoise(headers, parsed)) return { status: 200, body: { ok: true, ignored: true, message: "only finished checks and workflows are delivered" } };
     const keys = (claims ? [{ k: `oidc:${claims.jti}`, ttlMs: DAY_MS }] : await dedupeKeys(row.signing as SigningKind, headers, parsed, bytes, row.ts_header)).map((x) => ({ k: `${row.name}:${x.k}`, ttlMs: x.ttlMs }));
@@ -1574,11 +1585,27 @@ export class MailboxBase extends DurableObject<Env> {
     for (const x of keys) this.sql.exec("INSERT OR IGNORE INTO hook_dedupe (k, exp) VALUES (?, ?)", x.k, now + x.ttlMs);
     const did = visibleDeliveryId(keys);
 
-    const { summary, truncated } = claims ? { summary: JSON.stringify(quarantine(actionsFields(claims, parsed)), null, 1), truncated: false } : summarizePayload(event, parsed, bytes, this.limits.hookSummaryBytes, {
+    const aboutFile = sent ? { file: sent.name, size: sent.bytes.length } : {};
+    const { summary, truncated } = sent && !claims ? { summary: JSON.stringify(quarantine({ ...sent.fields, ...aboutFile }), null, 1).slice(0, this.limits.hookSummaryBytes), truncated: false } : claims ? { summary: JSON.stringify(quarantine({ ...actionsFields(claims, parsed), ...aboutFile }), null, 1), truncated: false } : summarizePayload(event, parsed, bytes, this.limits.hookSummaryBytes, {
       allowText: row.allow_text === 1,
       extraFields: row.extra_fields ? (JSON.parse(row.extra_fields) as string[]) : [],
     });
     const id = ulid();
+    // The file first, sealed at once: the event says only what is stored.
+    const fileId = sent ? ulid() : null;
+    if (sent && fileId) {
+      try {
+        const sealed = await sealOutsideFile({ name: sent.name, bytes: sent.bytes }, fromB64(me.box_pk), fileId);
+        const obj = await this.outsideReserve(`hook:${row.name}`, row.session, sealed.length, fileId);
+        await this.bucket().put(obj, sealed);
+        this.outsideReady(fileId);
+      } catch (e) {
+        await this.outsideDrop(fileId);
+        // It was not delivered: the same signed request may come again.
+        for (const x of keys) this.sql.exec("DELETE FROM hook_dedupe WHERE k = ?", x.k);
+        throw e;
+      }
+    }
     const plain: HookPlain = {
       t: "hook",
       id,
@@ -1589,6 +1616,7 @@ export class MailboxBase extends DurableObject<Env> {
       received_at: now,
       summary,
       truncated,
+      ...(fileId ? { file: fileId } : {}),
       instruction_sealed: null,
     };
     // Plaintext is sealed at once; only ciphertext is stored.

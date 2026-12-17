@@ -20,6 +20,16 @@ export interface OutsideFile {
   bytes: Uint8Array;
 }
 
+/** The kinds that peerlink takes, by the end of the name. (The helper checks the content too: packages/peerlink/src/files.ts.) */
+export const FILE_KINDS = "md txt json csv yaml yml toml log xml html css js ts jsx tsx py go rs java kt swift rb php c h cpp cs sh sql png jpg jpeg webp gif pdf".split(" ");
+export const FILE_KINDS_TEXT = "peerlink takes PNG, JPEG, WebP and GIF pictures, PDFs, and text and code files";
+
+/** The last part of a name from outside, or null when its kind is not taken. */
+export function outsideFileName(raw: string): string | null {
+  const name = raw.split(/[\\/]/).pop()!.normalize("NFC").replace(/\p{C}/gu, "").trim().slice(-200);
+  return FILE_KINDS.includes(/\.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toLowerCase() ?? "") ? name : null;
+}
+
 type Raw = Uint8Array<ArrayBuffer>;
 const gcm = { name: "AES-GCM", iv: new Uint8Array(12) };
 

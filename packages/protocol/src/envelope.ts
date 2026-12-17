@@ -252,6 +252,8 @@ export interface HookPlain {
   received_at: number;
   summary: string;
   truncated: boolean;
+  /** A file came with the event: its id at the relay (outside-file.ts). */
+  file?: string;
   /** Always null. Helpers keep the owner's instruction locally and ignore this field (a relay could forge it). */
   instruction_sealed: string | null;
 }

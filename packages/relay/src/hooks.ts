@@ -1,6 +1,6 @@
 // Public webhook helpers: signature checks, delivery ids, payload summaries.
 // Pure functions, unit tested.
-import { fromUtf8, fromHex, fromB64, toHex, utf8 } from "@peerlink/protocol";
+import { fromUtf8, fromHex, fromB64, outsideFileName, toHex, utf8 } from "@peerlink/protocol";
 import { hmacSha256, sha256Hex, timingSafeEqual } from "./util.ts";
 
 export const SIGNING_KINDS = ["github", "stripe", "hmac-sha256", "gitlab", "slack", "linear", "github-actions"] as const;
@@ -490,6 +490,55 @@ export function hookHeaders(req: Request): HookHeaders {
     out[k.toLowerCase()] = v.slice(0, k.toLowerCase() === "authorization" ? 8000 : 2000);
   }
   return out;
+}
+
+// ---------------------------------------------------------------- an event with one file
+
+/** The webhooks whose sender can prove a file: the signature covers the body, or GitHub's token names the file's hash. */
+export const FILE_SIGNING: readonly SigningKind[] = ["hmac-sha256", "github-actions"];
+
+/**
+ * Does this request bring a file? A form (multipart/form-data), or a raw body with a name ("?file=report.md" or the header
+ * X-File-Name). Everything else is an event as before.
+ */
+export function fileRequest(req: { headers: Headers }, url: URL): { name: string | null } | null {
+  if ((req.headers.get("content-type") ?? "").trim().toLowerCase().startsWith("multipart/form-data")) return { name: null };
+  const name = url.searchParams.get("file") ?? req.headers.get("x-file-name");
+  return name === null ? null : { name: name.slice(0, 500) };
+}
+
+export interface HookFile {
+  name: string;
+  bytes: Uint8Array;
+  /** The other fields of a form: short texts. */
+  fields: Record<string, string>;
+}
+
+/** The one file of a request, or why not. Run only after the signature was checked (github-actions: the token needs the file's hash). */
+export async function readHookFile(name: string | null, type: string, body: Uint8Array, maxBytes: number): Promise<HookFile | string> {
+  const fields: Record<string, string> = {};
+  let bytes = body;
+  if (name === null) {
+    let form: FormData;
+    try {
+      form = await new Response(body as Uint8Array<ArrayBuffer>, { headers: { "content-type": type } }).formData();
+    } catch {
+      return "the form cannot be read";
+    }
+    const files: File[] = [];
+    let n = 0;
+    for (const [k, v] of form as unknown as Iterable<[string, string | File]>) {
+      if (typeof v !== "string") files.push(v);
+      else if (++n <= 20 && /^[A-Za-z0-9_.-]{1,40}$/.test(k) && !["file", "size", "untrusted_text", "__proto__"].includes(k)) fields[k] = v.slice(0, 2000);
+    }
+    if (files.length !== 1) return "send exactly one file in the form";
+    [name, bytes] = [files[0]!.name, new Uint8Array(await files[0]!.arrayBuffer())];
+  }
+  const good = outsideFileName(name);
+  if (!good) return "this kind of file is not taken: send a PNG, JPEG, WebP or GIF picture, a PDF, or a text or code file";
+  if (!bytes.length) return "the file is empty";
+  if (bytes.length > maxBytes) return `a file can be at most ${Math.round(maxBytes / 1_000_000)} MB`;
+  return { name: good, bytes, fields };
 }
 
 export { toHex };

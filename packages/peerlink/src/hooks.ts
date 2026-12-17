@@ -51,12 +51,13 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
     case "linear":
       return ["In Linear open Settings > API > Webhooks.", `Set the URL of the webhook to: ${url}`, "Save."];
     case "github-actions":
-      return ["Add this step at the end of a job in .github/workflows:", actionsYaml(url), "GitHub signs each run itself, so the URL is no secret and nothing goes into your repository secrets.", "A pull request from a fork gets no such token from GitHub: nothing arrives for it."];
+      return ["Add this step at the end of a job in .github/workflows:", actionsYaml(url), "GitHub signs each run itself, so the URL is no secret and nothing goes into your repository secrets.", "A pull request from a fork gets no such token from GitHub: nothing arrives for it.", "To send a file too, for example a test report, take the second step from the README: github.com/lotfyai/peerlink, \"A file with an event\"."];
     default:
       return [
         `POST JSON to ${url}`,
         `Header X-Timestamp: the current Unix time in seconds. Header X-Signature: hex HMAC-SHA256 of "<timestamp>.<raw body>" with the secret ${secret}`,
         "The peerlink server refuses a timestamp more than 5 minutes from its clock, and the same timestamp and body a second time.",
+        `To send a file (text, code, picture or PDF, 10 MB): POST the file itself to ${url}?file=<its name>, with the signature over "<timestamp>.<the file>".`,
         "Keep this URL and the secret private: anyone who has both can send events.",
         `Test it now in a terminal:\n${hmacTestCommand(url, secret!)}`,
       ];

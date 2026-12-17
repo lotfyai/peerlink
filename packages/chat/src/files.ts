@@ -8,13 +8,11 @@
 //   POST /f/<link>/done     the page has it: the copy at the server goes
 //
 // Nothing is stored or logged here, and no file is ever shown as a page of this address.
-import { OUTSIDE_FILE_EXTRA, fromB64, randomBytes, sealOutsideFile, toB64url, ulid, type McpPlain } from "@peerlink/protocol";
+import { FILE_KINDS, FILE_KINDS_TEXT, OUTSIDE_FILE_EXTRA, fromB64, outsideFileName, randomBytes, sealOutsideFile, toB64url, ulid, type McpPlain } from "@peerlink/protocol";
 import { authOf, proofOf, sealFor, type Env, type LinkInfo, type Props } from "./door.ts";
 import { endPage, savePage, sendPage } from "./page.ts";
 
 export const LINK = /^\/f\/([A-Za-z0-9_-]{22})(?:\/([^/]*))?$/;
-/** What peerlink takes (packages/peerlink/src/files.ts checks the content; here only the name, for a quick answer). */
-export const KINDS = "md txt json csv yaml yml toml log xml html css js ts jsx tsx py go rs java kt swift rb php c h cpp cs sh sql png jpg jpeg webp gif pdf".split(" ");
 
 const say = (text: string, status = 200): Response => new Response(`${text}\n`, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
 const DEAD = "This link does not work any more. Ask in the chat for a new one.";
@@ -42,13 +40,6 @@ export function linkRefusal(e: unknown): { text: string; status: number } | null
     default:
       return null;
   }
-}
-
-/** The last part of a name, with a kind that peerlink takes; else why not. */
-export function goodName(raw: string): { name: string } | { no: string } {
-  const name = raw.split(/[\\/]/).pop()!.normalize("NFC").replace(/\p{C}/gu, "").trim().slice(-200);
-  const kind = /\.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toLowerCase() ?? "";
-  return KINDS.includes(kind) ? { name } : { no: "peerlink takes PNG, JPEG, WebP and GIF pictures, PDFs, and text and code files. Nothing was sent." };
 }
 
 /** A body of at most `max` bytes, or null when it is longer. */
@@ -88,9 +79,8 @@ async function put(req: Request, env: Env, link: string, info: LinkInfo, rawName
       given = "";
     }
     if (!given) return say("Put the name of the file at the end of the address, for example: curl -T photo.jpg <link>/", 400);
-    const ok = goodName(given);
-    if ("no" in ok) return say(ok.no, 415);
-    name = ok.name;
+    name = outsideFileName(given) ?? "";
+    if (!name) return say(`${FILE_KINDS_TEXT}. Nothing was sent.`, 415);
   }
   const body = await readUpTo(req, info.maxBytes + (sealed ? OUTSIDE_FILE_EXTRA : 0));
   if (!body) return say(`A file can be at most ${mb(info.maxBytes)}. Nothing was sent.`, 413);
@@ -107,7 +97,7 @@ export async function fileRoute(req: Request, env: Env, link: string, rest: stri
     if (page) {
       if (rest) return Response.redirect(`${env.ISSUER}/f/${link}`, 302);
       if (info.state === "used") return endPage("This link was used already", "The file is with the coding session. For another file, ask in the chat for a new link.", 410);
-      return info.dir === "in" ? sendPage({ id: info.id, pk: info.boxPk, max: info.maxBytes, kinds: KINDS }) : savePage();
+      return info.dir === "in" ? sendPage({ id: info.id, pk: info.boxPk, max: info.maxBytes, kinds: FILE_KINDS }) : savePage();
     }
     if (req.method === "PUT") return await put(req, env, link, info, rest);
     if (req.method === "POST" && info.dir === "out" && rest === "get")

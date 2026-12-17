@@ -1,6 +1,6 @@
 // Webhooks of the kind "github-actions": only GitHub's own token for this URL and this repository gets an event in.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { fromB64, fromUtf8, openSealBox, toB64url, utf8, type HookPlain } from "@peerlink/protocol";
+import { fromB64, fromUtf8, openSealBox, toB64url, toHex, utf8, type HookPlain } from "@peerlink/protocol";
 import { forgetKeys, github } from "../src/oidc.ts";
 import { ORIGIN, call, connect, newClient, register, type Client, type Conn, type Frame } from "./helpers.ts";
 
@@ -123,5 +123,37 @@ describe("a GitHub Actions webhook", () => {
     expect((await post(path, await token(aud))).status).toBe(200);
     for (const a of [{ repository: "shop" }, { repository: undefined }, { repository: "a/b/c" }, { branch: "a b" }, { workflow: "../x.yml" }, { repository_id: "x" }]) expect((await conn.req("create_hook", { name: "bad", signing: "github-actions", repository: "sara/shop", ...a })).error, JSON.stringify(a)).toBe("bad_request");
     conn.close();
+  });
+});
+
+describe("a file from a workflow", () => {
+  const send = async (path: string, t: string, body: string, name = "report.md") => {
+    const form = new FormData();
+    form.set("status", "failure");
+    form.set("file", new File([body], name));
+    const r = await call(path, { method: "POST", body: form, headers: { authorization: `Bearer ${t}` } });
+    return { status: r.status, ...((await r.json()) as { message?: string; duplicate?: boolean }) };
+  };
+  const sum = async (s: string) => toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(s) as Uint8Array<ArrayBuffer>)));
+
+  it("GitHub's token names the file's hash: only that file, one time", async () => {
+    const { c, conn } = await owner();
+    const path = await make(conn);
+    const aud = `${ORIGIN}${path}?sha256=${await sum("# red")}`;
+    const t = await token(aud);
+    expect(await send(path, t, "# green")).toMatchObject({ status: 401, message: expect.stringContaining("not for this file") });
+    expect((await send(path, t, "# red")).status).toBe(200);
+    const e = await event(conn, c);
+    expect(JSON.parse(e.summary)).toMatchObject({ repository: "Sara/Shop", status: "failure", file: "report.md", size: 5 });
+    expect(e.file).toMatch(/^[0-9A-Z]{26}$/);
+    expect(await send(path, t, "# red")).toMatchObject({ status: 200, duplicate: true });
+  });
+
+  it("a token without the hash brings no file, and a token for a file brings no other event", async () => {
+    const { conn } = await owner();
+    const path = await make(conn);
+    expect((await send(path, await token(`${ORIGIN}${path}`), "x")).status).toBe(401);
+    expect((await post(path, await token(`${ORIGIN}${path}?sha256=${await sum("x")}`))).status).toBe(401);
+    expect((await send(path, await token(`${ORIGIN}${path}?sha256=${await sum("x")}`, { repository: "Eve/Shop" }), "x")).status).toBe(401);
   });
 });

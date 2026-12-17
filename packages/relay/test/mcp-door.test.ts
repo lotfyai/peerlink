@@ -255,7 +255,8 @@ describe("links for one file", () => {
   };
   const inside = async <T>(x: Owner, f: (i: any) => T): Promise<T> => (await import("cloudflare:test")).runInDurableObject(env.MAILBOX.getByName(x.c.code), (i) => f(i));
   const alarm = async (x: Owner) => (await import("cloudflare:test")).runDurableObjectAlarm(env.MAILBOX.getByName(x.c.code));
-  const bytesKept = async (): Promise<number> => (await import("cloudflare:test")).runInDurableObject(env.DIRECTORY.getByName("global") as any, (i: any) => i.sql.exec("SELECT n FROM ip_codes WHERE k = 'bucket:bytes'").toArray()[0]?.n ?? 0);
+  const inAny = async (stub: unknown, f: (i: any) => number): Promise<number> => ((await import("cloudflare:test")) as any).runInDurableObject(stub, f);
+  const bytesKept = (): Promise<number> => inAny(env.DIRECTORY.getByName("global"), (i) => i.sql.exec("SELECT n FROM ip_codes WHERE k = 'bucket:bytes'").toArray()[0]?.n ?? 0);
   const stored = async () => (await env.FILES!.list({ prefix: "f/" })).objects.length;
   const link = async (x: Owner, auth: { app: string; keyHash: string }) => {
     const l = toB64url(randomBytes(16));

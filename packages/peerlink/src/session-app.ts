@@ -982,7 +982,8 @@ export class SessionApp extends PeerApp {
   /** The one line peerlink's monitor prints for a kept peer or webhook message (no message text). */
   private monitorLine(id: string, meta: Record<string, string>, content?: string): string {
     const ref = id.slice(-8);
-    if (meta.kind === "hook") return `peerlink: new webhook event "${meta.hook_name ?? "event"}" (#${ref})`;
+    // (With a file: its name, cleaned like every text from outside.)
+    if (meta.kind === "hook") return `peerlink: new webhook event "${meta.hook_name ?? "event"}"${meta.file_name ? ` with the file ${oneLine(neutralize(meta.file_name)).replace(/[()"#]/g, "_").slice(0, 80)}` : ""} (#${ref})`.replace(AT_FILE, "$1@\u2060");
     const who = oneLine(meta.from_name ?? meta.from_code ?? "a contact").replace(/[()"]/g, "").slice(0, 40);
     // A task (tasks are on for that person): no text in the line; the session reads it with read_held.
     if (meta.kind === "peer" && meta.task === "true") return `peerlink: task from ${who} (#${ref})`;

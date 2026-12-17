@@ -1,7 +1,7 @@
 // The four tools of a session's MCP. Their names and texts are for the model of the chat app: fixed, short, and with
 // one rule in each ("do not send it again", "tell the user").
-import { fromB64, sealOutsideFile, ulid, type McpPlain } from "@peerlink/protocol";
-import { fetchFromChat, goodName, linkRefusal, openLink } from "./files.ts";
+import { FILE_KINDS_TEXT, fromB64, outsideFileName, sealOutsideFile, ulid, type McpPlain } from "@peerlink/protocol";
+import { fetchFromChat, linkRefusal, openLink } from "./files.ts";
 import { authOf, fingerprint, openAnswer, proofOf, sealFor, type Env, type Props, type ReadResult, type SessionState } from "./door.ts";
 
 /** Chat apps cut a call that takes too long (one measured 60 seconds): the answer comes before that. */
@@ -206,8 +206,8 @@ async function sendFile(env: Env, p: Props, args: Record<string, unknown>, gone:
   if (!text) return failed("message is empty: write what the session must do with the file. Nothing was sent.");
   if (new TextEncoder().encode(text).length > MAX_TEXT) return failed("The message is over 64 KB. Nothing was sent. Make it shorter.");
   const f = typeof args.file === "object" && args.file !== null ? (args.file as Record<string, unknown>) : null;
-  const named = f && typeof f.file_name === "string" ? goodName(f.file_name) : null;
-  if (named && "no" in named) return failed(named.no);
+  const named = f && typeof f.file_name === "string" ? outsideFileName(f.file_name) : undefined;
+  if (named === null) return failed(`${FILE_KINDS_TEXT}. Nothing was sent.`);
   try {
     if (!f) {
       const l = await openLink(env, p, text);
@@ -218,7 +218,7 @@ async function sendFile(env: Env, p: Props, args: Record<string, unknown>, gone:
     // The file first: a link is made only for a file that is there.
     const got = await fetchFromChat(typeof f.download_url === "string" ? f.download_url : "", MAX_DIRECT);
     if ("no" in got) return failed(got.no);
-    const name = named ? named.name : nameByType(got.type);
+    const name = named ?? nameByType(got.type);
     if (!name) return failed("The chat app gave no name for the file, and its kind is not known. Nothing was sent.");
     const l = await openLink(env, p, text);
     if (got.bytes.length > l.info.maxBytes) return failed("The file is too big. Nothing was sent.");
