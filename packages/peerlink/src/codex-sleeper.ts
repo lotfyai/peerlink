@@ -87,6 +87,8 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
   h=\${f%/*}
   # Has peerlink a session for this conversation? (endpoints.json lists the conversations of each session.)
   known() { grep -qF "\\"$1\\"" "$h/endpoints.json" 2>/dev/null; }
+  # Has this conversation an awake helper? (A helper that was killed leaves its file.)
+  awake() { p=$(cat "$h/run/t-$1" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
   # "front <conversation>": the person types in a conversation that sleeps. A shared one opens again, and the other
   # conversations of this window close (codex-front.ts).
   if [ "$1" = front ]; then
@@ -102,7 +104,7 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
     id=\${id%%'"'*}
     case $id in *[!A-Za-z0-9_-]*) id= ;; esac
     # A conversation that the person shared before is open again: its helper wakes.
-    if [ "$2" = SessionStart ] && [ -n "$id" ] && [ ! -e "$h/run/t-$id" ] && known "$id" && [ -f "$app/dist/cli.js" ]; then
+    if [ "$2" = SessionStart ] && [ -n "$id" ] && ! awake "$id" && known "$id" && [ -f "$app/dist/cli.js" ]; then
       "$node" "$app/dist/cli.js" codex-wake "$id" --codex </dev/null >/dev/null 2>&1
     fi
     on=
@@ -134,7 +136,7 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
     for id in \${args#*" resume "}; do
       # (The first id after the word: what follows can be a prompt with other ids in it.)
       case $id in *[!A-Za-z0-9-]*) continue ;; ????????-????-????-????-????????????) ;; *) continue ;; esac
-      known "$id" && [ ! -e "$h/run/t-$id" ] && "$node" "$app/dist/cli.js" codex-wake "$id" --only-ask --codex </dev/null >/dev/null 2>&1 || break
+      known "$id" && ! awake "$id" && "$node" "$app/dist/cli.js" codex-wake "$id" --only-ask --codex </dev/null >/dev/null 2>&1 || break
       echo "$id" > "$h/run/w-$$"
       echo $$ > "$h/run/t-$id"
       : > "$h/run/i-$$"
@@ -207,8 +209,17 @@ export const USER_SHIM_JS = `if (args[0] === "--user") {
       }
     };
     const mark = path.join(home, "run", "t-" + id);
+    // Has this conversation an awake helper? (Its terminal was closed: Windows ends it at once, and its file stays.)
+    const awake = () => {
+      try {
+        const pid = Number(readFileSync(mark, "utf8"));
+        return pid > 1 && process.kill(pid, 0);
+      } catch (e) {
+        return e.code === "EPERM";
+      }
+    };
     // A conversation that the person shared before is open again: its helper wakes.
-    if (args[1] === "SessionStart" && id && !existsSync(mark) && known(id) && existsSync(cli))
+    if (args[1] === "SessionStart" && id && !awake() && known(id) && existsSync(cli))
       spawnSync(process.execPath, [cli, "codex-wake", id, "--codex"], { stdio: "ignore", windowsHide: true });
     let on = id !== "" && existsSync(mark);
     if (!id)

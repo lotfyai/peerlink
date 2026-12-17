@@ -35,8 +35,15 @@ function loadedHere() {
 function awake(input) {
   const id = String(JSON.parse(input).session_id ?? "");
   if (!/^[A-Za-z0-9_-]+$/.test(id)) return false;
+  const helps = () => {
+    try {
+      return process.kill(Number(readFileSync(path.join(home, "run", `t-${id}`), "utf8")), 0);
+    } catch {
+      return false; // (The file of a helper that was killed can still be there.)
+    }
+  };
   // It sleeps, and peerlink knows it or is awake in another conversation: this one is in front now.
-  if (!existsSync(path.join(home, "run", `t-${id}`))) {
+  if (!helps()) {
     let on = false;
     try {
       on = readdirSync(path.join(home, "run")).some((n) => n.startsWith("t-")) || readFileSync(path.join(home, "endpoints.json"), "utf8").includes(JSON.stringify(id));
@@ -45,11 +52,7 @@ function awake(input) {
     }
     if (on) spawnSync(process.execPath, [path.join(home, "bin", "peerlink-hook.mjs"), "--user", "front", id], { stdio: "ignore", windowsHide: true });
   }
-  try {
-    process.kill(Number(readFileSync(path.join(home, "run", `t-${id}`), "utf8")), 0);
-  } catch {
-    return false;
-  }
+  if (!helps()) return false;
   const r = spawnSync(process.execPath, [path.join(home, "bin", "peerlink-hook.mjs"), "--user", "signal.mjs", "UserPromptSubmit", "--codex"], { input, encoding: "utf8", windowsHide: true, maxBuffer: 16 << 20 });
   if (r.stdout) process.stdout.write(r.stdout);
   return true;

@@ -31,7 +31,8 @@ case " $* " in
     id=${id%%'"'*}
     case $id in '' | *[!A-Za-z0-9_-]*) ;; *)
       # It sleeps, and peerlink knows it or is awake in another conversation: this one is in front now.
-      if [ ! -e "$home/run/t-$id" ]; then
+      # (The file of a helper that was killed can still be there.)
+      if ! { read -r pid < "$home/run/t-$id" && kill -0 "$pid"; } 2>/dev/null; then
         for x in "$home"/run/t-*; do break; done
         { [ -e "$x" ] || grep -qF "\"$id\"" "$home/endpoints.json" 2>/dev/null; } && "$home/bin/peerlink-hook" --user front "$id" </dev/null >/dev/null 2>&1
       fi

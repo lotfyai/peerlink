@@ -329,8 +329,16 @@ it("codex resume <a shared conversation>: awake before the first prompt; not for
   await wait("awake", async () => (await names(/^h-\d+\.json$/)).length === 1);
   expect(JSON.parse(await fs.readFile(run((await names(/^h-\d+\.json$/))[0]!), "utf8"))).toMatchObject({ thread: id, own: true });
   expect((await endpointOf(id))?.shares).toEqual(["pl-AAAA-AAAA"]);
+  // Its helper is killed (Windows does this when the terminal is closed), so its files stay: the next window wakes too.
+  const killed = Number(/\d+/.exec((await names(/^h-\d+\.json$/))[0]!)![0]);
+  process.kill(killed, "SIGKILL");
   b.stdin.end();
   await new Promise((r) => b.once("exit", r));
+  expect(await names(/^t-/)).toEqual([`t-${id}`]);
+  const c = start(id);
+  await wait("awake again", async () => (await names(/^h-\d+\.json$/)).some((f) => f !== `h-${killed}.json`));
+  c.stdin.end();
+  await new Promise((r) => c.once("exit", r));
 }, 60_000);
 
 /** The registry of an awake helper; `away`: its window shows another conversation, so nobody reaches it. */

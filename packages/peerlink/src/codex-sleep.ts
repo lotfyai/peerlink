@@ -95,8 +95,13 @@ async function wakeResumed(): Promise<void> {
   const known = readFileSync(homeFile("endpoints.json"), "utf8");
   // (Listing the processes takes a moment: only for a person who shared something.)
   if (!/"shares":\s*\[\s*"/.test(known)) return;
-  const id = /\sresume\s+(?:-\S+\s+)*([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=\s|$)/i.exec((await processesSoon()).get(process.ppid)?.args ?? "")?.[1];
-  if (!id || !known.includes(`"${id}"`) || existsSync(runFile(`t-${id}`))) return;
+  const all = await processesSoon();
+  const id = /\sresume\s+(?:-\S+\s+)*([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=\s|$)/i.exec(all.get(process.ppid)?.args ?? "")?.[1];
+  if (!id || !known.includes(`"${id}"`)) return;
+  // Its helper is awake in another window? A closed terminal ends a helper at once: then its file stays, and Windows gives
+  // the number to another program soon.
+  const mark = runFile(`t-${id}`);
+  if (existsSync(mark) && /peerlink/.test(all.get(Number(readFileSync(mark, "utf8")))?.args ?? "")) return;
   const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
   if (!(await new Promise<boolean>((r) => execFile(process.execPath, [cli, "codex-wake", id, "--only-ask", "--codex"], { windowsHide: true }, (e) => r(!e))))) return;
   // (A typed command was faster.)
