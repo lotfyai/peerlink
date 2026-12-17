@@ -76,9 +76,10 @@ export const MIN_OPENCODE = "2.5.1";
 export const MIN_GEMINI = "0.73.0";
 /**
  * Codex: `codex queue` (an idle conversation takes a queued message within 10 seconds), and all hooks that peerlink uses.
- * Tested on 0.178.0; for 0.150.0 read in its source (ext/queue, hooks/events).
+ * Tested live on 0.170.0 and 0.178.0. Older ones have the parts in their source, but nobody proved there that the guard
+ * sees the calls inside "exec" (code mode, openai/codex#23411), so they are not accepted.
  */
-export const MIN_CODEX = "0.150.0";
+export const MIN_CODEX = "0.170.0";
 
 export type SetupAgent = "claude-code" | "opencode" | "gemini" | "codex";
 
