@@ -51,7 +51,7 @@ export const ADAPTERS: Record<AgentKind, AdapterInfo> = {
     limits: [
       "Messages arrive only while the peerlink OpenCode plugin is loaded; until then they wait and you can read them with read_held.",
       "With several OpenCode sessions open in one folder, a message goes to the one you used last.",
-      "In --auto mode OpenCode can approve the guard's questions by itself. Do not use --auto with peerlink.",
+      "Do not use OpenCode's --auto mode with peerlink: peerlink's guard still blocks there, but nothing else asks you.",
     ],
   },
   codex: {
