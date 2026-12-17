@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.3.0-rc.11
+
+- **peerlink works in coding sessions on Windows**, without WSL: the peerlink commands in Claude Code (in a terminal) and Codex, messages that wake a session, several windows, the bar and the guard. Before, only the terminal commands worked.
+- The guard knows PowerShell and cmd: in a turn that handles another person's message, they cannot read secrets, change what runs later, or hide what they do.
+- `peerlink uninstall` removes everything, also the files that Windows keeps while the command runs. Keys and settings go first.
+- Long keys are kept in several items of the Windows Credential Manager (one item holds 1,280 characters).
 - **Ask a session from a chat app.** `peerlink mcp start` gives a session its own address for Claude, ChatGPT and other chat apps with MCP. A chat app gets in only with the number that its page shows and you type. `peerlink mcp stop` closes it at once, and the next start makes a new address. Not end-to-end encrypted, because a chat app cannot encrypt: the screen says it. (server)
 - **`peerlink webhook start` and `peerlink webhook stop`.** A list of the services, and a list of this session's webhooks. Each one belongs to one session.
 - **GitHub Actions without a secret.** `peerlink webhook start github-actions` gives you a workflow step; the server checks GitHub's own token for your repository. (server)
@@ -18,13 +24,6 @@ Security (from an independent review)
 - A person without a username is shown with their code, not with the name that they wrote in the link. A contact from another server has that server in the name (`sara@relay.example`).
 - An event of a webhook that was not made on this computer, or for another session, is dropped.
 - A person who accepts your link can no longer name a server on your own computer.
-
-Windows
-
-- **peerlink works in coding sessions on Windows**, without WSL: the peerlink commands in Claude Code (in a terminal) and Codex, messages that wake a session, several windows, the bar and the guard. Before, only the terminal commands worked.
-- The guard knows PowerShell and cmd: in a turn that handles another person's message, they cannot read secrets, change what runs later, or hide what they do.
-- `peerlink uninstall` removes everything, also the files that Windows keeps while the command runs. Keys and settings go first.
-- Long keys are kept in several items of the Windows Credential Manager (one item holds 1,280 characters).
 
 Other changes
 

@@ -16,7 +16,7 @@
   "routes": [{ "pattern": "chat.peerlink-cli.com", "custom_domain": true }],
   // Grants and tokens of the sign-in. Tokens are kept as hashes only; what belongs to a token is encrypted with it.
   // "wrangler kv namespace create OAUTH_KV" gives the id.
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "8c049b04ae0d4727bf0f9507869d97f2" }],
   // The relay's entrypoint for this Worker. No public route leads there.
   "services": [{ "binding": "RELAY", "service": "peerlink-relay", "entrypoint": "ChatDoor" }],
   "ratelimits": [{ "name": "RL", "namespace_id": "1005", "simple": { "limit": 120, "period": 60 } }],

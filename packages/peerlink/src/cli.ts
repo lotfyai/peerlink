@@ -258,7 +258,7 @@ async function statusLine(): Promise<void> {
 function needsPerson(what: string): boolean {
   const tty = (process.stdin.isTTY && process.stdout.isTTY) || (process.env.VITEST !== undefined && process.env.PEERLINK_TEST_TTY === "1");
   if (tty) return false;
-  process.stderr.write(`Nothing was done. "${what}" is for a person, so it does not run in an agent's shell (and not with "!").\nType it in the chat box of Claude Code or Codex without "!", or in your own terminal.\n`);
+  process.stderr.write(`Nothing was done. "${what}" is for a person, so it does not run in an agent's shell (and not with "!").\n${/^peerlink (?:share|unshare|allow|disallow|rename|webhook|mcp)\b/.test(what) ? `It belongs to one session: type it in the chat box of that session, without "!".` : `Type it in the chat box of Claude Code or Codex without "!", or in your own terminal.`}\n`);
   process.exitCode = 2;
   return true;
 }
