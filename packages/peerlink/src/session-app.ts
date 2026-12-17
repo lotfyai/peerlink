@@ -482,7 +482,8 @@ export class SessionApp extends PeerApp {
       void this.bridge.inject(`peerlink: ${text}.`, { kind: "notice" }).catch(() => {});
       return;
     }
-    if (agent && agent !== "claude-code") this.userNotices = [...this.userNotices, text].slice(-10);
+    // (Claude Code shows them in its bar; a window with no monitor has no bar either: takeWaitingLines.)
+    if (agent) this.userNotices = [...this.userNotices, text].slice(-10);
   }
 
   /** Who can reach this session: the people it is shared with, and my linked sessions. */
@@ -521,6 +522,18 @@ export class SessionApp extends PeerApp {
     await updateState((s) => {
       s.notices = [...(s.notices ?? []), { text, at: Date.now() }].slice(-20);
     });
+  }
+
+  /** Do messages and webhook events start a turn in this window by themselves? */
+  eventsWake(): boolean {
+    return (!this.agentNow || ADAPTERS[this.agentNow].capabilities.wakesIdle) && !this.monitorProblem();
+  }
+
+  private localProblemAt = 0;
+  protected override onLocalProblem(why: string): void {
+    if (Date.now() - this.localProblemAt < 10 * 60_000) return;
+    this.localProblemAt = Date.now();
+    this.userNotice(`a message waits: ${oneLine(why)}`.slice(0, 160));
   }
 
   /** At the start of a session: the notices that came while only a terminal command ran. */
@@ -615,12 +628,22 @@ export class SessionApp extends PeerApp {
   private async takeWaitingLines(): Promise<string[]> {
     if (this.agentNow !== "claude-code" || this.channelOn || this.printMode || !this.bridge || this.accessPaused) return [];
     // A monitor needs a moment to connect after the start.
-    if (this.monitorSeen || this.bridge.isAttached || this.fileMonitor() !== null || Date.now() - this.startedAt < 5000) return [];
-    const list = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && h.meta.kind !== "system" && !this.linesShown.has(h.id)).slice(0, 5);
-    const lines: string[] = [];
+    if (this.monitorSeen || this.bridge.isAttached || this.fileMonitor() !== null) {
+      this.userNotices = [];
+      return [];
+    }
+    if (Date.now() - this.startedAt < 5000) return [];
+    const list = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.linesShown.has(h.id)).slice(0, 5);
+    const lines: string[] = this.takeUserNotices();
     const read = new Set<string>();
     for (const h of list) {
       this.linesShown.add(h.id);
+      // A notice from peerlink itself (fixed text): shown whole, then done.
+      if (h.meta.kind === "system") {
+        lines.push(h.content);
+        read.add(h.id);
+        continue;
+      }
       const meta = { ...h.meta };
       delete meta.task; // no background agent is started from here: the person decides
       lines.push(`${h.meta.task === "true" ? "a task, shown as a message: " : ""}${this.monitorLine(h.id, meta, h.content).replace(/^peerlink: /, "")}`);
@@ -1077,6 +1100,10 @@ export class SessionApp extends PeerApp {
     const issues = [...(await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine)), ...brokenSettings()];
     if (agent === "opencode" && !this.bridge?.isAttached) issues.push("The peerlink OpenCode plugin is not connected, so messages wait. Run: peerlink setup --agent opencode, then restart OpenCode.");
     if (await this.twoCopies()) issues.push("Two copies of peerlink run in this session, so commands and messages can come twice. If you added peerlink as an MCP server yourself, remove that entry (Claude Code: claude mcp remove peerlink), then start this session again.");
+    const info2 = this.connectionInfo();
+    if (this.conn?.state !== "online") issues.push(`peerlink is not connected to its server${info2.cause ? `: ${info2.cause}` : ""}. Messages wait until it is connected.`);
+    const wake = this.monitorProblem();
+    if (wake) issues.push(wake);
     const pushed = await this.push("peerlink doctor: this is a test event. If you can read it, tell the user in one sentence: peerlink delivery works.", {
       kind: "system",
       event: "doctor_test",
@@ -1092,7 +1119,7 @@ export class SessionApp extends PeerApp {
       problems: issues.length ? issues : ["none found"],
       test_event: pushed
         ? "sent: if the doctor event arrives, delivery works; if not, start this session again"
-        : "not sent: this agent cannot receive pushed events (see does_not_work)",
+        : "not sent: messages do not wake this window by themselves",
     };
   }
 
@@ -1673,7 +1700,7 @@ export class SessionApp extends PeerApp {
     }
     // "Sara accepted your invite": for the person only. It never starts a model turn (owner's rule):
     // the bar shows it; an agent with no bar gets it at its next hook, as a line for the user.
-    if (env.kind === "system" && (out.meta.event === "invite_accepted" || out.meta.event === "linked") && !/already have a contact/.test(out.content)) {
+    if (env.kind === "system" && (out.meta.event === "linked" || (out.meta.event === "invite_accepted" && / accepted your invite/.test(out.content))) && !/already have a contact/.test(out.content)) {
       await this.noticeFor(out.meta.for_session ?? null, barNotice(out.content));
       return;
     }
@@ -1884,40 +1911,49 @@ export class SessionApp extends PeerApp {
     const session = String(d.session ?? "").replace(/[^\w.~-]/g, "").slice(0, 47);
     if (s.event === "message_expired") {
       const id = String(d.msg_id ?? "");
+      if (await this.controlExpired(id)) return false;
       let where = session;
+      let mine = false;
       await updateState((st) => {
         const o = (st.outgoing ?? []).find((x) => x.id === id && x.to === code);
         if (o) addToTimeline(o, "expired", Date.now());
+        mine = o !== undefined;
         if (o?.session_name) where = o.session_name;
       });
+      // A hidden notice (access, new keys), not a message that the person sent.
+      if (!mine) return false;
       return { text: `Your message to ${name}${where ? ` (session ${where})` : ""} expired undelivered after 7 days.`, meta: { from_name: name, session } };
     }
     const state = s.event === "peer_closed" ? "closed" : "lost";
     const ids = String(d.ids ?? "").split(",").filter(Boolean);
     let open = 0;
     let begun = 0;
+    let messages = 0;
     // The name its owner gave the session, when known (the relay knows only a random id).
     let where = session;
     await updateState((st) => {
       for (const o of st.outgoing ?? []) {
         if (o.to !== code || !ids.includes(o.id)) continue;
         if ((o.timeline ?? []).some((e) => e.state === "done" || e.state === "replied" || e.state === "expired" || e.state === "refused")) continue;
-        const ran = o.task === true && (o.timeline ?? []).some((e) => e.state === "started");
+        const ran = (o.timeline ?? []).some((e) => e.state === "started");
         if (!addToTimeline(o, state, Date.now())) continue;
         open++;
         if (ran) begun++;
+        if (ran && o.task !== true) messages++;
         if (o.session_name) where = o.session_name;
       }
     });
     if (!open) return false;
-    // A task that had started does not wait in a mailbox: it is read already, and nothing starts it again there.
+    // What had started does not wait in a mailbox: it is read already, and nothing starts it again there.
     if (begun === open) {
-      const what = begun === 1 ? `Your task to ${name} was` : `${begun} of your tasks to ${name} were`;
+      const kind = messages ? "message" : "task";
+      const answer = messages ? "answer" : "result";
+      const what = begun === 1 ? `Your ${kind} to ${name} was` : `${begun} of your ${kind}s to ${name} were`;
       return {
         text:
           state === "closed"
-            ? `${what} not finished: ${name} closed session ${where} while ${begun === 1 ? "it" : "they"} ran. If no result comes, send the task again.`
-            : `${what} not finished yet: ${name}'s session ${where} appears offline. If no result comes after it is back, send the task again.`,
+            ? `${what} not finished: ${name} closed session ${where} while ${begun === 1 ? "it" : "they"} ran. If no ${answer} comes, send the ${kind} again.`
+            : `${what} not finished yet: ${name}'s session ${where} appears offline. If no ${answer} comes after it is back, send the ${kind} again.`,
         meta: { from_name: name, session },
       };
     }

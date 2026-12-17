@@ -1,6 +1,7 @@
 // Edge cases of sessions, invites, contacts and sharing, in this process: real state files in a temporary
 // folder, and a fake server connection (no relay, no agent).
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { LocalProblem } from "../src/fsutil.ts";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -300,6 +301,64 @@ describe("accepting a link", () => {
     expect((await allEndpoints()).find((x) => x.id === e.id)!.shares).toEqual([omar.code]);
   });
 
+  /** Omar uses my newest link; the notice carries the time of the accept. */
+  async function accepted(a: any, ts: number) {
+    const [hash, inv] = Object.entries((await loadState()).invites)[0]!;
+    const omar = await newIdentity("Omar");
+    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: "Omar", fp: keyFingerprint(keysFromB64(omar.publicKeysB64)), code: omar.code })), deriveKey(new Uint8Array(Buffer.from(inv.secret!, "base64")), "invite")));
+    const notice = { ts, event: "invite_accepted", data: { token_hash: hash, code: omar.code, relay: RELAY, ...omar.publicKeysB64, payload } };
+    return { notice, omar, run: () => a.onInviteAccepted(notice) };
+  }
+
+  it("accepted in time, read days later (the computer was off): connected", async () => {
+    const a = appFor((await project("one")).id);
+    await a.createInvite("Omar");
+    const { run, omar } = await accepted(a, Date.now() - 50 * 3_600_000);
+    await updateState((s) => void (Object.values(s.invites)[0]!.expires = Date.now() - 40 * 3_600_000));
+    expect((await run()).text).toContain("Omar");
+    expect((await loadContacts()).map((c) => c.code)).toEqual([omar.code]);
+  });
+
+  it("accepted after the end: not connected, and the sentence reaches the person whole", async () => {
+    const a = appFor((await project("one")).id);
+    await a.createInvite("Omar");
+    const { run } = await accepted(a, Date.now());
+    await updateState((s) => void (Object.values(s.invites)[0]!.expires = Date.now() - 1000));
+    expect(await run()).toMatch(/after it expired, so peerlink did not connect them\. Make a new link/);
+    expect(await loadContacts()).toEqual([]);
+  });
+
+  it("the helper stops in the middle of an accepted invite: the notice works again", async () => {
+    const a = appFor((await project("one")).id);
+    await a.createInvite("Omar");
+    const { run, omar } = await accepted(a, Date.now());
+    const store = a.storeContact;
+    a.storeContact = async () => {
+      throw new LocalProblem("could not lock contacts");
+    };
+    await expect(run()).rejects.toThrow(/could not lock/);
+    a.storeContact = store;
+    expect((await run()).text).toContain("accepted your invite");
+    expect((await loadContacts()).map((c) => c.code)).toEqual([omar.code]);
+    expect(await run()).toBe(false);
+  });
+
+  it("one share notice that cannot go does not stop the others; a person who left gets none", async () => {
+    const gone = await contact("Gone");
+    const sara = await contact("Sara");
+    const a = appFor((await project("one")).id);
+    await updateState((s) => void (s.control_out = [gone, sara].map((c, i) => ({ code: c.code, op: "unshare" as const, endpoint: `e${String(i).repeat(19)}`, at: Date.now() }))));
+    const told: string[] = [];
+    a.sendControl = async (c: { code: string }) => {
+      if (c.code === gone.code) throw new RelayCallError(0, "unknown_code", "this code is not registered");
+      told.push(c.code);
+      return { id: "x", status: "delivered" };
+    };
+    await a.sendWaitingControls();
+    expect(told).toEqual([sara.code]);
+    expect((await loadState()).control_out).toEqual([]);
+  });
+
   it("a notice that only a terminal command saw is shown by the next session that starts, once", async () => {
     const out = { content: "Sara (pl-AAAA-AAAA) accepted your invite. To send Sara a message, type: x", meta: { kind: "system", event: "invite_accepted" } };
     await appFor("terminal").deliverToClaude({ kind: "system" }, out);
@@ -332,7 +391,7 @@ describe("sharing", () => {
     expect((await loadState()).control_out).toHaveLength(1);
     online = true;
     const told: unknown[] = [];
-    a.sendControl = async (c: { code: string }, op: string, extra: unknown) => void told.push([c.code, op, extra]);
+    a.sendControl = async (c: { code: string }, op: string, extra: unknown) => (told.push([c.code, op, extra]), { id: "x", status: "delivered" });
     await a.sendWaitingControls();
     expect(told).toEqual([[sara.code, "unshare", { endpoint: e.id }]]);
     expect((await loadState()).control_out).toEqual([]);

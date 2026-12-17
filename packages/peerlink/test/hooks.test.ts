@@ -75,7 +75,7 @@ describe("event URLs", () => {
     const say = String(r.data.say);
     expect(say).toContain('Webhook "deploy" is ready.');
     expect(say).toContain("Keep both private");
-    expect(say).toContain("When a webhook event wakes this session, the agent cannot run shell commands.");
+    expect(say).toContain("When an event of this webhook wakes the session, the agent cannot run shell commands by itself.");
     const lines = say.split("\n");
     const start = lines.indexOf("Test it now in a terminal (copy all 6 lines):") + 1;
     const test = lines.slice(start, start + 6).join("\n");
@@ -147,13 +147,43 @@ describe("event URLs", () => {
     expect(r.data.signing_secret).toBeNull();
   });
 
-  it("with gh and a GitHub repo, sets up the webhook itself (default events workflow_run and check_run)", async () => {
+  it("Stripe makes its own secret: peerlink asks for it first; a wrong session name makes nothing", async () => {
+    const r = await p.call("create_hook", { name: "pay", provider: "stripe" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("Stripe makes the signing secret itself");
+    const s = await p.call("create_hook", { name: "pay", provider: "none", session: "payments" });
+    expect(s.isError).toBe(true);
+    expect(s.text).toContain('You have no session named "payments"');
+  });
+
+  it("the default GitHub webhook: a run that passed does not wake the session, a failed one does", async () => {
+    const r = await p.call("create_hook", { name: "fails" });
+    const post = (conclusion: string) => {
+      const body = workflowFailed.replace('"failure"', `"${conclusion}"`);
+      return fetch(r.data.url, { method: "POST", body, headers: { "x-github-event": "workflow_run", "x-github-delivery": conclusion, "x-hub-signature-256": ghSign(r.data.signing_secret, body) } });
+    };
+    expect((await post("success")).status).toBe(200);
+    expect((await post("failure")).status).toBe(200);
+    await p.waitEvent((e) => e.meta.hook_name === "fails" && e.content.includes("failure"));
+    expect(p.events.filter((e) => e.meta.hook_name === "fails")).toHaveLength(0);
+  });
+
+  it("peerlink webhook list, rotate and off are commands, not names", async () => {
+    const say = async (args: string) => String((await p.call("command", { args })).data.say);
+    expect(await say("webhook list")).toMatch(/^.*fails: session .*last event/ms);
+    expect(await say("webhook rotate fails")).toMatch(/^New URL of the webhook fails: http/);
+    expect(await say("webhook off fails")).toContain("The webhook fails is off");
+    expect(await say("webhooks")).not.toContain("fails:");
+    expect(await say("webhook off")).toMatch(/^Type: peerlink webhook/);
+  });
+
+  it("with gh and a GitHub repo, sets up the webhook itself (default event workflow_run)", async () => {
     expect((await p.call("check_github")).data).toEqual({ gh: true, repo: "acme/shop" });
     const r = await p.call("create_hook", { name: "repo", github_setup: true });
     expect(r.isError, r.text).toBe(false);
-    expect(r.data.github).toBe("Webhook created in acme/shop for workflow_run, check_run.");
+    expect(r.data.github).toBe("Webhook created in acme/shop for workflow_run.");
     expect(r.data.signing_secret).toBeUndefined();
-    expect(r.data.instruction).toBe("If a check or workflow fails on my branch, find the cause and fix it, then tell me.");
+    expect(r.data.instruction).toBe("Tell me which workflow failed and on which branch, and ask me if you should find the cause.");
     const log = await fs.readFile(ghLog, "utf8");
     expect(log).toContain("api repos/acme/shop/hooks --method POST");
     // The URL and the secret go through stdin, never as an argument (other users can read those).

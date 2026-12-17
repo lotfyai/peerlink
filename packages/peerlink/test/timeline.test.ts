@@ -123,7 +123,7 @@ describe("message timeline", () => {
     await until(me.p, s.data.msg_id, "started");
     await hook(bob.home, "SessionEnd", { reason: "prompt_input_exit" });
     const n = await me.p.waitEvent((x) => x.meta.event === "peer_closed", 5000);
-    expect(n.content).toBe("Your message to Bob was not finished: Bob closed session bob-api. It waits in their mailbox until the session opens again.");
+    expect(n.content).toBe("Your message to Bob was not finished: Bob closed session bob-api while it ran. If no answer comes, send the message again.");
     const tl = await until(me.p, s.data.msg_id, "closed");
     expect(states(tl)).toEqual(["sent", "delivered", "started", "closed"]);
     expect(inOrder(tl)).toBe(true);

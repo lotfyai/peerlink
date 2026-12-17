@@ -163,7 +163,7 @@ export interface StateFile {
   files_ok?: string[];
   /** Invites this identity created: token hash -> name for the person who accepts, the link secret, and the
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
-  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean; /** The session that used it. */ used_by?: string }>;
+  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean; /** A helper connects the person now (time). */ claimed?: number; /** The session that used it. */ used_by?: string }>;
   /** Links between two sessions of this person (an own invite link accepted in another session):
    * `from` calls `to` by `name`. Each link is saved in both directions. Their messages go on this
    * computer (helper to helper, or a waiting file in run/), never through the relay; the receiver
@@ -177,6 +177,8 @@ export interface StateFile {
   requests_out?: Array<{ to: string; name: string; at: number; state: "sent" | "allowed" | "denied" | "expired"; session_name?: string }>;
   /** Share, unshare and access answers that could not go out (offline, or the contact's keys changed): sent
    * at the next connection. Share and unshare then say what is true at that moment. */
+  /** Share and unshare notices that went out: one that nobody took in 7 days goes again. */
+  control_sent?: Array<{ id: string; code: string; op: "share" | "unshare"; endpoint: string; at: number }>;
   control_out?: Array<{ code: string; op: "share" | "unshare" | "access_answer"; endpoint?: string; name?: string; allowed?: boolean; at: number }>;
   /** Notices for the person that came while only a terminal command ran: the next session that starts shows them. */
   notices?: Array<{ text: string; at: number }>;

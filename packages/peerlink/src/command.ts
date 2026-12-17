@@ -29,7 +29,7 @@ import path from "node:path";
 import { UserError, agentWord, nameMatches } from "./app.ts";
 import { allEndpoints, endpointById } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
-import { createHook, hmacTestCommand } from "./hooks.ts";
+import { commandsSentence, createHook, hmacTestCommand, listHooks, revokeHook, rotateHook } from "./hooks.ts";
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { typedName } from "./names.ts";
@@ -114,6 +114,22 @@ function placeOf(o: OutgoingRecord): string {
 }
 /** "sara" -> "Sara": a name typed in lower case is saved with a capital letter. */
 const capital = (name: string): string => (/^[a-z]+$/.test(name) ? name[0]!.toUpperCase() + name.slice(1) : name);
+
+/** "peerlink webhook list": the name, the kind, the session and the last event, never the URL or the secret. */
+async function webhookList(app: SessionApp): Promise<Record<string, unknown>> {
+  const list = await listHooks(app);
+  if (!list.length) return { say: "You have no webhooks. To make one, type: peerlink webhook <name>" };
+  const names = new Map((await allEndpoints()).map((e) => [e.id, e.name]));
+  return {
+    say: [
+      ...list.map((h) => {
+        const last = typeof h.last_event === "number" ? `last event ${new Date(h.last_event).toLocaleString()}` : "no event yet";
+        return `${String(h.name)}: ${h.enabled === false ? "turned off, " : ""}session ${names.get(String(h.session)) ?? String(h.session)}, ${last}`;
+      }),
+      "For a new URL, type: peerlink webhook rotate <name>. To turn one off, type: peerlink webhook off <name>",
+    ].join("\n"),
+  };
+}
 
 /** Split "sara ali hello there" into the longest leading words that name exactly one contact, and the rest. */
 async function splitName(app: SessionApp, words: string[], typed: boolean): Promise<{ name: string; contactId: string | null; rest: string; candidates: string[] }> {
@@ -411,7 +427,9 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
       if (n.contactId && n.rest) return { say: `Nothing was sent. To ask ${capital(n.name)} something, type: peerlink message ${n.name.toLowerCase()}: <text>\nTo ask for access to one of their sessions, type: peerlink ask ${n.name.toLowerCase()} for access` };
     }
     const c = await oneContact(app, rest1);
-    await app.sendControl(c, "access_request");
+    const sent = await app.sendControl(c, "access_request");
+    if (sent.status === "request_sent")
+      return { say: `${c.name} does not have you as a contact any more, so nothing was asked. Connect again: make a link with: peerlink invite ${short(c)}` };
     await updateState((s) => {
       // A new request replaces one that still waits: the answer is for both.
       s.requests_out = (s.requests_out ?? []).filter((r) => !(r.to === c.code && r.state === "sent"));
@@ -421,15 +439,28 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
     return { say: `Request sent. ${c.name} sees only your name and chooses which session to share. To see the answer, type: peerlink status` };
   }
   if (first === "requests" && words.length === 1) return requests(app);
-  if (first === "webhook") {
-    if (!rest1) return { say: "Give the webhook a name, for example: webhook deploy" };
+  if (first === "webhook" || first === "webhooks") {
+    const [verb = "", ...more] = words.slice(1);
+    const name = more.join(" ");
+    if (first === "webhooks" ? !rest1 : /^list$/i.test(rest1)) return webhookList(app);
+    if (/^(?:off|delete|remove|stop)$/i.test(verb) && name) {
+      const r = await revokeHook(app, name);
+      return { say: `The webhook ${String(r.revoked)} is off. Its URL does not work any more.${r.github ? ` ${String(r.github)}` : ""}` };
+    }
+    if (/^(?:rotate|new)$/i.test(verb) && name) {
+      app.markExposed();
+      const r = await rotateHook(app, name);
+      return { say: [`New URL of the webhook ${String(r.name)}: ${String(r.url)}`, "The old URL works for 24 more hours.", ...[r.note, r.github].filter((x) => typeof x === "string")].join("\n") };
+    }
+    if (!rest1 || first === "webhooks" || /^(?:off|delete|remove|stop|rotate|new)$/i.test(rest1))
+      return { say: "Type: peerlink webhook <name> (a new one), peerlink webhook list, peerlink webhook rotate <name> or peerlink webhook off <name>" };
     app.markExposed();
     const h = await createHook(app, { name: rest1, provider: "hmac-sha256" });
     const url = String(h.url);
     const secret = String(h.signing_secret);
     return {
       say: [
-        `Webhook "${String(h.name)}" is ready. When an event arrives, this session wakes up and tells you in one sentence what happened.`,
+        `Webhook "${String(h.name)}" is ready. ${app.eventsWake() ? "When an event arrives, this session wakes up and tells you in one sentence what happened." : "Events do not wake this window by themselves: they show at your next prompt."}`,
         `URL: ${url}`,
         `Signing secret: ${secret}`,
         "Keep both private: anyone who has them can send events.",
@@ -437,7 +468,7 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
         "Test it now in a terminal (copy all 6 lines):",
         hmacTestCommand(url, secret),
         "GitHub, Stripe, GitLab, Slack and Linear sign events their own way: for them, ask in your own words, for example: give me a GitHub webhook URL.",
-        "When a webhook event wakes this session, the agent cannot run shell commands.",
+        commandsSentence(String(h.name)),
       ].join("\n"),
     };
   }

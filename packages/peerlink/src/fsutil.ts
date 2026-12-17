@@ -122,13 +122,19 @@ export async function readJson<T>(file: string): Promise<T | null> {
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new Error(
+    throw new LocalProblem(
       `${file} is damaged (it is not valid JSON). ${
         path.basename(file) === "identity.json" ? "If you have a backup, run: peerlink restore <file>" : "Correct the file, or move it to another folder: peerlink then starts a new one."
       }`,
     );
   }
 }
+
+/** Something on this computer (a damaged file, a busy lock), not in the data: the same step can work later. */
+export class LocalProblem extends Error {}
+
+/** A LocalProblem, or an error of the file system (no space, no permission). */
+export const isLocalProblem = (e: unknown): boolean => e instanceof LocalProblem || /^E[A-Z]+$/.test(String((e as NodeJS.ErrnoException | null)?.code ?? ""));
 
 /**
  * Cross-process lock with a lock file. Several Claude Code sessions run their own
@@ -161,7 +167,7 @@ export async function withLock<T>(name: string, fn: () => Promise<T>, opts: { wa
         // Read again: another process may have broken it and taken it meanwhile.
         if ((await fs.readFile(lock, "utf8").catch(() => null)) === holder) await fs.unlink(lock).catch(() => {});
       }
-      if (Date.now() - start > (opts.waitMs ?? 10_000)) throw new Error(opts.busy ?? `could not lock ${name}`);
+      if (Date.now() - start > (opts.waitMs ?? 10_000)) throw new LocalProblem(opts.busy ?? `could not lock ${name}`);
       await new Promise((r) => setTimeout(r, 20 + Math.random() * 30));
     }
   }

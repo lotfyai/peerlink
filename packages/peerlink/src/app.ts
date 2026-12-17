@@ -67,7 +67,7 @@ const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAUL
 import { projectDir, stableSessionName } from "./session-name.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { notifyOs } from "./notify.ts";
-import { homeFile, peerlinkHome, readJson } from "./fsutil.ts";
+import { isLocalProblem, homeFile, peerlinkHome, readJson } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
 import {
   LEVELS,
@@ -162,6 +162,18 @@ const onThisComputer = (relay: string): boolean => /^(localhost|127(\.\d{1,3}){3
 export const HOOK_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 /** The owner's instruction for a hook, kept only in ~/.peerlink/hooks.json on this machine. */
+/** GitHub: is this event about a run that passed, for a webhook whose instruction is only about failures? */
+async function passedRun(name: string, event: string | null, summary: string): Promise<boolean> {
+  if (!event || !/^github:(workflow_run|workflow_job|check_run|check_suite)$/.test(event)) return false;
+  const f = await readJson<{ hooks?: Record<string, { only_failures?: unknown }> }>(homeFile("hooks.json"));
+  if (f?.hooks?.[name]?.only_failures !== true) return false;
+  try {
+    return ["success", "skipped", "neutral"].includes(String((JSON.parse(summary) as { conclusion?: unknown }).conclusion));
+  } catch {
+    return false;
+  }
+}
+
 async function localHookInstruction(name: string): Promise<string | null> {
   const f = await readJson<{ hooks?: Record<string, { instruction?: unknown }> }>(homeFile("hooks.json"));
   const v = f?.hooks?.[name]?.instruction;
@@ -672,6 +684,12 @@ export class PeerApp {
       else if (env.kind === "system") out = await this.onSystem(env);
     } catch (e) {
       this.log(`could not open ${env.kind} envelope ${env.id}: ${(e as Error).message}`);
+      // A problem of this computer, not of the message: no ack, so nothing is lost. It is tried again.
+      if (isLocalProblem(e)) {
+        this.onLocalProblem((e as Error).message);
+        this.tryAgain(seq, env);
+        return null;
+      }
     }
     // Save reply context first, so reply(msg_id) works the moment Claude sees the event.
     if (out?.inbox) {
@@ -704,6 +722,18 @@ export class PeerApp {
     if (env.kind === "system" && this.early.length) await this.openEarly(false);
     return seq;
   }
+
+  private tries = new Map<string, number>();
+  /** Handle an envelope again in 5 s, 10 s, 20 s ... (at most 8 times; then the next login brings it again). */
+  private tryAgain(seq: number, env: Envelope): void {
+    const n = this.tries.get(env.id) ?? 0;
+    if (n >= 8) return void this.tries.delete(env.id);
+    this.tries.set(env.id, n + 1);
+    setTimeout(() => void (this.queue = this.queue.then(() => this.handleEnvelope(seq, env)).then(() => {}).catch((e) => this.log(`waiting message failed: ${(e as Error).message}`))), 5000 * 2 ** n).unref();
+  }
+
+  /** Extension point: a file or a lock on this computer stops messages. */
+  protected onLocalProblem(_why: string): void {}
 
   /** Messages from a code that is not a contact yet, while an invite link of mine is open (see above). */
   private early: Array<{ seq: number; env: Envelope }> = [];
@@ -1057,7 +1087,7 @@ export class PeerApp {
     return { v: 1, id, kind: "receipt", from: this.identity.code, to: to.code, session: toSession, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
   }
 
-  private async onHook(env: Envelope): Promise<Out> {
+  private async onHook(env: Envelope): Promise<Out | null> {
     const sealed = fromB64(env.ciphertext);
     const pt = this.openWithMyKeys((sk, pk) => sealOpen(sealed, pk, sk));
     if (!pt) throw new Error("cannot open hook event");
@@ -1067,6 +1097,7 @@ export class PeerApp {
     if (typeof h.summary !== "string") throw new Error("bad hook summary");
     // The instruction comes only from this machine (hooks.json). Anyone can seal a box to our key,
     // so text from the relay can never be the "Owner instruction".
+    if (await passedRun(h.hook, h.event, h.summary)) return null;
     const local = await localHookInstruction(h.hook);
     const instruction = local ?? "(no instruction for this hook on this device: tell the user what happened and ask what to do)";
     // The event type comes from a request header: one plain token, so it cannot add a line.
@@ -1113,10 +1144,16 @@ export class PeerApp {
       if (!HOOK_NAME.test(name)) return false;
       const why =
         ({
+          ...Object.fromEntries(
+            Object.entries({ github: "GitHub", stripe: "Stripe", gitlab: "GitLab", slack: "Slack", linear: "Linear" }).map(([k, v]) => [
+              `other_${k}`,
+              `it comes from ${v}, and this webhook is of another kind. Ask: give me a ${v} webhook URL. Then use that URL in ${v}.`,
+            ]),
+          ),
           no_signature: "it has no signature. Set the signing secret at the sender.",
           no_timestamp: 'it has no timestamp. The sender must send the Unix time in a header (X-Timestamp) and sign "<timestamp>.<body>".',
           old_timestamp: "its timestamp is more than 5 minutes off. Check the clock of the sender.",
-        } as Record<string, string>)[String(s.data?.reason)] ?? "its signature is not correct. The sender probably has another signing secret than peerlink: set it again there.";
+        } as Record<string, string>)[String(s.data?.reason)] ?? `its signature is not correct. The sender probably has another signing secret than peerlink: set it again there. If the service makes the secret itself (Stripe, Slack, Linear), ask: turn off the webhook ${name}. Then ask for it again with the new secret.`;
       return { text: `The webhook "${name}" refused an event: ${why} Until this is fixed, its events do not arrive.`, meta: { hook_name: name } };
     }
     if (s.event === "usage_alert") {
@@ -1419,6 +1456,10 @@ export class PeerApp {
     await this.ensureRegistered(relay).catch((e) => {
       throw down(e);
     });
+    // The same link again, after it worked here. (When the first answer got lost, the server gives it again.)
+    const mine = ((await loadState()).accepted_invites ?? []).find((a) => a.h === sha256hex(token));
+    const known = mine ? (await loadContacts()).find((x) => x.code === mine.code && !x.blocked) : undefined;
+    if (known) return { say: `You already accepted this link: you and ${known.name} are connected. To send a message, type: peerlink message ${shortName(known)}: <text>` };
     const key = deriveKey(secret, "invite");
     const myPayload = toB64(secretSeal(utf8(JSON.stringify({ name: this.identity.displayName, fp: this.identity.fingerprint(), code: this.identity.code })), key));
     let r: { code: string; sign_pk: string; box_pk: string; payload: string };
@@ -1427,13 +1468,6 @@ export class PeerApp {
     } catch (e) {
       const m = (e as Error).message;
       if (/used, expired or unknown|not_found|gone|expired/i.test(m)) {
-        // The same link again, after it worked here: say so instead of "ask for a new link".
-        const mine = ((await loadState()).accepted_invites ?? []).find((a) => a.h === sha256hex(token));
-        const known = mine ? (await loadContacts()).find((x) => x.code === mine.code) : undefined;
-        if (known) {
-          const sh = shortName(known);
-          return { say: `You already accepted this link: you and ${known.name} are connected. To send a message, type: peerlink message ${sh}: <text>` };
-        }
         throw new UserError("This invite link does not work: it was already used, or it expired (a link works one time, for 24 hours), or it is not complete. Ask the person to send the whole link again, or a new link.");
       }
       if (/your own invite link/i.test(m))
@@ -1490,19 +1524,43 @@ export class PeerApp {
     // Every open session of this person gets the notice: the first helper claims the invite (one
     // locked step), so the contact is saved and the session is shared exactly once.
     let inv: StateFile["invites"][string] | undefined;
+    const hash = String(d.token_hash);
     await updateState((x) => {
-      inv = x.invites[String(d.token_hash)];
-      if (inv?.secret) delete x.invites[String(d.token_hash)];
+      const i = x.invites[hash];
+      // Claimed, not deleted yet: when this helper stops in the middle, the notice comes again and another one goes on.
+      if (i?.secret && i.claimed && Date.now() - i.claimed < 60_000) return;
+      inv = i ? { ...i } : undefined;
+      if (i?.secret) i.claimed = Date.now();
     });
-    if (inv?.used_local) {
-      // Accepted in another of my sessions already: whoever uses it now gets nothing.
-      await this.requireConn().request("block", { code: String(d.code) }).catch(() => {});
-      return false;
+    if (!inv?.secret && !inv?.used_local) return false;
+    try {
+      const r = await this.connectAccepter(s, inv);
+      if (inv.secret) await updateState((x) => void delete x.invites[hash]);
+      return r;
+    } catch (e) {
+      await updateState((x) => void (x.invites[hash] && delete x.invites[hash]!.claimed)).catch(() => {});
+      throw e;
     }
-    if (!inv?.secret) return false;
-    // An expired link never connects, even if a relay ignores the expiry.
-    if (!inv.expires || inv.expires < Date.now()) {
-      await this.requireConn().request("block", { code: String(d.code) }).catch(() => {});
+  }
+
+  /** The person who used my link becomes a contact; a sentence for the person when they do not. */
+  private async connectAccepter(s: SystemPlain, inv: StateFile["invites"][string]): Promise<string | false | { text: string; meta: Record<string, string> }> {
+    const d = s.data ?? {};
+    const had = (await loadContacts()).find((x) => x.code === String(d.code));
+    // Not connected: their messages stop at the server. (A person who is a contact already stays one.)
+    const refuse = async () => {
+      if (!had) await this.requireConn().request("block", { code: String(d.code) }).catch(() => {});
+    };
+    if (inv.used_local || !inv.secret) {
+      // Accepted in another of my sessions already: whoever uses it now gets nothing.
+      await refuse();
+      return "Someone else opened an invite link that you already used for your own session, so peerlink did not connect them. To invite a person, make a new link.";
+    }
+    // An expired link never connects, even if a relay ignores the expiry. The time of the accept counts, not
+    // the time when this computer reads the notice (it may have been off for days).
+    const at = Number.isFinite(s.ts) && s.ts > 0 ? Math.min(s.ts, Date.now()) : Date.now();
+    if (!inv.expires || inv.expires < at) {
+      await refuse();
       return "Someone used one of your invite links after it expired, so peerlink did not connect them. Make a new link if you still want to connect.";
     }
     const key = deriveKey(fromB64(inv.secret), "invite");
@@ -1510,13 +1568,12 @@ export class PeerApp {
     const p = secretOpen(fromB64(String(d.payload)), key);
     const info = p ? (JSON.parse(fromUtf8(p)) as { name?: string; fp?: string; code?: string }) : null;
     if (!info || info.fp !== keyFingerprint(keysFromB64(keys)) || (info.code !== undefined && info.code !== String(d.code))) {
-      await this.requireConn().request("block", { code: String(d.code) }).catch(() => {});
+      await refuse();
       return "Someone used your invite link, but their keys did not match, so they were blocked. Make a new link if you still want to connect.";
     }
     const wanted = inv.name ?? peerName(info.name, String(d.code));
     const taken = await this.nameOwner(wanted, String(d.code));
     const name = taken ? `${wanted} (${String(d.code)})` : wanted;
-    const had = (await loadContacts()).find((x) => x.code === String(d.code));
     // New keys for a saved contact only through an invite the user made for that contact by name.
     if (had && (had.sign_pk !== keys.sign_pk || had.box_pk !== keys.box_pk) && !(inv.name && inv.name.toLowerCase() === had.name.toLowerCase()))
       return `Someone used your invite link with the code of your contact ${label(had)}, but with different keys, so peerlink did not connect them and changed nothing. If ${had.name} made new keys, compare the safety number with ${had.name} by phone or in person.`;
@@ -2102,14 +2159,15 @@ export class PeerApp {
   }
 
   /** An encrypted control message to one contact: never shown in their sessions. */
-  async sendControl(c: Contact, op: ControlPlain["op"], extra: { endpoint?: string; name?: string; allowed?: boolean } = {}): Promise<void> {
+  async sendControl(c: Contact, op: ControlPlain["op"], extra: { endpoint?: string; name?: string; allowed?: boolean } = {}): Promise<{ id: string; status: string }> {
     const id = ulid();
     const created_at = Date.now();
     const plain: ControlPlain = { t: "control", op, id, from: this.identity.code, to: c.code, to_session: CONTROL_SESSION, created_at, hop: 0, relay_origin: originOf(c.relay), ...extra };
     await this.reloadKeys();
     const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), this.sharedKey(c));
     const env: Envelope = { v: 1, id, kind: "peer", from: this.identity.code, to: c.code, session: CONTROL_SESSION, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
-    await this.sendEnvelope(env, c.relay);
+    const r = await this.sendEnvelope(env, c.relay);
+    return { id, status: String((r as { status?: unknown } | null)?.status ?? "") };
   }
 
   /** A share, unshare or answer could not go out now: it waits (the last tellContact calls). */
@@ -2123,7 +2181,8 @@ export class PeerApp {
     try {
       if (c.key_mismatch || c.key_confirm) throw new Error("their keys changed");
       await this.conn?.waitOnline(3000);
-      await this.sendControl(c, op, extra);
+      const { id } = await this.sendControl(c, op, extra);
+      if (op !== "access_answer" && extra.endpoint) await this.rememberControl(id, c.code, op, extra.endpoint);
     } catch (e) {
       this.log(`${op} notice to ${c.code} waits: ${(e as Error).message}`);
       this.noticeWaits = true;
@@ -2134,17 +2193,45 @@ export class PeerApp {
     }
   }
 
+  /** Which notice was it? When nobody took it in 7 days, it goes again (that person was away). */
+  private async rememberControl(id: string, code: string, op: "share" | "unshare", endpoint: string): Promise<void> {
+    await updateState((s) => {
+      s.control_sent = [...(s.control_sent ?? []).filter((x) => !(x.code === code && x.endpoint === endpoint)), { id, code, op, endpoint, at: Date.now() }].slice(-200);
+    });
+  }
+
+  /** The server deleted an envelope of mine after 7 days: a share or unshare goes again. true: it was one. */
+  protected async controlExpired(id: string): Promise<boolean> {
+    let hit = false;
+    await updateState((s) => {
+      const x = (s.control_sent ?? []).find((y) => y.id === id);
+      if (!x) return;
+      hit = true;
+      s.control_sent = s.control_sent!.filter((y) => y.id !== id);
+      s.control_out = [...(s.control_out ?? []), { code: x.code, op: x.op, endpoint: x.endpoint, at: Date.now() }].slice(-200);
+    });
+    if (hit) void this.sendWaitingControls().catch((e) => this.log(`waiting notices: ${(e as Error).message}`));
+    return hit;
+  }
+
   /** Connected (again): send the notices that waited. A share or unshare says what is true now. */
   async sendWaitingControls(): Promise<void> {
     for (const x of (await loadState()).control_out ?? []) {
       const c = (await loadContacts()).find((y) => y.code === x.code);
       if (c && !c.blocked && Date.now() - x.at < 7 * 24 * 3_600_000) {
         if (c.key_mismatch || c.key_confirm) continue;
+        try {
         if (x.op === "access_answer") await this.sendControl(c, x.op, { ...(x.endpoint ? { endpoint: x.endpoint } : {}), ...(x.name ? { name: x.name } : {}), allowed: x.allowed === true });
         else if (x.endpoint) {
           const ep = await endpointById(x.endpoint);
-          if (ep?.shares.includes(c.code)) await this.sendControl(c, "share", { endpoint: ep.id, name: ep.name });
-          else await this.sendControl(c, "unshare", { endpoint: x.endpoint });
+          const op = ep?.shares.includes(c.code) ? "share" : "unshare";
+          const { id } = await this.sendControl(c, op, op === "share" ? { endpoint: ep!.id, name: ep!.name } : { endpoint: x.endpoint });
+          await this.rememberControl(id, c.code, op, x.endpoint);
+        }
+        } catch (e) {
+          // This one waits for the next connection; the others go now. A person who left the server gets none.
+          this.log(`${x.op} notice to ${c.code} waits: ${(e as Error).message}`);
+          if (!(e instanceof RelayCallError && e.code === "unknown_code")) continue;
         }
       }
       await updateState((s) => {

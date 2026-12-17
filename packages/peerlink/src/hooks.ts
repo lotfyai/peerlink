@@ -4,6 +4,8 @@ import { promisify } from "node:util";
 import { fromB64, fromUtf8, originOf, toHex } from "@peerlink/protocol";
 import { randomBuf, sealOpen } from "@peerlink/protocol/sodium";
 import { homeFile, readJson, updateJson } from "./fsutil.ts";
+import { allEndpoints, folderGone } from "./endpoints.ts";
+import { normalizeName } from "./names.ts";
 import { projectDir } from "./session-name.ts";
 import { UserError, type PeerApp } from "./app.ts";
 import { RelayCallError } from "./relay-client.ts";
@@ -23,15 +25,15 @@ interface LocalHooks {
    * question in a turn that handles this hook's events. Both never leave this machine: the relay
    * could forge a sealed instruction, and a webhook body must never choose a command.
    */
-  hooks: Record<string, { signing_secret: string | null; provider: Provider; instruction?: string; allowed_commands?: string[]; github_repo?: string; github_hook_id?: number }>;
+  hooks: Record<string, { signing_secret: string | null; provider: Provider; instruction?: string; allowed_commands?: string[]; github_repo?: string; github_hook_id?: number; /** GitHub: events of a run that passed do not wake the session. */ only_failures?: boolean }>;
 }
 
 type LocalHook = LocalHooks["hooks"][string];
 
 const loadLocal = async () => (await readJson<LocalHooks>(homeFile("hooks.json"))) ?? { v: 1 as const, hooks: {} };
 
-export const DEFAULT_GITHUB_INSTRUCTION = "If a check or workflow fails on my branch, find the cause and fix it, then tell me.";
-export const DEFAULT_GITHUB_EVENTS = ["workflow_run", "check_run"];
+export const DEFAULT_GITHUB_INSTRUCTION = "Tell me which workflow failed and on which branch, and ask me if you should find the cause.";
+export const DEFAULT_GITHUB_EVENTS = ["workflow_run"];
 
 function setupSteps(provider: Provider, url: string, secret: string | null): string[] {
   switch (provider) {
@@ -39,10 +41,10 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
       return [
         "In the GitHub repository open Settings > Webhooks > Add webhook.",
         `Payload URL: ${url} ; Content type: application/json ; Secret: ${secret}`,
-        'Choose "Let me select individual events": Workflow runs and Check runs. Save.',
+        'Choose "Let me select individual events": Workflow runs. Save.',
       ];
     case "stripe":
-      return ["In Stripe open Developers > Webhooks > Add endpoint.", `Endpoint URL: ${url}`, `Set the endpoint's signing secret to: ${secret} (or paste Stripe's whsec_ secret into create_hook).`];
+      return ["In Stripe open Developers > Webhooks.", `Open the endpoint whose signing secret you gave, and change its URL to: ${url}`];
     case "gitlab":
       return ["In the GitLab project open Settings > Webhooks > Add new webhook.", `URL: ${url} ; Secret token: ${secret}`, "Choose the events (for example Pipeline events). Save."];
     case "slack":
@@ -132,6 +134,24 @@ function forgetHookLevel(name: string, looserOnly = false): void {
   });
 }
 
+/** Webhooks are tied to a session's id; people say its name. */
+async function ownSessionId(words: string, self: string): Promise<string> {
+  if (words === self) return self;
+  const all = (await allEndpoints()).filter((e) => !folderGone(e));
+  const hit = all.filter((e) => e.id === words || normalizeName(e.name) === normalizeName(words));
+  if (hit.length === 1) return hit[0]!.id;
+  const names = [...new Set(all.map((e) => e.name))].slice(0, 10).join(", ");
+  throw new UserError(`${hit.length ? `More than one of your sessions is named "${words}"` : `You have no session named "${words}"`}${names ? ` (yours: ${names})` : ""}. Nothing was made. Ask for the webhook in the session that it should wake.`);
+}
+
+/** What the agent may do by itself when an event of this webhook wakes it. */
+export function commandsSentence(name: string): string {
+  const a = readApproval();
+  return (a.hooks[name] ?? a.level) === "auto"
+    ? "Your approval level is auto: when an event of this webhook wakes the session, the agent can run commands without asking you."
+    : "When an event of this webhook wakes the session, the agent cannot run shell commands by itself.";
+}
+
 export async function createHook(
   app: PeerApp,
   a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[] },
@@ -141,9 +161,11 @@ export async function createHook(
   if (!conn || !app.identity.relay) throw new UserError("peerlink is not set up yet. Run `npx -y peerlink-cli setup`.");
   const provider: Provider = a.provider ?? "github";
   const name = hookName(a.name) || "events";
-  if ((provider === "slack" || provider === "linear") && !a.signing_secret)
+  if ((provider === "slack" || provider === "linear" || provider === "stripe") && !a.signing_secret)
     throw new UserError(
-      provider === "slack"
+      provider === "stripe"
+        ? "Stripe makes the signing secret itself. Make the endpoint in Stripe first (Developers > Webhooks > Add endpoint, any https URL for now), copy its signing secret (whsec_...), then ask for the webhook again with that secret. Nothing was made."
+        : provider === "slack"
         ? "Slack makes the signing secret itself. Copy it in your Slack app (Basic Information > App Credentials > Signing Secret), then ask for the webhook again with that secret. Nothing was made."
         : "Linear makes the signing secret itself. Make the webhook in Linear first (any https URL for now), copy its signing secret, then ask for the webhook again with that secret. Nothing was made.",
     );
@@ -151,6 +173,9 @@ export async function createHook(
   const secret = provider === "none" ? null : (a.signing_secret ?? toHex(randomBuf(32)));
   const instruction = (a.instruction?.trim() || (provider === "github" ? DEFAULT_GITHUB_INSTRUCTION : "Tell me in one sentence what happened.")).slice(0, 2000);
   const allowed = checkAllowedCommands(a.allowed_commands);
+  const session = a.session ? await ownSessionId(a.session, app.session) : app.session;
+  // The default GitHub instruction is about failures only: a run that passed wakes nobody.
+  const local: LocalHook = { signing_secret: secret, provider, instruction, allowed_commands: allowed, ...(provider === "github" && !a.instruction?.trim() ? { only_failures: true } : {}) };
   // The same name again would stop the old URL at once and replace its instruction. Only a webhook that
   // the server turned off is made again under its name.
   const same = (await serverHooks(app)).find((h) => h.name === name);
@@ -162,12 +187,12 @@ export async function createHook(
   // A new name here: a permission given earlier to a webhook of that name is not for this one (a stricter level stays).
   if (!before) forgetHookLevel(name, true);
   // Saved before the hook exists at the relay, so the first event already finds it.
-  await setLocal(name, { signing_secret: secret, provider, instruction, allowed_commands: allowed });
+  await setLocal(name, local);
   let r: { url_path: string; session: string; warning?: string };
   try {
     r = (await conn.request("create_hook", {
       name,
-      session: a.session ?? app.session,
+      session,
       signing: provider,
       signing_secret: secret,
       header: a.header ?? (provider === "hmac-sha256" ? "X-Signature" : undefined),
@@ -190,7 +215,7 @@ export async function createHook(
     instruction,
     allowed_commands: allowed.length
       ? allowed
-      : "none: when an event of this webhook wakes the session, the agent cannot run shell commands (in every permission mode, also auto). The user can allow exact commands for this webhook.",
+      : `none. ${commandsSentence(name)} The user can allow exact commands for this webhook.`,
     ...(r.warning ? { warning: r.warning } : {}),
   };
   if (provider === "github" && a.github_setup) {
@@ -198,7 +223,7 @@ export async function createHook(
     if (repo) {
       const id = await createGithubWebhook(repo, url, secret!, a.events ?? DEFAULT_GITHUB_EVENTS).catch(() => null);
       if (id !== null) {
-        await setLocal(name, { signing_secret: secret, provider, instruction, allowed_commands: allowed, github_repo: repo, github_hook_id: id });
+        await setLocal(name, { ...local, github_repo: repo, github_hook_id: id });
         return { ...out, github: `Webhook created in ${repo} for ${(a.events ?? DEFAULT_GITHUB_EVENTS).join(", ")}.` };
       }
       // The URL exists: the user can still add it by hand (the steps and the secret follow).
