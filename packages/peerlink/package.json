@@ -10,6 +10,7 @@
   },
   "exports": {
     "./server": "./dist/opencode-plugin.js",
+    "./tui": "./dist/opencode-tui.js",
     "./opencode": "./dist/opencode-plugin.js",
     "./package.json": "./package.json"
   },

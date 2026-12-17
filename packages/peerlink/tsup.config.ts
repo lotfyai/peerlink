@@ -1,8 +1,9 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  // The OpenCode plugin is loaded by OpenCode itself; it finds cli.js next to it.
-  entry: { cli: "src/cli.ts", "opencode-plugin": "src/opencode-plugin.ts", "gemini-hook": "src/gemini-hook.ts" },
+  // The OpenCode plugin is loaded by OpenCode itself; it finds cli.js next to it. opencode-tui is its part
+  // of OpenCode's screen (package.json "exports"["./tui"]).
+  entry: { cli: "src/cli.ts", "opencode-plugin": "src/opencode-plugin.ts", "opencode-tui": "src/opencode-tui.ts", "gemini-hook": "src/gemini-hook.ts" },
   format: ["esm"],
   platform: "node",
   target: "node20",
@@ -10,9 +11,11 @@ export default defineConfig({
   // Every runtime dependency is bundled at the version in pnpm-lock.yaml, so
   // users run exactly the code we tested (a published version range could pull a newer release).
   // scripts/third-party-licenses.mjs writes their licenses into dist.
-  noExternal: [/^(?!@napi-rs\/keyring$|bufferutil$|utf-8-validate$)/],
+  // (noExternal wins over external in tsup, so the external ones are left out here too.)
+  noExternal: [/^(?!@napi-rs\/keyring$|bufferutil$|utf-8-validate$|@opentui\/|solid-js(\/|$))/],
   // Native and optional: loaded at run time when present. ws works without its two native helpers.
-  external: ["@napi-rs/keyring", "bufferutil", "utf-8-validate"],
+  // @opentui/solid and solid-js: OpenCode's TUI maps these bare imports to its own copies (opencode-tui).
+  external: ["@napi-rs/keyring", "bufferutil", "utf-8-validate", /^@opentui\//, /^solid-js(\/|$)/],
   clean: true,
   splitting: false,
   sourcemap: false,
