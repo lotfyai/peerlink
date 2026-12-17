@@ -78,7 +78,7 @@ describe("a message that waits", () => {
     await agentSays(sara, "Shall I run the tests?");
     const r = await types(sara, "yes");
     // peerlink itself shows what is open.
-    expect(String(r!.notice)).toMatch(/^peerlink: your "yes" did not answer this open question, so nothing was done:\nA message to Ali[^\n]* waits:\n> the secret plan of the second quarter\nTo say yes to it, type: peerlink yes$/);
+    expect(String(r!.notice)).toMatch(/^peerlink: your "yes" did not answer this open question, so nothing was done:\nA message to Ali[^\n]* waits:\n> the secret plan of the second quarter\nTo say yes to it: peerlink yes$/);
     const no = await confirm(sara, held.data.confirm_id);
     expect(no.text).toContain("peerlink yes");
     expect((await tool(sara, "yes")).isError).toBe(true);

@@ -71,7 +71,7 @@ export async function emailReport(id: Identity, username: string | null | undefi
   const shown = hint ?? "an address that you typed on another installation";
   return {
     ok: true,
-    say: `Email: ${shown}, checked on ${day(now.at)}.${now.off_at ? ` It will be removed on ${day(now.off_at)}. To keep it: peerlink email <the same address>` : ""}\nTo change it, type: peerlink email <new address> <old address>\nTo remove it, type: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later (it is removed in 7 days)`,
+    say: `Email: ${shown}, checked on ${day(now.at)}.${now.off_at ? ` It will be removed on ${day(now.off_at)}. To keep it: peerlink email <the same address>` : ""}\nTo change it: peerlink email <new address> <old address>\nTo remove it: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later (it is removed in 7 days)`,
   };
 }
 
@@ -112,7 +112,7 @@ export async function emailStart(id: Identity, typed: string, old?: string, sure
   const right = emailTypo(a);
   if (right && !sure) return { ...no(`Did you mean ${right.slice(right.indexOf("@") + 1)}? Nothing was sent.\nIf yes, type the address again. If ${a.domain} is right, type: peerlink email <address> yes`), again: true, typo: a.domain };
   const oldAddress = old === undefined ? undefined : emailOf(old);
-  if (old !== undefined && !oldAddress) return no("The old address is not a mail address, so nothing was sent.\nTo change the email, type: peerlink email <new address> <old address>");
+  if (old !== undefined && !oldAddress) return no("The old address is not a mail address, so nothing was sent.\nTo change the email: peerlink email <new address> <old address>");
   try {
     const now = await emailNow(id);
     if (!now?.can) return no(NO_MAIL);
@@ -121,7 +121,7 @@ export async function emailStart(id: Identity, typed: string, old?: string, sure
       const { hint: have } = await remember(() => {});
       // (The same address again, or the one from before the last change, needs no old address: the server knows.)
       const r = await send(id, a, now.work).catch((e: unknown) => {
-        if (e instanceof RelayCallError && e.code === "old_needed") return no(`Your username has an email already${have ? ` (${have})` : ""}, so nothing was sent.\nTo change it, type: peerlink email <new address> <old address>`);
+        if (e instanceof RelayCallError && e.code === "old_needed") return no(`Your username has an email already${have ? ` (${have})` : ""}, so nothing was sent.\nTo change it: peerlink email <new address> <old address>`);
         return problem(e);
       });
       if (r.sent) await remember((e) => void (e.open = hint));
@@ -143,7 +143,7 @@ async function send(id: Identity, a: EmailAddress, bits: number, old?: string): 
   return {
     ok: true,
     sent: true,
-    say: `If this address can be used, a mail with a code is on its way.\nTo use the code, type: peerlink <the 8 digits>\nNo mail after a minute? Look in spam too.${from ? ` The sender is ${from}.` : ""} For a new mail, type the address again.`,
+    say: `If this address can be used, a mail with a code is on its way.\nTo use the code: peerlink <the 8 digits>\nNo mail after a minute? Look in spam too.${from ? ` The sender is ${from}.` : ""} For a new mail, type the address again.`,
   };
 }
 

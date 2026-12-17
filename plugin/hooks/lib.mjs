@@ -218,7 +218,7 @@ export function clearLines(say, width = 78) {
   let rest = parts.filter((x) => !STEP.test(x));
   let head = "";
   for (const [k, x] of rest.entries()) {
-    const m = new RegExp(`^Nothing was (${VERB})(?: to ([^:.]+))?(?:[:.]\\s*(.*))?$`).exec(x) ?? (k === 0 ? new RegExp(`^(.*), so nothing was (${VERB})\\b[^.]*\\.$`).exec(x) : null);
+    const m = new RegExp(`^Nothing was (${VERB})(?: yet)?(?: to ([^:.]+))?(?:[:.]\\s*(.*))?$`).exec(x) ?? (k === 0 ? new RegExp(`^(.*), so nothing was (${VERB})\\b[^.]*\\.$`).exec(x) : null);
     if (!m) continue;
     const late = m[0].startsWith("Nothing was ");
     head = `✗ ${NOT[late ? m[1] : m[2]]}${late && m[2] ? ` to ${m[2]}` : ""}`;

@@ -230,7 +230,7 @@ export function noAgentSession(agent: string): string {
   return `${why}\n1. Open ${name} in your project folder.\n2. Type there: peerlink status\n3. ${agent === "codex" ? "Start Codex again in that folder." : "Type there: /reload-plugins"}\n4. Then type this again here.`;
 }
 
-const CLOSED_WINDOW = (name: string): string => `The window of "${name}" is closed, and its session ended with it, so nothing was sent.\nTo see your sessions, type: peerlink status`;
+const CLOSED_WINDOW = (name: string): string => `The window of "${name}" is closed, and its session ended with it, so nothing was sent.\nTo see your sessions: peerlink status`;
 
 /** A sentence when a contact could not be saved with its own name ("sara" is another contact already). */
 const sameName = (saved: string, wanted: string): string => (normalizeName(saved) === normalizeName(wanted) ? "" : `You have another contact named ${wanted}, so this one is ${saved} here.`);
@@ -1907,7 +1907,7 @@ export class PeerApp {
     const name = saved.name;
     const low = shortName({ name });
     return {
-      text: `${label(saved)} accepted your invite. ${[sameName(name, wanted), await this.noShareYet(saved.code)].filter(Boolean).join(" ")}\nTo let ${name} send to this session, type: peerlink share with ${low}\nTo ask for one of ${name}'s sessions, type: peerlink ask ${low} for access\nIf you sent the link to somebody else, type: peerlink remove ${low}`,
+      text: `${label(saved)} accepted your invite. ${[sameName(name, wanted), await this.noShareYet(saved.code)].filter(Boolean).join(" ")}\nTo let ${name} send to this session: peerlink share with ${low}\nTo ask for one of ${name}'s sessions: peerlink ask ${low} for access\nIf you sent the link to somebody else, type: peerlink remove ${low}`,
       // The notice belongs to the session where the invite was made.
       meta: (inv.endpoint && (await endpointById(inv.endpoint)) ? { for_session: inv.endpoint } : {}) as Record<string, string>,
     };
@@ -3336,7 +3336,7 @@ export class PeerApp {
     const first = open[0]!;
     if (!yes || answered.length || first.shown) return null;
     first.shown = true;
-    return `peerlink: your "${oneLine(said!, 20)}" did not answer this open question, so nothing was done:\n${first.what}\nTo say yes to it, type: peerlink yes`;
+    return `peerlink: your "${oneLine(said!, 20)}" did not answer this open question, so nothing was done:\n${first.what}\nTo say yes to it: peerlink yes`;
   }
 
   /** The one row of a choice that these words name (the longest name wins: "Sara Ali", not "Sara"). */
@@ -4033,9 +4033,11 @@ export class PeerApp {
       tasks: "on",
       contact: label(c),
       allowed_commands: allow,
-      say: allow.length
-        ? `Tasks are on for ${c.name}. ${c.name}'s tasks can read this project, and they run only these exact commands:\n${allow.map((x) => `  ${x}`).join("\n")}\nTo remove one, type: disallow ${n} to run: <command>`
-        : `Tasks are on for ${c.name}. ${c.name}'s tasks can read this project, and they run no other shell command. To allow one exact command: peerlink allow ${n} to run: <command>`,
+      say: answer(done(`Tasks from ${c.name} are on`), {
+        notes: [`They can read this project, and run ${allow.length ? "only the commands above" : "no command"}.`],
+        groups: [{ title: "Allowed", rows: allow.map((x) => [x] as const) }],
+        next: step("allow one exact command", `peerlink allow ${n} to run: <command>`),
+      }),
     };
   }
 

@@ -46,7 +46,7 @@ const onDisk = async () => (await Promise.all((await fs.readdir(home)).filter((f
 
 describe("peerlink email", () => {
   it("what it is for, and the next step; no username; a server without mail, an old server", async () => {
-    expect(await type("")).toMatch(/^Your email is for one thing: using sara on another computer\.[\s\S]*\nTo check an address, type: peerlink email <your address>$/);
+    expect(await type("")).toMatch(/^Your email is for one thing: using sara on another computer\.[\s\S]*\nTo check an address: peerlink email <your address>$/);
     expect(await type("", null)).toBe("First choose a username: peerlink username <name>");
     server = () => ({ ...none, can: false });
     for (const w of ["", "sara@mail.example"]) expect(await type(w), w).toBe("This peerlink server sends no mail, so your username works on one computer. To move it, run in a terminal: peerlink backup");
@@ -57,7 +57,7 @@ describe("peerlink email", () => {
   it("address, code: the work fits, the steps are clear, and only the masked form stays on this computer", async () => {
     server = (op) => (op === "email_get" ? none : op === "email_start" ? { ok: true, until: 1, from: "login@peerlink-cli.com" } : { ...have });
     expect(await type("  Sara.Ali@Gmail.com ")).toBe(
-      "If this address can be used, a mail with a code is on its way.\nTo use the code, type: peerlink <the 8 digits>\nNo mail after a minute? Look in spam too. The sender is login@peerlink-cli.com. For a new mail, type the address again.",
+      "If this address can be used, a mail with a code is on its way.\nTo use the code: peerlink <the 8 digits>\nNo mail after a minute? Look in spam too. The sender is login@peerlink-cli.com. For a new mail, type the address again.",
     );
     const sent = calls.find(([op]) => op === "email_start")![1] as { address: string; ts: number; nonce: string; computer?: string };
     expect(sent.address).toBe("sara.ali@gmail.com");
@@ -70,7 +70,7 @@ describe("peerlink email", () => {
     expect((await loadState()).email).toEqual({ hint: "s···@gmail.com" });
     expect(await onDisk()).not.toMatch(/sara\.ali|4821/i);
     server = () => have;
-    expect(await type("")).toBe("Email: s···@gmail.com, checked on 17 December 2026.\nTo change it, type: peerlink email <new address> <old address>\nTo remove it, type: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later (it is removed in 7 days)");
+    expect(await type("")).toBe("Email: s···@gmail.com, checked on 17 December 2026.\nTo change it: peerlink email <new address> <old address>\nTo remove it: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later (it is removed in 7 days)");
   });
 
   it("UEM-040/041/042: a wrong form and a typing mistake never leave this computer", async () => {
@@ -123,7 +123,7 @@ describe("peerlink email", () => {
 
   it("UEM-054/058: change needs the old address; remove at once with it, or in 7 days without it", async () => {
     server = (op) => (op === "email_get" ? have : op === "email_start" ? fail("old_needed") : fail("internal"));
-    expect(await type("new@mail.example")).toMatch(/^Your username has an email already.*so nothing was sent\.\nTo change it, type: peerlink email <new address> <old address>$/);
+    expect(await type("new@mail.example")).toMatch(/^Your username has an email already.*so nothing was sent\.\nTo change it: peerlink email <new address> <old address>$/);
     server = (op) => (op === "email_get" ? have : { ok: true });
     await type("new@mail.example old@mail.example");
     expect(calls.at(-1)![1]).toMatchObject({ address: "new@mail.example", old: "old@mail.example" });

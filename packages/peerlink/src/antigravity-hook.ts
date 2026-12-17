@@ -121,7 +121,7 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
     if (r === "timeout") return end("peerlink is still working on this. In a moment, type: peerlink status");
     const a = rec(r);
     if (a.handled === true && typeof a.say === "string") return end(a.say, PRIVATE_LINE.test(run.args));
-    if (a.handled !== false && /^(?:message|reply|task|send|file)\b/i.test(run.args)) return end("peerlink did not answer, so it is not sure that anything was sent.\nTo check, type: peerlink status");
+    if (a.handled !== false && /^(?:message|reply|task|send|file)\b/i.test(run.args)) return end("peerlink did not answer, so it is not sure that anything was sent.\nTo check: peerlink status");
   }
   const facts = { event: "UserPromptSubmit", ...base, user_typed: true, tainted: false, said: text.trim().length <= 200 ? text.trim() : "", tells_last: true, last: lastAnswer(steps?.filter((s) => s.type !== "USER_INPUT") ?? null) };
   const [r] = await Promise.all([request(helper, facts, 1500), ...others.map((h) => request(h, facts, 1500))]);

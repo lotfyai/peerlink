@@ -75,7 +75,7 @@ export async function fromNumber(app: SessionApp, words: string): Promise<string
   const m = NUMBER.exec(words.trim().replace(/^peerlink\s+/i, ""));
   if (!m) return words;
   const list: PickList | undefined = (await loadState()).picks?.[app.session];
-  if (!list || Date.now() - list.at > OPEN_MS) throw new UserError("There is no open list in this session, so nothing was done.\nTo see who you can write to, type: peerlink message");
+  if (!list || Date.now() - list.at > OPEN_MS) throw new UserError("There is no open list in this session, so nothing was done.\nTo see who you can write to: peerlink message");
   const row = list.then[Number(m[1]) - 1];
   if (!row) throw new UserError(`The list has ${list.then.length} ${list.then.length === 1 ? "row" : "rows"}, so nothing was done. Type a number from 1 to ${list.then.length}.`);
   const text = m[2]?.trim() ?? "";

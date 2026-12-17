@@ -437,7 +437,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       const n = await splitName(app, words.slice(1), typed);
       // Not one contact: the sentence that says why (with the name only, not the whole question).
       if (!n.contactId) await oneContact(app, n.name);
-      if (n.contactId && n.rest) return { say: `Nothing was sent. To ask ${n.name} something: peerlink message ${n.name.toLowerCase()}: <text>\nTo ask for access to one of their sessions, type: peerlink ask ${n.name.toLowerCase()} for access` };
+      if (n.contactId && n.rest) return { say: `Nothing was sent. To ask ${n.name} something: peerlink message ${n.name.toLowerCase()}: <text>\nTo ask for access to one of their sessions: peerlink ask ${n.name.toLowerCase()} for access` };
     }
     const c = await oneContact(app, rest1);
     const sent = await app.sendControl(c, "access_request");
@@ -574,7 +574,7 @@ async function uninvite(app: SessionApp, which: string): Promise<Record<string, 
   const ended = await Promise.all(hits.map((i) => app.cancelInvite(i.hash)));
   const used = ended.filter((x) => x === "used").length;
   const what = hits.length === 1 ? `The invite link (${label(hits[0]!)})` : `${hits.length - used} invite links`;
-  if (used === hits.length) return { say: `${hits.length === 1 ? "Somebody used this link" : "Somebody used these links"} already, or it ended. To see your contacts: peerlink status\nTo remove a wrong person, type: peerlink remove <name>` };
+  if (used === hits.length) return { say: `${hits.length === 1 ? "Somebody used this link" : "Somebody used these links"} already, or it ended. To see your contacts: peerlink status\nTo remove a wrong person: peerlink remove <name>` };
   return { say: answer(done(`${what} ${hits.length - used === 1 ? "does" : "do"} not work any more`), { notes: [used ? `${used} ${used === 1 ? "was" : "were"} used already.` : null] }) };
 }
 

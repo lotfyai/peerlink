@@ -56,7 +56,7 @@ afterAll(async () => {
 describe("a numbered list instead of names", () => {
   it("nobody to write to: the next step; then one row for each shared session; a number with the text sends it", async () => {
     await until(() => type(app, "message"), /^No contact shared a session with you yet\. To ask for one: peerlink ask <name> for access$/);
-    expect(await app.signal({ event: "RunCommand", args: "1: hello", prefixed: true })).toMatchObject({ handled: true, say: "There is no open list in this session, so nothing was done.\nTo see who you can write to, type: peerlink message" });
+    expect(await app.signal({ event: "RunCommand", args: "1: hello", prefixed: true })).toMatchObject({ handled: true, say: "There is no open list in this session, so nothing was done.\nTo see who you can write to: peerlink message" });
     for (const p of [payments, web]) await p.call("command", { args: "share with ali" });
     const list = await until(() => type(app, "message"), /sara\/web[\s\S]*Type|sara\/payments[\s\S]*sara\/web/);
     expect(list).toMatch(/^Who gets the message\?\n\n {4}1 {2}sara\/(payments|web)\n {4}2 {2}sara\/(payments|web)\n\n {2}Type the number: peerlink 1: <text>$/);
