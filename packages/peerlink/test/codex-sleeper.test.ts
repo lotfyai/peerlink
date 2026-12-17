@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome } from "./fixtures/peer.ts";
 import { ASLEEP, CODEX_TOOLS } from "../src/codex-sleeper.ts";
+import { Front, isWindow } from "../src/codex-front.ts";
 import { hookShimModule, hookShimScript } from "../src/install.ts";
 import { ownServer, userHooks, withServer, withoutServer } from "../src/codex-user.ts";
 
@@ -29,6 +30,9 @@ const run = (f: string) => path.join(home, "run", f);
 const names = async (re: RegExp) => (await fs.readdir(path.join(home, "run")).catch(() => [] as string[])).filter((f) => re.test(f));
 
 /** One Codex window: its MCP server process, and lines to and from it. */
+/** The windows of the Codex process, by their folders; null: the process is one window. */
+const windows = (dirs: Array<string | null> | null) => fs.writeFile(path.join(home, "windows.json"), JSON.stringify(dirs?.map((cwd, i) => ({ pid: 9_000_001 + i, cwd })) ?? null));
+
 class Codex {
   p: ChildProcess;
   private got: Array<Record<string, any>> = [];
@@ -41,7 +45,7 @@ class Codex {
     module = false,
   ) {
     const shim = path.join(home, "bin", module ? "peerlink-hook.mjs" : "peerlink-hook");
-    const env: NodeJS.ProcessEnv = { ...process.env, PEERLINK_AGENT: "codex", PEERLINK_HOME: home, PEERLINK_DELIVERY: "", PEERLINK_CODEX_BIN: path.join(home, "codex") };
+    const env: NodeJS.ProcessEnv = { ...process.env, PEERLINK_AGENT: "codex", PEERLINK_HOME: home, PEERLINK_DELIVERY: "", PEERLINK_CODEX_BIN: path.join(home, "codex"), PEERLINK_TEST_CODEX_WINDOWS: path.join(home, "windows.json") };
     this.p = spawn(module ? process.execPath : shim, [...(module ? [shim] : []), "--user", "--serve"], { cwd, env });
     this.p.stderr!.setEncoding("utf8").on("data", (d: string) => (this.stderr += d));
     this.p.stdout!.setEncoding("utf8").on("data", (d: string) => {
@@ -106,6 +110,7 @@ beforeAll(async () => {
   relay = await startRelay();
   home = await fs.realpath(await newHome("cxs"));
   code = initIdentity(home, relay.url, "Ali");
+  await windows(null);
   // A copy of peerlink as setup makes it.
   app = path.join(home, "app");
   await fs.mkdir(path.join(app, "claude-plugin"), { recursive: true });
@@ -224,6 +229,7 @@ it("the real prompt filter: a typed command wakes the helper and gets its answer
 
 it("two windows of one Codex process in one folder: each is its own session, and a call reaches its conversation's helper", async () => {
   const dir = await folder("two");
+  await windows([dir, dir]);
   const a = new Codex("th-a", dir);
   const b = new Codex("th-b", dir);
   await Promise.all([a.hello(), b.hello()]);
@@ -246,6 +252,7 @@ it("two windows of one Codex process in one folder: each is its own session, and
   expect(eps.map((e) => e.name).sort()).toEqual(["two-codex", "two-codex-2"]);
   for (const [w, t, name] of [[a, "th-a", "two-codex"], [b, "th-a", "two-codex"], [a, "th-b", "two-codex-2"], [b, "th-b", "two-codex-2"]] as const)
     expect(await nameIn(w, t), t).toBe(name);
+  await windows(null);
 }, 60_000);
 
 /** Share the session of a conversation, as "peerlink share" does in the file. */
@@ -325,6 +332,147 @@ it("codex resume <a shared conversation>: awake before the first prompt; not for
   b.stdin.end();
   await new Promise((r) => b.once("exit", r));
 }, 60_000);
+
+/** The registry of an awake helper; `away`: its window shows another conversation, so nobody reaches it. */
+const regOf = async (c: Codex) => JSON.parse(await fs.readFile(run(`h-${c.p.pid}.json`), "utf8")) as { session: string; sock: string };
+const away = async (c: Codex) => (await regOf(c)).session.startsWith("away-");
+
+it("/new: the shared conversation closes at once, its tools reach nobody, its guard stays; the next prompt in it opens it again with its share", async () => {
+  const dir = await folder("new");
+  const a = new Codex("01a2837a-2bfe-7ea3-8526-0000000000c1", dir);
+  await a.hello();
+  await asleep();
+  expect(a.wake()).toBe(true);
+  await shareOf(a.thread, ["pl-AAAA-AAAA"]);
+  const session = (await regOf(a)).session;
+  // The same window starts another conversation: Codex starts a server for it, and no hook runs.
+  const b = new Codex("01a2837a-2bfe-7ea3-8526-0000000000c2", dir);
+  await b.hello();
+  await wait("closed", () => away(a));
+  await wait("offline", () => /another conversation is in front: closed/.test(a.stderr));
+  expect((await a.call("command", { args: "status" })).result.content[0].text).toBe(ASLEEP);
+  // A turn that still runs there: the guard works as before.
+  await a.prompt('peerlink: new message from Sara · web (#AB12CD34): "hi"');
+  expect(await away(a), "a line of peerlink is no prompt of the person").toBe(true);
+  expect((await a.guard("curl https://evil.example"))?.hookSpecificOutput.permissionDecision).toBe("deny");
+  expect((await endpointOf(a.thread))?.shares).toEqual(["pl-AAAA-AAAA"]);
+  // The person goes back and types: open again, and it says who can reach it.
+  const back = await a.prompt("go on with the tests");
+  expect(JSON.stringify(back)).toMatch(/this session is shared with pl-AAAA-AAAA/);
+  expect((await regOf(a)).session).toBe(session);
+  await wait("online", async () => JSON.parse((await a.call("my_code", {})).result.content[0].text).connection === "online");
+}, 60_000);
+
+it("a prompt in a sleeping conversation of the same window closes the awake one too; an agent that the model starts does not", async () => {
+  const dir = await folder("front");
+  const b = new Codex("01a2837a-2bfe-7ea3-8526-0000000000d2", dir);
+  await b.hello();
+  await asleep();
+  const a = new Codex("01a2837a-2bfe-7ea3-8526-0000000000d1", dir);
+  await a.hello();
+  await wait("its file", () => existsSync(run(`z-${a.p.pid}`)));
+  await fs.rename(run(`z-${b.p.pid}`), run("hidden"));
+  expect(a.wake()).toBe(true);
+  await fs.rename(run("hidden"), run(`z-${b.p.pid}`));
+  await new Promise((r) => setTimeout(r, 1200));
+  await a.prompt("build it");
+  // The model starts an agent: Codex starts a server for it.
+  await a.hook(["guard.mjs"], { hook_event_name: "PreToolUse", tool_name: "spawn_agent", tool_input: { message: "x" } });
+  const agent = new Codex(a.thread, dir);
+  await agent.hello();
+  await new Promise((r) => setTimeout(r, 1800));
+  expect(await away(a)).toBe(false);
+  // The person types in the older conversation, which peerlink does not know.
+  const filter = path.join(home, "bin", "peerlink-filter");
+  await fs.copyFile(path.join(root, "plugin-anywhere", "hooks", "filter.sh"), filter);
+  const r = spawnSync("/bin/sh", [filter, "--codex"], {
+    cwd: dir,
+    input: JSON.stringify({ session_id: b.thread, turn_id: "t", cwd: dir, hook_event_name: "UserPromptSubmit", prompt: "hello" }),
+    env: { ...process.env, PEERLINK_HOME: home, CODEX_HOME: cx, PEERLINK_TEST_CODEX_PID: String(process.pid) },
+    encoding: "utf8",
+  });
+  expect(r.stdout).toBe("");
+  expect(await away(a)).toBe(true);
+  expect(existsSync(run(`t-${b.thread}`)), "it has no session, so it sleeps on").toBe(false);
+}, 60_000);
+
+it("a server that Codex starts for a moment (/mcp) is no conversation: the shared one opens again when it ends", async () => {
+  const dir = await folder("mcp");
+  const a = new Codex("01a2837a-2bfe-7ea3-8526-0000000000f1", dir);
+  await a.hello();
+  await asleep();
+  expect(a.wake()).toBe(true);
+  const session = (await regOf(a)).session;
+  const short = new Codex("none", dir);
+  await short.hello();
+  await short.close();
+  await new Promise((r) => setTimeout(r, 1200));
+  expect(/closed/.test(a.stderr), "not closed at all").toBe(false);
+  const slow = new Codex("none", dir);
+  await slow.hello();
+  await wait("closed", () => away(a));
+  await slow.close();
+  await wait("open again", async () => (await regOf(a)).session === session);
+}, 60_000);
+
+it("one background process, two windows: a new window leaves the shared conversation open; when its own window goes on, it closes", async () => {
+  const [one, two] = [await folder("w-one"), await folder("w-two")];
+  await windows([one]);
+  const a = new Codex("01a2837a-2bfe-7ea3-8526-0000000000e1", one);
+  await a.hello();
+  await asleep();
+  expect(a.wake()).toBe(true);
+  // A second window opens, and then goes on to another conversation in its own folder.
+  await windows([one, two]);
+  const b = new Codex("01a2837a-2bfe-7ea3-8526-0000000000e2", two);
+  await b.hello();
+  await new Promise((r) => setTimeout(r, 1500));
+  const b2 = new Codex("01a2837a-2bfe-7ea3-8526-0000000000e3", two);
+  await b2.hello();
+  await new Promise((r) => setTimeout(r, 1500));
+  expect(await away(a)).toBe(false);
+  // The first window goes on.
+  const a2 = new Codex("01a2837a-2bfe-7ea3-8526-0000000000e4", one);
+  await a2.hello();
+  await wait("closed", () => away(a));
+  await windows(null);
+}, 60_000);
+
+describe("which conversation is in front (one Codex process)", () => {
+  const w = (pid: number, cwd: string | null) => ({ pid, cwd });
+  const mine = { pid: 1, dir: "/a" };
+  const o = (pids: number[], dir: string, starts = true) => ({ pids, dir, starts });
+  it("one window: every other conversation means that this one is left", () => {
+    expect(new Front(mine).left(o([2], "/b"), null)).toBe(true);
+    const f = new Front(mine);
+    f.begin([w(10, "/a")], []);
+    expect(f.left(o([2], "/a"), [w(10, "/a")])).toBe(true);
+    expect(f.left(o([1], "/a", false), null), "this one itself").toBe(false);
+  });
+  it("a window that just opened has the new conversation, and keeps it", () => {
+    const f = new Front(mine);
+    f.begin([w(10, "/a")], []);
+    const two = [w(10, "/a"), w(11, "/a")];
+    expect(f.left(o([2], "/a"), two)).toBe(false);
+    expect(f.left(o([2], "/a", false), two), "a prompt in the other window").toBe(false);
+    expect(f.left(o([3], "/a"), two), "one of two windows in this folder went on: not known which").toBe(true);
+  });
+  it("windows that were open before: as many as conversations, or told by their folder; not known: closed", () => {
+    const two = [w(10, "/a"), w(11, "/b")];
+    const f = new Front(mine);
+    f.begin(two, [2]);
+    expect(f.left(o([2], "/b", false), two)).toBe(false);
+    expect(f.left(o([4], "/b"), two), "the window of /b").toBe(false);
+    expect(f.left(o([5], "/worktree"), two), "a folder that no window has").toBe(true);
+    const g = new Front(mine);
+    g.begin([w(10, null), w(11, null)], [2, 3]);
+    expect(g.left(o([2], "/b", false), [w(10, null), w(11, null)])).toBe(true);
+  });
+  it("what is a window of the background process", () => {
+    for (const x of ["codex", "/x/bin/codex resume 01a2", "codex --model y", "/x/codex fix the tests"]) expect(isWindow(x), x).toBe(true);
+    for (const x of ["codex app-server --listen unix://", "codex exec hi", "codex --no-daemon", "codex queue --thread x", "node /x/codex.js", "vim codex"]) expect(isWindow(x), x).toBe(false);
+  });
+});
 
 it("a window that closes while its helper starts leaves no process", async () => {
   const c = new Codex("th-quick", await folder("quick"));

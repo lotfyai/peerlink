@@ -17,7 +17,8 @@ import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, s
 import { MIN_PASSPHRASE, backup, restore } from "./backup.ts";
 import { emailScreen, runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
 import { RelayHttp } from "./relay-client.ts";
-import { clearLines } from "../../../plugin/hooks/lib.mjs";
+import { claudePid, clearLines } from "../../../plugin/hooks/lib.mjs";
+import { sleepingInFront } from "./codex-front.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState } from "./store.ts";
 import { normalizeName } from "./names.ts";
 import { fullHomePath, homeFile, peerlinkHome, readJson } from "./fsutil.ts";
@@ -114,7 +115,7 @@ async function serve(): Promise<void> {
   // Connect stdio first so Claude Code sees the server quickly. (Codex and agy said hello already, when this helper slept.)
   const woken = takeWake();
   const agy = agyWake();
-  const stdio = agy ? new WokenTransport(agy.hello) : codexOwnWindow() ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null) : new StdioServerTransport();
+  const stdio = agy ? new WokenTransport(agy.hello) : codexOwnWindow() ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null, () => app?.notInFront === true) : new StdioServerTransport();
   await mcp.connect(stdio);
   app = new SessionApp({ notify: (content, meta) => pushChannel(mcp, content, meta) });
   if (woken) {
@@ -367,6 +368,11 @@ async function main(): Promise<void> {
     case "status-line":
       return statusLine();
     case "codex-wake":
+      // A prompt in a conversation that sleeps: a shared one wakes (and then says that it is in front), else this says it.
+      if (rest.includes("--prompt")) {
+        if (!((await reachable(rest[0] ?? "")) && (await hooksTrusted()) && (await wakeCodex(rest[0]!, process.cwd())))) await sleepingInFront(claudePid() ?? 0, process.cwd());
+        return;
+      }
       // A Codex conversation that the person shared before is open again (the shim in codex-sleeper.ts).
       process.exitCode = (await reachable(rest[0] ?? "")) && (await hooksTrusted()) && (rest.includes("--only-ask") || (await wakeCodex(rest[0]!, process.cwd()))) ? 0 : 1;
       return;

@@ -4,7 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolResultSchema, type JSONRPCMessage, type RequestId } from "@modelcontextprotocol/sdk/types.js";
-import { callElsewhere, conversationOf } from "./codex-sleeper.ts";
+import { asleepAnswer, callElsewhere, conversationOf } from "./codex-sleeper.ts";
 import { allEndpoints } from "./endpoints.ts";
 import { homeFile, readJson } from "./fsutil.ts";
 import { mcpDoorOf } from "./mcp-store.ts";
@@ -20,6 +20,8 @@ export class ResumedTransport extends StdioServerTransport {
   constructor(
     private lines: string[],
     private mine: () => string | null,
+    /** Another conversation is in front in this window: a turn that still runs here reaches nobody through peerlink. */
+    private away: () => boolean = () => false,
   ) {
     super();
   }
@@ -29,6 +31,7 @@ export class ResumedTransport extends StdioServerTransport {
     this.onmessage = (m) => {
       const call = m as { id?: RequestId; method?: string; params?: Record<string, unknown> };
       const thread = call.method === "tools/call" ? conversationOf((call.params?._meta ?? {}) as Record<string, unknown>) : null;
+      if (thread && thread === this.mine() && this.away()) return void super.send({ jsonrpc: "2.0", id: call.id!, result: asleepAnswer } as JSONRPCMessage);
       if (!thread || !this.mine() || thread === this.mine()) return up?.(m);
       void callElsewhere(call.params).then((result) => super.send({ jsonrpc: "2.0", id: call.id!, result } as JSONRPCMessage));
     };

@@ -18,7 +18,7 @@ import { decide } from "../../../plugin/hooks/guard.mjs";
 import { HookBridge, askHelper, findHelperFor, helpersFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
 import { NUMBER, OPEN_QUESTION, withNumbers } from "./pick.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
@@ -27,7 +27,8 @@ import { helperWindow, projectDir } from "./session-name.ts";
 import { promisify } from "node:util";
 import os from "node:os";
 import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } from "./setup.ts";
-import { codexOwnWindow } from "./codex-sleeper.ts";
+import { AWAY, Front, beside, codexWindows, nowInFront, startsAgent, watchStarts, type Other } from "./codex-front.ts";
+import { ASLEEP, codexOwnWindow } from "./codex-sleeper.ts";
 import { WAKE_LINE, agyServer, stoppedTurn } from "./antigravity.ts";
 import { agyBin, codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
@@ -69,7 +70,7 @@ interface Place {
 type Held = NonNullable<StateFile["held"]>[number];
 
 /** Signals from another helper of this person: they say nothing about the conversation of this session. */
-const OWN_HELPERS = new Set(["LocalMessage", "LocalQueue", "UserNotice", "ReleaseThread", "TakeHeld", "ShellCommand"]);
+const OWN_HELPERS = new Set(["OtherInFront", "LocalMessage", "LocalQueue", "UserNotice", "ReleaseThread", "TakeHeld", "ShellCommand"]);
 
 /** The sender's watcher shows a task's result within seconds; else the session gets the normal line after this time. */
 const WATCH_SHOWS_MS = 20_000;
@@ -733,7 +734,7 @@ export class SessionApp extends PeerApp {
 
   /** A short line can reach the session now. */
   private async canAnnounce(): Promise<boolean> {
-    return (await this.agentKind) === "codex" ? this.codexThread !== null : this.fileMonitor() !== null || (this.bridge?.isAttached ?? false);
+    return (await this.agentKind) === "codex" ? this.codexThread !== null && !this.away : this.fileMonitor() !== null || (this.bridge?.isAttached ?? false);
   }
 
   /** The "peerlink inbox" monitor connected once in this session (Claude Code, monitor mode). */
@@ -1111,6 +1112,8 @@ export class SessionApp extends PeerApp {
       } else if (this.agy && !this.agy.conversation) this.sendReceipt(id, who, "waiting_open"); // the same in agy
     }
     if (this.agy) return this.wakeAgy();
+    // Codex's background process keeps a conversation for a moment after its window closed.
+    if (this.front && !this.away && (await codexWindows().catch(() => null))?.length === 0) await this.leaveFront();
     if (!(await this.canAnnounce())) return;
     await this.showLine(id, meta, content);
   }
@@ -1302,7 +1305,92 @@ export class SessionApp extends PeerApp {
 
   override async ensureConnected(ms?: number): Promise<void> {
     await this.settled();
+    if (this.away) return;
     await super.ensureConnected(ms);
+  }
+
+  // ------------------------------------------------------------------ Codex: the conversation in front (codex-front.ts)
+
+  private front: Front | null = null;
+  /** The window shows another conversation: nobody reaches this one until the person types in it again. */
+  private away = false;
+  /** Closed for a server process that just started, with no prompt yet: when it ends, it was no conversation that stays. */
+  private awayFor: number | null = null;
+  get notInFront(): boolean {
+    return this.away;
+  }
+
+  private async watchFront(): Promise<void> {
+    if (!codexOwnWindow() || !this.codexThread || !this.bridge) return;
+    const dir = realpathSync(projectDir());
+    const front = new Front({ pid: process.pid, dir });
+    const found = (o: Other): void => void this.otherInFront(o).catch((e) => this.log(`conversation in front: ${(e as Error).message}`));
+    watchStarts(process.ppid, found, (pid) => void (this.awayFor === pid && this.toFront(false).catch(() => {})));
+    const { asleep, awake } = await beside(process.ppid);
+    // One that started while this helper did.
+    const late = asleep.filter((x) => x.at > performance.timeOrigin);
+    front.begin(await codexWindows().catch(() => null), [...asleep.filter((x) => !late.includes(x)), ...awake].map((x) => x.pid));
+    this.front = front;
+    for (const x of late) found({ pids: [x.pid], dir: x.dir, starts: true });
+    // This conversation came to the front with its first command, or with "codex resume".
+    await nowInFront(process.ppid, dir, [process.pid]);
+  }
+
+  private async otherInFront(o: Other): Promise<{ ok: true }> {
+    if (this.away && this.awayFor !== null) this.awayFor = o.starts ? o.pids[0]! : null;
+    if (!this.front || this.away) return { ok: true };
+    if (o.starts && this.status === "busy" && (await startsAgent(this.codexThread))) return { ok: true };
+    const windows = await codexWindows().catch(() => null);
+    if (this.front.left(o, windows)) {
+      this.awayFor = o.starts ? o.pids[0]! : null;
+      await this.leaveFront();
+    }
+    return { ok: true };
+  }
+
+  /** As when the window closes, but Codex keeps this process: the session is closed, and a running turn stays guarded. */
+  private leaveFront(): Promise<void> {
+    if (this.away || this.ended) return this.moving;
+    this.away = true;
+    this.log("another conversation is in front: closed");
+    const here = this.moving.then(async () => {
+      const further = (await endpointById(this.session))?.window === true;
+      await endWindow(this.session, this.window);
+      await this.bridge?.setSession(`${AWAY}${this.session}`);
+      return further;
+    });
+    // (The person's prompt in the other conversation waits for the steps on this computer only.)
+    this.moving = here
+      .then(async (further) => {
+        if (further) await Promise.race([this.sendWaitingControls().catch(() => {}), new Promise((r) => setTimeout(r, 1200))]);
+        await this.hangUp();
+      })
+      .catch((e) => this.log(`session not closed: ${(e as Error).message}`));
+    return here.then(() => {}, () => {});
+  }
+
+  /** `typed`: the person typed here, so the others of this window are not in front. */
+  private async toFront(typed = true): Promise<void> {
+    if (typed) await nowInFront(process.ppid, projectDir(), [process.pid]).catch(() => {});
+    if (!this.away) return this.moving;
+    this.away = false;
+    this.awayFor = null;
+    this.moving = this.moving
+      .then(async () => {
+        const ep = await openConversation(projectDir(), otherAgent(), this.window, this.codexThread);
+        if (ep.id !== this.session) await this.changeSession(ep);
+        else {
+          await this.moveTo(ep.id, ep.name, async () => void (await this.bridge?.setSession(ep.id)));
+          this.watchConn();
+          void this.drainLocalQueue();
+          void this.announceHeld().catch((e) => this.log(`waiting messages: ${(e as Error).message}`));
+        }
+        await this.readConversation();
+        const line = (await this.reach()).shared_with.length ? await this.reachLine() : null;
+        if (line) this.userNotice(line);
+      })
+      .catch((e) => this.log(`session not opened again: ${(e as Error).message}`));
+    return this.moving;
   }
 
   /** This window has another session from now on: nothing of the last conversation stays in it. */
@@ -1364,6 +1452,7 @@ export class SessionApp extends PeerApp {
       return null;
     });
     this.ancestors = reg?.ancestors ?? [process.ppid];
+    await this.watchFront().catch((e) => this.log(`conversation in front: ${(e as Error).message}`));
     // Lines that were on the screen when the last session closed, before their turn started: they wait again.
     if (this.bridge)
       await updateState((s) => {
@@ -1844,6 +1933,11 @@ export class SessionApp extends PeerApp {
     if (OWN_HELPERS.has(s.event as string)) return this.onSessionSignal(s);
     const firstHook = !this.hookSeen;
     this.hookSeen = true;
+    // Codex: the person types here, so this conversation is in front, and the others of this window are not.
+    if (this.front && ((s.event === "UserPromptSubmit" && s.user_typed === true) || s.event === "RunCommand")) {
+      const back = this.toFront();
+      return back.then(() => this.onSessionSignal(s));
+    }
     const change = this.agentNow === "codex" ? this.noteCodexThread(s.session_id, false, s.source) : this.followConversation(s);
     // Channel mode: messages that waited for the guard go in now.
     if (firstHook && this.channelOn) void this.moving.then(() => this.flushHeld());
@@ -1854,6 +1948,7 @@ export class SessionApp extends PeerApp {
     // Another helper of this person (a linked session), not a hook of this session: hookSeen stays as it is.
     if (s.event === "LocalMessage") return this.onLocalMessage(s);
     if (s.event === "LocalQueue") return this.drainLocalQueue();
+    if ((s.event as string) === "OtherInFront") return this.otherInFront((s as unknown as { other: Other }).other);
     // Codex: the window of this conversation has another helper process, which gives its calls to this one.
     if ((s.event as string) === "ToolCall") return this.forwardedCall?.((s as { call?: unknown }).call);
     if (s.event === "UserNotice") {
@@ -2029,6 +2124,7 @@ export class SessionApp extends PeerApp {
         if (typeof s.screen === "string") this.noteScreen(s.screen);
         return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true }).then((r) => this.withState(r));
       case "ShellCommand":
+        if (this.away) return { ok: false, say: ASLEEP };
         return this.runFromShell(hookArgs(s));
       case "UntrustedRead":
         // The agent's guard saw a read of a received file: the rest of the turn is guarded.

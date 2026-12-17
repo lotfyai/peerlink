@@ -704,6 +704,15 @@ export class PeerApp {
     await step;
   }
 
+  /** The session closes, and this app stays: it connects again with moveTo. */
+  protected async hangUp(): Promise<void> {
+    await this.connectingNow();
+    const old = this.conn;
+    this.conn = null;
+    old?.sendFrame({ t: "bye" });
+    await old?.stop(1000, "bye");
+  }
+
   /**
    * Everything that waited at the server is handled (at most 3 s). The server pushes it right after the login, so
    * the answer to one small request comes after it.

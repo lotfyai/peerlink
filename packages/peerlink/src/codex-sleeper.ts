@@ -14,6 +14,7 @@
 //   i-<pid>       what Codex said before it woke: the "initialize" line, and a call with no answer yet
 //   w-<pid>       the conversation that woke it
 //   t-<thread>    this conversation has an awake helper (its pid): peerlink's hooks work in it
+//   a-<thread>    its model started an agent (the time of the file)
 import { existsSync, promises as fs, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -86,6 +87,12 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
   h=\${f%/*}
   # Has peerlink a session for this conversation? (endpoints.json lists the conversations of each session.)
   known() { grep -qF "\\"$1\\"" "$h/endpoints.json" 2>/dev/null; }
+  # "front <conversation>": the person types in a conversation that sleeps. A shared one opens again, and the other
+  # conversations of this window close (codex-front.ts).
+  if [ "$1" = front ]; then
+    [ -f "$app/dist/cli.js" ] && "$node" "$app/dist/cli.js" codex-wake "$2" --prompt --codex </dev/null >/dev/null 2>&1
+    exit 0
+  fi
   if [ "$1" != "--serve" ]; then
     input=$(cat)
     id=\${input#*'"session_id":'}
@@ -102,6 +109,8 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
     # No conversation in the input: any awake helper counts (the script itself looks again).
     for x in "$h"/run/t-\${id:-*}; do [ -e "$x" ] && on=1 && break; done
     [ -n "$on" ] || exit 0
+    # The model starts an agent: it gets a server process of its own, and is no other conversation of the person.
+    case $input in *'"tool_name":"spawn_agent"'*) [ -n "$id" ] && : > "$h/run/a-$id" ;; esac
     export ${USER_HOOK}=1
     # (Node.js or the script is gone: the rest of the shim says what then happens.)
     { [ -n "$node" ] && [ -x "$node" ] && [ -f "$app/claude-plugin/hooks/$1" ]; } && case $1 in
@@ -173,6 +182,10 @@ export const USER_SHIM_JS = `if (args[0] === "--user") {
     process.env.${OWN_WINDOW} = "1";
     args.length = 0;
     await run(path.join(app, "dist", "codex-sleep.js"), []);
+  } else if (args[0] === "front") {
+    const { spawnSync } = await import("node:child_process");
+    if (existsSync(cli)) spawnSync(process.execPath, [cli, "codex-wake", args[1] ?? "", "--prompt", "--codex"], { stdio: "ignore", windowsHide: true });
+    process.exit(0);
   } else {
     const input = await new Promise((done) => {
       let text = "";
@@ -206,6 +219,8 @@ export const USER_SHIM_JS = `if (args[0] === "--user") {
       }
     const script = path.join(app, "claude-plugin", "hooks", args[0] ?? "");
     if (!on) process.exit(0);
+    // The model starts an agent: it gets a server process of its own, and is no other conversation of the person.
+    if (id && /"tool_name"\\s*:\\s*"spawn_agent"/.test(input)) (await import("node:fs")).writeFileSync(path.join(home, "run", "a-" + id), "");
     if (/^[A-Za-z0-9._-]+$/.test(args[0] ?? "") && app && existsSync(script)) {
       const r = spawnSync(process.execPath, [script, ...args.slice(1)], { input, encoding: "utf8", windowsHide: true, maxBuffer: 16 << 20, env: { ...process.env, ${USER_HOOK}: "1" } });
       if (!r.error && r.status !== null) {
@@ -251,6 +266,7 @@ export function clearAwake(thread: string | null): void {
   if (!codexOwnWindow() || !thread) return;
   try {
     if (Number(readFileSync(runFile(`t-${thread}`), "utf8")) === process.pid) unlinkSync(runFile(`t-${thread}`));
+    unlinkSync(runFile(`a-${thread}`));
   } catch {
     /* gone */
   }
@@ -280,7 +296,7 @@ export function awakeHelper(thread: string): number | null {
   }
 }
 
-const asleep = { isError: true, content: [{ type: "text", text: ASLEEP }] };
+export const asleepAnswer = { isError: true, content: [{ type: "text", text: ASLEEP }] };
 /** One call for the awake helper of its conversation. */
 function forward(pid: number, params: unknown): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
@@ -290,7 +306,7 @@ function forward(pid: number, params: unknown): Promise<Record<string, unknown>>
     } catch {
       /* it ended now */
     }
-    if (!reg.sock) return resolve(asleep);
+    if (!reg.sock) return resolve(asleepAnswer);
     const c = net.connect(reg.sock, () => c.write(`${JSON.stringify({ event: "ToolCall", call: params })}\n`));
     let text = "";
     c.setEncoding("utf8").on("data", (d: string) => (text += d));
@@ -298,7 +314,7 @@ function forward(pid: number, params: unknown): Promise<Record<string, unknown>>
     c.on("close", () => {
       try {
         const r = JSON.parse(text) as Record<string, unknown>;
-        resolve(Array.isArray(r.content) ? r : asleep);
+        resolve(Array.isArray(r.content) ? r : asleepAnswer);
       } catch {
         resolve({ isError: true, content: [{ type: "text", text: "peerlink did not answer, so it is not sure that anything was done. To check, the user can type: peerlink status" }] });
       }
@@ -311,7 +327,7 @@ function forward(pid: number, params: unknown): Promise<Record<string, unknown>>
 export function callElsewhere(params: Record<string, unknown> | undefined): Promise<Record<string, unknown>> {
   const thread = conversationOf((params?._meta ?? {}) as Record<string, unknown>);
   const pid = thread ? awakeHelper(thread) : null;
-  return pid && pid !== process.pid ? forward(pid, params) : Promise.resolve(asleep);
+  return pid && pid !== process.pid ? forward(pid, params) : Promise.resolve(asleepAnswer);
 }
 
 // ------------------------------------------------------------------ waking it (the prompt hook)

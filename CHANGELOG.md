@@ -16,6 +16,7 @@
 - Setup adds peerlink to your own Codex settings, where it sleeps in every session: no connection, no keys, and nobody can reach the session until you type a peerlink command in it. After the update, Codex asks one time to review the hooks: choose "Trust all and continue". It does not ask again for each folder.
 - Setup takes out what older versions wrote in your projects (`.codex/config.toml`, `.codex/hooks.json`).
 - Two Codex windows in one folder are two sessions (`name`, `name-2`), as in Claude Code.
+- After `/new` or `/clear`, the shared conversation closes at once, so no message starts a turn that you do not see. It opens again at your next prompt in it.
 
 **Antigravity CLI (agy)**
 

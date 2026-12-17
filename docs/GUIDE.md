@@ -39,7 +39,7 @@ A message never enters or wakes a session that is not shared with its sender. Th
 A share belongs to the conversation where you typed it, not to the folder:
 
 - **A new session is shared with nobody**, also in a folder where you shared an earlier one. The people of the earlier one see it no more, and what they wrote to it waits for it.
-- **The same conversation, opened again, has its share again**: `claude --continue`, `claude --resume`, `codex resume`, `agy -c`, or the same session in OpenCode. In Claude Code and Antigravity CLI, `/clear` in an open window keeps the share too, and the bar shows it. In Codex, `/clear` and `/new` start another conversation: it sleeps, and the first one keeps its share while that window is open.
+- **The same conversation, opened again, has its share again**: `claude --continue`, `claude --resume`, `codex resume`, `agy -c`, or the same session in OpenCode. In Claude Code and Antigravity CLI, `/clear` in an open window keeps the share too, and the bar shows it. In Codex, `/clear` and `/new` start another conversation: it sleeps, and the shared one closes at once. It opens again, with its share, at your next prompt in it.
 - A chat link (`peerlink mcp`) and a webhook also belong to one conversation. The start line of a new session says how to bring them there: `peerlink mcp start`, `peerlink webhook start <name>`.
 
 The newest session in a folder has the folder's name, for example `shop`. While it is open, each further window is a session of its own, for example `shop-2`. The two can write to each other: `peerlink message shop-2: <text>`. Your own messages go by the name: what one of your sessions wrote to `shop` while it was closed comes to the next session with that name.
