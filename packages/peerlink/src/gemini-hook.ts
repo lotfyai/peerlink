@@ -126,7 +126,16 @@ function request(h: Registry, msg: Record<string, unknown>, waitMs = 1500, onTim
 const taintFile = (h: Registry) => path.join(runDir(), `taint-g-${h.pid}.json`);
 
 /** The guard of this session's turn, or null. Fails closed: a taint file that exists but cannot be read counts. */
-function readTaint(h: Registry): { from: string; hook: string | null; sources: Source[] } | null {
+interface GeminiTaint {
+  from: string;
+  hook: string | null;
+  sources: Source[];
+  /** The turn does a task (its sender's allowed commands until a file edit; no publishing). */
+  task?: boolean;
+  allow?: string[];
+}
+
+function readTaint(h: Registry): GeminiTaint | null {
   let raw: string;
   try {
     raw = readFileSync(taintFile(h), "utf8");
@@ -134,18 +143,23 @@ function readTaint(h: Registry): { from: string; hook: string | null; sources: S
     return (e as NodeJS.ErrnoException).code === "ENOENT" ? null : { from: "a peer", hook: null, sources: [] };
   }
   try {
-    const t = JSON.parse(raw) as { from?: unknown; hook?: unknown; sources?: unknown };
-    return { from: typeof t.from === "string" && t.from ? t.from : "a peer", hook: typeof t.hook === "string" ? t.hook : null, sources: Array.isArray(t.sources) ? (t.sources as Source[]) : [] };
+    const t = JSON.parse(raw) as { from?: unknown; hook?: unknown; sources?: unknown; task?: unknown; allow?: unknown };
+    return {
+      from: typeof t.from === "string" && t.from ? t.from : "a peer",
+      hook: typeof t.hook === "string" ? t.hook : null,
+      sources: Array.isArray(t.sources) ? (t.sources as Source[]) : [],
+      ...(t.task === true ? { task: true, allow: Array.isArray(t.allow) ? t.allow.filter((c): c is string => typeof c === "string") : [] } : {}),
+    };
   } catch {
     return { from: "a peer", hook: null, sources: [] };
   }
 }
 
-function writeTaint(h: Registry, from: string, hook: string | null, sources: Source[]): void {
+function writeTaint(h: Registry, from: string, hook: string | null, sources: Source[], task?: { allow: string[] } | null): void {
   try {
     mkdirSync(runDir(), { recursive: true, mode: 0o700 });
     const tmp = `${taintFile(h)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ from, at: Date.now(), hook, sources }), { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify({ from, at: Date.now(), hook, sources, ...(task ? { task: true, allow: task.allow } : {}) }), { mode: 0o600 });
     renameSync(tmp, taintFile(h));
   } catch {
     /* ignore */
@@ -206,6 +220,7 @@ export function geminiGuard(
   allowed: string[] = [],
   level: "ask" | "auto" = "ask",
   ci = false,
+  task = false,
 ): { decision: "deny"; reason: string } | null {
   if (!tool) return { decision: "deny", reason: `peerlink guard: this turn handles a message from ${from}, and the guard could not read this tool call, so it is blocked.` };
   const mapped = asClaudeTool(tool, input ?? {});
@@ -216,11 +231,12 @@ export function geminiGuard(
   if (tool === "read_many_files") {
     const paths = [...((input?.paths as unknown[]) ?? []), ...((input?.include as unknown[]) ?? [])].filter((x) => typeof x === "string") as string[];
     for (const p of paths) {
-      const d = decide("Glob", { pattern: p }, from, cwd, { allowed, level, ci }) ?? decide("Read", { file_path: p }, from, cwd, { allowed, level, ci });
+      const d = decide("Glob", { pattern: p }, from, cwd, { allowed, level, ci, task }) ?? decide("Read", { file_path: p }, from, cwd, { allowed, level, ci, task });
       if (d) return { decision: "deny", reason: d.permissionDecisionReason };
     }
   }
-  const d = own === "reply" || own === "send_message" ? null : decide(mapped[0], mapped[1], from, cwd, { allowed, level, ci });
+  // A task sends only its one result (reply), never other messages.
+  const d = own === "reply" || (own === "send_message" && !task) ? null : decide(mapped[0], mapped[1], from, cwd, { allowed, level, ci, task });
   return d ? { decision: "deny", reason: d.permissionDecisionReason } : null;
 }
 
@@ -240,7 +256,7 @@ async function main(): Promise<void> {
 
   const pullInto = async (hookEventName: string, then: string, userTyped: boolean) => {
     const r = await request(h, { event: "Pull", then, user_typed: userTyped });
-    const events = (r?.events as Array<{ text: string; kind: string; from: string; code?: string | null; hook?: string | null }>) ?? [];
+    const events = (r?.events as Array<{ text: string; kind: string; from: string; code?: string | null; hook?: string | null; task?: boolean; allow?: string[] }>) ?? [];
     // Notices for the person ("Sara accepted your invite"): shown to the user, never to the model.
     const notices = ((r?.notices as unknown[]) ?? []).filter((x): x is string => typeof x === "string").map((x) => `peerlink: ${x.slice(0, 200)}.`);
     const peer = events.filter((e) => e.kind === "peer" || e.kind === "hook");
@@ -250,7 +266,11 @@ async function main(): Promise<void> {
       const names = new Set(peer.map((e) => (e.kind === "hook" ? e.from : "")));
       const one = names.size === 1 && [...names][0] ? [...names][0]! : null;
       const sources: Source[] = peer.map((e) => (e.kind === "hook" && e.hook ? { kind: "hook", name: e.hook } : e.kind === "peer" && e.code ? { kind: "peer", code: e.code } : { kind: "unknown" }));
-      writeTaint(h, peer.at(-1)!.from, before && before.hook !== one ? null : one, [...(before?.sources ?? []), ...sources]);
+      // A task in this turn: its sender's allowed commands, only while the turn has no other sender.
+      const taskEv = peer.find((e) => e.task === true);
+      const onlyTaskSender = taskEv && peer.every((e) => e.kind === "peer" && e.code === taskEv.code) && !(before?.sources ?? []).some((s) => !(s.kind === "peer" && (s as { code?: string }).code === taskEv.code));
+      const task = taskEv || before?.task ? { allow: onlyTaskSender ? (taskEv?.allow ?? []).filter((c) => typeof c === "string") : [] } : null;
+      writeTaint(h, peer.at(-1)!.from, before && before.hook !== one ? null : one, [...(before?.sources ?? []), ...sources], task);
     }
     else if (hookEventName === "BeforeAgent") clearTaint(h); // the user's own turn
     if (events.length || notices.length)
@@ -268,10 +288,10 @@ async function main(): Promise<void> {
     case "AfterTool":
       return pullInto("AfterTool", "UserPromptSubmit", false);
     case "BeforeTool": {
-      let t: { from: string; hook: string | null; level: "ask" | "auto"; ci: boolean } | null = null;
+      let t: { from: string; hook: string | null; level: "ask" | "auto"; ci: boolean; task?: boolean; allow?: string[] } | null = null;
       const file = readTaint(h);
       if (file) {
-        t = { from: file.from, hook: file.hook, level: turnLevel(file.sources), ci: turnCiAllowed(file.sources) };
+        t = { from: file.from, hook: file.hook, level: turnLevel(file.sources), ci: turnCiAllowed(file.sources), task: file.task === true, allow: file.allow ?? [] };
         // The file may be older than the helper's state (a second sender): use the stricter answer.
         if (t.level === "auto" || t.hook) {
           const r = await request(h, { event: "TurnState" }, 1500, { tainted: true, level: "ask", hook: null, ci: false });
@@ -283,16 +303,23 @@ async function main(): Promise<void> {
         // A helper that is running but does not answer in time: fail closed.
         const r = await request(h, { event: "TurnState" }, 1500, { tainted: true, from: "an unknown sender" });
         if (r && r.tainted === true)
-          t = { from: typeof r.from === "string" && r.from ? r.from : "a peer", hook: typeof r.hook === "string" ? r.hook : null, level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true };
+          t = {
+            from: typeof r.from === "string" && r.from ? r.from : "a peer",
+            hook: typeof r.hook === "string" ? r.hook : null,
+            level: r.level === "auto" ? "auto" : "ask",
+            ci: r.ci === true,
+            task: r.task === true,
+            allow: Array.isArray(r.allow) ? (r.allow as unknown[]).filter((c): c is string => typeof c === "string") : [],
+          };
       }
       if (!t) return;
       try {
         const tool = typeof input.tool_name === "string" ? input.tool_name : "";
         const ti = (input.tool_input as Record<string, unknown>) ?? {};
-        const d = geminiGuard(tool, ti, t.from, cwd, t.hook ? hookCommands(t.hook) : [], t.level, t.ci);
+        const d = geminiGuard(tool, ti, t.from, cwd, t.hook ? hookCommands(t.hook) : t.task ? (t.allow ?? []) : [], t.level, t.ci, t.task === true);
         if (!d && geminiExposes(tool, ti)) await request(h, { event: "Exposed" }, 500);
-        // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn.
-        if (!d && t.hook && file && (tool === "write_file" || tool === "replace")) writeTaint(h, t.from, null, file.sources);
+        // After a file edit in a webhook or task turn, the allowed commands stop for the turn.
+        if (!d && (t.hook || t.task) && file && (tool === "write_file" || tool === "replace")) writeTaint(h, t.from, null, file.sources, t.task ? { allow: [] } : null);
         if (d) say(d);
       } catch {
         say({ decision: "deny", reason: `peerlink guard: this turn handles a message from ${t.from}, and the guard failed on this tool call, so it is blocked.` });

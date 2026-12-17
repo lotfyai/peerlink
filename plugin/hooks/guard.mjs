@@ -626,7 +626,7 @@ async function main() {
       await request(helper, { event: "UntrustedRead", from: "a received file" }, 500);
     }
     else {
-      taint = { tainted: true, from: typeof r.from === "string" && r.from ? r.from : "a peer", exposed: r.exposed === true, hook: typeof r.hook === "string" ? r.hook : null, level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true };
+      taint = { tainted: true, from: typeof r.from === "string" && r.from ? r.from : "a peer", exposed: r.exposed === true, hook: typeof r.hook === "string" ? r.hook : null, level: r.level === "auto" ? "auto" : "ask", ci: r.ci === true, ...(r.task === true ? { task: true, allow: Array.isArray(r.allow) ? r.allow : [] } : {}) };
       writeTaint({ ...taint, since: Date.now() });
     }
   }
@@ -659,9 +659,12 @@ async function main() {
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     // A webhook's allowed commands stop after any file edit in its turn: the edit could change what
     // the command runs (a test file, a package.json script).
-    const allowed = typeof taint.hook === "string" && taint.wrote !== true ? hookCommands(taint.hook) : [];
+    // A task the main thread does itself: its sender's allowed commands (until a file edit), no publishing.
+    const task = taint.task === true;
+    const allowed =
+      taint.wrote === true ? [] : typeof taint.hook === "string" ? hookCommands(taint.hook) : task && Array.isArray(taint.allow) ? taint.allow.filter((c) => typeof c === "string" && c.trim()).map((c) => c.trim()) : [];
     // Anything but a clear "auto" from the helper (or the guard file) counts as "ask".
-    const turn = { exposed: taint.exposed === true, allowed, level: taint.level === "auto" ? "auto" : "ask", ci: taint.ci === true };
+    const turn = { exposed: taint.exposed === true, allowed, level: taint.level === "auto" ? "auto" : "ask", ci: taint.ci === true, task };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
     const helper = d?.permissionDecision === "deny" ? null : findHelper(input.session_id);
@@ -670,7 +673,7 @@ async function main() {
       writeTaint(taint);
       await request(helper, { event: "Exposed" }, 500);
     }
-    if (d?.permissionDecision !== "deny" && (WRITES.has(tool) || tool === "apply_patch") && typeof taint.hook === "string" && taint.wrote !== true) writeTaint({ ...taint, wrote: true });
+    if (d?.permissionDecision !== "deny" && (WRITES.has(tool) || tool === "apply_patch") && (typeof taint.hook === "string" || task) && taint.wrote !== true) writeTaint({ ...taint, wrote: true });
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
   } catch {
     out({

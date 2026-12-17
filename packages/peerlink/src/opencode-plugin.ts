@@ -23,7 +23,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { hookCommands, isSafeCommand, isSecretPath, mentionsPersistent, mentionsSecret, persistentKind, startsAgent } from "../../../plugin/hooks/guard.mjs";
+import { hookCommands, isSafeCommand, isSecretPath, mentionsPersistent, mentionsSecret, persistentKind, publishes, startsAgent } from "../../../plugin/hooks/guard.mjs";
 import { readApproval, readContactList, turnCiAllowed, turnLevel, type Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
@@ -76,6 +76,13 @@ export function exposesAction(action: string): boolean {
   return true;
 }
 
+/** The exact commands a contact's tasks may run at "ask" (approval.json; tasks must be on). */
+function taskCommandsOf(approval: unknown, code: string): string[] {
+  const c = (approval as { tasks?: { contacts?: Record<string, { on?: unknown; allow?: unknown }> } })?.tasks?.contacts?.[code];
+  if (!c || c.on !== true || !Array.isArray(c.allow)) return [];
+  return c.allow.filter((x): x is string => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim());
+}
+
 /**
  * Guard rule for one OpenCode permission check in a turn that handles a message from `from`.
  * Deny only (approvals happen inside peerlink, in the user's next prompt). `level`: the turn's
@@ -90,8 +97,17 @@ export function guardDecision(
   allowed: readonly string[] = [],
   level: "ask" | "auto" = "ask",
   ciAllowed = false,
+  task = false,
 ): { effect: "deny"; message: string } | null {
   const auto = level === "auto";
+  // A task the session does for another person: its one result only, no other agents, no publishing.
+  if (task) {
+    if (action === "shell" && resources.some((r) => publishes(r)))
+      return { effect: "deny", message: `peerlink guard: a task from ${from} cannot publish (git push, npm publish, releases, deploys), in every approval level. Say so in the result; the user can do it.` };
+    if (action === "task" || action === "subagent") return { effect: "deny", message: `peerlink guard: a task from ${from} cannot start other agents (in every approval level).` };
+    if (action.startsWith("peerlink_") && !["read_held", "reply"].includes(action.slice("peerlink_".length)))
+      return { effect: "deny", message: `peerlink guard: a task from ${from} can only read its task (read_held) and send its one result (reply).` };
+  }
   const always = {
     effect: "deny" as const,
     message: `peerlink guard: this turn handles a message from ${from}, so changes to coding-agent settings, hooks, commands and agents (.claude/, .codex/, .opencode/, .gemini/, .agents/, opencode.json), .mcp.json, git hooks and shell startup files are blocked in every approval level. If the user really wants this, they must ask for it in their own turn.`,
@@ -230,6 +246,8 @@ export async function setup(ctx: OcContext): Promise<() => void> {
   const hookOf = new Map<string, string | null>();
   /** Session -> who the messages of its guarded turn came from (for the approval level). */
   const sourcesOf = new Map<string, Source[]>();
+  /** Sessions doing a task: the sender's code (its allowed commands apply while it is the turn's only sender). */
+  const taskOf = new Map<string, string>();
   /** OpenCode inbox item -> peer msg_id (for the "started" receipt). */
   const injected = new Map<string, { msg_id: string | null; session: string }>();
 
@@ -272,6 +290,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         if (!taint.has(sid)) {
           exposed.delete(sid);
           wrote.delete(sid);
+          taskOf.delete(sid);
           hookOf.set(sid, hook);
           sourcesOf.set(sid, [src]);
         } else {
@@ -279,6 +298,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
           sourcesOf.set(sid, [...(sourcesOf.get(sid) ?? []), src]);
         }
         taint.set(sid, from);
+        if (m.meta.task === "true" && m.meta.from_code) taskOf.set(sid, m.meta.from_code);
         send({ event: "Turn", tainted: true, from, hook });
       }
       if (kind === "peer") injected.set(r.id, { msg_id: m.meta.msg_id ?? null, session: sid });
@@ -417,6 +437,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       exposed.delete(e.sessionID);
       hookOf.delete(e.sessionID);
       sourcesOf.delete(e.sessionID);
+      taskOf.delete(e.sessionID);
     }
     const still = taint.get(e.sessionID);
     send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, tainted: Boolean(still), ...(still ? { from: still } : {}) });
@@ -430,7 +451,12 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     const hook = owner ? hookOf.get(owner) : null;
     const approval = readApproval(home);
     const level = owner ? turnLevel(sourcesOf.get(owner) ?? [], approval, readContactList(home)) : "ask";
-    const d = guardDecision(e.action, e.resources, from, dir, hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : [], level, owner ? turnCiAllowed(sourcesOf.get(owner) ?? [], approval) : false);
+    // A task: its sender's allowed commands, while that sender is the turn's only source and until a file edit.
+    const tcode = owner ? taskOf.get(owner) : undefined;
+    const onlyTask = Boolean(tcode) && (sourcesOf.get(owner!) ?? []).every((s) => s.kind === "peer" && (s as { code?: string }).code === tcode);
+    const taskCmds = tcode && onlyTask && !(owner && wrote.has(owner)) ? taskCommandsOf(approval, tcode) : [];
+    const allowed = hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : taskCmds;
+    const d = guardDecision(e.action, e.resources, from, dir, allowed, level, owner ? turnCiAllowed(sourcesOf.get(owner) ?? [], approval) : false, Boolean(tcode));
     // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn.
     if (d?.effect !== "deny" && e.action === "edit" && owner) wrote.add(owner);
     if (d?.effect !== "deny" && exposesAction(e.action) && !exposed.has(e.sessionID)) {

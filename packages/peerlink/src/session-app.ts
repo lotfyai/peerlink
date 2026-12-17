@@ -224,10 +224,8 @@ export class SessionApp extends PeerApp {
     const who: Origin = { from: code, session: out.inbox.plain.from_session ?? null };
     this.sendReceipt(env.id, who, "delivered");
     await this.keep(env.id, code, name, { ...out, meta: { ...out.meta, task: "true" } });
-    const approval = readApproval(peerlinkHome()) as ReturnType<typeof readApproval> & { tasks?: { contacts?: Record<string, { allow?: unknown }> } };
-    const level = sourceLevel({ kind: "peer", code }, approval, readContactList(peerlinkHome())) === "auto" ? "auto" : "ask";
-    const allowRaw = approval.tasks?.contacts?.[code]?.allow;
-    const allow = Array.isArray(allowRaw) ? allowRaw.filter((c): c is string => typeof c === "string" && Boolean(c.trim())).map((c) => c.trim()) : [];
+    const level = sourceLevel({ kind: "peer", code }, readApproval(peerlinkHome()), readContactList(peerlinkHome())) === "auto" ? "auto" : "ask";
+    const allow = SessionApp.taskCommandsFor(code);
     const r = this.board.add({ msgId: env.id, code, name, fromSession: who.session, level, allow });
     if (r.startNow) await this.announceTask(env.id, name);
     else this.sendReceipt(env.id, who, "queued");
@@ -251,6 +249,29 @@ export class SessionApp extends PeerApp {
     const r = this.board.expire();
     for (const t of r.closed) this.sendReceipt(t.msgId, this.taskOrigin(t), "done");
     for (const t of r.next) await this.announceTask(t.msgId, t.name);
+  }
+
+  /**
+   * The main thread handles a task itself (Codex, OpenCode, Gemini CLI, Claude Code with channels): its
+   * turn carries the task's rules for the guard: the sender's allowed commands (only while the turn's only
+   * source is that sender, and until a file edit) and no publishing.
+   */
+  private taskTurn: { code: string; allow: string[] } | null = null;
+
+  /** The allowed commands of the task in this turn (empty when another sender is in the turn too). */
+  private taskAllow(): string[] {
+    const t = this.taskTurn;
+    if (!t || !this.turn.tainted) return [];
+    const only = this.turn.sources.every((s) => s.kind === "peer" && (s as { code?: string }).code === t.code);
+    return only ? t.allow : [];
+  }
+
+  /** Tasks on for this contact: the exact commands its tasks may run at "ask" (approval.json). */
+  static taskCommandsFor(code: string): string[] {
+    const a = readApproval(peerlinkHome()) as ReturnType<typeof readApproval> & { tasks?: { contacts?: Record<string, { on?: unknown; allow?: unknown }> } };
+    const c = a.tasks?.contacts?.[code];
+    if (!c || c.on !== true || !Array.isArray(c.allow)) return [];
+    return c.allow.filter((x): x is string => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim());
   }
 
   /** The task (by its full id or the last 6+ characters) that this session runs or keeps. */
@@ -493,6 +514,9 @@ export class SessionApp extends PeerApp {
         ...(peerish.length ? { hook: oneHookOf(peerish), sources: peerish.map((h) => sourceOfMeta(h.meta)) } : {}),
       });
     }
+    // Gemini CLI does a task in its main thread: the turn carries its rules (TurnState answers with them).
+    const geminiTask = taken.find((h) => h.meta.task === "true");
+    if (geminiTask) this.taskTurn = { code: geminiTask.key, allow: SessionApp.taskCommandsFor(geminiTask.key) };
     if (taken.some((h) => h.meta.kind === "peer" || h.meta.kind === "hook")) {
       const last = taken.filter((h) => h.meta.kind === "peer" || h.meta.kind === "hook").at(-1)!;
       await this.bridge?.notePush(last.meta.kind!, last.name);
@@ -503,6 +527,7 @@ export class SessionApp extends PeerApp {
       // Gemini CLI shows these to the user (systemMessage), not to the model.
       notices: [...(reachLine ? [reachLine] : []), ...this.takeUserNotices()],
       events: taken.map((h) => ({
+        ...(h.meta.task === "true" ? { task: true, allow: SessionApp.taskCommandsFor(h.key) } : {}),
         text: wrapForAgent(h.content, h.meta),
         kind: h.meta.kind ?? "event",
         from: h.name,
@@ -774,8 +799,10 @@ export class SessionApp extends PeerApp {
     this.turn.sources = addSources(this.turn.sources, [source]);
   }
 
-  private turnInfo(): { tainted: boolean; from: string; exposed: boolean; hook: string | null; level: "ask" | "auto"; ci: boolean; notice: boolean } {
+  private turnInfo(): { tainted: boolean; from: string; exposed: boolean; hook: string | null; level: "ask" | "auto"; ci: boolean; notice: boolean; task: boolean; allow: string[] } {
     return {
+      task: this.turn.tainted && this.taskTurn !== null,
+      allow: this.taskAllow(),
       tainted: this.turn.tainted,
       from: this.turn.from,
       exposed: this.turn.exposed,
@@ -791,6 +818,8 @@ export class SessionApp extends PeerApp {
     // A prompt that goes to the model means the user moved on: a later "yes" must not answer an old
     // fast-path question (it may answer the model's own question).
     if (s.user_typed) this.hookQuestion = null;
+    // A new turn (not one that goes on): the task of the last turn no longer applies.
+    if (!midTurn || s.user_typed) this.taskTurn = null;
     if (s.tainted === true) {
       // undefined: the hook could not tell (a push it did not see); keep what we know.
       const hook = s.hook === undefined ? undefined : typeof s.hook === "string" && HOOK_NAME.test(s.hook) ? s.hook : null;
@@ -826,7 +855,7 @@ export class SessionApp extends PeerApp {
     try {
       const dir = path.join(peerlinkHome(), "run");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const t = { tainted: true, from, exposed: this.status === "busy", hook, level: this.turnLevel(), since: Date.now() };
+      const t = { tainted: true, from, exposed: this.status === "busy", hook, level: this.turnLevel(), since: Date.now(), ...(this.taskTurn ? { task: true, allow: this.taskAllow() } : {}) };
       writeFileSync(path.join(dir, `taint-${pid}.json`), JSON.stringify(t), { mode: 0o600 });
     } catch (e) {
       this.log(`taint file not written: ${(e as Error).message}`);
@@ -1236,7 +1265,7 @@ export class SessionApp extends PeerApp {
       const t = await this.resolveTarget(query).catch(() => null);
       key = t ? t.code : `hook:${query}`;
     }
-    let taken: Array<{ id: string; name: string; content: string; at: number; meta: Record<string, string> }> = [];
+    let taken: Array<{ id: string; key: string; name: string; content: string; at: number; meta: Record<string, string> }> = [];
     // Only this session's messages; another session's messages stay for that session.
     const ref = id?.replace(/^#/, "");
     // While sharing is paused (a reopened shared project before the owner's confirm), messages stay held (rule 2).
@@ -1247,7 +1276,8 @@ export class SessionApp extends PeerApp {
     let blockedTask: string | null = null;
     for (const h of (await loadState()).held ?? []) {
       if (h.meta?.task !== "true" || !ref || !(h.id === ref || (ref.length >= 6 && h.id.endsWith(ref)))) continue;
-      if (this.board.mayRead(h.id)) readable.add(h.id);
+      // Not a subagent's task (another agent, or channels): the main thread reads and does it.
+      if (!this.board.get(h.id) || this.board.mayRead(h.id)) readable.add(h.id);
       else blockedTask = h.name;
     }
     if (blockedTask && !readable.size)
@@ -1263,7 +1293,11 @@ export class SessionApp extends PeerApp {
       s.held = all.filter((h) => !mine(h));
     });
     // A task read by its subagent does not guard the main thread (the subagent has its own guard state).
-    const peerish = taken.filter((h) => (h.meta.kind === "peer" || h.meta.kind === "hook") && h.meta.task !== "true");
+    const subagentTask = (h: { id: string; meta: Record<string, string> }) => h.meta.task === "true" && Boolean(this.board.get(h.id));
+    const peerish = taken.filter((h) => (h.meta.kind === "peer" || h.meta.kind === "hook") && !subagentTask(h));
+    // A task the main thread does itself: the turn carries its rules (set before the guard file is written).
+    const mainTask = taken.find((h) => h.meta.task === "true" && !subagentTask(h));
+    if (mainTask) this.taskTurn = { code: mainTask.key, allow: SessionApp.taskCommandsFor(mainTask.key) };
     for (const h of taken as Array<{ id?: string }>) if (h.id) this.announced.delete(h.id);
     if (peerish.length) {
       // Peer text enters this turn now: guard the rest of it (it may have read files already).
