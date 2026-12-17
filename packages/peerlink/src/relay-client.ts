@@ -55,6 +55,7 @@ export class RelayCallError extends Error {
 }
 
 const UA = "peerlink/0.1";
+const HTTP_TIMEOUT_MS = 20_000;
 
 export class RelayHttp {
   readonly host: string;
@@ -68,6 +69,14 @@ export class RelayHttp {
     this.origin = originOf(base);
   }
 
+  /** fetch, with an end: a server that takes the connection but never answers counts as not reachable. */
+  private async http(path: string, init: RequestInit): Promise<Response> {
+    const signal = AbortSignal.timeout(HTTP_TIMEOUT_MS);
+    return fetch(`${this.base}${path}`, { ...init, signal }).catch((e: Error) => {
+      throw signal.aborted ? new Error(`fetch failed: ${this.host} did not answer in ${HTTP_TIMEOUT_MS / 1000} seconds`) : e;
+    });
+  }
+
   private async parse(res: Response): Promise<Record<string, unknown>> {
     let j: Record<string, unknown> = {};
     try {
@@ -75,12 +84,14 @@ export class RelayHttp {
     } catch {
       /* not json */
     }
+    if (/request time too far/.test(String(j.message ?? "")))
+      throw new RelayCallError(res.status, "wrong_clock", "The clock of this computer is wrong, so the peerlink server refused the request. Set the date and time to automatic, then try again.");
     if (!res.ok || j.ok === false) throw new RelayCallError(res.status, String(j.error ?? "http_error"), String(j.message ?? `HTTP ${res.status} from ${this.host}`));
     return j;
   }
 
   async getKeys(code: string): Promise<{ code: string; sign_pk: string; box_pk: string } | null> {
-    const res = await fetch(`${this.base}/keys/${code}`, { headers: { "user-agent": UA } });
+    const res = await this.http(`/keys/${code}`, { headers: { "user-agent": UA } });
     if (res.status === 404) return null;
     const j = await this.parse(res);
     return { code: String(j.code), sign_pk: String(j.sign_pk), box_pk: String(j.box_pk) };
@@ -89,7 +100,7 @@ export class RelayHttp {
   /** Register (idempotent): challenge, signature, done. */
   async register(): Promise<{ created: boolean }> {
     const r1 = await this.parse(
-      await fetch(`${this.base}/register`, {
+      await this.http("/register", {
         method: "POST",
         headers: { "content-type": "application/json", "user-agent": UA },
         body: JSON.stringify(this.id.publicKeysB64),
@@ -108,7 +119,7 @@ export class RelayHttp {
     const nonce = solvePow(challenge, bits);
     const sig = toB64(sign(registerMessage(this.origin, this.id.code, challenge), this.id.signSk));
     const r2 = await this.parse(
-      await fetch(`${this.base}/register/verify`, {
+      await this.http("/register/verify", {
         method: "POST",
         headers: { "content-type": "application/json", "user-agent": UA },
         body: JSON.stringify({ code: this.id.code, challenge, sig, nonce }),
@@ -123,7 +134,7 @@ export class RelayHttp {
     const ts = Date.now();
     const hash = createHash("sha256").update(raw).digest("hex");
     const sig = toB64(sign(requestMessage(method, this.origin, path, ts, hash), this.id.signSk));
-    const res = await fetch(`${this.base}${path}`, {
+    const res = await this.http(path, {
       method,
       headers: { "content-type": "application/json", "user-agent": UA, [HDR_CODE]: this.id.code, [HDR_TIME]: String(ts), [HDR_SIG]: sig },
       ...(method === "POST" ? { body: raw } : {}),
@@ -136,7 +147,7 @@ export class RelayHttp {
   }
 
   async get(path: string): Promise<Record<string, unknown>> {
-    return this.parse(await fetch(`${this.base}${path}`, { headers: { accept: "application/json", "user-agent": UA } }));
+    return this.parse(await this.http(path, { headers: { accept: "application/json", "user-agent": UA } }));
   }
 
   async postSigned(path: string, body: unknown): Promise<Record<string, unknown>> {
@@ -331,6 +342,8 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
 
   async waitOnline(timeoutMs = 10_000): Promise<void> {
     if (this.state === "online") return;
+    // Closed for good (the command or session ends): waiting cannot help.
+    if (this.stopped) throw new RelayCallError(0, "offline", this.lastError ?? "peerlink is closing this connection.");
     await new Promise<void>((resolve, reject) => {
       const t = setTimeout(() => {
         this.off("state", on);

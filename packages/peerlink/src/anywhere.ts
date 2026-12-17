@@ -90,7 +90,7 @@ const firstLine = (e: unknown): string => {
 export type AnywhereKind = "invite" | "accept" | "message" | "reply" | "task" | "status" | "help" | "load" | "hint";
 
 /** Commands that need peerlink loaded in the session: the answer says how to load it. */
-const LOAD_WORDS = /^(share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|level|doctor|files?|get|read|webhook|send)\b/i;
+const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|level|doctor|files?|get|read|webhook|send)\b/i;
 /** A command word with a wrong form: the answer is the line to type. */
 const HINTS: Record<string, string> = {
   invite: "Type the person's name: peerlink invite <name>",
@@ -136,7 +136,7 @@ export function anywhereForm(prompt: unknown): { kind: AnywhereKind; words: stri
   if (LINE_BREAK.test(w) && !/^(message|reply|task)\b/i.test(w)) return null;
   if (/^(status|help)$/i.test(w)) return { kind: w.toLowerCase() as AnywhereKind, words: w.toLowerCase() };
   if (new RegExp(`^(?:invite|add|connect) +${NAME}(?: ${NAME})?$`, "iu").test(w)) return { kind: "invite", words: w };
-  if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+$`, "i").test(w)) return { kind: "accept", words: w };
+  if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME}(?: ${NAME})?)?$`, "iu").test(w)) return { kind: "accept", words: w };
   if (/^(?:message|tell) +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
   if (/^send +(?!.*\bfiles?\b[^:]*:)[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
   if (/^task +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "task", words: w };
@@ -250,7 +250,8 @@ type RunCommand = (app: SessionApp, input: string) => Promise<Record<string, unk
 export async function runForm(app: SessionApp, runCommand: RunCommand, form: { kind: AnywhereKind; words: string }): Promise<string> {
   // The person typed it: a new user turn (the turn guard is clean in a one-shot app).
   app.lastUserPromptAt = Date.now();
-  let r = await runCommand(app, form.words);
+  // "peerlink add logging": the word peerlink makes it clear that this is an invite, not a coding task.
+  let r = await runCommand(app, form.kind === "invite" ? form.words.replace(/^add\b/i, "invite") : form.words);
   if (r.status === "needs_confirmation") {
     // The person typed the whole command with its text, so the command is the answer to the question.
     // (A yes must come after the question: wait 2 ms so the times differ.)
@@ -954,6 +955,15 @@ export async function removeAnywhere(): Promise<string[]> {
   for (const f of [envFile(), filterPath(), lastFile(), ...(codexLine ? [] : [recordFile(), backupFile()])]) await fs.rm(f, { force: true }).catch(() => {});
   await fs.rm(marketplaceDir(), { recursive: true, force: true }).catch(() => {});
   return lines;
+}
+
+/** doctor: what of setup's "commands anywhere" is gone (one clause), "" when all is there, null when setup did not add it. */
+export async function anywhereMissing(): Promise<string | null> {
+  const rec = await readAnywhereRecord();
+  if (!rec?.claude && !rec?.codex) return null;
+  if (!existsSync(filterPath()) || !existsSync(envFile())) return `peerlink's prompt filter (${filterPath()}) is gone`;
+  if (rec.codex && !(await fs.readFile(rec.codex.path, "utf8").catch(() => "")).includes("peerlink-filter")) return `peerlink's entry in ${rec.codex.path} is gone`;
+  return "";
 }
 
 const agentNames = (list: string[]): string => list.map((a) => (a === "codex" ? "Codex" : "Claude Code")).join(" and ");

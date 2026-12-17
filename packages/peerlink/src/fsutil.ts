@@ -81,11 +81,17 @@ export function isHomeEntry(name: string): boolean {
 }
 
 export async function readJson<T>(file: string): Promise<T | null> {
+  let text: string;
   try {
-    return JSON.parse(await fs.readFile(file, "utf8")) as T;
+    text = await fs.readFile(file, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`peerlink cannot read ${file}: it is damaged (not valid JSON). Correct the file, or put back an older copy of it, then try again.`);
   }
 }
 

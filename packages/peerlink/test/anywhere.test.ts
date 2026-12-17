@@ -120,6 +120,10 @@ describe("the prompt filter (/bin/sh)", () => {
     expect(anywhereForm("peerlink message sara: a\nb")).toEqual({ kind: "message", words: "message sara: a\nb" });
     expect(anywhereForm("peerlink reply: a\nb")).toEqual({ kind: "reply", words: "reply: a\nb" });
     expect(anywhereForm("peerlink invite sara\nand more")).toBeNull();
+    const link = "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv";
+    expect(anywhereForm(`peerlink accept ${link} as Sara Ali`)).toEqual({ kind: "accept", words: `accept ${link} as Sara Ali` });
+    for (const p of ["block sara", "unblock sara", "remove sara"]) expect(anywhereForm(`peerlink ${p}`), p).toEqual({ kind: "load", words: p });
+    expect(anywhereForm("peerlink remove the plugin here")).toBeNull();
     expect(anywhereForm(`peerlink message sara: <b>hi</b> \n\n<pasted_content id="1">\na\n</pasted_content id="1">\n`)).toBeNull();
     expect(anywhereForm(`fix the build \n\n<pasted_content id="1">\npeerlink message sara: a\n</pasted_content id="1">\n`)).toBeNull();
   });
