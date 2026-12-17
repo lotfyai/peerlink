@@ -84,7 +84,7 @@ export async function restore(file: string, passphrase: string, opts: { force?: 
   // Another identity: the contacts, shares, webhooks and server state of the old one do not belong to the new
   // keys. They stay next to the new files as *.old.
   if (currentCode && currentCode !== body.identity.code)
-    for (const f of ["contacts.json", "state.json", "endpoints.json", "hooks.json"])
+    for (const f of ["contacts.json", "state.json", "endpoints.json", "hooks.json", "mcp.json"])
       await fs.rename(homeFile(f), homeFile(`${f}.old`)).catch((e: NodeJS.ErrnoException) => {
         if (e.code !== "ENOENT") throw e;
       });

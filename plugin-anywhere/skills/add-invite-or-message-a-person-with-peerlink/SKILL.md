@@ -14,7 +14,8 @@ peerlink is installed on this computer, but it is not loaded in this session, so
 - Answer Sara: `peerlink reply sara: <the text>`
 - Give Sara a task: `peerlink task sara: <the text>`
 - Use an invite link: `peerlink accept <the link>`
-- Make a webhook: `peerlink webhook <name>` (peerlink then says how to load it in this session)
+- Let Claude, ChatGPT or another chat app ask this session: `peerlink mcp start`
+- Make a webhook: `peerlink webhook start` (peerlink then says how to load it in this session)
 - See contacts and last messages: `peerlink status`
 - Share this session, rename it, or allow tasks: `peerlink share with ali`, `peerlink rename <name>`, `peerlink tasks on ali`. peerlink then says how to load it in this session.
 

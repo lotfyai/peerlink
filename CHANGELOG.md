@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Ask a session from a chat app.** `peerlink mcp start` gives a session its own address for Claude, ChatGPT and other chat apps with MCP. A chat app gets in only with the number that its page shows and you type. `peerlink mcp stop` closes it at once, and the next start makes a new address. Not end-to-end encrypted, because a chat app cannot encrypt: the screen says it. (server)
+- **`peerlink webhook start` and `peerlink webhook stop`.** A list of the services, and a list of this session's webhooks. Each one belongs to one session.
+- **GitHub Actions without a secret.** `peerlink webhook start github-actions` gives you a workflow step; the server checks GitHub's own token for your repository. (server)
+- A webhook without a signature check cannot be made any more. (server)
+
 ## 0.3.0-rc.10
 
 Security (from an independent review)

@@ -200,7 +200,7 @@ export const PRIVATE_LINE = /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
  * of two words). Not "read" (the agent must see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|level|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:message|tell|task)$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const PREFIXED_COMMAND = /^(?:(?:rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|level|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:message|tell|task)$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /** The process id space: a container that shares ~/.peerlink with this computer has its own ids, with other meanings. */
 export function pidSpace() {
@@ -406,7 +406,8 @@ export function peerlinkLinesOnly(prompt) {
 }
 const MONITOR_LINE = {
   // The line may end with the message itself: ...(#id): "text" (the helper cleans it; one line).
-  peer: /^peerlink: new message from (.{1,200}?) \(#([0-9A-Za-z]{6,40})\)(?:: ".*")?$/,
+  // A question of a chat app ("peerlink mcp") has the same form with its own words.
+  peer: /^peerlink: (?:new message|question) from (.{1,200}?) \(#([0-9A-Za-z]{6,40})\)(?:: ".*")?$/,
   hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})" \(#([0-9A-Za-z]{6,40})\)$/,
   // A task (tasks are on for that person): no text in the line; a peer-task subagent reads it.
   task: /^peerlink: task from (.{1,200}?) \(#([0-9A-Za-z]{6,40})\)$/,

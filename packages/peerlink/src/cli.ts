@@ -264,7 +264,7 @@ function needsPerson(what: string): boolean {
 }
 
 /** The session command words that also work in the terminal (peerlink message sara: hi). */
-const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "sessions", "uninvite", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username", "email"]);
+const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "sessions", "uninvite", "file", "get", "read", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username", "email", "mcp"]);
 
 async function level(typed: string[]): Promise<void> {
   // "level auto for sara": the form that peerlink teaches, the same as --contact sara.
@@ -389,7 +389,7 @@ async function main(): Promise<void> {
       // "peerlink 4821 7730": the code from a mail.
       if (SESSION_WORDS.has(cmd.toLowerCase()) || /^\d{1,2}:?$/.test(cmd) || mailCodeOf([cmd, ...rest].join(" "))) {
         // The same words as in a session. Reading (requests, files) is fine from a script; the rest needs a person.
-        const readOnly = cmd === "requests" || ((cmd === "username" || cmd === "email") && !rest.length) || cmd === "sessions" || (/^(?:message|task)$/i.test(cmd) && !rest.length) || ((cmd === "files" || cmd === "tasks") && !rest.length);
+        const readOnly = cmd === "requests" || ((cmd === "username" || cmd === "email" || cmd === "mcp") && !rest.length) || cmd === "sessions" || (/^(?:message|task)$/i.test(cmd) && !rest.length) || ((cmd === "files" || cmd === "tasks") && !rest.length);
         if (!readOnly && needsPerson(`peerlink ${cmd}`)) return;
         if (cmd === "email" && !rest.length && process.stdin.isTTY && process.stdout.isTTY) return emailScreen();
         return runTerminalCommand("do", [cmd, ...rest].join(" "));

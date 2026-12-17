@@ -12,8 +12,9 @@ export interface LocalRelay {
   dispose: () => Promise<void>;
 }
 
-export async function startRelay(opts: { limits?: Record<string, number>; operator?: string; /** Off by default: the client then works as with a server from before usernames. */ usernames?: boolean } = {}): Promise<LocalRelay> {
-  const start = unstable_dev(path.join(RELAY, "src/index.ts"), {
+export async function startRelay(opts: { limits?: Record<string, number>; operator?: string; /** Off by default: the client then works as with a server from before usernames. */ usernames?: boolean; /** Also the chat Worker (packages/chat), at the same address. */ chat?: boolean } = {}): Promise<LocalRelay> {
+  const start = unstable_dev(path.join(RELAY, opts.chat ? "test/with-chat.ts" : "src/index.ts"), {
+    ...(opts.chat ? { kv: [{ binding: "OAUTH_KV", id: "test" }] } : {}),
     config: path.join(RELAY, "wrangler.jsonc"),
     ip: "127.0.0.1",
     port: 0,

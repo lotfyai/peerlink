@@ -144,6 +144,13 @@ export async function main() {
     const who = clean(contacts.find((c) => c.code === asks.at(-1).from)?.name ?? asks.at(-1).name);
     part = `${part} · ${who} asks for access${asks.length > 1 ? ` (+${asks.length - 1})` : ""}: peerlink allow ${who.toLowerCase()}`;
   }
+  // Its MCP ("peerlink mcp"): an open door is never forgotten. A chat app that waits for its number comes first.
+  const door = ep?.id ? readJson(path.join(home(), "mcp.json"))?.doors?.[ep.id] : null;
+  if (door) {
+    const wants = (Array.isArray(door.asks) ? door.asks : []).filter((a) => Number(a?.until) > Date.now()).at(-1);
+    const apps = [...new Set(Object.values(door.apps ?? {}).map((a) => clean(a?.name)))];
+    part = `${part} · mcp: ${apps.length ? list(apps) : "open"}${door.level === "work" ? " (work)" : ""}${wants ? ` · ${clean(wants.name)} wants to connect: peerlink mcp <number>` : ""}`;
+  }
   // 3. One recent item, so the bar stays one line: the newest of a notice for the person (10 minutes), the last
   // message from this computer and its state (one hour), and this session's newest task.
   const now = Date.now();

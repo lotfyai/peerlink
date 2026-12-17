@@ -16,6 +16,7 @@ Messages are end-to-end encrypted and **pushed** into the running session over o
 
 - Messages between sessions are end-to-end encrypted. The relay cannot read them.
 - Webhook bodies are **not** end-to-end encrypted: the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext.
+- A chat app (Claude, ChatGPT) that you connect with `peerlink mcp` cannot encrypt either: the chat server sees those messages while it handles the request, and the chat's company keeps them as part of your chat.
 - It runs on the Cloudflare Workers **Free plan**.
 - In Claude Code it uses a plugin monitor: no special flag and no warning dialog.
 
@@ -61,7 +62,9 @@ You need macOS or Linux (Windows: in WSL; without WSL only the terminal commands
 
 `peerlink status` shows this session, who can send to it, the sessions shared with you, messages that wait here, invites that nobody used yet, and your last messages with their state. In a terminal it lists every session that you share. Write in your own words too: "tell Sara the tests pass". If the person or the message is not clear, peerlink asks and sends nothing.
 
-5. Wake a session from any API:
+5. Ask a session from Claude or ChatGPT: type `peerlink mcp start` in it (see [Chat apps](#chat-apps-peerlink-mcp)).
+
+6. Wake a session from a service or a script. `peerlink webhook start` shows the list (GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear, other); a name makes a URL for your own script:
 
    ```
    peerlink webhook deploy
@@ -246,7 +249,24 @@ Setup installs peerlink as a Gemini CLI extension (hooks, the MCP server and a s
 
 **Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.10 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal), and a less strict approval level is set only in a terminal (`peerlink level <level>`).
 
+### Chat apps (`peerlink mcp`)
+
+A chat app on your phone or in a browser can ask one coding session: "ask my coding session if the tests are green". It works with every chat app that takes a remote MCP server with a sign-in, for example Claude (Settings > Connectors > Add custom connector).
+
+1. In the session, type `peerlink mcp start`. You get an address, for this session only.
+2. Add the address in the chat app. It opens a page with a number.
+3. In the session, type `peerlink mcp <number>`. Nobody gets in without it: the address alone opens nothing.
+
+- `peerlink mcp` shows the state and the one next step. `peerlink mcp stop` closes it at once for every chat app; `peerlink mcp stop claude` disconnects one. The next start always makes a new address, so add the new one in the chat app.
+- Each session has its own address. A stop in one session never touches another. `peerlink status`, `peerlink sessions`, the bar and the line at the start of a session show what is open.
+- When the session closes or the computer restarts, the address stays. The chat hears "the session is closed", and its messages wait (at most 7 days). A further window's address ends with its window.
+- **Level `answer`** (default): the session answers by itself, and runs no shell command for a chat. **`ask`**: each answer waits for your yes. **`work`**: it does what the chat asks, with no question to you. A web page or a file that the chat reads can steer the chat, so use `work` only when you accept that. Change it with `peerlink mcp level <level>`. Your general approval level never counts for a chat app.
+- **Not end-to-end encrypted.** The chat server sees a message for the time of one request, then seals it for your computer. It stores only ciphertext. The company of the chat app keeps the messages as part of your chat.
+- If an answer takes longer than about 45 seconds, the chat says that the session still works on it. Ask the chat later: "is the answer there?"
+
 ### Event URLs (webhooks)
+
+In a session, `peerlink webhook` shows its webhooks, `peerlink webhook start` makes one (choose the service in a list), and `peerlink webhook stop` ends one. Each webhook belongs to one session. Or use your own words:
 
 > give me a GitHub URL for this session
 
@@ -254,7 +274,9 @@ Your agent asks one question: what to do when an event arrives (default: *"Tell 
 
 A GitHub webhook listens to one event by default, `workflow_run`. With the default instruction, only runs that did not pass wake the session. With your own instruction, every finished run does. A peerlink server newer than 0.2.6 also keeps back GitHub's first ping and every run that only starts.
 
-peerlink checks the signatures of GitHub, Stripe, GitLab, Slack and Linear, and of any program that signs with `hmac-sha256`. Stripe, Slack and Linear make the signing secret themselves: get it first, then give it to the agent. For Stripe: make the endpoint in Stripe with any https URL, copy its secret (`whsec_...`), ask for the webhook with that secret, then change the endpoint's URL to the one you get. For any other service, a URL without a signature works too, but then anyone who knows the URL can send events. (GitLab, Slack and Linear need a peerlink server newer than 0.2.6.)
+peerlink checks the signatures of GitHub, Stripe, GitLab, Slack and Linear, and of any program that signs with `hmac-sha256`. Stripe, Slack and Linear make the signing secret themselves: get it first, then give it to the agent. For Stripe: make the endpoint in Stripe with any https URL, copy its secret (`whsec_...`), ask for the webhook with that secret, then change the endpoint's URL to the one you get. An event without a correct signature never enters. (GitLab, Slack and Linear need a peerlink server newer than 0.2.6.)
+
+**GitHub Actions, with no secret.** `peerlink webhook start github-actions` gives you a step for a workflow. GitHub signs an identity token for each run (OpenID Connect), and the server checks that it comes from your repository and was made for this URL. So the URL may be public, and nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send `status` and `text`; a pull request from a fork gets no token from GitHub, so nothing arrives for it.
 
 The URL looks like `https://relay.peerlink-cli.com/h/<secret>` (22 random characters). Any program can call it. Ask for an `hmac-sha256` URL, then sign the timestamp and the body:
 

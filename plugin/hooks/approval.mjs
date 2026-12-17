@@ -143,11 +143,25 @@ export function readContactList(dir = home()) {
   }
 }
 
+/** A chat app that the owner let into one session with "peerlink mcp" (mcp.ts), as the sender of a message. */
+export const CHAT_CODE = /^mcp:[A-Za-z0-9_-]{16,64}$/;
+
+/** Its level is the one of that session's MCP: "work" is "auto", every other one "ask". The general level never counts for it. */
+function chatLevel(code, dir = home()) {
+  try {
+    const doors = JSON.parse(readFileSync(path.join(dir, "mcp.json"), "utf8"))?.doors ?? {};
+    return Object.values(doors).some((d) => d?.level === "work" && d.apps && Object.hasOwn(d.apps, code.slice(4))) ? "auto" : "ask";
+  } catch {
+    return "ask";
+  }
+}
+
 const verified = (c) => Boolean(c) && !c.blocked && (c.verified === "invite" || c.verified === "compared") && !c.key_mismatch && !c.key_confirm;
 
 /** The level that applies to one source: "ask" or "auto". */
 export function sourceLevel(src, approval, contacts) {
   if (src?.kind === "peer" && typeof src.code === "string") {
+    if (CHAT_CODE.test(src.code)) return chatLevel(src.code);
     const c = contacts.find((x) => x.code === src.code);
     // Not a contact, blocked, or their keys changed and nobody compared them yet: always "ask".
     if (!c || c.blocked || c.key_mismatch || c.key_confirm) return "ask";
@@ -181,7 +195,7 @@ export function turnCiAllowed(sources, approval = readApproval()) {
 export function configuredAuto(sources, approval = readApproval()) {
   if (!Array.isArray(sources) || sources.length === 0) return false;
   return sources.every((s) =>
-    s?.kind === "peer" ? (approval.contacts[s.code] ?? approval.level) === "auto" : s?.kind === "hook" ? (approval.hooks[s.name] ?? approval.level) === "auto" : false,
+    s?.kind === "peer" && CHAT_CODE.test(s.code) ? chatLevel(s.code) === "auto" : s?.kind === "peer" ? (approval.contacts[s.code] ?? approval.level) === "auto" : s?.kind === "hook" ? (approval.hooks[s.name] ?? approval.level) === "auto" : false,
   );
 }
 

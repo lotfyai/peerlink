@@ -8,6 +8,7 @@ import { promises as fs, statSync } from "node:fs";
 import path from "node:path";
 import { sessionNameFromFolder } from "@peerlink/protocol";
 import { homeFile, peerlinkHome, readJson, updateJson } from "./fsutil.ts";
+import { forgetMcp } from "./mcp-store.ts";
 import { normalizeName } from "./names.ts";
 import { updateState } from "./store.ts";
 import { sameWindow, windowOpen, type AgentWindow, type Holder } from "./window.ts";
@@ -194,6 +195,7 @@ async function forgetSessions(list: Endpoint[]): Promise<void> {
     if (s.shown) s.shown = s.shown.filter((h) => !h.session || !ids.has(h.session));
     for (const id of ids) delete s.sessions[id];
   });
+  await forgetMcp(ids);
   for (const id of ids) await fs.rm(path.join(peerlinkHome(), "run", `queue-${id}.jsonl`), { force: true }).catch(() => {});
 }
 

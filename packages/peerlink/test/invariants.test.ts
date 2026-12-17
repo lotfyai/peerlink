@@ -126,7 +126,7 @@ describe("rule 14: access-changing actions only in a turn the user typed", () =>
     for (const [tool, a] of [
       ["create_invite", { name: "x" }],
       ["accept_invite", { link: "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv" }],
-      ["create_hook", { name: "x", provider: "none" }],
+      ["create_hook", { name: "x", provider: "gitlab" }],
       ["save_contact", { name: "x", code: "pl-AAAA-AAAA" }],
       ["accept_request", { code: "pl-AAAA-AAAA" }],
       ["approval_level", { level: "auto" }],

@@ -10,6 +10,8 @@ export interface Approval {
   /** Per contact code: may it send tasks, and the exact commands its tasks may run in level "ask". */
   tasks: { contacts: Record<string, { on: boolean; allow: string[] }> };
 }
+/** A chat app as the sender of a message: "mcp:<app>" (peerlink mcp). */
+export const CHAT_CODE: RegExp;
 export const LEVELS: readonly Level[];
 export const LEVEL_HELP: Record<Level, string>;
 export const TASK_COMMANDS_MAX: number;

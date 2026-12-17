@@ -98,14 +98,14 @@ export async function writeFileAtomic(file: string, data: string, opts: { mode?:
  * PEERLINK_HOME that points at a folder with other files never loses them.
  */
 export const HOME_ENTRIES = [
-  "identity.json", "contacts.json", "state.json", "endpoints.json", "approval.json", "hooks.json", "guard.json", "install.json",
+  "identity.json", "contacts.json", "state.json", "endpoints.json", "approval.json", "hooks.json", "mcp.json", "guard.json", "install.json",
   "secrets.enc", "current.env", "app", "run", "inbox", "bin",
   // Commands anywhere (anywhere.ts).
   "anywhere.env", "anywhere.json", "anywhere-codex-hooks.backup", "anywhere-marketplace", "anywhere-last.json",
   // The Tab key in zsh, when no zsh folder fits (completion-install.ts).
   "completions",
   // The files of an identity that "peerlink restore --force" replaced (backup.ts).
-  "contacts.json.old", "state.json.old", "endpoints.json.old", "hooks.json.old",
+  "contacts.json.old", "state.json.old", "endpoints.json.old", "hooks.json.old", "mcp.json.old",
 ];
 
 /** A name in PEERLINK_HOME that peerlink made: a known entry, a lock, or a temp file of writeFileAtomic. */

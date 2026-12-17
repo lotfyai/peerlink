@@ -72,6 +72,8 @@ async function main() {
         : linked.length
           ? `peerlink: this session is linked with your session ${and(linked)}.`
           : null;
+      // Its MCP stays open when the session closes: the person hears it at each start.
+      const mcp = typeof reach?.mcp === "string" ? reach.mcp.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 300) : "";
       // Shown to the user once, at the start of a session started with peerlink.
       // The model gets a short note (the user does not see it): plain peerlink phrases go to the command tool.
       const forms =
@@ -80,7 +82,7 @@ async function main() {
         ? `${forms} A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (the line shows the message; call read_held with the id after # only when the text ends with "…", or for files or a task).`
         : forms;
       const first = input.source === "startup" || input.source === undefined;
-      const message = sharedLine ?? (first ? "peerlink is on in this session. Type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link." : null);
+      const message = [sharedLine, mcp && (sharedLine ? mcp : `peerlink: ${mcp}`)].filter(Boolean).join("\n") || (first ? "peerlink is on in this session. Type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link." : null);
       out({ ...(message ? { systemMessage: message } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       return;
     }
@@ -94,7 +96,7 @@ async function main() {
       // The user stopped the last turn with Esc (no Stop hook comes then) and types: that turn is over.
       if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
       const said = typeof input.prompt === "string" ? input.prompt.trim().replace(/^\/(?=peerlink\s)/i, "") : "";
-      const prefixed = /^peerlink\s+(?=(?:invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|level|yes|no|rename|remove|requests|webhooks?|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+      const prefixed = /^peerlink\s+(?=(?:invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|level|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
       const typedPeerlink = prefixed.test(said);
       const fastArgs = typedPeerlink ? said.replace(prefixed, "").replace(/^add(?=\s+\S+$|$)/i, "invite") : said;
       // A pasted message or task (Claude Code wraps a paste; after "peerlink message" line breaks are the

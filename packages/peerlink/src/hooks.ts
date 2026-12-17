@@ -13,10 +13,10 @@ import { looser, readApproval, updateApproval } from "../../../plugin/hooks/appr
 
 const run = promisify(execFile);
 
-export type Provider = "github" | "stripe" | "gitlab" | "slack" | "linear" | "hmac-sha256" | "none";
+export type Provider = "github" | "github-actions" | "stripe" | "gitlab" | "slack" | "linear" | "hmac-sha256";
 
 /** Providers that older peerlink servers do not know. */
-const NEW_PROVIDERS: Partial<Record<Provider, string>> = { gitlab: "GitLab", slack: "Slack", linear: "Linear" };
+const NEW_PROVIDERS: Partial<Record<Provider, string>> = { gitlab: "GitLab", slack: "Slack", linear: "Linear", "github-actions": "GitHub Actions" };
 
 interface LocalHooks {
   v: 1;
@@ -51,7 +51,9 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
       return ["In your Slack app open Event Subscriptions and turn it on.", `Request URL: ${url} (Slack checks it at once)`, "Choose the events. Save."];
     case "linear":
       return ["In Linear open Settings > API > Webhooks.", `Set the URL of the webhook to: ${url}`, "Save."];
-    case "hmac-sha256":
+    case "github-actions":
+      return ["Add this step at the end of a job in .github/workflows:", actionsYaml(url), "GitHub signs each run itself, so the URL is no secret and nothing goes into your repository secrets.", "A pull request from a fork gets no such token from GitHub: nothing arrives for it."];
+    default:
       return [
         `POST JSON to ${url}`,
         `Header X-Timestamp: the current Unix time in seconds. Header X-Signature: hex HMAC-SHA256 of "<timestamp>.<raw body>" with the secret ${secret}`,
@@ -59,9 +61,41 @@ function setupSteps(provider: Provider, url: string, secret: string | null): str
         "Keep this URL and the secret private: anyone who has both can send events.",
         `Test it now in a terminal:\n${hmacTestCommand(url, secret!)}`,
       ];
-    default:
-      return [`POST to ${url}`, "Anyone who knows this URL can send events: keep it private.", "Use a signed provider when the sender supports it."];
   }
+}
+
+/**
+ * The step for a GitHub Actions workflow. GitHub gives the run a token that says which repository it is, made for this
+ * one URL (docs.github.com/actions/reference/security/oidc). Values go in through env, never into the shell text.
+ */
+export function actionsYaml(url: string): string {
+  return `permissions:            # in the job (add "contents: read" when it checks out code)
+  id-token: write
+
+steps:
+  # ... your steps, then:
+  - name: Tell my coding session
+    if: always()
+    env:
+      URL: ${url}
+      STATUS: \${{ job.status }}
+    run: |
+      TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \\
+        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$URL" | jq -r .value)
+      curl -sS --fail-with-body -X POST "$URL" -H "Authorization: Bearer $TOKEN" \\
+        -H "Content-Type: application/json" -d "{\\"status\\":\\"$STATUS\\"}"`;
+}
+
+/** The GitHub repository of this folder ("owner/name"), from git, else from the GitHub CLI. */
+export async function repoHere(dir = projectDir()): Promise<string | null> {
+  try {
+    const { stdout } = await run("git", ["remote", "get-url", "origin"], { cwd: dir, timeout: 5000 });
+    const m = /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(stdout.trim());
+    if (m) return m[1]!;
+  } catch {
+    /* no git, or no origin */
+  }
+  return githubRepo(dir);
 }
 
 /**
@@ -154,7 +188,7 @@ export function commandsSentence(name: string): string {
 
 export async function createHook(
   app: PeerApp,
-  a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[] },
+  a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[]; /** GitHub Actions: "owner/name" (absent: the repository of this folder), and only this branch or workflow file. */ repository?: string; branch?: string; workflow?: string },
 ): Promise<Record<string, unknown>> {
   app.assertUserTurn("making a webhook");
   const conn = app.conn;
@@ -170,7 +204,11 @@ export async function createHook(
         : "Linear makes the signing secret itself. Make the webhook in Linear first (any https URL for now), copy its signing secret, then ask for the webhook again with that secret. Nothing was made.",
     );
   // Signed providers always get a secret: the URL is only a routing id.
-  const secret = provider === "none" ? null : (a.signing_secret ?? toHex(randomBuf(32)));
+  // (GitHub Actions: GitHub's own token is the proof, so there is no secret.)
+  const secret = provider === "github-actions" ? null : (a.signing_secret ?? toHex(randomBuf(32)));
+  const repository = provider === "github-actions" ? (a.repository ?? (await repoHere())) : undefined;
+  if (provider === "github-actions" && !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repository ?? ""))
+    throw new UserError("Which GitHub repository? This folder has none that peerlink can see. Nothing was made. Type: peerlink webhook start github-actions <owner>/<name>");
   const instruction = (a.instruction?.trim() || (provider === "github" ? DEFAULT_GITHUB_INSTRUCTION : "Tell me in one sentence what happened.")).slice(0, 2000);
   const allowed = checkAllowedCommands(a.allowed_commands);
   const session = a.session ? await ownSessionId(a.session, app.session) : app.session;
@@ -194,7 +232,7 @@ export async function createHook(
   if (!before) forgetHookLevel(name, true);
   // Saved before the hook exists at the relay, so the first event already finds it.
   await setLocal(name, local);
-  let r: { url_path: string; session: string; warning?: string };
+  let r: { url_path: string; session: string };
   try {
     r = (await conn.request("create_hook", {
       name,
@@ -205,6 +243,7 @@ export async function createHook(
       timestamp_header: a.timestamp_header,
       allow_text: a.allow_text ?? false,
       extra_fields: a.extra_fields,
+      ...(repository ? { repository, branch: a.branch, workflow: a.workflow } : {}),
     })) as typeof r;
   } catch (e) {
     await setLocal(name, before);
@@ -222,7 +261,7 @@ export async function createHook(
     allowed_commands: allowed.length
       ? allowed
       : `none. ${commandsSentence(name)} The user can allow exact commands for this webhook.`,
-    ...(r.warning ? { warning: r.warning } : {}),
+    ...(repository ? { repository } : {}),
   };
   if (provider === "github" && a.github_setup) {
     const repo = await githubRepo();
@@ -236,7 +275,7 @@ export async function createHook(
       out.github = `The GitHub CLI could not add the webhook to ${repo} (adding one needs admin rights there). The URL is ready: add it by hand with the steps in "setup".`;
     }
   }
-  return { ...out, signing_secret: secret, setup: setupSteps(provider, url, secret) };
+  return { ...out, ...(secret ? { signing_secret: secret } : {}), setup: setupSteps(provider, url, secret) };
 }
 
 /** One GitHub API call through gh. The body goes through stdin: other users of this computer can read a command's arguments. */

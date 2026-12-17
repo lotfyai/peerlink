@@ -103,7 +103,7 @@ describe("approval overrides", () => {
     expect(level(ali.home, "auto", "--hook", "no-such")).toContain('There is no webhook named "no-such" on this computer');
     level(ali.home, "--hook", "no-such", "--clear");
     expect(approval(ali.home).hooks).toEqual({});
-    const made = await ali.p.call("create_hook", { name: "deploy", provider: "none" });
+    const made = await ali.p.call("create_hook", { name: "deploy", provider: "gitlab" });
     expect(made.isError, made.text).toBe(false);
     level(ali.home, "auto", "--hook", "deploy");
     level(ali.home, "--hook", "deploy", "--allow-ci");

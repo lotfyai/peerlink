@@ -175,7 +175,7 @@ function said(r) {
 }
 
 /** "/pe" in Claude Code's own list: every command, and every session to write to, is a slash command of its own. */
-const SLASH = { message: "Send a message: choose who gets it", sessions: "All sessions that are shared with you", status: "This session, contacts, last messages", invite: "Connect with a person: make an invite link", username: "Your username: see it, choose it", uninvite: "Take an invite link back", email: "Check a mail address for your username", accept: "Use an invite link", share: "Let a contact write to this session", unshare: "Stop that", ask: "Ask a contact for access to a session", requests: "Who asks for access", reply: "Answer the last message", task: "Give a contact's agent a task", send: "Send a file", files: "Files that you sent and got", tasks: "Tasks that you sent and got", rename: "Name this session", webhook: "A URL that wakes this session", help: "All commands" };
+const SLASH = { message: "Send a message: choose who gets it", sessions: "All sessions that are shared with you", status: "This session, contacts, last messages", invite: "Connect with a person: make an invite link", username: "Your username: see it, choose it", uninvite: "Take an invite link back", email: "Check a mail address for your username", accept: "Use an invite link", share: "Let a contact write to this session", unshare: "Stop that", ask: "Ask a contact for access to a session", requests: "Who asks for access", reply: "Answer the last message", task: "Give a contact's agent a task", send: "Send a file", files: "Files that you sent and got", tasks: "Tasks that you sent and got", rename: "Name this session", mcp: "Let Claude, ChatGPT or another chat app ask this session", webhook: "Let a service wake this session (GitHub, Stripe, a script)", help: "All commands" };
 /** The slash commands for sessions: name -> the words of the line ("message sara/payments:"). */
 let direct = new Map();
 
@@ -246,7 +246,7 @@ export const register = (on) => {
     }
     const line = text.trim();
     // A command with no name yet: the list opens, nothing runs.
-    if (/^peerlink$|^peerlink\s+(?:message|tell|reply|task|share(?:\s+with)?|unshare|ask|allow|deny|send|block|unblock|remove)$/i.test(line)) {
+    if (/^peerlink$|^peerlink\s+(?:message|tell|reply|task|share(?:\s+with)?|unshare|ask|allow|deny|send|block|unblock|remove|webhook\s+start)$/i.test(line)) {
       const open = `${line.replace(/^(peerlink\s+share)$/i, "$1 with")} `;
       if (complete(open, await load($))) {
         closed = null;
@@ -273,7 +273,7 @@ export const register = (on) => {
     const own = direct.get(e.command)?.words ?? e.command.slice("peerlink-".length);
     const words = `${own.trim()} ${e.args.trim()}`.trim();
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
-    if (!words || /^(?:message|reply|task|send|share(?: with)?|unshare|ask|accept|rename|webhook)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
+    if (!words || /^(?:message|reply|task|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
       void ask($, !words ? "" : `${words === "share" ? "share with" : words} `);
       return { text: direct.has(e.command) ? "Type your text, then press Enter." : "Choose in the list, then press Enter.", isTextDisplayOnly: true };
     }
@@ -364,7 +364,7 @@ export const register = (on) => {
   on("prompt.submit", async ($, e, next) => {
     // (A prompt never waits for, or fails because of, a picture.)
     if (/^\s*\/?peerlink\s+(message|reply|task|send|tell)\b/i.test(e.text)) void start($, "out");
-    else if (/peerlink: (new message|new webhook event|task) /.test(e.text)) void start($, "in");
+    else if (/peerlink: (new message|question|new webhook event|task) /.test(e.text)) void start($, "in");
     return next(e);
   });
 

@@ -23,7 +23,8 @@
 //   rename <new name>                 rename this session
 //   ask <name> [for access]           ask a contact for access to one of their sessions
 //   requests | allow <name> | deny <name>   answer access requests
-//   webhook <name>                    a signed URL that wakes this session
+//   mcp [start|stop|level|<number>]   this session's own MCP address for a chat app (mcp.ts)
+//   webhook [start|stop|<name>]       signed URLs that wake this session (webhook-command.ts)
 // Older short forms for the hidden /peerlink fallback: "<name>" and "<name> <message>" ask first.
 import { mailCodeOf } from "@peerlink/protocol";
 import { addLooksLikeName, type SessionApp } from "./session-app.ts";
@@ -31,7 +32,10 @@ import path from "node:path";
 import { UserError, agentNamed, agentWord, nameMatches, noAgentSession } from "./app.ts";
 import { allEndpoints, endpointById, folderGone } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
-import { commandsSentence, createHook, hmacTestCommand, listHooks, revokeHook, rotateHook } from "./hooks.ts";
+import { listHooks } from "./hooks.ts";
+import { mcpCommand } from "./mcp.ts";
+import { mcpLine, openMcps } from "./mcp-store.ts";
+import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { typedName } from "./names.ts";
@@ -63,7 +67,8 @@ export const COMMAND_HELP = [
   "  peerlink uninvite           take an invite link back that nobody used yet",
   "  peerlink sessions           all sessions that are shared with you",
   "  peerlink status             this session and your last messages",
-  "  webhook deploy              a URL that wakes this session (CI, deploys, any API)",
+  "  mcp start / mcp stop        let a chat app (Claude, ChatGPT) ask this session, or stop it",
+  "  webhook start / webhook stop  let a service wake this session (GitHub, Stripe, a script)",
   "  send sara the file a.png    send files (text, code, images, PDF; 10 MB each)",
   "  get a.png / read a.md       download a file you got / read it (as data)",
   "  files off ali / files on    stop or allow files from someone, or in this session",
@@ -121,22 +126,6 @@ function placeOf(o: OutgoingRecord): string {
 }
 /** "sara" -> "Sara": a name typed in lower case is saved with a capital letter. */
 const capital = (name: string): string => (/^[a-z]+$/.test(name) ? name[0]!.toUpperCase() + name.slice(1) : name);
-
-/** "peerlink webhook list": the name, the kind, the session and the last event, never the URL or the secret. */
-async function webhookList(app: SessionApp): Promise<Record<string, unknown>> {
-  const list = await listHooks(app);
-  if (!list.length) return { say: "You have no webhooks. To make one, type: peerlink webhook <name>" };
-  const names = new Map((await allEndpoints()).map((e) => [e.id, e.name]));
-  return {
-    say: [
-      ...list.map((h) => {
-        const last = typeof h.last_event === "number" ? `last event ${new Date(h.last_event).toLocaleString()}` : "no event yet";
-        return `${String(h.name)}: ${h.enabled === false ? "turned off, " : ""}session ${names.get(String(h.session)) ?? String(h.session)}, ${last}`;
-      }),
-      "For a new URL, type: peerlink webhook rotate <name>. To turn one off, type: peerlink webhook off <name>",
-    ].join("\n"),
-  };
-}
 
 /** Split "sara ali hello there" into the longest leading words that name exactly one contact, and the rest. */
 async function splitName(app: SessionApp, words: string[], typed: boolean): Promise<{ name: string; contactId: string | null; rest: string; candidates: string[] }> {
@@ -267,8 +256,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   else if (first === "allow" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `on ${fm[1]}`];
   // Rule 14: actions that change who can reach the user, or what leaves this computer, run only in a
   // turn the user typed, never in a turn that a message, a file or a webhook started.
-  const gated: Record<string, string> = { add: "add", invite: "add", uninvite: "uninvite", connect: "add", accept: "accept", share: "share", allow: "allow", disallow: "disallow", deny: "deny", rename: "rename", name: "rename", ask: "ask", webhook: "webhook", block: "block", unblock: "unblock", remove: "remove" };
+  const gated: Record<string, string> = { add: "add", invite: "add", uninvite: "uninvite", connect: "add", accept: "accept", share: "share", allow: "allow", disallow: "disallow", deny: "deny", rename: "rename", name: "rename", ask: "ask", block: "block", unblock: "unblock", remove: "remove" };
   if (gated[first] && !(first === "name" && !rest1)) app.assertUserTurn(gated[first]!);
+  if ((first === "webhook" || first === "webhooks") && rest1 && !/^list$/i.test(rest1)) app.assertUserTurn("webhook");
   if (first === "files" && /^on\b/i.test(rest1)) app.assertUserTurn("files on");
   // Tasks change what a contact's message may do here: on and off both need the user's own turn.
   if (first === "tasks" && /^(on|off)\b/i.test(rest1)) app.assertUserTurn(`tasks ${rest1.split(/\s+/)[0]!.toLowerCase()}`);
@@ -503,39 +493,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     return { say: `Request sent. ${c.name} sees only your name and chooses which session to share. To see the answer, type: peerlink status` };
   }
   if (first === "requests" && words.length === 1) return requests(app);
-  if (first === "webhook" || first === "webhooks") {
-    const [verb = "", ...more] = words.slice(1);
-    const name = more.join(" ");
-    if (first === "webhooks" ? !rest1 : /^list$/i.test(rest1)) return webhookList(app);
-    if (/^(?:off|delete|remove|stop)$/i.test(verb) && name) {
-      const r = await revokeHook(app, name);
-      return { say: `The webhook ${String(r.revoked)} is off. Its URL does not work any more.${r.github ? ` ${String(r.github)}` : ""}` };
-    }
-    if (/^(?:rotate|new)$/i.test(verb) && name) {
-      app.markExposed();
-      const r = await rotateHook(app, name);
-      return { say: [`New URL of the webhook ${String(r.name)}: ${String(r.url)}`, "The old URL works for 24 more hours.", ...[r.note, r.github].filter((x) => typeof x === "string")].join("\n") };
-    }
-    if (!rest1 || first === "webhooks" || /^(?:off|delete|remove|stop|rotate|new)$/i.test(rest1))
-      return { say: "Type: peerlink webhook <name> (a new one), peerlink webhook list, peerlink webhook rotate <name> or peerlink webhook off <name>" };
-    app.markExposed();
-    const h = await createHook(app, { name: rest1, provider: "hmac-sha256" });
-    const url = String(h.url);
-    const secret = String(h.signing_secret);
-    return {
-      say: [
-        `Webhook "${String(h.name)}" is ready. ${app.eventsWake() ? "When an event arrives, this session wakes up and tells you in one sentence what happened." : "Events do not wake this window by themselves: they show at your next prompt."}`,
-        `URL: ${url}`,
-        `Signing secret: ${secret}`,
-        "Keep both private: anyone who has them can send events.",
-        'Each request needs 2 headers: X-Timestamp (Unix time in seconds) and X-Signature (hex HMAC-SHA256 of "<timestamp>.<body>" with the secret).',
-        "Test it now in a terminal (copy all 6 lines):",
-        hmacTestCommand(url, secret),
-        "GitHub, Stripe, GitLab, Slack and Linear sign events their own way: for them, ask in your own words, for example: give me a GitHub webhook URL.",
-        commandsSentence(String(h.name)),
-      ].join("\n"),
-    };
-  }
+  if (first === "webhook" || first === "webhooks") return webhookCommand(app, rest1, first === "webhooks" && !rest1);
+  if (first === "mcp") return mcpCommand(app, rest1, typed || app.typedCommand(args));
   if ((first === "allow" || first === "deny") && words.length >= 2) return answer(app, first === "allow", rest1);
 
   // Commands that exist only in a terminal, and known words with extra words: never read as a person's name.
@@ -617,10 +576,10 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     return c?.blocked ? { what: `Unblock ${c.name}? Then ${c.name} can write to you again (a session opens only when you share it).`, shows: ["block", c.name] } : null;
   }
   if (first === "username" && rest) return app.usernameQuestion(rest.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""));
-  if ((first === "webhook" || first === "webhooks") && rest && !/^(?:list|off|delete|remove|stop|rotate|new)$/i.test(rest)) {
-    if (/^(?:off|delete|remove|stop)\s/i.test(rest)) return null;
-    const rotate = /^(?:rotate|new)\s+(\S.*)$/i.exec(rest);
-    return webhookQuestion(app, rotate ? rotate[1]! : rest, rotate !== null);
+  // ("mcp" asks by itself, mcp.ts.)
+  if ((first === "webhook" || first === "webhooks") && webhookOpens(rest)) {
+    const x = webhookName(rest);
+    return webhookQuestion(app, x.name, x.rotate);
   }
   return null;
 }
@@ -800,7 +759,10 @@ async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>>
   if (!lines.length) lines.push(contacts.length ? "No session is shared with you yet. To ask for one, type: peerlink ask <name> for access" : "You have no contacts yet. To invite someone, type: peerlink invite");
   else lines.push("To write to one of them, type: peerlink message");
   const mine = (await allEndpoints()).filter((e) => e.shares.length);
+  const names = new Map((await allEndpoints()).map((e) => [e.id, e.name]));
   if (mine.length) lines.push("Your sessions that you share:", ...mine.slice(0, 20).map((e) => `  ${e.name}${e.id === app.session ? " (this one)" : ""}: ${some(e.shares.map((code) => contacts.find((c) => isPerson(c, code))?.name ?? code))}`));
+  const open = await openMcps();
+  if (open.length) lines.push("Sessions that a chat app can ask (MCP):", ...open.map((x) => `  ${names.get(x.session) ?? "a closed session"}${x.session === app.session ? " (this one)" : ""}: ${x.apps.length ? some(x.apps) : "no app connected"}`));
   return { say: lines.join("\n") };
 }
 
@@ -833,6 +795,11 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
     const near = who.length ? undefined : (await allEndpoints()).find((e) => e.id !== ep.id && e.dir !== ep.dir && e.shares.length && (inside(ep.dir, e.dir) || inside(e.dir, ep.dir)));
     if (near) lines.push(`Each folder is its own session: "${near.name}" (${near.dir}) is shared with ${some(near.shares.map(nameOf))}.`);
   }
+  // The other ways in, beside people (an open door is never forgotten).
+  const door = ep ? await mcpLine(ep.id) : null;
+  if (door) lines.push(door);
+  const hooks = app.session !== "terminal" && conn.connected ? (await listHooks(app).catch(() => [])).filter((h) => h.session === app.session && h.enabled !== false).map((h) => String(h.name)) : [];
+  if (hooks.length) lines.push(`Open webhooks: ${some(hooks)}. To stop one, type: peerlink webhook stop`);
   const reach = (st.reachable ?? []).filter((r) => contacts.some((c) => isPerson(c, r.code) && !c.blocked));
   lines.push(
     reach.length

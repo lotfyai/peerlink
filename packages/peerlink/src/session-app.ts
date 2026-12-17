@@ -3,7 +3,7 @@ import { PREFIXED_COMMAND, PRIVATE_LINE, processInfo, withoutScreen } from "../.
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
-import { readApproval, readContactList, sourceLevel, taskCommands, tasksOn, turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
+import { CHAT_CODE, readApproval, readContactList, sourceLevel, taskCommands, tasksOn, turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
 import { taskView, viewKey, waitTask } from "./task-wait.ts";
 import { TaskBoard, type PeerTask } from "./tasks.ts";
 
@@ -31,6 +31,7 @@ import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
 import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { endWindow, endpointById, isEndpointId } from "./endpoints.ts";
+import { mcpLine } from "./mcp-store.ts";
 import { thisWindow } from "./window.ts";
 
 /** The outgoing record's fields from a send: its group, and whether it is a task or a task's result. */
@@ -512,15 +513,17 @@ export class SessionApp extends PeerApp {
   }
 
   /** Who can reach this session: the people it is shared with, and my linked sessions. */
-  async reach(): Promise<{ shared_with: string[]; linked_with: string[] }> {
+  async reach(): Promise<{ shared_with: string[]; linked_with: string[]; mcp?: string }> {
     const ep = await endpointById(this.session);
     const contacts = await loadContacts();
     // (The terminal can send to a session that it named, but it is no session.)
     const linked: string[] = [];
+    const mcp = await mcpLine(this.session);
     for (const l of await this.localLinks()) if (!(await this.isTerminalEndpoint(l.to))) linked.push(l.name);
     return {
       shared_with: (ep?.shares ?? []).filter((code) => !contacts.find((c) => isPerson(c, code))?.blocked).map((code) => contacts.find((c) => isPerson(c, code))?.name ?? code),
       linked_with: linked,
+      ...(mcp ? { mcp } : {}),
     };
   }
 
@@ -528,9 +531,12 @@ export class SessionApp extends PeerApp {
   async reachLine(): Promise<string | null> {
     const r = await this.reach();
     const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : (xs[0] ?? ""));
-    if (r.shared_with.length)
-      return `this session is shared with ${and(r.shared_with)}${r.linked_with.length ? ` and linked with your session ${and(r.linked_with)}` : ""}. They can send messages to it. To stop: peerlink unshare <name>`;
-    return r.linked_with.length ? `this session is linked with your session ${and(r.linked_with)}` : null;
+    const people = r.shared_with.length
+      ? `this session is shared with ${and(r.shared_with)}${r.linked_with.length ? ` and linked with your session ${and(r.linked_with)}` : ""}. They can send messages to it. To stop: peerlink unshare <name>`
+      : r.linked_with.length
+        ? `this session is linked with your session ${and(r.linked_with)}`
+        : null;
+    return [people, r.mcp].filter(Boolean).join(". ") || null;
   }
 
   /**
@@ -559,6 +565,12 @@ export class SessionApp extends PeerApp {
     // Claude Code's bar reads open requests itself (status-line.mjs); a window with no bar shows this line.
     if (this.agentNow === "claude-code") this.userNotices = [...this.userNotices, text].slice(-10);
     else this.userNotice(text);
+  }
+
+  protected override onChatAppAsks(line: string): void {
+    // (Claude Code's bar reads it itself, like an access request.)
+    if (this.agentNow === "claude-code") this.userNotices = [...this.userNotices, line].slice(-10);
+    else this.userNotice(line);
   }
 
   protected override onSharedWithMe(c: Contact, session: string): void {
@@ -958,7 +970,7 @@ export class SessionApp extends PeerApp {
     // A message that carries files says so in its one line (the files never enter the session).
     const n = Number(meta.files ?? 0);
     const files = n > 0 ? ` · ${n} file${n === 1 ? "" : "s"}` : "";
-    const base = `peerlink: new message from ${who}${where}${files} (#${ref})`;
+    const base = `peerlink: ${meta.chat_app === "true" ? "question" : "new message"} from ${who}${meta.may_act === "true" ? ", which may give you work" : ""}${where}${files} (#${ref})`;
     // The message itself, so the person reads it at once (the model's turn comes after and must not
     // repeat it). Cleaned like every peer text (no tags, one line), at most 200 characters; a longer
     // message or one with files ends with "…" and is read with read_held.
@@ -1810,6 +1822,7 @@ export class SessionApp extends PeerApp {
     for (const [id, m] of this.startedThisTurn) this.sendReceipt(id, m, "done");
     this.startedThisTurn.clear();
     this.approvalTold.clear();
+    this.settleChats();
   }
 
   /** Subagents that a guarded turn started: who the turn's messages came from. */
@@ -1852,7 +1865,35 @@ export class SessionApp extends PeerApp {
    * An end-to-end encrypted receipt to the sender of message `id`. The relay sees only that a
    * receipt exists. Invisible: only "delivered". Sent in order, best effort.
    */
+  /** Messages of chat apps whose answer waits for a yes: the chat hears "waiting" until it is sent or refused. */
+  private chatWaits = new Set<string>();
+
+  /** A chat app hears one of three things about its message: it is worked on, it waits for the owner, it ended. */
+  private tellChat(id: string, state: ReceiptState): void {
+    let s = ({ started: "working", waiting_approval: "waiting", done: "done", dropped: "done", not_shared: "done" } as Partial<Record<ReceiptState, string>>)[state];
+    if (!s) return;
+    if (s === "done" && this.answerWaits(id)) {
+      this.chatWaits.add(id);
+      s = "waiting";
+    }
+    this.receiptChain = this.receiptChain.then(async () => void (await this.conn?.request("mcp_state", { id, state: s }))).catch((e) => this.log(`state for a chat app not sent: ${(e as Error).message}`));
+  }
+
+  /** A turn ended: an answer that waited is refused or too old now. */
+  private settleChats(): void {
+    for (const id of this.chatWaits)
+      if (!this.answerWaits(id)) {
+        this.chatWaits.delete(id);
+        this.tellChat(id, "done");
+      }
+  }
+  protected override onChatAnswered(id: string): void {
+    this.chatWaits.delete(id);
+    if (!this.startedThisTurn.has(id)) this.tellChat(id, "done");
+  }
+
   private sendReceipt(id: string, to: Origin, state: ReceiptState, place: Place = {}): void {
+    if (CHAT_CODE.test(to.from)) return this.tellChat(id, state);
     // A message from my other session (a local link): the receipt goes into its record on this computer.
     if (to.from === this.identity?.code) {
       this.receiptChain = this.receiptChain
@@ -1902,7 +1943,8 @@ export class SessionApp extends PeerApp {
     // "delivered": this helper got and decrypted the message (also when it is kept for later).
     const who: Origin | null = env.kind === "peer" && out.inbox ? { from: env.from, session: out.inbox.plain.from_session ?? null } : null;
     if (who) this.sendReceipt(env.id, who, "delivered");
-    if ((env.kind === "peer" && out.inbox) || env.kind === "hook") {
+    // (A chat app has its own limits at the server, and its owner writes there by hand.)
+    if (((env.kind === "peer" && out.inbox) || env.kind === "hook") && !CHAT_CODE.test(env.from)) {
       const key = env.kind === "hook" ? env.from : env.from;
       const name = out.meta.from_name ?? env.from;
       if (await this.overBudget(key, env, out, name)) return;

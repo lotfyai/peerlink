@@ -71,10 +71,13 @@ import { windowOf } from "./window.ts";
 import { emailCommand } from "./email.ts";
 import { CHOOSE_USERNAME, NO_USERNAMES, claimUsername, day, fetchUsername, releaseUsername, saveUsername, type Username } from "./usernames.ts";
 import { isPerson } from "./store.ts";
+import { chatApp, forgetAllMcp } from "./mcp-store.ts";
+import { checkQuestion, onAsk, sendAnswer, syncMcp } from "./mcp.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { homeFile, isLocalProblem, peerlinkHome, readJson, withLock } from "./fsutil.ts";
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
 import {
+  CHAT_CODE,
   LEVELS,
   LEVEL_HELP,
   TASK_COMMANDS_MAX,
@@ -514,7 +517,7 @@ export function cleanSources(raw: unknown): Source[] {
   if (!Array.isArray(raw)) return [];
   const out: Source[] = [];
   for (const x of raw.slice(0, 20) as Array<Record<string, unknown>>) {
-    if (x?.kind === "peer" && typeof x.code === "string" && /^pl-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(x.code)) out.push({ kind: "peer", code: x.code });
+    if (x?.kind === "peer" && typeof x.code === "string" && (/^pl-[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(x.code) || CHAT_CODE.test(x.code))) out.push({ kind: "peer", code: x.code });
     else if (x?.kind === "hook" && typeof x.name === "string" && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(x.name)) out.push({ kind: "hook", name: x.name });
     else out.push({ kind: "unknown" });
   }
@@ -775,6 +778,11 @@ export class PeerApp {
       else if (env.kind === "hook") out = await this.onHook(env);
       else if (env.kind === "receipt") await this.onReceipt(env);
       else if (env.kind === "system") out = await this.onSystem(env);
+      else if (env.kind === "mcp") {
+        // A question of a chat app ("peerlink mcp"): from here on a message like one of a person, from "mcp:<app>".
+        out = await this.onMcp(env);
+        env = { ...env, kind: "peer" };
+      }
     } catch (e) {
       this.log(`could not open ${env.kind} envelope ${env.id}: ${(e as Error).message}`);
       // A problem of this computer, not of the message: no ack, so nothing is lost. It is tried again.
@@ -1208,6 +1216,20 @@ export class PeerApp {
   /** Extension point: an event came for a webhook that is not saved on this computer. */
   protected onUnknownHook(_name: string): void {}
 
+  private async onMcp(env: Envelope): Promise<Out> {
+    const pt = await this.openSealed(fromB64(env.ciphertext));
+    if (!pt) throw new Error("cannot open the message of a chat app");
+    const q = await checkQuestion(this.session, env, fromUtf8(pt));
+    return {
+      content: q.text,
+      meta: cleanMeta({ kind: "peer", from_name: q.name, from_code: env.from, msg_id: env.id, hop: 0, chat_app: "true", ...(q.level === "work" ? { may_act: "true" } : {}) }),
+      inbox: {
+        plain: { t: "msg", id: env.id, from: env.from, to: this.identity.code, to_session: this.session, created_at: env.ts, hop: 0, relay_origin: "", text: q.text },
+        contact: { name: q.name, code: env.from, relay: "", sign_pk: "", box_pk: "", added_at: 0, verified: "unverified" },
+      },
+    };
+  }
+
   private async onHook(env: Envelope): Promise<Out | null> {
     const sealed = fromB64(env.ciphertext);
     const pt = await this.openSealed(sealed);
@@ -1259,9 +1281,26 @@ export class PeerApp {
     return { content: text, meta: cleanMeta({ kind: "system", event: s.event, msg_id: env.id, ...extra }) };
   }
 
+  /** The answer that waited for a yes is sent. */
+  protected onChatAnswered(_msgId: string): void {}
+
+  /** A chat app wants to connect to this session's MCP. */
+  protected onChatAppAsks(_line: string): void {}
+
+  /** Does peerlink see what the person types here? Without that nobody can check who answers. */
+  seesPrompts(): boolean {
+    return this.reportsPrompts();
+  }
+
   /** Side effects of system events. Return text (or text + meta) to show, or false to stay silent. */
   protected async onSystemEvent(s: SystemPlain): Promise<string | false | { text: string; meta: Record<string, string> } | void> {
     if (s.event === "invite_accepted") return this.onInviteAccepted(s);
+    if (s.event === "mcp_pair") {
+      // For the person only: no turn starts, and the agent cannot answer it.
+      const line = await onAsk(this.session, s.data);
+      if (line) this.onChatAppAsks(line);
+      return false;
+    }
     if (s.event === "file_downloaded" || s.event === "file_expired" || s.event === "file_refused") return this.onFileOutcome(s);
     if (s.event === "hook_disabled") {
       const name = String(s.data?.hook_name ?? "");
@@ -1279,6 +1318,10 @@ export class PeerApp {
               `it comes from ${v}, and this webhook is of another kind. Ask: give me a ${v} webhook URL. Then use that URL in ${v}.`,
             ]),
           ),
+          "other_github-actions": "it comes from a GitHub Actions step, and this webhook is of another kind. Type: peerlink webhook start github-actions",
+          wrong_repository: "it comes from another GitHub repository. For that one, make a webhook in its folder: peerlink webhook start github-actions",
+          wrong_branch: "it comes from another branch or workflow than this webhook takes.",
+          wrong_audience: "its GitHub token was made for another URL. Copy the step again: the URL in it must be the URL of this webhook.",
           no_signature: "it has no signature. Set the signing secret at the sender.",
           no_timestamp: 'it has no timestamp. The sender must send the Unix time in a header (X-Timestamp) and sign "<timestamp>.<body>".',
           old_timestamp: "its timestamp is more than 5 minutes off. Check the clock of the sender.",
@@ -2524,6 +2567,7 @@ export class PeerApp {
   /** Connected (again): send the notices that waited. A share or unshare says what is true now. */
   async sendWaitingControls(): Promise<void> {
     await this.sayEnded().catch((e) => this.log(`ended sessions: ${(e as Error).message}`));
+    await syncMcp(this).catch((e) => this.log(`MCP addresses: ${(e as Error).message}`));
     for (const x of (await loadState()).control_out ?? []) {
       const c = (await loadContacts()).find((y) => isPerson(y, x.code));
       if (c && !c.blocked && Date.now() - x.at < 7 * 24 * 3_600_000) {
@@ -3145,8 +3189,8 @@ export class PeerApp {
     const p: PendingSend = { id: `cf_${randomToken(96)}`, group, code, text, session, extra, created_at: now };
     this.pending.set(p.id, p);
     const saved = readContactList(peerlinkHome()).find((c) => isPerson(c as { code: string }, code)) as { name?: unknown } | undefined;
-    const name = code === this.identity.code ? (extra.session_name ?? "your other session") : typeof saved?.name === "string" ? saved.name : code;
-    this.ask(p.id, { group, what: `${extra.result_for ? "The result of a task" : extra.task ? "A task" : "A message"} to ${name}${extra.session_name && code !== this.identity.code ? ` (${extra.session_name})` : ""} waits:\n${previewOf(text).split("\n").map((l) => `> ${l}`).join("\n")}`, shows: [previewOf(text), name], names: [name, code, ...(session ? [session] : [])] });
+    const name = code === this.identity.code || CHAT_CODE.test(code) ? (extra.session_name ?? "your other session") : typeof saved?.name === "string" ? saved.name : code;
+    this.ask(p.id, { group, what: `${extra.result_for ? "The result of a task" : extra.task ? "A task" : "A message"} to ${name}${extra.session_name && extra.session_name !== name && code !== this.identity.code ? ` (${extra.session_name})` : ""} waits:\n${previewOf(text).split("\n").map((l) => `> ${l}`).join("\n")}`, shows: [previewOf(text), name], names: [name, code, ...(session ? [session] : [])] });
     return p;
   }
 
@@ -3504,6 +3548,7 @@ export class PeerApp {
     const me = this.identity.code;
     const other = this.turn.sources.find((s) => !(s.kind === "peer" && s.code === me));
     if (!other && this.turn.sources.length) return undefined;
+    if (other?.kind === "peer" && CHAT_CODE.test(other.code)) return (await chatApp(this.session, other.code))?.name ?? "a chat app";
     if (other?.kind === "peer") return (await loadContacts()).find((c) => isPerson(c, other.code))?.name ?? "a contact";
     if (other?.kind === "hook") return `webhook ${other.name}`;
     return this.turn.from || "a peer";
@@ -3872,6 +3917,12 @@ export class PeerApp {
     const c = await this.contactOf(p.code, p.session).then((x) => (x?.blocked ? undefined : x));
     if (said === false) {
       throw notYet(`send this to ${c ? label(c) : p.code}`, "Nothing was sent.");
+    }
+    if (CHAT_CODE.test(p.code)) {
+      for (const [k, v] of this.pending) if (v.group === p.group) this.pending.delete(k);
+      const r = await sendAnswer(this, p.code, p.extra.reply_to!, p.text);
+      this.onChatAnswered(p.extra.reply_to!);
+      return r;
     }
     // To my other session (a local link): on this computer, not through the relay.
     if (p.code === this.identity.code && !p.codes) {
@@ -4279,12 +4330,41 @@ export class PeerApp {
       const exact = r.exact.filter((x) => !x.contact_id.startsWith("local:"));
       const code = exact.length === 1 && (typed || !r.similar.length) ? exact[0]!.contact_id : null;
       // A contact and a session of mine with one name: the newest message from either.
-      from = link || code ? (e) => e.from === code || (link !== null && e.from === this.identity.code && (e.from_session ?? "").split("~")[0] === link.to) : null;
+      const chats = code || link ? [] : (await Promise.all([...new Set(inbox.map(([, e]) => e.from))].map(async (c) => ((await chatApp(this.session, c))?.name.toLowerCase() === w.toLowerCase() ? [c] : [])))).flat();
+      from = chats.length ? (e) => chats.includes(e.from) : link || code ? (e) => e.from === code || (link !== null && e.from === this.identity.code && (e.from_session ?? "").split("~")[0] === link.to) : null;
     }
     if (!from) return null;
     const pick = from;
     const hit = inbox.filter(([, e]) => pick(e)).sort((a, b) => b[1].received_at - a[1].received_at)[0];
     return hit ? hit[0] : null;
+  }
+
+  /** The answer to a chat app. Level "answer": no question, when the turn handles only this app's messages. */
+  private async replyToChat(code: string, msgId: string, text: string): Promise<Record<string, unknown>> {
+    if (!text.trim()) throw new UserError("text is empty");
+    this.checkOutgoing(text);
+    const app = await chatApp(this.session, code);
+    if (!app) throw new UserError("This chat app is not connected to this session any more, so nothing was sent.");
+    const guarded = this.guardedSendReason(text);
+    const only = this.turn.sources.length > 0 && this.turn.sources.every((s) => s.kind === "peer" && s.code === code);
+    if (guarded && !(only && app.level === "answer")) {
+      const p = this.addPending(code, text, null, { reply_to: msgId, hop: 0, session_name: app.name }, randomToken(48));
+      return {
+        status: "needs_confirmation",
+        say: `This answer to ${app.name} waits for your OK:\n${text.split("\n").map((l) => `> ${l}`).join("\n")}\n\nSend it? (yes or no)`,
+        to: app.name,
+        full_text: text,
+        reasons: [guarded],
+        confirm_id: p.id,
+        note: `Nothing was sent yet. Show the user the "say" text exactly (it has the FULL text). Call confirm_send only after the user says yes in a new message.`,
+      };
+    }
+    return sendAnswer(this, code, msgId, text);
+  }
+
+  /** Does an answer to this message still wait for the person's yes? */
+  protected answerWaits(msgId: string): boolean {
+    return [...this.pending.values()].some((p) => p.extra.reply_to === msgId && Date.now() - p.created_at <= CONFIRM_TTL_MS);
   }
 
   /** "reply <name>: <text>": answer the newest message from that person (it goes back to the session it came from). */
@@ -4304,8 +4384,13 @@ export class PeerApp {
   async reply(msgId: string, text: string): Promise<Record<string, unknown>> {
     await this.freshLabel();
     const st = await loadState();
-    const entry = st.sessions[this.session]?.inbox[msgId];
+    const inbox = st.sessions[this.session]?.inbox ?? {};
+    // (The line in the session shows the end of the id.)
+    const ends = /^#?[0-9A-Z]{6,25}$/i.test(msgId) ? Object.keys(inbox).filter((id) => id.endsWith(msgId.replace(/^#/, "").toUpperCase())) : [];
+    if (!inbox[msgId] && ends.length === 1) msgId = ends[0]!;
+    const entry = inbox[msgId];
     if (!entry) throw new UserError(`unknown msg_id ${msgId}: reply works for messages this session received in the last 7 days. Use send_message instead.`);
+    if (CHAT_CODE.test(entry.from)) return this.replyToChat(entry.from, msgId, text);
     const userPrompted = this.lastUserPromptAt !== null && this.lastUserPromptAt > entry.received_at;
     const hop = (userPrompted ? 0 : entry.hop) + 1;
     if (hop > MAX_HOP) throw this.loopError();
@@ -4554,6 +4639,8 @@ export class PeerApp {
       await saveIdentity(this.identity);
       this.shared.clear();
     }
+    // The server closed the MCP address of every session: they were for the old key.
+    const closedMcps = await forgetAllMcp();
     // 4. Other relays where this code is registered.
     const st = await loadState();
     for (const r of Object.keys(st.relays)) {
@@ -4572,6 +4659,7 @@ export class PeerApp {
       notified,
       failed,
       note: "Each contact must connect with you again before they can send to you: send each one a new link (peerlink invite). Until then your messages to them stay at \"sent\".",
+      ...(closedMcps ? { mcp: "The MCP of your sessions is closed (chat apps cannot reach them). To open one again, type in its session: peerlink mcp start" } : {}),
     };
   }
 }

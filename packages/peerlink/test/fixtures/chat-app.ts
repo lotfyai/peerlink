@@ -1,0 +1,60 @@
+// A chat app as Claude works: sign-in (registration, PKCE), the pages in a browser, then MCP calls. Over HTTP.
+import { createHash, randomBytes } from "node:crypto";
+
+const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
+const form = (o: Record<string, string>): RequestInit => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o) });
+
+export class ChatApp {
+  private token = "";
+  private clientId = "";
+  private cookies = new Map<string, string>();
+  private verifier = randomBytes(32).toString("base64url");
+  constructor(
+    readonly url: string,
+    readonly name = "Claude",
+  ) {}
+
+  private async browse(to: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    headers.set("cookie", [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; "));
+    const r = await fetch(new URL(to, this.url), { redirect: "manual", ...init, headers });
+    for (const c of r.headers.getSetCookie()) {
+      const m = /^([^=]+)=([^;]*)/.exec(c)!;
+      this.cookies.set(m[1]!, m[2]!);
+    }
+    return r;
+  }
+
+  /** Up to the page with the number. */
+  async begin(): Promise<{ number: number; next: string; status: number }> {
+    const un = await fetch(this.url, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
+    const meta = (await (await fetch(/resource_metadata="([^"]+)"/.exec(un.headers.get("www-authenticate") ?? "")![1]!)).json()) as { resource: string; authorization_servers: string[]; scopes_supported: string[] };
+    const as = (await (await fetch(`${meta.authorization_servers[0]}/.well-known/oauth-authorization-server`)).json()) as Record<string, string>;
+    const reg = await fetch(as.registration_endpoint!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: this.name, redirect_uris: [REDIRECT], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }) });
+    this.clientId = ((await reg.json()) as { client_id: string }).client_id;
+    const u = new URL(as.authorization_endpoint!);
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: this.clientId, redirect_uri: REDIRECT, state: "s1", code_challenge: createHash("sha256").update(this.verifier).digest("base64url"), code_challenge_method: "S256", scope: meta.scopes_supported.join(" "), resource: meta.resource })) u.searchParams.set(k, v);
+    const first = await this.browse(u.href);
+    const handle = /name="handle" value="([^"]+)"/.exec(await first.text())?.[1];
+    if (!handle) return { number: 0, next: "", status: first.status };
+    const r = await this.browse("/authorize", form({ handle, do: "connect" }));
+    const html = await r.text();
+    return { number: Number(/class="n">(\d+)</.exec(html)?.[1] ?? 0), next: (/url=([^"]+)"/.exec(html)?.[1] ?? "").replace(/&#38;/g, "&"), status: r.status };
+  }
+
+  /** The page after the owner's answer. false: it was refused. */
+  async finish(next: string): Promise<boolean> {
+    const r = await this.browse(next);
+    const code = new URL(r.headers.get("location") ?? "https://nowhere.test/").searchParams.get("code");
+    if (!code) return false;
+    const t = await fetch(new URL("/oauth/token", this.url), form({ client_id: this.clientId, resource: this.url, grant_type: "authorization_code", code, code_verifier: this.verifier, redirect_uri: REDIRECT }));
+    this.token = ((await t.json()) as { access_token?: string }).access_token ?? "";
+    return this.token !== "";
+  }
+
+  async tool(name: string, args: Record<string, unknown> = {}): Promise<{ status: number; state?: string; answer?: string; message_id?: string; text: string }> {
+    const r = await fetch(this.url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${this.token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+    const b = (await r.json().catch(() => ({}))) as { result?: { structuredContent?: object; content?: Array<{ text: string }> } };
+    return { status: r.status, ...(b.result?.structuredContent ?? {}), text: b.result?.content?.[0]?.text ?? "" };
+  }
+}

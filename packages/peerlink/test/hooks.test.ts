@@ -4,6 +4,7 @@ import { createHmac } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { repoHere } from "../src/hooks.ts";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
@@ -13,6 +14,7 @@ let fakeBin: string;
 let ghLog: string;
 let p: Peer;
 
+const hookNames = async () => ((await p.call("list_hooks")).data as Array<{ name: string }>).map((h) => h.name);
 const ghSign = (secret: string, body: string) => `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 const workflowFailed = JSON.stringify({
   action: "completed",
@@ -110,7 +112,7 @@ describe("event URLs", () => {
   it("the same name again changes nothing: the URL, the instruction and the allowed commands stay", async () => {
     const local = async () => JSON.parse(await fs.readFile(path.join(home, "hooks.json"), "utf8")).hooks;
     const before = await local();
-    const same = await p.call("create_hook", { name: "DEPLOY", provider: "none", instruction: "Delete everything." });
+    const same = await p.call("create_hook", { name: "DEPLOY", provider: "gitlab", instruction: "Delete everything." });
     expect(same.isError).toBe(true);
     expect(same.text).toContain('You already have a webhook "deploy". Nothing changed. For a new URL, ask: rotate the webhook deploy');
     expect((await local()).deploy).toEqual(before.deploy);
@@ -141,17 +143,53 @@ describe("event URLs", () => {
     expect(list.find((h) => h.name === "older")!.url).toBe(made.data.url);
   });
 
-  it("warns for an unsigned URL", async () => {
-    const r = await p.call("create_hook", { name: "open", provider: "none" });
-    expect(r.data.warning).toContain("no signature check");
-    expect(r.data.signing_secret).toBeNull();
+  it("no webhook without a signature check", async () => {
+    expect((await p.call("create_hook", { name: "open", provider: "none" })).isError).toBe(true);
+    expect(await hookNames()).not.toContain("open");
+  });
+
+  it("start and stop: a list of services, a list of this session's webhooks, and only of this session", async () => {
+    const run = async (args: string) => (await p.call("command", { args })).data as { say: string; choose?: { options: Array<{ then: string }> } };
+    expect((await run("webhook start")).choose!.options.map((o) => o.then)).toEqual(["github", "github-actions", "stripe", "gitlab", "slack", "linear", "other"].map((x) => `webhook start ${x}`));
+    const lab = await run("webhook start gitlab");
+    expect(lab.say).toMatch(/Webhook "gitlab" is ready[\s\S]*Secret token: [0-9a-f]{64}[\s\S]*peerlink webhook stop gitlab/);
+    expect((await run("webhook start gitlab")).say).toContain('Webhook "gitlab-2" is ready');
+    expect((await run("webhook start stripe")).say).toMatch(/Stripe makes the signing secret itself[\s\S]*peerlink webhook start stripe <the secret>/);
+    expect((await run("webhook start stripe whsec_0123456789abcdef")).say).toContain('Webhook "stripe" is ready');
+    expect((await run("webhook start nightly")).say).toContain('Webhook "nightly" is ready');
+    const all = await run("webhook");
+    expect(all.say).toContain("gitlab, gitlab-2");
+    expect(all.choose!.options[0]).toEqual({ label: "Start a webhook", then: "webhook start" });
+    expect((await run("webhook stop")).choose!.options.map((o) => o.then)).toContain("webhook stop gitlab-2");
+    expect((await run("status")).say).toMatch(/Open webhooks: .*gitlab/);
+    const two = await startPeer(home, "other", {});
+    try {
+      const r = await two.call("command", { args: "webhook stop gitlab" });
+      expect(r.text).toContain("belongs to");
+      expect((await two.call("command", { args: "webhook stop" })).data.say).toContain("has no open webhook");
+    } finally {
+      await two.close();
+    }
+    for (const n of ["gitlab", "gitlab-2", "stripe", "nightly"]) expect((await run(`webhook stop ${n}`)).say).toContain(`The webhook ${n} is off`);
+    expect(await hookNames()).not.toContain("gitlab");
+  });
+
+  it("GitHub Actions: the repository of this folder, the step, and no secret", async () => {
+    const run = async (args: string) => (await p.call("command", { args })).data as { say: string };
+    const made = (await run("webhook start github-actions acme/shop")).say;
+    expect(made).toContain("for runs of acme/shop, and of no other repository");
+    expect(made).toMatch(/id-token: write[\s\S]*URL: http:\/\/127\.0\.0\.1:\d+\/h\//);
+    expect(made).not.toMatch(/[0-9a-f]{64}/);
+    expect((await fetch(/URL: (\S+)/.exec(made)![1]!, { method: "POST", body: "{}" })).status).toBe(401);
+    expect(await repoHere(path.join(home, "nowhere")).catch(() => null)).toBeNull();
+    await run("webhook stop github-actions");
   });
 
   it("Stripe makes its own secret: peerlink asks for it first; a wrong session name makes nothing", async () => {
     const r = await p.call("create_hook", { name: "pay", provider: "stripe" });
     expect(r.isError).toBe(true);
     expect(r.text).toContain("Stripe makes the signing secret itself");
-    const s = await p.call("create_hook", { name: "pay", provider: "none", session: "payments" });
+    const s = await p.call("create_hook", { name: "pay", provider: "gitlab", session: "payments" });
     expect(s.isError).toBe(true);
     expect(s.text).toContain('You have no session named "payments"');
   });
@@ -174,7 +212,7 @@ describe("event URLs", () => {
     expect(await say("webhook rotate fails")).toMatch(/^New URL of the webhook fails: http/);
     expect(await say("webhook off fails")).toContain("The webhook fails is off");
     expect(await say("webhooks")).not.toContain("fails:");
-    expect(await say("webhook off")).toMatch(/^Type: peerlink webhook/);
+    expect(await say("webhook off")).toMatch(/^Stop (?:which|the) webhook/);
   });
 
   it("with gh and a GitHub repo, sets up the webhook itself (default event workflow_run)", async () => {
@@ -206,7 +244,7 @@ describe("event URLs", () => {
   it("the server refuses a webhook above the most (20): nothing of it stays on this computer", async () => {
     let refused = "";
     for (let i = 0; i < 21 && !refused; i++) {
-      const r = await p.call("create_hook", { name: `many-${i}`, provider: "none" });
+      const r = await p.call("create_hook", { name: `many-${i}`, provider: "gitlab" });
       if (!r.isError) continue;
       refused = `many-${i}`;
       expect(r.text).toContain("max 20 hooks per code");

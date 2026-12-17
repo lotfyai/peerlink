@@ -24,13 +24,16 @@ const COMMANDS = [
   ["rename ", "name this session"],
   ["username ", "choose or change your username"],
   ["email ", "check a mail address for your username"],
-  ["webhook ", "a URL that wakes this session"],
+  ["mcp ", "let Claude, ChatGPT or another chat app ask this session"],
+  ["webhook ", "let a service wake this session (GitHub, Stripe, a script)"],
   ["level ", "how much peerlink asks"],
   ["block ", "stop all messages from a contact"],
   ["unblock ", "undo it"],
   ["remove ", "delete a contact"],
   ["help", "all commands"],
 ];
+/** What "webhook start" can make (SERVICES in webhook-command.ts). */
+const SERVICES = [["github", "events of a repository"], ["github-actions", "a step in a workflow, no secret"], ["stripe", "payments"], ["gitlab", "pipelines, pushes"], ["slack", "events of your Slack app"], ["linear", "issues"], ["other", "any script that signs with curl"]];
 const TERMINAL = [
   ["doctor", "check peerlink on this computer"],
   ["setup", "connect peerlink to your agents"],
@@ -158,7 +161,15 @@ export function complete(before, names, { terminal = false } = {}) {
       return /^for +/i.test(rest) ? rows(rest.replace(/^for +/i, ""), plain(people)) : rows(rest, [{ text: "for ", about: "one contact" }]);
     }
     case "webhook":
-      return terminal ? null : rows(rest, [{ text: "list", about: "your webhooks" }, { text: "rotate ", about: "a new URL" }, { text: "off ", about: "stop one" }]);
+      if (terminal) return null;
+      if (/^start +/i.test(rest)) return rows(rest.replace(/^start +/i, ""), SERVICES.map(([text, about]) => ({ text, about })));
+      return rows(rest, [{ text: "start ", about: "choose a service, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL" }]);
+    case "mcp": {
+      if (terminal) return rows(rest, [{ text: "stop", about: "close the MCP of every session" }]);
+      const on = /^level +/i.exec(rest);
+      if (on) return rows(rest.slice(on[0].length), [{ text: "answer", about: "this session answers by itself" }, { text: "ask", about: "each answer waits for your yes" }, { text: "work", about: "it also does what the chat asks" }]);
+      return rows(rest, [{ text: "start", about: "open it, get the address" }, { text: "stop", about: "close it for every chat app" }, { text: "level ", about: "what a chat may do here" }]);
+    }
     default:
       return null;
   }
@@ -180,7 +191,7 @@ export function answers(words) {
   // ("2: hello": a row of the list that peerlink showed.)
   if (/^(?:(?:message|reply|tell)\b[^:\n]*|\d{1,2}\s*):\s*\S/i.test(w) || /^\d{1,2}$/.test(w)) return true;
   if (w.includes("\n") || w.split(/\s+/).length > 8 || /^remove\s+(?:the|this|it|from)\b/i.test(w)) return false;
-  return /^(?:message|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|send|get|files|tasks|rename|username|email|webhooks?|level|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
+  return /^(?:message|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|send|get|files|tasks|rename|username|email|webhooks?|mcp|level|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
 }
 
 /** The longest text that all rows start with (what Tab can write when several rows fit). */
