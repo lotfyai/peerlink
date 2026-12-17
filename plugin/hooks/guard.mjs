@@ -535,6 +535,10 @@ const OWN_USER_ONLY = new Set(["confirm_send", "confirm_safety_number", "approva
 const PLAIN = new Set(["TodoWrite", "TodoRead", "AskUserQuestion", "ToolSearch", "EnterPlanMode", "ExitPlanMode"]);
 /** Tools that make a prompt or a task for later: a later prompt could look typed by the user. */
 const SCHEDULES = new Set(["CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger"]);
+/** The Agent tool with one of peerlink's two agents and nothing but a task's id as its prompt. */
+function startsPeerlinkAgent(i) {
+  return (i.subagent_type === "peerlink:peer-task" || i.subagent_type === "peerlink:task-watch") && typeof i.prompt === "string" && /^#?[0-9A-Za-z]{6,26}$/.test(i.prompt.trim());
+}
 /** Programs that start a coding agent or run peerlink: their prompts and commands could look typed by the user. */
 const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|\/)(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|peerlink|peerlink-cli)(?=$|[\s;&|)`'"<>@])/i;
 /** Shell commands that make the computer run something later, after the guard ended. */
@@ -633,6 +637,9 @@ export function decide(tool, input, from, cwd, turn = {}) {
   const shell = tool === "Bash" || tool === "PowerShell";
   // A command given as a list of words (["bash", "-lc", "cat .env"]) is checked as one text.
   if (shell && Array.isArray(i.command)) i = { ...i, command: i.command.map(String).join(" ") };
+  // The agent that runs a contact's task, or that follows a task of the user: the line "task from X (#id)" starts
+  // it, so this turn is guarded. It gets only the id; what it may do is checked again at each of its own steps.
+  if ((tool === "Agent" || tool === "Task") && !turn.task && startsPeerlinkAgent(i)) return null;
   // A peer's task in its own subagent: it reads its task, sends its one result, and does the work;
   // nothing else of peerlink's, no other agents, and no publishing, in every level.
   if (turn.task) {
