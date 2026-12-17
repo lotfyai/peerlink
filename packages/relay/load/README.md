@@ -12,7 +12,7 @@ A computer cannot reach Cloudflare's limit of about 1,000 requests a second for 
 
 ## Against Cloudflare (a relay only for this test)
 
-It is a Worker of its own, `peerlink-relay-load`, with own objects. It never touches the live relay. Only the owner of the account starts it:
+It is a Worker of its own, `peerlink-relay-load`, with own objects. It never touches the live relay. **Only with the yes of the account's owner: it can cost money.**
 
 ```sh
 cd packages/relay/load
