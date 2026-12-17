@@ -5,7 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { CLOSE, type Limits } from "@peerlink/protocol";
 import type { Mailbox } from "../src/presence.ts";
 import { networkOf } from "../src/util.ts";
-import { ORIGIN, call, connect, newClient, newInstance, peerEnvelope, register, signedPost, sleep } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, newInstance, peerEnvelope, register, signedPost, sleep, earlyInMinute } from "./helpers.ts";
 
 /** Lower one limit inside a Mailbox (tests only). */
 async function setLimit(code: string, patch: Partial<Limits>): Promise<void> {
@@ -83,6 +83,7 @@ describe("one code cannot use up the relay's quota", () => {
     const c = newClient();
     await register(c);
     await setLimit(c.code, { framesPerMinute: 20 });
+    await earlyInMinute();
     const conn = await connect(c, "main");
     const ok = await conn.req("whoami");
     expect(ok.ok).toBe(true);
@@ -129,6 +130,7 @@ describe("one code cannot use up the relay's quota", () => {
     const c = newClient();
     await register(c);
     await setLimit(c.code, { hookEventsPerMinuteTotal: 3 });
+    await earlyInMinute();
     const conn = await connect(c, "main");
     const paths: string[] = [];
     for (const name of ["a", "b"]) paths.push(((await conn.req("create_hook", { name, signing: "gitlab", signing_secret: "a-test-secret-of-32-characters-00" })).data as { url_path: string }).url_path);
@@ -165,6 +167,7 @@ describe("sender limits hold for sends at the same time", () => {
     await register(a);
     await register(b);
     await setLimit(a.code, { peerPerMinute: 3 });
+    await earlyInMinute();
     const ac = await connect(a, "main");
     const bc = await connect(b, "main");
     await bc.req("allow", { code: a.code });

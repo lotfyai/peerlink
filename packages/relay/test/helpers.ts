@@ -208,3 +208,9 @@ export function receiptEnvelope(from: Client, to: Client, forId: string, state: 
 export async function sleep(ms: number): Promise<void> {
   await new Promise((r) => setTimeout(r, ms));
 }
+
+/** Limits count per clock minute: what must fall into one minute starts early in it. */
+export async function earlyInMinute(need = 10_000): Promise<void> {
+  const left = 60_000 - (Date.now() % 60_000);
+  if (left < need) await new Promise((r) => setTimeout(r, left + 50));
+}
