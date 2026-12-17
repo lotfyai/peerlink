@@ -35,9 +35,9 @@ function loadedHere() {
 function awake(input) {
   const id = String(JSON.parse(input).session_id ?? "");
   if (!/^[A-Za-z0-9_-]+$/.test(id)) return false;
-  const helps = () => {
+  const helps = (file = `t-${id}`) => {
     try {
-      return process.kill(Number(readFileSync(path.join(home, "run", `t-${id}`), "utf8")), 0);
+      return process.kill(Number(readFileSync(path.join(home, "run", file), "utf8")), 0);
     } catch {
       return false; // (The file of a helper that was killed can still be there.)
     }
@@ -46,7 +46,7 @@ function awake(input) {
   if (!helps()) {
     let on = false;
     try {
-      on = readdirSync(path.join(home, "run")).some((n) => n.startsWith("t-")) || readFileSync(path.join(home, "endpoints.json"), "utf8").includes(JSON.stringify(id));
+      on = readdirSync(path.join(home, "run")).some((n) => n.startsWith("t-") && helps(n)) || readFileSync(path.join(home, "endpoints.json"), "utf8").includes(JSON.stringify(id));
     } catch {
       /* peerlink was never used */
     }

@@ -3,12 +3,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
+import { createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome } from "./fixtures/peer.ts";
 import { ASLEEP, CODEX_TOOLS } from "../src/codex-sleeper.ts";
-import { Front, isWindow } from "../src/codex-front.ts";
+import { Front, isWindow, sleepingInFront } from "../src/codex-front.ts";
 import { hookShimModule, hookShimScript } from "../src/install.ts";
 import { ownServer, userHooks, withServer, withoutServer } from "../src/codex-user.ts";
 
@@ -476,6 +477,71 @@ describe("which conversation is in front (one Codex process)", () => {
     g.begin([w(10, null), w(11, null)], [2, 3]);
     expect(g.left(o([2], "/b", false), [w(10, null), w(11, null)])).toBe(true);
   });
+  // (The hook on Windows: lib.mjs gives the number 4 for every Codex, and the parents of the hook say which one it is.)
+  it("Windows: a prompt in a sleeping conversation closes the awake one of its own window; not known which window: those in the folder", async () => {
+    const h = await fs.realpath(await newHome("cxf"));
+    const before = process.env.PEERLINK_HOME;
+    process.env.PEERLINK_HOME = h;
+    const here = path.join(h, "shop");
+    const other = path.join(h, "other");
+    await fs.mkdir(here);
+    await fs.mkdir(other);
+    await fs.mkdir(path.join(h, "run"), { recursive: true });
+    const told: string[] = [];
+    const end: Array<() => void> = [];
+    /** A process that lives, for the number in the name of a file. */
+    const lives = (): number => {
+      const p = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      end.push(() => p.kill());
+      return p.pid!;
+    };
+    const awake = async (name: string, codex: number, cwd: string, more = {}): Promise<void> => {
+      const pid = lives();
+      const sock = path.join(h, `${name}.sock`);
+      const s = createServer((c) => c.setEncoding("utf8").on("data", (d) => (told.push(`${name} ${JSON.stringify((JSON.parse(String(d)) as { other: { pids: number[] } }).other)}`), c.end("{}\n"))));
+      await new Promise<void>((r) => s.listen(sock, r));
+      end.push(() => s.close());
+      await fs.writeFile(path.join(h, "run", `h-${pid}.json`), JSON.stringify({ pid, own: true, ancestors: [codex, 700, 4], session: name, sock, cwd, ...more }));
+    };
+    const asleep = async (codex: number, dir: string): Promise<number> => {
+      const pid = lives();
+      await fs.writeFile(path.join(h, "run", `z-${pid}`), `${codex}\n${dir}\npipe\n`);
+      return pid;
+    };
+    /** The parents of this hook: a shell, then this Codex. */
+    const under = (codex: number) => async () => new Map([[process.pid, 600], [600, codex], [codex, 700], [700, 0]].map(([pid, ppid]) => [pid!, { ppid: ppid!, started: "", args: "" }]));
+    const says = (...names: Array<[string, number[]]>) => names.map(([n, pids]) => `${n} ${JSON.stringify({ pids, dir: here, starts: false })}`);
+    let asked = 0;
+    try {
+      const z = await asleep(501, here);
+      // Nothing is awake: Windows is not even asked.
+      await sleepingInFront(4, here, async () => (asked++, new Map()));
+      expect([asked, told]).toEqual([0, []]);
+      await awake("first", 501, here);
+      await awake("second", 502, here);
+      await awake("away-third", 501, here);
+      await awake("project", 501, here, { own: false });
+      await awake("elsewhere", 503, other);
+      await sleepingInFront(4, here, under(501));
+      expect(told).toEqual(says(["first", [z]]));
+      // A window that has only sleeping conversations closes nothing in the others.
+      told.length = 0;
+      const z4 = await asleep(504, here);
+      await sleepingInFront(4, here, under(504));
+      expect(told).toEqual([]);
+      // Windows does not answer, or names no Codex that peerlink knows: every open conversation in this folder closes.
+      for (const list of [() => Promise.reject(new Error("no answer")), under(999)]) {
+        told.length = 0;
+        await sleepingInFront(4, here, list);
+        expect(told.map((t) => t.split(" ")[0]).sort()).toEqual(["first", "second"]);
+        for (const t of told) expect((JSON.parse(t.slice(t.indexOf(" "))) as { pids: number[] }).pids.sort()).toEqual([z, z4].sort());
+      }
+    } finally {
+      for (const e of end) e();
+      if (before === undefined) delete process.env.PEERLINK_HOME;
+      else process.env.PEERLINK_HOME = before;
+    }
+  }, 20_000);
   it("what is a window of the background process", () => {
     for (const x of ["codex", "/x/bin/codex resume 01a2", "codex --model y", "/x/codex fix the tests"]) expect(isWindow(x), x).toBe(true);
     for (const x of ["codex app-server --listen unix://", "codex exec hi", "codex --no-daemon", "codex queue --thread x", "node /x/codex.js", "vim codex"]) expect(isWindow(x), x).toBe(false);

@@ -75,9 +75,12 @@ export class Front {
   }
 }
 
+/** Codex processes that are one window: a command line never changes, and on Windows the question costs a moment each time. */
+const single = new Set<number>();
 /** The windows of this Codex process; null: it is one window itself. */
 export async function codexWindows(codex = process.ppid): Promise<CodexWindow[] | null> {
   if (process.env.VITEST && process.env.PEERLINK_TEST_CODEX_WINDOWS) return JSON.parse(await fs.readFile(process.env.PEERLINK_TEST_CODEX_WINDOWS, "utf8")) as CodexWindow[] | null;
+  if (single.has(codex)) return null;
   let args = "";
   try {
     args = processInfo(codex).args;
@@ -85,7 +88,7 @@ export async function codexWindows(codex = process.ppid): Promise<CodexWindow[] 
     return null;
   }
   // (An editor starts its own "codex app-server", with no address to listen on.)
-  if (!/\sapp-server\b.*--listen\b/.test(args)) return null;
+  if (!/\sapp-server\b.*--listen\b/.test(args)) return single.add(codex), null;
   if (WINDOWS) {
     const all = await processesSoon();
     return [...all].filter(([, p]) => isWindow(p.args)).map(([pid]) => ({ pid, cwd: null }));
@@ -108,9 +111,9 @@ async function folderOf(pid: number): Promise<string | null> {
 
 const real = (d: string): Promise<string> => fs.realpath(d).catch(() => path.resolve(d));
 
-/** The other conversations of this Codex process: sleeping ones, and awake ones (with their helper). */
-export async function beside(codex: number, me = process.pid): Promise<{ asleep: Array<{ pid: number; dir: string; at: number }>; awake: Registry[] }> {
-  const asleep: Array<{ pid: number; dir: string; at: number }> = [];
+/** The other conversations of this Codex process (null: of each one): sleeping ones, and awake ones (with their helper). */
+export async function beside(codex: number | null, me = process.pid): Promise<{ asleep: Array<{ pid: number; codex: number; dir: string; at: number }>; awake: Registry[] }> {
+  const asleep: Array<{ pid: number; codex: number; dir: string; at: number }> = [];
   const awake: Registry[] = [];
   for (const f of await fs.readdir(homeFile("run")).catch(() => [] as string[])) {
     const m = /^(?:z-(\d+)|h-(\d+)\.json)$/.exec(f);
@@ -119,12 +122,12 @@ export async function beside(codex: number, me = process.pid): Promise<{ asleep:
     const text = await fs.readFile(runFile(f), "utf8").catch(() => "");
     if (m![1]) {
       const [up, dir] = text.split("\n");
-      if (Number(up) === codex && dir) asleep.push({ pid, dir, at: (await fs.stat(runFile(f)).catch(() => null))?.mtimeMs ?? 0 });
+      if ((codex === null || Number(up) === codex) && dir) asleep.push({ pid, codex: Number(up), dir, at: (await fs.stat(runFile(f)).catch(() => null))?.mtimeMs ?? 0 });
       continue;
     }
     try {
       const r = JSON.parse(text) as Registry;
-      if (r.own === true && r.ancestors[0] === codex && !r.session.startsWith(AWAY)) awake.push(r);
+      if (r.own === true && (codex === null || r.ancestors[0] === codex) && !r.session.startsWith(AWAY)) awake.push(r);
     } catch {
       /* it is written now */
     }
@@ -132,30 +135,31 @@ export async function beside(codex: number, me = process.pid): Promise<{ asleep:
   return { asleep, awake };
 }
 
-/** Tell the other awake conversations of this Codex process that this one is in front now; wait until they are closed. */
-export async function nowInFront(codex: number, dir: string, pids: number[]): Promise<void> {
+/** Tell the other awake conversations of this Codex process (null: those in this folder) that this one is in front now; wait until they are closed. */
+export async function nowInFront(codex: number | null, dir: string, pids: number[]): Promise<void> {
   const here = await real(dir);
   const { awake } = await beside(codex, pids.length === 1 ? pids[0]! : 0);
-  await Promise.all(awake.map((r) => askHelper(r.sock, { event: "OtherInFront", other: { pids, dir: here, starts: false } satisfies Other }, 4000)));
+  const theirs = codex === null ? (await Promise.all(awake.map(async (r) => ((await real(r.cwd)) === here ? [r] : [])))).flat() : awake;
+  await Promise.all(theirs.map((r) => askHelper(r.sock, { event: "OtherInFront", other: { pids, dir: here, starts: false } satisfies Other }, 4000)));
 }
 
 /** The prompt hook of a sleeping conversation: its server process is one of those in the same folder. */
-export async function sleepingInFront(codex: number, dir: string): Promise<void> {
+export async function sleepingInFront(codex: number, dir: string, list = processesSoon): Promise<void> {
+  const here = await real(dir);
+  // Windows: this number stands for every Codex. The real one, the parent of this window's server processes, is a parent of
+  // this hook too. (Listing the processes takes a moment: only when another conversation is awake.)
   if (codex === CODEX_ON_WINDOWS) {
-    // Windows: this number stands for every Codex. The real one, the parent of this window's server processes, is a parent
-    // of this hook too. (Listing the processes takes a moment: only when another conversation is awake.)
-    const awake = (await fs.readdir(homeFile("run")).catch(() => [] as string[])).filter((f) => /^h-\d+\.json$/.test(f));
-    const codexes = new Set<number>();
-    for (const f of awake) {
-      const r = JSON.parse(await fs.readFile(runFile(f), "utf8").catch(() => "{}")) as Partial<Registry>;
-      if (r.own === true && r.pid && pidAlive(r.pid) && r.ancestors?.[0]) codexes.add(r.ancestors[0]);
-    }
-    if (!codexes.size) return;
-    const up = parentsIn(await processesSoon(), process.pid).find((p) => codexes.has(p));
-    if (!up) return;
+    const all = await beside(null, 0);
+    if (!all.awake.length) return;
+    const codexes = new Set([...all.asleep.map((s) => s.codex), ...all.awake.map((r) => r.ancestors[0])]);
+    const up = await list().then(
+      (t) => parentsIn(t, process.pid).find((p) => codexes.has(p)),
+      () => undefined,
+    );
+    // Windows did not say which window this is: the conversations in this folder close. (Their next prompt opens them.)
+    if (!up) return nowInFront(null, here, all.asleep.filter((s) => s.dir === here).map((s) => s.pid));
     codex = up;
   }
-  const here = await real(dir);
   const { asleep } = await beside(codex, 0);
   await nowInFront(codex, here, asleep.filter((s) => s.dir === here).map((s) => s.pid));
 }
