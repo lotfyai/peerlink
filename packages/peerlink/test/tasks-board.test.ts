@@ -90,6 +90,42 @@ describe("TaskBoard", () => {
     expect(r.next.map((t) => t.msgId)).toEqual(["TASK000002"]);
   });
 
+  it("a waiting task starts when a place comes free in another session of this computer; its 10 minutes count from its line", () => {
+    const other = path.join(dir, `task-${process.pid}-OTHER00001.json`);
+    writeFileSync(other, "{}");
+    const b = board({ perComputer: 1 });
+    expect(b.add(task("TASK000001")).startNow).toBe(false);
+    now += 11 * 60_000;
+    expect(b.expire()).toEqual({ closed: [], next: [] });
+    rmSync(other);
+    expect(b.expire().next.map((t) => t.msgId)).toEqual(["TASK000001"]);
+    expect(b.expire().closed).toEqual([]); // not closed at once, although it arrived 11 minutes ago
+  });
+
+  it("tasks turned off: a waiting task closes, one that runs can only send its result, and a new one does not bind", () => {
+    let on = true;
+    const b = new TaskBoard({ runDir: () => dir, agentPid: () => process.pid, limits: { perSession: 2 }, now: () => now, allowed: () => on });
+    b.add(task("TASK000001"));
+    b.add(task("TASK000002"));
+    b.add(task("TASK000003"));
+    b.turn("a1", TASK_AGENT, READ, { id: "TASK000001" });
+    on = false;
+    expect(b.turn("a1", TASK_AGENT, "Bash", { command: "ls" })).toMatchObject({ task: true, deny: expect.stringContaining("turned tasks off for Ali") });
+    expect(b.turn("a1", TASK_AGENT, "mcp__plugin_peerlink_peerlink__reply", {})).not.toHaveProperty("deny");
+    expect(b.turn("a2", TASK_AGENT, READ, { id: "TASK000002" })).toMatchObject({ task: false, reason: expect.stringContaining("are off now") });
+    expect(b.expire().closed.map((t) => t.msgId)).toEqual(["TASK000002", "TASK000003"]);
+    expect(b.get("TASK000001")?.state).toBe("running");
+  });
+
+  it("dropStale: markers that an earlier helper of this agent left go; its own and other processes' stay", () => {
+    writeFileSync(path.join(dir, `task-${process.pid}-STALE00001.json`), "{}");
+    writeFileSync(path.join(dir, `task-${process.ppid}-OTHER00002.json`), "{}");
+    const b = board();
+    b.add(task("TASK000001"));
+    b.dropStale();
+    expect(readdirSync(dir).sort()).toEqual([`task-${process.pid}-TASK000001.json`, `task-${process.ppid}-OTHER00002.json`].sort());
+  });
+
   it("6 tasks per hour per contact", () => {
     const b = board({ perSession: 10, perComputer: 10 });
     for (let i = 1; i <= 6; i++) b.add(task(`TASK00000${i}`));

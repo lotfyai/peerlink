@@ -35,6 +35,7 @@ export interface PeerTask {
   state: "waiting" | "announced" | "running" | "done";
   agentId?: string;
   arrivedAt: number;
+  announcedAt?: number;
   startedAt?: number;
   deadline?: number;
   calls: number;
@@ -42,6 +43,8 @@ export interface PeerTask {
   wrote: boolean;
   reads: number;
 }
+
+const RESULT_TOOL = /__reply$/;
 
 export interface TurnAnswer {
   task: true;
@@ -61,8 +64,19 @@ export class TaskBoard {
   private arrivals: Array<{ code: string; at: number }> = [];
 
   constructor(
-    private readonly opts: { runDir: () => string; agentPid: () => number | null; limits?: Partial<TaskLimits>; now?: () => number },
+    private readonly opts: {
+      runDir: () => string;
+      agentPid: () => number | null;
+      limits?: Partial<TaskLimits>;
+      now?: () => number;
+      /** Are tasks (still) on for this contact? The owner can turn them off, or block the contact, while tasks wait or run. */
+      allowed?: (code: string) => boolean;
+    },
   ) {}
+
+  private allowed(code: string): boolean {
+    return this.opts.allowed ? this.opts.allowed(code) : true;
+  }
 
   private get limits(): TaskLimits {
     return { ...TASK_LIMITS, ...(this.opts.limits ?? {}) };
@@ -161,6 +175,7 @@ export class TaskBoard {
 
   private announce(t: PeerTask): void {
     t.state = "announced";
+    t.announcedAt = this.now();
     const f = this.markerFile(t);
     if (!f) return;
     try {
@@ -187,6 +202,7 @@ export class TaskBoard {
       const cand = own && ID.test(id) ? (this.tasks.get(id) ?? this.list().find((x) => id.length >= 6 && x.msgId.endsWith(id))) : undefined;
       if (!cand || cand.state !== "announced")
         return { task: false, reason: "peerlink guard: this peer-task agent has no task yet. Its first step must be read_held with the id from a \"peerlink: task from\" line." };
+      if (!this.allowed(cand.code)) return { task: false, reason: `peerlink guard: tasks from ${cand.name} are off now, so this task does not start. End, and say so in one line.` };
       t = cand;
       t.agentId = agentId;
       t.state = "running";
@@ -196,8 +212,10 @@ export class TaskBoard {
     if (t.state !== "running") return { task: false, reason: "peerlink guard: this task has ended." };
     t.calls++;
     const base: TurnAnswer = { task: true, from: t.name, level: t.level, allow: t.wrote ? [] : t.allow, exposed: t.exposed };
+    if (!this.allowed(t.code) && !RESULT_TOOL.test(tool))
+      return { ...base, deny: `peerlink guard: the user turned tasks off for ${t.name}, so this task stops here. Send one short result with reply (what is done, what is not), and end.` };
     if (this.now() > (t.deadline ?? Infinity)) return { ...base, deny: `peerlink guard: ${t.name}'s task ran longer than ${Math.round(this.limits.maxMs / 60_000)} minutes, so its tool calls are blocked. Send the result now with reply.` };
-    if (t.calls > this.limits.maxCalls && !/__reply$/.test(tool))
+    if (t.calls > this.limits.maxCalls && !RESULT_TOOL.test(tool))
       return { ...base, deny: `peerlink guard: ${t.name}'s task used its ${this.limits.maxCalls} tool calls, so more are blocked. Send the result now with reply.` };
     return base;
   }
@@ -226,15 +244,39 @@ export class TaskBoard {
     return { task: this.close(t), next: this.startWaiting() };
   }
 
-  /** A task whose subagent never came or never ended: closed by its deadline (called on a timer). */
+  /**
+   * On a timer: a task whose subagent never ended is closed by its deadline; one whose subagent never came is
+   * closed after 10 minutes (from its line); waiting tasks whose contact's tasks are off now are closed too.
+   * Then the next ones start (also when a place came free in another session of this computer).
+   */
   expire(): { closed: PeerTask[]; next: PeerTask[] } {
     const now = this.now();
     const closed: PeerTask[] = [];
     for (const t of this.list()) {
-      const late = (t.state === "running" && now > (t.deadline ?? Infinity) + 60_000) || (t.state === "announced" && now - t.arrivedAt > 10 * 60_000);
-      if (late) closed.push(this.close(t));
+      const late = (t.state === "running" && now > (t.deadline ?? Infinity) + 60_000) || (t.state === "announced" && now - (t.announcedAt ?? t.arrivedAt) > 10 * 60_000);
+      const off = (t.state === "waiting" || t.state === "announced") && !this.allowed(t.code);
+      if (late || off) closed.push(this.close(t));
     }
-    return { closed, next: closed.length ? this.startWaiting() : [] };
+    return { closed, next: this.startWaiting() };
+  }
+
+  /** Marker files of this agent process that no task of this board has (an earlier helper left them): they would hold places. */
+  dropStale(): void {
+    const pid = this.opts.agentPid();
+    if (!pid) return;
+    try {
+      for (const f of readdirSync(this.opts.runDir())) {
+        const m = /^task-(\d+)-([0-9A-Za-z]+)\.json$/.exec(f);
+        if (!m || Number(m[1]) !== pid || this.tasks.has(m[2]!)) continue;
+        try {
+          unlinkSync(path.join(this.opts.runDir(), f));
+        } catch {
+          /* gone */
+        }
+      }
+    } catch {
+      /* no run folder yet */
+    }
   }
 
   private close(t: PeerTask): PeerTask {
