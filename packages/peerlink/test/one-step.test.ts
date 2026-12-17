@@ -129,6 +129,7 @@ describe("more actions as scripts", () => {
     const q = await fast(aliApp, "level auto");
     expect(q.handled).toBe(true);
     expect(q.say).toMatch(/becomes "auto"\. auto: no questions at all[\s\S]*Change it\? \(yes or no\)$/);
+    await new Promise((r) => setTimeout(r, 5)); // a yes must come after the question, not in the same millisecond
     const y = await fast(aliApp, "yes");
     expect(y.say).toBe('Done: the general level becomes "auto".');
     const back = await fast(aliApp, "level ask");
