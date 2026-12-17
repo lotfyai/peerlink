@@ -8,7 +8,7 @@
 //   status                            this session, who can send to it, sessions shared with you, last messages
 //   invite (add, connect)             an invite link; each side then gets the other one's username
 //   accept <link>                     accept an invite link
-//   username [<name>|off]             my username: show, choose or change it, give it up
+//   username [<name>]                 my username: show it, or choose it (one time, it never changes)
 //   email [<address>|off], <8 digits>  the checked mail address of my username (typed only, email.ts)
 //   accept|deny <code>                answer a contact request
 //   block|unblock|remove <name>       stop a contact, undo it, delete a contact
@@ -49,7 +49,7 @@ export const CODEX_LIST = "To choose from a list in Codex, type: $peer";
 export const COMMAND_HELP = [
   "peerlink: type what you want in plain words (any language works). For example:",
   "  invite                      connect with a person (you get a link to send)",
-  "  username sara               choose your username (people see it when you invite them)",
+  "  username sara               choose your username, one time (people see it)",
   "  email                       check a mail address (for your username on another computer)",
   "  accept <link>               accept an invite link",
   "  reply sara: thanks          answer the last message from Sara",
@@ -565,8 +565,7 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     const c = await anyContact(rest).catch(() => null);
     return c?.blocked ? { what: `Unblock ${c.name}? Then ${c.name} can write to you again (a session opens only when you share it).`, shows: ["block", c.name], wish: { act: "unblock", who: [c.name] } } : null;
   }
-  if (first === "username" && rest) return app.usernameQuestion(rest.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""));
-  // ("mcp" asks by itself, mcp.ts.)
+  // ("username" and "mcp" ask by themselves: app.ts usernameCommand, mcp.ts.)
   if ((first === "webhook" || first === "webhooks") && webhookOpens(rest)) {
     const x = webhookName(rest);
     return webhookQuestion(app, x.name, x.rotate);

@@ -95,7 +95,7 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     not_configured: 503,
     // Usernames
     name_unavailable: 409,
-    name_early: 409,
+    name_final: 409,
     usernames_off: 501,
     // Email
     email_off: 501,

@@ -70,7 +70,7 @@ const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAUL
 import { projectDir, stableSessionName } from "./session-name.ts";
 import { windowOf } from "./window.ts";
 import { emailCommand } from "./email.ts";
-import { CHOOSE_USERNAME, NO_USERNAMES, claimUsername, day, fetchUsername, releaseUsername, saveUsername, type Username } from "./usernames.ts";
+import { CHOOSE_USERNAME, FOR_EVER, NO_USERNAMES, claimUsername, fetchUsername, neverChanges, saveUsername, usernameProblem, type Username } from "./usernames.ts";
 import { isPerson } from "./store.ts";
 import { chatApp, forgetAllMcp } from "./mcp-store.ts";
 import { checkQuestion, onAsk, sendAnswer, syncMcp } from "./mcp.ts";
@@ -1359,16 +1359,6 @@ export class PeerApp {
     if ((await this.myUsername().catch(() => undefined)) === null) throw new UserError(`First choose your username: the other person sees it. ${then}\n${CHOOSE_USERNAME}`);
   }
 
-  /** The agent chooses a first username, or corrects one: the person is asked. (A later change has its own question.) */
-  async usernameQuestion(typed: string): Promise<{ what: string; shows: string[] } | null> {
-    const name = usernameOf(typed);
-    if (!name || !this.identity.relay) return null;
-    this.assertUserTurn("username");
-    const now = await fetchUsername(this.identity).catch(() => null);
-    if (!now || now.name === undefined || now.name === name || (now.name && !now.free)) return null;
-    return { what: `Take the username ${name}? It is yours for ever, and the people you connect with see it.`, shows: ["username", name] };
-  }
-
   /** "peerlink email", "... email <address>", "... email off", and the 8 digits from the mail (email.ts). */
   async emailWords(words: string, typed: boolean): Promise<Record<string, unknown>> {
     if (!this.identity.relay) return { say: "peerlink is not set up yet. Run in a terminal: npx -y peerlink-cli setup" };
@@ -1377,41 +1367,25 @@ export class PeerApp {
     return { say: (await emailCommand(this.identity, words, (await fetchUsername(this.identity)).name, typed)).say };
   }
 
-  /** "peerlink username", "... username sara", "... username off". `sure`: the person typed the yes with it. */
+  /** "peerlink username", "... username sara". `sure`: the person typed the yes with it. */
   async usernameCommand(typed: string, sure = false): Promise<Record<string, unknown>> {
     if (!this.identity.relay) return { say: "peerlink is not set up yet. Run in a terminal: npx -y peerlink-cli setup" };
     if (typed) this.assertUserTurn("username");
     const now = await fetchUsername(this.identity);
     this.username = now.name;
     if (now.name === undefined) return { say: NO_USERNAMES };
-    const before = now.name;
-    if (!typed) {
-      if (!before) return { say: `You have no username yet. ${CHOOSE_USERNAME}` };
-      return { say: `You are ${before}. ${now.change_after > Date.now() ? `You can change your username after ${day(now.change_after)}.` : "To change your username, type: peerlink username <new name>"}` };
-    }
-    const off = /^off$/i.test(typed);
-    if (off && !before) return { say: "You have no username, so nothing was changed." };
-    if (before && before === usernameOf(typed)) return { say: `You are ${before} already.` };
-    const change = async (): Promise<Record<string, unknown>> => {
-      if (off) {
-        await releaseUsername(this.identity);
-        this.username = null;
-        return { say: `You gave up the username ${before}. Your contacts stay connected. ${CHOOSE_USERNAME}` };
-      }
+    if (now.name) return { say: !typed || now.name === usernameOf(typed) ? `You are ${now.name}. A username never changes.` : neverChanges(now.name) };
+    if (!typed) return { say: `You have no username yet. ${CHOOSE_USERNAME}` };
+    const claim = async (): Promise<Record<string, unknown>> => {
       const r = await claimUsername(this.identity, typed);
       if ("problem" in r) return { say: r.again ? `${r.problem}\nType: peerlink username ${r.like ?? "<name>"}` : r.problem };
       this.username = r.name;
-      return {
-        say: before
-          ? `You are ${r.name} now. Your contacts stay connected. They keep the name ${before} for you until you connect again with a new link.`
-          : `You are ${r.name}. This name is yours for ever, and nobody else can get it. To connect with a person, type: peerlink invite`,
-      };
+      return { say: `You are ${r.name}. This name is yours for ever. To connect with a person, type: peerlink invite` };
     };
-    const name = usernameOf(typed);
-    // A first name, a correction on its first day, a wrong form, or too early: no question.
-    if (sure || !before || now.free || (!off && (!name || now.change_after > Date.now()))) return change();
-    const what = off ? `Give up ${before}? Nobody can use ${before} again, also not a new person. Only you can take it back, on this computer.` : `Change ${before} to ${name}? Nobody can use ${before} again, also not a new person. You can change again in one year.`;
-    return { status: "needs_confirmation", confirm_id: this.question(what, [what], change), change: what, yes: `username ${typed} yes`, say: `${what}\n\nChange it? (yes or no)` };
+    // A wrong form: no question. A typing mistake in a good form would stay for ever, so the person looks at it one time.
+    if (sure || usernameProblem(typed)) return claim();
+    const what = `Take the username ${usernameOf(typed)}? ${FOR_EVER}`;
+    return { status: "needs_confirmation", confirm_id: this.question(what, [what], claim), change: what, yes: `username ${typed} yes`, say: `${what}\n\nTake it? (yes or no)` };
   }
 
   // ------------------------------------------------------------------ invites

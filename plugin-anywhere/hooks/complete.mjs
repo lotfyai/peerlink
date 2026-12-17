@@ -22,7 +22,7 @@ const COMMANDS = [
   ["task ", "give a contact's agent a task"],
   ["tasks", "tasks that you sent and got"],
   ["rename ", "name this session"],
-  ["username ", "choose or change your username"],
+  ["username ", "show your username, or choose it (one time)"],
   ["email ", "check a mail address for your username"],
   ["mcp ", "let Claude, ChatGPT or another chat app ask this session"],
   ["webhook ", "let a service wake this session (GitHub, Stripe, a script)"],

@@ -47,20 +47,15 @@ export const usageText = (plan: Plan, percent: number, metric: string): string =
     : `The relay used ${percent}% of today's Workers Free plan limit for ${metric}. Above 100%, requests fail until 00:00 UTC.`;
 const DAY_MS = 24 * 3600 * 1000;
 
-export interface OwnUsername {
-  name: string;
-  /** When the name can change again (0: now). */
-  change_after: number;
-  /** A change now is a correction: the first day of this name, and nobody saw it. The old name is then free again. */
-  free: boolean;
-}
-
 /** "unavailable" never says why: taken, retired, reserved and look-alike give the same answer. */
-export type ClaimResult = ({ ok: true } & OwnUsername) | { ok: false; why: "unavailable" | "early" | "code_limit" | "network_limit"; change_after?: number };
+export type ClaimResult = { ok: true } | { ok: false; why: "unavailable" | "final" | "code_limit" | "network_limit"; own?: string };
 
-/** A name belongs to one person for ever: "retired" is a name that its person left. Nobody else gets it, and silence changes nothing. */
-type NameRow = { name: string; code: string; state: "active" | "retired"; since: number; changed: number; seen: number };
-const NAME_COLUMNS = "name, code, state, since, changed, seen";
+/**
+ * A person chooses one name, one time, and it never changes (owner's decision, 2026-12-17). "retired": its person left peerlink.
+ * Nobody else gets it, and silence changes nothing. (The columns "changed" and "seen" are from before and stay 0.)
+ */
+type NameRow = { name: string; code: string; state: "active" | "retired"; since: number };
+const NAME_COLUMNS = "name, code, state, since";
 
 /** An address after a change, and after "remove it, I forgot the address": kept for this time. */
 const EMAIL_KEEP_MS = 7 * DAY_MS;
@@ -263,62 +258,36 @@ export class Directory extends DurableObject<Env> {
     return this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM usernames WHERE code = ?`, code).toArray();
   }
 
-  /** A typing mistake (also in a changed name): the first day of this name, and no other person saw it. */
-  private correctable(r: NameRow): boolean {
-    return Date.now() - r.since < DAY_MS && !r.seen;
-  }
-
-  private ownName(r: NameRow): OwnUsername {
-    const free = this.correctable(r);
-    return { name: r.name, free, change_after: free || !r.changed ? 0 : r.changed + limitsFromEnv(this.env).usernameChangeMs };
-  }
-
   /** The name of this code, or null. */
-  getUsername(code: string): OwnUsername | null {
-    const r = this.namesOf(code).find((x) => x.state === "active");
-    return r ? this.ownName(r) : null;
+  getUsername(code: string): string | null {
+    return this.namesOf(code).find((x) => x.state === "active")?.name ?? null;
   }
 
-  /** These people show their names to each other now (an accepted invite): from here on a name is never free again. */
-  namesShown(codes: string[]): void {
-    for (const code of codes) this.sql.exec("UPDATE usernames SET seen = 1 WHERE code = ? AND seen = 0", code);
-  }
-
-  /** Claim or change a username, in one step with no wait in it: two people can never both get a name. */
+  /** Claim the one username of this code, in one step with no wait in it: two people can never both get a name. */
   claimUsername(code: string, name: string, ipHash: string): ClaimResult {
     const l = limitsFromEnv(this.env);
-    const now = Date.now();
     const own = this.namesOf(code);
     const active = own.find((r) => r.state === "active");
-    if (active?.name === name) return { ok: true, ...this.ownName(active) };
+    if (active?.name === name) return { ok: true };
+    // One name, one time. A person who left and comes back with the same keys gets an own name back, and no other one.
+    const back = active ? undefined : own.find((r) => r.name === name);
+    if (own.length && !back) return { ok: false, why: "final", own: (active ?? own[0]!).name };
+    if (back) {
+      this.sql.exec("UPDATE usernames SET state = 'active' WHERE name = ?", name);
+      return { ok: true };
+    }
     if (!this.countToday(`name-code:${code}`, l.usernameTriesPerCodeDay)) return { ok: false, why: "code_limit" };
     if (!this.countNets("name-ip:", ipHash, l.usernameTriesPerIpDay)) return { ok: false, why: "network_limit" };
     const skel = usernameSkeleton(name);
-    const hit = this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM usernames WHERE skel = ?`, skel).toArray()[0];
-    // (The reserved list can grow: a person's own name is never taken away by it.)
-    if (hit ? hit.code !== code : reservedUsername(name)) return { ok: false, why: "unavailable" };
-    const correction = active !== undefined && this.correctable(active);
-    // A change: from one name to another, also with "off" between them. Back to an own old name with none now: no change.
-    const change = own.length > 0 && !correction && !(hit && !active);
-    const changed = Math.max(0, ...own.map((r) => r.changed));
-    if (change && changed && changed + l.usernameChangeMs > now) return { ok: false, why: "early", change_after: changed + l.usernameChangeMs };
+    if (reservedUsername(name) || this.sql.exec("SELECT 1 FROM usernames WHERE skel = ?", skel).toArray().length) return { ok: false, why: "unavailable" };
     if (!this.countNets("name-new:", ipHash, l.newUsernamesPerIpDay)) return { ok: false, why: "network_limit" };
-    if (hit) this.sql.exec("DELETE FROM usernames WHERE skel = ?", skel);
-    if (active && active.name !== hit?.name) this.leave(active);
-    const row: NameRow = { name, code, state: "active", since: hit?.since ?? now, changed: change ? now : changed, seen: hit?.seen ?? 0 };
-    this.sql.exec("INSERT INTO usernames (name, skel, rule, code, state, since, changed, seen) VALUES (?, ?, ?, ?, 'active', ?, ?, ?)", name, skel, SKELETON_RULE, code, row.since, row.changed, row.seen);
-    return { ok: true, ...this.ownName(row) };
+    this.sql.exec("INSERT INTO usernames (name, skel, rule, code, state, since) VALUES (?, ?, ?, ?, 'active', ?)", name, skel, SKELETON_RULE, code, Date.now());
+    return { ok: true };
   }
 
-  /** The owner gives the name up, or leaves peerlink. */
+  /** The owner leaves peerlink: the name is retired for ever. */
   releaseUsername(code: string): void {
-    for (const r of this.namesOf(code)) if (r.state === "active") this.leave(r);
-  }
-
-  /** Retired for ever; only a correction makes the old name free. */
-  private leave(r: NameRow): void {
-    if (this.correctable(r)) this.sql.exec("DELETE FROM usernames WHERE name = ?", r.name);
-    else this.sql.exec("UPDATE usernames SET state = 'retired' WHERE name = ?", r.name);
+    this.sql.exec("UPDATE usernames SET state = 'retired' WHERE code = ? AND state = 'active'", code);
   }
 
   // ---------------------------------------------------------------- email (hashes only, see email.ts)

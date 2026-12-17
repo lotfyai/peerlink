@@ -115,7 +115,7 @@ export interface DeliverOpts {
 /** What the person who accepts a link gets about its owner. `username`: null for none; absent on a relay with no usernames. */
 type InviteOwner = Keys & { payload: string; username?: string | null };
 
-type UsernameAnswer = { username: string | null; change_after?: number; free?: boolean };
+type UsernameAnswer = { username: string | null };
 
 const MAX_INVITE_HOURS = 24 * 7;
 /** Files that one request can refuse: the most that one person sends in a day. */
@@ -146,7 +146,6 @@ export const HTTP_OPS = new Set([
   "get_status",
   "set_shares",
   "username_claim",
-  "username_release",
   "username_get",
   "email_start",
   "email_code",
@@ -793,10 +792,6 @@ export class MailboxBase extends DurableObject<Env> {
         return this.cancelInvite(str(args.hash, "hash", 64));
       case "username_get":
         this.needUsernames();
-        return this.syncUsername();
-      case "username_release":
-        this.needUsernames();
-        await this.env.DIRECTORY.getByName("global").releaseUsername(this.requireKeys().code);
         return this.syncUsername();
       case "email_get":
         return this.emailMeta(await this.desk.state(this.requireKeys().code));
@@ -1565,10 +1560,10 @@ export class MailboxBase extends DurableObject<Env> {
 
   /** The Directory's answer into this mailbox's copy (also after a claim whose second half failed). */
   private async syncUsername(): Promise<UsernameAnswer> {
-    const r = await this.env.DIRECTORY.getByName("global").getUsername(this.requireKeys().code);
-    if (!r) this.sql.exec("DELETE FROM meta WHERE k = 'username'");
-    else if (this.getMeta("username") !== r.name) this.setMeta("username", r.name);
-    return r ? { username: r.name, change_after: r.change_after, free: r.free } : { username: null };
+    const username = await this.env.DIRECTORY.getByName("global").getUsername(this.requireKeys().code);
+    if (!username) this.sql.exec("DELETE FROM meta WHERE k = 'username'");
+    else if (this.getMeta("username") !== username) this.setMeta("username", username);
+    return { username };
   }
 
   private async claimUsername(args: Record<string, unknown>, net: string): Promise<UsernameAnswer> {
@@ -1578,7 +1573,7 @@ export class MailboxBase extends DurableObject<Env> {
     const r = await this.env.DIRECTORY.getByName("global").claimUsername(this.requireKeys().code, name, net);
     if (!r.ok) {
       if (r.why === "unavailable") throw new RelayError(409, "name_unavailable", `@${name} is not available`);
-      if (r.why === "early") throw new RelayError(409, "name_early", String(r.change_after));
+      if (r.why === "final") throw new RelayError(409, "name_final", `your username is ${r.own}, and a username never changes`);
       throw new RelayError(429, "rate_limited", r.why === "code_limit" ? `you tried ${this.limits.usernameTriesPerCodeDay} names today, the most for one day` : "too many usernames came from this network today");
     }
     return this.syncUsername();
@@ -1664,8 +1659,6 @@ export class MailboxBase extends DurableObject<Env> {
     if (!this.hasRoomFor(inv.code)) throw new RelayError(429, "rate_limited", `you have ${this.limits.maxContacts} contacts, the most for one person. Remove one, then accept the link again`);
     // Each side gets the other one's username from the relay's own list, never from what a client says.
     const username = this.usernamesOn() ? this.myUsername() : undefined;
-    // Before the names go out: from now on somebody saw them.
-    if (this.usernamesOn()) await this.env.DIRECTORY.getByName("global").namesShown([me.code, inv.code]);
     const owner = (await this.env.MAILBOX.getByName(inv.code).acceptInvite(hash, me, relay, payload, username)) as InviteOwner;
     // Messages from the inviter must not land in "requests".
     this.setContact(owner.code, "allowed");

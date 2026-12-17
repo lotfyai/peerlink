@@ -8,7 +8,7 @@ import { updateState } from "./store.ts";
 /** My username: a name, null (none yet), or undefined (this server has no usernames: contacts see the old name). */
 export type Username = string | null | undefined;
 
-type Answer = { username?: unknown; change_after?: unknown; free?: unknown };
+type Answer = { username?: unknown };
 
 /** The server is older than usernames, or its operator turned them off. */
 const noUsernames = (e: unknown): boolean => e instanceof RelayCallError && (e.code === "usernames_off" || (e.code === "bad_request" && /username_\w+ is not available|does not know this request/.test(e.message)));
@@ -23,16 +23,16 @@ export async function saveUsername(name: Username): Promise<void> {
 const nameIn = (r: unknown): string | null => usernameOf((r as Answer | null)?.username);
 
 /** Ask the server for my username, and save the answer. */
-export async function fetchUsername(id: Identity): Promise<{ name: Username; change_after: number; /** A change now is a correction (see the server). */ free: boolean }> {
+export async function fetchUsername(id: Identity): Promise<{ name: Username }> {
   try {
     const r = await new RelayHttp(id.relay!, id).op("username_get", {});
     const name = nameIn(r);
     await saveUsername(name);
-    return { name, change_after: Number((r as Answer).change_after) || 0, free: (r as Answer).free === true };
+    return { name };
   } catch (e) {
     if (!noUsernames(e)) throw e;
     await saveUsername(undefined);
-    return { name: undefined, change_after: 0, free: false };
+    return { name: undefined };
   }
 }
 
@@ -40,7 +40,9 @@ export const NO_USERNAMES = "This peerlink server has no usernames. To connect w
 /** The one step before an invite or an accept. */
 export const CHOOSE_USERNAME = "To choose it, type: peerlink username <name>";
 
-export const day = (t: number): string => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+/** A username is chosen one time (owner's decision, 2026-12-17). */
+export const FOR_EVER = "You can never change it, and nobody else can get it.";
+export const neverChanges = (name: string): string => `You are ${name}. A username never changes, so nothing was changed.`;
 
 /** What is wrong with a typed username, and the nearest correct form ("like"). null: the form is correct. */
 export function usernameProblem(typed: string): { problem: string; like: string | null } | null {
@@ -55,7 +57,7 @@ export function usernameProblem(typed: string): { problem: string; like: string 
   return { problem: "A username has letters a-z, numbers and single hyphens.", like };
 }
 
-/** Claim or change my username: the name, or a sentence that says why not and what to type. */
+/** Claim my one username: the name, or a sentence that says why not and what to type. */
 export async function claimUsername(id: Identity, typed: string): Promise<{ name: string } | { problem: string; again: boolean; like?: string | null }> {
   // A wrong form never goes to the server, and it is never repaired in silence.
   const wrong = usernameProblem(typed);
@@ -73,14 +75,8 @@ export async function claimUsername(id: Identity, typed: string): Promise<{ name
     }
     const r = e as RelayCallError;
     if (r.code === "name_unavailable") return { problem: `${name} is not available. Choose another name.`, again: true };
-    if (r.code === "name_early") return { problem: `You can change your username again on ${day(Number(r.message))}. Nothing was changed.`, again: false };
+    if (r.code === "name_final") return { problem: `A username never changes: ${r.message.replace(/, and a username never changes$/, "")}. Nothing was changed.`, again: false };
     if (r.code === "rate_limited") return { problem: `${/you tried/.test(r.message) ? "You tried too many names today" : "Too many usernames came from this network today"}. Nothing was changed. Try again tomorrow.`, again: false };
     return { problem: `Nothing was changed: ${r.message}`, again: false };
   }
-}
-
-/** Leave my username: nobody else gets it, and only these keys can take it back. Contacts stay connected. */
-export async function releaseUsername(id: Identity): Promise<void> {
-  await new RelayHttp(id.relay!, id).op("username_release", {});
-  await saveUsername(null);
 }

@@ -137,7 +137,7 @@ Each session is private until its owner shares it:
 | `peerlink share with ali` | Ali can send to this session. No link, no keys. |
 | `peerlink unshare ali` | Ali loses access at once. |
 | `peerlink rename payments` | Give this session a new name. `peerlink rename` alone shows its name now (at first: the name of the project folder). |
-| `peerlink username sara` | Choose or change your username. `peerlink username` alone shows it; `peerlink username off` gives it up. |
+| `peerlink username sara` | Choose your username, one time: it never changes. `peerlink username` alone shows it. |
 | `peerlink email` | Check one mail address for your username (optional). In a terminal it asks for the address and then for the code from the mail; in a session type `peerlink email <address>`, then `peerlink <the 8 digits>`. `peerlink email off` removes it. |
 | `peerlink block sara`, `peerlink unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
 | `peerlink remove sara` | Delete a contact. |
@@ -152,7 +152,7 @@ When a contact has new keys (a new computer, or new keys made by hand), nothing 
 
 A contact always has its own username as its name, so nobody types or changes the name of a contact, and two contacts never have one name.
 
-**A username belongs to one person for ever.** You can correct it on the first day, while nobody else has seen it. Later you can change it once a year (`peerlink username <new name>`; peerlink asks first). Nobody else ever gets a name that you left, also not after an uninstall. Your contacts stay connected, because a contact is a code and keys, not a name. They see a new username when you connect again with a new link. An uninstall deletes your keys, and only your keys can take the name back: make a backup first (`peerlink backup`).
+**A username belongs to one person for ever.** You choose it one time, and it never changes, so your contacts always know who writes. peerlink shows it to you once more before it takes it, because a typing mistake stays too. Nobody else ever gets your name, also not after an uninstall. An uninstall deletes your keys, and only your keys can take the name back: make a backup first (`peerlink backup`).
 
 **The checked mail address is optional.** It is for using your username on another computer, which comes in a later version; today it opens nothing. The server does not keep the address: it uses it one time to send the code, and keeps a keyed hash to recognise it again. Your agent never sees the address or the code: peerlink takes these lines out of the conversation. (In a terminal, `peerlink email` without the address also keeps it out of the shell's history.) A server that sends no mail says so, and everything else works.
 

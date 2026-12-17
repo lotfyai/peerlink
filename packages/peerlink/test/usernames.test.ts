@@ -37,6 +37,13 @@ const cmd = async (p: Peer, args: string) => {
   const r = await p.call("command", { args });
   return { ...r, say: String(r.data?.say ?? r.text) };
 };
+/** Choose a username as a person does: the question, then their own yes. (A wrong form gets no question.) */
+const take = async (p: Peer, name: string) => {
+  const asked = await cmd(p, `username ${name}`);
+  if (!asked.say.endsWith("Take it? (yes or no)")) return asked;
+  await p.userSays();
+  return cmd(p, "yes");
+};
 const linkIn = (say: string) => /https:\/\/\S+/.exec(say)![0];
 const names = async (h: string) => (JSON.parse(await fs.readFile(path.join(h, "contacts.json"), "utf8")) as { contacts: Array<{ name: string }> }).contacts.map((c) => c.name).sort();
 async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 8000): Promise<T> {
@@ -58,7 +65,7 @@ function cli(args: string[], env: Record<string, string>, opts: { tty?: boolean;
     let seen = 0;
     const on = (d: Buffer) => {
       out += d.toString();
-      const n = out.split(opts.ask ?? "Username:").length - 1;
+      const n = out.split(opts.ask ?? /Username:|for ever\? \(yes or no\)/).length - 1;
       if (n > seen && answers.length) {
         seen = n;
         c.stdin.write(`${answers.shift()!}\n`);
@@ -111,12 +118,19 @@ describe("an invite with usernames", () => {
       ["me@example.com", "That is an email address. A username is a short word, for example: sara\nType: peerlink username <name>"],
       ["lot\u200bfy", "A username has only the letters a-z, numbers and single hyphens.\nType: peerlink username lot-fy"],
     ] as const) expect((await cmd(lotfy, `username ${typed}`)).say, typed).toBe(want);
-    expect((await cmd(lotfy, "username @Lotfy")).say).toBe("You are lotfy. This name is yours for ever, and nobody else can get it. To connect with a person, type: peerlink invite");
+    // A typing mistake would stay for ever: one question, and no takes nothing.
+    const question = "Take the username lotfy? You can never change it, and nobody else can get it.\n\nTake it? (yes or no)";
+    expect((await cmd(lotfy, "username @Lotfy")).say).toBe(question);
+    expect((await cmd(lotfy, "no")).say).toMatch(/^OK\./);
+    expect((await cmd(lotfy, "username")).say).toBe(`You have no username yet. ${step}`);
+    expect((await cmd(lotfy, "username @Lotfy")).say).toBe(question);
+    await lotfy.userSays();
+    expect((await cmd(lotfy, "yes")).say).toBe("You are lotfy. This name is yours for ever. To connect with a person, type: peerlink invite");
     const inv = await cmd(lotfy, "invite");
     expect(inv.say).toMatch(/^Send this line to the person \(.*it works once, for 24 hours\):\npeerlink accept https:\S+\nNew to peerlink\? First run: npx -y peerlink-cli setup\nThe person sees your username: lotfy\. An accepted invite makes a contact\. The contact sees none of your sessions until you share one\.$/);
     const line = `accept ${linkIn(inv.say)}`;
     expect((await cmd(sara, line)).say).toBe(`First choose your username: the other person sees it. The link still works: accept it again after that.\n${step}`);
-    await cmd(sara, "username sara");
+    await take(sara, "sara");
     // Each side gets the other one's username, never the computer's login name. Nothing is shared.
     expect((await cmd(sara, line)).say).toBe('Connected with lotfy. No session is shared yet.\nTo let lotfy send to this session ("web"), type: peerlink share with lotfy\nTo ask for one of lotfy\'s sessions, type: peerlink ask lotfy for access');
     expect(await nextBarNotice(lotfyHome)).toBe("sara accepted your invite");
@@ -146,14 +160,14 @@ describe("an invite with usernames", () => {
 
   it("the same name or one that looks the same: not available, and it does not say why", async () => {
     const other = await session(await person("Other"), "x");
-    for (const n of ["sara", "s-ara", "codex", "playmaker1", "pl-abcd-efgh", "again"]) expect((await cmd(other, `username ${n}`)).say).toBe(`${n} is not available. Choose another name.\nType: peerlink username <name>`);
+    for (const n of ["sara", "s-ara", "codex", "playmaker1", "pl-abcd-efgh", "again"]) expect((await take(other, n)).say).toBe(`${n} is not available. Choose another name.\nType: peerlink username <name>`);
     expect((await cmd(other, "username")).say).toContain("You have no username yet.");
   }, 30_000);
 
   it("another contact has that name here already: the new one is sara-2, and peerlink says so", async () => {
     const h = await person("Mona");
     const mona = await session(h, "m");
-    await cmd(mona, "username mona");
+    await take(mona, "mona");
     // A contact with a name from before usernames.
     const file = path.join(h, "contacts.json");
     await fs.writeFile(file, JSON.stringify({ v: 1, contacts: [{ name: "Lotfy", code: "pl-0000-0000", relay: relay.url, sign_pk: "", box_pk: "", added_at: 1, verified: "invite" }] }));
@@ -164,33 +178,24 @@ describe("an invite with usernames", () => {
     expect(await nextBarNotice(lotfyHome)).toBe("mona accepted your invite");
   }, 30_000);
 
-  it("a new username: contacts stay connected with the saved name; a new link brings the new one, and what was shared stays", async () => {
-    // Lotfy saw the name: the change asks first, and no changes nothing.
-    const asked = await cmd(sara, "username sara-ali");
-    expect(asked.say).toBe("Change sara to sara-ali? Nobody can use sara again, also not a new person. You can change again in one year.\n\nChange it? (yes or no)");
-    expect((await cmd(sara, "no")).say).toMatch(/^OK\./);
-    expect((await cmd(sara, "username")).say).toMatch(/^You are sara\./);
-    await cmd(sara, "username sara-ali");
-    await sara.userSays();
-    expect((await cmd(sara, "yes")).say).toBe("You are sara-ali now. Your contacts stay connected. They keep the name sara for you until you connect again with a new link.");
+  it("a username never changes: no other name, no way to give it up, and no question that could open one", async () => {
+    for (const a of ["username sara-ali", "username sara-ali yes", "username off", "username off yes"]) expect((await cmd(sara, a)).say, a).toBe("You are sara. A username never changes, so nothing was changed.");
+    for (const a of ["username", "username Sara"]) expect((await cmd(sara, a)).say, a).toBe("You are sara. A username never changes.");
+    // The contacts stay connected, with the same name.
     await lotfy.send("sara", "still there?");
     await sara.waitEvent((e) => e.content === "still there?");
     const r = await cmd(lotfy, `accept ${linkIn((await cmd(sara, "invite")).say)}`);
-    expect(r.say).toMatch(/^Connected with sara-ali\. The sessions that were shared before stay shared\./);
-    expect((await names(lotfyHome)).filter((n) => n.startsWith("sara"))).toEqual(["sara-ali"]);
+    expect(r.say).toMatch(/^Connected with sara\. The sessions that were shared before stay shared\./);
+    expect((await names(lotfyHome)).filter((n) => n.startsWith("sara"))).toEqual(["sara"]);
   }, 30_000);
 
-  it("a turn that another person started cannot choose, change or give up the username", async () => {
+  it("a turn that another person started cannot choose the username", async () => {
+    const fresh = await session(await person("Fresh Login"), "f");
     await sara.peerTurn("lotfy");
-    for (const a of ["username hacked", "username off"]) expect((await sara.callInTurn(a)).isError, a).toBe(true);
+    for (const a of ["username hacked", "username hacked yes"]) expect((await sara.callInTurn(a)).isError, a).toBe(true);
     await sara.signal({ event: "Stop" });
-    expect((await cmd(sara, "username")).say).toMatch(/^You are sara-ali\./);
-    expect((await cmd(sara, "username off")).say).toBe("Give up sara-ali? Nobody can use sara-ali again, also not a new person. Only you can take it back, on this computer.\n\nChange it? (yes or no)");
-    await sara.userSays();
-    expect((await cmd(sara, "yes")).say).toBe("You gave up the username sara-ali. Your contacts stay connected. To choose it, type: peerlink username <name>");
-    expect((await cmd(sara, "invite")).say).toMatch(/^First choose your username/);
-    // Its person takes it back at any time.
-    expect((await cmd(sara, "username sara-ali")).say).toMatch(/^You are sara-ali\./);
+    // The agent alone cannot take one either: it gets the question, and its own "yes" counts for nothing.
+    expect((await cmd(fresh, "username")).say).toMatch(/^You have no username yet\./);
   }, 30_000);
 });
 
@@ -203,8 +208,8 @@ describe("the server answers about a session only to the people it is shared wit
   it("share: the live state; unshare, block or remove, also from a terminal: hidden at once", async () => {
     const [ah, bh] = [await person("Ann"), await person("Ben")];
     const [a, b] = [await session(ah, "one"), await session(bh, "two")];
-    await cmd(a, "username annika");
-    await cmd(b, "username benno");
+    await take(a, "annika");
+    await take(b, "benno");
     await cmd(b, `accept ${linkIn((await cmd(a, "invite")).say)}`);
     await nextBarNotice(ah);
     await shareBoth(a, "benno", b, "annika");
@@ -234,8 +239,8 @@ describe("the server answers about a session only to the people it is shared wit
     const first = await session(ah, "shop", w1.pid);
     const second = await session(ah, "shop", w2.pid);
     const b = await session(bh, "two");
-    await cmd(first, "username cleo-c");
-    await cmd(b, "username dora-d");
+    await take(first, "cleo-c");
+    await take(b, "dora-d");
     await cmd(b, `accept ${linkIn((await cmd(first, "invite")).say)}`);
     await nextBarNotice(ah);
     await until(() => cmd(second, "share with dora-d"), (r) => /can now send to this session \("shop-2"\)/.test(r.say));
@@ -303,7 +308,7 @@ describe("the terminal", () => {
 
   it("setup in a terminal asks one question until a name is free, and never again; the last screen shows the name", async () => {
     const env = await envFor("ask");
-    const r = await cli(["setup"], env, { tty: true, answers: ["codex", "Zeina K", "zeina"] });
+    const r = await cli(["setup"], env, { tty: true, answers: ["codex", "yes", "Zeina K", "zeinna", "no", "zeina", "yes"] });
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("Choose your username. People see it when you invite them.");
     expect(r.out).toContain("codex is not available. Choose another name.");
@@ -317,7 +322,6 @@ describe("the terminal", () => {
     const keys = await cli(["setup"], env, { tty: true, answers: [] });
     expect(keys.out).not.toContain("Choose your username");
     expect(keys.out).toContain("You are zeina.");
-    // The session where peerlink is not loaded: a change is one line more, because a "yes" would come too late there.
     // The terminal's own commands.
     expect((await cli(["username"], env)).out).toMatch(/^You are zeina\./);
     expect((await cli(["whoami"], env)).out).toMatch(/username: +zeina\n/);
@@ -342,7 +346,10 @@ describe("the terminal", () => {
     const ok = await cli(["setup", "--username", "karim-s"], env);
     expect(ok.code, ok.out).toBe(0);
     expect(ok.out).not.toContain("no username");
-    expect((await cli(["username"], env)).out).toMatch(/^You are karim-s\./);
+    expect((await cli(["username"], env)).out).toMatch(/^You are karim-s\. A username never changes\./);
+    // A second --username changes nothing, and says it.
+    const other = await cli(["setup", "--username", "karim-t"], env);
+    expect([other.code, /You are karim-s\. A username never changes, so nothing was changed\./.test(other.out)], other.out).toEqual([0, true]);
     // An agent's shell cannot change it.
     const agent = await cli(["username", "other-name"], env);
     expect(agent.code).toBe(2);

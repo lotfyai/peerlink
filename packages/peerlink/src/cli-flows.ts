@@ -15,8 +15,8 @@ import { runCommand } from "./command.ts";
 import { loadIdentity, loginName } from "./identity.ts";
 import { loadState } from "./store.ts";
 import { emailCode, emailNow, emailReport, emailStart } from "./email.ts";
-import { claimUsername, fetchUsername, usernameProblem, type Username } from "./usernames.ts";
-import { usernameLike } from "@peerlink/protocol";
+import { FOR_EVER, claimUsername, fetchUsername, neverChanges, usernameProblem, type Username } from "./usernames.ts";
+import { usernameLike, usernameOf } from "@peerlink/protocol";
 
 const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "opencode", "gemini"];
 
@@ -254,7 +254,7 @@ async function chooseUsername(wanted: string | undefined, tty: boolean): Promise
   if (!now) return { lines: wanted === undefined ? [] : ["The peerlink server did not answer, so the username was not chosen. Type: peerlink username <name>"] };
   if (now.name === undefined) return { lines: [] };
   if (wanted !== undefined && now.name !== wanted.toLowerCase().replace(/^@/, "")) {
-    if (now.name && !now.free) return { name: now.name, lines: [`You are ${now.name}, so --username changed nothing. To change your username, run: peerlink username ${wanted}`] };
+    if (now.name) return { name: now.name, lines: [`${neverChanges(now.name)} (--username ${wanted})`] };
     const r = await claimUsername(id, wanted);
     if ("name" in r) return { name: r.name, lines: [] };
     process.exitCode = 1;
@@ -263,11 +263,17 @@ async function chooseUsername(wanted: string | undefined, tty: boolean): Promise
   if (now.name) return { name: now.name, lines: [] };
   if (!tty) return later;
   line("Choose your username. People see it when you invite them.");
-  line("It is yours for ever, and nobody else can get it.");
+  line(`Choose it one time. ${FOR_EVER}`);
   let suggestion = usernameLike(loginName()) ?? "";
   for (let i = 0; i < 5; i++) {
     const typed = await askLine("Username:", suggestion);
     if (!typed) return later;
+    // A typing mistake would stay for ever: the person looks at the name one time.
+    const name = usernameOf(typed);
+    if (name && !/^(?:y|yes)$/i.test((await askLine(`Take "${name}" for ever? (yes or no)`, "yes")) ?? "no")) {
+      suggestion = "";
+      continue;
+    }
     const r = await claimUsername(id, typed);
     if ("name" in r) {
       line();

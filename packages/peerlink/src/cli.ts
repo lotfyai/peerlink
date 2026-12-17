@@ -47,7 +47,7 @@ OpenCode and Gemini CLI, for now:
   peerlink opencode | gemini   start that agent with peerlink
 
 In the terminal:
-  peerlink username <name>     choose your username (people see it when you invite them)
+  peerlink username <name>     choose your username, one time (people see it when you invite them)
   peerlink email               check a mail address (for your username on another computer)
   peerlink invite              make an invite link
   peerlink accept <link>       accept an invite link (then share a session with that person, in the session)

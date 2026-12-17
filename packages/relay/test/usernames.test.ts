@@ -8,7 +8,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { ORIGIN, call, connect, newClient, newInstance, postJson, randomIp, register, sig, signedPost, type Client, type Frame } from "./helpers.ts";
 
 let tick = 0;
-async function op(c: Client, name: string, args: Record<string, unknown> = {}, ip = randomIp()): Promise<{ status: number; error?: string; message?: string; data?: { username: string | null; change_after?: number } }> {
+async function op(c: Client, name: string, args: Record<string, unknown> = {}, ip = randomIp()): Promise<{ status: number; error?: string; message?: string; data?: { username: string | null } }> {
   const body = { op: name, args, net: "client-made" };
   const ts = Date.now() + (tick = (tick + 1) % 1000);
   const msg = requestMessage("POST", ORIGIN, "/op", ts, toHex(sha256(utf8(JSON.stringify(body)))));
@@ -24,14 +24,7 @@ async function person(): Promise<Client> {
 const directory = () => env.DIRECTORY.getByName("global");
 /** Make everything about this code's names older. */
 const older = (c: Client, ms: number) =>
-  runInDurableObject(directory(), (_d, state) => void state.storage.sql.exec("UPDATE usernames SET since = since - ?, changed = CASE WHEN changed = 0 THEN 0 ELSE changed - ? END WHERE code = ?", ms, ms, c.code));
-/** Two people connect by a link: they see each other's names. */
-async function meet(a: Client, b: Client): Promise<void> {
-  const ac = await connect(a, "main");
-  const token = ((await ac.req("create_invite", { payload: "sealed", expires_in_hours: 24 })).data as { token: string }).token;
-  expect((await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "sealed" })).status).toBe(200);
-  ac.close();
-}
+  runInDurableObject(directory(), (_d, state) => void state.storage.sql.exec("UPDATE usernames SET since = since - ? WHERE code = ?", ms, c.code));
 const DAY = 24 * 3600 * 1000;
 const system = (f: Frame, c: Client): SystemPlain => JSON.parse(fromUtf8(openSealBox(fromB64((f.env as { ciphertext: string }).ciphertext), c.boxPk, c.boxSk))) as SystemPlain;
 
@@ -66,7 +59,7 @@ describe("claiming a username", () => {
   it("one person gets a name; the same name, a look-alike and a reserved name get one same answer", async () => {
     const [a, b] = [await person(), await person()];
     expect((await op(a, "username_get")).data).toEqual({ username: null });
-    expect((await claim(a, "Mona-K")).data).toEqual({ username: "mona-k", change_after: 0, free: true });
+    expect((await claim(a, "Mona-K")).data).toEqual({ username: "mona-k" });
     expect((await claim(a, "mona-k")).data).toMatchObject({ username: "mona-k" }); // the first answer was lost
     const answers = await Promise.all(["mona-k", "m0na-k", "codex"].map((n) => claim(b, n)));
     for (const r of answers) expect([r.status, r.error, r.message!.replace(/@\S+/, "@x")]).toEqual([409, "name_unavailable", "@x is not available"]);
@@ -80,65 +73,33 @@ describe("claiming a username", () => {
     expect(r.filter((x) => x.status === 200)).toHaveLength(1);
   });
 
-  it("a correction on the first day, before anybody saw the name: the wrong name is free at once, and it does not count as a change", async () => {
+  it("one time: no other name, not in the first minute, not after years, not after leaving; the same keys get only their own name back", async () => {
     const [a, b] = [await person(), await person()];
     await claim(a, "sarra-one");
-    expect((await claim(a, "sara-one")).data).toEqual({ username: "sara-one", change_after: 0, free: true });
-    expect((await claim(b, "sarra-one")).status).toBe(200);
-    // Given up at once (a test, a wrong name): the same.
-    await op(b, "username_release");
-    expect((await claim(a, "sarra-one")).status).toBe(200);
-  });
-
-  it("somebody saw the name on the first day: it is retired, and the change counts", async () => {
-    const [a, b, c] = [await person(), await person(), await person()];
-    await claim(a, "seen-one");
-    await claim(b, "seen-two");
-    await meet(a, b);
-    expect((await op(a, "username_get")).data).toEqual({ username: "seen-one", change_after: 0, free: false });
-    const next = (await claim(a, "seen-three")).data!;
-    expect(next.username).toBe("seen-three");
-    // (A typing mistake in the new name can be corrected for a day too; then the year counts.)
-    expect(next).toMatchObject({ change_after: 0, free: true });
-    await older(a, 2 * DAY);
-    expect((await op(a, "username_get")).data!.change_after! - Date.now()).toBeGreaterThan(362 * DAY);
-    expect((await claim(a, "seen-four")).error).toBe("name_early");
-    expect((await claim(c, "seen-one")).error).toBe("name_unavailable");
-    await op(b, "username_release");
-    expect((await claim(c, "seen-two")).error).toBe("name_unavailable");
-  });
-
-  it("one change in 365 days; the old name is nobody else's for ever, and its person can take it back as the next change", async () => {
-    const [a, b] = [await person(), await person()];
-    await claim(a, "year-one");
-    await older(a, 400 * DAY);
-    expect((await claim(a, "year-two")).status).toBe(200);
-    await older(a, DAY + 1000);
-    for (const n of ["year-three", "year-one"]) {
-      const early = await claim(a, n);
-      expect([early.status, early.error]).toEqual([409, "name_early"]);
-      expect(Number(early.message) - Date.now()).toBeGreaterThan(363 * DAY);
-    }
+    const again = async (name: string) => {
+      const r = await claim(a, name);
+      expect([r.status, r.error, r.message], name).toEqual([409, "name_final", "your username is sarra-one, and a username never changes"]);
+    };
+    for (const n of ["sara-one", "sarra-on3", "codex"]) await again(n);
     await older(a, 10 * 365 * DAY);
-    for (const n of ["year-one", "y-ear-one"]) expect((await claim(b, n)).error).toBe("name_unavailable");
-    expect((await claim(a, "year-one")).data).toMatchObject({ username: "year-one" });
-    expect((await claim(b, "year-two")).error).toBe("name_unavailable");
-  });
-
-  it("given up, or peerlink removed: for ever; the same keys get the name back at any time; silence changes nothing", async () => {
-    const [a, b] = [await person(), await person()];
-    await claim(a, "leaver");
-    await older(a, 3 * 365 * DAY);
-    expect((await op(a, "username_get")).data).toMatchObject({ username: "leaver" });
-    expect((await op(a, "username_release")).data).toEqual({ username: null });
-    expect((await claim(b, "leaver")).error).toBe("name_unavailable");
-    expect((await claim(a, "leaver")).status).toBe(200);
+    await again("sara-one");
+    expect((await op(a, "username_get")).data).toEqual({ username: "sarra-one" });
+    // There is no way to give it up (an older client asks for it), so nobody gets a second name by that.
+    expect((await op(a, "username_release")).status).toBe(400);
     expect((await op(a, "unregister")).status).toBe(200);
-    await older(a, 10 * 365 * DAY);
-    expect((await claim(b, "leaver")).error).toBe("name_unavailable");
-    // A reinstall over the same keys.
+    for (const n of ["sarra-one", "sarra-0ne"]) expect((await claim(b, n)).error).toBe("name_unavailable");
     await register(a);
-    expect((await claim(a, "leaver")).status).toBe(200);
+    expect((await op(a, "username_get")).data).toEqual({ username: null });
+    await again("sara-one");
+    expect((await claim(a, "sarra-one")).data).toEqual({ username: "sarra-one" });
+    // A try that cannot work takes nothing away from anybody.
+    expect((await claim(b, "sara-one")).status).toBe(200);
+  });
+
+  it("two names at the same moment for one person: one of them stays", async () => {
+    const a = await person();
+    const r = await Promise.all(["twin-left", "twin-right"].map((n) => claim(a, n)));
+    expect(r.map((x) => x.status).sort()).toEqual([200, 409]);
   });
 
   it("a longer reserved list never takes a name away", async () => {
@@ -146,8 +107,8 @@ describe("claiming a username", () => {
     await claim(a, "before-list");
     await runInDurableObject(directory(), (_d, state) => void state.storage.sql.exec("UPDATE usernames SET name = 'billing', skel = ? WHERE code = ?", usernameSkeleton("billing"), a.code));
     expect((await op(a, "username_get")).data).toMatchObject({ username: "billing" });
-    await op(a, "username_release");
-    await runInDurableObject(directory(), (_d, state) => void state.storage.sql.exec("INSERT OR IGNORE INTO usernames (name, skel, rule, code, state, since) VALUES ('billing', ?, 1, ?, 'retired', 1)", usernameSkeleton("billing"), a.code));
+    expect((await op(a, "unregister")).status).toBe(200);
+    await register(a);
     expect((await claim(a, "billing")).status).toBe(200);
   });
 

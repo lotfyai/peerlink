@@ -80,8 +80,6 @@ export interface Limits {
   usernameTriesPerCodeDay: number;
   usernameTriesPerIpDay: number;
   newUsernamesPerIpDay: number;
-  /** One change of the username in this time. (A correction on the first day, before anybody saw the name, does not count.) */
-  usernameChangeMs: number;
   /**
    * Mails of the verified email. `mailsPerDay`: the whole relay, in two halves (new addresses; logins), so that an attack
    * on one half leaves the other open. 0: this relay sends no mail. Then per code and per network (IP), and the
@@ -147,7 +145,6 @@ export const DEFAULT_LIMITS: Limits = {
   usernameTriesPerCodeDay: 10,
   usernameTriesPerIpDay: 60,
   newUsernamesPerIpDay: 20,
-  usernameChangeMs: 365 * 24 * 3600 * 1000,
   mailsPerDay: 400,
   mailsPerCodeDay: 5,
   mailsPerIpDay: 10,
