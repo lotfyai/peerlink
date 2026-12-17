@@ -1,0 +1,103 @@
+name: windows-support
+# One job for each step, and only the one that the commit message names: [sessions], [setup], [agents], [codex] or [agy].
+on:
+  push:
+    branches: [windows-support]
+permissions:
+  contents: read
+concurrency:
+  group: windows-support
+  cancel-in-progress: true
+jobs:
+  sessions:
+    if: contains(github.event.head_commit.message, '[sessions]')
+    runs-on: windows-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: corepack enable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: pnpm }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: npm i -g @anthropic-ai/claude-code @openai/codex
+      - run: mkdir C:\probe; cd C:\probe; npm init -y | Out-Null; npm i @lydell/node-pty | Out-Null
+      - run: pnpm --filter peerlink-cli build
+      - name: the guard's tests (some run only on Windows)
+        timeout-minutes: 4
+        run: pnpm --filter peerlink-cli exec vitest run test/guard.test.ts test/guard-windows.test.ts test/guard-attacks.test.ts test/guard-review.test.ts test/program.test.ts --testTimeout 20000
+      - if: success() || failure()
+        timeout-minutes: 14
+        run: node .github/windows/session.mjs
+  setup:
+    if: contains(github.event.head_commit.message, '[setup]')
+    runs-on: windows-latest
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: corepack enable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: pnpm }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: npm i -g @anthropic-ai/claude-code @openai/codex
+      - run: mkdir C:\probe; cd C:\probe; npm init -y | Out-Null; npm i @lydell/node-pty | Out-Null
+      - run: pnpm --filter peerlink-cli build
+      - timeout-minutes: 6
+        run: node .github/windows/setup.mjs
+  agents:
+    if: contains(github.event.head_commit.message, '[agents]')
+    runs-on: windows-latest
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: corepack enable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: pnpm }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: npm i -g opencode-ai
+      - run: mkdir C:\probe; cd C:\probe; npm init -y | Out-Null; npm i @lydell/node-pty | Out-Null
+      - run: pnpm --filter peerlink-cli build
+      - timeout-minutes: 6
+        run: node .github/windows/agents.mjs
+  codex:
+    if: contains(github.event.head_commit.message, '[codex]')
+    runs-on: windows-latest
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: corepack enable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: pnpm }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: mkdir C:\probe; cd C:\probe; npm init -y | Out-Null; npm i @lydell/node-pty | Out-Null
+      - run: pnpm --filter peerlink-cli build
+      - timeout-minutes: 27
+        run: node .github/windows/codex.mjs ${{ contains(github.event.head_commit.message, '[parts]') && '0.170.0 latest parts' || '0.170.0 latest' }}
+  agy:
+    # Antigravity CLI from Google's own installer (it checks the SHA-512 sum itself); the model is a stand-in, no account.
+    if: contains(github.event.head_commit.message, '[agy]')
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: corepack enable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: pnpm }
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: irm https://antigravity.google/cli/install.ps1 -OutFile "$env:RUNNER_TEMP\install-agy.ps1"; powershell -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\install-agy.ps1"
+      - run: mkdir C:\probe; cd C:\probe; npm init -y | Out-Null; npm i @lydell/node-pty | Out-Null
+      - run: pnpm --filter peerlink-cli build
+      - timeout-minutes: 3
+        run: pnpm --filter peerlink-cli exec vitest run test/antigravity.test.ts --testTimeout 20000
+      - if: success() || failure()
+        timeout-minutes: 11
+        run: node .github/windows/agy.mjs "$env:LOCALAPPDATA\agy\bin\agy.exe"
