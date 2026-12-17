@@ -1,5 +1,5 @@
 // Relay limits: no lockout by strangers, per-code quotas, limits per network, sender limits under load.
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { CLOSE, type Limits } from "@peerlink/protocol";
@@ -14,6 +14,19 @@ async function setLimit(code: string, patch: Partial<Limits>): Promise<void> {
     i.limits = { ...i.limits, ...patch };
   });
 }
+
+/** Close a socket that the relay may have closed already. */
+function closeQuietly(ws: WebSocket | null): void {
+  try {
+    ws?.close();
+  } catch {
+    /* closed already */
+  }
+}
+
+// Sockets and the Worker's background work (waitUntil) end before the test environment closes: otherwise the pool can
+// report "Closing rpc while ... was pending" after all tests passed.
+afterAll(() => sleep(500));
 
 /** A WebSocket to /ws that never logs in. */
 async function silentSocket(code: string, ip: string): Promise<WebSocket | null> {
@@ -41,6 +54,7 @@ describe("strangers cannot lock the owner out", () => {
     const open = await runInDurableObject(env.MAILBOX.getByName(c.code), async (_i: Mailbox, state) => state.getWebSockets().length);
     expect(open).toBeLessThanOrEqual(6);
     owner.close();
+    for (const ws of silent) closeQuietly(ws);
   });
 
   it("a socket that does not log in within the deadline is closed", async () => {
@@ -58,6 +72,7 @@ describe("strangers cannot lock the owner out", () => {
     await sleep(100);
     expect(closed).toBe(CLOSE.AUTH_FAILED);
     owner.close();
+    closeQuietly(ws);
   });
 
   it("requests that name a code from one network cannot use up that code's budget on another network", async () => {
