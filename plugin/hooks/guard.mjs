@@ -1069,7 +1069,7 @@ async function taskSubagentCall(input) {
 /** True when this file is the script node was started with (any OS, spaces in the path, symlinks). */
 function isMain() {
   const arg = process.argv[1];
-  // The OpenCode plugin and the Gemini hook bundle these rules: never run main() there.
+  // The OpenCode plugin and the Antigravity hook bundle these rules: never run main() there.
   if (!arg || !/(^|[\\/])guard\.mjs$/.test(arg)) return false;
   try {
     const me = realpathSync(fileURLToPath(import.meta.url));

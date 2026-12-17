@@ -215,15 +215,15 @@ export function cleanMeta(m: Record<string, string | number | boolean | null | u
 
 /** "codex", "my codex", "my-codex agent", "claude code session": the agent that the words name, or null. */
 export function agentNamed(words: string): string | null {
-  const m = /^(?:my[\s_-]*)?(claude(?:[\s_-]*code)?|codex|open[\s_-]*code|gemini(?:[\s_-]*cli)?|antigravity(?:[\s_-]*cli)?|agy)(?:[\s_-]*(?:agent|session))?$/i.exec(words.trim());
-  return m ? (/^claude/i.test(m[1]!) ? "claude" : /^codex/i.test(m[1]!) ? "codex" : /^open/i.test(m[1]!) ? "opencode" : /^gem/i.test(m[1]!) ? "gemini" : "antigravity") : null;
+  const m = /^(?:my[\s_-]*)?(claude(?:[\s_-]*code)?|codex|open[\s_-]*code|antigravity(?:[\s_-]*cli)?|agy)(?:[\s_-]*(?:agent|session))?$/i.exec(words.trim());
+  return m ? (/^claude/i.test(m[1]!) ? "claude" : /^codex/i.test(m[1]!) ? "codex" : /^open/i.test(m[1]!) ? "opencode" : "antigravity") : null;
 }
 
 /** The agent has no session with peerlink yet: the steps that make one. */
 export function noAgentSession(agent: string): string {
   const name = agentWord(agent);
   const why = `${name} is your own agent, so it needs no invite. But peerlink is not on in ${name} yet.`;
-  if (agent === "opencode" || agent === "gemini") return `${why}\n1. In a terminal, in your project folder, run: peerlink ${agent}\n2. Then type this again here.`;
+  if (agent === "opencode") return `${why}\n1. In a terminal, in your project folder, run: peerlink ${agent}\n2. Then type this again here.`;
   if (agent === "antigravity") return `${why}\n1. Open Antigravity CLI (agy) in your project folder.\n2. Type there: peerlink status\n3. Then type this again here.`;
   return `${why}\n1. Open ${name} in your project folder.\n2. Type there: peerlink status\n3. ${agent === "codex" ? "Start Codex again in that folder." : "Type there: /reload-plugins"}\n4. Then type this again here.`;
 }
@@ -235,7 +235,7 @@ const sameName = (saved: string, wanted: string): string => (normalizeName(saved
 
 /** The agent's name as people say it. */
 export function agentWord(a: string): string {
-  return ({ claude: "Claude Code", "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", gemini: "Gemini CLI", antigravity: "Antigravity" } as Record<string, string>)[a] ?? a;
+  return ({ claude: "Claude Code", "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity" } as Record<string, string>)[a] ?? a;
 }
 
 function oneLine(s: string, max = 80): string {
@@ -3308,7 +3308,7 @@ export class PeerApp {
       return null;
     }
     const yes = said !== undefined && answerOf(said) === "yes";
-    // "peerlink yes" where no hook takes it (OpenCode, Gemini CLI): the newest question that the person saw.
+    // "peerlink yes" where no hook takes it (OpenCode): the newest question that the person saw.
     const direct = yes && /^[/$]?peerlink\s/i.test(said!.trim());
     const answered = yes ? open.filter((q, i) => rows(q).length === 1 && ((this.justShown(q) && (this.agentSaid !== null || i === 0)) || (direct && i === 0 && (q.shown || !this.tellsAnswers)))) : [];
     for (const q of answered) q.yes = true;

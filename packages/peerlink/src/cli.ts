@@ -41,15 +41,15 @@ ${DESCRIPTION}
 Start:
   npx -y peerlink-cli setup       set up peerlink on this computer (once)
 
-In any Claude Code or Codex session, type (the first time in a project, peerlink turns itself on there):
+In any Claude Code, Codex or Antigravity session, type (the first time in a project, peerlink turns itself on there):
   peerlink invite              connect with a person (you get a link to send)
   peerlink accept <link>       accept an invite link
   peerlink message sara: <text>   send Sara a message
   peerlink share with sara     let Sara send to this session (peerlink unshare sara: stop)
   peerlink status              this session and your last messages
 
-OpenCode and Gemini CLI, for now:
-  peerlink opencode | gemini   start that agent with peerlink
+OpenCode, for now:
+  peerlink opencode            start it with peerlink
 
 In the terminal:
   peerlink username <name>     choose your username, one time (people see it when you invite them)
@@ -65,7 +65,7 @@ In the terminal:
   peerlink whoami              your peerlink address and safety fingerprint
 
 Advanced:
-  peerlink setup --agent claude-code,opencode,gemini [--relay <url>] [--username <name>]
+  peerlink setup --agent claude-code,codex,antigravity,opencode [--relay <url>] [--username <name>]
   peerlink setup --no-anywhere   do not add the peerlink commands to every Claude Code and Codex session
   peerlink serve               the MCP server (your coding agent starts it)
   peerlink status-line         one line about your last message (for Claude Code's statusLine)
@@ -343,15 +343,18 @@ async function main(): Promise<void> {
     }
     case "uninstall":
       return runUninstall(rest);
-    case "opencode":
-    case "gemini": {
-      // (macOS and Linux: the peerlink command itself starts them.)
+    case "opencode": {
+      // (macOS and Linux: the peerlink command itself starts it.)
       if (process.platform !== "win32") break;
-      const r = await (await import("./install.ts")).startOnWindows(cmd, rest);
+      const r = await (await import("./install.ts")).startOnWindows(rest);
       if (typeof r === "string") process.stderr.write(`${r}\n`);
       process.exitCode = typeof r === "number" ? r : 2;
       return;
     }
+    case "gemini":
+      process.stdout.write("peerlink does not work in Gemini CLI any more. Antigravity CLI took its place: start agy as usual, and type there: peerlink status\n");
+      process.exitCode = 2;
+      return;
     case "invite":
       if (needsPerson(typed)) return;
       return runTerminalCommand("invite", rest.join(" ").trim() || undefined);

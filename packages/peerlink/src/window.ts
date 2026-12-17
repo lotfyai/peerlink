@@ -58,7 +58,6 @@ const AGENTS: Record<string, { proc: RegExp; noScreen: (args: string) => boolean
   opencode: { proc: /(^|\/)opencode(\s|$)/, // (A window's own server runs as "opencode serve".)
     noScreen: (a) => /opencode\s+run\b/.test(a) },
   antigravity: { proc: AGY_PROCESS, noScreen: agyWithoutScreen },
-  gemini: { proc: /(^|\/)gemini(\.js)?(\s|$)|gemini-cli/, noScreen: (a) => /\s(?:-p|--prompt)(?:[\s=]|$)/.test(a) },
 };
 
 /**

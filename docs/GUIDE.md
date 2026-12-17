@@ -39,12 +39,12 @@ A message never enters or wakes a session that is not shared with its sender. Th
 A share belongs to the conversation where you typed it, not to the folder:
 
 - **A new session is shared with nobody**, also in a folder where you shared an earlier one. The people of the earlier one see it no more, and what they wrote to it waits for it.
-- **The same conversation, opened again, has its share again**: `claude --continue`, `claude --resume`, `codex resume`, or the same session in OpenCode. In Claude Code, `/clear` in an open window keeps the share too, and the bar shows it. In Codex, `/clear` and `/new` start another conversation: it sleeps, and the first one keeps its share while that window is open.
+- **The same conversation, opened again, has its share again**: `claude --continue`, `claude --resume`, `codex resume`, `agy -c`, or the same session in OpenCode. In Claude Code and Antigravity CLI, `/clear` in an open window keeps the share too, and the bar shows it. In Codex, `/clear` and `/new` start another conversation: it sleeps, and the first one keeps its share while that window is open.
 - A chat link (`peerlink mcp`) and a webhook also belong to one conversation. The start line of a new session says how to bring them there: `peerlink mcp start`, `peerlink webhook start <name>`.
 
 The newest session in a folder has the folder's name, for example `shop`. While it is open, each further window is a session of its own, for example `shop-2`. The two can write to each other: `peerlink message shop-2: <text>`. Your own messages go by the name: what one of your sessions wrote to `shop` while it was closed comes to the next session with that name.
 
-An agent that does not say at its start which conversation it opens (OpenCode, Gemini CLI) is reachable again after its first hook. In Codex, `codex resume <id>` is reachable at once; chosen from the list of `codex resume`, or on Windows, after your first prompt. `claude -p` has a session for its one run and never takes the name of yours.
+An agent that does not say at its start which conversation it opens (Antigravity CLI, OpenCode) is reachable again after its first hook. In Codex, `codex resume <id>` is reachable at once; chosen from the list of `codex resume`, or on Windows, after your first prompt. `claude -p` has a session for its one run and never takes the name of yours.
 
 ## Your own sessions talk to each other
 
@@ -99,7 +99,7 @@ task sara/payments: update the README badge
 ### Sending a task
 
 - **Claude Code:** the task goes out at once, without a model turn: "Task sent. Sara's session got it. To see its state and result, type: peerlink tasks". The model then does one step: it starts the `peerlink:task-watch` subagent in the background with the task's id. That subagent is a row in Claude Code's agent list, like a local subagent, and its panel shows the task's progress: delivered, queued (the place in line and an estimate), started, finished, and then the result ("Sara's result: …"). It uses only the `wait_task` tool. The result comes once, in that row: peerlink does not announce it a second time. When nothing changes for a long time (30 minutes; 10 minutes when their session is closed), the row ends, and a later result comes as a normal line in your session. The sharing bar shows the newest task: `task to Sara: started 2m ago`, then `Sara finished your task 1m ago` ([The sharing bar](#the-sharing-bar)).
-- **Codex and Gemini CLI:** no task row. The task's changes come to you as lines at the next hook, for example "peerlink: task to Sara: started". The model does not see them.
+- **Codex and Antigravity CLI:** no task row. The task's changes come to you as lines at the next hook, for example "peerlink: task to Sara: started". The model does not see them.
 - **OpenCode:** the "peerlink tasks" list in the sidebar ([details](#opencode-the-peerlink-tasks-list-in-the-sidebar)).
 
 ### Receiving tasks
@@ -125,14 +125,14 @@ The last four change what another person's message may do here, so they work onl
 
 When the subagent's result reaches your main session, that turn is guarded like a turn with a message from Ali.
 
-**In Codex, OpenCode and Gemini CLI**, the session's main thread does the task, one task at a time. While the session is busy, a new task waits, and Ali sees "queued". Codex gets the same line without the text and reads the task with `read_held`. OpenCode and Gemini CLI get it as a peerlink event that says it is a task and how to send the one result. The guard applies the task's rules in that turn: Ali's allowed commands (only while Ali is the only sender in the turn, and until a file edit), one result only, no other agents, no publishing.
+**In Codex, Antigravity CLI and OpenCode**, the session's main thread does the task, one task at a time. While the session is busy, a new task waits, and Ali sees "queued". Codex gets the same line without the text and reads the task with `read_held`. Antigravity CLI and OpenCode get it as a peerlink event that says it is a task and how to send the one result. The guard applies the task's rules in that turn: Ali's allowed commands (only while Ali is the only sender in the turn, and until a file edit), one result only, no other agents, no publishing.
 
 ### Task limits
 
 - Claude Code runs at most 2 tasks at once in one session, and 3 on one computer. Other tasks wait. The sender sees "queued", with the place in line and an estimate from the length of recent tasks.
 - Claude Code takes at most 6 tasks per hour from one contact. More tasks arrive as normal messages.
 - A task in Claude Code gets at most 20 minutes and 150 tool calls. After that, its subagent can only send the result.
-- Codex shows no task row: it has no place for one ([The sharing bar](#the-sharing-bar)). Gemini CLI cannot show a line outside a turn, so its sender sees the changes only at the next hook.
+- Codex shows no task row: it has no place for one ([The sharing bar](#the-sharing-bar)). Antigravity CLI shows a line only in a turn, so its sender sees the changes at the next prompt.
 - Claude Code asks no permission questions in a background subagent: your permission settings decide. With the default permissions, a command that a task needs can be denied. `allow ali to run: <command>` changes only peerlink's guard, not Claude Code's permission rules.
 
 ## Chat apps (`peerlink mcp`)
@@ -217,7 +217,7 @@ A program can also send a form (`multipart/form-data`) with one file and short t
 
 Good to know:
 
-- Claude Code in VS Code and Gemini CLI cannot be woken: there the events show at your next prompt.
+- Claude Code in VS Code cannot be woken: there the events show at your next prompt.
 - One webhook wakes its session at most 20 times an hour and 100 times a day. More events are kept, and peerlink tells you once.
 - If the session is closed, its events wait at the server (at most 7 days) and arrive when you open it. A file waits 24 hours only: the answer to the sender says so.
 - An event that came before is never delivered twice. So "Redeliver" in GitHub answers `"duplicate": true` and does not wake the session again.
@@ -234,8 +234,8 @@ Good to know:
 | `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--username NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--username` chooses your username; without it, setup asks for it in a terminal, and asks nothing in a script. (On a server with no usernames, `--name` is the name your contacts see.) Writes no project files: the first `peerlink …` command in a project does that, for that project only. Safe to run again: it repairs. |
 | `peerlink invite` / `peerlink status` | An invite link, or your status, from the terminal. |
 | `peerlink tasks` / `peerlink tasks on <name>` / `peerlink tasks off <name>` / `peerlink allow <name> to run: <command>` / `peerlink disallow <name> to run: <command>` | The tasks list and the task settings, from the terminal, with the same words as in a session ([Tasks](#tasks)). `peerlink tasks` also works from a script; the settings need a person at the terminal. |
-| `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. `--agent codex` (or claude, opencode, gemini): only from that agent; your account and the others stay. |
-| `peerlink` | Show the help. It starts no agent: open Claude Code or Codex as usual, and the first `peerlink …` command you type turns peerlink on there (Claude Code: in that project; Codex: in that session). (`peerlink claude` and `peerlink codex` start nothing and print how it works now. For now, `peerlink opencode` and `peerlink gemini` start those agents with peerlink, for that run.) |
+| `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. `--agent codex` (or claude, antigravity, opencode): only from that agent; your account and the others stay. |
+| `peerlink` | Show the help. It starts no agent: open Claude Code, Codex or Antigravity as usual, and the first `peerlink …` command you type turns peerlink on there (Claude Code: in that project; Codex, Antigravity: in that session). (`peerlink claude` and `peerlink codex` start nothing and print how it works now. For now, `peerlink opencode` starts OpenCode with peerlink, for that run.) |
 | `peerlink doctor` | Check everything; print one fix per problem. |
 | `peerlink backup [file]` / `peerlink restore <file>` | Keys and contacts, encrypted with a passphrase (Argon2id); without a file name, the backup goes to your home folder. Messages, shared sessions and webhook settings are not in it. After a restore, your contacts are told that the old sessions ended: share your sessions again, and make your webhooks again. A backup from before a key change (`rotate_keys`) does not work any more. `restore --force` replaces another identity; its files stay next to the new ones as `*.old`. |
 | `peerlink whoami` | Your code and fingerprint (only needed for support). |
@@ -272,9 +272,9 @@ peer>●<link  ● online · shared with Sara, Ali · Sara replied 2m ago
 
 peerlink adds the bar to a project's `.claude/settings.local.json` only if that file has no `statusLine` yet. Codex shows no bar: peerlink does not change your own Codex footer. In Codex, the start line and the notices below take its place.
 
-When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. They can send messages to it. To stop: peerlink unshare <name>." Claude Code, Codex and Gemini CLI show it when the session starts; OpenCode shows it when its plugin connects, with no model turn. A new session in a folder that was shared before says: "This new session is shared with nobody. To share it, type: peerlink share with sara".
+When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. They can send messages to it. To stop: peerlink unshare <name>." Claude Code and Codex show it when the session starts, Antigravity CLI at your first prompt; OpenCode shows it when its plugin connects, with no model turn. A new session in a folder that was shared before says: "This new session is shared with nobody. To share it, type: peerlink share with sara".
 
-Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") stays in the Claude Code bar for 10 minutes. Codex and Gemini CLI have no bar: their next hook shows the notice to you once, as a line ("peerlink: Sara accepted your invite."), never to the model. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
+Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") stays in the Claude Code bar for 10 minutes. Codex and Antigravity CLI have no bar: their next hook shows the notice to you once, as a line ("peerlink: Sara accepted your invite."), never to the model. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
 
 ### OpenCode: the peerlink tasks list in the sidebar
 
@@ -291,7 +291,7 @@ peerlink works on Windows 10 and 11 without WSL, with Claude Code in a terminal 
 - If setup says that the terminal does not find `peerlink` yet, open a new terminal. Until then, the line that setup shows works.
 - Your keys are in the Windows Credential Manager. peerlink's folder is `.peerlink` in your user folder, and only you, Windows and the administrators of the computer can open it.
 - A turn that handles another person's message runs no PowerShell command.
-- peerlink is newer on Windows than on macOS and Linux. Our tests there use real Claude Code and Codex windows, but a model on the test computer, not a signed-in account. `peerlink opencode` and `peerlink gemini` are not tested there. In WSL, peerlink works as on Linux.
+- peerlink is newer on Windows than on macOS and Linux. Our tests there use real Claude Code and Codex windows, but a model on the test computer, not a signed-in account. Antigravity CLI and `peerlink opencode` are not tested there. In WSL, peerlink works as on Linux.
 
 ## Lost computer
 

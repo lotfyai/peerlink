@@ -18,12 +18,8 @@
     "dist",
     "README.md",
     "LICENSE",
-    "gemini-extension.json",
-    "GEMINI.md",
-    "hooks",
     "claude-plugin",
-    "plugin-anywhere",
-    "commands"
+    "plugin-anywhere"
   ],
   "engines": {
     "node": ">=20"

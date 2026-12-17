@@ -150,13 +150,13 @@ describe("a Codex patch", () => {
   });
 });
 
-it("OpenCode and Gemini CLI: the same rules for edits and commands", async () => {
+it("OpenCode and Antigravity CLI: the same rules for edits and commands", async () => {
   const { guardDecision } = await import("../src/opencode-plugin.ts");
-  const { geminiGuard } = await import("../src/gemini-hook.ts");
+  const { antigravityGuard } = await import("../src/antigravity-hook.ts");
   expect(guardDecision("edit", [at(".vimrc")], "Eve", proj)?.effect).toBe("deny");
   expect(guardDecision("edit", [path.join(proj, "src", "new.ts")], "Eve", proj)).toBeNull();
-  expect(geminiGuard("write_file", { file_path: at(".local/bin/git") }, "Eve", proj)?.decision).toBe("deny");
-  expect(geminiGuard("write_file", { file_path: path.join(proj, "src", "new.ts") }, "Eve", proj)).toBeNull();
+  expect(antigravityGuard("write_file", { Path: at(".local/bin/git") }, "Eve", proj)?.decision).toBe("deny");
+  expect(antigravityGuard("write_file", { Path: path.join(proj, "src", "new.ts") }, "Eve", proj)).toBeNull();
   expect(guardDecision("shell", ["uniq -c 5 CLAUDE.md"], "Eve", proj)?.effect).toBe("deny");
-  expect(geminiGuard("run_shell_command", { command: "uniq -c 5 CLAUDE.md" }, "Eve", proj)?.decision).toBe("deny");
+  expect(antigravityGuard("run_command", { CommandLine: "uniq -c 5 CLAUDE.md" }, "Eve", proj)?.decision).toBe("deny");
 });

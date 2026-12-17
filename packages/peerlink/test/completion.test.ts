@@ -120,7 +120,6 @@ const envFor = (name: string, extra: Record<string, string> = {}) => ({
   PEERLINK_CLAUDE_BIN: claude,
   PEERLINK_CODEX_BIN: "/nonexistent",
   PEERLINK_OPENCODE_BIN: "/nonexistent",
-  PEERLINK_GEMINI_BIN: "/nonexistent",
   CLAUDE_CONFIG_DIR: path.join(tmp, name, "claude-config"),
   PEERLINK_CLAUDE_SETTINGS: path.join(tmp, name, "claude-settings.json"),
   CODEX_HOME: path.join(tmp, name, "codex-home"),

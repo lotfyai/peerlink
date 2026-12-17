@@ -4,8 +4,8 @@
 // each session start). For Claude Code it does NOT install a plugin into Claude Code's settings: the
 // `peerlink` command starts `claude --plugin-dir <app>/claude-plugin --settings <app>/claude-settings.json`,
 // so only sessions started with `peerlink` load it. Other sessions get no helper, no hooks and no
-// connection. The same holds for the other agents: `peerlink codex`, `peerlink opencode` and
-// `peerlink gemini` load peerlink for that run only. `uninstall` removes every file, the keychain item
+// connection. The same holds for the other agents: `peerlink opencode` loads
+// peerlink for that run only. (Antigravity CLI: antigravity-plugin.ts.) `uninstall` removes every file, the keychain item
 // and the identity at the server.
 import { processInfo } from "../../../plugin/hooks/lib.mjs";
 import { spawn } from "node:child_process";
@@ -22,7 +22,7 @@ export { pidAlive, whichBin };
 
 
 export interface AgentInfo {
-  id: "claude-code" | "opencode" | "gemini" | "codex" | "antigravity";
+  id: "claude-code" | "opencode" | "codex" | "antigravity";
   name: string;
   version: string | null;
   /** peerlink can connect it. */
@@ -34,7 +34,6 @@ export interface AgentInfo {
 export const AGENT_LINES: Record<AgentInfo["id"], string> = {
   "claude-code": "a new message wakes your session",
   opencode: "a new message wakes your session",
-  gemini: "a message arrives with your next prompt",
   codex: "a new message wakes your session",
   antigravity: "a new message wakes your session",
 };
@@ -48,7 +47,6 @@ export const claudeBin = (): string => {
   return [path.join(os.homedir(), ".local", "bin", `claude${exe}`), path.join(os.homedir(), ".claude", "local", `claude${exe}`)].find((f) => existsSync(f)) ?? name;
 };
 export const opencodeBin = () => bin("PEERLINK_OPENCODE_BIN", "opencode");
-export const geminiBin = () => bin("PEERLINK_GEMINI_BIN", "gemini");
 export const codexBin = () => bin("PEERLINK_CODEX_BIN", "codex");
 /** Antigravity's installer adds its folder to PATH only for new terminals: look there too. */
 export const agyBin = (): string => {
@@ -60,17 +58,16 @@ export const agyBin = (): string => {
 
 /** Which coding agents are installed (in parallel). */
 export async function detectAgents(): Promise<AgentInfo[]> {
-  const [c, o, g, x, a] = await Promise.all([programVersion(claudeBin()), programVersion(opencodeBin()), programVersion(geminiBin()), programVersion(codexBin()), programVersion(agyBin())]);
+  const [c, o, x, a] = await Promise.all([programVersion(claudeBin()), programVersion(opencodeBin()), programVersion(codexBin()), programVersion(agyBin())]);
   return [
     { id: "claude-code", name: "Claude Code", version: c, supported: true, works: AGENT_LINES["claude-code"] },
     { id: "opencode", name: "OpenCode", version: o, supported: true, works: AGENT_LINES.opencode },
-    { id: "gemini", name: "Gemini CLI", version: g, supported: true, works: AGENT_LINES.gemini },
     { id: "codex", name: "Codex", version: x, supported: true, works: AGENT_LINES.codex },
     { id: "antigravity", name: "Antigravity CLI", version: a, supported: true, works: AGENT_LINES.antigravity },
   ];
 }
 
-/** The npm package folder (dist/, claude-plugin/, gemini files). */
+/** The npm package folder (dist/, claude-plugin/). */
 export function packageRoot(): string {
   // dist/cli.js -> the package; src/*.ts (tests) -> the package too.
   // (fileURLToPath: the folder can have spaces or letters such as é.)
@@ -99,7 +96,7 @@ export interface InstallRecord {
   opencode_plugin?: boolean;
   /** The Codex profile file that setup wrote. */
   codex_profile?: string | null;
-  /** The name of the Gemini CLI extension that setup installed. */
+  /** peerlink 0.3.0 test versions and older: the Gemini CLI extension that setup installed (removed now). */
   gemini_extension?: string | null;
   /** The OS credential store item of the keys: uninstall deletes it without reading the keys. */
   keychain?: { service: string; account: string } | null;
@@ -156,7 +153,6 @@ export async function forgetAgents(agents: string[]): Promise<void> {
     const r = await readRecord();
     if (!r) return;
     r.agents = r.agents.filter((a) => !agents.includes(a));
-    if (agents.includes("gemini")) r.gemini_extension = null;
     await writeFileAtomic(recordPath(), `${JSON.stringify(r, null, 2)}\n`);
   });
 }
@@ -426,7 +422,7 @@ export async function installApp(version: string): Promise<string> {
   await fs.rm(tmp, { recursive: true, force: true });
   await fs.mkdir(tmp, { recursive: true });
   // plugin-anywhere: [commands anywhere] the prompt filter, so `peerlink setup` run from this copy can install it.
-  for (const p of ["dist", "claude-plugin", "plugin-anywhere", "hooks", "commands", "package.json", "gemini-extension.json", "GEMINI.md", "LICENSE"]) {
+  for (const p of ["dist", "claude-plugin", "plugin-anywhere", "package.json", "LICENSE"]) {
     if (existsSync(path.join(src, p))) await fs.cp(path.join(src, p), path.join(tmp, p), { recursive: true, dereference: true });
   }
   await copyDependency("@napi-rs/keyring", src, path.join(tmp, "node_modules"));
@@ -464,15 +460,7 @@ export async function installApp(version: string): Promise<string> {
     const statusLine = { type: "command", command: win ? shimCommand("status-line.mjs") : `${sh(node)} ${sh(path.join(dst, "claude-plugin", "hooks", "status-line.mjs"))}`, padding: 0, refreshInterval: 5 };
     await fs.writeFile(path.join(tmp, "claude-settings.json"), `${JSON.stringify({ permissions: { allow: allowRules() }, statusLine }, null, 2)}\n`);
   }
-  // The Gemini CLI extension (this folder) runs this copy too.
-  const gx = path.join(tmp, "gemini-extension.json");
-  if (existsSync(gx)) {
-    const g = JSON.parse(await fs.readFile(gx, "utf8")) as { mcpServers?: Record<string, { command: string; args: string[]; env?: Record<string, string> }> };
-    const own = process.env.PEERLINK_HOME;
-    if (g.mcpServers?.peerlink) g.mcpServers.peerlink = { ...g.mcpServers.peerlink, command: node, args: [cli, "serve"], env: { ...g.mcpServers.peerlink.env, ...(own ? { PEERLINK_HOME: own } : {}) } };
-    await fs.writeFile(gx, `${JSON.stringify(g, null, 2)}\n`);
-  }
-  // The settings of one `peerlink opencode` or `peerlink gemini` run (the launcher calls it).
+  // The settings of one `peerlink opencode` run (the launcher calls it).
   await fs.writeFile(path.join(tmp, "agent-config.mjs"), AGENT_CONFIG_SCRIPT);
   // Swap by rename: the new copy takes its name in one step. (Deleting first left a moment, and with a slow
   // delete a long one, in which a running session found no files.)
@@ -718,7 +706,7 @@ const CLI_COMMANDS = [
 ];
 
 /** The agents that `peerlink <agent>` starts. */
-export type LaunchAgent = "claude-code" | "codex" | "opencode" | "gemini";
+export type LaunchAgent = "claude-code" | "codex" | "opencode";
 
 /** Marks a launcher that setup wrote: setup replaces, and uninstall deletes, only a file that has it. */
 export const LAUNCHER_MARKER = 'peerlink launcher (written by "peerlink setup")';
@@ -794,24 +782,15 @@ export function launcherScript(app: string): string {
   // peerlink to it.
   const ocConfig = q(JSON.stringify(opencodeRunConfig(app)));
   const opencode = `if [ -n "\${OPENCODE_CONFIG_CONTENT:-}" ]; then OPENCODE_CONFIG_CONTENT=$(${node} "$APP/agent-config.mjs" opencode ${ocConfig}) || exit 1; else OPENCODE_CONFIG_CONTENT=${ocConfig}; fi; export OPENCODE_CONFIG_CONTENT; exec ${q(whichBin(opencodeBin()))} --standalone "$@"`;
-  // Gemini CLI: setup installs the peerlink extension and turns it off for normal sessions
-  // ("gemini extensions disable peerlink"). --extensions loads exactly the extensions it names, also a
-  // turned-off one, so this run names peerlink plus the user's extensions that Gemini CLI would load here
-  // anyway (agent-config.mjs). Sources: https://geminicli.com/docs/cli/cli-reference/ (--extensions: "List of
-  // extensions to use"), https://geminicli.com/docs/extensions/reference/ (disable, enable, --scope) and
-  // gemini-cli source packages/cli/src/config/extensions/extensionEnablement.ts ("If we have explicit
-  // overrides, only enable those extensions").
-  const gemini = `ext=$(${node} "$APP/agent-config.mjs" gemini) || ext=; [ -n "$ext" ] || ext=peerlink; exec ${q(whichBin(geminiBin()))} --extensions "$ext" "$@"`;
-  // Claude Code and Codex start as usual (peerlink turns itself on per project); OpenCode and Gemini CLI, for now, here.
+  // Claude Code and Codex start as usual (peerlink turns itself on per project); OpenCode, for now, here.
   const start = {
     opencode: `tty_or_stop "$@"; ${opencode}`,
-    gemini: `tty_or_stop "$@"; ${gemini}`,
   };
   return `#!/bin/sh
 # ${LAUNCHER_MARKER}
 # peerlink: the peerlink command line (peerlink status, peerlink invite, peerlink doctor, ...).
 # Claude Code and Codex start as usual: the first peerlink command in a project turns peerlink on there.
-#   peerlink opencode  OpenCode          peerlink gemini    Gemini CLI   (these two, for now)
+#   peerlink opencode  OpenCode (for now)
 ${home}
 APP=${q(app)}
 NODE=${node}
@@ -820,8 +799,8 @@ NODE=${node}
 [ -f "$APP/dist/cli.js" ] || { echo "peerlink: its files are gone ($APP). Run: npx -y peerlink-cli setup" >&2; exit 1; }
 # A coding session needs a terminal: another program (for example an agent's shell) gets a short answer.
 tty_or_stop() {
-  # Scripts may run the agent without a session screen: claude -p/--print, codex exec, gemini -p/--prompt, opencode run.
-  for a in "$@"; do case "$a" in -p|--print|--prompt|exec|e|run) return 0 ;; esac; done
+  # Scripts may run the agent without a session screen: claude -p/--print, codex exec, opencode run.
+  for a in "$@"; do case "$a" in -p|--print|exec|e|run) return 0 ;; esac; done
   if [ ! -t 0 ] || [ ! -t 1 ]; then
     echo "peerlink starts a coding session, so it needs a terminal. In a session, ask in plain words (invite, message <name>: <text>). Terminal commands: peerlink help" >&2
     exit 2
@@ -829,7 +808,6 @@ tty_or_stop() {
 }
 case "$1" in
   opencode) shift; ${start.opencode} ;;
-  gemini) shift; ${start.gemini} ;;
   "") exec ${node} "$APP/dist/cli.js" help ;;
 esac
 exec ${node} "$APP/dist/cli.js" "$@"
@@ -837,24 +815,19 @@ exec ${node} "$APP/dist/cli.js" "$@"
 }
 
 /**
- * Windows: "peerlink opencode" and "peerlink gemini" (the launcher script does it on macOS and Linux, see launcherScript
- * for the reasons of each setting). The exit code of the agent, or a sentence that says why it did not start.
+ * Windows: "peerlink opencode" (the launcher script does it on macOS and Linux, see launcherScript for the reason of the
+ * setting). The exit code of OpenCode, or a sentence that says why it did not start.
  */
-export async function startOnWindows(agent: "opencode" | "gemini", args: string[], app = packageRoot()): Promise<number | string> {
-  const script = args.some((a) => /^(?:-p|--print|--prompt|exec|e|run)$/.test(a));
+export async function startOnWindows(args: string[], app = packageRoot()): Promise<number | string> {
+  const script = args.some((a) => /^(?:-p|--print|exec|e|run)$/.test(a));
   if (!script && !(process.stdin.isTTY && process.stdout.isTTY)) return "peerlink starts a coding session, so it needs a terminal. Terminal commands: peerlink help";
-  const ask = (words: string[]) => run(process.execPath, [path.join(app, "agent-config.mjs"), ...words]).then((r) => r.stdout.trim());
   const env = { ...process.env };
-  let all: string[];
-  if (agent === "opencode") {
-    const own = JSON.stringify(opencodeRunConfig(app));
-    env.OPENCODE_CONFIG_CONTENT = env.OPENCODE_CONFIG_CONTENT ? await ask(["opencode", own]) : own;
-    all = ["--standalone", ...args];
-  } else all = ["--extensions", (await ask(["gemini"]).catch(() => "")) || "peerlink", ...args];
-  const s = startable(agent === "opencode" ? opencodeBin() : geminiBin(), all);
+  const own = JSON.stringify(opencodeRunConfig(app));
+  env.OPENCODE_CONFIG_CONTENT = env.OPENCODE_CONFIG_CONTENT ? (await run(process.execPath, [path.join(app, "agent-config.mjs"), "opencode", own])).stdout.trim() : own;
+  const s = startable(opencodeBin(), ["--standalone", ...args]);
   return new Promise((resolve) => {
     spawn(s.file, s.args, { stdio: "inherit", env })
-      .on("error", (e) => resolve(`${agent === "opencode" ? "OpenCode" : "Gemini CLI"} did not start (${e.message}).`))
+      .on("error", (e) => resolve(`OpenCode did not start (${e.message}).`))
       .on("close", (code) => resolve(code ?? 1));
   });
 }
@@ -982,7 +955,7 @@ export async function removeOldClaudePlugin(): Promise<boolean> {
   return changed;
 }
 
-// ------------------------------------------------------------------ OpenCode and Gemini CLI
+// ------------------------------------------------------------------ OpenCode
 
 /** OpenCode's global config folder ($XDG_CONFIG_HOME/opencode or ~/.config/opencode). */
 export const opencodeConfigDir = (): string => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "opencode");
@@ -1017,31 +990,33 @@ export async function opencodeGlobalPlugin(): Promise<boolean> {
   return false;
 }
 
-/** Gemini CLI's extensions folder (~/.gemini/extensions; GEMINI_CLI_HOME replaces the home folder). */
-export const geminiExtensionsDir = (): string => path.join(process.env.GEMINI_CLI_HOME || os.homedir(), ".gemini", "extensions");
-
-/** Is the peerlink extension installed in Gemini CLI? (Only read: it is removed with Gemini CLI's own command.) */
-export async function geminiExtensionInstalled(name = "peerlink"): Promise<boolean> {
-  try {
-    const m = JSON.parse(await fs.readFile(path.join(geminiExtensionsDir(), name, "gemini-extension.json"), "utf8")) as { name?: unknown };
-    return m.name === name;
-  } catch {
-    return false;
+/**
+ * peerlink worked in Gemini CLI before Antigravity CLI took its place. Take that old extension away: only the folder
+ * ~/.gemini/extensions/peerlink with peerlink's own manifest, and its one entry in Gemini CLI's list of switched-off
+ * extensions. (GEMINI_CLI_HOME: Gemini CLI's own name for another home folder.) true: something was there.
+ */
+export async function removeOldGeminiExtension(): Promise<boolean> {
+  const dir = path.join(process.env.GEMINI_CLI_HOME || os.homedir(), ".gemini", "extensions");
+  const own = path.join(dir, "peerlink");
+  const name = await fs.readFile(path.join(own, "gemini-extension.json"), "utf8").then((t) => (JSON.parse(t) as { name?: unknown }).name, () => null);
+  if (name !== "peerlink" || !(await fs.lstat(own)).isDirectory()) return false;
+  await fs.rm(own, { recursive: true, force: true });
+  const list = path.join(dir, "extension-enablement.json");
+  const rules = await fs.readFile(list, "utf8").then((t) => JSON.parse(t) as Record<string, unknown>, () => null);
+  if (rules && typeof rules === "object" && Object.hasOwn(rules, "peerlink")) {
+    delete rules.peerlink;
+    await writeFileAtomic(list, JSON.stringify(rules, null, 2));
   }
+  return true;
 }
 
 /**
- * <app>/agent-config.mjs: the settings of one `peerlink opencode` or `peerlink gemini` run. Plain
+ * <app>/agent-config.mjs: the settings of one `peerlink opencode` run. Plain
  * JavaScript with no imports from peerlink, so the launcher can run it with one short Node.js start.
  *   node agent-config.mjs opencode '<peerlink json>'   prints OPENCODE_CONFIG_CONTENT: the user's value with
  *                                                      peerlink's plugin and /peerlink command added
- *   node agent-config.mjs gemini                       prints the --extensions list: peerlink, plus each
- *                                                      extension Gemini CLI would load in this folder
  */
-export const AGENT_CONFIG_SCRIPT = `// peerlink: the settings of one "peerlink opencode" or "peerlink gemini" run (written by "peerlink setup").
-import { readdirSync, readFileSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
+export const AGENT_CONFIG_SCRIPT = `// peerlink: the settings of one "peerlink opencode" run (written by "peerlink setup").
 
 /** JSON, or JSONC (comments, trailing commas). null when it is neither. */
 function parseLoose(text) {
@@ -1081,22 +1056,6 @@ function parseLoose(text) {
   }
 }
 
-/** Gemini CLI's rule check (extensionEnablement.ts): the last rule that matches the folder wins. */
-function enabledHere(overrides, cwd) {
-  let on = true;
-  for (const rule of overrides) {
-    if (typeof rule !== "string") continue;
-    const off = rule.startsWith("!");
-    let base = off ? rule.slice(1) : rule;
-    const sub = base.endsWith("*");
-    if (sub) base = base.slice(0, -1);
-    const glob = base + (sub ? "*" : "");
-    const re = new RegExp("^" + glob.split("*").map((s) => s.replace(/[.+?^\${}()|[\\]\\\\]/g, "\\\\$&")).join(".*") + "$");
-    if (re.test(cwd)) on = !off;
-  }
-  return on;
-}
-
 const [mode, own] = process.argv.slice(2);
 if (mode === "opencode") {
   const mine = JSON.parse(own);
@@ -1110,43 +1069,8 @@ if (mode === "opencode") {
   // The user's own /peerlink command (if any) stays.
   user.commands = { ...mine.commands, ...(user.commands && typeof user.commands === "object" ? user.commands : {}) };
   process.stdout.write(JSON.stringify(user));
-} else if (mode === "gemini") {
-  const names = ["peerlink"];
-  const dir = path.join(process.env.GEMINI_CLI_HOME || os.homedir(), ".gemini", "extensions");
-  let entries = [];
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {}
-  try {
-    let rules = {};
-    try {
-      rules = JSON.parse(readFileSync(path.join(dir, "extension-enablement.json"), "utf8"));
-    } catch (e) {
-      if (e.code !== "ENOENT") throw e;
-    }
-    let cwd = process.cwd().replace(/\\\\/g, "/");
-    if (!cwd.startsWith("/")) cwd = "/" + cwd;
-    if (!cwd.endsWith("/")) cwd += "/";
-    for (const d of entries) {
-      if (!d.isDirectory() && !d.isSymbolicLink()) continue;
-      let name;
-      try {
-        name = JSON.parse(readFileSync(path.join(dir, d.name, "gemini-extension.json"), "utf8")).name;
-      } catch {
-        continue;
-      }
-      if (typeof name !== "string" || !name || name.toLowerCase() === "peerlink" || /[,\\s]/.test(name)) continue;
-      const overrides = rules && typeof rules === "object" && Array.isArray(rules[name]?.overrides) ? rules[name].overrides : [];
-      if (enabledHere(overrides, cwd)) names.push(name);
-    }
-  } catch {
-    process.stderr.write("peerlink: your other Gemini CLI extensions are off in this session (peerlink could not read their settings).\\n");
-    process.stdout.write("peerlink");
-    process.exit(0);
-  }
-  process.stdout.write([...new Set(names)].join(","));
 } else {
-  process.stderr.write("peerlink: agent-config.mjs needs opencode or gemini\\n");
+  process.stderr.write("peerlink: agent-config.mjs needs the word opencode\\n");
   process.exit(2);
 }
 `;

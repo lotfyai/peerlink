@@ -19,7 +19,7 @@ describe("wording", () => {
   });
 
   it("every package and plugin description is the one-line description", () => {
-    for (const f of ["package.json", "packages/peerlink/package.json", "packages/peerlink/gemini-extension.json", "plugin/.claude-plugin/plugin.json"]) {
+    for (const f of ["package.json", "packages/peerlink/package.json", "plugin/.claude-plugin/plugin.json"]) {
       expect(JSON.parse(read(f)).description, f).toBe(ONE_LINE);
     }
     for (const f of ["packages/protocol/package.json", "packages/relay/package.json"]) expect(JSON.parse(read(f)).description, f).toContain(ONE_LINE);

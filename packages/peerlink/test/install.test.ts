@@ -1,6 +1,6 @@
 // Install safety (design review phase 4): atomic writes that keep symlinks and modes, the stable Codex
 // hook command, the hook shim, install.json merges, the launcher marker, old app versions in use, and the
-// per-run settings of `peerlink opencode` and `peerlink gemini`. Unit tests: no relay, no real agents.
+// per-run settings of `peerlink opencode`. Unit tests: no relay, no real agents.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFile, spawn } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
@@ -181,9 +181,9 @@ describe("install.json", () => {
   it("merges: agents from both setups, old fields stay, null clears; a broken file reads as missing", async () => {
     await updateRecord({ version: "0.2.7", app: "/a", launcher: "/bin/peerlink", agents: ["claude-code"], keychain: { service: "peerlink", account: "pl-X:abc" } });
     await updateRecord({ agents: ["codex"], codex_profile: "/codex/peerlink.config.toml" });
-    await updateRecord({ agents: ["codex", "gemini"], opencode_command: null });
+    await updateRecord({ agents: ["codex", "opencode"], opencode_command: null });
     const r = await readRecord();
-    expect(r?.agents).toEqual(["claude-code", "codex", "gemini"]);
+    expect(r?.agents).toEqual(["claude-code", "codex", "opencode"]);
     expect(r?.launcher).toBe("/bin/peerlink");
     expect(r?.codex_profile).toBe("/codex/peerlink.config.toml");
     expect(r?.keychain).toEqual({ service: "peerlink", account: "pl-X:abc" });
@@ -194,8 +194,8 @@ describe("install.json", () => {
   });
 
   it("parallel updates (agents connect at the same time) lose nothing", async () => {
-    await Promise.all(["claude-code", "codex", "opencode", "gemini"].map((a) => updateRecord({ agents: [a] })));
-    expect((await readRecord())?.agents.sort()).toEqual(["claude-code", "codex", "gemini", "opencode"]);
+    await Promise.all(["claude-code", "codex", "opencode", "antigravity"].map((a) => updateRecord({ agents: [a] })));
+    expect((await readRecord())?.agents.sort()).toEqual(["antigravity", "claude-code", "codex", "opencode"]);
   });
 });
 
@@ -282,7 +282,7 @@ describe("the peerlink launcher", () => {
     expect(existsSync(link)).toBe(true);
   });
 
-  it("peerlink opencode and peerlink gemini load peerlink for that run only", () => {
+  it("peerlink opencode loads peerlink for that run only", () => {
     const app = path.join(home, "app", "0.2.7");
     const s = launcherScript(app);
     const oc = s.split("\n").find((l) => l.trimStart().startsWith("opencode) shift;"))!;
@@ -291,9 +291,6 @@ describe("the peerlink launcher", () => {
     expect(oc).toContain(`'${JSON.stringify(opencodeRunConfig(app))}'`);
     expect(opencodeRunConfig(app).plugins).toEqual([app]);
     expect(opencodeRunConfig(app).commands.peerlink!.template).toContain("$ARGUMENTS");
-    const gem = s.split("\n").find((l) => l.trimStart().startsWith("gemini) shift;"))!;
-    expect(gem).toContain('"$APP/agent-config.mjs" gemini');
-    expect(gem).toContain('--extensions "$ext"');
     // No agent starts from `peerlink` alone or from `peerlink claude|codex`: help, and the new way.
     expect(s).toContain(`"") exec '${process.execPath}' "$APP/dist/cli.js" help ;;`);
     expect(s.trim().split("\n").at(-1)).toBe(`exec '${process.execPath}' "$APP/dist/cli.js" "$@"`);
@@ -302,7 +299,7 @@ describe("the peerlink launcher", () => {
   });
 });
 
-describe("agent-config.mjs (one run of peerlink opencode / peerlink gemini)", () => {
+describe("agent-config.mjs (one run of peerlink opencode)", () => {
   const script = async () => {
     const f = path.join(dir, "agent-config.mjs");
     await fs.writeFile(f, AGENT_CONFIG_SCRIPT);
@@ -326,31 +323,6 @@ describe("agent-config.mjs (one run of peerlink opencode / peerlink gemini)", ()
     const bad = await node([f, "opencode", mine], { OPENCODE_CONFIG_CONTENT: "not json" });
     expect(bad.code).toBe(1);
     expect(bad.err).toContain("OPENCODE_CONFIG_CONTENT");
-  });
-
-  it("gemini: peerlink plus the user's extensions that Gemini CLI would load in this folder", async () => {
-    const f = await script();
-    const gh = path.join(dir, "gem-home");
-    const ext = path.join(gh, ".gemini", "extensions");
-    const proj = path.join(dir, "proj");
-    await fs.mkdir(proj, { recursive: true });
-    const projReal = await fs.realpath(proj);
-    for (const n of ["peerlink", "tools", "off-here", "off-elsewhere"]) {
-      await fs.mkdir(path.join(ext, n), { recursive: true });
-      await fs.writeFile(path.join(ext, n, "gemini-extension.json"), JSON.stringify({ name: n, version: "1.0.0" }));
-    }
-    await fs.writeFile(
-      path.join(ext, "extension-enablement.json"),
-      JSON.stringify({ peerlink: { overrides: [`!${os.homedir()}/*`] }, "off-here": { overrides: [`!${projReal}/*`] }, "off-elsewhere": { overrides: ["!/somewhere/else/*"] } }),
-    );
-    const r = await node([f, "gemini"], { GEMINI_CLI_HOME: gh }, projReal);
-    expect(r.code).toBe(0);
-    expect(r.out.split(",").sort()).toEqual(["off-elsewhere", "peerlink", "tools"]);
-    // Settings that cannot be read: only peerlink, and the user is told.
-    await fs.writeFile(path.join(ext, "extension-enablement.json"), "{ broken");
-    const r2 = await node([f, "gemini"], { GEMINI_CLI_HOME: gh }, projReal);
-    expect(r2.out).toBe("peerlink");
-    expect(r2.err).toContain("other Gemini CLI extensions are off");
   });
 });
 
@@ -397,13 +369,11 @@ describe("generated scripts", () => {
 });
 
 describe("one version everywhere", () => {
-  it("package.json, the CLI, the MCP server, the Gemini CLI extension and the Claude Code plugin have the same version", async () => {
+  it("package.json, the CLI, the MCP server and the Claude Code plugin have the same version", async () => {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
     const json = async (f: string) => JSON.parse(await fs.readFile(path.join(root, f), "utf8"));
     const { version } = await json("packages/peerlink/package.json");
-    const gemini = await json("packages/peerlink/gemini-extension.json");
-    expect([(await import("../src/setup.ts")).VERSION, (await import("../src/server.ts")).VERSION, gemini.version, (await json("plugin/.claude-plugin/plugin.json")).version]).toEqual([version, version, version, version]);
-    expect(gemini.mcpServers.peerlink.args).toContain(`peerlink-cli@${version}`);
+    expect([(await import("../src/setup.ts")).VERSION, (await import("../src/server.ts")).VERSION, (await json("plugin/.claude-plugin/plugin.json")).version]).toEqual([version, version, version]);
   });
 });
 

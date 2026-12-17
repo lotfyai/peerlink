@@ -1,5 +1,5 @@
 // "Sara accepted your invite" is for the person only: it never starts a model turn, in any agent.
-// Claude Code: the sharing bar shows it. Codex and Gemini CLI (no bar): their next hook shows it to the
+// Claude Code: the sharing bar shows it. Codex and Antigravity CLI (no bar; antigravity.test.ts): their next hook shows it to the
 // user (systemMessage), never to the model. OpenCode: a line added with no turn (resume: false).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
@@ -12,7 +12,6 @@ import { barNotice as toBar } from "../src/session-app.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOOKS = path.resolve(HERE, "../../../plugin/hooks");
-const GEMINI_HOOK = path.resolve(HERE, "../dist/gemini-hook.js");
 let relay: LocalRelay;
 const homes: string[] = [];
 const peers: Peer[] = [];
@@ -79,20 +78,6 @@ describe("notices for the person only", () => {
     expect(stop).toEqual({ systemMessage: "peerlink: Sara accepted your invite." });
     // Once only.
     expect(await run(path.join(HOOKS, "signal.mjs"), ["Stop", "--codex"], ali.home, { hook_event_name: "Stop", session_id: "thread-1", turn_id: "t-2" })).toBeNull();
-  }, 60_000);
-
-  it("Gemini CLI: no model turn; the next hook (BeforeAgent) shows it to the user, not to the model", async () => {
-    const ali = await person("ng-ali", "Ali", "gemini");
-    const sara = await person("ng-sara", "Sara", "claude-code");
-    await connect(ali, sara, "Sara");
-    await barNotice(ali.home, "Sara accepted your invite");
-    const out = await run(GEMINI_HOOK, ["BeforeAgent"], ali.home, { hook_event_name: "BeforeAgent", prompt: "hello" });
-    expect(out).toEqual({ systemMessage: "peerlink: Sara accepted your invite." });
-    // No bar in Gemini CLI: at a session's start, the user sees who can reach it (nobody, before a share).
-    expect(JSON.stringify(await run(GEMINI_HOOK, ["SessionStart"], ali.home, { hook_event_name: "SessionStart" }))).not.toContain("shared with");
-    await ali.p.call("command", { args: "share with sara" });
-    const start = await run(GEMINI_HOOK, ["SessionStart"], ali.home, { hook_event_name: "SessionStart" });
-    expect(start).toEqual({ systemMessage: "peerlink: this session is shared with Sara. Sara can send messages to it. To stop: peerlink unshare sara." });
   }, 60_000);
 
   it("Claude Code: the bar shows it for 10 minutes (and no line reaches the agent)", async () => {

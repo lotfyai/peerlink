@@ -91,7 +91,7 @@ const idOf = (url: string | undefined): string | undefined => /\/s\/([A-Za-z0-9_
 
 /** Open the address of this session for one new chat app, for 10 minutes. The apps that are connected stay. */
 async function start(app: SessionApp): Promise<Record<string, unknown>> {
-  if (!app.seesPrompts()) throw new UserError("This agent does not tell peerlink what you type, so peerlink cannot be sure who opens the MCP. Open it in a Claude Code, Codex, OpenCode or Gemini CLI session. Nothing was opened.");
+  if (!app.seesPrompts()) throw new UserError("This agent does not tell peerlink what you type, so peerlink cannot be sure who opens the MCP. Open it in a Claude Code, Codex, Antigravity or OpenCode session. Nothing was opened.");
   const old = await mcpDoorOf(app.session);
   // The address of the last conversation in this folder moves here, with no app in it: each app connects again.
   const doors = new Map((await openMcps()).map((x) => [x.session, x.apps]));

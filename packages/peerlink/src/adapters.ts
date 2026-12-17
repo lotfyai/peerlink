@@ -1,10 +1,9 @@
 // Agent adapters: how one helper puts an event in front of the agent that
 // started it.
 //
-//   tier 1  official injection API: Claude Code (channels), OpenCode (plugin
-//           with session.synthetic), Codex CLI (codex queue; not built yet)
-//   tier 2  hooks at turn boundaries only (Gemini CLI, Copilot CLI, Cursor CLI;
-//           not built yet)
+//   tier 1  official injection API: Claude Code (channels), OpenCode (plugin with session.synthetic), Codex CLI (codex
+//           queue), Antigravity CLI (agy agentapi)
+//   tier 2  hooks at turn boundaries only (no agent now; Copilot CLI and Cursor CLI are not built yet)
 //   tier 3  any other MCP client: send, list contacts, read the inbox on
 //           request; nothing is pushed and nothing wakes the agent
 //
@@ -15,7 +14,7 @@ import { CHAT_CODE } from "../../../plugin/hooks/approval.mjs";
 import type { Meta } from "./app.ts";
 import { neutralize } from "./safety.ts";
 
-export type AgentKind = "claude-code" | "opencode" | "codex" | "gemini" | "antigravity" | "copilot" | "cursor" | "other";
+export type AgentKind = "claude-code" | "opencode" | "codex" | "antigravity" | "copilot" | "cursor" | "other";
 
 export interface Capabilities {
   /** The agent has an official API to add the event to the conversation. */
@@ -77,16 +76,6 @@ export const ADAPTERS: Record<AgentKind, AdapterInfo> = {
       "Antigravity's hooks let a tool run when a hook is too slow or cannot start: peerlink's guard answers long before that limit, and refuses when it fails itself.",
     ],
   },
-  gemini: {
-    agent: "gemini",
-    label: "Gemini CLI",
-    tier: 2,
-    capabilities: { officialInject: false, wakesIdle: false, midTurn: true, hasGuard: true, statusHooks: true },
-    limits: [
-      "A message arrives with your next prompt (or after a tool call of a running turn): Gemini CLI has no way to add a message to an idle session.",
-      "Gemini CLI hooks cannot ask you a question: in a turn that handles a peer message, the guard blocks outbound commands, web access and other MCP tools, and the model must ask you first.",
-    ],
-  },
   copilot: {
     agent: "copilot",
     label: "GitHub Copilot CLI",
@@ -121,7 +110,6 @@ export function detectAgent(clientName?: string | null, env: NodeJS.ProcessEnv =
   if (n === "claude-code") return "claude-code";
   if (n.startsWith("opencode")) return "opencode";
   if (n.startsWith("codex")) return "codex";
-  if (n.startsWith("gemini")) return "gemini";
   if (n.startsWith("antigravity")) return "antigravity";
   if (n.includes("copilot")) return "copilot";
   if (n.startsWith("cursor")) return "cursor";

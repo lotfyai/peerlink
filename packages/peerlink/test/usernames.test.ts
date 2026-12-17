@@ -302,7 +302,7 @@ describe("the terminal", () => {
     return {
       PEERLINK_HOME: path.join(d, ".peerlink"), PEERLINK_BIN_DIR: path.join(d, "bin"), PEERLINK_CLAUDE_BIN: path.join(d, "no-claude"), CLAUDE_CONFIG_DIR: path.join(d, "claude"),
       PEERLINK_CODEX_BIN: codex, CODEX_HOME: path.join(d, "codex-home"), XDG_CONFIG_HOME: path.join(d, "xdg"), XDG_DATA_HOME: path.join(d, "data"), PEERLINK_ZSH_DIRS: path.join(d, "zsh"), GEMINI_CLI_HOME: path.join(d, "gem"),
-      PEERLINK_OPENCODE_BIN: path.join(d, "no-oc"), PEERLINK_GEMINI_BIN: path.join(d, "no-gm"), PEERLINK_DEFAULT_RELAY: relay.url, SHELL: "/bin/sh", PATH: `${path.join(d, "bin")}:${process.env.PATH}`,
+      PEERLINK_OPENCODE_BIN: path.join(d, "no-oc"), PEERLINK_DEFAULT_RELAY: relay.url, SHELL: "/bin/sh", PATH: `${path.join(d, "bin")}:${process.env.PATH}`,
     };
   };
 

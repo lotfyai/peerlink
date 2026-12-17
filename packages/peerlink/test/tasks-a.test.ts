@@ -2,6 +2,7 @@
 // receiver's opt-in per contact ("tasks on <name>", off by default), the allowed commands in
 // approval.json, the "tasks" list, and the forms of the fast path, the prompt filter and the runner.
 // The real helpers, a real local relay, and the hook fast path (RunCommand), as Claude Code runs it.
+import { AFTER_PEERLINK, FAST } from "../../../plugin/hooks/lib.mjs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { promises as fs, readFileSync } from "node:fs";
@@ -87,15 +88,7 @@ describe("approval.json: tasks per contact, strictly checked", () => {
 });
 
 describe("the forms: fast path regex, prompt filter and runner", () => {
-  const signal = readFileSync(path.join(ROOT, "plugin", "hooks", "signal.mjs"), "utf8");
-  const literal = (name: string): RegExp => {
-    const m = new RegExp(`^\\s*const ${name} = /(.+)/([a-z]*);$`, "m").exec(signal);
-    if (!m) throw new Error(`no ${name} in signal.mjs`);
-    return new RegExp(m[1]!, m[2]);
-  };
-
-  it("signal.mjs FAST takes the exact task forms and nothing looser", () => {
-    const FAST = literal("FAST");
+  it("FAST (lib.mjs, for every agent's hook) takes the exact task forms and nothing looser", () => {
     for (const ok of [
       "task sara: run the tests",
       "task sara/payments: run the tests",
@@ -116,12 +109,11 @@ describe("the forms: fast path regex, prompt filter and runner", () => {
       expect(FAST.test(no), no).toBe(false);
   });
 
-  it("signal.mjs: the word peerlink before task, tasks and disallow is the typed form too", () => {
-    const prefixed = literal("prefixed");
-    for (const ok of ["peerlink task sara: hi", "peerlink tasks", "peerlink tasks on sara", "peerlink disallow sara to run: npm test", "peerlink allow sara to run: npm test"]) expect(prefixed.test(ok), ok).toBe(true);
-    expect(prefixed.test("peerlink taskmaster")).toBe(false);
+  it("the word peerlink before task, tasks and disallow is the typed form too", () => {
+    for (const ok of ["peerlink task sara: hi", "peerlink tasks", "peerlink tasks on sara", "peerlink disallow sara to run: npm test", "peerlink allow sara to run: npm test"]) expect(AFTER_PEERLINK.test(ok), ok).toBe(true);
+    expect(AFTER_PEERLINK.test("peerlink taskmaster")).toBe(false);
     // A pasted task never goes on to the model, like a pasted message.
-    expect(signal).toContain("/^(?:(?:message|reply|task)\\b|\\d{1,2}\\s*:)/i.test(fastArgs)");
+    expect(readFileSync(path.join(ROOT, "plugin", "hooks", "signal.mjs"), "utf8")).toContain("/^(?:(?:message|reply|task)\\b|\\d{1,2}\\s*:)/i.test(fastArgs)");
   });
 
   it("anywhereForm: peerlink task <name>: <text>, line breaks allowed after the word peerlink", () => {

@@ -183,7 +183,7 @@ describe("the agent opens nothing by itself", () => {
     expect((await confirm(sara, q.data.confirm_id)).data.say).toContain("Ali can now send to this session");
     expect(await shares()).toEqual([aliCode]);
     await tool(sara, "unshare ali");
-    // OpenCode and Gemini CLI have no fast path: the agent passes the typed command on.
+    // OpenCode has no fast path: the agent passes the typed command on.
     await types(sara, "peerlink share with ali");
     expect((await tool(sara, "share ali")).data.say).toContain("Ali can now send to this session");
     // The fast path: one step.

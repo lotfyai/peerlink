@@ -465,7 +465,7 @@ export class SessionApp extends PeerApp {
   }
 
   /**
-   * The main thread handles a task itself (Codex, OpenCode, Gemini CLI, Claude Code with channels): its
+   * The main thread handles a task itself (Codex, Antigravity, OpenCode, Claude Code with channels): its
    * turn carries the task's rules for the guard: the sender's allowed commands (only while the turn's only
    * source is that sender, and until a file edit) and no publishing.
    */
@@ -558,7 +558,7 @@ export class SessionApp extends PeerApp {
     else await this.announce(id, out.meta, who, out.content);
   }
 
-  /** Codex and Gemini CLI have no task row: a sent task's changes come as lines for the user at the next hook. */
+  /** Codex and Antigravity have no task row: a sent task's changes come as lines for the user at the next hook. */
   protected override onTaskReceipt(id: string, name: string, state: ReceiptState, place: { pos?: number; eta_s?: number }): void {
     if (this.isWatched(id)) return; // a task-watch subagent shows it
     const agent = this.agentNow;
@@ -576,7 +576,7 @@ export class SessionApp extends PeerApp {
 
   /** The newest notice for the person ("Sara accepted your invite"), shown in the bar for 10 minutes. */
   private barNotice: { text: string; at: number } | null = null;
-  /** Notices for agents with no bar (Codex, Gemini CLI): shown at the next hook, never to the model. */
+  /** Notices for agents with no bar (Codex, Antigravity): shown at the next hook, never to the model. */
   private userNotices: string[] = [];
 
   private userNotice(text: string): void {
@@ -957,8 +957,7 @@ export class SessionApp extends PeerApp {
   }
 
   /**
-   * Tier 2 agents (Gemini CLI): a hook at a turn start or after a tool call takes the events that
-   * wait, oldest first (at most 10 or about 32 KB; a bigger one comes alone), already wrapped. Then the hook's own event
+   * Antigravity CLI: the hook of a turn that nobody typed takes the events that wait, oldest first (at most 10 or about 32 KB; a bigger one comes alone), already wrapped. Then the hook's own event
    * applies: peer messages taken here count as started.
    */
   async pull(s: HookSignal): Promise<{ undelivered: () => void; context?: string; notices: string[]; events: Array<{ text: string; kind: string; from: string; msg_id: string | null; code: string | null; hook: string | null }> }> {
@@ -1005,20 +1004,18 @@ export class SessionApp extends PeerApp {
       if (typeof c === "string") context = c;
       if (s.then === "UserPromptSubmit" && typeof line === "string") this.userNotices = [...this.userNotices, line].slice(-10);
     }
-    // Gemini CLI does a task in its main thread: the turn carries its rules (TurnState answers with them).
-    const geminiTask = taken.find((h) => h.meta.task === "true");
-    if (geminiTask) this.taskTurn = { code: geminiTask.key, allow: SessionApp.taskCommandsFor(geminiTask.key) };
+    // Antigravity does a task in its main thread: the turn carries its rules (TurnState answers with them).
+    const mainTask = taken.find((h) => h.meta.task === "true");
+    if (mainTask) this.taskTurn = { code: mainTask.key, allow: SessionApp.taskCommandsFor(mainTask.key) };
     if (taken.some((h) => h.meta.kind === "peer" || h.meta.kind === "hook")) {
       const last = taken.filter((h) => h.meta.kind === "peer" || h.meta.kind === "hook").at(-1)!;
       await this.bridge?.notePush(last.meta.kind!, last.name);
     }
-    // Gemini CLI has no bar: at a session's start the user sees who can reach it.
-    const reachLine = s.then === "SessionStart" ? await this.reachLine() : null;
     return {
       undelivered: this.givenBack([], taken).undelivered,
       ...(context ? { context } : {}),
-      // Gemini CLI shows these to the user (systemMessage), not to the model.
-      notices: [...(reachLine ? [reachLine] : []), ...this.takeUserNotices()],
+      // For the person, not for the model.
+      notices: this.takeUserNotices(),
       events: taken.map((h) => ({
         ...(h.meta.task === "true" ? { task: true, allow: SessionApp.taskCommandsFor(h.key) } : {}),
         text: wrapForAgent(h.content, h.meta),
@@ -1281,7 +1278,7 @@ export class SessionApp extends PeerApp {
     return this.moving;
   }
 
-  /** A hook of Claude Code, Gemini CLI or OpenCode names the conversation (Codex: noteCodexThread). */
+  /** A hook of Claude Code, Antigravity CLI or OpenCode names the conversation (Codex: noteCodexThread). */
   private followConversation(s: HookSignal): Promise<void> | null {
     if (s.event === "SessionEnd" && s.reason === "clear") this.clearing = true;
     if (this.agentNow === "codex" || !isConversationId(s.session_id) || s.event === "SessionEnd") return null;
@@ -1502,11 +1499,11 @@ export class SessionApp extends PeerApp {
   protected override agentLabel(): string | null {
     const a = this.agentNow;
     if (a === "claude-code") return "claude";
-    if (a === "codex" || a === "opencode" || a === "gemini" || a === "antigravity") return a;
+    if (a === "codex" || a === "opencode" || a === "antigravity") return a;
     return super.agentLabel();
   }
 
-  /** Agents with hooks (Claude Code, Codex, OpenCode, Gemini CLI) tell what the person types. Others (tier 3) cannot. */
+  /** Agents with hooks (Claude Code, Codex, Antigravity, OpenCode) tell what the person types. Others (tier 3) cannot. */
   protected override reportsPrompts(): boolean {
     return !this.agentNow || ADAPTERS[this.agentNow].capabilities.statusHooks;
   }

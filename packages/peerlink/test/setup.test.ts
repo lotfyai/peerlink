@@ -79,14 +79,13 @@ const envFor = (name: string, extra: Record<string, string> = {}) => ({
   // Setup finds Codex by itself now: tests never see the machine's real Codex or ~/.codex.
   PEERLINK_CODEX_BIN: path.join(tmp, name, "no-codex"),
   CODEX_HOME: path.join(tmp, name, "codex-home"),
-  // Uninstall looks for peerlink's entries in OpenCode's and Gemini CLI's folders: tests never see the
-  // machine's real ones, and never run the real opencode or gemini.
+  // Setup and uninstall look for peerlink's entries in OpenCode's and Gemini CLI's folders: tests never see the
+  // machine's real ones, and never run the real opencode.
   XDG_CONFIG_HOME: path.join(tmp, name, "xdg"),
   XDG_DATA_HOME: path.join(tmp, name, "xdg-data"),
   PEERLINK_ZSH_DIRS: path.join(tmp, name, "no-zsh"),
   GEMINI_CLI_HOME: path.join(tmp, name, "gemini-home"),
   PEERLINK_OPENCODE_BIN: path.join(tmp, name, "no-opencode"),
-  PEERLINK_GEMINI_BIN: path.join(tmp, name, "no-gemini"),
   PATH: `${path.join(tmp, name, "bin")}:${fakeBin}:${process.env.PATH}`,
   ...extra,
 });
@@ -232,56 +231,35 @@ exit 1
   }, 120_000);
 });
 
-describe("one-command setup for Gemini CLI", () => {
-  it("installs the extension (with consent) turned off for normal sessions; `peerlink gemini` turns it on for that run", async () => {
-    const dir = path.join(tmp, "gem1");
-    await fs.mkdir(dir, { recursive: true });
-    const state = path.join(dir, "gem-ext");
-    const log = path.join(dir, "gem-log");
-    const bin = path.join(dir, "gemini");
-    await fs.writeFile(
-      bin,
-      `#!/bin/sh
-echo "$*" >> "${log}"
-case "$1" in
-  --version) echo "\${FAKE_GEM_VERSION:-0.73.0}"; exit 0 ;;
-  extensions)
-    case "$2" in
-      install) read answer; [ "$answer" = y ] || { echo "Installation aborted: folder not trusted" >&2; exit 1; }; if [ -f "${state}" ]; then echo 'Extension "peerlink" is already installed. Please uninstall it first.' >&2; exit 1; fi; echo "$3 $4" > "${state}"; echo 'Extension "peerlink" installed successfully and enabled.'; exit 0 ;;
-      uninstall) rm -f "${state}"; exit 0 ;;
-      disable) exit 0 ;;
-      list) if [ -f "${state}" ]; then echo "✓ peerlink (${VERSION})"; else echo "No extensions installed."; fi; exit 0 ;;
-    esac ;;
-esac
-exit 1
-`,
-      { mode: 0o755 },
-    );
-    const env = envFor("gem1", { PEERLINK_GEMINI_BIN: bin });
-    const r = await cli(["setup", "--agent", "gemini", "--relay", relay.url, "--name", "Gem"], env);
-    expect(r.out).toBe("Ready. Start Gemini CLI with: peerlink gemini (a plain gemini session has no peerlink)\n");
-    const [src, consent] = (await fs.readFile(state, "utf8")).trim().split(" ");
-    expect(consent).toBe("--consent");
-    expect(src).toBe(path.join(env.PEERLINK_HOME, "app", VERSION));
-    expect((await fs.readFile(log, "utf8")).trim().split("\n")).toContain("extensions disable peerlink");
-    const manifest = JSON.parse(await fs.readFile(path.join(src!, "gemini-extension.json"), "utf8"));
-    expect(manifest.mcpServers.peerlink.command).toBe(process.execPath);
-    expect(manifest.mcpServers.peerlink.args).toEqual([path.join(src!, "dist", "cli.js"), "serve"]);
-    expect(manifest.mcpServers.peerlink.env.PEERLINK_AGENT).toBe("gemini");
-    expect(await fs.readFile(path.join(src!, "commands", "peerlink.toml"), "utf8")).toContain("{{args}}");
-    const launcher = await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8");
-    expect(launcher).toContain(`gemini) shift; tty_or_stop "$@"; ext=$('${process.execPath}' "$APP/agent-config.mjs" gemini)`);
-    expect(launcher).toContain(`exec '${bin}' --extensions "$ext" "$@"`);
-    // Setup again: the old copy is replaced (its MCP server would point to a deleted peerlink copy).
-    await fs.rm(log);
-    expect((await cli(["setup", "--agent", "gemini", "--relay", relay.url], env)).code).toBe(0);
-    const calls = (await fs.readFile(log, "utf8")).trim().split("\n");
-    expect(calls.filter((c) => c.startsWith("extensions install"))).toHaveLength(2);
-    expect(calls).toContain("extensions uninstall peerlink");
-    expect(calls.at(-1)).toBe("extensions disable peerlink");
-    // Uninstall removes it with Gemini CLI's own command.
-    expect((await cli(["uninstall", "--yes"], env)).code).toBe(0);
-    expect(existsSync(state)).toBe(false);
+describe("Gemini CLI (an older version of peerlink worked in it)", () => {
+  it("setup and uninstall take the old extension away, and nothing else there; the words name Antigravity CLI", async () => {
+    const env = envFor("gem1");
+    const ext = path.join(env.GEMINI_CLI_HOME, ".gemini", "extensions");
+    const old = async (name: string): Promise<void> => {
+      await fs.mkdir(path.join(ext, "peerlink"), { recursive: true });
+      await fs.writeFile(path.join(ext, "peerlink", "gemini-extension.json"), JSON.stringify({ name }));
+      await fs.writeFile(path.join(ext, "extension-enablement.json"), JSON.stringify({ peerlink: { overrides: ["!/*"] }, mine: { overrides: ["!/x/*"] } }));
+    };
+    await fs.mkdir(path.join(ext, "mine"), { recursive: true });
+    await old("peerlink");
+    await fs.mkdir(env.PEERLINK_HOME, { recursive: true });
+    await fs.writeFile(path.join(env.PEERLINK_HOME, "install.json"), JSON.stringify({ v: 1, version: "0.3.0-rc.1", app: "", launcher: null, agents: ["claude-code", "gemini"], gemini_extension: "peerlink" }));
+    const r = await cli(["setup", "--relay", relay.url, "--name", "Gem"], env);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toContain("Gemini");
+    expect(await fs.readdir(ext)).toEqual(["extension-enablement.json", "mine"]);
+    expect(JSON.parse(await fs.readFile(path.join(ext, "extension-enablement.json"), "utf8"))).toEqual({ mine: { overrides: ["!/x/*"] } });
+    const rec = JSON.parse(await fs.readFile(path.join(env.PEERLINK_HOME, "install.json"), "utf8"));
+    expect(rec).toMatchObject({ agents: ["claude-code"], gemini_extension: null });
+    expect((await cli(["gemini"], env)).out).toContain("Antigravity CLI took its place");
+    expect((await cli(["setup", "--agent", "gemini"], env)).out).toContain("Antigravity CLI (agy) took its place");
+    // It came back (an old version ran again): uninstall takes it too. Somebody else's extension of that name stays.
+    await old("peerlink");
+    expect((await cli(["uninstall", "--yes", "--local"], env)).code).toBe(0);
+    expect(existsSync(path.join(ext, "peerlink"))).toBe(false);
+    await old("another");
+    expect((await cli(["setup", "--relay", relay.url], env)).code).toBe(0);
+    expect(existsSync(path.join(ext, "peerlink"))).toBe(true);
   }, 120_000);
 });
 

@@ -1,8 +1,8 @@
 // A tiny fake of the Gemini API (generateContent / streamGenerateContent) for live
-// Gemini CLI tests, used through GOOGLE_GEMINI_BASE_URL. Same rule as fake-llm.mjs:
+// Antigravity CLI tests, used through GOOGLE_GEMINI_BASE_URL. Same rule as fake-llm.mjs:
 //   CMD {"tool":"<name>","args":{...}}  in the newest user text -> a function call;
 //   a function response as the newest part -> "Done." and the turn ends.
-// JSON-mode requests (Gemini CLI's own checks) get a small JSON answer.
+// JSON-mode requests (the agent's own checks) get a small JSON answer.
 import http from "node:http";
 
 export async function startFakeGemini() {

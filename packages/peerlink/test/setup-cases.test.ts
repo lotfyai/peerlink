@@ -54,7 +54,6 @@ const envFor = (name: string, extra: Record<string, string> = {}) => ({
   PEERLINK_ZSH_DIRS: path.join(tmp, name, "no-zsh"),
   GEMINI_CLI_HOME: path.join(tmp, name, "gemini-home"),
   PEERLINK_OPENCODE_BIN: path.join(tmp, name, "no-opencode"),
-  PEERLINK_GEMINI_BIN: path.join(tmp, name, "no-gemini"),
   PEERLINK_DEFAULT_RELAY: relay.url,
   PATH: `${path.join(tmp, name, "bin")}:${process.env.PATH}`,
   ...extra,
@@ -117,7 +116,7 @@ describe("the setup screen in a terminal", () => {
     expect(down.out).toContain("--relay: check it");
     const none = await screen(["setup"], envFor("tty-none", { PEERLINK_CLAUDE_BIN: "/nonexistent/claude" }));
     expect(none.code).toBe(1);
-    expect(none.out).toContain("✗ peerlink found neither Claude Code nor Codex on this computer.");
+    expect(none.out).toContain("✗ peerlink found no Claude Code, Codex or Antigravity CLI on this computer.");
   }, 60_000);
 
   it("Ctrl+C in the middle: a clean last line that says how to finish, exit 130; the next setup works", async () => {
@@ -168,11 +167,11 @@ describe("setup options and agents", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("Ready. In any Codex session");
     expect(r.out).toContain(`Claude Code 2.0.1 is too old for peerlink (it needs ${MIN_CLAUDE} or newer). Run: claude update. Then run setup again.\n`);
-    const two = await cli(["setup", "--agent", "codex,opencode,gemini"], env);
+    const two = await cli(["setup", "--agent", "codex,opencode,antigravity"], env);
     expect(two.code, two.out).toBe(0);
     expect(two.out).toContain("Ready. In any Codex session");
     expect(two.out).toContain("OpenCode is not installed.");
-    expect(two.out).toContain("Gemini CLI is not installed.");
+    expect(two.out).toContain("Antigravity CLI is not installed.");
     // Both agents too old: two problems, each with its own command on its own line.
     const both = await cli(["setup"], { ...env, FAKE_CLAUDE_VERSION: "2.0.1", FAKE_CODEX_VERSION: "0.1.0" });
     expect(both.code).toBe(1);
@@ -309,9 +308,10 @@ describe("folders, updates and the peerlink command", () => {
 
 describe("uninstall", () => {
   it("--agent: only that agent leaves; a failure is said; after a full uninstall, setup makes a new code", async () => {
-    const gemini = path.join(tmp, "gemini");
-    await fs.writeFile(gemini, `#!/bin/sh\n[ "$1" = "--version" ] && { echo "0.73.0"; exit 0; }\n[ "$2" = "uninstall" ] && { echo "no access" >&2; exit 1; }\nexit 0\n`, { mode: 0o755 });
-    const env = envFor("one", { PEERLINK_CODEX_BIN: codex, PEERLINK_GEMINI_BIN: gemini });
+    const agy = path.join(tmp, "agy");
+    await fs.writeFile(agy, `#!/bin/sh\necho 1.5.32\n`, { mode: 0o755 });
+    const cfg = path.join(tmp, "one-agy-config");
+    const env = envFor("one", { PEERLINK_CODEX_BIN: codex });
     expect((await cli(["setup"], env)).code).toBe(0);
     const code = (await identity(env)).code;
     const hooks = path.join(env.CODEX_HOME, "hooks.json");
@@ -324,17 +324,18 @@ describe("uninstall", () => {
     expect((await read(path.join(env.PEERLINK_HOME, "anywhere.json"))).claude).toBe(true);
     expect((await identity(env)).code).toBe(code);
     expect((await cli(["doctor"], env)).code).toBe(0);
-    // Gemini CLI refuses: the extension is still there, so uninstall does not say that all is well.
-    expect((await cli(["setup", "--agent", "gemini"], env)).code).toBe(0);
-    const ext = path.join(env.GEMINI_CLI_HOME, ".gemini", "extensions", "peerlink");
-    await fs.mkdir(ext, { recursive: true });
-    await fs.writeFile(path.join(ext, "gemini-extension.json"), JSON.stringify({ name: "peerlink" }));
-    const bad = await cli(["uninstall", "--agent", "gemini"], env);
+    // The plugin's folder cannot be deleted: uninstall does not say that all is well.
+    Object.assign(env, { PEERLINK_AGY_BIN: agy, PEERLINK_AGY_CONFIG: cfg });
+    expect((await cli(["setup", "--agent", "antigravity"], env)).code).toBe(0);
+    const ext = path.join(cfg, "plugins", "peerlink");
+    await fs.chmod(ext, 0o500);
+    const bad = await cli(["uninstall", "--agent", "agy"], env);
     expect(bad.code).toBe(1);
-    expect(bad.out).toBe("Gemini CLI still has the peerlink extension. Run: gemini extensions uninstall peerlink\n");
+    expect(bad.out).toMatch(/^Antigravity CLI still has the peerlink plugin \(.*\)\. Delete this folder: .*one-agy-config.plugins.peerlink\n$/);
     const all = await cli(["uninstall", "--yes"], env);
-    expect(all.out).toContain("peerlink is removed, except: Gemini CLI still has the peerlink extension.");
+    expect(all.out).toContain("peerlink is removed, except: Antigravity CLI still has the peerlink plugin");
     expect(existsSync(path.join(env.PEERLINK_HOME, "identity.json"))).toBe(false);
+    await fs.chmod(ext, 0o700);
     expect((await cli(["setup"], env)).code).toBe(0);
     expect((await identity(env)).code).not.toBe(code);
   }, 120_000);

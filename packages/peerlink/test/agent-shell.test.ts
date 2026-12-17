@@ -235,13 +235,14 @@ describe("in a real session", () => {
     await sara.signal({ event: "RunCommand", args: "no" });
   }, 60_000);
 
-  it("no helper around the shell: peerlink turns itself on and says the step; OpenCode and Gemini CLI: how to start them", async () => {
+  it("no helper around the shell: peerlink turns itself on and says the step; OpenCode: how to start it; Antigravity: the line for the chat box", async () => {
     await fs.writeFile(path.join(home, "anywhere.json"), JSON.stringify({ v: 1, claudeFull: true }));
     const s = await shell(["share", "with", "eve"], { PEERLINK_TEST_SHELL: "claude:999999", CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_ENTRYPOINT: "cli" });
     expect(s.code).toBe(1);
     expect(s.out).toBe('Nothing was done yet. peerlink is on in this project now.\nIn the chat box, without "!", type: peerlink share with eve\n');
     expect(await fs.readFile(path.join(dir, ".claude", "settings.local.json"), "utf8")).toContain('"peerlink@peerlink-local": true');
-    for (const a of ["opencode", "gemini"]) expect((await shell(["share", "with", "eve"], { PEERLINK_TEST_SHELL: `${a}:999999` })).out).toMatch(new RegExp(`^Nothing was done: peerlink is not on in this [\\s\\S]*run: peerlink ${a}\\n$`));
+    expect((await shell(["share", "with", "eve"], { PEERLINK_TEST_SHELL: "opencode:999999" })).out).toMatch(/^Nothing was done: peerlink is not on in this [\s\S]*run: peerlink opencode\n$/);
+    expect((await shell(["share", "with", "eve"], { PEERLINK_TEST_SHELL: "antigravity:999999" })).out).toBe("Nothing was done: peerlink is not on in this window yet.\nIn the chat box, type: peerlink share with eve\n");
   }, 60_000);
 
   it("a terminal of one's own: share names the session step, a webhook too", async () => {

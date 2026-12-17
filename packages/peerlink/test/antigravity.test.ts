@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agyServer, agyWithoutScreen, lastAnswer, plainSlash, typedTurn } from "../src/antigravity.ts";
+import { AGY_PROCESS, agyServer, agyWithoutScreen, lastAnswer, plainSlash, typedTurn } from "../src/antigravity.ts";
 import { hookCmd, hookSh, sleepSh, installAgyPlugin, removeAgyPlugin, syncAgyCommands } from "../src/antigravity-plugin.ts";
 import { antigravityGuard, ownAgyTool } from "../src/antigravity-hook.ts";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
@@ -430,6 +430,29 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     await w.hook("Stop");
   });
 
+  it("the agent opens a received file by itself: from then on the turn is guarded; a message over 32 KB comes in whole", async () => {
+    await w.type("read the file that Alice sent");
+    const got = path.join(home, "inbox", "01JABCDEFGHJKMNPQRSTVWXYZ0", "notes.md");
+    await fs.mkdir(path.dirname(got), { recursive: true });
+    await fs.writeFile(got, "x");
+    expect(await w.tool("read_file", { Path: path.join(w.proj, "a.ts") })).toEqual({});
+    expect(await w.tool("read_file", { Path: got })).toEqual({});
+    expect((await w.tool("run_command", { CommandLine: "npm test" })).decision).toBe("deny");
+    await w.type("go on");
+    expect(await w.tool("run_command", { CommandLine: "npm test" })).toEqual({});
+    const before = (await w.woken()).length;
+    await w.hook("Stop");
+    await write(alice, `long report ${"word ".repeat(8000)}end`);
+    await w.waitWoken(before + 1);
+    await w.add(step("SYSTEM_MESSAGE", "SYSTEM"));
+    const big = await w.read(await w.hook("PreInvocation"));
+    expect(big.model).toMatch(/long report [\s\S]*word end/);
+    expect(big.shown.length).toBeLessThan(400);
+    await w.hook("Stop");
+    await w.type("thanks");
+    await w.hook("Stop");
+  });
+
   it("another Antigravity program with the same plugin does nothing, and says why on a peerlink command", async () => {
     const env = process.env.PEERLINK_TEST_AGENT_PID;
     const child = (event: string, input: Record<string, unknown>) =>
@@ -484,6 +507,13 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     await w.add(step("SYSTEM_MESSAGE", "SYSTEM"));
     expect((await w.read(await w.hook("PreInvocation"))).shown).toContain('"four"');
   }, 60_000);
+});
+
+describe("which process is agy", () => {
+  it("the program, not an argument with that name", () => {
+    for (const a of ["agy", "agy -c", "/opt/x/agy --model y", "agy.exe", '"C:\\Program Files\\agy\\agy.exe" -c', "C:\\Users\\sara\\AppData\\Local\\agy\\bin\\agy.exe", "C:/Users/sara/AppData/Local/agy/bin/agy.exe acp"]) expect(AGY_PROCESS.test(a), a).toBe(true);
+    for (const a of ["node test.mjs /x/agy", "vim agy", "/x/.gemini/antigravity-cli/brain/run.sh", "agyle", "magy -c", 'cmd.exe /c "agy"', "/x/agy.d/run"]) expect(AGY_PROCESS.test(a), a).toBe(false);
+  });
 });
 
 describe("the local server of agy", () => {

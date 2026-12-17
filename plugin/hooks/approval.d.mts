@@ -1,4 +1,4 @@
-// Types for approval.mjs (the helper, the OpenCode plugin and the Gemini hook bundle it).
+// Types for approval.mjs (the helper, the OpenCode plugin and the Antigravity hook bundle it).
 export type Source = { kind: "peer"; code: string } | { kind: "hook"; name: string } | { kind: "unknown" };
 export interface Approval {
   v: 2;

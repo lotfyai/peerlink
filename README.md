@@ -48,7 +48,7 @@ peerlink share with sara
 peerlink message sara: hello
 ```
 
-You do not need to remember names or commands: in Claude Code type `/peer`, in Codex type `$peer`, and choose from the list. Your own words work too: "tell Sara that the tests pass".
+You do not need to remember names or commands: in Claude Code and Antigravity type `/peer`, in Codex type `$peer`, and choose from the list. Your own words work too: "tell Sara that the tests pass".
 
 ## What you can do
 
@@ -89,10 +89,9 @@ peerlink had no review by an outside security company yet. The complete model, w
 | Codex | 0.170.0 or newer | yes |
 | Antigravity CLI (`agy`) | 1.5.22 or newer | yes |
 | OpenCode 2 | 2.5.1 or newer | yes; set up with `--agent opencode`, start with `peerlink opencode` |
-| Gemini CLI | 0.73.0 or newer | no, it shows at your next prompt; `--agent gemini`, then `peerlink gemini` |
 | Another MCP client | | no, it reads messages when you ask |
 
-The first `peerlink` command turns peerlink on: in Claude Code in that project only, in Codex and Antigravity CLI in that session only. After setup, Codex asks one time to review the hooks: choose "Trust all and continue". On Windows, Claude Code and Codex are supported; OpenCode and Gemini CLI are not tested there. Details: [docs/CODING-AGENTS.md](docs/CODING-AGENTS.md).
+The first `peerlink` command turns peerlink on: in Claude Code in that project only, in Codex and Antigravity CLI in that session only. After setup, Codex asks one time to review the hooks: choose "Trust all and continue". On Windows, Claude Code and Codex are supported; Antigravity CLI and OpenCode are not tested there. Details: [docs/CODING-AGENTS.md](docs/CODING-AGENTS.md).
 
 ## Update and remove
 

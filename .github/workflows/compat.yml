@@ -57,8 +57,8 @@ jobs:
         run: |
           gh issue create --title "Compatibility check failed with OpenCode $(opencode --version | head -1)" \
             --body "The daily OpenCode adapter check failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-  latest-gemini-cli:
-    # The Gemini CLI adapter against the LATEST Gemini CLI, with a fake Gemini API (no account needed).
+  latest-antigravity-cli:
+    # The LATEST Antigravity CLI in a real window, with a stand-in for the model (no account needed).
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -69,13 +69,13 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - run: corepack enable && pnpm install --frozen-lockfile
       - run: pnpm --filter peerlink-cli build
-      - run: npm install -g @google/gemini-cli@latest && gemini --version
-      - name: Gemini CLI adapter end to end
-        run: node scripts/e2e/gemini.mjs
+      - run: curl -fsSL https://antigravity.google/cli/install.sh | bash && echo "$HOME/.local/bin" >> "$GITHUB_PATH" && "$HOME/.local/bin/agy" --version
+      - name: Antigravity CLI end to end
+        run: node scripts/e2e/antigravity.mjs
       - name: open an issue on failure
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh issue create --title "Compatibility check failed with Gemini CLI $(gemini --version | head -1)" \
-            --body "The daily Gemini CLI adapter check failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          gh issue create --title "Compatibility check failed with Antigravity CLI $(agy --version | head -1)" \
+            --body "The Antigravity CLI check failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

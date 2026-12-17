@@ -18,7 +18,7 @@ import { emailCode, emailNow, emailReport, emailStart } from "./email.ts";
 import { FOR_EVER, claimUsername, fetchUsername, neverChanges, usernameProblem, type Username } from "./usernames.ts";
 import { usernameLike, usernameOf } from "@peerlink/protocol";
 
-const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "antigravity", "opencode", "gemini"];
+const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "antigravity", "opencode"];
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
@@ -63,13 +63,13 @@ export function options(command: string, args: string[], valued: string[], switc
 function agentsFlag(args: string[]): SetupAgent[] | null | false {
   const vals: string[] = [];
   // Names people type for the same agent.
-  const ALIAS: Record<string, string> = { claude: "claude-code", claudecode: "claude-code", "gemini-cli": "gemini", geminicli: "gemini", agy: "antigravity", "antigravity-cli": "antigravity" };
+  const ALIAS: Record<string, string> = { claude: "claude-code", claudecode: "claude-code", agy: "antigravity", "antigravity-cli": "antigravity" };
   for (let i = 0; i < args.length; i++)
     if (args[i] === "--agent" && args[i + 1]) vals.push(...args[i + 1]!.split(",").map((v) => ALIAS[v.trim().toLowerCase()] ?? v.trim().toLowerCase()));
   if (!vals.length) return null;
   for (const v of vals) {
     if (!AGENT_IDS.includes(v as SetupAgent)) {
-      process.stdout.write(`Unknown agent "${v}". Use --agent claude-code, codex, antigravity, opencode or gemini.\n`);
+      process.stdout.write(`${/^gemini/.test(v) ? "peerlink does not work in Gemini CLI any more. Antigravity CLI (agy) took its place" : `Unknown agent "${v}"`}. Use --agent claude-code, codex, antigravity or opencode.\n`);
       process.exitCode = 1;
       return false;
     }
@@ -117,7 +117,7 @@ export async function runSetup(typed: string[]): Promise<void> {
     else line();
   }
   // No --agent: Claude Code and Codex, with no question (owner decision, 2026-12-16). Both change
-  // nothing unless the user starts them with peerlink. OpenCode and Gemini CLI only with --agent.
+  // nothing unless the user starts them with peerlink. OpenCode only with --agent.
   let compact: ReturnType<typeof step> | undefined;
   let found: Awaited<ReturnType<typeof autoAgents>> | undefined;
   // Ctrl+C: a clean line, and the way to finish (setup repairs what is half done).
@@ -131,8 +131,8 @@ export async function runSetup(typed: string[]): Promise<void> {
     const auto = (found = await autoAgents());
     if (!auto.agents.length) {
       // Two problems: each on its own lines, first what is wrong, then the one command.
-      const msg = auto.old.length > 1 ? auto.old.map((o) => o.replace(". Run: ", ".\n  Run: ")).join("\n\n") : auto.old.length ? auto.old[0]! : "peerlink found neither Claude Code nor Codex on this computer.";
-      const fix = auto.old.length ? "" : "Install Claude Code or Codex, then run setup again. If one is installed, this terminal does not find it: check with claude --version or codex --version. For OpenCode or Gemini CLI, run: npx -y peerlink-cli setup --agent opencode (or --agent gemini)";
+      const msg = auto.old.length > 1 ? auto.old.map((o) => o.replace(". Run: ", ".\n  Run: ")).join("\n\n") : auto.old.length ? auto.old[0]! : "peerlink found no Claude Code, Codex or Antigravity CLI on this computer.";
+      const fix = auto.old.length ? "" : "Install one of them, then run setup again. If one is installed, this terminal does not find it: check with claude --version, codex --version or agy --version. For OpenCode, run: npx -y peerlink-cli setup --agent opencode";
       if (tty) {
         failScreen(compact, msg);
         if (fix) {
@@ -188,7 +188,7 @@ export async function runSetup(typed: string[]): Promise<void> {
     if (r.tab) process.stdout.write(`For the Tab key in zsh, add this line at the end of ${r.tab.file}: ${r.tab.line}\n`);
     return;
   }
-  // Also OpenCode or Gemini CLI from an earlier setup, connected again. The screen says only: it is ready, and what to
+  // Also OpenCode from an earlier setup, connected again. The screen says only: it is ready, and what to
   // type next. (Everything else is in "peerlink status", "peerlink whoami" and the README.)
   const all = r.agents ?? agents;
   const start = r.start ?? "peerlink";
@@ -227,8 +227,8 @@ export async function runSetup(typed: string[]): Promise<void> {
     for (const l of wrap("peerlink does not catch commands in your coding sessions, so it cannot turn itself on in your projects. To change it, run setup again.")) line(dim(l));
     line();
   }
-  // OpenCode and Gemini CLI: started with the peerlink command, for now.
-  for (const a of ["opencode", "gemini"] as const) {
+  // OpenCode: started with the peerlink command, for now.
+  for (const a of ["opencode"] as const) {
     if (!all.includes(a)) continue;
     line(`Start ${AGENT_NAMES[a]} with peerlink, in your project folder:`);
     line();

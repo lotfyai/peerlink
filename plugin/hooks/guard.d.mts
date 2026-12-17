@@ -1,4 +1,4 @@
-// Types for guard.mjs (the OpenCode plugin and the Gemini hook bundle the same rules).
+// Types for guard.mjs (the OpenCode plugin and the Antigravity hook bundle the same rules).
 export type GuardDecision = { permissionDecision: "ask" | "deny"; permissionDecisionReason: string };
 export function realPath(p: string, cwd?: string): string;
 export function isSecretPath(p: unknown, cwd?: string): boolean;

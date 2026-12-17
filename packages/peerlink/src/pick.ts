@@ -1,5 +1,5 @@
 // Nobody types a name: a command with no name answers with a numbered list, and "peerlink 2: hello" (or "peerlink 2")
-// takes a row. For every window that cannot draw a list of its own (Codex, VS Code, OpenCode, Gemini CLI, a terminal).
+// takes a row. For every window that cannot draw a list of its own (Codex, VS Code, Antigravity, OpenCode, a terminal).
 import { UserError, agentWord } from "./app.ts";
 import { typedName } from "./names.ts";
 import type { SessionApp } from "./session-app.ts";

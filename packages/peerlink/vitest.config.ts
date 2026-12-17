@@ -26,6 +26,7 @@ export default defineConfig({
       ...(process.platform === "win32" ? { PEERLINK_TEST_CODEX_ARGS: "codex" } : {}),
       // An Antigravity CLI on this computer is never found, and its real folder never written.
       PEERLINK_AGY_BIN: path.join(os.tmpdir(), "peerlink-tests-no-agy"),
+      GEMINI_CLI_HOME: path.join(os.tmpdir(), "peerlink-tests-no-gemini"),
       PEERLINK_AGY_CONFIG: path.join(os.tmpdir(), "peerlink-tests-no-agy-config"),
     },
     testTimeout: 60_000,

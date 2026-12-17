@@ -9,7 +9,7 @@ import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { AGY_PROCESS } from "./antigravity.ts";
 import { askHelper, runDir, type Registry } from "./bridge.ts";
 
-export type ShellAgent = "claude" | "codex" | "opencode" | "gemini" | "antigravity";
+export type ShellAgent = "claude" | "codex" | "opencode" | "antigravity";
 
 const SHELL = /^-?(?:\S*\/)?(?:(?:ba|z|da|k|fi|pw|power)?(?:sh|shell)|cmd)(\s|$)/i;
 const AGENTS: Array<[ShellAgent, RegExp]> = [
@@ -17,14 +17,13 @@ const AGENTS: Array<[ShellAgent, RegExp]> = [
   ["codex", /(^|\/)codex(\.js)?(\s|$)/],
   ["opencode", /(^|\/)opencode(\s|$)|opencode-ai\//],
   ["antigravity", AGY_PROCESS],
-  ["gemini", /(^|\/)gemini(\.js)?(\s|$)|@google\/gemini-cli\//],
 ];
 
 /** The agent whose shell runs this process (the nearest one above it); null: a person's own terminal, or a script. */
 export function agentAbove(info: (pid: number) => { ppid: number; args: string } = processInfo, from = process.ppid): { agent: ShellAgent; pid: number } | null {
   if (process.env.VITEST && info === processInfo) {
     // The tests can run inside an agent themselves: there only what a test says counts.
-    const t = /^(claude|codex|opencode|gemini|antigravity):(\d+)$/.exec(process.env.PEERLINK_TEST_SHELL ?? "");
+    const t = /^(claude|codex|opencode|antigravity):(\d+)$/.exec(process.env.PEERLINK_TEST_SHELL ?? "");
     return t ? { agent: t[1] as ShellAgent, pid: Number(t[2]) } : null;
   }
   try {
@@ -89,7 +88,7 @@ export async function helperAbove(a: { agent: ShellAgent; pid: number }, cwd = p
   return new Set(hits.map((r) => r.session)).size > 1 || (best < 3 && hits.length > 1) ? "several" : hits[0]!;
 }
 
-const NAMES: Record<ShellAgent, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", gemini: "Gemini CLI", antigravity: "Antigravity CLI" };
+const NAMES: Record<ShellAgent, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity CLI" };
 
 /**
  * Run `words` (after the word peerlink) in the session around this shell. null: no agent is around it, or a command that
@@ -103,7 +102,7 @@ export async function runInSession(words: string, reads: boolean): Promise<{ say
   if (h === "several") return { ok: false, say: `Nothing was done: more than one Codex window is open in this folder, and peerlink cannot see which one ran this.\nIn the chat box of the window that you mean, type: ${here}` };
   if (!h) {
     if (reads) return null;
-    if (a.agent === "opencode" || a.agent === "gemini") return { ok: false, say: `Nothing was done: peerlink is not on in this ${NAMES[a.agent]} session.\nIn a terminal, in this project folder, run: peerlink ${a.agent}` };
+    if (a.agent === "opencode") return { ok: false, say: `Nothing was done: peerlink is not on in this ${NAMES[a.agent]} session.\nIn a terminal, in this project folder, run: peerlink ${a.agent}` };
     // Asleep: only a line that the person types in the chat box wakes it.
     if (a.agent === "antigravity") return { ok: false, say: `Nothing was done: peerlink is not on in this window yet.\nIn the chat box, type: ${here}` };
     const { turnOnHere } = await import("./anywhere.ts");

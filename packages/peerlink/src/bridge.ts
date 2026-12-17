@@ -63,7 +63,7 @@ export interface HookSignal {
   source?: string;
   /** msg_ids is exact (possibly empty): do not fall back to "every pushed message". */
   exact?: boolean;
-  /** "Pull" (hooks of tier 2 agents): the hook event to apply after the pull. */
+  /** "Pull" (Antigravity CLI): the hook event to apply after the pull. */
   then?: string;
   /** UserPromptSubmit / Turn: the hook found a peer or webhook message in this turn. */
   tainted?: boolean;
@@ -482,7 +482,7 @@ export class HookBridge {
 // talk on this computer, never through the relay: the sending helper finds the other session's helper
 // in the registry files and writes one line to its socket. When that session is not open, the line
 // waits in a file for it (run/queue-<endpoint id>.jsonl) and its helper takes it at start.
-// This part has no other imports on purpose: the Gemini hook bundles this file.
+// This part has no other imports on purpose: a hook can bundle this file.
 
 /** One message (or the "linked" notice) from another helper of this person. Checked by the receiver. */
 export interface LocalMessage {

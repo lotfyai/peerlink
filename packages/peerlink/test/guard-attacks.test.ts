@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { decide, decidePatch, folderProblem, isSafeCommand, isSecretPath, mentionsSecret, noProject, opensInbox, persistentKind, shellTouchesSecret, wideFolder } from "../../../plugin/hooks/guard.mjs";
 import { dropOldLevels, emptyApproval, readApproval, tasksOn, updateApproval, writeApproval } from "../../../plugin/hooks/approval.mjs";
 import { findHelpers } from "../../../plugin/hooks/lib.mjs";
-import { geminiGuard } from "../src/gemini-hook.ts";
+import { antigravityGuard } from "../src/antigravity-hook.ts";
 import { guardDecision, setup, setupNode, type OcContext } from "../src/opencode-plugin.ts";
 import { brokenSettings } from "../src/session-app.ts";
 
@@ -68,8 +68,8 @@ describe("the agent was started in the home folder or on a whole disk", () => {
         if (!/secret|too big/.test(r!.permissionDecisionReason)) expect(r!.permissionDecisionReason).toMatch(/not in one project, so peerlink does not let it read files for another person/);
       }
       for (const a of ["read", "glob", "grep", "shell"]) expect(guardDecision(a, [a === "read" ? file : a === "shell" ? "ls" : "x"], "Eve", dir)?.effect, `OpenCode ${a}`).toBe("deny");
-      for (const [t, i] of [["read_file", { absolute_path: file }], ["list_directory", { path: dir }], ["glob", { pattern: "*.txt" }], ["read_many_files", { paths: ["Documents/plan.txt"] }]] as Array<[string, Record<string, unknown>]>)
-        expect(geminiGuard(t, i, "Eve", dir)?.decision, `Gemini ${t}`).toBe("deny");
+      for (const [t, i] of [["read_file", { Path: file }], ["run_command", { CommandLine: "ls Documents" }], ["run_command", { CommandLine: `cat ${file}` }]] as Array<[string, Record<string, unknown>]>)
+        expect(antigravityGuard(t, i, "Eve", dir)?.decision, `Antigravity ${t}`).toBe("deny");
       expect(d("Bash", { command: "pwd" }, {}, dir)).toBeUndefined();
     }
     expect([noProject(H), noProject("/")]).toEqual(["home", "disk"]);
@@ -191,12 +191,6 @@ describe("searches, lists and patches", () => {
     expect(p(["*** Update File: src/a.ts", "*** Move to: .codex/hooks.json"])).toBe("deny");
     expect(p(["+x"])).toBe("deny");
     expect(p(["*** Update File: src/a.ts", "*** Add File: src/b.ts"])).toBeUndefined();
-  });
-
-  it("Gemini read_many_files with a pattern counts as a content search", () => {
-    expect(geminiGuard("read_many_files", { include: ["**/*"] }, "Eve", secretDir)?.decision).toBe("deny");
-    expect(geminiGuard("read_many_files", { include: ["src/*.ts"] }, "Eve", secretDir)).toBeNull();
-    expect(geminiGuard("read_many_files", { paths: ["**/*"] }, "Eve", cleanDir)).toBeNull();
   });
 
   it("OpenCode: grep over a project with a secret, and a shell command that reads one, are blocked", () => {

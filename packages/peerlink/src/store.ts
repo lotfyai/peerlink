@@ -131,7 +131,7 @@ export interface LocalLink {
   from: string;
   to: string;
   name: string;
-  /** The agent that runs `to` (claude, codex, opencode, gemini), when known. */
+  /** The agent that runs `to` (claude, codex, antigravity, opencode), when known. */
   agent?: string;
   at: number;
   /** Not linked by hand: one of my sessions on this computer, found by its name or by its agent ("codex"). */

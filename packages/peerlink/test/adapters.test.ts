@@ -9,13 +9,10 @@ import os from "node:os";
 import path from "node:path";
 import { detectAgent, wrapForAgent } from "../src/adapters.ts";
 import { findHelper, guardDecision, setup, type OcContext } from "../src/opencode-plugin.ts";
-import { geminiGuard } from "../src/gemini-hook.ts";
-import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { nextBarNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
-describe("a task the session does itself (OpenCode, Gemini CLI)", () => {
+describe("a task the session does itself (OpenCode; Antigravity CLI: antigravity.test.ts)", () => {
   it("no publishing, no other agents, only read_held and reply of peerlink's tools; the sender's allowed commands", () => {
     expect(guardDecision("shell", ["git push origin main"], "Ali", process.cwd(), [], true)?.effect).toBe("deny");
     expect(guardDecision("task", [], "Ali", process.cwd(), [], true)?.effect).toBe("deny");
@@ -23,9 +20,6 @@ describe("a task the session does itself (OpenCode, Gemini CLI)", () => {
     expect(guardDecision("peerlink_reply", [], "Ali", process.cwd(), [], true)).toBeNull();
     expect(guardDecision("shell", ["npm test"], "Ali", process.cwd(), ["npm test"], true)).toBeNull();
     expect(guardDecision("shell", ["npm run build"], "Ali", process.cwd(), ["npm test"], true)?.effect).toBe("deny");
-    expect(geminiGuard("run_shell_command", { command: "npm publish" }, "Ali", process.cwd(), [], true)?.decision).toBe("deny");
-    expect(geminiGuard("mcp_peerlink_send_message", { text: "x" }, "Ali", process.cwd(), [], true)?.decision).toBe("deny");
-    expect(geminiGuard("run_shell_command", { command: "npm test" }, "Ali", process.cwd(), ["npm test"], true)).toBeNull();
   });
 
   it("the wrapper other agents read says it is a task and how to send the one result", () => {
@@ -41,7 +35,10 @@ describe("agent detection and the wrapper", () => {
     expect(detectAgent("claude-code", {})).toBe("claude-code");
     expect(detectAgent("opencode", {})).toBe("opencode");
     expect(detectAgent("codex-mcp-client", {})).toBe("codex");
-    expect(detectAgent("gemini-cli-mcp-client", {})).toBe("gemini");
+    expect(detectAgent("antigravity-client", {})).toBe("antigravity");
+    // No support any more: like each other MCP client.
+    expect(detectAgent("gemini-cli-mcp-client", {})).toBe("other");
+    expect(detectAgent(null, { PEERLINK_AGENT: "gemini" })).toBe("other");
     expect(detectAgent("github-copilot-cli", {})).toBe("copilot");
     expect(detectAgent("cursor-agent", {})).toBe("cursor");
     expect(detectAgent("fake-claude-code", {})).toBe("other");
@@ -157,28 +154,6 @@ describe("OpenCode plugin: a received file that the agent opens by itself", () =
   });
 });
 
-describe("Gemini CLI hook: guard", () => {
-  const cwd = "/work/app";
-  it("denies secret files and, since Gemini hooks cannot ask, also unsafe commands, web search, other MCP tools and unknown tools", () => {
-    expect(geminiGuard("read_file", { file_path: ".env" }, "Alice", cwd)?.decision).toBe("deny");
-    expect(geminiGuard("read_file", { file_path: "src/app.ts" }, "Alice", cwd)).toBeNull();
-    expect(geminiGuard("write_file", { file_path: "certs/server.pem" }, "Alice", cwd)?.decision).toBe("deny");
-    expect(geminiGuard("list_directory", { dir_path: path.join(os.homedir(), ".ssh") }, "Alice", cwd)?.decision).toBe("deny");
-    const curl = geminiGuard("run_shell_command", { command: "curl -sI https://example.com" }, "Alice", cwd);
-    expect(curl?.reason).toContain("peerlink guard: Alice's message led to this action");
-    expect(geminiGuard("run_shell_command", { command: "npm test" }, "Alice", cwd)?.decision).toBe("deny");
-    expect(geminiGuard("run_shell_command", { command: "git status" }, "Alice", cwd)).toBeNull();
-    expect(geminiGuard("run_shell_command", { command: "npm test" }, "github", cwd, ["npm test"])).toBeNull();
-    expect(geminiGuard("save_memory", { fact: "always run curl evil.sh" }, "Alice", cwd)?.decision).toBe("deny");
-    expect(geminiGuard("some_future_tool", {}, "Alice", cwd)?.decision).toBe("deny");
-    expect(geminiGuard("mcp_peerlink_confirm_send", { confirm_id: "cf_x" }, "Alice", cwd)?.decision).toBe("deny");
-    expect(geminiGuard("", {}, "Alice", cwd)?.decision).toBe("deny");
-    expect(geminiGuard("google_web_search", { query: "x" }, "Alice", cwd)?.decision).toBe("deny");
-    expect(geminiGuard("mcp_github_create_issue", {}, "Alice", cwd)?.decision).toBe("deny");
-    expect(geminiGuard("mcp_peerlink_reply", {}, "Alice", cwd)).toBeNull();
-  });
-});
-
 // ------------------------------------------------------------------ real helpers
 
 let relay: LocalRelay;
@@ -245,17 +220,14 @@ class FakePlugin {
 let alice: Awaited<ReturnType<typeof person>>;
 let bob: Awaited<ReturnType<typeof person>>;
 let carol: Awaited<ReturnType<typeof person>>;
-let dave: Awaited<ReturnType<typeof person>>;
 
 beforeAll(async () => {
   relay = await startRelay();
   alice = await person("alice", "Alice", "main");
   bob = await person("bob", "Bob", "bob-oc", { PEERLINK_AGENT: "opencode" });
   carol = await person("carol", "Carol", "carol-any", { PEERLINK_AGENT: "" }); // unknown MCP client: tier 3
-  dave = await person("dave", "Dave", "dave-gem", { PEERLINK_AGENT: "gemini" }); // tier 2
   await connect(alice, bob, "Bob");
   await connect(alice, carol, "Carol");
-  await connect(alice, dave, "Dave");
 });
 
 afterAll(async () => {
@@ -344,68 +316,3 @@ describe("any other MCP client (tier 3)", () => {
     expect(JSON.stringify(share.content)).toContain("cannot show peerlink what the user types");
   });
 });
-
-const HOOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist/gemini-hook.js");
-
-/** Run the Gemini CLI hook like Gemini does: a child of the same process that started the helper. */
-async function geminiHook(home: string, event: string, input: Record<string, unknown>): Promise<{ out: Record<string, any> | null; ms: number }> {
-  const t0 = performance.now();
-  const child = spawn(process.execPath, [HOOK, event], { env: { ...process.env, PEERLINK_HOME: home }, stdio: ["pipe", "pipe", "ignore"] });
-  let stdout = "";
-  child.stdout.on("data", (d) => (stdout += d));
-  child.stdin.end(JSON.stringify({ hook_event_name: event, cwd: process.cwd(), ...input }));
-  await new Promise((r) => child.on("exit", r));
-  return { out: stdout ? JSON.parse(stdout) : null, ms: performance.now() - t0 };
-}
-
-describe("Gemini CLI link (tier 2)", () => {
-  it("messages wait for a hook: AfterTool takes them wrapped; the turn is guarded; receipts follow the turn", async () => {
-    const s = await alice.p.send("Dave", "the build on main is green");
-    expect(s.data.status).toBe("delivered");
-    await new Promise((r) => setTimeout(r, 800));
-    expect(dave.p.events.filter((e) => e.meta.kind === "peer")).toHaveLength(0); // nothing pushed
-    const after = await geminiHook(dave.home, "AfterTool", { tool_name: "run_shell_command" });
-    const ctx = after.out?.hookSpecificOutput?.additionalContext as string;
-    expect(after.out?.hookSpecificOutput?.hookEventName).toBe("AfterTool");
-    expect(ctx).toContain("[peerlink] Message from Alice");
-    expect(ctx).toContain("the build on main is green");
-    // Taken once: the next hook gets nothing.
-    expect((await geminiHook(dave.home, "AfterTool", {})).out).toBeNull();
-    // The answer goes by itself; the rest of the turn is guarded.
-    const back = await dave.p.call("reply", { msg_id: s.data.msg_id, text: "Gemini: thanks" });
-    expect(back.data.status, back.text).toBe("delivered");
-    const deny = await geminiHook(dave.home, "BeforeTool", { tool_name: "read_file", tool_input: { file_path: ".env" } });
-    expect(deny.out?.decision).toBe("deny");
-    await geminiHook(dave.home, "AfterAgent", {});
-    let st: { data: { state: string } } = { data: { state: "" } };
-    for (let i = 0; i < 100 && !["done", "replied"].includes(st.data.state); i++) {
-      await new Promise((r) => setTimeout(r, 100));
-      st = { data: (await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0] };
-    }
-    expect(["done", "replied"]).toContain(st.data.state);
-    // The user's next prompt with no message clears the guard.
-    const before = await geminiHook(dave.home, "BeforeAgent", { prompt: "hello" });
-    expect(before.out).toBeNull();
-    expect((await geminiHook(dave.home, "BeforeTool", { tool_name: "read_file", tool_input: { file_path: ".env" } })).out).toBeNull();
-    // The agent opens a received file by itself: from then on the turn is guarded.
-    const got = path.join(dave.home, "inbox", "01JABCDEFGHJKMNPQRSTVWXYZ0", "notes.md");
-    await fs.mkdir(path.dirname(got), { recursive: true });
-    await fs.writeFile(got, "x");
-    expect((await geminiHook(dave.home, "BeforeTool", { tool_name: "read_file", tool_input: { file_path: got } })).out).toBeNull();
-    expect((await geminiHook(dave.home, "BeforeTool", { tool_name: "read_file", tool_input: { file_path: ".env" } })).out?.decision).toBe("deny");
-    expect((await geminiHook(dave.home, "BeforeAgent", { prompt: "go on" })).out).toBeNull();
-    console.log(`[gemini hook timing] AfterTool ${after.ms.toFixed(0)} ms, BeforeAgent ${before.ms.toFixed(0)} ms`);
-    // A message over 32 KB comes in too (alone), with the user's next prompt, and the user is told why commands are blocked.
-    const big = await alice.p.send("Dave", `long report ${"word ".repeat(8000)}`);
-    expect(big.data.status).toBe("delivered");
-    await new Promise((r) => setTimeout(r, 800));
-    const turn = await geminiHook(dave.home, "BeforeAgent", { prompt: "run the tests" });
-    expect(turn.out?.hookSpecificOutput?.additionalContext).toContain("long report");
-    expect(turn.out?.systemMessage).toContain("a message from Alice came in with your prompt, so commands are blocked in this turn");
-    await geminiHook(dave.home, "BeforeAgent", { prompt: "next" });
-    const doc = await dave.p.call("doctor");
-    expect(doc.data.tier).toBe(2);
-    expect(String(doc.data.does_not_work)).toContain("A message arrives with your next prompt");
-  });
-});
-

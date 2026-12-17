@@ -245,7 +245,7 @@ describe("the session of a conversation (endpoints.json)", () => {
   const share = (e: Endpoint, ...codes: string[]) => updateEndpoint(e.id, (x) => void (x.shares = codes));
   const close = (e: Endpoint) => updateEndpoint(e.id, (x) => void delete x.holder);
 
-  for (const agent of [null, "codex", "opencode", "gemini"])
+  for (const agent of [null, "codex", "opencode", "antigravity"])
     it(`${agent ?? "Claude Code"}: new, opened again, and not named yet`, () =>
       at(async () => {
         const a = await openConversation(dir(), agent, win, "conv-a");

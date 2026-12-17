@@ -2,7 +2,7 @@
 //   node scripts/linux-check.mjs
 // It starts a real helper as a child (like an agent does), then runs:
 //   - the Claude Code hook lookup (CLAUDE_PID among the helper's ancestors),
-//   - the Gemini CLI hook (nearest shared ancestor, request/response on the socket),
+//   - a request and its answer on the helper's socket (as the Antigravity hook takes a message),
 // and prints one PASS/FAIL line per check with the time each hook took.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = path.join(root, "packages/peerlink/dist/cli.js");
 const home = mkdtempSync(path.join(os.tmpdir(), "pl-linux-"));
-const env = { ...process.env, PEERLINK_HOME: home, PEERLINK_KEYSTORE: "file", PEERLINK_PASSPHRASE: "linux check 1234", PEERLINK_TEST_FAST_KDF: "1", PEERLINK_AGENT: "gemini", PEERLINK_NAME: "linux-check" };
+const env = { ...process.env, PEERLINK_HOME: home, PEERLINK_KEYSTORE: "file", PEERLINK_PASSPHRASE: "linux check 1234", PEERLINK_TEST_FAST_KDF: "1", PEERLINK_AGENT: "antigravity", PEERLINK_NAME: "linux-check" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const say = (ok, name, detail = "") => {
@@ -54,21 +54,14 @@ if (reg) {
   const libUrl = `file://${path.join(root, "plugin/hooks/lib.mjs")}`;
   const claude = await runNode(["--input-type=module", "-e", `import { findHelper } from ${JSON.stringify(libUrl)}; const h = findHelper(null); process.stdout.write(h ? h.sock : "none");`], { CLAUDE_PID: String(process.pid) });
   say(claude.out === reg.sock, "Claude Code hook finds the helper through CLAUDE_PID", `${claude.ms.toFixed(0)} ms${claude.out === reg.sock ? "" : `; got ${claude.out} ${claude.err.slice(-300)}`}`);
-  // Gemini CLI style: no pid variable; the nearest shared ancestor, then a request on the socket.
+  // Antigravity CLI style: the hook asks for what waits.
   // One event waits for this session (as if a peer message had arrived).
   const stateFile = path.join(home, "state.json");
   const st = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : { v: 1, relays: {}, sessions: {}, invites: {} };
   st.held = [{ id: "01LINUXCHECK", key: "pl-TEST-TEST", name: "Tester", content: "hello from the linux check", meta: { kind: "peer", from_name: "Tester", msg_id: "01LINUXCHECK" }, at: Date.now(), why: "not_pushed", session: "linux-check" }];
   writeFileSync(stateFile, JSON.stringify(st));
-  const gem = await runNode([path.join(root, "packages/peerlink/dist/gemini-hook.js"), "AfterTool"], {}, JSON.stringify({ hook_event_name: "AfterTool", cwd: process.cwd() }));
-  const ctx = (() => {
-    try {
-      return JSON.parse(gem.out).hookSpecificOutput.additionalContext;
-    } catch {
-      return "";
-    }
-  })();
-  say(ctx.includes("hello from the linux check") && ctx.includes("[peerlink] Message from Tester"), "Gemini CLI hook finds the helper (nearest shared ancestor) and gets the waiting message", `${gem.ms.toFixed(0)} ms${ctx ? "" : `; out ${gem.out.slice(0, 200)} ${gem.err.slice(-300)}`}`);
+  const pull = await runNode(["--input-type=module", "-e", `import { findHelper, request } from ${JSON.stringify(libUrl)}; process.stdout.write(JSON.stringify(await request(findHelper(null), { event: "Pull", then: "UserPromptSubmit", user_typed: false }, 2000)));`], { CLAUDE_PID: String(process.pid) });
+  say(pull.out.includes("hello from the linux check") && pull.out.includes("[peerlink] Message from Tester"), "A hook gets the waiting message from the helper", `${pull.ms.toFixed(0)} ms; ${pull.err.slice(-300)}`);
 }
 helper.stdin.end();
 await sleep(500);

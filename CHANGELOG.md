@@ -15,6 +15,7 @@
 - Type `/peer` to see every command, and one row for each session that you can write to: `/peerlink:message sara: hi`, `/peerlink:to-sara-payments hi`. `peerlink status` works too. peerlink answers with no model turn.
 - A message wakes an idle window. Its text is shown to you, and the agent answers the person by itself. Each window is a session of its own.
 - In a window where you never type a peerlink command, peerlink sleeps: no connection, and nobody can reach it.
+- **Gemini CLI has no support any more.** Antigravity CLI takes its place. Setup and uninstall take the old peerlink extension away, and nothing else there. `peerlink gemini` is gone.
 
 **Fixed**
 

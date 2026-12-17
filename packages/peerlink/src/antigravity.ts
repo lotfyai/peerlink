@@ -15,13 +15,16 @@ import path from "node:path";
 import { processInfo } from "../../../plugin/hooks/lib.mjs";
 import { homeFile } from "./fsutil.ts";
 
-/** agy as a program: "agy", "/usr/local/bin/agy", "C:/.../agy.exe". (Not the folder ".gemini/antigravity-cli/".) */
-export const AGY_PROCESS = /(?:^|[\\/"])agy(?:\.exe)?(?="?(?:\s|$))/i;
+/**
+ * agy as the program of a command line: "agy -c", "/usr/local/bin/agy", "\"C:/Program Files/agy/agy.exe\" -c". Never as an
+ * argument ("node test.mjs /bin/agy"), and not the folder ".gemini/antigravity-cli/".
+ */
+export const AGY_PROCESS = /^\s*(?:"(?:[^"]*[\\/])?agy(?:\.exe)?"|(?:\S*[\\/])?agy(?:\.exe)?)(?=\s|$)/i;
 
 /** Does this command line run agy with no window that a person types in (agy -p, agy acp, the web window of agy --hub)? */
 export function agyWithoutScreen(args: string): boolean {
   const at = AGY_PROCESS.exec(args);
-  const words = (at ? args.slice(at.index + at[0].length).replace(/^"/, "") : args).trim().split(/\s+/).filter(Boolean);
+  const words = (at ? args.slice(at.index + at[0].length) : args).trim().split(/\s+/).filter(Boolean);
   if (words[0] && !words[0].startsWith("-")) return true; // a subcommand: acp, remote-control, mcp, plugin
   // `ps` joins the words, so a prompt such as "use the -p flag" looks like options: only a flag in an option's place counts.
   for (let i = 0; i < words.length && (words[i]!.startsWith("-") || words[i - 1]?.startsWith("-")); i++)
