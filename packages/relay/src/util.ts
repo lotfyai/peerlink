@@ -15,13 +15,29 @@ export interface Env {
   IP_HASH_KEY?: string;
 }
 
+let parsedLimits: { raw: string; limits: Limits } | null = null;
+
+/** The limits with the operator's LIMITS overrides. A wrong value keeps its default, and the log says so (once per isolate). */
 export function limitsFromEnv(env: { LIMITS?: string }): Limits {
   if (!env.LIMITS) return DEFAULT_LIMITS;
+  if (parsedLimits?.raw === env.LIMITS) return parsedLimits.limits;
+  const limits: Limits = { ...DEFAULT_LIMITS };
+  let given: unknown = null;
   try {
-    return { ...DEFAULT_LIMITS, ...(JSON.parse(env.LIMITS) as Partial<Limits>) };
+    given = JSON.parse(env.LIMITS);
   } catch {
-    return DEFAULT_LIMITS;
+    /* reported below */
   }
+  if (!given || typeof given !== "object" || Array.isArray(given)) {
+    console.error("LIMITS is not a JSON object: the relay uses the default limits");
+  } else {
+    for (const [k, v] of Object.entries(given)) {
+      if (Object.hasOwn(DEFAULT_LIMITS, k) && typeof v === "number" && Number.isFinite(v) && v >= 0) limits[k as keyof Limits] = v;
+      else console.error(`LIMITS: "${k.slice(0, 40)}" is not a known limit with a number of 0 or more: it is ignored`);
+    }
+  }
+  parsedLimits = { raw: env.LIMITS, limits };
+  return limits;
 }
 
 /** Error with an HTTP status and a stable machine code. Crosses RPC as a plain message. */
@@ -60,6 +76,7 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     incomplete: 409,
     size_mismatch: 409,
     length_required: 411,
+    not_configured: 503,
   };
   if (m && STATUS[m[1]!]) return { status: STATUS[m[1]!]!, code: m[1]!, message: m[2]! };
   return { status: 500, code: "internal", message: "internal error" };
@@ -74,7 +91,7 @@ export function json(data: unknown, status = 200, headers: Record<string, string
 
 export function errorResponse(e: unknown): Response {
   const { status, code, message } = parseRelayError(e);
-  if (status === 500) console.error("relay error", e instanceof Error ? e.stack : e);
+  if (status === 500 || status === 503) console.error("relay error", e instanceof Error ? e.stack : e);
   return json({ ok: false, error: code, message }, status);
 }
 

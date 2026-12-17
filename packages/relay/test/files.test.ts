@@ -107,6 +107,30 @@ describe("files (relay)", () => {
     expect(JSON.stringify(r)).toMatch(/already sent 6 files today, the most for one day; the limit resets at \d{4}-\d\d-\d\dT00:00:00\.000Z \(midnight UTC\)/);
   });
 
+  it("one sender gets 3/4 of a session's room; another sender still has the rest", async () => {
+    const { b, ac, bc } = await pair();
+    // 13 MB for one session: 9.75 MB from one person.
+    expect((await ac.req("file_put_start", { to: b.code, to_session: SESSION, size: 7_000_000 })).ok).toBe(true);
+    expect(JSON.stringify(await ac.req("file_put_start", { to: b.code, to_session: SESSION, size: 3_000_000 }))).toContain("the most from one person is 10 MB");
+    const d = newClient();
+    await register(d);
+    await bc.req("allow", { code: d.code });
+    const dc = await connect(d, "main");
+    expect((await dc.req("file_put_start", { to: b.code, to_session: SESSION, size: 3_000_000 })).ok).toBe(true);
+  });
+
+  it("a blocked sender does not learn it: the upload works, the file is deleted at once and nobody can read it", async () => {
+    const { a, b, ac, bc } = await pair();
+    await bc.req("block", { code: a.code });
+    const before = await bucketCount();
+    const used = await env.DIRECTORY.getByName("global").bytesUsed();
+    const { id } = await upload(ac, b.code, bytes(2000));
+    expect((await ac.req("file_put_done", { id })).data).toMatchObject({ state: "uploaded" });
+    expect(await bucketCount()).toBe(before);
+    expect(await env.DIRECTORY.getByName("global").bytesUsed()).toBe(used);
+    expect((await bc.req("file_get", { id })).ok).toBe(false);
+  });
+
   it("the bucket limit (counted by the relay) refuses new uploads with a clear error", async () => {
     const used = await env.DIRECTORY.getByName("global").bytesUsed();
     const fill = 40_000_000 * 1.01 - used;

@@ -15,6 +15,8 @@ import { RelayError } from "./util.ts";
 const ACK_CHECK_MS = 10_000;
 const PROBE_TIMEOUT_MS = 5_000;
 const STATUS_PROBE_MS = 3_000;
+/** Status questions one contact can ask about this person's sessions per minute (each one checks a live socket). */
+const STATUS_PER_MINUTE = 30;
 /** Delivered messages count as possibly in progress for this long (for lost and closed notices). */
 const RECENT_MS = 3600_000;
 /** Work-in-progress probes: 2, 4, 8, 16 minutes, then every 30 minutes. */
@@ -205,7 +207,7 @@ export class Mailbox extends MailboxBase {
       else await this.env.MAILBOX.getByName(fromCode).senderNotice(event, text, payload, fromSession);
     } catch (e) {
       // The sender may be on another relay: its timeline then shows only what the receipts told it.
-      console.warn("sender notice failed", fromCode, (e as Error).message);
+      console.warn("sender notice failed", (e as Error).message);
     }
   }
 
@@ -325,7 +327,13 @@ export class Mailbox extends MailboxBase {
     }
   }
 
-  /** Live status: probe the requested sessions now (3 s). Contacts only; "off" -> unknown. */
+  private statusAsks = new Map<string, { minute: number; n: number }>();
+
+  /**
+   * Live status: probe the requested sessions now (3 s). Contacts only; "off" -> unknown. A session that
+   * does not answer in time is shown as "lost" but stays connected: a contact's question must not close
+   * a busy session. (The delivery check closes a dead one.)
+   */
   async statusFor(requester: string, session: string | null): Promise<{ sessions: StatusEntry[] }> {
     this.req();
     const me = this.requireKeys();
@@ -334,6 +342,14 @@ export class Mailbox extends MailboxBase {
     // A contact may ask about one session it knows (shared with it), never about all of them.
     if (!allowed || (share === "off" && requester !== me.code) || (requester !== me.code && session === null)) {
       return { sessions: [{ session: session ?? "*", target: session ?? "*", status: "unknown", since: null }] };
+    }
+    if (requester !== me.code) {
+      const minute = Math.floor(Date.now() / 60_000);
+      const asks = this.statusAsks.get(requester);
+      const n = asks?.minute === minute ? asks.n + 1 : 1;
+      if (this.statusAsks.size > 1000) this.statusAsks.clear();
+      this.statusAsks.set(requester, { minute, n });
+      if (n > STATUS_PER_MINUTE) throw new RelayError(429, "rate_limited", `you can ask for this person's status at most ${STATUS_PER_MINUTE} times a minute`);
     }
     const live = this.sockets().filter((s) => session === null || s.a.session === session);
     const byName = new Map<string, number>();
@@ -347,7 +363,6 @@ export class Mailbox extends MailboxBase {
         const a = (s.ws.deserializeAttachment() as Attachment | null) ?? s.a;
         out.push({ session: s.a.session, target, status: (a.status as StatusEntry["status"]) ?? "idle", since: a.status_since ?? a.at });
       } else {
-        await this.markLost(s.ws, s.a);
         out.push({ session: s.a.session, target, status: "lost", since: Date.now() });
       }
     }

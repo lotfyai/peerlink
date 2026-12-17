@@ -5,7 +5,7 @@
 //   approximate daily usage counters for GET /stats (one row per day)
 // Secrets, tokens and IP addresses are stored only as SHA-256 hashes.
 import { DurableObject } from "cloudflare:workers";
-import { FREE_PLAN } from "@peerlink/protocol";
+import { FREE_PLAN, normalizeCode } from "@peerlink/protocol";
 import type { Env } from "./util.ts";
 import { limitsFromEnv, utcDay } from "./util.ts";
 
@@ -114,15 +114,17 @@ export class Directory extends DurableObject<Env> {
     if (crossed) alerted = crossed;
     this.sql.exec("INSERT INTO usage (day, data, alerted) VALUES (?, ?, ?) ON CONFLICT(day) DO UPDATE SET data = excluded.data, alerted = excluded.alerted", day, JSON.stringify(data), alerted);
     if (!row) this.sql.exec("DELETE FROM usage WHERE day < ?", utcDay(Date.now() - 14 * 24 * 3600 * 1000));
-    if (crossed && this.env.OPERATOR_CODE) {
+    if (crossed) {
       const which = Object.entries(pct).sort((a, b) => b[1] - a[1])[0]!;
-      await this.env.MAILBOX.getByName(this.env.OPERATOR_CODE)
-        .operatorNotice(
-          "usage_alert",
-          `The relay used ${Math.floor(which[1])}% of today's Workers Free plan limit for ${which[0].replace(/_/g, " ")}. Above 100%, requests fail until 00:00 UTC.`,
-          { percent: Math.floor(which[1]), metric: which[0], level: crossed },
-        )
-        .catch(() => {});
+      const text = `The relay used ${Math.floor(which[1])}% of today's Workers Free plan limit for ${which[0].replace(/_/g, " ")}. Above 100%, requests fail until 00:00 UTC.`;
+      const operator = normalizeCode(this.env.OPERATOR_CODE ?? "");
+      const told =
+        operator !== null &&
+        (await this.env.MAILBOX.getByName(operator)
+          .operatorNotice("usage_alert", text, { percent: Math.floor(which[1]), metric: which[0], level: crossed })
+          .catch(() => false));
+      // Nobody to tell: the log is the only place left.
+      if (!told) console.warn(`${text} No operator got this alert: set OPERATOR_CODE to the peerlink code of someone who is signed up on this relay.`);
     }
   }
 

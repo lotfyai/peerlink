@@ -192,6 +192,8 @@ describe("get_status", () => {
     const dead = (await ac.req("get_status", { code: b.code, session: "worker" })).data as { sessions: Array<{ status: string }> };
     expect(Date.now() - t0).toBeLessThan(4000);
     expect(dead.sessions[0]!.status).toBe("lost");
+    // A contact's question does not close a slow session (it may only be busy).
+    expect(bc.closed).toBeNull();
     const b2 = await connect(b, "worker");
     await b2.req("set_status_sharing", { mode: "off" });
     expect(((await ac.req("get_status", { code: b.code })).data as { sessions: Array<{ status: string }> }).sessions[0]!.status).toBe("unknown");
@@ -201,6 +203,25 @@ describe("get_status", () => {
     await b2.req("set_status_sharing", { mode: "contacts" });
     expect(((await sc.req("get_status", { code: b.code })).data as { sessions: Array<{ status: string }> }).sessions[0]!.status).toBe("unknown");
     for (const x of [ac, b2, sc]) x.close();
+  });
+});
+
+describe("status questions cannot hurt the person asked", () => {
+  it("at most 30 a minute per contact, and the answers to the relay's checks do not use up that person's frames", async () => {
+    const { b, ac, bc } = await setup();
+    await runInDurableObject(env.MAILBOX.getByName(b.code), async (inst: Mailbox) => {
+      const i = inst as unknown as { limits: Record<string, number> };
+      i.limits = { ...i.limits, framesPerMinute: 10 };
+    });
+    // The count is per clock minute: start early in a minute so all questions stay inside one.
+    const left = 60_000 - (Date.now() % 60_000);
+    if (left < 15_000) await sleep(left + 100);
+    const errors: unknown[] = [];
+    for (let i = 0; i < 31; i++) errors.push((await ac.req("get_status", { code: b.code, session: "worker" })).error);
+    expect(errors.slice(0, 30).every((e) => e === undefined)).toBe(true);
+    expect(errors[30]).toBe("rate_limited");
+    expect((await bc.req("whoami")).ok).toBe(true);
+    for (const x of [ac, bc]) x.close();
   });
 });
 

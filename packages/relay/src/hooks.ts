@@ -3,7 +3,8 @@
 import { fromUtf8, fromHex, fromB64, toHex, utf8 } from "@peerlink/protocol";
 import { hmacSha256, sha256Hex, timingSafeEqual } from "./util.ts";
 
-export type SigningKind = "none" | "github" | "stripe" | "hmac-sha256";
+export const SIGNING_KINDS = ["none", "github", "stripe", "hmac-sha256", "gitlab", "slack", "linear"] as const;
+export type SigningKind = (typeof SIGNING_KINDS)[number];
 
 export interface SigningConfig {
   kind: SigningKind;
@@ -78,12 +79,12 @@ export async function verifyHookSignature(cfg: SigningConfig, headers: HookHeade
   if (cfg.kind === "hmac-sha256") {
     const name = (cfg.header ?? "x-signature").toLowerCase();
     const h = headers[name];
-    if (!h) return `missing ${name}`;
+    if (!h) return `missing signature header ${name}`;
     // The timestamp is required and signed with the body: a captured request is useless after
     // 5 minutes, and inside those minutes the relay refuses a repeat (see hmacDeliveryId).
     const tsName = hmacTimestampHeader(cfg.tsHeader);
     const tsRaw = headers[tsName];
-    if (!tsRaw || !/^\d{9,13}$/.test(tsRaw.trim())) return `missing or malformed ${tsName}`;
+    if (!tsRaw || !/^\d{9,13}$/.test(tsRaw.trim())) return `missing or malformed timestamp header ${tsName}`;
     const ts = Number(tsRaw.trim());
     const sec = ts > 1e12 ? ts / 1000 : ts;
     if (Math.abs(nowMs / 1000 - sec) > TIMESTAMP_TOLERANCE_S) return "timestamp outside tolerance";
@@ -93,7 +94,40 @@ export async function verifyHookSignature(cfg: SigningConfig, headers: HookHeade
     for (const cand of decodeSig(h)) ok = timingSafeEqual(cand, expected) || ok;
     return ok ? null : "bad signature";
   }
+  if (cfg.kind === "slack") {
+    const ts = (headers["x-slack-request-timestamp"] ?? "").trim();
+    if (!/^\d{9,11}$/.test(ts)) return "missing or malformed timestamp header x-slack-request-timestamp";
+    if (Math.abs(nowMs / 1000 - Number(ts)) > TIMESTAMP_TOLERANCE_S) return "timestamp outside tolerance";
+    const h = (headers["x-slack-signature"] ?? "").trim();
+    if (!/^v0=[0-9a-fA-F]{64}$/.test(h)) return "missing signature header x-slack-signature";
+    const expected = await hmacSha256(cfg.secret, utf8(`v0:${ts}:${fromUtf8Lenient(body)}`));
+    return timingSafeEqual(fromHex(h.slice(3)), expected) ? null : "bad signature";
+  }
+  if (cfg.kind === "linear") {
+    const h = (headers["linear-signature"] ?? "").trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(h)) return "missing signature header linear-signature";
+    return timingSafeEqual(fromHex(h), await hmacSha256(cfg.secret, body)) ? null : "bad signature";
+  }
+  if (cfg.kind === "gitlab") {
+    // GitLab signs nothing: it sends the secret itself in a header.
+    const h = headers["x-gitlab-token"];
+    if (!h) return "missing signature header x-gitlab-token";
+    return timingSafeEqual(utf8(h), utf8(cfg.secret)) ? null : "bad signature";
+  }
   return "unknown signing kind";
+}
+
+/** Why a signature check failed, as one fixed word for the owner's notice. */
+export function refusalKind(why: string): "old_timestamp" | "no_timestamp" | "no_signature" | "bad_signature" {
+  if (why === "timestamp outside tolerance") return "old_timestamp";
+  if (why.startsWith("missing or malformed timestamp")) return "no_timestamp";
+  return /^(missing|malformed)/.test(why) ? "no_signature" : "bad_signature";
+}
+
+/** Slack checks a new URL with a signed POST and wants its challenge back. Only a plain token is returned. */
+export function urlChallenge(parsed: unknown): string | null {
+  const p = parsed as { type?: unknown; challenge?: unknown } | null;
+  return p && typeof p === "object" && p.type === "url_verification" && typeof p.challenge === "string" && /^[A-Za-z0-9._~+/=-]{1,200}$/.test(p.challenge) ? p.challenge : null;
 }
 
 function fromUtf8Lenient(b: Uint8Array): string {
@@ -106,7 +140,7 @@ export function eventType(headers: HookHeaders, parsed: unknown): string | null 
   if (parsed && typeof parsed === "object" && typeof (parsed as { type?: unknown }).type === "string" && typeof (parsed as { object?: unknown }).object === "string" && (parsed as { object: string }).object === "event") {
     return `stripe:${(parsed as { type: string }).type}`;
   }
-  const generic = headers["x-gitlab-event"] ?? headers["x-event-type"] ?? headers["x-webhook-event"];
+  const generic = headers["x-gitlab-event"] ?? headers["linear-event"] ?? headers["x-event-type"] ?? headers["x-webhook-event"];
   return generic ? generic.slice(0, 100) : null;
 }
 
@@ -130,7 +164,8 @@ const DAY_MS = 24 * 3600 * 1000;
  *  - Stripe: the event id (the signature also covers a 5-minute timestamp), 30 days;
  *  - hmac-sha256: the SHA-256 of the signed "<timestamp>.<body>", 15 minutes (the timestamp
  *    window is 5 minutes, so a repeat can never pass);
- *  - none: the SHA-256 of the body, 24 hours.
+ *  - linear: the SHA-256 of the body (Linear signs only the body), 30 days;
+ *  - slack, gitlab, none: the SHA-256 of the body, 24 hours.
  */
 export async function dedupeKeys(kind: SigningKind, headers: HookHeaders, parsed: unknown, body: Uint8Array, tsHeader: string | null): Promise<DedupeKey[]> {
   if (kind === "hmac-sha256") {
@@ -147,7 +182,7 @@ export async function dedupeKeys(kind: SigningKind, headers: HookHeaders, parsed
     const id = (parsed as { id?: unknown }).id;
     if (typeof id === "string") return [{ k: `stripe:${id.slice(0, 100)}`, ttlMs: 30 * DAY_MS }];
   }
-  return [{ k: `sha256:${await sha256Hex(body)}`, ttlMs: DAY_MS }];
+  return [{ k: `sha256:${await sha256Hex(body)}`, ttlMs: kind === "linear" ? 30 * DAY_MS : DAY_MS }];
 }
 
 /** The delivery id shown to the owner (GitHub delivery or Stripe event id), or null. */
