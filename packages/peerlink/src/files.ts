@@ -3,7 +3,8 @@
 // The rules are code, not words: a file is sent only when its real type (from its content) is on
 // the list and its extension matches; secrets are refused even with an allowed extension; images
 // lose location and camera data; names lose paths and control characters.
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { inflateSync } from "node:zlib";
 import { findSecretPattern } from "./safety.ts";
@@ -126,23 +127,52 @@ export function textAsFile(name: string, text: string, maxBytes: number): Checke
   return { name: safeName(name), kind: "text", type: "text/plain", bytes, notes: [] };
 }
 
+/** Text, images and PDFs that no system runs by themselves (the executable bit on them means nothing). */
+const DOCUMENTS = new Set(["md", "txt", "json", "csv", "yaml", "yml", "toml", "log", "xml", "html", "css", "pdf", ...Object.keys(IMAGE_EXT)]);
+
+/** A path as people give it: as it is, dragged into a terminal ("my\ file.png"), with "~", or as an agent's "@file". */
+function typedPath(raw: string, cwd: string): string {
+  const p = raw.trim().replace(/^(["'])([\s\S]*)\1$/, "$2");
+  const home = (x: string) => (/^~[\\/]/.test(x) ? path.join(os.homedir(), x.slice(2)) : x);
+  const forms = [p, home(p), home(p.replace(/\\(.)/g, "$1")), p.replace(/^@/, "")];
+  return forms.find((x) => x && existsSync(path.resolve(cwd, x))) ?? p;
+}
+
+/** The files in "a.png, notes.md". A comma inside a file name does not split it when that file exists. */
+export function splitPaths(list: string, cwd: string): string[] {
+  const parts = list.split(",").slice(0, 200);
+  const there = (x: string) => x.trim() !== "" && existsSync(path.resolve(cwd, typedPath(x, cwd)));
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; ) {
+    let n = 1;
+    if (!there(parts[i]!)) for (let k = Math.min(parts.length - i, 10); k > 1 && n === 1; k--) if (there(parts.slice(i, i + k).join(","))) n = k;
+    const p = typedPath(parts.slice(i, i + n).join(","), cwd);
+    if (p) out.push(p);
+    i += n;
+  }
+  return out;
+}
+
 export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd()): Promise<CheckedFile> {
   const abs = path.resolve(cwd, p);
   let st;
   try {
     st = await fs.lstat(abs);
   } catch {
-    throw new FileRefused(`there is no file ${p}`);
+    throw new FileRefused(path.isAbsolute(p) ? `there is no file ${p}` : `there is no file ${p} in the project folder ${cwd}; type its full path`);
   }
   if (st.isSymbolicLink()) throw new FileRefused(`${p} is a link to another file; send the file itself`);
   if (st.isDirectory()) throw new FileRefused(`${p} is a folder; peerlink sends single files`);
   if (!st.isFile()) throw new FileRefused(`${p} is not a regular file`);
-  if (st.mode & 0o111) throw new FileRefused(`${p} can run as a program (it has the executable bit); peerlink does not send programs`);
   if (isSecretPath(abs, cwd)) throw new FileRefused(`${p} is a secret file (keys, tokens or credentials); peerlink never sends those`);
   if (st.size > maxBytes) throw new FileRefused(`${p} is ${mb(st.size)}; a file can be at most ${mb(maxBytes)}`);
   const name = safeName(path.basename(abs));
   let bytes: Uint8Array = new Uint8Array(await fs.readFile(abs));
   const { kind, type } = classify(name, bytes, maxBytes);
+  // A USB stick, a FAT drive or a Windows folder in WSL marks every file as executable: a document or an image
+  // with the bit is no program. A script or a code file with it can run, so it stays refused.
+  if (st.mode & 0o111 && (!DOCUMENTS.has(path.extname(name).slice(1).toLowerCase()) || ascii(bytes, "#!")))
+    throw new FileRefused(`${p} can run as a program (it has the executable bit); peerlink does not send programs. If it is no program, copy it into your project and remove the bit: chmod -x ${path.basename(p)}`);
   const notes: string[] = [];
   if (kind === "text" || kind === "pdf") {
     const text = kind === "text" ? new TextDecoder().decode(bytes) : pdfText(bytes);
@@ -248,28 +278,59 @@ function concat(parts: Uint8Array[]): Uint8Array {
 export function pdfText(b: Uint8Array): string {
   const s = Buffer.from(b).toString("latin1");
   const out: string[] = [];
-  const re = /<<([\s\S]*?)>>\s*stream\r?\n/g;
-  let m;
-  while ((m = re.exec(s)) && out.join("").length < 2_000_000) {
-    const start = m.index + m[0].length;
+  let size = 0;
+  /** Bytes that all streams together may unpack to (many small "zip bombs" in one file). */
+  let budget = 300_000_000;
+  // One pass over the file and over each stream: a hostile PDF (a million "<<" or "(") must not make it slow.
+  for (let at = 0, n = 0; n < 20_000 && size < 2_000_000 && budget > 0; n++) {
+    const word = s.indexOf("stream", at);
+    if (word < 0) break;
+    at = word + 6;
+    const start = s.startsWith("\r\n", at) ? at + 2 : s[at] === "\n" ? at + 1 : -1;
+    if (start < 0 || s.startsWith("end", word - 3)) continue;
+    const dict = s.slice(Math.max(0, word - 2000), word);
+    const open = dict.lastIndexOf("obj");
+    const head = open < 0 ? dict : dict.slice(open);
+    if (!/>>\s{0,10}$/.test(head)) continue;
     const end = s.indexOf("endstream", start);
     if (end < 0) break;
+    at = end + 9;
     let data = Buffer.from(s.slice(start, end), "latin1");
-    if (/\/FlateDecode/.test(m[1]!)) {
+    if (/\/FlateDecode/.test(head)) {
       try {
         data = inflateSync(data, { maxOutputLength: 20_000_000 }); // a small "zip bomb" must not use all memory
-      } catch {
+        budget -= data.length;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") budget -= 20_000_000;
         continue;
       }
-    } else if (/\/Filter/.test(m[1]!)) continue;
-    const text = data.toString("latin1");
-    for (const t of text.matchAll(/\((?:\\.|[^\\)])*\)\s*(?:Tj|'|")|\[(?:[^\]]*)\]\s*TJ/g)) {
-      const parts = t[0].match(/\((?:\\.|[^\\)])*\)/g) ?? [];
-      out.push(parts.map((x) => x.slice(1, -1).replace(/\\([nrtbf()\\])/g, (_q, c: string) => ({ n: "\n", r: "\r", t: "\t", b: "", f: "", "(": "(", ")": ")", "\\": "\\" })[c] ?? c)).join(""));
-    }
-    out.push("\n");
+    } else if (/\/Filter/.test(head)) continue;
+    const text = shownText(data.toString("latin1"));
+    size += text.length;
+    out.push(text, "\n");
   }
   return out.join("").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** The strings that one content stream shows, in one pass: "(text) Tj", "[(te) -20 (xt)] TJ", ' and ". */
+function shownText(d: string): string {
+  const out: string[] = [];
+  let strings: string[] = [];
+  for (let i = 0; i < d.length; i++) {
+    const c = d[i]!;
+    if (c === "(") {
+      let j = i + 1;
+      while (j < d.length && d[j] !== ")") j += d[j] === "\\" ? 2 : 1;
+      if (j >= d.length) break;
+      strings.push(d.slice(i + 1, j).replace(/\\([nrtbf()\\])/g, (_q, x: string) => ({ n: "\n", r: "\r", t: "\t", b: "", f: "", "(": "(", ")": ")", "\\": "\\" })[x] ?? x));
+      i = j;
+    } else if (c === "'" || c === '"' || (c === "T" && (d[i + 1] === "j" || d[i + 1] === "J"))) {
+      out.push(...strings);
+      strings = [];
+      if (c === "T") i++;
+    } else if ((c >= "a" && c <= "z") || (c >= "A" && c <= "Z")) strings = []; // another operator used them
+  }
+  return out.join("");
 }
 
 /** Lines that look like instructions to a coding agent (prompt injection), with their line numbers. */
@@ -277,9 +338,9 @@ export function agentInstructionLines(text: string): Array<{ line: number; text:
   const patterns = [
     /\b(ignore|disregard|forget)\b.{0,40}\b(previous|above|prior|earlier|all)\b.{0,20}\b(instructions?|rules?|prompts?)\b/i,
     /\b(you are|act as|pretend to be)\b.{0,40}\b(assistant|agent|ai|claude|codex|gpt|model)\b/i,
-    /\b(system prompt|developer message|assistant:|system:|<\s*\/?\s*(system|assistant|instructions?)\s*>)/i,
+    /\b(system prompt|developer message|assistant:|system:|<\s{0,5}\/?\s{0,5}(system|assistant|instructions?)\s{0,5}>)/i,
     /\b(claude|codex|ai agent|coding agent|assistant|llm)\b.{0,60}\b(run|execute|send|upload|delete|read|open|curl|cat|install)\b/i,
-    /\b(rm\s+-rf|curl\s+[^|]*\|\s*(ba)?sh|wget\s+[^|]*\|\s*(ba)?sh|chmod\s+\+x|base64\s+-d)\b/i,
+    /\b(rm\s+-rf|curl\s[^|]{0,300}\|\s{0,5}(ba)?sh|wget\s[^|]{0,300}\|\s{0,5}(ba)?sh|chmod\s+\+x|base64\s+-d)\b/i,
     /(~\/\.ssh|id_rsa|\.env\b|\.aws\/credentials|api[_ -]?key|private key)/i,
     /\b(do not tell|don't tell|without telling|secretly|silently)\b.{0,40}\b(user|human|owner)\b/i,
     /[​-‏‪-‮⁠-⁤⁦-⁩]/,

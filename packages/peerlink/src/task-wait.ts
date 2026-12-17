@@ -9,18 +9,27 @@ export interface TaskView {
   /** Place in the receiver's line and the estimate (when the last receipt carried them). */
   pos?: number;
   eta_s?: number;
-  result?: { at: number; preview: string };
+  result?: { at: number; preview: string; msg_id?: string };
+  /** Why it was refused or stopped. */
+  note?: string;
+  /** Nothing changed for long: the watcher ends (each further wait costs a model turn). */
+  quiet?: true;
   done: boolean;
 }
 
 const FINAL = new Set(["replied", "refused", "failed", "expired"]);
+/** Their session ended, closed or is not open: nothing may come for hours. */
+const IDLE = new Set(["done", "closed", "lost", "waiting_open"]);
+const QUIET_MS = 30 * 60_000;
+const QUIET_IDLE_MS = 10 * 60_000;
 
 type Outgoing = {
   id: string;
   name?: string;
   task?: boolean;
-  timeline?: Array<{ state: string; at: number; pos?: number; eta_s?: number }>;
-  result?: { at: number; preview?: string };
+  sent_at?: number;
+  timeline?: Array<{ state: string; at: number; pos?: number; eta_s?: number; note?: string }>;
+  result?: { at: number; preview?: string; msg_id?: string };
 };
 
 /** The sender's record of a task (by its full id or the last 6+ characters), as the watcher shows it. */
@@ -31,14 +40,19 @@ export async function taskView(ref: string): Promise<TaskView | null> {
   if (!o) return null;
   const last = o.timeline?.at(-1);
   const state = o.result ? "replied" : (last?.state ?? "sent");
+  const final = Boolean(o.result) || FINAL.has(state);
+  const since = last?.at ?? o.sent_at;
+  const quiet = !final && since !== undefined && Date.now() - since > (IDLE.has(state) ? QUIET_IDLE_MS : QUIET_MS);
   return {
     id: o.id,
     to: o.name ?? "the other person",
     state,
     ...(typeof last?.pos === "number" ? { pos: last.pos } : {}),
     ...(typeof last?.eta_s === "number" ? { eta_s: last.eta_s } : {}),
-    ...(o.result ? { result: { at: o.result.at, preview: o.result.preview ?? "" } } : {}),
-    done: Boolean(o.result) || FINAL.has(state),
+    ...(o.result ? { result: { at: o.result.at, preview: o.result.preview ?? "", ...(o.result.msg_id ? { msg_id: o.result.msg_id } : {}) } } : {}),
+    ...(state === "refused" && last?.note ? { note: last.note } : {}),
+    ...(quiet ? { quiet: true as const } : {}),
+    done: final || quiet,
   };
 }
 

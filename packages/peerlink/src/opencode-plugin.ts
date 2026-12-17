@@ -491,12 +491,19 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, tainted: Boolean(still), ...(still ? { from: still } : {}) });
   });
 
+  /** A file that another person sent (peerlink's inbox folder). */
+  const inInbox = (r: string): boolean => {
+    const root = real(path.join(home, "inbox"));
+    const p = real(path.resolve(dir, r.replace(/[\\/]\*+$/, "")));
+    return p === root || p.startsWith(root + path.sep);
+  };
+
   // The guard.
   const permHook = await ctx.permission.hook("evaluate", (e) => {
     const from = guardFrom(e.sessionID);
     if (!from) {
       // The user's own turn, and the agent opens a received file: from now on this turn is guarded.
-      if ((e.action === "read" || e.action === "external_directory") ? e.resources.some((r) => opensInbox({ path: r.replace(/\/\*+$/, "") }, dir)) : e.action === "shell" && e.resources.some((r) => opensInbox({ command: r }, dir))) {
+      if ((["glob", "grep"].includes(e.action) && e.resources.some((r) => typeof r === "string" && inInbox(r))) || ((e.action === "read" || e.action === "external_directory") ? e.resources.some((r) => opensInbox({ path: r.replace(/\/\*+$/, "") }, dir)) : e.action === "shell" && e.resources.some((r) => opensInbox({ command: r }, dir)))) {
         guardTurn(e.sessionID, "a received file", null, { kind: "unknown" });
         send({ event: "UntrustedRead", from: "a received file" });
       }

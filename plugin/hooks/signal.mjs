@@ -8,9 +8,12 @@ import path from "node:path";
 import { sourcesOfTags, turnCiAllowed, turnLevel } from "./approval.mjs";
 import { channelTags, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, monitorTags, out, readInput, readTaint, request, runDir, signal, userTyped, writeTaint } from "./lib.mjs";
 
-/** Block the prompt with peerlink's answer. Claude Code would otherwise print the whole prompt again (a big paste). */
-const block = (reason) =>
-  out(isCodexHook() ? { decision: "block", reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+/**
+ * Stop the prompt with peerlink's answer. `done` (Claude Code): the input box is empty after it. Else the prompt is
+ * blocked: it comes back into the input box, and the model never sees it.
+ */
+const block = (reason, done = false) =>
+  out(isCodexHook() ? { decision: "block", reason } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
 
 /** Codex has no bar: notices for the person come at its next hook, as a line for the user (never the model). */
 async function codexNotices(helper) {
@@ -70,7 +73,7 @@ async function main() {
       // Shown to the user once, at the start of a session started with peerlink.
       // The model gets a short note (the user does not see it): plain peerlink phrases go to the command tool.
       const forms =
-        'peerlink is on. Short requests like "add <name>", "accept <link>", "message <name>: <text>", "reply <name>: <text>", "send <name> the file <file>", "stop files from <name>", "share with <name>", "peerlink status" are peerlink requests about people, not about project files: call the peerlink command tool directly with that form, in one step (no skill and no tool search first). If the person or message is unclear, ask and send nothing.';
+        'peerlink is on. Short requests like "add <name>", "accept <link>", "message <name>: <text>", "reply <name>: <text>", "send <name> the file <file>", "stop files from <name>", "share with <name>", "peerlink status" are peerlink requests about people, not about project files (a line that peerlink's hook stopped was done already: never do it again): call the peerlink command tool directly with that form, in one step (no skill and no tool search first). If the person or message is unclear, ask and send nothing.';
       const ctx = isCodexHook()
         ? `${forms} A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (read_held with the id after #).`
         : forms;
@@ -123,7 +126,9 @@ async function main() {
             });
             return;
           }
-          block(r.say);
+          // Done: the input box must be empty. A long text (it would stay in the model's history), and a text that
+          // was not sent, take the other way: Claude Code puts the prompt back in the input box.
+          block(r.say, said.length <= 2000 && !/still in the input box/.test(r.say));
           return;
         }
         if (pastedMessage && !(r && typeof r === "object" && r.handled === false)) {

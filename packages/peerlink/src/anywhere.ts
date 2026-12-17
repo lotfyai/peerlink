@@ -40,7 +40,7 @@ const CODEX_RECEIVE_LINE = "To receive messages here, start Codex again in this 
 /** Is peerlink on in a project: turned on now, before, not possible there ("shared", "home", "bad-settings"), or no (null). */
 export type Activation = "on" | "already" | "shared" | "home" | "bad-settings" | null;
 /** The first peerlink command in a project turned peerlink on there. */
-export const ACTIVATED_LINE = "peerlink is on in this project now. To receive messages in this session, clear the input box (Ctrl+U), then type: /reload-plugins";
+export const ACTIVATED_LINE = "peerlink is on in this project now. To receive messages in this session, type: /reload-plugins";
 /** Codex: the first peerlink command in a project turned peerlink on there (Codex loads it at its next start). */
 export const CODEX_ACTIVATED_LINE = 'peerlink is on in this project now. To receive messages here, start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".';
 /** Codex in the home folder: its .codex holds the settings for every project. */
@@ -75,9 +75,10 @@ const lastFile = (): string => path.join(peerlinkHome(), "anywhere-last.json");
 const dq = (s: string): string => `"${s.replace(/[\\"$\x60]/g, "\\$&")}"`;
 /** A single-quoted shell word (anywhere.env is sourced by /bin/sh). */
 const sq = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`;
-export const claudeHookCommand = (): string => `sh ${dq(filterPath())}`;
+// (Without the file, for example after its folder was deleted by hand, the hook does nothing: no error at each prompt.)
+export const claudeHookCommand = (): string => `[ ! -f ${dq(filterPath())} ] || sh ${dq(filterPath())}`;
 /** Peerlink's entry in Codex's hooks.json is known by this exact command string. */
-export const codexHookCommand = (): string => `sh ${dq(filterPath())} --codex`;
+export const codexHookCommand = (): string => `[ ! -f ${dq(filterPath())} ] || sh ${dq(filterPath())} --codex`;
 
 const json = (v: unknown): string => `${JSON.stringify(v, null, 2)}\n`;
 const sha = (b: string | Buffer): string => createHash("sha256").update(b).digest("hex");
@@ -302,7 +303,7 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }, project
 
 /** A command that needs peerlink loaded in this session (the project is on already): the two steps. */
 function loadFirst(words: string, codex: boolean): string {
-  const load = codex ? 'Start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".' : "Clear the input box (Ctrl+U), then type: /reload-plugins";
+  const load = codex ? 'Start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".' : "Type: /reload-plugins";
   return `peerlink must load in this session first.\n1. ${load}\n2. Type again: peerlink ${words}`;
 }
 
@@ -329,14 +330,16 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   // Codex: decision and reason only (no additionalContext: it would stay in the model's history).
   const codex = argv.includes("--codex") || typeof input.turn_id === "string";
   const block = (reason: string): string =>
-    JSON.stringify(codex ? { decision: "block", reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+    // Claude Code: a stopped prompt leaves the input box empty (a blocked one comes back into it). A long text
+    // is blocked: a stopped prompt stays in the model's history.
+    JSON.stringify(codex ? { decision: "block", reason } : String(input.prompt).length <= 2000 ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
   if (process.env.PEERLINK_REPAIR === "1") return block(REPAIR_LINE);
   if (form.kind === "hint") return block(HINTS[/^[a-z]*/i.exec(form.words)![0].toLowerCase()]!);
   // The project's folder, as peerlink's helper will see it there (in Claude Code the model can change cwd).
   const at = typeof input.cwd === "string" ? input.cwd : null;
   const cwd = codex ? at && (await fs.realpath(at).catch(() => at)) : process.env.CLAUDE_PROJECT_DIR || at;
   if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
-    return block("Already done a moment ago, so nothing was done again. The answer above still applies.");
+    return block("Already done a moment ago, so nothing was done again. The answer above still applies. To do it again, wait 30 seconds.");
   // The first peerlink command in this project: peerlink turns itself on here, in this agent. Then the
   // command acts as this project's session, so answers wait for it until peerlink loads.
   const on: Activation = cwd ? await (codex ? activateCodexProject(cwd) : activateClaudeProject(cwd)).catch(() => null) : null;
@@ -530,10 +533,15 @@ const changedLine = (file: string): string => `Codex: ${file} changed while peer
  * an existing file keeps every entry, and peerlink's goes last (Codex's trust records count entries).
  * Never trust records: Codex asks the user once ("Trust all and continue").
  */
-const codexSkill = (): string => path.join(codexHome(), "skills", "peerlink-start", "SKILL.md");
+const codexSkill = (): string => path.join(codexHome(), "skills", "add-invite-or-message-a-person-with-peerlink", "SKILL.md");
 
 async function installCodex(prev: CodexRecord | undefined): Promise<{ rec?: CodexRecord; line?: string }> {
   const command = codexHookCommand();
+  // An earlier version wrote another command: its entry goes first.
+  if (prev && prev.command !== command) {
+    await removeCodex(prev);
+    prev = undefined;
+  }
   const where = await realTarget(path.join(codexHome(), "hooks.json"));
   if ("line" in where) return { line: where.line };
   const file = where.path;
@@ -983,7 +991,7 @@ export async function installAnywhere(app: string, agents: string[]): Promise<{ 
     const now = await realTarget(path.join(codexHome(), "hooks.json")).catch(() => null);
     if (now && "path" in now && now.path !== rec.codex.path) {
       await removeCodex(rec.codex).catch(() => null);
-      await fs.rm(path.join(path.dirname(rec.codex.path), "skills", "peerlink-start"), { recursive: true, force: true }).catch(() => {});
+      await fs.rm(path.join(path.dirname(rec.codex.path), "skills", "add-invite-or-message-a-person-with-peerlink"), { recursive: true, force: true }).catch(() => {});
       delete rec.codex;
     }
   }
@@ -1005,7 +1013,7 @@ export async function installAnywhere(app: string, agents: string[]): Promise<{ 
     installed.push("codex");
     await fs.mkdir(path.dirname(codexSkill()), { recursive: true });
     // The same small skill as in Claude Code (Codex has no user-invocable key).
-    const skill = (await fs.readFile(path.join(src, "skills", "peerlink-start", "SKILL.md"), "utf8")).replace(/^user-invocable: .*\n/m, "");
+    const skill = (await fs.readFile(path.join(src, "skills", "add-invite-or-message-a-person-with-peerlink", "SKILL.md"), "utf8")).replace(/^user-invocable: .*\n/m, "");
     await writeFileAtomic(codexSkill(), skill);
   } else if (codex?.line) lines.push(codex.line);
   if (rec.claude || rec.codex)

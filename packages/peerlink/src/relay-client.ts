@@ -62,6 +62,14 @@ const httpMs = (): number => (process.env.VITEST && Number(process.env.PEERLINK_
 const serverText = (host: string, message: string): string =>
   /^unknown op |^no such route$/.test(message) ? `the peerlink server (${host}) is older than this peerlink and does not know this request. The person who runs that server must update it.` : message;
 
+/** An answer that is not from a peerlink relay (a limit page, a proxy, a login page), or a server error, in plain words. */
+export function httpProblem(host: string, status: number): string {
+  if (status === 429)
+    return `the peerlink server (${host}) got too many requests from this network, or it reached its limit for today. Wait a minute and try again; a daily limit ends at midnight UTC.`;
+  if (status >= 500) return `the peerlink server (${host}) has a problem right now (HTTP ${status}). Try again in a few minutes.`;
+  return `a proxy, a firewall or a login page of this network answered instead of the peerlink server (${host}, HTTP ${status}). peerlink needs direct HTTPS and WebSocket access to it.`;
+}
+
 export class RelayHttp {
   readonly host: string;
   /** Scheme + host; part of every signed message. */
@@ -74,21 +82,34 @@ export class RelayHttp {
     this.origin = originOf(base);
   }
 
-  private async call(url: string, init: RequestInit): Promise<Response> {
+  /** One HTTP request with a time limit; no answer and no connection are errors that name the cause. */
+  private async http(path: string, init: RequestInit = {}): Promise<Response> {
     try {
-      return await fetch(url, { ...init, signal: AbortSignal.timeout(httpMs()) });
+      return await fetch(`${this.base}${path}`, { ...init, signal: AbortSignal.timeout(httpMs()) });
     } catch (e) {
-      if ((e as Error).name === "TimeoutError") throw new Error(`fetch failed: the peerlink server (${this.host}) did not answer (timed out)`);
-      throw e;
+      throw this.noAnswer(e);
     }
   }
 
+  private noAnswer(e: unknown): RelayCallError {
+    return (e as Error)?.name === "TimeoutError"
+      ? new RelayCallError(0, "timeout", `the peerlink server (${this.host}) did not answer in time (timed out). Try again in a moment.`)
+      : new RelayCallError(0, "offline", `the peerlink server (${this.host}) cannot be reached. Check the internet connection, then try again (fetch failed).`);
+  }
+
   private async parse(res: Response): Promise<Record<string, unknown>> {
-    let j: Record<string, unknown> = {};
+    let text: string;
     try {
-      j = (await res.json()) as Record<string, unknown>;
+      text = await res.text();
+    } catch (e) {
+      throw this.noAnswer(e);
+    }
+    let j: Record<string, unknown>;
+    try {
+      j = JSON.parse(text) as Record<string, unknown>;
+      if (!j || typeof j !== "object") throw new Error("not an object");
     } catch {
-      /* not json */
+      throw new RelayCallError(res.status, "http_error", httpProblem(this.host, res.status));
     }
     if (/request time too far|^the clock of this computer/.test(String(j.message ?? "")))
       throw new RelayCallError(res.status, "wrong_clock", "The clock of this computer is wrong, so the peerlink server refused the request. Set the date and time to automatic, then try again.");
@@ -97,7 +118,7 @@ export class RelayHttp {
   }
 
   async getKeys(code: string): Promise<{ code: string; sign_pk: string; box_pk: string } | null> {
-    const res = await this.call(`${this.base}/keys/${code}`, { headers: { "user-agent": UA } });
+    const res = await this.http(`/keys/${code}`, { headers: { "user-agent": UA } });
     if (res.status === 404) return null;
     const j = await this.parse(res);
     return { code: String(j.code), sign_pk: String(j.sign_pk), box_pk: String(j.box_pk) };
@@ -121,7 +142,7 @@ export class RelayHttp {
   /** Challenge, signature, done. */
   private async signUp(): Promise<{ created: boolean }> {
     const r1 = await this.parse(
-      await this.call(`${this.base}/register`, {
+      await this.http("/register", {
         method: "POST",
         headers: { "content-type": "application/json", "user-agent": UA },
         body: JSON.stringify(this.id.publicKeysB64),
@@ -140,7 +161,7 @@ export class RelayHttp {
     const nonce = solvePow(challenge, bits);
     const sig = toB64(sign(registerMessage(this.origin, this.id.code, challenge), this.id.signSk));
     const r2 = await this.parse(
-      await this.call(`${this.base}/register/verify`, {
+      await this.http("/register/verify", {
         method: "POST",
         headers: { "content-type": "application/json", "user-agent": UA },
         body: JSON.stringify({ code: this.id.code, challenge, sig, nonce }),
@@ -155,7 +176,7 @@ export class RelayHttp {
     const ts = Date.now();
     const hash = createHash("sha256").update(raw).digest("hex");
     const sig = toB64(sign(requestMessage(method, this.origin, path, ts, hash), this.id.signSk));
-    const res = await this.call(`${this.base}${path}`, {
+    const res = await this.http(path, {
       method,
       headers: { "content-type": "application/json", "user-agent": UA, [HDR_CODE]: this.id.code, [HDR_TIME]: String(ts), [HDR_SIG]: sig },
       ...(method === "POST" ? { body: raw } : {}),
@@ -168,7 +189,7 @@ export class RelayHttp {
   }
 
   async get(path: string): Promise<Record<string, unknown>> {
-    return this.parse(await this.call(`${this.base}${path}`, { headers: { accept: "application/json", "user-agent": UA } }));
+    return this.parse(await this.http(path, { headers: { accept: "application/json", "user-agent": UA } }));
   }
 
   async postSigned(path: string, body: unknown): Promise<Record<string, unknown>> {
@@ -198,6 +219,8 @@ export interface RelayConnectionEvents {
 export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
   state: ConnState = "offline";
   lastError: string | null = null;
+  /** This computer's clock minus the relay's, in ms (from the relay's login challenge). */
+  clockOffMs = 0;
   private ws: WebSocket | null = null;
   private rid = 0;
   private pending = new Map<string, Pending>();
@@ -206,6 +229,11 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
   private lastPong = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private stopped = false;
+  /** Logins in a row that the relay refused, and one new sign-up at a time. */
+  private refused = 0;
+  private signingUp = false;
+  /** Signing up again cannot work (keys changed, and the relay lost the account). */
+  private accountLost: string | null = null;
 
   constructor(
     readonly base: string,
@@ -214,8 +242,8 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     readonly instance: string,
     private meta: { machine: string; folder: string },
     private lastSeq: () => number,
-    /** pingMs: ping interval (30 s). deadMs: max wait for the pong (10 s). */
-    private opts: { pingMs?: number; deadMs?: number; onAuthFailed?: () => Promise<void> } = {},
+    /** pingMs: ping interval (30 s). deadMs: max wait for the pong (10 s). loginMs: max time from connecting to logged in (20 s). */
+    private opts: { pingMs?: number; deadMs?: number; loginMs?: number; onAuthFailed?: () => Promise<void> } = {},
   ) {
     super();
   }
@@ -232,6 +260,22 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     this.emit("state", s, detail);
   }
 
+  /** The relay does not know this account, or refused its login: sign up again (one attempt at a time). */
+  private async signUpAgain(): Promise<void> {
+    if (this.signingUp || !this.opts.onAuthFailed) return;
+    this.signingUp = true;
+    try {
+      await this.opts.onAuthFailed();
+      this.accountLost = null;
+    } catch (e) {
+      if (e instanceof RelayCallError && e.code === "conflict")
+        this.lastError = this.accountLost =
+          "the peerlink server lost this account, and an account with changed keys cannot sign up again. To start new, run in a terminal: peerlink uninstall, then npx -y peerlink-cli setup. Then invite your contacts again.";
+    } finally {
+      this.signingUp = false;
+    }
+  }
+
   private connect(): void {
     if (this.stopped) return;
     const url = new URL(this.base);
@@ -242,12 +286,17 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     const ws = new WebSocket(url.toString(), { headers: { "user-agent": UA }, handshakeTimeout: 15000 });
     this.ws = ws;
     const origin = originOf(this.base);
-    // A socket that never opened failed to reach the server: keep the "error" text (the cause), not "dropped".
-    let opened = false;
+    const host = new URL(this.base).host;
+    // A socket that never got through the login: keep the "error" text (the cause), not "dropped".
+    let loggedIn = false;
+    let unknownCode = false;
     let failure: string | null = null;
-    ws.on("open", () => {
-      opened = true;
-    });
+    // A network that opens the socket and then passes nothing on: without this, the session would wait for ever.
+    const login = setTimeout(() => {
+      failure = `the peerlink server (${host}) did not finish the login. A proxy or a firewall on this network may block WebSocket connections; peerlink keeps trying.`;
+      ws.terminate();
+    }, this.opts.loginMs ?? 20_000);
+    login.unref();
 
     ws.on("pong", () => {
       this.lastPong = Date.now();
@@ -267,9 +316,13 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         return;
       }
       if (f.t === "challenge") {
+        if (typeof f.ts === "number" && Number.isFinite(f.ts)) this.clockOffMs = Date.now() - f.ts;
         const sig = toB64(sign(wsAuthMessage(origin, this.id.code, `${this.session}~${this.instance}`, String(f.nonce)), this.id.signSk));
         ws.send(JSON.stringify({ t: "auth", sig, last_seq: this.lastSeq() }));
       } else if (f.t === "ready") {
+        loggedIn = true;
+        clearTimeout(login);
+        this.refused = 0;
         this.backoff = 1000;
         this.lastPong = Date.now();
         this.setState("online");
@@ -295,11 +348,12 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
 
     ws.on("close", (code, reasonBuf) => {
       const reason = reasonBuf.toString();
+      clearTimeout(login);
       this.stopPing();
       if (this.ws === ws) this.ws = null;
       for (const [rid, p] of this.pending) {
         clearTimeout(p.timer);
-        p.reject(new RelayCallError(0, "disconnected", "connection to relay closed"));
+        p.reject(new RelayCallError(0, "disconnected", "the connection to the peerlink server dropped; peerlink reconnects by itself. Try again in a moment."));
         this.pending.delete(rid);
       }
       if (this.stopped) return this.setState("stopped");
@@ -313,13 +367,23 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         this.stopped = true;
         this.setState("stopped", "this peerlink identity was deleted (peerlink uninstall, on this computer or on another one with the same identity). To use peerlink again, run: npx -y peerlink-cli setup");
         return;
-      } else if (code === CLOSE.AUTH_FAILED) {
-        this.setState("offline", "the peerlink server did not accept this device's login, so peerlink is signing up again.");
-        void this.opts.onAuthFailed?.().catch(() => {});
+      } else if (unknownCode || (code === CLOSE.AUTH_FAILED && !/timeout|waiting/i.test(reason))) {
+        // ("login timeout" and "too many logins waiting" are slow logins, not refused ones.)
+        this.refused += 1;
+        this.setState(
+          "offline",
+          this.accountLost ??
+            (this.refused > 2
+              ? `the peerlink server (${host}) refuses this computer's login, also after a new sign-up. If this is your own server, use the address (host name) that the server itself sees.`
+              : unknownCode
+                ? "the peerlink server does not know this computer, so peerlink is signing up again."
+                : "the peerlink server did not accept this device's login, so peerlink is signing up again."),
+        );
+        void this.signUpAgain();
       } else {
         this.setState(
           "offline",
-          !opened && failure ? failure : `the connection to the peerlink server dropped (${code}${reason ? ` ${reason}` : ""}); peerlink reconnects by itself.`,
+          !loggedIn && failure ? failure : `the connection to the peerlink server dropped (${code}${reason ? ` ${reason}` : ""}); peerlink reconnects by itself.`,
         );
       }
       // Exponential backoff 1 s, 2 s, 4 s ... 30 s, plus jitter.
@@ -328,9 +392,15 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     });
 
     ws.on("error", (err) => {
+      // The server (or something before it) answered the WebSocket request with a normal HTTP status.
+      const status = Number(/Unexpected server response: (\d{3})/.exec(err.message)?.[1] ?? 0);
+      if (status === 404) unknownCode = true; // a relay's only 404 here: "register first"
+      if (failure) return; // the login time ran out: that is the cause, not the closed socket
       failure = this.lastError = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|fetch failed/i.test(err.message)
-        ? `the peerlink server cannot be reached (${new URL(this.base).host}). Check the internet connection; peerlink keeps trying.`
-        : `the connection to the peerlink server failed (${err.message}); peerlink keeps trying.`;
+        ? `the peerlink server cannot be reached (${host}). Check the internet connection; peerlink keeps trying.`
+        : status
+          ? `${httpProblem(host, status)} peerlink keeps trying.`
+          : `the connection to the peerlink server failed (${err.message}); peerlink keeps trying.`;
     });
   }
 
@@ -387,7 +457,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(rid);
-        reject(new RelayCallError(0, "timeout", `relay did not answer ${op}`));
+        reject(new RelayCallError(0, "timeout", "the peerlink server did not answer in time. Try again in a moment."));
       }, timeoutMs);
       this.pending.set(rid, { resolve, reject, timer });
       this.ws!.send(JSON.stringify({ t: "req", rid, op, args }));

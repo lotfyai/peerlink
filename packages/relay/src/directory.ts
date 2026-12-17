@@ -74,8 +74,31 @@ export class Directory extends DurableObject<Env> {
     return this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${utcDay()}:${ipHash}`).toArray()[0]?.n ?? 0;
   }
 
+  /** When the count was last compared with the real storage. */
+  private recounted = 0;
+
   /** Reserve bytes in the file bucket (the bucket has no size API, so the relay counts). */
-  bytesReserve(n: number): boolean {
+  async bytesReserve(n: number): Promise<boolean> {
+    if (this.reserve(n)) return true;
+    // Full by the count. A failure between two objects can leave bytes in the count that are not stored any
+    // more: add up the real objects (at most once an hour) and try again.
+    if (!this.env.FILES || Date.now() - this.recounted < 3600_000) return false;
+    this.recounted = Date.now();
+    let real = 0;
+    let cursor: string | undefined;
+    for (let i = 0; i < 20; i++) {
+      const l = await this.env.FILES.list({ prefix: "f/", ...(cursor ? { cursor } : {}) });
+      for (const o of l.objects) real += o.size;
+      if (!l.truncated) {
+        this.sql.exec("UPDATE ip_codes SET n = MIN(n, ?) WHERE k = 'bucket:bytes'", real);
+        return this.reserve(n);
+      }
+      cursor = l.cursor;
+    }
+    return false;
+  }
+
+  private reserve(n: number): boolean {
     const used = this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = 'bucket:bytes'").toArray()[0]?.n ?? 0;
     // Encrypted bytes are a little more than the files: 1% margin.
     if (used + n > limitsFromEnv(this.env).bucketBytes * 1.01) return false;

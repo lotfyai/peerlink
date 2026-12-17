@@ -869,6 +869,17 @@ export class MailboxBase extends DurableObject<Env> {
     return { state: "uploaded" };
   }
 
+  /** Sender: the upload or its message failed: delete what is stored and free the reserved space now. */
+  private async filePutAbort(id: string): Promise<{ ok: true }> {
+    const f = this.sql.exec<{ to_code: string; obj: string; upload_id: string; state: string }>("SELECT to_code, obj, upload_id, state FROM files_out WHERE id = ?", id).toArray()[0];
+    if (!f) return { ok: true };
+    if (f.state === "uploading") await this.env.FILES?.resumeMultipartUpload(f.obj, f.upload_id).abort().catch(() => {});
+    await this.env.MAILBOX.getByName(f.to_code).fileForget(id);
+    this.sql.exec("DELETE FROM files_out WHERE id = ?", id);
+    this.sql.exec("DELETE FROM file_tokens WHERE id = ?", id);
+    return { ok: true };
+  }
+
   /** Recipient side (called by the sender's mailbox): room for one more file in this session? */
   async fileReserve(from: string, session: string, size: number, id: string, obj: string): Promise<void> {
     this.req();
@@ -878,6 +889,8 @@ export class MailboxBase extends DurableObject<Env> {
     // A blocked sender must not learn that it is blocked (as for messages). Its file is taken under no
     // session, deleted when the upload is complete (fileReady), and "expires" like a file nobody fetched.
     if (state === "blocked") session = "";
+    // An upload link works for 1 hour: an upload that is still unfinished after that holds no space.
+    for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in WHERE state = 'uploading' AND expires < ?", Date.now() + this.limits.fileTtlMs - 65 * 60_000).toArray()) await this.fileDrop(f.id);
     const waiting = this.sql.exec<{ n: number | null }>("SELECT SUM(size) AS n FROM files_in WHERE session = ?", session).one().n ?? 0;
     // The relay counts encrypted bytes (about 0.03% more than the files): 1% margin for that.
     if (waiting + size > this.limits.waitingBytesPerSession * 1.01)
@@ -987,6 +1000,8 @@ export class MailboxBase extends DurableObject<Env> {
         return this.filePutStatus(str(args.id, "id", 64));
       case "file_put_done":
         return this.filePutDone(str(args.id, "id", 64));
+      case "file_put_abort":
+        return this.filePutAbort(str(args.id, "id", 64));
       case "file_get":
         return this.fileGet(str(args.id, "id", 64));
       case "file_done":

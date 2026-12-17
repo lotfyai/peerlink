@@ -18,8 +18,9 @@ const readJson = (f) => {
   }
 };
 const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 20);
-// A message's "started" means their session began to read it; a task's "started" keeps its own word.
-const WORDS = { ...TASK_WORDS, started: "reading" };
+// A message's "started" means their session began to read it, "done" that it was read (the words of
+// "peerlink status"); a task's "started" and "done" keep their own words.
+const WORDS = { ...TASK_WORDS, started: "reading", done: "read" };
 /** A task in one of these states is over: it stays in the bar for 10 minutes (an open one for an hour). */
 const TASK_OVER = new Set(["done", "replied", "refused", "failed", "expired"]);
 const wordOf = (words, state) => (Object.hasOwn(words, state) ? words[state] : clean(state));

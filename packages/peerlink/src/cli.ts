@@ -45,7 +45,8 @@ OpenCode and Gemini CLI, for now:
 
 In the terminal:
   peerlink invite <name>       make an invite link
-  peerlink message sara: hi    the session words work here too (accept, reply, share, files, ...);
+  peerlink accept <link>       accept an invite link (then share a session with that person, in the session)
+  peerlink message sara: hi    the session words work here too (reply, files, ...); share and unshare: in the session;
                                put text with ? or * in quotes
   peerlink status              your contacts and your last messages
   peerlink doctor              check everything; each problem comes with its fix

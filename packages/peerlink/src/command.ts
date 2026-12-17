@@ -23,13 +23,15 @@
 //   ask <name> [for access]           ask a contact for access to one of their sessions
 //   requests | allow <name> | deny <name>   answer access requests
 //   webhook <name>                    a signed URL that wakes this session
-// Older short forms stay for the hidden /peerlink fallback: "<name>" and "<name> <message>".
+// Older short forms for the hidden /peerlink fallback: "<name>" and "<name> <message>" ask first.
 import { addLooksLikeName, type SessionApp } from "./session-app.ts";
 import path from "node:path";
 import { UserError, agentWord, nameMatches } from "./app.ts";
 import { allEndpoints, endpointById } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { createHook, hmacTestCommand } from "./hooks.ts";
+import { splitPaths } from "./files.ts";
+import { projectDir } from "./session-name.ts";
 import { typedName } from "./names.ts";
 import { loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
 
@@ -92,9 +94,14 @@ const capFirst = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1
 const whereOf = (o: OutgoingRecord): string => (o.session_name && o.session_name !== o.name ? `${short({ name: o.name })}/${o.session_name}` : o.name);
 
 /** The newest state of a sent message, in plain words ("being read", "Sara replied", "refused: ..."). */
-function stateOf(o: OutgoingRecord): string {
-  const last = (o.timeline ?? [{ state: "sent" as const, at: o.sent_at }]).at(-1)!;
-  return last.state === "refused" && last.note ? `refused: ${last.note}` : last.state === "replied" ? `${o.name} replied` : (STATE_WORDS[last.state] ?? last.state);
+export function stateOf(o: OutgoingRecord): string {
+  const last: { state: string; note?: string } = (o.timeline ?? [{ state: "sent" as const, at: o.sent_at }]).at(-1)!;
+  if (last.state === "refused" && last.note) return last.note.startsWith("not sent") ? last.note : `refused: ${last.note}`;
+  // A note on "sent": why it is not sure (no answer), or what it waits for (they have not accepted yet).
+  if (last.state === "sent" && last.note) return `sent (${last.note})`;
+  // A task is worked on, not only read.
+  if (o.task && (last.state === "started" || last.state === "done")) return last.state === "started" ? "started" : "finished";
+  return last.state === "replied" ? `${o.name} replied` : (STATE_WORDS[last.state] ?? last.state);
 }
 
 /** " Place 2 in the queue, starts in about 5 min." from the newest receipt, or "" when it said nothing about it. */
@@ -186,8 +193,12 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   // Plain file forms (the help teaches them): "send sara the file a.png", "send the files a.png, b.md to
   // sara", "stop files from sara", "allow files from sara".
   let fm: RegExpExecArray | null;
-  if (first === "send" && (fm = /^(\S+)\s+the\s+files?\s+(.+)$/i.exec(rest1)) && !rest1.includes(":")) [first, rest1] = ["file", `${fm[1]}: ${fm[2]}`];
-  else if (first === "send" && (fm = /^the\s+files?\s+(.+?)\s+to\s+(\S+)$/i.exec(rest1)) && !rest1.includes(":")) [first, rest1] = ["file", `${fm[2]}: ${fm[1]}`];
+  // (The colon of a Windows path, "C:\a.png", is not the colon of a message.)
+  const colon = /:(?![\\/])/.test(rest1);
+  // Spaces inside a file name stay as typed.
+  const rawOne = rawRest.includes("\n") ? rest1 : rawRest;
+  if (first === "send" && (fm = /^(\S+)\s+the\s+files?\s+(.+)$/i.exec(rawOne)) && !colon) [first, rest1] = ["file", `${fm[1]}: ${fm[2]}`];
+  else if (first === "send" && (fm = /^the\s+files?\s+(.+?)\s+to\s+(\S+)$/i.exec(rawOne)) && !colon) [first, rest1] = ["file", `${fm[2]}: ${fm[1]}`];
   else if (first === "stop" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `off ${fm[1]}`];
   else if (first === "allow" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `on ${fm[1]}`];
   // Rule 14: actions that change who can reach the user, or what leaves this computer, run only in a
@@ -197,7 +208,11 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   if (first === "files" && /^on\b/i.test(rest1)) app.assertUserTurn("files on");
   // Tasks change what a contact's message may do here: on and off both need the user's own turn.
   if (first === "tasks" && /^(on|off)\b/i.test(rest1)) app.assertUserTurn(`tasks ${rest1.split(/\s+/)[0]!.toLowerCase()}`);
-  if (first === "file" || first === "files-send" || (first === "send" && /\bfiles?\b/i.test(rest1.split(":")[0] ?? ""))) app.assertUserTurn("sending a file");
+  // "send the file to sara: a.png", "send sara the file: a.png". Other words before the colon ("send sara the
+  // file notes: hi") can be a message or a file: peerlink asks below.
+  const before = first === "send" ? (rest1.split(":")[0] ?? "").trim() : "";
+  const sendsFile = first === "file" || first === "files-send" || (first === "send" && (/^(?:the\s+)?files?\s+to\s+\S/i.test(before) || /^\S+\s+(?:the\s+)?files?$/i.test(before)));
+  if (sendsFile) app.assertUserTurn("sending a file");
   // The user's answer to peerlink's one open question ("Send it? (yes or no)"). confirm_send's checks apply.
   if (/^(yes|y|ok|send it|yes please)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(true);
   if (/^(no|n|cancel|don'?t)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(false);
@@ -234,14 +249,16 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     return invite(app, rest1);
   }
   // Files (0.2.0): "file sara: a.png, notes.md", "get a.png", "read a.md [fully]", "files", "files off [name]", "files on [name]".
-  if (first === "file" || first === "files-send" || (first === "send" && /\bfiles?\b/i.test(rest1.split(":")[0] ?? ""))) {
-    const m = /^(?:the\s+files?\s+to\s+|files?\s+to\s+)?([^:]+?)\s*:\s*([\s\S]+)$/i.exec(rest1);
+  if (first === "send" && !sendsFile && /\sfiles?\b/i.test(` ${before}`) && rest1.includes(":"))
+    return { ask: `Is this a message or a file? For a message, type: peerlink message <name>: <text>. For a file, type: peerlink file <name>: <path>` };
+  if (sendsFile) {
+    const m = /^(?:the\s+files?\s+to\s+|files?\s+to\s+)?([^:]+?)(?:\s+(?:the\s+)?files?)?\s*:\s*([\s\S]+)$/i.exec(rest1);
     if (!m) return { ask: "Which file, and to whom?", next: "Then call the command tool with: file <name>: <file path>" };
     const [, who, list] = m as unknown as [string, string, string];
     const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     const [pathsPart, ...textParts] = list.split(/\s+--\s+/);
-    const paths = pathsPart!.split(/\s*,\s*/).map((p) => p.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+    const paths = splitPaths(pathsPart!, projectDir());
     return app.sendFiles(c, slashed ? slashed[2]! : null, paths, textParts.join(" -- ").trim());
   }
   if (first === "get") {
@@ -264,10 +281,19 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   if (first === "message" || first === "send" || first === "tell") {
     // "message sara: hello", "message sara/payments: hello". The colon ends the name.
     const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
-    if (!m) return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
+    if (!m) {
+      // "tell sara the build is fixed": a contact and a text, with no colon between them.
+      const s = words.length > 2 ? await splitName(app, words.slice(1)) : null;
+      if (s?.contactId && s.rest) return { ask: `Send "${s.rest}" to ${s.name}?`, next: `If the user says yes, call the command tool with: message ${s.name}: <that text>` };
+      return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
+    }
     const [, who, text] = m as unknown as [string, string, string];
     const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
     const link = slashed ? null : await ownSession(app, who.trim());
+    if (!link && /^(?:her|him|them|she|he|they|it|me)$/i.test(who.trim())) {
+      const r = (await app.findContact(who.trim())) as { exact: unknown[] };
+      if (!r.exact.length) return { ask: `Who is "${who.trim()}"? Type the person's name.`, next: "Then call the command tool with: message <name>: <text>" };
+    }
     if (link) {
       if (!text.trim()) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
       return app.sendLocal(link, text.trim());
@@ -444,8 +470,9 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     if (rest) return { say: `${shown} is not a contact yet, so nothing was sent. To invite ${shown}, type: peerlink invite ${name}` };
     return { say: `${shown} is not a contact. To invite ${shown}, type: peerlink invite ${name}` };
   }
-  if (!rest) return { ask: `What should I send to ${name}?`, contact_id: contactId, next: `Then call the command tool with: ${name} <message>` };
-  return app.sendMessage(contactId, name, rest, null, {});
+  if (!rest) return { ask: `What should I send to ${name}?`, contact_id: contactId, next: `Then call the command tool with: message ${name}: <message>` };
+  // "sara the build broke" can be a sentence to the agent: ask, and send nothing yet.
+  return { ask: `Send "${rest}" to ${name}?`, contact_id: contactId, next: `If the user says yes, call the command tool with: message ${name}: <that text>` };
 }
 
 /** add <name>: an invite link, copied to the clipboard when possible. */
@@ -455,10 +482,14 @@ async function invite(app: SessionApp, name: string): Promise<Record<string, unk
   // The one line to send: the whole accept command, so the other person pastes it as it is.
   const acceptLine = `peerlink accept ${String(inv.link)}`;
   const copied = await copyToClipboard(`Join me on peerlink:\n1. In a terminal: npx -y peerlink-cli setup\n2. In a terminal, or in a Claude Code or Codex session: ${acceptLine}`);
+  // The invite is about the person; what is shared is one session, the one where it was made.
+  const ep = await endpointById(app.session);
+  const low = typedName({ name: shown });
+  const after = ep
+    ? `When ${shown} accepts, ${shown} is your contact and can send messages to this session only ("${ep.name}"). To stop that, type: peerlink unshare ${low}`
+    : `When ${shown} accepts, ${shown} is your contact. To get ${shown}'s messages, type in a Claude Code or Codex session: peerlink share with ${low}`;
   return {
-    say: copied
-      ? `Invite for ${shown} (works once, for 24 hours), copied with the first step. Send ${shown} this line:\n${acceptLine}\nOr accept it in another session of yours.`
-      : `Invite for ${shown} (works once, for 24 hours). Send ${shown} this line:\n${acceptLine}\n${shown} types it in a terminal or in a Claude Code or Codex session (new to peerlink: first npx -y peerlink-cli setup). Or accept it in another session of yours.`,
+    say: `Invite for ${shown} (works once, for 24 hours)${copied ? ", copied with the first step" : ""}. Send ${shown} this line:\n${acceptLine}\n${shown} pastes it in a terminal or in a Claude Code or Codex session (new to peerlink: first npx -y peerlink-cli setup).\n${after}`,
     link: inv.link,
     ...(inv.note ? { note: inv.note } : {}),
   };
@@ -581,6 +612,8 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
       ? `${me}${ep ? ` ("${ep.name}")` : ""}: connected.${app.monitorProblem() ? ` ${app.monitorProblem()}` : ""}`
       : `${me}${ep ? ` ("${ep.name}")` : ""}: not connected. ${conn.cause}`,
   );
+  const clock = app.clockWarning();
+  if (clock) lines.push(clock);
   if (ep) {
     const who = ep.shares.filter((code) => !blocked.some((c) => c.code === code)).map(nameOf);
     lines.push(who.length ? `Who can send to this session: ${who.join(", ")}.${app.accessPaused ? " (waiting for you: type: peerlink share again to keep it shared)" : ""}` : "Who can send to this session: nobody yet. To share it, type: peerlink share with <name>");

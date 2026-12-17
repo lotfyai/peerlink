@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSyn
 import { procAncestors } from "./bridge.ts";
 import net from "node:net";
 import path from "node:path";
-import { decide, exposes, hookCommands, opensInbox, ownTool } from "../../../plugin/hooks/guard.mjs";
+import { decide, exposes, hookCommands, isInboxPath, opensInbox, ownTool } from "../../../plugin/hooks/guard.mjs";
 import { turnCiAllowed, turnLevel, type Source } from "../../../plugin/hooks/approval.mjs";
 import { readInput, runDir } from "../../../plugin/hooks/lib.mjs";
 
@@ -250,6 +250,14 @@ export function geminiExposes(tool: string, input: Record<string, unknown>): boo
   return exposes(asClaudeTool(tool, input ?? {})[0]);
 }
 
+/** Does this Gemini tool call open a file that another person sent (peerlink's inbox folder)? */
+export function geminiOpensInbox(tool: string, input: Record<string, unknown>, cwd: string): boolean {
+  const [name, i] = asClaudeTool(tool, input ?? {});
+  if (!["Read", "Grep", "Glob"].includes(name)) return false;
+  const many = [...((input?.paths as unknown[]) ?? []), ...((input?.include as unknown[]) ?? [])];
+  return [i.file_path, i.path, ...(tool === "read_many_files" ? many : [])].some((p) => typeof p === "string" && isInboxPath(p, cwd));
+}
+
 const say = (o: Record<string, unknown>) => process.stdout.write(JSON.stringify(o));
 
 async function main(): Promise<void> {
@@ -260,7 +268,7 @@ async function main(): Promise<void> {
   if (!h) return;
 
   const pullInto = async (hookEventName: string, then: string, userTyped: boolean) => {
-    const r = await request(h, { event: "Pull", then, user_typed: userTyped });
+    const r = await request(h, { event: "Pull", then, user_typed: userTyped, ...(typeof input.source === "string" ? { source: input.source } : {}) });
     const events = (r?.events as Array<{ text: string; kind: string; from: string; code?: string | null; hook?: string | null; task?: boolean; allow?: string[] }>) ?? [];
     // Notices for the person ("Sara accepted your invite"): shown to the user, never to the model.
     const notices = ((r?.notices as unknown[]) ?? []).filter((x): x is string => typeof x === "string").map((x) => `peerlink: ${x.slice(0, 200)}.`);
@@ -322,7 +330,7 @@ async function main(): Promise<void> {
       }
       if (!t) {
         // The user's own turn, and the agent opens a received file: from now on this turn is guarded.
-        if (opensInbox(input.tool_input, cwd)) {
+        if (opensInbox(input.tool_input, cwd) || geminiOpensInbox(typeof input.tool_name === "string" ? input.tool_name : "", (input.tool_input as Record<string, unknown>) ?? {}, cwd)) {
           writeTaint(h, "a received file", null, [{ kind: "unknown" }]);
           await request(h, { event: "UntrustedRead", from: "a received file" }, 500);
         }

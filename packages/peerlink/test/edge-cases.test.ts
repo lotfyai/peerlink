@@ -484,9 +484,10 @@ describe("status and notices", () => {
     expect(a.status).toBe("idle");
     a.pending.set("cf_1", { id: "cf_1", created_at: Date.now() });
     await a.onHookSignal({ event: "SessionStart", source: "resume" });
-    expect(a.pending.size).toBe(1);
+    expect(a.pending.size).toBe(0);
+    a.pending.set("cf_2", { id: "cf_2", created_at: Date.now() });
     await a.onHookSignal({ event: "SessionStart", source: "clear" });
-    expect(await a.answerOpenQuestion(true)).toEqual({ say: "There is no open question from peerlink, so nothing was done." });
+    expect((await a.answerOpenQuestion(true)).say).toContain("There is no open question from peerlink");
   });
 
   it("two windows of one project: a message that an open window took is not announced by the other", async () => {
@@ -511,7 +512,7 @@ describe("shared files", () => {
   it("a damaged file is named, with what to do, and stays as it is", async () => {
     const f = path.join(home, "contacts.json");
     await fs.writeFile(f, '{"v":1,"contacts":[');
-    await expect(loadContacts()).rejects.toThrow(`peerlink cannot read ${f}: it is damaged (not valid JSON).`);
+    await expect(loadContacts()).rejects.toThrow(`${f} is damaged (it is not valid JSON).`);
     await expect(updateContacts(() => {})).rejects.toThrow(/is damaged/);
     expect(await fs.readFile(f, "utf8")).toBe('{"v":1,"contacts":[');
   });

@@ -79,10 +79,13 @@ describe("contacts vs session access", () => {
   it("an invite shares only the two sessions where it was made and accepted; other sessions stay private and untouched", async () => {
     const inv = await cmd(aliApp, "add sara");
     const link = String(inv.data.link);
-    expect(inv.data.say).toBe(
-      `Invite for Sara (works once, for 24 hours). Send Sara this line:\npeerlink accept ${link}\nSara types it in a terminal or in a Claude Code or Codex session (new to peerlink: first npx -y peerlink-cli setup). Or accept it in another session of yours.`,
-    );
-    expect(inv.data.say.split("\n")).toHaveLength(3);
+    // The invite is about the person; the answer says which one session is shared.
+    expect(inv.data.say.split("\n")).toEqual([
+      "Invite for Sara (works once, for 24 hours). Send Sara this line:",
+      `peerlink accept ${link}`,
+      "Sara pastes it in a terminal or in a Claude Code or Codex session (new to peerlink: first npx -y peerlink-cli setup).",
+      expect.stringMatching(/^When Sara accepts, Sara is your contact and can send messages to this session only \(".+"\)\. To stop that, type: peerlink unshare sara$/),
+    ]);
     const acc = await cmd(payments, `accept ${link}`);
     expect(acc.data.say).toBe('Connected with Ali. To send Ali a message, type: peerlink message ali: <text>\nAli can also send messages to this session ("payments"). To stop that, type: peerlink unshare ali');
     await until(() => statusOf(aliApp), (s) => s.includes("You can send to: sara/payments"));

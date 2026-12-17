@@ -67,7 +67,7 @@ describe("safety through the helpers", () => {
     expect(notices[0]!.content).toContain("Alice sent more messages than the limit");
     const held = await bob.call("read_held", { from: "Alice" });
     expect(held.data.map((h: { text: string }) => h.text)).toEqual(["burst 3", "burst 4", "burst 5"]);
-    expect((await bob.call("read_held", {})).data).toEqual([]);
+    expect((await bob.call("read_held", {})).data).toEqual({ say: "No messages wait in this session.", messages: [] });
   });
 
   it("hooks have their own budget", async () => {

@@ -137,7 +137,7 @@ describe("one-command setup (Claude Code)", () => {
     expect(bad.code).toBe(1);
     expect(bad.out).toContain("FIX   Codex installed: Codex is not installed.");
     expect(bad.out).toContain(`FIX   peerlink installed: Some of peerlink's files are missing in ${app}.`);
-    expect(bad.out).toContain("FIX   The Node.js that peerlink uses: /no/such/node does not exist any more");
+    expect(bad.out).toContain("FIX   The Node.js that peerlink uses: /no/such/node is gone (an update or a version switch)");
     expect(bad.out).toContain("FIX   peerlink commands in your sessions: peerlink's prompt filter");
     expect(bad.out).toContain("FIX   contacts.json: peerlink cannot read");
   }, 120_000);

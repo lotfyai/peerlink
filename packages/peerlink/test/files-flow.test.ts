@@ -196,7 +196,7 @@ describe("an expired file", () => {
     await until(() => cmd(aS, "status").then((r) => String(r.data.say)), (t) => t.includes("You can send to: sara/s-app"));
     await fs.writeFile(path.join(projectOf(a, "a-app"), "plan.txt"), "plan\n");
     await yes(aS, "file sara: plan.txt");
-    await until(async () => sysText(aS), (t) => t.includes("Sara did not download plan.txt within 24 hours, so it was deleted. To send it again: send sara the file plan.txt"), 20_000);
+    await until(async () => sysText(aS), (t) => t.includes("Sara did not download plan.txt within 24 hours, so it was deleted. To send it again, type: peerlink send sara the file plan.txt"), 20_000);
     expect(String((await cmd(aS, "files")).data.say)).toContain("plan.txt to Sara: expired");
   }, 90_000);
 });

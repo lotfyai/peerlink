@@ -221,12 +221,12 @@ exit 0
   it("Codex without hooks.json: a new file with only peerlink's entry, a stable filter copy, no trust records; uninstall deletes it", async () => {
     const s = await sandbox("cx-new");
     expect(await installAnywhere(fakeApp, ["codex"])).toEqual({ installed: ["codex"], lines: [] });
-    expect(codexHookCommand()).toBe(`sh "${s.filter}" --codex`);
-    expect(JSON.parse(await fs.readFile(s.hooks, "utf8"))).toEqual({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: `sh "${s.filter}" --codex`, timeout: 25 }] }] } });
+    expect(codexHookCommand()).toBe(`[ ! -f "${s.filter}" ] || sh "${s.filter}" --codex`);
+    expect(JSON.parse(await fs.readFile(s.hooks, "utf8"))).toEqual({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: `[ ! -f "${s.filter}" ] || sh "${s.filter}" --codex`, timeout: 25 }] }] } });
     // Codex writes its own trust records when the user says so: peerlink writes nothing else there.
     expect((await fs.readdir(s.codex)).sort()).toEqual(["hooks.json", "skills"]);
-    const skill = await fs.readFile(path.join(s.codex, "skills", "peerlink-start", "SKILL.md"), "utf8");
-    expect(skill).toMatch(/^---\nname: peerlink-start\ndescription: .+\n---\n/);
+    const skill = await fs.readFile(path.join(s.codex, "skills", "add-invite-or-message-a-person-with-peerlink", "SKILL.md"), "utf8");
+    expect(skill).toMatch(/^---\nname: add-invite-or-message-a-person-with-peerlink\ndescription: .+\n---\n/);
     expect((await fs.stat(s.filter)).mode & 0o777).toBe(0o755);
     expect(await fs.readFile(s.filter, "utf8")).toBe(await fs.readFile(FILTER, "utf8"));
     const env = await fs.readFile(path.join(s.home, "anywhere.env"), "utf8");
@@ -314,7 +314,7 @@ exit 0
     expect(await log()).toEqual(expect.arrayContaining([`plugin marketplace add ${market}`, "plugin install peerlink-anywhere@peerlink-local --scope user"]));
     const hooks = JSON.parse(await fs.readFile(path.join(market, "plugin", "hooks", "hooks.json"), "utf8"));
     expect(Object.keys(hooks.hooks)).toEqual(["UserPromptSubmit"]);
-    expect(hooks.hooks.UserPromptSubmit).toEqual([{ hooks: [{ type: "command", command: `sh "${s.filter}"`, timeout: 25 }] }]);
+    expect(hooks.hooks.UserPromptSubmit).toEqual([{ hooks: [{ type: "command", command: `[ ! -f "${s.filter}" ] || sh "${s.filter}"`, timeout: 25 }] }]);
     const manifest = JSON.parse(await fs.readFile(path.join(market, "plugin", ".claude-plugin", "plugin.json"), "utf8"));
     expect(manifest).toMatchObject({ name: "peerlink-anywhere", version: "9.9.9" });
     const mk = JSON.parse(await fs.readFile(path.join(market, ".claude-plugin", "marketplace.json"), "utf8"));
@@ -340,6 +340,21 @@ exit 0
     expect(await installAnywhere(fakeApp, ["claude-code"])).toEqual({ installed: ["claude-code"], lines: [] });
     const log = (await fs.readFile(path.join(s.claude, "log"), "utf8")).trim().split("\n").filter((l) => !/ list/.test(l));
     expect(log).toEqual(["plugin marketplace remove peerlink-local", `plugin marketplace add ${path.join(s.home, "anywhere-marketplace")}`, "plugin install peerlink-anywhere@peerlink-local --scope user"]);
+  });
+
+  it("Codex: the entry of an earlier version (another command) is replaced; without the filter file the hook does nothing, with no error", async () => {
+    const s = await sandbox("cx-old-entry");
+    const old = `sh "${s.filter}" --codex`;
+    await fs.mkdir(s.codex, { recursive: true });
+    await fs.writeFile(s.hooks, JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: old, timeout: 25 }] }] } }));
+    await fs.mkdir(s.home, { recursive: true });
+    await fs.writeFile(path.join(s.home, "anywhere.json"), JSON.stringify({ v: 1, codex: { path: await fs.realpath(s.hooks), command: old, created: false, backup: null, hash: "" } }));
+    await installAnywhere(fakeApp, ["codex"]);
+    const entries = JSON.parse(await fs.readFile(s.hooks, "utf8")).hooks.UserPromptSubmit;
+    expect(entries).toEqual([{ hooks: [{ type: "command", command: codexHookCommand(), timeout: 25 }] }]);
+    await fs.rm(s.filter);
+    const r = spawnSync("sh", ["-c", codexHookCommand()], { input: "{}", encoding: "utf8" });
+    expect([r.status, r.stdout, r.stderr]).toEqual([0, "", ""]);
   });
 
   it("Codex in the home folder: peerlink never turns itself on in Codex's settings for all projects, and setup removes what 0.3.0-rc.1 wrote there", async () => {
@@ -427,7 +442,7 @@ exit 0
     process.env.CODEX_HOME = other;
     await installAnywhere(fakeApp, ["codex"]);
     expect(existsSync(s.hooks)).toBe(false);
-    expect(existsSync(path.join(s.codex, "skills", "peerlink-start"))).toBe(false);
+    expect(existsSync(path.join(s.codex, "skills", "add-invite-or-message-a-person-with-peerlink"))).toBe(false);
     expect(await fs.readFile(path.join(other, "hooks.json"), "utf8")).toContain("peerlink-filter");
     expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([true]);
     process.env.CODEX_HOME = s.codex;
@@ -566,7 +581,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     const dir = await tmpDir("load");
     const say = async (prompt: string, codex = false) =>
       JSON.parse((await hook(ali, hookInput(prompt, { cwd: dir, ...(codex ? { turn_id: "t-1" } : {}) }), codex ? ["--codex"] : [], codex ? { PEERLINK_TEST_CLAUDE_ARGS: "codex" } : {})).out).reason as string;
-    expect(await say("peerlink share with ali")).toBe("peerlink must load in this session first.\n1. Clear the input box (Ctrl+U), then type: /reload-plugins\n2. Type again: peerlink share with ali");
+    expect(await say("peerlink share with ali")).toBe("peerlink must load in this session first.\n1. Type: /reload-plugins\n2. Type again: peerlink share with ali");
     expect(await say("peerlink tasks on sara", true)).toBe(
       'peerlink must load in this session first.\n1. Start Codex again in this folder. If it asks to trust peerlink, choose "Trust all and continue".\n2. Type again: peerlink tasks on sara',
     );

@@ -16,6 +16,20 @@ export interface Progress {
 
 type Request = (op: string, args: Record<string, unknown>) => Promise<unknown>;
 
+/** A refusal that another try cannot change. */
+class NoRetry extends Error {}
+
+/** The relay's answer to one upload part, in words for the user. */
+function uploadProblem(status: number, part: number): Error {
+  if (status === 403) return new NoRetry("the upload took too long (an upload link works for 1 hour) or the server ended it; try again, on a faster connection if you can");
+  if (status === 411) return new NoRetry("a proxy on this network changes the upload (it removes Content-Length), so the server refuses it; try another network");
+  if (status === 413) return new NoRetry("a proxy or the server refuses parts of this size");
+  return new Error(`the server did not take part ${part} of the upload (HTTP ${status})`);
+}
+
+/** fetch() says only "fetch failed" or "terminated" when the connection breaks. */
+const broken = (e: unknown, what: "upload" | "download"): Error => (e instanceof TypeError ? new Error(`the connection broke during the ${what}; check the internet connection and try again`) : (e as Error));
+
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -41,11 +55,14 @@ export async function uploadFile(
           throw new Error("test: connection dropped during the upload");
         }
         const res = await fetch(`${sameOrigin(o.origin, start.upload)}?part=${i}`, { method: "PUT", body: Buffer.from(body), headers: { "content-length": String(body.length) } });
-        if (!res.ok) throw new Error(`upload part ${i}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {});
+          throw uploadProblem(res.status, i);
+        }
         o.onBytes(body.length);
         return;
       } catch (e) {
-        if (attempt >= 4) throw e;
+        if (e instanceof NoRetry || attempt >= 4) throw broken(e, "upload");
         process.stderr.write(`file upload: part ${i} failed (${(e as Error).message.slice(0, 120)}); retrying\n`);
         await sleep(500 * 2 ** (attempt - 1));
         // Resume: skip the part if the relay already has it.
@@ -57,8 +74,20 @@ export async function uploadFile(
       }
     }
   };
-  for (let i = 1; i <= n; i++) await putPart(i);
-  await o.request("file_put_done", { id: start.id });
+  try {
+    for (let i = 1; i <= n; i++) await putPart(i);
+    await o.request("file_put_done", { id: start.id }).catch(async (e: Error & { code?: string }) => {
+      if (e.code !== "incomplete") throw e;
+      // The relay's note of a stored part got lost: send the missing parts again, once.
+      const st = (await o.request("file_put_status", { id: start.id })) as { parts?: number[] } | null;
+      for (let i = 1; i <= n; i++) if (!st?.parts?.includes(i)) await putPart(i);
+      await o.request("file_put_done", { id: start.id });
+    });
+  } catch (e) {
+    // Free the reserved space now (a relay without this op keeps it for 24 hours).
+    void o.request("file_put_abort", { id: start.id }).catch(() => {});
+    throw e;
+  }
   return {
     key,
     manifest: { id: start.id, name: f.name, size: f.bytes.length, type: f.type, sha256: sha(f.bytes), csize: cipher.length, csha256: sha(cipher), key: toB64(key), expires: start.expires },
@@ -101,7 +130,11 @@ export async function downloadFile(
     try {
       const g = (await o.request("file_get", { id: m.id })) as { download: string };
       const res = await fetch(sameOrigin(o.origin, g.download), have ? { headers: { range: `bytes=${have}-` } } : {});
-      if (!res.ok || !res.body) throw new Error(`download: HTTP ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
+      if (!res.ok || !res.body) {
+        await res.body?.cancel().catch(() => {});
+        if (res.status === 410) throw new Error("this file is no longer on the peerlink server; ask the sender to send it again");
+        throw new Error(`the server did not send the file (HTTP ${res.status})`);
+      }
       const reader = res.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
@@ -116,7 +149,7 @@ export async function downloadFile(
         }
       }
     } catch (e) {
-      if (/no longer on the peerlink server|gone/i.test((e as Error).message) || attempt >= 4) throw e;
+      if (/no longer on the peerlink server|gone/i.test((e as Error).message) || attempt >= 4) throw broken(e, "download");
       process.stderr.write(`file download: ${(e as Error).message.slice(0, 120)}; resuming at byte ${have}\n`);
       await sleep(500 * 2 ** (attempt - 1));
     }

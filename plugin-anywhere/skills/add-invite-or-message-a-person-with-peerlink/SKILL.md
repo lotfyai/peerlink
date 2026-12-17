@@ -1,5 +1,5 @@
 ---
-name: peerlink-start
+name: add-invite-or-message-a-person-with-peerlink
 description: Use when the user asks to invite, add or connect with a person, or to message, answer, share with or give a task to a person or session by name, or says peerlink, and no peerlink tool is loaded here. Gives the exact peerlink line to type.
 user-invocable: false
 ---

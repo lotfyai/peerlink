@@ -179,10 +179,14 @@ export interface KeyChangePlain extends BoundFields {
  *  - queued: it waits because that session is in another turn;
  *  - started: the session began the turn that holds the message;
  *  - done: that turn ended (not: the task worked);
- *  - waiting_approval: that turn waits for the recipient's permission answer.
+ *  - waiting_approval: that turn waits for the recipient's permission answer;
+ *  - dropped: the session will not read it (`why` says the reason). Older helpers ignore this receipt.
  */
-export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waiting_approval" | "not_shared" | "waiting_open";
-export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared", "waiting_open"];
+export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waiting_approval" | "not_shared" | "waiting_open" | "dropped";
+export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared", "waiting_open", "dropped"];
+
+/** Why a message was dropped: it could not be opened or checked there, too many unread ones waited, or a task ran too long. */
+export type DropReason = "unreadable" | "full" | "time_limit";
 
 export interface ReceiptPlain extends BoundFields {
   t: "receipt";
@@ -195,6 +199,8 @@ export interface ReceiptPlain extends BoundFields {
   pos?: number;
   /** About how many seconds until the recipient's session starts it. Optional. */
   eta_s?: number;
+  /** Only with state "dropped". */
+  why?: DropReason;
 }
 
 /**

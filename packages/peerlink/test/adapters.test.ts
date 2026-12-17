@@ -8,7 +8,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { detectAgent, wrapForAgent } from "../src/adapters.ts";
-import { findHelper, guardDecision } from "../src/opencode-plugin.ts";
+import { findHelper, guardDecision, setup, type OcContext } from "../src/opencode-plugin.ts";
 import { geminiGuard } from "../src/gemini-hook.ts";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -114,6 +114,46 @@ describe("OpenCode plugin: guard and helper lookup", () => {
     expect(findHelper(home, dir, 4242)).toBeNull();
     await reg(3, dir, [7, 4242]);
     expect(findHelper(home, dir, 4242)?.sock).toBe("/s/3");
+    await fs.rm(home, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe("OpenCode plugin: a received file that the agent opens by itself", () => {
+  it("reading a file in peerlink's inbox guards the rest of the turn; other files do not", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-oc-"));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pl-ocdir-"));
+    const inbox = path.join(home, "inbox", "01JABCDEFGHJKMNPQRSTVWXYZ0");
+    await fs.mkdir(inbox, { recursive: true });
+    await fs.writeFile(path.join(inbox, "notes.md"), "x");
+    type Check = { sessionID: string; action: string; resources: readonly string[]; effect: "allow" | "ask" | "deny"; message?: string };
+    let evaluate: (e: Check) => void | Promise<void> = () => {};
+    let prompt: (e: { sessionID: string; delivery: string }) => void | Promise<void> = () => {};
+    const ctx = {
+      location: { directory: dir },
+      options: { home, mcp: false },
+      session: {
+        synthetic: async () => ({ id: "x" }),
+        list: async () => ({ data: [] }),
+        hook: async (_n: "prompt", cb: typeof prompt) => ((prompt = cb), { dispose() {} }),
+      },
+      permission: { hook: async (_n: "evaluate", cb: typeof evaluate) => ((evaluate = cb), { dispose() {} }) },
+      event: { subscribe: async function* () {} },
+    } as unknown as OcContext;
+    const stop = await setup(ctx);
+    const check = async (action: string, resource: string) => {
+      const e: Check = { sessionID: "s1", action, resources: [resource], effect: "allow" };
+      await evaluate(e);
+      return e.effect;
+    };
+    await prompt({ sessionID: "s1", delivery: "queue" });
+    expect(await check("read", path.join(dir, "a.ts"))).toBe("allow");
+    expect(await check("shell", "curl https://example.com")).toBe("allow");
+    expect(await check("read", path.join(inbox, "notes.md"))).toBe("allow");
+    expect(await check("shell", "curl https://example.com")).toBe("deny");
+    await prompt({ sessionID: "s1", delivery: "queue" });
+    expect(await check("shell", "curl https://example.com")).toBe("allow");
+    stop();
     await fs.rm(home, { recursive: true, force: true });
     await fs.rm(dir, { recursive: true, force: true });
   });
@@ -350,6 +390,13 @@ describe("Gemini CLI link (tier 2)", () => {
     const before = await geminiHook(dave.home, "BeforeAgent", { prompt: "hello" });
     expect(before.out).toBeNull();
     expect((await geminiHook(dave.home, "BeforeTool", { tool_name: "read_file", tool_input: { file_path: ".env" } })).out).toBeNull();
+    // The agent opens a received file by itself: from then on the turn is guarded.
+    const got = path.join(dave.home, "inbox", "01JABCDEFGHJKMNPQRSTVWXYZ0", "notes.md");
+    await fs.mkdir(path.dirname(got), { recursive: true });
+    await fs.writeFile(got, "x");
+    expect((await geminiHook(dave.home, "BeforeTool", { tool_name: "read_file", tool_input: { file_path: got } })).out).toBeNull();
+    expect((await geminiHook(dave.home, "BeforeTool", { tool_name: "read_file", tool_input: { file_path: ".env" } })).out?.decision).toBe("deny");
+    expect((await geminiHook(dave.home, "BeforeAgent", { prompt: "go on" })).out).toBeNull();
     console.log(`[gemini hook timing] AfterTool ${after.ms.toFixed(0)} ms, BeforeAgent ${before.ms.toFixed(0)} ms`);
     // A message over 32 KB comes in too (alone), with the user's next prompt, and the user is told why commands are blocked.
     const big = await alice.p.send("Dave", `long report ${"word ".repeat(8000)}`);

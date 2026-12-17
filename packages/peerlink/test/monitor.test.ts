@@ -90,7 +90,7 @@ describe("monitor delivery", () => {
     expect(await sara.signal({ event: "TurnState" })).toMatchObject({ tainted: true });
     // The whole text was on the screen: read_held has nothing more for it.
     const id = /\(#([0-9A-Z]{8})\)/.exec(line)![1]!;
-    expect(await sara.call("read_held", { id })).toMatchObject({ data: [] });
+    expect(await sara.call("read_held", { id })).toMatchObject({ data: { messages: [] } });
     mon.close();
   }, 60_000);
 

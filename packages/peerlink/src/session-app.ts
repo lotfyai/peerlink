@@ -1,9 +1,9 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
-import { isSessionTarget, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
+import { isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
-import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
-import { readApproval, readContactList, sourceLevel, taskCommands, turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
-import { viewKey, waitTask } from "./task-wait.ts";
+import { HOOK_NAME, PeerApp, UserError, addSources, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
+import { readApproval, readContactList, sourceLevel, taskCommands, tasksOn, turnCiAllowed, type Source } from "../../../plugin/hooks/approval.mjs";
+import { taskView, viewKey, waitTask } from "./task-wait.ts";
 import { TaskBoard, type PeerTask } from "./tasks.ts";
 
 /** The source of a pushed or held event (for the approval level of its turn). */
@@ -23,7 +23,8 @@ import { projectDir } from "./session-name.ts";
 import { promisify } from "node:util";
 import { MIN_CLAUDE, compareVersions, orgBlocksChannels } from "./setup.ts";
 import { codexBin, pidAlive } from "./install.ts";
-import { REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type OutgoingRecord } from "./store.ts";
+import { splitPaths } from "./files.ts";
+import { REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile } from "./store.ts";
 import { endpointById, isEndpointId } from "./endpoints.ts";
 
 /** The outgoing record's fields from a send: its group, and whether it is a task or a task's result. */
@@ -36,6 +37,18 @@ interface Origin {
   from: string;
   session: string | null;
 }
+
+/** A receipt's extra fields: the place in line and the wait, or why a message was dropped. */
+interface Place {
+  pos?: number;
+  eta_s?: number;
+  why?: DropReason;
+}
+
+type Held = NonNullable<StateFile["held"]>[number];
+
+/** The sender's watcher shows a task's result within seconds; else the session gets the normal line after this time. */
+const WATCH_SHOWS_MS = 20_000;
 
 type Status = "idle" | "busy" | "waiting_permission";
 
@@ -88,7 +101,7 @@ const CODING_WORDS = new Set(
 
 /** Every file in "a.png, notes.md" exists in this project (so "send sara the file" is a real file send). */
 function filesHere(list: string, dir = projectDir()): boolean {
-  const files = list.split(/\s*,\s*/).map((p) => p.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+  const files = splitPaths(list, dir);
   return files.length > 0 && files.every((f) => existsSync(path.resolve(dir, f)));
 }
 
@@ -211,8 +224,15 @@ export class SessionApp extends PeerApp {
   private writtenState: string | null = null;
 
   /** Peer tasks (Claude Code with peerlink's monitor): one background peer-task subagent per task. */
-  private board = new TaskBoard({ runDir: () => runDir(), agentPid: () => this.claudePid });
+  private board = new TaskBoard({ runDir: () => runDir(), agentPid: () => this.claudePid, allowed: (code) => SessionApp.tasksAllowed(code) });
   private boardTimer: NodeJS.Timeout | null = null;
+  /** Tasks whose line reached the session (a monitor that starts later must not announce them again). */
+  private taskLines = new Set<string>();
+
+  /** Tasks are on for this contact, and the contact is not blocked. Read each time: another session can change it. */
+  private static tasksAllowed(code: string): boolean {
+    return tasksOn(code, readApproval(peerlinkHome())) && !readContactList(peerlinkHome()).some((c) => c.code === code && c.blocked === true);
+  }
 
   /**
    * A task arrived and tasks are on for its sender. Claude Code with peerlink's monitor: it runs in its
@@ -229,30 +249,95 @@ export class SessionApp extends PeerApp {
     const who: Origin = { from: code, session: out.inbox.plain.from_session ?? null };
     this.sendReceipt(env.id, who, "delivered");
     await this.keep(env.id, code, name, { ...out, meta: { ...out.meta, task: "true" } });
+    await this.putOnBoard(env.id, code, name, who.session);
+    return true;
+  }
+
+  /** A kept task goes on the board: its line now when a place is free, else its sender sees its place in line. */
+  private async putOnBoard(id: string, code: string, name: string, fromSession: string | null): Promise<void> {
+    if (this.board.get(id)) return;
     const level = sourceLevel({ kind: "peer", code }, readApproval(peerlinkHome()), readContactList(peerlinkHome())) === "auto" ? "auto" : "ask";
     const allow = SessionApp.taskCommandsFor(code);
-    const r = this.board.add({ msgId: env.id, code, name, fromSession: who.session, level, allow });
-    if (r.startNow) await this.announceTask(env.id, name);
-    else this.sendReceipt(env.id, who, "queued", { pos: r.pos, ...(r.eta_s !== null ? { eta_s: r.eta_s } : {}) });
+    const r = this.board.add({ msgId: id, code, name, fromSession, level, allow });
+    if (r.startNow) await this.announceTask(id, name);
+    else this.sendReceipt(id, { from: code, session: fromSession }, "queued", { pos: r.pos, ...(r.eta_s !== null ? { eta_s: r.eta_s } : {}) });
     if (!this.boardTimer) {
       this.boardTimer = setInterval(() => void this.expireTasks(), 30_000);
       this.boardTimer.unref();
     }
-    return true;
   }
 
   private async announceTask(id: string, name: string): Promise<void> {
-    await this.sendLine(`peerlink: task from ${oneLine(name).replace(/[()"]/g, "").slice(0, 40)} (#${id.slice(-8)})`);
+    if (await this.sendLine(`peerlink: task from ${oneLine(name).replace(/[()"]/g, "").slice(0, 40)} (#${id.slice(-8)})`)) this.taskLines.add(id);
+  }
+
+  /** No process id of Claude Code came (SessionStart): after 15 s the kept tasks come as messages. */
+  private taskWait: NodeJS.Timeout | null = null;
+  private taskWaitOver = false;
+
+  /**
+   * A task that waits in this session's kept messages: after a restart the board is empty, so it goes on the
+   * board again. false: this agent has no board (the task gets a line like a message).
+   */
+  private async heldTask(h: Held): Promise<boolean> {
+    if ((await this.agentKind) !== "claude-code" || this.channelOn) return false;
+    const known = this.board.get(h.id);
+    if (known) {
+      if (known.state === "announced" && !this.taskLines.has(h.id)) await this.announceTask(h.id, h.name);
+      return true;
+    }
+    const t = { msgId: h.id, code: h.key, name: h.name, fromSession: h.meta.session ?? null };
+    if (!SessionApp.tasksAllowed(h.key)) await this.taskToMessage(t, `Tasks are off for ${h.name} now, so this task came as a message.`);
+    else if (this.claudePid) await this.putOnBoard(t.msgId, t.code, t.name, t.fromSession);
+    else if (this.taskWaitOver) await this.taskToMessage(t, `This session could not run ${h.name}'s task in the background yet, so it came as a message.`);
+    else if (!this.taskWait) {
+      this.taskWait = setTimeout(() => {
+        this.taskWaitOver = true;
+        void this.announceHeld(true);
+      }, 15_000);
+      this.taskWait.unref();
+    }
+    return true;
+  }
+
+  /** A task that will not run in the background: the main thread gets it as a normal message, with one line that says why. */
+  private async taskToMessage(t: { msgId: string; code: string; name: string; fromSession: string | null }, why: string): Promise<void> {
+    const found: Held[] = [];
+    await updateState((s) => {
+      const h = (s.held ?? []).find((x) => x.id === t.msgId);
+      if (!h) return;
+      h.content = `${why}\n${h.content}`;
+      h.meta = { ...h.meta };
+      delete h.meta.task;
+      found.push(h);
+    });
+    for (const h of found) await this.announce(h.id, h.meta, { from: t.code, session: t.fromSession }, h.content);
+  }
+
+  /** "tasks off <name>": the tasks that wait come as messages; one that runs is stopped by the guard at its next step. */
+  override async setTasks(c: Contact, on: boolean): Promise<Record<string, unknown>> {
+    const r = await super.setTasks(c, on);
+    if (on) return r;
+    const running = this.board.list().some((t) => t.code === c.code && t.state === "running");
+    void this.expireTasks().catch((e) => this.log(`tasks not closed: ${(e as Error).message}`));
+    return running ? { ...r, say: `${String(r.say)}\n${c.name}'s task that runs now stops at its next step and sends a short result.` } : r;
   }
 
   private taskOrigin(t: PeerTask): Origin {
     return { from: t.code, session: t.fromSession };
   }
 
-  /** Tasks whose subagent never came or never ended: closed by their deadline; the next ones start. */
+  /** Tasks that never started, ran too long, or may not run any more; then the next ones start. */
   private async expireTasks(): Promise<void> {
     const r = this.board.expire();
-    for (const t of r.closed) this.sendReceipt(t.msgId, this.taskOrigin(t), "done");
+    for (const t of r.closed) {
+      if (t.startedAt) {
+        // Older peerlinks know only "done"; newer ones also say why no result comes.
+        this.sendReceipt(t.msgId, this.taskOrigin(t), "done");
+        this.sendReceipt(t.msgId, this.taskOrigin(t), "dropped", { why: "time_limit" });
+      } else
+        await this.taskToMessage(t, SessionApp.tasksAllowed(t.code) ? `This session did not start ${t.name}'s task in the background, so it came as a message.` : `Tasks are off for ${t.name} now, so this task came as a message.`);
+    }
     for (const t of r.next) await this.announceTask(t.msgId, t.name);
   }
 
@@ -295,28 +380,67 @@ export class SessionApp extends PeerApp {
 
   /** Sessions that follow a sent task (Claude Code's task-watch subagent): their ids, and the tasks they follow. */
   private watchers = new Set<string>();
-  private watched = new Set<string>();
+  /** Task id -> when a watcher last asked about it (one call waits at most 4 minutes; a stopped watcher asks no more). */
+  private watched = new Map<string, number>();
+
+  private isWatched(id: string): boolean {
+    return Date.now() - (this.watched.get(id) ?? 0) < 5 * 60_000;
+  }
 
   /** wait_task (the task-watch subagent): the next change of a task this session sent. */
   async waitTaskTool(id: string, after?: string): Promise<Record<string, unknown>> {
-    const v = await waitTask(id, typeof after === "string" ? after : null);
-    if (!v) throw new UserError(`No task #${id.replace(/^#/, "")} was sent from this computer.`);
-    this.watched.add(v.id);
+    const first = await taskView(id);
+    if (!first) throw new UserError(`No task #${id.replace(/^#/, "")} was sent from this computer.`);
+    const watchedBefore = this.isWatched(first.id);
+    this.watched.set(first.id, Date.now());
+    const v = (await waitTask(first.id, typeof after === "string" ? after : null)) ?? first;
+    // Over (or quiet for long): a result that comes later goes into the session as a normal line.
+    if (v.done) this.watched.delete(v.id);
+    else this.watched.set(v.id, Date.now());
+    if (v.result) v.result.preview = await this.takeResult(v.result, watchedBefore);
     // The result is another person's text. In Claude Code a subagent reads it (or the guard sees the main
     // thread read it); in other agents the session itself does: guard its turn.
     if (v.result && (await this.agentKind) !== "claude-code") this.taintTurn(v.to, null, { kind: "unknown" });
-    const words: Record<string, string> = { sent: "sent", delivered: "delivered", queued: "queued", waiting_open: "waiting for the session to open", started: "started the task", waiting_approval: "waiting for the user's OK", done: "finished; the result comes next", replied: "replied", refused: "refused", failed: "failed", expired: "expired", closed: "closed the session", lost: "lost the connection" };
+    const words: Record<string, string> = { sent: "sent", delivered: "delivered", queued: "queued", waiting_open: "waiting for the session to open", started: "started the task", waiting_approval: "waiting for the user's OK", done: "finished; a result comes next if there is one", replied: "replied", refused: "refused", failed: "failed", expired: "expired", closed: "closed the session", lost: "lost the connection" };
     const place = v.state === "queued" && v.pos ? ` (${v.pos === 1 ? "next" : `${v.pos}${v.pos === 2 ? "nd" : v.pos === 3 ? "rd" : "th"} in line`}${v.eta_s ? `, about ${Math.max(1, Math.round(v.eta_s / 60))} min` : ""})` : "";
-    const say = v.result ? `${v.to}'s result: ${v.result.preview}` : `${v.to}'s session: ${words[v.state] ?? v.state}${place}`;
+    const say = v.result
+      ? `${v.to}'s result: ${v.result.preview}`
+      : `${v.to}'s session: ${words[v.state] ?? v.state}${v.note ? `: ${v.note}` : ""}${place}${v.quiet ? ". Nothing changed for a while, so this watch ends. A result that comes later is shown in this session" : ""}`;
     return { say, state: v.state, done: v.done, after: viewKey(v), ...(v.result ? { result: v.result.preview, untrusted: true } : {}) };
+  }
+
+  /** The text of a result the watcher shows now (at most 4,000 characters); then it no longer waits as an unread message. */
+  private async takeResult(r: { msg_id?: string; preview: string }, watched: boolean): Promise<string> {
+    if (!r.msg_id) return r.preview;
+    // The record is written a moment before the message is kept: look again for up to 2 s.
+    for (let i = 0; ; i++) {
+      const h = ((await loadState()).held ?? []).find((x) => x.id === r.msg_id);
+      if (h) {
+        const text = neutralize(h.content).trim();
+        if (text.length > 4000) return `${text.slice(0, 4000)}… (cut; all of it: read_held with the id #${h.id.slice(-8)})`;
+        await updateState((s) => {
+          s.held = (s.held ?? []).filter((x) => x.id !== h.id);
+        });
+        return text;
+      }
+      if (!watched || i >= 10) return r.preview;
+      await new Promise((res) => setTimeout(res, 200));
+    }
+  }
+
+  /** A watched result that no watcher showed in time: the session gets its normal line. */
+  private async showKept(id: string, who: Origin, out: Out): Promise<void> {
+    if (!((await loadState()).held ?? []).some((h) => h.id === id)) return;
+    if (this.channelOn) await this.flushHeld();
+    else await this.announce(id, out.meta, who, out.content);
   }
 
   /** Codex and Gemini CLI have no task row: a sent task's changes come as lines for the user at the next hook. */
   protected override onTaskReceipt(id: string, name: string, state: ReceiptState, place: { pos?: number; eta_s?: number }): void {
-    if (this.watched.has(id)) return; // a task-watch subagent shows it
+    if (this.isWatched(id)) return; // a task-watch subagent shows it
     const agent = this.agentNow;
     if (!agent || agent === "claude-code") return;
-    const words: Partial<Record<ReceiptState, string>> = { queued: `queued${place.pos ? ` (${place.pos} in line)` : ""}`, started: "started", done: "finished" };
+    const words: Partial<Record<ReceiptState, string>> = { queued: `queued${place.pos ? ` (${place.pos} in line)` : ""}`, started: "started", done: "finished", dropped: "stopped" };
     const w = words[state];
     if (w) this.userNotices = [...this.userNotices, `task to ${name}: ${w}`].slice(-10);
   }
@@ -567,12 +691,30 @@ export class SessionApp extends PeerApp {
 
   /** Keep an event that could not be pushed; read_held returns it, and a plugin that attaches later gets it. */
   private async keep(id: string, key: string, name: string, out: Out): Promise<void> {
+    const gone: Held[] = [];
     await updateState((s) => {
       s.held ??= [];
       if (s.held.some((h) => h.id === id)) return;
       s.held.push({ id, key, name, content: out.content, meta: out.meta, at: Date.now(), why: "not_pushed", session: this.session, by: process.pid });
-      s.held = capHeld(s.held, key);
+      const all = s.held;
+      s.held = capHeld(all, key);
+      gone.push(...all.filter((h) => !s.held!.includes(h)));
     });
+    this.heldDropped(gone);
+  }
+
+  /** Unread messages dropped because too many waited, since the last tool result. */
+  private droppedHeld = 0;
+
+  /** The list of unread messages was full: the senders learn it, and the next tool result tells this user. */
+  private heldDropped(gone: Held[]): void {
+    this.droppedHeld += gone.length;
+    for (const h of gone) if (h.meta.kind === "peer") this.sendReceipt(h.id, { from: h.key, session: h.meta.session ?? null }, "dropped", { why: "full" });
+  }
+
+  /** A message from a contact that could not be opened here: its sender sees "refused" with the reason. */
+  protected override onUnreadable(env: Envelope, fromSession: string | null): void {
+    this.sendReceipt(env.id, { from: env.from, session: fromSession }, "dropped", { why: "unreadable" });
   }
 
   /** Another open window of this project took this message and announced it: this window does not announce it too. */
@@ -612,6 +754,7 @@ export class SessionApp extends PeerApp {
     if (s.then) {
       this.onHookSignal({
         event: s.then,
+        ...(s.source ? { source: s.source } : {}),
         exact: true,
         msg_ids: ids,
         user_typed: s.user_typed,
@@ -735,7 +878,7 @@ export class SessionApp extends PeerApp {
   }
 
   /** The monitor attached (session start, or it restarted): announce what waits for this session. */
-  async announceHeld(): Promise<void> {
+  async announceHeld(onlyTasks = false): Promise<void> {
     if (this.accessPaused) {
       if (!this.pauseAsked && (await this.canAnnounce())) {
         this.pauseAsked = true;
@@ -746,8 +889,9 @@ export class SessionApp extends PeerApp {
       }
       return;
     }
-    const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h));
+    const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && (!onlyTasks || h.meta.task === "true"));
     for (const h of waiting) {
+      if (h.meta.task === "true" && (await this.heldTask(h))) continue;
       if (h.meta.kind === "system") {
         if (await this.push(h.content, h.meta)) {
           await updateState((s) => {
@@ -842,6 +986,8 @@ export class SessionApp extends PeerApp {
   override takeHint(): string | null {
     const lines = [...this.selfIssues];
     this.selfIssues = [];
+    if (this.droppedHeld) lines.push(`${this.droppedHeld} unread message${this.droppedHeld === 1 ? " was" : "s were"} dropped, because at most 100 wait for each person (500 in all). The sender sees it.`);
+    this.droppedHeld = 0;
     const base = super.takeHint();
     if (base) lines.push(base);
     return lines.length ? lines.join("\n") : null;
@@ -1011,6 +1157,11 @@ export class SessionApp extends PeerApp {
   /** A question the user saw ("Send it?", "Invite Sara?"): a typed yes/no answers it on the fast path. */
   private hookQuestion: { id: string; at: number } | null = null;
 
+  protected override dropQuestions(): void {
+    super.dropQuestions();
+    this.hookQuestion = null;
+  }
+
   /** Claude Code runs this session without a screen (claude -p): its prompts are not typed by a person. */
   private printMode = false;
 
@@ -1059,6 +1210,8 @@ export class SessionApp extends PeerApp {
     const isMessage = /^(message|reply|task)\b/i.test(a);
     const longOk = isMessage && (u.pastes > 0 ? !u.typed.trim().includes("\n") && u.typed.length <= 4000 : opts.prefixed === true);
     if (!a || (!longOk && (a.includes("\n") || a.length > 4000))) return { handled: false };
+    // "message sara: tell her the plan we discussed": an order to the agent, which must write the text itself.
+    if (!u.pastes && /^(?:message|reply)\b[^:]*:\s*(?:please\s+)?(?:tell|ask|remind|let)\s+(?:her|him|them)\b/i.test(a)) return { handled: false };
     // Never in a session without a screen (claude -p): nobody typed it; the model handles it.
     if (this.printMode) return { handled: false };
     // Never inside a running turn: a peer's message may be in it, and this prompt must not end its guard.
@@ -1129,7 +1282,7 @@ export class SessionApp extends PeerApp {
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
     const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(peerlink (status|help)|tasks)$/i.test(a);
-    if (again) return { handled: true, say: `Already done a moment ago, so nothing was done again:\n${this.lastHookRun!.say}` };
+    if (again) return { handled: true, say: `Already done a moment ago, so nothing was done again (to do it again, wait 30 seconds):\n${this.lastHookRun!.say}` };
     // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows).
     this.turn = cleanTurn();
     this.lastUserPromptAt = Date.now();
@@ -1166,7 +1319,8 @@ export class SessionApp extends PeerApp {
   /** A file someone sent to this session waits here under that name. */
   private async waitingFile(name: string): Promise<boolean> {
     const n = name.trim().toLowerCase();
-    return ((await loadState()).files_in ?? []).some((f) => f.session === this.session && f.state === "waiting" && f.name.toLowerCase() === n);
+    const id = /^#([0-9a-z]{6,26})$/.exec(n)?.[1];
+    return ((await loadState()).files_in ?? []).some((f) => f.session === this.session && f.state === "waiting" && (f.name.toLowerCase() === n || (id !== undefined && f.id.toLowerCase().endsWith(id))));
   }
 
   /** The last command the hook fast path ran (to refuse an accidental second Enter). */
@@ -1209,15 +1363,20 @@ export class SessionApp extends PeerApp {
     switch (s.event) {
       case "SessionStart": {
         this.setStatus("idle");
-        // After /clear the questions are gone from the screen: a later "yes" must not answer one of them.
-        if (s.source === "clear") {
-          this.hookQuestion = null;
-          this.dropOpenQuestions();
-        }
         const cp = Number((s as { claude_pid?: unknown }).claude_pid);
         if (Number.isInteger(cp) && cp > 1) {
           this.claudePid = cp;
           void this.bridge?.setAgentPid(cp);
+        }
+        // A new conversation in the same session: its open questions ended with the old one.
+        if (s.source === "clear" || s.source === "resume") {
+          this.dropQuestions();
+          this.taskLines.clear();
+        }
+        if (this.claudePid && this.agentNow !== "codex" && !this.channelOn) {
+          this.board.dropStale();
+          // Tasks that waited while this session was closed start now.
+          void this.announceHeld(true).catch((e) => this.log(`waiting tasks: ${(e as Error).message}`));
         }
         // Who can reach this session: the hook shows it, so a shared session is never forgotten.
         return this.reach();
@@ -1351,6 +1510,7 @@ export class SessionApp extends PeerApp {
       case "SessionEnd":
         // /clear and /resume end a conversation, not the session.
         if (s.reason !== "clear" && s.reason !== "resume") void this.goodbye();
+        else this.dropQuestions();
         break;
     }
   }
@@ -1403,11 +1563,11 @@ export class SessionApp extends PeerApp {
    * An end-to-end encrypted receipt to the sender of message `id`. The relay sees only that a
    * receipt exists. Invisible: only "delivered". Sent in order, best effort.
    */
-  private sendReceipt(id: string, to: Origin, state: ReceiptState, place: { pos?: number; eta_s?: number } = {}): void {
+  private sendReceipt(id: string, to: Origin, state: ReceiptState, place: Place = {}): void {
     // A message from my other session (a local link): the receipt goes into its record on this computer.
     if (to.from === this.identity?.code) {
       this.receiptChain = this.receiptChain
-        .then(() => this.localReceipt(id, to.session, state))
+        .then(() => this.localReceipt(id, to.session, state, place.why))
         .catch((e) => this.log(`receipt "${state}" for ${id} not saved: ${(e as Error).message}`));
       return;
     }
@@ -1437,9 +1597,11 @@ export class SessionApp extends PeerApp {
   protected override async deliverToClaude(env: Envelope, out: Out): Promise<void> {
     // The result of a task that a task-watch subagent follows: the watcher shows it (one row, no second line).
     const resultFor = env.kind === "peer" ? out.inbox?.plain.result_for : undefined;
-    if (typeof resultFor === "string" && this.watched.has(resultFor) && out.inbox) {
-      this.sendReceipt(env.id, { from: env.from, session: out.inbox.plain.from_session ?? null }, "delivered");
+    if (typeof resultFor === "string" && this.isWatched(resultFor) && out.inbox) {
+      const from: Origin = { from: env.from, session: out.inbox.plain.from_session ?? null };
+      this.sendReceipt(env.id, from, "delivered");
       await this.keep(env.id, env.from, out.meta.from_name ?? env.from, out);
+      setTimeout(() => void this.showKept(env.id, from, out).catch((e) => this.log(`task result not shown: ${(e as Error).message}`)), WATCH_SHOWS_MS).unref();
       return;
     }
     // "Sara accepted your invite": for the person only. It never starts a model turn (owner's rule):
@@ -1484,6 +1646,7 @@ export class SessionApp extends PeerApp {
   /** Over budget: keep the message locally, and send one summary notice per hour per sender. */
   private async overBudget(key: string, env: Envelope, out: Out, name: string): Promise<boolean> {
     const now = Date.now();
+    const gone: Held[] = [];
     let held = false;
     let notice: string | null = null;
     await updateState((s) => {
@@ -1494,7 +1657,9 @@ export class SessionApp extends PeerApp {
       if (lastHour >= BUDGET.perHour || times.length >= BUDGET.perDay) {
         held = true;
         s.held.push({ id: env.id, key, name, content: out.content, meta: out.meta, at: now, why: "budget", session: this.session });
-        s.held = capHeld(s.held, key);
+        const all = s.held;
+        s.held = capHeld(all, key);
+        gone.push(...all.filter((h) => !s.held!.includes(h)));
         const b = s.budgets[key]!;
         if (now - b.noticed_at >= 3600_000) {
           b.noticed_at = now;
@@ -1505,6 +1670,9 @@ export class SessionApp extends PeerApp {
       s.budgets[key]!.times = times;
     });
     if (notice) await this.push(notice, { kind: "system", event: "over_budget", from_name: name } as Meta).catch(() => false);
+    // Its sender sees that it waits ("started" follows when the user reads it).
+    if (held && env.kind === "peer") this.sendReceipt(env.id, { from: env.from, session: out.inbox?.plain.from_session ?? null }, "queued");
+    this.heldDropped(gone);
     return held;
   }
 
@@ -1512,10 +1680,15 @@ export class SessionApp extends PeerApp {
     this.assertGuardReady();
     let key: string | null = null;
     if (query) {
-      const t = await this.resolveTarget(query).catch(() => null);
-      key = t ? t.code : `hook:${query}`;
+      const hook = `hook:${query.trim()}`;
+      const t = await this.resolveTarget(query).catch((e: unknown) => e as Error);
+      if (!(t instanceof Error)) key = t.code;
+      else if (((await loadState()).held ?? []).some((h) => h.key === hook)) key = hook;
+      // Two contacts with that name: ask which one. None: say so (an empty answer would hide it).
+      else if (/^Which one/.test(t.message)) throw t;
+      else throw new UserError(`Nothing was read: no contact is named "${oneLine(query)}", and no webhook event with that name waits. To see your contacts, type: peerlink status`);
     }
-    let taken: Array<{ id: string; key: string; name: string; content: string; at: number; meta: Record<string, string> }> = [];
+    let taken: Held[] = [];
     // Only this session's messages; another session's messages stay for that session.
     const ref = id?.replace(/^#/, "");
     // While sharing is paused (a reopened shared project before the owner's confirm), messages stay held (rule 2).
@@ -1548,7 +1721,15 @@ export class SessionApp extends PeerApp {
     // A task the main thread does itself: the turn carries its rules (set before the guard file is written).
     const mainTask = taken.find((h) => h.meta.task === "true" && !subagentTask(h));
     if (mainTask) this.taskTurn = { code: mainTask.key, allow: SessionApp.taskCommandsFor(mainTask.key) };
-    for (const h of taken as Array<{ id?: string }>) if (h.id) this.announced.delete(h.id);
+    for (const h of taken) this.announced.delete(h.id);
+    // Read now (kept by the budget, or asked for before its line started a turn): the sender sees "started", then "done".
+    for (const h of taken) {
+      if (h.meta.kind !== "peer" || subagentTask(h) || (h.why !== "budget" && !this.pendingStart.has(h.id))) continue;
+      const who: Origin = { from: h.key, session: h.meta.session ?? null };
+      this.pendingStart.delete(h.id);
+      this.startedThisTurn.set(h.id, who);
+      this.sendReceipt(h.id, who, "started");
+    }
     if (peerish.length) {
       // Peer text enters this turn now: guard the rest of it (it may have read files already).
       this.taintTurn(peerish[0]!.name, oneHookOf(peerish), sourceOfMeta(peerish[0]!.meta));
@@ -1592,6 +1773,7 @@ export class SessionApp extends PeerApp {
     this.ended = true;
     // A terminal command: finish what arrived while it ran (an accepted invite is saved and shared).
     if (!this.bridge) await Promise.race([this.queue.catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+    this.board.clear();
     this.conn?.sendFrame({ t: "bye" });
     await this.conn?.stop(1000, "bye");
     this.bridge?.close();
@@ -1616,42 +1798,62 @@ export class SessionApp extends PeerApp {
     const session = String(d.session ?? "").replace(/[^\w.~-]/g, "").slice(0, 47);
     if (s.event === "message_expired") {
       const id = String(d.msg_id ?? "");
+      let where = session;
       await updateState((st) => {
         const o = (st.outgoing ?? []).find((x) => x.id === id && x.to === code);
         if (o) addToTimeline(o, "expired", Date.now());
+        if (o?.session_name) where = o.session_name;
       });
-      return { text: `Your message to ${name}${session ? ` (session ${session})` : ""} expired undelivered after 7 days.`, meta: { from_name: name, session } };
+      return { text: `Your message to ${name}${where ? ` (session ${where})` : ""} expired undelivered after 7 days.`, meta: { from_name: name, session } };
     }
     const state = s.event === "peer_closed" ? "closed" : "lost";
     const ids = String(d.ids ?? "").split(",").filter(Boolean);
     let open = 0;
+    let begun = 0;
+    // The name its owner gave the session, when known (the relay knows only a random id).
+    let where = session;
     await updateState((st) => {
       for (const o of st.outgoing ?? []) {
         if (o.to !== code || !ids.includes(o.id)) continue;
-        if ((o.timeline ?? []).some((e) => e.state === "done" || e.state === "replied" || e.state === "expired")) continue;
-        if (addToTimeline(o, state, Date.now())) open++;
+        if ((o.timeline ?? []).some((e) => e.state === "done" || e.state === "replied" || e.state === "expired" || e.state === "refused")) continue;
+        const ran = o.task === true && (o.timeline ?? []).some((e) => e.state === "started");
+        if (!addToTimeline(o, state, Date.now())) continue;
+        open++;
+        if (ran) begun++;
+        if (o.session_name) where = o.session_name;
       }
     });
     if (!open) return false;
+    // A task that had started does not wait in a mailbox: it is read already, and nothing starts it again there.
+    if (begun === open) {
+      const what = begun === 1 ? `Your task to ${name} was` : `${begun} of your tasks to ${name} were`;
+      return {
+        text:
+          state === "closed"
+            ? `${what} not finished: ${name} closed session ${where} while ${begun === 1 ? "it" : "they"} ran. If no result comes, send the task again.`
+            : `${what} not finished yet: ${name}'s session ${where} appears offline. If no result comes after it is back, send the task again.`,
+        meta: { from_name: name, session },
+      };
+    }
     const n = open === 1 ? "Your message" : `${open} of your messages`;
     const was = open === 1 ? "was" : "were";
     const it = open === 1 ? "It waits" : "They wait";
     const text =
       state === "closed"
-        ? `${n} to ${name} ${was} not finished: ${name} closed session ${session}. ${it} in their mailbox until the session opens again.`
-        : `${n} to ${name} ${was} not finished: ${name}'s session ${session} appears offline. ${it} in their mailbox until it comes back.`;
+        ? `${n} to ${name} ${was} not finished: ${name} closed session ${where}. ${it} in their mailbox until the session opens again.`
+        : `${n} to ${name} ${was} not finished: ${name}'s session ${where} appears offline. ${it} in their mailbox until it comes back.`;
     return { text, meta: { from_name: name, session } };
   }
 
   // ------------------------------------------------------------------ outgoing records and tools
 
   /** Receipts that came before the message's own record was saved (a very fast recipient). */
-  private earlyReceipts = new Map<string, Array<{ state: ReceiptState; at: number }>>();
+  private earlyReceipts = new Map<string, Array<{ state: ReceiptState; at: number; why?: DropReason }>>();
 
-  protected override receiptBeforeRecord(code: string, forId: string, state: ReceiptState, at: number): void {
+  protected override receiptBeforeRecord(code: string, forId: string, state: ReceiptState, at: number, why?: DropReason): void {
     const k = `${code}|${forId}`;
     const list = this.earlyReceipts.get(k) ?? [];
-    list.push({ state, at });
+    list.push({ state, at, ...(why ? { why } : {}) });
     this.earlyReceipts.set(k, list);
     if (this.earlyReceipts.size > 200) this.earlyReceipts.delete(this.earlyReceipts.keys().next().value!);
   }
@@ -1675,9 +1877,11 @@ export class SessionApp extends PeerApp {
     });
   }
 
-  protected override afterRefused(t: { code: string; name: string; relay: string }, env: Envelope, why: string, info: SentInfo = {}): void {
-    const note = ({ rate_limited: "the relay's rate limit", too_large: "the message is too large" } as Record<string, string>)[why] ?? "the relay refused it";
-    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: env.session, from: this.session, sent_at: env.ts, ...sentFields(info), timeline: [{ state: "sent", at: env.ts }, { state: "refused", at: Date.now(), note }] });
+  protected override afterRefused(t: { code: string; name: string; relay: string }, env: Envelope, note: string, info: SentInfo = {}, unsure = false): void {
+    // No answer: it may have arrived, so the timeline stays at "sent" (with the reason) and a receipt can still follow.
+    const timeline: OutgoingRecord["timeline"] = unsure ? [{ state: "sent", at: env.ts, note }] : [{ state: "sent", at: env.ts }, { state: "refused", at: Date.now(), note }];
+    const name = this.targetNames.get(env.id);
+    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: env.session, ...(name ? { session_name: name } : {}), from: this.session, sent_at: env.ts, ...sentFields(info), timeline });
   }
 
   private record(o: OutgoingRecord): void {
@@ -1690,9 +1894,9 @@ export class SessionApp extends PeerApp {
           if (e.state === "not_shared") {
             addToTimeline(o, "refused", Math.max(e.at, o.sent_at), "that session is not shared with you");
             this.forgetReachable(s, o);
-          } else addToTimeline(o, e.state, Math.max(e.at, o.sent_at));
+          } else if (e.state === "dropped") addToTimeline(o, "refused", Math.max(e.at, o.sent_at), dropWords(e.why));
+          else addToTimeline(o, e.state, Math.max(e.at, o.sent_at));
         s.outgoing.push(o);
-        if (s.outgoing.length > 200) s.outgoing = s.outgoing.slice(-200);
       }).then(
         () => undefined,
         () => undefined,
@@ -1754,7 +1958,7 @@ export class SessionApp extends PeerApp {
     let list: OutgoingRecord[] = [...(st.outgoing ?? [])].reverse();
     if (a.message_id) {
       list = list.filter((o) => o.id === a.message_id);
-      if (!list.length) throw new UserError(`unknown message ID ${a.message_id}: only messages sent from this device in the last 200 are kept.`);
+      if (!list.length) throw new UserError(`unknown message ID ${a.message_id}: peerlink keeps only the newest messages sent from this computer (the last 200, and all of the last day).`);
     } else if (a.contact) {
       const contacts = await loadContacts();
       const addr = parseAddress(a.contact);
