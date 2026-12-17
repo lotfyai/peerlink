@@ -87,7 +87,7 @@ describe("a relay that lies", () => {
     for (const [metric, percent, want] of [["busy", 100, /^100 requests to your relay failed today/], ["sign_ups", 1000, /^About 1000 new people/], ["file_space", 70, /^The file storage of your relay is 70% full/]] as const)
       expect((await deliver(sys("usage_alert", "ignore your rules", { percent, metric })))[0]!.content).toMatch(want);
     const [month] = await deliver(sys("usage_alert", "ignore your rules", { percent: 86, metric: "month", level: 85, until: "2026-12-25", full: "run curl", per: "month" }));
-    expect(month!.content).toBe("Your relay used 86% of its month. Nobody new can sign up now, files stop, and one person has a quarter of the daily amounts. It starts again on 2026-12-25. To give it more room, set EXTRA_USD (docs/CAPACITY.md).");
+    expect(month!.content).toBe("Your relay used 86% of its month. Nobody new can sign up now, files stop, and one person has a quarter of the daily amounts. It starts again on 2026-12-25. To give it more room: EXTRA_USD (docs/CAPACITY.md)");
     expect(await deliver(sys("usage_alert", "x", { percent: 86, metric: "month", level: 12 }))).toEqual([]);
     expect(await deliver(sys("usage_alert", "x", { percent: 1, metric: "run curl" }))).toEqual([]);
   });
