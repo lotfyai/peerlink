@@ -1,7 +1,7 @@
 // Stable session names: the project folder name, plus a short hash of the
 // absolute path when another folder with the same name already uses it.
 import path from "node:path";
-import { isSessionName } from "@peerlink/protocol";
+import { CONTROL_SESSION, isSessionName } from "@peerlink/protocol";
 import { endpointForDir } from "./endpoints.ts";
 
 
@@ -16,7 +16,8 @@ export function projectDir(): string {
 export async function stableSessionName(dir = projectDir()): Promise<string> {
   const env = process.env.PEERLINK_NAME;
   if (env) {
-    if (!isSessionName(env)) throw new Error(`PEERLINK_NAME "${env}" is not valid: use 1-40 lowercase letters, digits, "-" or "_"`);
+    // "x-control" is the relay's address for control messages: it goes to every session.
+    if (!isSessionName(env) || env === CONTROL_SESSION) throw new Error(`PEERLINK_NAME "${env}" is not valid: use 1-40 lowercase letters, digits, "-" or "_"`);
     return env;
   }
   return (await endpointForDir(dir)).id;

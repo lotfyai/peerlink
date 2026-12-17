@@ -7,7 +7,9 @@
 //   help                              the list of commands
 //   status                            this session, who can send to it, sessions shared with you, last messages
 //   add <name>                        an invite link for a person (a contact: says so)
-//   accept <link>                     accept an invite link
+//   accept <link> [as <name>]         accept an invite link
+//   accept|deny <code>                answer a contact request
+//   block|unblock|remove <name>       stop a contact, undo it, delete a contact
 //   message <name>: <text>            send to the session they shared (one: there; several: choose)
 //   message <name>/<session>: <text>  send to that shared session
 //   task <name>[/<session>]: <text>   send a task (the receiver's session may run it, if they turned tasks on for you)
@@ -17,16 +19,19 @@
 //   share [with] [name, ...]          share this session (no name: choose contacts)
 //   unshare <name>                    stop sharing this session with a contact
 //   rename <new name>                 rename this session
+//   rename <contact> to <new name>    rename a contact
 //   ask <name> [for access]           ask a contact for access to one of their sessions
 //   requests | allow <name> | deny <name>   answer access requests
 //   webhook <name>                    a signed URL that wakes this session
 // Older short forms stay for the hidden /peerlink fallback: "<name>" and "<name> <message>".
-import { SessionApp as SessionAppClass, type SessionApp } from "./session-app.ts";
-import { UserError, agentWord } from "./app.ts";
-import { endpointById } from "./endpoints.ts";
+import { addLooksLikeName, type SessionApp } from "./session-app.ts";
+import path from "node:path";
+import { UserError, agentWord, nameMatches } from "./app.ts";
+import { allEndpoints, endpointById } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { createHook, hmacTestCommand } from "./hooks.ts";
-import { loadContacts, loadState, updateState, type Contact, type OutgoingRecord } from "./store.ts";
+import { typedName } from "./names.ts";
+import { loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
 
 export const COMMAND_HELP = [
   "peerlink: type what you want in plain words (any language works). For example:",
@@ -43,6 +48,9 @@ export const COMMAND_HELP = [
   "  share with sara             let Sara send to this session",
   "  unshare sara                stop that",
   "  rename this session to api  give this session a new name",
+  "  rename sara to Sara Ali     give a contact a new name",
+  "  block sara / unblock sara   stop all messages from Sara, or undo it",
+  "  remove sara                 delete a contact",
   "  ask sara for access         ask Sara to share a session with you",
   "  allow omar / deny omar      answer a request for access",
   "  peerlink status             this session and your last messages",
@@ -77,7 +85,7 @@ function ago(t: number, now = Date.now()): string {
   return `${Math.round(s / 86400)} d ago`;
 }
 
-const short = (c: { name: string }): string => (c.name.split(" ")[0] ?? c.name).toLowerCase();
+const short = typedName;
 const capFirst = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
 
 /** Where a sent message went: "Sara", or "sara/payments" for one of Sara's shared sessions. */
@@ -115,12 +123,49 @@ async function splitName(app: SessionApp, words: string[]): Promise<{ name: stri
 
 /** One contact by the words the user typed, or a sentence that says why not. */
 async function oneContact(app: SessionApp, words: string): Promise<Contact> {
-  const r = (await app.findContact(words)) as { exact: Array<{ contact_id: string }>; similar: Array<{ contact: string }> };
+  const r = (await app.findContact(words)) as { exact: Array<{ contact: string; contact_id: string }>; similar: Array<{ contact: string }> };
   const list = await loadContacts();
-  if (r.exact.length === 1) return list.find((c) => c.code === r.exact[0]!.contact_id)!;
-  if (r.exact.length > 1 || r.similar.length) throw new UserError(`"${words}" could mean more than one contact (${r.similar.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`);
+  // Only people here: a session of mine with the same name is not a contact.
+  const exact = r.exact.filter((x) => !x.contact_id.startsWith("local:"));
+  if (exact.length === 1) return list.find((c) => c.code === exact[0]!.contact_id)!;
+  if (exact.length > 1) throw new UserError(`"${words}" could mean more than one contact (${exact.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`);
+  const blocked = nameMatches(list.filter((c) => c.blocked), words).exact[0];
+  if (blocked) throw new UserError(`${blocked.name} is blocked, so nothing was done. To undo that, type: peerlink unblock ${short(blocked)}`);
+  if (r.similar.length === 1) throw new UserError(`No contact is named exactly "${words}". Nothing was done. Did you mean ${r.similar[0]!.contact}? Type the full name.`);
+  if (r.similar.length) throw new UserError(`"${words}" could mean more than one contact (${r.similar.map((x) => x.contact).join(", ")}). Nothing was done. Type the full name.`);
+  if (r.exact.length) throw new UserError(`${words} is your own session, not a contact. Nothing was done.`);
   throw new UserError(`${capital(words)} is not a contact yet. To invite ${capital(words)}, type: peerlink invite ${words}`);
 }
+
+/** One contact by its exact name or code, blocked or not (block, unblock, remove). */
+async function anyContact(words: string): Promise<Contact> {
+  const m = nameMatches(await loadContacts(), words);
+  if (m.exact.length === 1) return m.exact[0]!;
+  const found = [...m.exact, ...m.close].map((c) => `${c.name} (${c.code})`);
+  throw new UserError(found.length ? `"${words}" does not name exactly one contact. Nothing was done. Type the full name or the code: ${found.join(", ")}` : `No contact is named "${words}". Nothing was done. To see your contacts, type: peerlink status`);
+}
+
+/** My own session with this name. A contact with the same name too: nothing is sent (never a guess). */
+async function ownSession(app: SessionApp, words: string): Promise<LocalLink | null> {
+  const link = await app.localLink(words);
+  if (!link) return null;
+  const c = nameMatches((await loadContacts()).filter((x) => !x.blocked), words).exact[0];
+  if (c) throw new UserError(`"${words}" is a contact and also one of your own sessions. Nothing was done. Give one of them another name. The contact: peerlink rename ${short(c)} to <new name>. The session: type in it: peerlink rename <new name>`);
+  return link;
+}
+
+/** The contacts in "sara, omar and ali". A name can hold "and" or a comma itself ("Ali and Sons"): whole names first. */
+async function contactsIn(app: SessionApp, names: string): Promise<Contact[]> {
+  const known = (await loadContacts()).filter((c) => !c.blocked);
+  const whole = (s: string) => nameMatches(known, s).exact.length === 1;
+  const parts = whole(names) ? [names] : names.split(/\s*,\s*/).flatMap((p) => (whole(p) ? [p] : p.split(/(?:^|\s+)and\s+/i)));
+  const out: Contact[] = [];
+  for (const p of parts.map((x) => x.trim()).filter(Boolean)) out.push(await oneContact(app, p));
+  return out;
+}
+
+/** The contact did not hear about it yet (no connection): say so. */
+const later = (app: SessionApp, who: string): string => (app.noticeWaits ? `\npeerlink could not tell ${who} now. It tells ${who} when the connection is back.` : "");
 
 export async function runCommand(app: SessionApp, input: string): Promise<Record<string, unknown>> {
   const args = input.trim();
@@ -139,7 +184,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   else if (first === "allow" && (fm = /^files\s+from\s+(.+)$/i.exec(rest1))) [first, rest1] = ["files", `on ${fm[1]}`];
   // Rule 14: actions that change who can reach the user, or what leaves this computer, run only in a
   // turn the user typed, never in a turn that a message, a file or a webhook started.
-  const gated: Record<string, string> = { add: "add", invite: "add", connect: "add", accept: "accept", share: "share", allow: "allow", disallow: "disallow", deny: "deny", rename: "rename", name: "rename", ask: "ask", webhook: "webhook" };
+  const gated: Record<string, string> = { add: "add", invite: "add", connect: "add", accept: "accept", share: "share", allow: "allow", disallow: "disallow", deny: "deny", rename: "rename", name: "rename", ask: "ask", webhook: "webhook", block: "block", unblock: "unblock", remove: "remove" };
   if (gated[first] && !(first === "name" && !rest1)) app.assertUserTurn(gated[first]!);
   if (first === "files" && /^on\b/i.test(rest1)) app.assertUserTurn("files on");
   // Tasks change what a contact's message may do here: on and off both need the user's own turn.
@@ -151,15 +196,28 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
   if (first === "confirm" && /^[A-Za-z0-9_-]{4,40}$/.test(rest1)) return app.confirmSend(rest1);
   // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
   // The raw rest: the text of a message or task keeps its line breaks, and a command keeps its spaces.
-  if (first === "peerlink" && words.length >= 2) return runCommand(app, rawRest);
+  // "peerlink add logging": the word peerlink makes it clear that this is an invite.
+  if (first === "peerlink" && words.length >= 2) return runCommand(app, rawRest.replace(/^add(?=\s+\S)/i, "invite"));
+  await app.freshLabel();
   if (first === "share" && /^with\s+/i.test(rest1)) rest1 = rest1.replace(/^with\s+/i, "");
+  const person = first === "rename" ? /^(?:contact\s+)?(?!(?:this\s+)?session\b|this\b|to\b)(.+?)\s+to\s+(.+)$/i.exec(rest1) : null;
+  if (person && person[1]!.toLowerCase() !== app.sessionLabel.toLowerCase()) {
+    const c = nameMatches(await loadContacts(), person[1]!).exact;
+    if (c.length !== 1) throw new UserError(`No contact is named exactly "${person[1]}". Nothing was changed. To rename this session, type: peerlink rename this session to ${person[2]}`);
+    await app.renameContact(c[0]!.code, person[2]!);
+    return { say: `${c[0]!.name} is now called "${person[2]!.trim()}" here. Only you see this name.` };
+  }
+  if (person) rest1 = person[2]!;
   if (first === "rename" || first === "name") {
     first = "name";
     rest1 = rest1.replace(/^(this\s+)?session\s+(to\s+)?/i, "").replace(/^to\s+/i, "");
   }
   if (first === "ask") rest1 = rest1.replace(/\s+for\s+access$/i, "");
   if (first === "add" || first === "invite" || first === "connect") {
-    if (!rest1) return { say: "Type the person's name: add <name>" };
+    if (!rest1) return { say: "Type the person's name: peerlink invite <name>" };
+    if (parseAddress(rest1)) return { say: `${rest1} is a peerlink code, not a name. To connect with this person, type their name, then send them the link: peerlink invite <name>` };
+    // "add logging" from the model is a coding task; "invite logging" is clear.
+    if (first === "add" && words.length === 2 && !addLooksLikeName(rest1)) return { say: `"${rest1}" looks like a coding task, so peerlink made no invite. If it is a person's name, type: peerlink invite ${rest1}` };
     const link = await app.localLink(rest1);
     if (link) return { say: `${link.name} is your other session, connected already. To send it a message, type: peerlink message ${link.name}: <text>` };
     const r = (await app.findContact(rest1)) as { exact: Array<{ contact_id: string }> };
@@ -172,7 +230,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const m = /^(?:the\s+files?\s+to\s+|files?\s+to\s+)?([^:]+?)\s*:\s*([\s\S]+)$/i.exec(rest1);
     if (!m) return { ask: "Which file, and to whom?", next: "Then call the command tool with: file <name>: <file path>" };
     const [, who, list] = m as unknown as [string, string, string];
-    const slashed = /^([^/\s]+)\/(.+)$/.exec(who.trim());
+    const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     const [pathsPart, ...textParts] = list.split(/\s+--\s+/);
     const paths = pathsPart!.split(/\s*,\s*/).map((p) => p.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
@@ -200,8 +258,8 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
     if (!m) return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
     const [, who, text] = m as unknown as [string, string, string];
-    const slashed = /^([^/\s]+)\/(.+)$/.exec(who.trim());
-    const link = slashed ? null : await app.localLink(who.trim());
+    const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
+    const link = slashed ? null : await ownSession(app, who.trim());
     if (link) {
       if (!text.trim()) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
       return app.sendLocal(link, text.trim());
@@ -216,8 +274,8 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
     if (!m) return { ask: `What is the task${rest1 ? ` for ${rest1}` : ""}?`, next: "Then call the command tool with: task <name>: <text>" };
     const [, who, text] = m as unknown as [string, string, string];
-    const slashed = /^([^/\s]+)\/(.+)$/.exec(who.trim());
-    const link = slashed ? null : await app.localLink(who.trim());
+    const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
+    const link = slashed ? null : await ownSession(app, who.trim());
     if (link) throw new UserError(`${link.name} is your own session, and tasks go to contacts. Nothing was sent. To send it a message, type: peerlink message ${link.name}: <text>`);
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     if (!text.trim()) return { ask: `What is the task for ${c.name}?`, next: `Then call the command tool with: task ${short(c)}: <text>` };
@@ -274,17 +332,30 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     return { ...r, say: `Done: ${String(r.changed)}` };
   }
   if (first === "accept") {
-    if (!rest1) return { say: "Paste the invite link after the word accept: accept <link>" };
-    return app.acceptInvite(rest1);
+    if (!rest1) return { say: "Paste the invite link after the word accept: peerlink accept <link>" };
+    const as = /^([\s\S]+?)\s+as\s+(\S.{0,39})$/i.exec(rest1);
+    const what = (as?.[1] ?? rest1).trim();
+    if (parseAddress(what)) return contactRequest(app, what, true, as?.[2]);
+    return app.acceptInvite(what, as?.[2]);
+  }
+  if (first === "deny" && parseAddress(rest1)) return contactRequest(app, rest1, false);
+  if (first === "block" || first === "unblock" || first === "remove") {
+    if (!rest1) return { say: `Type the contact's name: peerlink ${first} <name>` };
+    const who = rest1.replace(/^(?:the\s+)?contact\s+/i, "");
+    const addr = parseAddress(who);
+    // A code that is not a contact can be blocked too (its contact requests stop).
+    if (first === "block" && addr && !(await loadContacts()).some((c) => c.code === addr.code)) return app.block(addr.code);
+    const c = await anyContact(who);
+    return first === "block" ? app.block(c.code) : first === "unblock" ? app.unblock(c) : app.removeContact(c);
   }
   if (first === "share") return share(app, rest1);
   if (first === "unshare") {
-    if (!rest1) return { say: "Type the contact's name: unshare <name>" };
+    if (!rest1) return { say: "Type the contact's name: peerlink unshare <name>" };
     const c = await oneContact(app, rest1);
     const had = await app.unshareWith(c);
     return {
       say: had
-        ? `${c.name} can no longer send to this session ("${app.sessionLabel}"). To share it again, type: peerlink share with ${short(c)}`
+        ? `${c.name} can no longer send to this session ("${app.sessionLabel}"). To share it again, type: peerlink share with ${short(c)}${later(app, c.name)}`
         : `${c.name} could not send to this session anyway.`,
     };
   }
@@ -297,13 +368,14 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     const c = await oneContact(app, rest1);
     await app.sendControl(c, "access_request");
     await updateState((s) => {
-      s.requests_out ??= [];
+      // A new request replaces one that still waits: the answer is for both.
+      s.requests_out = (s.requests_out ?? []).filter((r) => !(r.to === c.code && r.state === "sent"));
       s.requests_out.push({ to: c.code, name: c.name, at: Date.now(), state: "sent" });
       s.requests_out = s.requests_out.slice(-50);
     });
     return { say: `Request sent. ${c.name} sees only your name and chooses which session to share. To see the answer, type: peerlink status` };
   }
-  if (first === "requests" && words.length === 1) return requests();
+  if (first === "requests" && words.length === 1) return requests(app);
   if (first === "webhook") {
     if (!rest1) return { say: "Give the webhook a name, for example: webhook deploy" };
     app.markExposed();
@@ -342,7 +414,7 @@ export async function runCommand(app: SessionApp, input: string): Promise<Record
     };
   }
   if (!contactId) {
-    const link = await app.localLink(name);
+    const link = await ownSession(app, name);
     if (link) {
       if (!rest) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
       return app.sendLocal(link, rest);
@@ -375,7 +447,9 @@ async function invite(app: SessionApp, name: string): Promise<Record<string, unk
 /** share [names]: no names -> choose contacts; after a reopen with no names -> keep sharing. */
 async function share(app: SessionApp, names: string): Promise<Record<string, unknown>> {
   const ep = await endpointById(app.session);
-  if (!ep) throw new UserError("This session cannot be shared: start your coding agent with peerlink first.");
+  // No session (a terminal): shareWith says where to type it.
+  if (!ep) return { say: `${(await app.shareWith([]).catch((e: Error) => e.message)) as string}` };
+  if (/^again$/i.test(names)) names = "";
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
   if (!names) {
     if (app.accessPaused) {
@@ -391,16 +465,43 @@ async function share(app: SessionApp, names: string): Promise<Record<string, unk
       choose: { question: `Share this session ("${ep.name}") with whom?`, multi: true, options: open.map((c) => ({ label: c.name, then: `share ${short(c)}` })) },
     };
   }
-  const picked: Contact[] = [];
-  for (const part of names.split(/\s*,\s*|\s+and\s+/i).filter(Boolean)) picked.push(await oneContact(app, part));
+  const picked = await contactsIn(app, names);
+  if (!picked.length) return { say: "Type the contact's name: peerlink share with <name>" };
   const shared = await app.shareWith(picked);
   if (app.accessPaused) await app.resumeSharing();
-  return { say: `${shared.join(", ")} can now send to this session ("${ep.name}"). To stop it, type: peerlink unshare ${short(picked[0]!)}` };
+  return { say: `${shared.join(", ")} can now send to this session ("${ep.name}"). To stop it, type: peerlink unshare ${short(picked[0]!)}${later(app, shared.join(", "))}` };
 }
 
-async function requests(): Promise<Record<string, unknown>> {
+/** Codes that are not contacts and wrote to me: their messages wait at the server (never shown here). */
+async function waitingCodes(app: SessionApp): Promise<string[]> {
+  const r = (await app.listRequests().catch(() => null)) as { requests?: Array<{ from_code?: unknown }> } | null;
+  return (r?.requests ?? []).map((x) => parseAddress(String(x.from_code))?.code).filter((x): x is string => Boolean(x));
+}
+
+/** "accept <code> [as <name>]" / "deny <code>": the answer to a contact request. */
+async function contactRequest(app: SessionApp, code: string, accept: boolean, name?: string): Promise<Record<string, unknown>> {
+  app.assertUserTurn(accept ? "accept" : "deny");
+  const c = parseAddress(code)!.code;
+  if (!(await waitingCodes(app)).includes(c)) return { say: `${c} did not ask to write to you, so nothing was done. To connect with a person, type: peerlink invite <name>` };
+  if (!accept) {
+    await app.denyRequest(c);
+    return { say: `Denied. ${c} and its messages are deleted. ${c} can ask again; to stop that, type: peerlink block ${c}` };
+  }
+  const r = await app.acceptRequest(c, name);
+  return {
+    ...r,
+    say: `${name ? String(r.saved) : c} is a contact now. Compare this safety number with that person by phone or in person: ${String(r.safety_number)}${name ? "" : `\nTo give this contact a name, type: peerlink rename ${c} to <name>`}`,
+  };
+}
+
+async function requests(app: SessionApp): Promise<Record<string, unknown>> {
   const pending = ((await loadState()).requests_in ?? []).filter((r) => r.state === "pending");
-  if (!pending.length) return { say: "No one is asking for access right now." };
+  if (!pending.length) {
+    const codes = await waitingCodes(app);
+    if (codes.length)
+      return { say: `Someone who is not a contact wants to write to you: ${codes.slice(0, 5).join(", ")}${codes.length > 5 ? ` and ${codes.length - 5} more` : ""}. If you know whose code it is, type: peerlink accept ${codes[0]} as <name>. If not, type: peerlink deny ${codes[0]}` };
+    return { say: "No one is asking for access right now." };
+  }
   const contacts = await loadContacts();
   const r = pending[0]!;
   const c = contacts.find((x) => x.code === r.from);
@@ -426,8 +527,8 @@ async function answer(app: SessionApp, allow: boolean, who: string): Promise<Rec
   if (!r) return { say: `${c.name} has no open request.` };
   if (allow) {
     await app.shareWith([c]);
-    await app.sendControl(c, "access_answer", { allowed: true, endpoint: app.session, name: app.sessionLabel });
-  } else await app.sendControl(c, "access_answer", { allowed: false });
+    await app.tellContact(c, "access_answer", { allowed: true, endpoint: app.session, name: app.sessionLabel });
+  } else await app.tellContact(c, "access_answer", { allowed: false });
   await updateState((s) => {
     const x = (s.requests_in ?? []).find((y) => y.id === r.id);
     if (x) {
@@ -438,6 +539,10 @@ async function answer(app: SessionApp, allow: boolean, who: string): Promise<Rec
   return { say: allow ? `${c.name} can now send to this session ("${app.sessionLabel}").` : `Denied. ${c.name} sees only that the request was denied.` };
 }
 
+/** At most 20 names, then how many more. */
+const some = (names: string[]): string => `${names.slice(0, 20).join(", ")}${names.length > 20 ? ` and ${names.length - 20} more` : ""}`;
+const inside = (dir: string, parent: string): boolean => dir.startsWith(`${parent.replace(/[\\/]+$/, "")}${path.sep}`);
+
 async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   const lines: string[] = [];
   const conn = app.connectionInfo();
@@ -447,21 +552,27 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   const ep = await endpointById(app.session);
   // The terminal is not a session.
   const me = app.session === "terminal" ? "peerlink" : "This session";
-  if (contacts.length) lines.push(`Contacts: ${contacts.filter((c) => !c.blocked).map((c) => c.name).join(", ")}.`);
+  const active = contacts.filter((c) => !c.blocked);
+  const blocked = contacts.filter((c) => c.blocked);
+  if (active.length) lines.push(`Contacts: ${some(active.map((c) => c.name))}.`);
+  if (blocked.length) lines.push(`Blocked: ${some(blocked.map((c) => c.name))}. To undo it, type: peerlink unblock <name>`);
   lines.unshift(
     conn.connected
-      ? `${me}${ep ? ` ("${ep.name}")` : ""}: connected.${app.monitorStopped ? ` ${SessionAppClass.MONITOR_STOPPED}` : ""}`
+      ? `${me}${ep ? ` ("${ep.name}")` : ""}: connected.${app.monitorProblem() ? ` ${app.monitorProblem()}` : ""}`
       : `${me}${ep ? ` ("${ep.name}")` : ""}: not connected. ${conn.cause}`,
   );
   if (ep) {
-    const who = ep.shares.map(nameOf);
+    const who = ep.shares.filter((code) => !blocked.some((c) => c.code === code)).map(nameOf);
     lines.push(who.length ? `Who can send to this session: ${who.join(", ")}.${app.accessPaused ? " (waiting for you: type: peerlink share again to keep it shared)" : ""}` : "Who can send to this session: nobody yet. To share it, type: peerlink share with <name>");
+    // Started in a subfolder or a worktree: another session than the project's own one.
+    const near = who.length ? undefined : (await allEndpoints()).find((e) => e.id !== ep.id && e.shares.length && (inside(ep.dir, e.dir) || inside(e.dir, ep.dir)));
+    if (near) lines.push(`Each folder is its own session: "${near.name}" (${near.dir}) is shared with ${some(near.shares.map(nameOf))}.`);
   }
   const reach = st.reachable ?? [];
   lines.push(
     reach.length
-      ? `You can send to: ${reach.map((r) => `${short({ name: nameOf(r.code) })}/${r.name}`).join(", ")}`
-      : contacts.length
+      ? `You can send to: ${some(reach.map((r) => `${short({ name: nameOf(r.code) })}/${r.name}`))}`
+      : active.length
         ? "You can send to: no sessions yet. To ask a contact, type: peerlink ask <name> for access"
         : "Contacts: none yet. To invite someone, type: peerlink invite <name>",
   );
@@ -473,7 +584,7 @@ async function statusReport(app: SessionApp): Promise<Record<string, unknown>> {
   for (const r of outReq) {
     const n = nameOf(r.to);
     lines.push(
-      r.state === "sent" ? `Your request to ${n}: sent, no answer yet.` : r.state === "allowed" ? `Your request to ${n}: allowed: ${short({ name: n })}/${r.session_name ?? "session"}` : `Your request to ${n}: denied.`,
+      r.state === "sent" ? `Your request to ${n}: sent, no answer yet.` : r.state === "expired" ? `Your request to ${n}: no answer in 7 days. To ask again, type: peerlink ask ${short({ name: n })} for access` : r.state === "allowed" ? `Your request to ${n}: allowed: ${short({ name: n })}/${r.session_name ?? "session"}` : `Your request to ${n}: denied.`,
     );
   }
   // This session's own sends (another session of mine has its own list).

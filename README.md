@@ -119,10 +119,13 @@ A contact is trust between two people. It gives **no** access to any session. Ea
 | `share with ali` | Ali can send to this session. No link, no keys. |
 | `unshare ali` | Ali loses access at once. |
 | `rename this session to payments` | This session's name (default: the project folder name). |
+| `rename sara to Sara Ali` | Your name for a contact. Only you see it. |
+| `block sara`, `unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
+| `remove sara` | Delete a contact. |
 | `message sara/payments: <text>` | Send to one of the sessions Sara shared with you. |
 | `ask sara for access` | Ask Sara for access. She gets a notification on her computer (never in a session) and answers with `allow <name>` or `deny <name>`. |
 
-A message never enters or wakes a session that is not shared with its sender. A shared session keeps its name and access list when you open the same project again (peerlink asks once). The peerlink server never sees session names: it routes by a random id, and names travel inside the encrypted messages.
+A message never enters or wakes a session that is not shared with its sender. A shared session keeps its name and access list when you open the same project again, also after you move or rename the folder. The peerlink server never sees session names: it routes by a random id, and names travel inside the encrypted messages.
 
 ### Tasks
 
@@ -338,7 +341,7 @@ Free plan WAF rules count by IP only, use a 10-second window, allow one rule, an
 
 ## Fast commands and the status line (Claude Code)
 
-In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second): `invite <name>`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `level ask|trusted|auto`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <name>` first asks "Invite <Name>? (yes or no)", because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. Claude Code shows the answer under the label "UserPromptSubmit operation blocked by hook" and puts the typed text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, these commands go to the model (except a pasted message, see below), and they never run in `claude -p`. Anything else goes to the model as usual.
+In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second): `invite <name>`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `level ask|trusted|auto`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <name>` first asks "Invite <Name>? (yes or no)", because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. Claude Code shows the answer under the label "UserPromptSubmit operation blocked by hook" and puts the typed text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, these commands go to the model (except a pasted message, see below), and they never run in `claude -p`. Anything else goes to the model as usual.
 
 The same forms with the word `peerlink` first (`peerlink invite <name>`, `peerlink accept <link>`, `peerlink message <contact>: <text>`, ...) run in the same fast path. The "commands anywhere" filter steps aside there, because it sees a peerlink helper of this Claude Code process. `peerlink add <name>` is an invite with no question: the word peerlink makes it clear.
 
@@ -346,7 +349,7 @@ A message or reply can hold line breaks in two cases: they came in a paste (`mes
 
 ### The sharing bar
 
-A shared session must never be forgotten. Claude Code sessions where peerlink is on show one bar under the prompt input (Claude Code's status line, after your own status line if you have one):
+A shared session must never be forgotten. Claude Code sessions where peerlink is on show one bar under the prompt input (Claude Code's status line, after the project's shared status line or your own one, if there is one):
 
 ```
 peer>●<link  ● online · shared with Sara, Ali · Sara replied 2m ago

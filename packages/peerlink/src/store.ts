@@ -144,6 +144,8 @@ export interface StateFile {
     at: number;
     why?: "budget" | "not_pushed";
     session?: string;
+    /** The helper (process id) that took it: while it runs, another window of the project does not announce it too. */
+    by?: number;
   }>;
   /** Messages this identity sent (newest last, max 200), each with its timeline, for message_status. */
   outgoing?: OutgoingRecord[];
@@ -161,7 +163,7 @@ export interface StateFile {
   files_ok?: string[];
   /** Invites this identity created: token hash -> name for the person who accepts, the link secret, and the
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
-  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean }>;
+  invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean; /** The session that used it. */ used_by?: string }>;
   /** Links between two sessions of this person (an own invite link accepted in another session):
    * `from` calls `to` by `name`. Each link is saved in both directions. Their messages go on this
    * computer (helper to helper, or a waiting file in run/), never through the relay; the receiver
@@ -172,7 +174,12 @@ export interface StateFile {
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */
   requests_in?: Array<{ id: string; from: string; name: string; at: number; state: "pending" | "allowed" | "denied"; session_name?: string }>;
   /** Access requests this identity sent, and the answer. */
-  requests_out?: Array<{ to: string; name: string; at: number; state: "sent" | "allowed" | "denied"; session_name?: string }>;
+  requests_out?: Array<{ to: string; name: string; at: number; state: "sent" | "allowed" | "denied" | "expired"; session_name?: string }>;
+  /** Share, unshare and access answers that could not go out (offline, or the contact's keys changed): sent
+   * at the next connection. Share and unshare then say what is true at that moment. */
+  control_out?: Array<{ code: string; op: "share" | "unshare" | "access_answer"; endpoint?: string; name?: string; allowed?: boolean; at: number }>;
+  /** Notices for the person that came while only a terminal command ran: the next session that starts shows them. */
+  notices?: Array<{ text: string; at: number }>;
 }
 
 /** What happened to a sent message, in order. "done" means the turn ended, not that the task worked. */
@@ -238,6 +245,18 @@ export function addToTimeline(o: OutgoingRecord, state: TimelineState, at: numbe
   return true;
 }
 
+/** Save a session that a contact shared with me. Two sessions of one contact never have one name here ("web", "web-2"). */
+export function addReachable(s: StateFile, code: string, endpoint: string, name: string): void {
+  const rest = (s.reachable ?? []).filter((r) => !(r.code === code && r.endpoint === endpoint));
+  const taken = new Set(rest.filter((r) => r.code === code).map((r) => r.name.toLowerCase()));
+  let free = name;
+  for (let i = 2; taken.has(free.toLowerCase()); i++) free = `${name}-${i}`;
+  s.reachable = [...rest, { code, endpoint, name: free, at: Date.now() }];
+}
+
+/** The note of a message that went to someone who has not accepted me yet. */
+export const REQUEST_NOTE = "they have not accepted you yet: it waits as a contact request";
+
 const emptyState = (): StateFile => ({ v: 1, relays: {}, sessions: {}, invites: {} });
 
 export async function loadState(): Promise<StateFile> {
@@ -270,6 +289,10 @@ export async function updateState(fn: (s: StateFile) => void): Promise<StateFile
       sess.inbox = Object.fromEntries(inbox.slice(0, 500));
     }
     for (const [h, inv] of Object.entries(s.invites)) if (inv.expires < now - WEEK) delete s.invites[h];
+    // Nobody answered in 7 days: an access request ends on both sides, and the server deleted a contact request.
+    if (s.requests_in) s.requests_in = s.requests_in.filter((r) => r.state !== "pending" || now - r.at < WEEK);
+    for (const r of s.requests_out ?? []) if (r.state === "sent" && now - r.at > WEEK) r.state = "expired";
+    for (const o of s.outgoing ?? []) if (o.timeline?.length === 1 && o.timeline[0]!.note === REQUEST_NOTE && now - o.sent_at > WEEK) addToTimeline(o, "expired", now, "they did not accept your contact request in 7 days");
   });
 }
 

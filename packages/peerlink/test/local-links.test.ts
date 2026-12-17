@@ -72,7 +72,7 @@ describe("links between two sessions of one person", () => {
   it("a session that is not linked takes no message from my other sessions; my link used here gives a stranger nothing", async () => {
     const one = await session(home, "one");
     const two = await session(home, "two");
-    const inv = await cmd(one, "add helper");
+    const inv = await cmd(one, "invite helper");
     // The link in the session that made it: a clear refusal.
     const same = await cmd(one, `accept ${String(inv.data.link)}`);
     expect(same.isError).toBe(true);

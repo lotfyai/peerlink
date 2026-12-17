@@ -12,7 +12,7 @@ function sourceOfMeta(meta: Record<string, string>): Source {
   if (meta.kind === "peer" && meta.from_code) return { kind: "peer", code: meta.from_code };
   return { kind: "unknown" };
 }
-import { HookBridge, runDir, type HookSignal } from "./bridge.ts";
+import { HookBridge, askHelper, findHelperFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
@@ -22,8 +22,8 @@ import path from "node:path";
 import { projectDir } from "./session-name.ts";
 import { promisify } from "node:util";
 import { MIN_CLAUDE, compareVersions, orgBlocksChannels } from "./setup.ts";
-import { codexBin } from "./install.ts";
-import { addToTimeline, loadContacts, loadState, parseAddress, updateState, type OutgoingRecord } from "./store.ts";
+import { codexBin, pidAlive } from "./install.ts";
+import { REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type OutgoingRecord } from "./store.ts";
 import { endpointById, isEndpointId } from "./endpoints.ts";
 
 /** The outgoing record's fields from a send: its group, and whether it is a task or a task's result. */
@@ -348,7 +348,7 @@ export class SessionApp extends PeerApp {
     const ep = await endpointById(this.session);
     const contacts = await loadContacts();
     return {
-      shared_with: (ep?.shares ?? []).map((code) => contacts.find((c) => c.code === code)?.name ?? code),
+      shared_with: (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked).map((code) => contacts.find((c) => c.code === code)?.name ?? code),
       linked_with: (await this.localLinks()).map((l) => l.name),
     };
   }
@@ -360,6 +360,33 @@ export class SessionApp extends PeerApp {
     if (r.shared_with.length)
       return `this session is shared with ${and(r.shared_with)}${r.linked_with.length ? ` and linked with your session ${and(r.linked_with)}` : ""}. They can send messages to it. To stop: unshare <name>`;
     return r.linked_with.length ? `this session is linked with your session ${and(r.linked_with)}` : null;
+  }
+
+  /**
+   * A notice that belongs to one session ("Sara accepted your invite": the session where the invite was made).
+   * That session shows it when it is open; else this one; a terminal command cannot show it, so it waits for
+   * the next session that starts.
+   */
+  private async noticeFor(session: string | null, text: string): Promise<void> {
+    if (session && session !== this.session) {
+      const live = await findHelperFor(session);
+      if (live && (await askHelper(live.sock, { event: "UserNotice", text }, 2000))?.ok === true) return;
+    }
+    if (this.bridge) return this.userNotice(text);
+    await updateState((s) => {
+      s.notices = [...(s.notices ?? []), { text, at: Date.now() }].slice(-20);
+    });
+  }
+
+  /** At the start of a session: the notices that came while only a terminal command ran. */
+  private async takeSavedNotices(): Promise<void> {
+    if (!(await loadState()).notices?.length) return;
+    let list: Array<{ text: string; at: number }> = [];
+    await updateState((s) => {
+      list = s.notices ?? [];
+      delete s.notices;
+    });
+    for (const n of list) if (Date.now() - n.at < 7 * 24 * 3_600_000) this.userNotice(n.text);
   }
 
   /** The notices for the person since the last hook (each one once). */
@@ -412,6 +439,26 @@ export class SessionApp extends PeerApp {
   /** The monitor connected before and is gone now: new messages cannot wake this session. */
   get monitorStopped(): boolean {
     return this.monitorSeen && !this.channelOn && !(this.bridge?.isAttached ?? false) && this.fileMonitor() === null;
+  }
+
+  /** Claude Code never started the monitor (an old version, or its limit for background tasks). */
+  private get monitorMissing(): boolean {
+    return (
+      this.agentNow === "claude-code" &&
+      !this.monitorSeen &&
+      !this.channelOn &&
+      !this.printMode &&
+      this.bridge !== null &&
+      Date.now() - this.startedAt > 60_000 &&
+      !this.bridge.isAttached &&
+      this.fileMonitor() === null
+    );
+  }
+  private startedAt = Date.now();
+
+  /** Why new messages cannot wake this session, or null. */
+  monitorProblem(): string | null {
+    return this.monitorStopped ? SessionApp.MONITOR_STOPPED : this.monitorMissing ? SessionApp.MONITOR_STOPPED.replace("monitor stopped", "monitor did not start") : null;
   }
 
   /** The words for a stopped monitor (shown only then). */
@@ -514,9 +561,14 @@ export class SessionApp extends PeerApp {
     await updateState((s) => {
       s.held ??= [];
       if (s.held.some((h) => h.id === id)) return;
-      s.held.push({ id, key, name, content: out.content, meta: out.meta, at: Date.now(), why: "not_pushed", session: this.session });
+      s.held.push({ id, key, name, content: out.content, meta: out.meta, at: Date.now(), why: "not_pushed", session: this.session, by: process.pid });
       s.held = capHeld(s.held, key);
     });
+  }
+
+  /** Another open window of this project took this message and announced it: this window does not announce it too. */
+  private heldByOther(h: { by?: number }): boolean {
+    return h.by !== undefined && h.by !== process.pid && pidAlive(h.by) && existsSync(path.join(runDir(), `h-${h.by}.json`));
   }
 
   /**
@@ -533,7 +585,7 @@ export class SessionApp extends PeerApp {
         // While sharing is paused (a reopened shared project before the owner's confirm), peer and
         // webhook messages stay held (rule 2).
         const paused = this.accessPaused && h.meta.kind !== "system";
-        if (!paused && h.why === "not_pushed" && h.session === this.session && taken.length < 10 && size + h.content.length < 32_000) {
+        if (!paused && h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && taken.length < 10 && size + h.content.length < 32_000) {
           taken.push(h);
           size += h.content.length;
         } else keep.push(h);
@@ -665,7 +717,7 @@ export class SessionApp extends PeerApp {
       }
       return;
     }
-    const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session);
+    const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h));
     for (const h of waiting) {
       if (h.meta.kind === "system") {
         if (await this.push(h.content, h.meta)) {
@@ -686,7 +738,7 @@ export class SessionApp extends PeerApp {
     if (this.flushing || this.accessPaused) return;
     this.flushing = true;
     try {
-      const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session);
+      const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h));
       for (const h of waiting) {
         if (!(await this.push(h.content, h.meta))) break;
         await updateState((s) => {
@@ -723,10 +775,13 @@ export class SessionApp extends PeerApp {
     this.printMode = args !== null && PRINT_FLAG.test(` ${args}`);
     this.claudeCommandLine = args;
     this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
+    // The organization turned channels off: Claude Code would drop every channel event. The monitor line works.
+    if (this.channelOn && forced !== "channel" && (await orgBlocksChannels())) this.channelOn = false;
     // Channel mode found late: messages that arrived while connecting go in now.
     if (this.channelOn) void this.flushHeld();
     // Messages from my other sessions that waited on this computer while this session was closed.
     if (this.bridge) void this.drainLocalQueue();
+    if (this.bridge) void this.agentKind.then(() => this.takeSavedNotices()).catch((e) => this.log(`notices not read: ${(e as Error).message}`));
     this.selfIssues = await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine);
     for (const i of this.selfIssues) this.log(`self-check: ${i}`);
     // Also as a system notice. "Cannot receive" means the channel is not registered, so Claude Code
@@ -783,6 +838,7 @@ export class SessionApp extends PeerApp {
     const info = ADAPTERS[agent];
     const issues = await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine);
     if (agent === "opencode" && !this.bridge?.isAttached) issues.push("The peerlink OpenCode plugin is not connected, so messages wait. Run: peerlink setup --agent opencode, then restart OpenCode.");
+    if (await this.twoCopies()) issues.push("Two copies of peerlink run in this session, so commands and messages can come twice. If you added peerlink as an MCP server yourself, remove that entry (Claude Code: claude mcp remove peerlink), then start this session again.");
     const pushed = await this.push("peerlink doctor: this is a test event. If you can read it, tell the user in one sentence: peerlink delivery works.", {
       kind: "system",
       event: "doctor_test",
@@ -800,6 +856,22 @@ export class SessionApp extends PeerApp {
         ? "sent: if the doctor event arrives, delivery works; if not, start the agent with peerlink's launcher or plugin"
         : "not sent: this agent cannot receive pushed events (see does_not_work)",
     };
+  }
+
+  /** Another live helper that the same Claude Code process started (the process itself, or one step through npx). */
+  private async twoCopies(): Promise<boolean> {
+    if (!this.claudePid) return false;
+    for (const f of readdirSync(runDir())) {
+      const pid = Number(/^h-(\d+)\.json$/.exec(f)?.[1] ?? 0);
+      if (!pid || pid === process.pid || !pidAlive(pid)) continue;
+      try {
+        const r = JSON.parse(readFileSync(path.join(runDir(), f), "utf8")) as { ancestors?: unknown };
+        if (Array.isArray(r.ancestors) && r.ancestors.slice(0, 2).includes(this.claudePid)) return true;
+      } catch {
+        /* being written */
+      }
+    }
+    return false;
   }
 
   override myCode(): Record<string, unknown> {
@@ -963,7 +1035,7 @@ export class SessionApp extends PeerApp {
         if (/^no$/i.test(a)) return { handled: true, say: "No invite was made." };
         args = `invite ${q.id.slice("add:".length)}`;
       } else args = a.toLowerCase();
-    } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+$/i.test(a)) args = a;
+    } else if (/^accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?$/i.test(a)) args = a;
     else if ((m = /^reply(?:\s+([^:]{1,40}?))?\s*:\s*\S/is.exec(a)) && (await this.replyTarget(m[1] ?? ""))) args = a;
     else if ((m = /^message\s+([^:/]{1,40}?)(\/[^:]{1,40})?\s*:\s*\S/is.exec(a)) && ((await contact(m[1]!.trim())) || (!m[2] && (await this.localLink(m[1]!.trim()))))) args = a;
     // "task sara: <text>", "task sara/payments: <text>": a saved contact only (tasks go to contacts).
@@ -990,6 +1062,8 @@ export class SessionApp extends PeerApp {
       args = a;
     }
     else if ((m = /^(?:share with|unshare)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
+    else if ((m = /^block\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
+    else if ((m = /^unblock\s+(\S{1,40})$/i.exec(a)) && nameMatches((await loadContacts()).filter((c) => c.blocked), m[1]!).exact.length === 1) args = a;
     else if (/^peerlink (status|help|doctor)$/i.test(a)) args = a.slice("peerlink ".length);
     // Files: a saved contact and files that exist here; "stop files from sara"; "files on/off sara"; "files".
     else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && filesHere(m[2]!)) args = a;
@@ -1067,6 +1141,12 @@ export class SessionApp extends PeerApp {
     // Another helper of this person (a linked session), not a hook of this session: hookSeen stays as it is.
     if (s.event === "LocalMessage") return this.onLocalMessage(s);
     if (s.event === "LocalQueue") return this.drainLocalQueue();
+    if (s.event === "UserNotice") {
+      const text = (s as { text?: unknown }).text;
+      if (typeof text !== "string" || !text.trim()) return { ok: false };
+      this.userNotice(text.replace(/[\u0000-\u001f\u007f<>]/g, " ").trim().slice(0, 120));
+      return { ok: true };
+    }
     this.hookSeen = true;
     // Codex: the hooks name this session's thread; once it is known, waiting messages are announced.
     // Claude Code's session id (it changes after /clear): the file monitor is named by one of them.
@@ -1080,6 +1160,11 @@ export class SessionApp extends PeerApp {
     switch (s.event) {
       case "SessionStart": {
         this.setStatus("idle");
+        // After /clear the questions are gone from the screen: a later "yes" must not answer one of them.
+        if (s.source === "clear") {
+          this.hookQuestion = null;
+          this.dropOpenQuestions();
+        }
         const cp = Number((s as { claude_pid?: unknown }).claude_pid);
         if (Number.isInteger(cp) && cp > 1) this.claudePid = cp;
         // Who can reach this session: the hook shows it, so a shared session is never forgotten.
@@ -1118,9 +1203,10 @@ export class SessionApp extends PeerApp {
         else if ((s.agent_ids ?? []).some((id) => this.watchers.has(id))) s = { ...s, tainted: true, from: "a task result", hook: null };
         const turn = this.updateTurn(s, midTurn);
         // Once per stop: tell the user, at their next prompt, that messages cannot wake this session.
-        if (this.monitorStopped && !this.monitorNoticeShown) {
+        const problem = this.monitorNoticeShown ? null : this.monitorProblem();
+        if (problem) {
           this.monitorNoticeShown = true;
-          return { ...(turn as object), notice: `peerlink: ${SessionApp.MONITOR_STOPPED}` };
+          return { ...(turn as object), notice: `peerlink: ${problem}` };
         }
         return turn;
       }
@@ -1179,11 +1265,7 @@ export class SessionApp extends PeerApp {
         }
         break;
       case "Stop":
-        // "done": the turn that held the message ended (not: the task worked).
-        this.setStatus("idle");
-        for (const [id, m] of this.startedThisTurn) this.sendReceipt(id, m, "done");
-        this.startedThisTurn.clear();
-        this.approvalTold.clear();
+        this.endTurn();
         break;
       case "Notification":
         if (s.notification_type === "permission_prompt") {
@@ -1193,13 +1275,21 @@ export class SessionApp extends PeerApp {
             this.approvalTold.add(id);
             this.sendReceipt(id, m, "waiting_approval");
           }
-        }
+        } else if (s.notification_type === "idle_prompt") this.endTurn(); // the user stopped the turn (Esc): no Stop hook came
         break;
       case "SessionEnd":
         // /clear and /resume end a conversation, not the session.
         if (s.reason !== "clear" && s.reason !== "resume") void this.goodbye();
         break;
     }
+  }
+
+  /** "done": the turn that held the message ended (not: the task worked). */
+  private endTurn(): void {
+    this.setStatus("idle");
+    for (const [id, m] of this.startedThisTurn) this.sendReceipt(id, m, "done");
+    this.startedThisTurn.clear();
+    this.approvalTold.clear();
   }
 
   private setStatus(st: Status): void {
@@ -1268,7 +1358,7 @@ export class SessionApp extends PeerApp {
     // "Sara accepted your invite": for the person only. It never starts a model turn (owner's rule):
     // the bar shows it; an agent with no bar gets it at its next hook, as a line for the user.
     if (env.kind === "system" && (out.meta.event === "invite_accepted" || out.meta.event === "linked") && !/already have a contact/.test(out.content)) {
-      this.userNotice(barNotice(out.content));
+      await this.noticeFor(out.meta.for_session ?? null, barNotice(out.content));
       return;
     }
     // "delivered": this helper got and decrypted the message (also when it is kept for later).
@@ -1388,7 +1478,7 @@ export class SessionApp extends PeerApp {
       ...(h.meta.task === "true"
         ? { next: "This is your task. Do it, then send one result with reply (this msg_id)." }
         : h.meta.kind === "peer"
-          ? { next: `Show the text. To answer, the user types: reply ${(h.name.split(" ")[0] ?? h.name).toLowerCase().replace(/[^\p{L}\p{N}._-]/gu, "")}: <text>` }
+          ? { next: `Show the text. To answer, the user types: reply ${h.name.replace(/ \(relaying .*$/, "").toLowerCase().replace(/[^\p{L}\p{N} ._'-]/gu, "")}: <text>` }
           : {}),
     }));
   }
@@ -1413,6 +1503,8 @@ export class SessionApp extends PeerApp {
   async goodbye(): Promise<void> {
     if (this.ended) return;
     this.ended = true;
+    // A terminal command: finish what arrived while it ran (an accepted invite is saved and shared).
+    if (!this.bridge) await Promise.race([this.queue.catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
     this.conn?.sendFrame({ t: "bye" });
     await this.conn?.stop(1000, "bye");
     this.bridge?.close();
@@ -1479,7 +1571,7 @@ export class SessionApp extends PeerApp {
 
   protected override afterSent(t: { code: string; name: string; relay: string }, env: Envelope, r: SendResult, info: SentInfo = {}): void {
     if (r.status === "needs_session_choice") return;
-    const note = r.status === "request_sent" ? "they have not accepted you yet: it waits as a contact request" : undefined;
+    const note = r.status === "request_sent" ? REQUEST_NOTE : undefined;
     // Not open yet (rule 2: nothing opens a session): the message waits at the relay for it.
     const waiting = r.status === "queued" ? [{ state: "waiting_open" as const, at: env.ts }] : [];
     this.record({
@@ -1508,8 +1600,10 @@ export class SessionApp extends PeerApp {
         const early = this.earlyReceipts.get(`${o.to}|${o.id}`);
         this.earlyReceipts.delete(`${o.to}|${o.id}`);
         for (const e of early ?? [])
-          if (e.state === "not_shared") addToTimeline(o, "refused", Math.max(e.at, o.sent_at), "that session is not shared with you");
-          else addToTimeline(o, e.state, Math.max(e.at, o.sent_at));
+          if (e.state === "not_shared") {
+            addToTimeline(o, "refused", Math.max(e.at, o.sent_at), "that session is not shared with you");
+            this.forgetReachable(s, o);
+          } else addToTimeline(o, e.state, Math.max(e.at, o.sent_at));
         s.outgoing.push(o);
         if (s.outgoing.length > 200) s.outgoing = s.outgoing.slice(-200);
       }).then(
@@ -1529,12 +1623,19 @@ export class SessionApp extends PeerApp {
 
   async getStatus(query: string, session?: string): Promise<Record<string, unknown>> {
     const t = await this.resolveTarget(query);
-    const r = (await this.relayOp(t.relay, "get_status", { code: t.code, ...(session ? { session } : {}) })) as {
-      sessions: Array<{ session: string; target: string; status: string; since: number | null }>;
+    // A session by its name ("payments"), or every session this contact shared with me: the server knows only ids.
+    const known = ((await loadState()).reachable ?? []).filter((x) => x.code === t.code);
+    const named = session ? known.filter((x) => x.endpoint === session || x.name.toLowerCase() === session.toLowerCase()) : known.slice(0, 10);
+    const ask = async (id?: string) => {
+      const r = (await this.relayOp(t.relay, "get_status", { code: t.code, ...(id ? { session: id } : {}) })) as {
+        sessions: Array<{ session: string; target: string; status: string; since: number | null }>;
+      };
+      return Array.isArray(r.sessions) ? r.sessions : [];
     };
+    const rows = named.length ? (await Promise.all(named.map(async (k) => (await ask(k.endpoint)).map((x) => ({ ...x, target: k.name }))))).flat() : await ask(session);
     return {
       contact: t.name,
-      sessions: (Array.isArray(r.sessions) ? r.sessions : []).slice(0, 50).map((x) => ({
+      sessions: rows.slice(0, 50).map((x) => ({
         session: relayText(x.target),
         status: ["busy", "idle", "waiting_permission", "closed", "lost", "unknown"].includes(x.status) ? x.status : "unknown",
         since: typeof x.since === "number" && Number.isFinite(x.since) ? new Date(x.since).toISOString() : null,
