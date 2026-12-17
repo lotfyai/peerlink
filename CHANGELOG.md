@@ -43,7 +43,8 @@
 - Nothing that each message, login or turn of an agent does meets in one place any more. Before, one shared part of the server got 1 to 4 calls for each message and 2 for each turn, and everybody's sign-ups, invites, webhooks and chat apps depended on it. [docs/CAPACITY.md](docs/CAPACITY.md) has the numbers, and a load test comes with the code.
 - A session with more than 100 waiting messages connects without an error, and gets a long list in parts.
 - **A message typed without a connection waits on your computer** and goes out by itself when you are connected again, within 24 hours. Before, it was refused.
-- Up to about 10,000 active people can share one internet address (before: about 1,000).
+- More than 1,000 active people can share one internet address.
+- One person, one webhook, one chat app and one network can use only a small part of the server in a day, and one day only a fifth of the month. So nobody can stop the service for everybody for long.
 - A server that is too busy at a moment says so, and the message waits in the same way. After a lost connection, sessions come back at random moments, not all together.
 - The person who runs a server hears early about failed requests, a full file storage and a wave of sign-ups.
 - **The server slows down in steps before its month is used up**, and never makes a surprise bill: strangers and sign-ups stop first, messages between contacts last. Each answer says on which day it works again. Your own sessions on one computer need no server, so they always go on.

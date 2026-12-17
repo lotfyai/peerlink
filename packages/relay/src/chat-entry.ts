@@ -1,10 +1,10 @@
 // What the chat Worker (packages/chat) can do at the relay: a named entrypoint, reached through a service binding
 // inside Cloudflare. It has no public route. Each call names one address by its hash; nothing here lists or looks up.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { levelFor } from "./budget.ts";
-import { FILES, OUTSIDE, sentence, type Step } from "./month.ts";
+import { countKey, countWorker, levelFor } from "./budget.ts";
+import { FILES, outsideStops, sentence } from "./month.ts";
 import { again, keys as addresses } from "./shards.ts";
-import { sha256Hex, type Env } from "./util.ts";
+import { limitsFromEnv, sha256Hex, type Env } from "./util.ts";
 import type { LinkInfo } from "./file-links.ts";
 import type { AppAuth, DoorInfo, ReadResult } from "./mcp-door.ts";
 
@@ -36,6 +36,9 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
       if (code) known.set(hash, { code, t: Date.now() });
       else known.delete(hash);
     }
+    // One address in one day: a connected app can ask for ever, and each question is a paid request.
+    if (code && countKey(this.env, this.ctx, "chat", hash, limitsFromEnv(this.env).chatCallsPerDay)) throw new Error("rate_limited: this address got too many questions today");
+    if (code) countWorker(this.env, this.ctx, "outside");
     return code ? { hash, box: this.env.MAILBOX.getByName(code) } : null;
   }
 
@@ -52,8 +55,10 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
   }
 
   /** Near the end of the month nothing new comes from a chat app; what is there already can still be read. */
-  private async monthAllows(from: Step, what: string): Promise<void> {
-    if ((await levelFor(this.env, this.ctx)).step >= from) throw new Error(`server_limit: ${sentence(what)}`);
+  private async monthAllows(what: "files" | "messages of chat apps"): Promise<void> {
+    const l = await levelFor(this.env, this.ctx);
+    const stops = what === "files" && l.step >= FILES ? l : outsideStops(l);
+    if (stops) throw new Error(`server_limit: ${sentence(what, stops)}`);
   }
 
   async ownerPk(id: string): Promise<string> {
@@ -72,7 +77,7 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
   }
 
   async send(id: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): Promise<{ id: string; repeated: boolean }> {
-    await this.monthAllows(OUTSIDE, "messages of chat apps");
+    await this.monthAllows("messages of chat apps");
     const d = await this.need(id);
     return d.box.mcpSend(d.hash, a, m);
   }
@@ -90,7 +95,7 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
   // Links for one file (file-links.ts). A link is an id of the same form; it opens nothing but its own file.
 
   async fileOpen(id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed: boolean }> {
-    await this.monthAllows(FILES, "files");
+    await this.monthAllows("files");
     const d = await this.need(id);
     return d.box.mcpFileOpen(d.hash, a, { ...m, link: await sha256Hex(m.link) });
   }

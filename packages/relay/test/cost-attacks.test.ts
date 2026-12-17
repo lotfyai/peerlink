@@ -1,0 +1,173 @@
+// Somebody who wants to use up the month of everybody: every way to an object has a number for one day, checked before the
+// object (the Worker counts by code, webhook and chat address) or inside the mailbox of the one who asks.
+import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { CLOSE, DEFAULT_LIMITS, HDR_CODE, HDR_PASS, type Limits } from "@peerlink/protocol";
+import worker from "../src/index.ts";
+import type { Mailbox } from "../src/presence.ts";
+import { passFor, readPass, type Env } from "../src/util.ts";
+import { ORIGIN, connect, newClient, newInstance, peerEnvelope, randomIp, register, type Client, type Conn } from "./helpers.ts";
+
+const person = async (ip?: string): Promise<Client & { pass: string }> => {
+  const c = newClient();
+  const r = (await (await register(c, ip ? { ip } : {})).json()) as { pass: string };
+  return { ...c, pass: r.pass };
+};
+/** The Worker with other limits, and how often it asked for a mailbox. */
+function relay(limits: Partial<Limits>) {
+  const asked: string[] = [];
+  const e = {
+    ...env,
+    LIMITS: JSON.stringify({ ...JSON.parse(env.LIMITS as unknown as string), ...limits }),
+    MAILBOX: { getByName: (n: string) => (asked.push(n), env.MAILBOX.getByName(n)) },
+  } as unknown as Env;
+  const call = async (path: string, init: RequestInit & { ip?: string } = {}): Promise<Response> => {
+    const ctx = createExecutionContext();
+    const headers = new Headers(init.headers);
+    headers.set("cf-connecting-ip", init.ip ?? randomIp());
+    const r = await worker.fetch(new Request(`${ORIGIN}${path}`, { ...init, headers }) as Parameters<typeof worker.fetch>[0], e, ctx);
+    await waitOnExecutionContext(ctx);
+    return r;
+  };
+  /** Opens a connection and never logs in. Returns the close code, or 0 when it stayed open. */
+  const open = async (c: Client, pass?: string): Promise<{ code: number; reason: string }> => {
+    const r = await call(`/ws?code=${c.code}&session=main&instance=${newInstance()}`, { headers: { upgrade: "websocket", ...(pass ? { [HDR_PASS]: pass } : {}) } });
+    const ws = r.webSocket!;
+    return new Promise((done) => {
+      ws.addEventListener("close", (ev) => done({ code: ev.code, reason: ev.reason }));
+      ws.addEventListener("message", () => (done({ code: 0, reason: "" }), ws.close()));
+      ws.accept();
+    });
+  };
+  return { asked, call, open };
+}
+const inside = (code: string, f: (i: { limits: Limits }) => void) => runInDurableObject(env.MAILBOX.getByName(code), (i: Mailbox) => f(i as unknown as { limits: Limits }));
+const id = (n: number) => `01KCST000000000000000000${String(n).padStart(2, "0")}`.slice(0, 26);
+
+describe("connections that never log in", () => {
+  it("from many networks, with the pass of one code: after the number of one day no mailbox is asked, and an older helper waits 10 minutes", async () => {
+    const a = await person();
+    const r = relay({ codeRequestsPerDay: 50 });
+    const codes: number[] = [];
+    let last = { code: 0, reason: "" };
+    for (let i = 0; i < 70; i++) codes.push((last = await r.open(a, a.pass)).code);
+    expect(codes.slice(0, 50).filter((c) => c === CLOSE.RATE_LIMITED)).toHaveLength(0);
+    expect(codes.slice(50).every((c) => c === CLOSE.RATE_LIMITED)).toBe(true);
+    expect(last.reason).toMatch(/today/);
+    expect(r.asked).toHaveLength(50);
+    // Somebody else goes on.
+    const b = await person();
+    expect((await r.open(b, b.pass)).code).toBe(0);
+  }, 60_000);
+
+  it("a stranger who only names the code cannot use up its number", async () => {
+    const a = await person();
+    const r = relay({ codeRequestsPerDay: 20 });
+    for (let i = 0; i < 40; i++) await r.open(a);
+    for (let i = 0; i < 40; i++) await r.open(a, "A".repeat(28));
+    expect((await r.open(a, a.pass)).code).toBe(0);
+  }, 60_000);
+
+  it("other requests of the code count in the same number", async () => {
+    const a = await person();
+    const r = relay({ codeRequestsPerDay: 20 });
+    const status: number[] = [];
+    for (let i = 0; i < 25; i++) status.push((await r.call(`/keys/${a.code}`, { headers: { [HDR_CODE]: a.code, [HDR_PASS]: a.pass } })).status);
+    expect(status.filter((s) => s === 200)).toHaveLength(20);
+    expect(status.at(-1)).toBe(429);
+  });
+});
+
+describe("the pass", () => {
+  it("says since when the code exists; nobody can change that; a pass from before (no day) is an old one", async () => {
+    const e = env as unknown as Env;
+    const day = 86_400_000;
+    const [now, code] = [Date.now(), "pl-ABCD-EFGH"];
+    const [young, old] = [await passFor(e, code, now), await passFor(e, code, now - 10 * day)];
+    expect(await readPass(e, code, young)).toBe("young");
+    expect(await readPass(e, code, old)).toBe("old");
+    expect(await readPass(e, code, young.slice(0, 24) + old.slice(24))).toBeNull();
+    expect(await readPass(e, "pl-ABCD-EFGJ", young)).toBeNull();
+    for (const x of ["", "x", "A".repeat(24), "A".repeat(28), young + "0"]) expect(await readPass(e, code, x)).toBeNull();
+    // What helpers since 0.3.0-rc.10 take and send back.
+    expect(young).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+  });
+});
+
+describe("a webhook URL that exists", () => {
+  it("events with a wrong signature: after the number of one day the mailbox is not asked", async () => {
+    const a = await person();
+    const ac = await connect(a, "main");
+    const made = await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256", signing_secret: "s".repeat(32), secret_sealed: "x" });
+    expect(made, JSON.stringify(made)).toMatchObject({ ok: true });
+    const url = (made.data as { url_path: string }).url_path;
+    const r = relay({ hookRequestsPerDay: 10 });
+    const status: number[] = [];
+    for (let i = 0; i < 15; i++) status.push((await r.call(url, { method: "POST", body: "{}" })).status);
+    expect(status.slice(0, 10)).not.toContain(429);
+    expect(status.slice(10)).toEqual([429, 429, 429, 429, 429]);
+    expect(r.asked).toHaveLength(10);
+    ac.close();
+  });
+});
+
+describe("inside a mailbox", () => {
+  const two = async (ip?: string): Promise<[Client, Client, Conn, Conn]> => {
+    const [a, b] = [await person(ip), await person()];
+    const [ac, bc] = [await connect(a, "main", { auto: true, ...(ip ? { ip } : {}) }), await connect(b, "main", { auto: true })];
+    await ac.req("allow", { code: b.code });
+    await bc.req("allow", { code: a.code });
+    return [a, b, ac, bc];
+  };
+
+  it("questions for a state, messages and receipts share one number: each is a call to another mailbox", async () => {
+    const [a, b, ac, bc] = await two();
+    await inside(a.code, (i) => (i.limits = { ...i.limits, callsPerDay: 5 }));
+    for (let i = 0; i < 4; i++) expect(await ac.req("get_status", { code: b.code })).toMatchObject({ ok: true });
+    expect(await ac.req("send", { env: peerEnvelope(a, b, id(1), "main") })).toMatchObject({ ok: true });
+    expect(await ac.req("get_status", { code: b.code })).toMatchObject({ ok: false, error: "rate_limited", message: expect.stringContaining("requests to other people") });
+    // It is the number of the one who asks: the other person goes on.
+    expect(await bc.req("get_status", { code: a.code })).toMatchObject({ ok: true });
+    for (const c of [ac, bc]) c.close();
+  });
+
+  it("many codes of one network share one number; another network goes on", async () => {
+    const ip = "192.0.2.88";
+    const [, b, ac, bc] = await two(ip);
+    const [c2, , cc, dc] = await two(ip);
+    const other = await two();
+    for (const x of [ac, cc]) expect(x).toBeTruthy();
+    for (const code of [c2.code]) await inside(code, (i) => (i.limits = { ...i.limits, networkWorkPerDay: 150, framesPerMinute: 10_000 }));
+    // The first 100 of one code are told, and are under the number; the second 100 are over it.
+    const ask = async (n: number) => {
+      const out: unknown[] = [];
+      for (let i = 0; i < n; i++) out.push((await cc.req("get_status", { code: c2.code === b.code ? b.code : other[1].code })).ok);
+      return out;
+    };
+    await ask(210);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await cc.req("get_status", { code: other[1].code })).toMatchObject({ ok: false, error: "rate_limited", message: expect.stringContaining("this network") });
+    expect(await other[2].req("get_status", { code: other[1].code })).toMatchObject({ ok: true });
+    for (const c of [ac, bc, cc, dc, other[2], other[3]]) c.close();
+  }, 60_000);
+
+  it("confirmations count as frames: far over the number of one day the connection ends for today", async () => {
+    const [a, , ac, bc] = await two();
+    await inside(a.code, (i) => (i.limits = { ...i.limits, framesPerDay: 20 }));
+    for (let i = 0; i < 60 && !ac.closed; i++) {
+      ac.ack([-i - 1]);
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    expect(ac.closed).toMatchObject({ code: CLOSE.RATE_LIMITED, reason: expect.stringContaining("today") });
+    bc.close();
+  });
+});
+
+describe("what one address can use in a day", () => {
+  it("the numbers of docs/CAPACITY.md", () => {
+    const l = DEFAULT_LIMITS;
+    expect(l.codeRequestsPerDay + l.callsPerDay + (1.5 * l.framesPerDay) / 20).toBe(9250);
+    expect(l.networkRequestsPerDay + l.networkWorkPerDay).toBe(120_000);
+  });
+});

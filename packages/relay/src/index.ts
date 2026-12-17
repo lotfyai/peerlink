@@ -19,10 +19,10 @@ import {
 } from "@peerlink/protocol";
 import { Mailbox } from "./presence.ts";
 import { Directory, powExtraBits } from "./directory.ts";
-import { countRequest, countWorker, levelFor, refuseSocket } from "./budget.ts";
-import { ALL, NEW_PEOPLE, OUTSIDE, sentence } from "./month.ts";
+import { countKey, countRequest, countWorker, levelFor, refuseSocket } from "./budget.ts";
+import { ALL, NEW_PEOPLE, STRANGERS, outsideStops, sentence, type Level } from "./month.ts";
 import { again, keys as addresses, nets as networks } from "./shards.ts";
-import { RelayError, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readChallenge, sha256Hex, verifyEd25519, type Env } from "./util.ts";
+import { RelayError, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readPass, readChallenge, sha256Hex, verifyEd25519, type Env } from "./util.ts";
 import { fileRequest, hookHeaders } from "./hooks.ts";
 
 let limiterWarned = false;
@@ -112,7 +112,8 @@ export default {
       const codeKey = normalizeCode((p === "/ws" ? url.searchParams.get("code") : req.headers.get(HDR_CODE)) ?? "");
       // A pass tells a registered code from a made-up one. Thousands of registered people can share one address, so together
       // they have a much higher limit than unknown requests (each code still has its own, RL_CODE).
-      const passed = req.headers.has(HDR_PASS) && (await goodPass(env, codeKey || null, req.headers.get(HDR_PASS)));
+      const age = req.headers.has(HDR_PASS) ? await readPass(env, codeKey || null, req.headers.get(HDR_PASS)) : null;
+      const passed = age !== null;
       const people = passed && !knownHook && env.RL_KNOWN !== undefined;
       // Every route but "/" counts per network, signed ones too: a fake signature header must not skip it.
       // A webhook URL that exists has its own budget: one provider (GitHub) sends the events of many
@@ -156,12 +157,23 @@ export default {
       // Near the end of the month (month.ts) the Worker answers alone, so a refused request costs no object. What closes or ends
       // something, and /stats, always goes on.
       const month = await levelFor(env, ctx);
-      const refuse = (what: string): Response =>
-        json({ ok: false, error: "server_limit", message: sentence(what, month) }, 503, { "retry-after": String(Math.min(86_400, Math.max(60, Math.ceil((month.until - Date.now()) / 1000)))) });
+      const refuse = (what: string, l: Level = month): Response =>
+        json({ ok: false, error: "server_limit", message: sentence(what, l) }, 503, { "retry-after": String(Math.min(86_400, Math.max(60, Math.ceil((l.until - Date.now()) / 1000)))) });
+      // One code in one day, before its mailbox opens: somebody can open connections again and again and never log in. The pass says
+      // that it is this code, so nobody else can use up its number. (Without a pass: "unknown" above, for each network.)
+      const codeMax = Math.ceil(limits.codeRequestsPerDay / (age === "young" && month.step >= STRANGERS ? 4 : 1));
+      if (passed && countKey(env, ctx, "code", codeKey!, codeMax)) {
+        countWorker(env, ctx, "rate_limited");
+        if (p === "/ws" && req.headers.get("upgrade")?.toLowerCase() === "websocket") return refuseSocket("this computer made too many connections today; it starts again at 00:00 UTC");
+        return json({ ok: false, error: "rate_limited", message: `this code sent too many requests today (${codeMax}). It starts again at 00:00 UTC` }, 429, { "retry-after": String(Math.ceil((nextUtcDay() - Date.now()) / 1000)) });
+      }
+      // The last part is for people who were here already.
+      if (month.step >= NEW_PEOPLE && age === "young" && p === "/ws") return req.headers.get("upgrade")?.toLowerCase() === "websocket" ? refuseSocket() : refuse("new connections");
       if (month.step >= ALL && p === "/ws") return req.headers.get("upgrade")?.toLowerCase() === "websocket" ? refuseSocket() : refuse("new connections");
       // (Not /register/verify: that sign-up began before the step.)
       if (month.step >= NEW_PEOPLE && p === "/register" && !passed) return refuse("new people");
-      if (month.step >= OUTSIDE && hookMatch && req.method === "POST") return refuse("webhook events");
+      const out = hookMatch && req.method === "POST" ? outsideStops(month) : null;
+      if (out) return refuse("webhook events", out);
       if (month.step >= ALL && (p === "/send" || p.startsWith("/invite") || p.startsWith("/keys/") || (p.startsWith("/f/") && req.method === "PUT"))) return refuse("new messages");
 
       if (req.method === "POST" && p === "/register") {
@@ -196,7 +208,8 @@ export default {
         const work = leadingZeroBits(new Uint8Array(await crypto.subtle.digest("SHA-256", powInput(data.challenge, nonce))));
         if (work < c.pow) throw new RelayError(401, "unauthorized", "proof of work missing or too weak");
         const r = await mailbox(env, c.code).registerFinish(c.code, c.sign_pk, c.box_pk, await ipHash(env, ip), work);
-        return json({ ok: true, ...r, pass: await passFor(env, c.code) });
+        const { since, ...answer } = r;
+        return json({ ok: true, ...answer, pass: await passFor(env, c.code, since) });
       }
 
       if (req.method === "GET" && p === "/ws") {
@@ -287,6 +300,9 @@ export default {
           if (CHALLENGE.test(challenge)) return new Response(challenge, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
           return json({ ok: true, message: "this webhook URL works; send events with POST" });
         }
+        // Also refused events count (a wrong signature is checked in the mailbox): whoever has the URL can send for ever.
+        if (countKey(env, ctx, "hook", hit.code, limits.hookRequestsPerDay)) return json({ ok: false, error: "rate_limited", message: "the webhooks of this person got too many requests today. They work again at 00:00 UTC" }, 429, { "retry-after": "3600" });
+        countWorker(env, ctx, "outside");
         if (file) body = await readBodyLimited(req, limits.maxFileBytes + 64 * 1024);
         const r = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body, url.origin, file);
         return json(r.body, r.status, r.status === 429 ? { "retry-after": "60" } : {});

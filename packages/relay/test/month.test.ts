@@ -17,12 +17,14 @@ const at = (s: string) => Date.parse(s);
 const stats = () => env.DIRECTORY.getByName("stats");
 const clearCache = async () => void (await (caches as unknown as { default: Cache }).default.delete(LEVEL_URL));
 
+/** A day of this month, but not today: one day alone can use only a fifth. */
+const EARLIER = utcDay(Date.now() - 5 * 86_400_000);
 /** The month is used up to this percent (of the object requests). Every isolate that asks from now on hears it. */
 const fill = async (percent: number) => {
   await runInDurableObject(stats(), (_d: Directory, s) => void s.storage.sql.exec("DELETE FROM usage"));
   await clearCache();
   learn(NONE);
-  await stats().addCounters(utcDay(), { do_requests: percent * 10_000 });
+  await stats().addCounters(EARLIER, { do_requests: percent * 10_000 });
 };
 afterEach(async () => {
   await runInDurableObject(stats(), (_d: Directory, s) => {
@@ -33,9 +35,11 @@ afterEach(async () => {
   learn(NONE);
 });
 
-const person = async (): Promise<Client> => {
+/** Somebody who is here since long. (`young`: since today.) */
+const person = async (young = false): Promise<Client> => {
   const c = newClient();
   await register(c);
+  if (!young) await runInDurableObject(env.MAILBOX.getByName(c.code), (_i: Mailbox, s) => void s.storage.sql.exec("UPDATE meta SET v = '1' WHERE k = 'created'"));
   return c;
 };
 /** Two contacts with an open, shared session each. */
@@ -83,11 +87,41 @@ describe("which month, and how much of it", () => {
   });
 
   it("days of the month before do not count; the days since the billing day do", async () => {
-    const { start } = periodOf(PAID);
+    const { start } = periodOf(env as unknown as typeof PAID);
     await stats().addCounters(utcDay(start - 1000), { do_requests: 900_000 });
     await stats().addCounters(utcDay(start), { do_requests: 400_000 });
-    const l = await stats().addCounters(utcDay(), { do_requests: 110_000 });
-    expect(l).toMatchObject({ step: 50, percent: 51 });
+    const l = await stats().addCounters(utcDay(), { do_requests: 90_000 });
+    expect(l).toMatchObject({ step: 0, percent: 49, per: "month" });
+  });
+});
+
+describe("one day can use a fifth of the month at most", () => {
+  it("an attack of one day stops the service until 00:00 UTC, not until the next month", async () => {
+    const l = await stats().addCounters(utcDay(), { do_requests: 198_000 });
+    expect(l).toMatchObject({ step: ALL, per: "day", until: (Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000 });
+    // The next day: the month has 80% left.
+    expect(levelOf(PAID, { do_requests: 198_000 }, Date.now(), {})).toMatchObject({ step: 0, per: "month" });
+    // A day with three times the normal use changes nothing.
+    expect(levelOf(PAID, { do_requests: 300_000 }, Date.now(), { do_requests: 99_000 }).step).toBe(0);
+    // EXTRA_USD makes a day larger too.
+    expect(levelOf({ ...PAID, EXTRA_USD: "5" }, { do_requests: 1_500_000 }, Date.now(), { do_requests: 1_500_000 }).step).toBe(0);
+    // Both are full: the person reads the day on which it really works again.
+    expect(levelOf(PAID, { do_requests: 1_000_000 }, Date.now(), { do_requests: 400_000 })).toMatchObject({ step: ALL, per: "month" });
+  });
+});
+
+describe("webhooks and chat apps have a part of the day of their own", () => {
+  it("a flood of webhook events stops the webhooks until 00:00 UTC, and nobody's messages", async () => {
+    const { a, b, ac, bc } = await pair();
+    const hook = (await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256", signing_secret: "s".repeat(32) })).data as { url_path: string };
+    await fill(1);
+    const l = await stats().addCounters(utcDay(), { outside: 61_000, do_requests: 61_000 });
+    expect(l).toMatchObject({ step: 0, outside: true });
+    const r = await call(hook.url_path, { method: "POST", body: "{}" });
+    expect(r.status).toBe(503);
+    expect(((await r.json()) as { message: string }).message).toContain(`again on ${new Date((Math.floor(Date.now() / 86_400_000) + 1) * 86_400_000).toISOString().slice(0, 10)}`);
+    expect(await send(ac, a, b, 1)).toMatchObject({ ok: true, data: { status: "delivered" } });
+    for (const c of [ac, bc]) c.close();
   });
 });
 
@@ -101,7 +135,7 @@ describe("the operator hears each step one time", () => {
         .filter((f) => f.t === "env")
         .map((f) => JSON.parse(fromUtf8(openSealBox(fromB64((f.env as { ciphertext: string }).ciphertext), op.boxPk, op.boxSk))) as SystemPlain)
         .filter((p) => (p.data as { metric?: string }).metric === "month");
-    for (const n of [490_000, 20_000, 10_000, 190_000, 150_000, 100_000, 30_000, 5_000]) await stats().addCounters(utcDay(), { do_requests: n });
+    for (const n of [490_000, 20_000, 10_000, 190_000, 150_000, 100_000, 30_000, 5_000]) await stats().addCounters(EARLIER, { do_requests: n });
     await oc.req("whoami");
     expect(heard().map((p) => (p.data as { level: number }).level)).toEqual([50, 70, 85, 95, 98]);
     expect(heard()[0]!.text).toContain(`starts again on ${dayOf(levelNow())}`);
@@ -150,11 +184,25 @@ describe("what stops, and in which order", () => {
     for (const c of [ac, bc, again]) c.close();
   });
 
+  it("85%: who signed up in the last 3 days stops too, so the last part is for people who were here already", async () => {
+    const { b, ac, bc } = await pair();
+    const young = await person(true);
+    const pass = ((await (await register(young)).json()) as { pass: string }).pass;
+    const yc = await connect(young, "main");
+    await yc.req("allow", { code: b.code });
+    await bc.req("allow", { code: young.code });
+    expect(await send(yc, young, b, 1)).toMatchObject({ ok: true });
+    await fill(86);
+    expect(await send(yc, young, b, 2)).toMatchObject({ ok: false, error: "server_limit" });
+    expect(String(await connect(young, "late", { pass }).catch((e: Error) => e))).toContain(`again on ${dayOf(levelNow())}`);
+    for (const c of [ac, bc, yc]) c.close();
+  });
+
   it("95%: webhooks answer 503 so that a service repeats, before any object is asked; messages still go", async () => {
     const { a, b, ac, bc } = await pair();
-    const hook = ((await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256", secret_sealed: "x" })).data ?? {}) as { url?: string };
+    const hook = (await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256", signing_secret: "s".repeat(32) })).data as { url_path: string };
     await fill(96);
-    const r = await call(new URL(hook.url ?? "http://x/h/AAAAAAAAAAAAAAAAAAAAAA").pathname, { method: "POST", body: "{}" });
+    const r = await call(hook.url_path, { method: "POST", body: "{}" });
     expect(r.status).toBe(503);
     expect(await r.json()).toMatchObject({ error: "server_limit" });
     expect(Number(r.headers.get("retry-after"))).toBeLessThanOrEqual(86_400);

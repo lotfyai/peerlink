@@ -1388,7 +1388,7 @@ export class PeerApp {
       if (s.data?.metric === "month" && ends && Number.isFinite(pct) && pct >= 0 && pct <= 1_000_000) {
         const day = (x: unknown): string | null => (/^\d{4}-\d\d-\d\d$/.test(String(x)) ? String(x) : null);
         const [until, full] = [day(s.data.until), day(s.data.full)];
-        return { text: `Your relay used ${pct}% of its ${s.data.per === "day" ? "day" : "month"}. ${ends}${until ? ` It starts again on ${until}.` : ""}${full ? ` At this pace it is full on ${full}.` : ""} To give it more room: EXTRA_USD (docs/CAPACITY.md)`, meta: {} };
+        return { text: `Your relay used ${pct}% of ${s.data.per === "day" ? "what one day may use" : "its month"}. ${ends}${until ? ` It starts again on ${until}.` : ""}${full ? ` At this pace it is full on ${full}.` : ""} To give it more room: EXTRA_USD (docs/CAPACITY.md)`, meta: {} };
       }
       if (Number.isFinite(pct) && pct >= 0 && pct <= 1_000_000_000) {
         if (s.data?.metric === "busy") return { text: `${pct} requests to your relay failed today, because a part of it was too busy. See docs/CAPACITY.md.`, meta: {} };

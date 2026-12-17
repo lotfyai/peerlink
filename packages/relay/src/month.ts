@@ -29,10 +29,16 @@ const FREE: Record<Metric, { has: number; usd: number }> = {
  * What ends at which percent: strangers and sign-ups first, messages between contacts last.
  *   50  the operator hears it
  *   70  + no messages from strangers, few new people from one network, and a tenth of the requests without a pass
- *   85  + no new people, no new files, one person has a quarter of the daily amounts, and a fiftieth of the requests without a pass
+ *   85  + no new people and nobody who signed up in the last 3 days, no new files, one person has a quarter of the daily amounts,
+ *         and a fiftieth of the requests without a pass. So the last part is for people who were here already.
  *   95  + no webhook events and no messages of chat apps
  *   98  + no new messages and no new connections. (The sum is a sample: the last 2% are its margin.)
+ * The same steps count for one UTC day, which can use at most DAY_PART of the month: an attack, or a fault in peerlink, stops the
+ * service for the rest of a day and never for the rest of a month. A normal day is a thirtieth.
  */
+export const DAY_PART = 1 / 5;
+/** Webhooks and chat apps together can use at most this part of a day: their senders are no people, and have no network of their own. */
+export const OUTSIDE_PART = 0.3;
 export const STEPS = [50, 70, 85, 95, 98] as const;
 export type Step = 0 | (typeof STEPS)[number];
 export const STRANGERS: Step = 70;
@@ -54,6 +60,8 @@ export interface Level {
   /** When the amounts start again (ms). */
   until: number;
   per: "month" | "day";
+  /** Webhooks and chat apps used up their part of today. */
+  outside: boolean;
   /** This answer is good until then (ms). */
   fresh: number;
 }
@@ -93,7 +101,12 @@ export function usedOf(c: Record<string, number>): Record<Metric, number> {
   };
 }
 
-export function levelOf(env: Vars, counters: Record<string, number>, now = Date.now()): Level {
+/** Object requests of one day. */
+const dayHas = (mode: string, extra: number): number => (mode === "free" ? FREE.object_requests.has : (PAID.object_requests.has + extra / PAID.object_requests.usd) * DAY_PART);
+const stepOf = (percent: number): Step => STEPS.filter((s) => percent >= s).pop() ?? 0;
+
+/** `today`: the counters of this UTC day alone (they are in `counters` too). */
+export function levelOf(env: Vars, counters: Record<string, number>, now = Date.now(), today: Record<string, number> = {}): Level {
   const mode = modeOf(env);
   const { end } = periodOf(env, now);
   const plan = mode === "free" ? FREE : PAID;
@@ -111,13 +124,22 @@ export function levelOf(env: Vars, counters: Record<string, number>, now = Date.
   }
   // Two amounts that are both over the plan share the extra dollars.
   if (extra && (100 * usd) / extra > percent) [percent, metric] = [(100 * usd) / extra, "dollars"];
-  const step = mode === "off" ? 0 : (STEPS.filter((s) => percent >= s).pop() ?? 0);
+  let [until, per]: [number, Level["per"]] = [end, mode === "paid-included" ? "month" : "day"];
+  if (mode === "paid-included") {
+    const d = usedOf(today);
+    for (const m of ["object_requests", "gb_seconds", "rows_written"] as const) {
+      const p = (100 * d[m]) / ((plan[m].has + extra / plan[m].usd) * DAY_PART);
+      // Only when the day is further than the month. (When both are full, the month is the longer one.)
+      if (stepOf(p) > stepOf(percent)) [percent, metric, until, per] = [p, m, Math.min(end, (Math.floor(now / DAY) + 1) * DAY), "day"];
+    }
+  }
+  const step = mode === "off" ? 0 : stepOf(percent);
   // Near a step the answer gets old fast. (Isolates with much work also hear it with each report of their counts.)
   const ttl = percent < 40 ? 6 * 3600_000 : percent < 70 ? 3600_000 : 600_000;
-  return { step, percent: Math.round(percent * 10) / 10, metric, usd: Math.round(usd * 100) / 100, until: end, per: mode === "paid-included" ? "month" : "day", fresh: Math.min(now + ttl, end) };
+  return { step, percent: Math.round(percent * 10) / 10, metric, usd: Math.round(usd * 100) / 100, until, per, outside: mode !== "off" && (today.outside ?? 0) > OUTSIDE_PART * dayHas(mode, extra), fresh: Math.min(now + ttl, until) };
 }
 
-export const NONE: Level = { step: 0, percent: 0, metric: "object_requests", usd: 0, until: 0, per: "month", fresh: 0 };
+export const NONE: Level = { step: 0, percent: 0, metric: "object_requests", usd: 0, until: 0, per: "month", outside: false, fresh: 0 };
 
 // ---------------------------------------------------------------- what this isolate knows
 
@@ -128,6 +150,12 @@ export const learn = (l: Level | null | undefined): void => {
 /** The step of now. After the end of the period an old answer says nothing. */
 export const stepNow = (now = Date.now()): Step => (now < known.until ? known.step : 0);
 export const levelNow = (): Level => known;
+
+/** Do webhooks and chat apps stop now? The level whose day the answer names, or null. */
+export function outsideStops(l: Level, now = Date.now()): Level | null {
+  if (l.step >= OUTSIDE) return l;
+  return l.outside && now < l.until ? { ...l, per: "day", until: (Math.floor(now / DAY) + 1) * DAY } : null;
+}
 
 /** For a person: one sentence, the same words for every part of peerlink. The helper finds the day in it. */
 export const dayOf = (l: Level): string => new Date(l.until).toISOString().slice(0, 10);

@@ -45,7 +45,7 @@ Assumed for one active person and day: 10 logins, 60 turns of an agent, 20 messa
 - **Before:** about 210 calls a day for each person to the one object. At 1,000 a second, and a busiest hour with 3 times the average, that is at most about 130,000 active people a day. Much less in three cases: many sessions that connect at the same moment (about 10,000), a wave of sign-ups, or an attacker with about 200 addresses who asks for made-up webhook URLs (then sign-ups, invites, webhooks and chat apps failed for everybody).
 - **Now:** the counters are the busiest shared object, with 1,000 calls a second at about 10,000 messages a second. One million active people a day are about 700 messages a second in the busiest hour. Before that number, the cost and the two limits below count.
 - **Files:** all waiting files together, 5 GB (`LIMITS` `bucketBytes`). A file waits until it is downloaded, at most 24 hours.
-- **One address** (one office, one mobile network that hides many people behind one IPv4 address): registered people together 3,000 requests a minute and 200,000 a day, enough for about 10,000 active people. Requests of nobody known: 300 a minute and 5,000 a day. New people from one address: 100 sign-ups and 20 new usernames a day (`newCodesPerIpDay`, `newUsernamesPerIpDay`). For a launch in a country where mobile networks share addresses, 20 usernames is the first limit that people meet.
+- **One address** (one office, one mobile network that hides many people behind one IPv4 address): registered people together 3,000 requests a minute and 40,000 a day, and 80,000 calls inside their mailboxes: enough for more than 1,000 active people. Requests of nobody known: 300 a minute and 5,000 a day. New people from one address: 100 sign-ups and 20 new usernames a day (`newCodesPerIpDay`, `newUsernamesPerIpDay`). For a launch in a country where mobile networks share addresses, 20 usernames is the first limit that people meet.
 - **Mail:** 90 a day, so a month stays under the 3,000 that Workers Paid includes (`mailsPerDay`), when the verified email is on.
 
 ## At a limit
@@ -78,7 +78,7 @@ Two things are not measured at Cloudflare: how often an object stays awake longe
 | --- | --- |
 | 50% | Nothing. The operator hears it, with the day on which the month is full at this pace |
 | 70% | Messages from strangers. One network can make 10 new codes a day, not 100, and requests without a pass get a tenth |
-| 85% | New people, new files. One person has a quarter of the daily amounts, and requests without a pass get a fiftieth |
+| 85% | New people, people who signed up in the last 3 days, new files. One person has a quarter of the daily amounts, and requests without a pass get a fiftieth |
 | 95% | Webhook events and messages of chat apps (`503` with `Retry-After`, so a service that repeats does repeat) |
 | 98% | New messages and new connections. What closes or ends something still works, and nothing that waits expires |
 
@@ -90,9 +90,28 @@ Each answer names the day on which it works again. Sessions of one person on one
 
 **Cloudflare's own spending limit** (Billing > Spend Management) is the hard end behind it: there every request of everybody fails until the next month. Set it clearly above `EXTRA_USD` (for example 10 dollars more), because the soft stop works with a sample and hears some things minutes late.
 
-**Somebody attacks to make you pay.** A request that the Worker refuses costs no object, but it is still a Worker request (0.30 dollars a million above 10 million a month) and some CPU time. The free WAF rule ([SELF-HOSTING.md](SELF-HOSTING.md)) lets at most 100 requests in 10 seconds of one address through: 864,000 a day, about 0.26 dollars. So 10 addresses cost about 2.60 dollars a day, and 1,000 addresses about 260. Nothing in the relay can stop that cost. The spending limit ends it, together with the service. These requests do not count for the soft stop: it could not lower them, and an attacker could end the month of everybody.
+**One day can use at most a fifth of the month.** The same steps count for each UTC day (a normal day uses a thirtieth). So an attack, or a fault in peerlink itself, stops the service for the rest of a day, not for the rest of the month. Webhooks and chat apps together can use at most 30% of a day; after that only they stop, until 00:00 UTC.
 
-**Somebody attacks to make you stop.** 5,000 requests a day without a pass from one address can reach an object, so about 200 addresses use up 1 million object requests in one day. They are worth 0.15 dollars. With `EXTRA_USD` `"0"` that is enough to reach the soft stop; with `"5"` it takes more than 30 times as much. So some dollars of room are the best protection of the service.
+### What an attacker can do (calculated from the limits)
+
+Every way to an object has a number for one day, counted before the object opens:
+
+- One code: 1,000 requests (each new connection is one, also when nobody logs in), 6,000 calls to other mailboxes, 30,000 frames. The pass proves to the Worker that it is this code, so a stranger cannot use up the number of somebody else.
+- All webhooks of one person: 3,000 requests, also refused ones. One chat address: 3,000 calls.
+- One network: 40,000 requests with a pass, 5,000 without one, and 80,000 calls and frames (20 frames are one) inside mailboxes. Together about 120,000 object requests a day. One new person costs the attacker some seconds of computing, and one network can make 100 a day.
+
+| Addresses | Object requests in a day, at most | `EXTRA_USD` 0 (a day has 200,000) | `EXTRA_USD` 5 (a day has 6.9 million) | Only Worker requests, behind the WAF rule |
+| --- | --- | --- | --- | --- |
+| 1 | 120,000, and 60,000 with webhooks | The day reaches 85%: new people and files stop, others go on | Nobody notices | 0.26 dollars a day |
+| 5 | 600,000 | The service stops until 00:00 UTC | Nobody notices | 1.30 dollars a day |
+| 200 | 24 million | The same | Stops until 00:00 UTC, about 1 dollar used | 52 dollars a day |
+| 1,000 | 120 million | The same | The same | 260 dollars a day |
+
+The last column is what nothing in the relay can stop: a request that the Worker refuses is still a Worker request (0.30 dollars a million above 10 million a month, and some CPU time that is not in the table). The free WAF rule ([SELF-HOSTING.md](SELF-HOSTING.md)) lets at most 100 requests in 10 seconds of one address through, 864,000 a day. Only the spending limit ends it, together with the service, until the next month: with a limit of 15 dollars after about 14 days with 5 addresses, 8 hours with 200, and under 2 hours with 1,000. So **`BUDGET` keeps the bill at the plan plus `EXTRA_USD` for normal use and for attacks on objects, but not in a flood of refused requests.** These requests do not count for the soft stop: it could not lower them.
+
+The rule in SELF-HOSTING.md leaves webhook URLs (`/h/`) out, because one service sends the events of many people from few addresses. A flood of made-up `/h/` URLs is then not held back before the Worker, and the last column can be higher. While your relay has few webhooks, put `/h/` into the rule too.
+
+An attacker who prepares codes for more than 3 days counts as somebody who was here already. The numbers of one network hold for these codes too.
 
 ## See it early
 

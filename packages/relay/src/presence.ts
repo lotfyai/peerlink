@@ -320,7 +320,7 @@ export class Mailbox extends MailboxBase {
         if (!isCode(args.code)) throw new RelayError(400, "bad_request", "code must be a code");
         const session = typeof args.session === "string" && isSessionName(args.session) ? args.session : null;
         if (args.code === me.code) return this.statusFor(me.code, session);
-        return this.env.MAILBOX.getByName(args.code).statusFor(me.code, session);
+        return this.other(args.code).statusFor(me.code, session);
       }
       case "set_shares":
         return this.setShares(args, att);

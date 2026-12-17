@@ -4,7 +4,7 @@
 import { CLOSE, type Limits } from "@peerlink/protocol";
 import { closeReason, learn, levelNow, modeOf, stepNow, unknownShare, type Level } from "./month.ts";
 import { nets as networks, stats } from "./shards.ts";
-import { ipHash, netFactor, utcDay, type Env } from "./util.ts";
+import { countHash, ipHash, netFactor, utcDay, type Env } from "./util.ts";
 
 interface Count {
   /** Requests in this isolate today. */
@@ -59,13 +59,39 @@ export function countRequest(env: Env, ctx: ExecutionContext, ip: string, nets: 
   return over;
 }
 
+/**
+ * The same for one code, one webhook URL or one chat address: how often it reached its object today, from all networks. Before
+ * any object, so what is over the limit costs a Worker request only. true: the limit is reached.
+ */
+export function countKey(env: Env, ctx: ExecutionContext, kind: "code" | "hook" | "chat", key: string, limit: number): boolean {
+  const today = utcDay();
+  if (day !== today) [day, counts] = [today, new Map()];
+  const k = `${kind}|${key}`;
+  const c = counts.get(k) ?? { n: 0, sent: 0, known: 0, over: false };
+  counts.set(k, c);
+  c.n += 1;
+  if (c.known + c.n - c.sent > limit) c.over = true;
+  if (!c.over && c.n - c.sent >= Math.max(1, Math.ceil(limit / 50))) {
+    const n = c.n - c.sent;
+    c.sent = c.n;
+    ctx.waitUntil(
+      (async () => {
+        const hash = await countHash(env, kind, key);
+        const [sum] = await networks(env, hash).addRequests([{ k: `${kind}:${hash}`, n }]);
+        c.known = Math.max(c.known, sum ?? 0);
+      })().catch(() => {}),
+    );
+  }
+  return c.over;
+}
+
 // ---------------------------------------------------------------- the Worker's own counts, and where the month is
 
 /**
  * A sample, as in the mailboxes: 1 of `every` goes to the counters, with that weight. (A sum in memory would be lost with the
  * isolate, or cost one call for each request of a quiet one.) The answer says where the month is.
  */
-export function countWorker(env: Env, ctx: ExecutionContext, kind: "worker_requests" | "rejected_early" | "rate_limited" | "busy"): void {
+export function countWorker(env: Env, ctx: ExecutionContext, kind: "worker_requests" | "rejected_early" | "rate_limited" | "busy" | "outside"): void {
   if (env.STATS === "off") return;
   const every = Math.max(1, Number(env.STATS_EVERY) || (modeOf(env) === "free" ? 20 : 500)) / (kind === "busy" ? 50 : 1);
   if (Math.random() * every >= 1) return;
@@ -113,9 +139,9 @@ async function ask(env: Env): Promise<void> {
 }
 
 /** A connection that the Worker answers alone, so it costs no object: the helper gets the reason as the close of a WebSocket. */
-export function refuseSocket(): Response {
+export function refuseSocket(reason = closeReason()): Response {
   const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
   server.accept();
-  server.close(CLOSE.RATE_LIMITED, closeReason());
+  server.close(CLOSE.RATE_LIMITED, reason);
   return new Response(null, { status: 101, webSocket: client });
 }

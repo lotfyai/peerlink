@@ -262,12 +262,29 @@ const sameText = (a: string, b: string): boolean => timingSafeEqual(utf8(a), utf
  * request. It opens nothing (a login and a request still need the signature): it only tells a registered code from a made-up
  * one before a mailbox opens.
  */
-export const passFor = (env: Pick<Env, "IP_HASH_KEY">, code: string): Promise<string> => tag(env, `pass-v1\n${code}`);
-
-export async function goodPass(env: Pick<Env, "IP_HASH_KEY">, code: string | null, pass: string | null): Promise<boolean> {
-  if (!code || !pass || pass.length > 64) return false;
-  return sameText(await passFor(env, code).catch(() => ""), pass);
+export async function passFor(env: Pick<Env, "IP_HASH_KEY">, code: string, created: number): Promise<string> {
+  const day = Math.floor(created / DAY).toString(36).padStart(4, "0");
+  return (await tag(env, `pass-v2\n${code}\n${day}`)) + day;
 }
+const DAY = 86_400_000;
+/** A code of the last days. Near a limit of the month (month.ts) it stops before people who were here already. */
+export const isYoung = (created: number, now = Date.now()): boolean => now - Math.floor(created / DAY) * DAY < 4 * DAY;
+
+/** "old" and "young": a pass of this code, and since when the code exists. (The passes from before, v1, have no day: they are old.) */
+export async function readPass(env: Pick<Env, "IP_HASH_KEY">, code: string | null, pass: string | null): Promise<"old" | "young" | null> {
+  if (!code || !pass || pass.length > 64) return null;
+  try {
+    if (pass.length === 24) return sameText(await tag(env, `pass-v1\n${code}`), pass) ? "old" : null;
+    const created = parseInt(pass.slice(24), 36) * DAY;
+    return sameText(await passFor(env, code, created), pass) ? (isYoung(created) ? "young" : "old") : null;
+  } catch {
+    return null;
+  }
+}
+export const goodPass = async (env: Pick<Env, "IP_HASH_KEY">, code: string | null, pass: string | null): Promise<boolean> => (await readPass(env, code, pass)) !== null;
+
+/** The name of a count: no code and no address, and another one each day. */
+export const countHash = async (env: Pick<Env, "IP_HASH_KEY">, kind: string, key: string): Promise<string> => toHex(await hmacSha256(secretKey(env), utf8(`count:${utcDay()}:${kind}:${key}`))).slice(0, 32);
 
 /** A sign-up challenge that the Worker can check alone: what it was made for, the work it asks, and its time, with the relay's tag. */
 export interface Challenge {

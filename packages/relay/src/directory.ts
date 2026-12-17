@@ -54,7 +54,7 @@ const ENDS: Record<number, string> = {
   98: "Now new messages and new connections stop.",
 };
 export const monthText = (l: Level, full: string | null): string =>
-  `The relay used ${Math.floor(l.percent)}% of the ${l.per} (${METRIC_WORDS[l.metric]}). ${ENDS[l.step]} The ${l.per} starts again on ${dayOf(l)}, 00:00 UTC.${full ? ` At this pace it is full on ${full}.` : ""} To give it more room: EXTRA_USD (docs/CAPACITY.md).`;
+  `The relay used ${Math.floor(l.percent)}% of ${l.per === "day" ? "what one day may use" : "the month"} (${METRIC_WORDS[l.metric]}). ${ENDS[l.step]} The ${l.per} starts again on ${dayOf(l)}, 00:00 UTC.${full ? ` At this pace it is full on ${full}.` : ""} To give it more room: EXTRA_USD (docs/CAPACITY.md).`;
 /** What else the operator hears about early. The client has its own words for each (app.ts, usage_alert). */
 export const WATCH = {
   /** Requests that failed because one object had too much work, moved or restarted. Some a day are normal. */
@@ -674,7 +674,8 @@ export class Directory extends DurableObject<Env> {
     const sum: Counters = {};
     for (const r of this.sql.exec<{ data: string }>("SELECT data FROM usage WHERE day >= ?", utcDay(periodOf(this.env).start)))
       for (const [k, n] of Object.entries(JSON.parse(r.data) as Counters)) sum[k] = (sum[k] ?? 0) + n;
-    const l = levelOf(this.env, sum);
+    const day = this.sql.exec<{ data: string }>("SELECT data FROM usage WHERE day = ?", utcDay()).toArray()[0];
+    const l = levelOf(this.env, sum, Date.now(), day ? (JSON.parse(day.data) as Counters) : {});
     learn(l);
     return l;
   }
@@ -682,8 +683,9 @@ export class Directory extends DurableObject<Env> {
   /** The operator hears each step one time in a period. */
   private async tellMonth(l: Level): Promise<void> {
     if (!l.step) return;
-    const { start, end } = periodOf(this.env);
-    const key = `month:${utcDay(start)}`;
+    const month = l.per === "month";
+    const { start, end } = month || modeOf(this.env) === "free" ? periodOf(this.env) : { start: Math.floor(Date.now() / DAY_MS) * DAY_MS, end: l.until };
+    const key = `${l.per}:${utcDay(start)}`;
     if (this.countOfKey(key) >= l.step) return;
     this.sql.exec("INSERT INTO ip_codes (k, n, day) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = excluded.n", key, l.step, utcDay(end));
     const at = Date.now() + ((Date.now() - start) * (100 - l.percent)) / l.percent;

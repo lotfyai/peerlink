@@ -35,7 +35,7 @@ import {
   type SendResult,
   type SystemPlain,
 } from "@peerlink/protocol";
-import { RelayError, limitsFromEnv, parseRelayError, passFor, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
+import { RelayError, isYoung, limitsFromEnv, netFactor, parseRelayError, passFor, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
 import { EmailDesk, type EmailState } from "./email.ts";
 import { again, codes, global, keys as addresses, names, nets as networks, stats } from "./shards.ts";
 import {
@@ -60,7 +60,7 @@ import {
 import { actionsFields, actionsRule, checkActionsToken, type ActionsClaims, type ActionsRule } from "./oidc.ts";
 import { FileLinks, type LinkInfo } from "./file-links.ts";
 import { McpDoor, type AppAuth, type DoorInfo, type ReadResult } from "./mcp-door.ts";
-import { ALL, FILES, LESS_FOR_ONE, STRANGERS, learn, levelNow, modeOf, sentence, stepNow, type Level, type Step } from "./month.ts";
+import { ALL, FILES, LESS_FOR_ONE, NEW_PEOPLE, STRANGERS, learn, levelNow, modeOf, sentence, stepNow, type Level, type Step } from "./month.ts";
 import type { HookPlain } from "@peerlink/protocol";
 
 export interface Attachment {
@@ -201,9 +201,9 @@ const newestOf = <T extends { a: Attachment }>(m: T[]): T | null => [...m].sort(
 
 
 /** What one code may do in one UTC day (limits.ts): one row in this mailbox. */
-type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames" | "hooks";
+type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames" | "hooks" | "calls";
 const DAY_WORDS: Record<DayKind, string> = {
-  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests", hooks: "webhook events",
+  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests", hooks: "webhook events", calls: "requests to other people",
 };
 
 /** Operations that only read: they cost no row and do not count for opsPerDay. (Messages, receipts and changed share lists have their own counts.) */
@@ -214,6 +214,9 @@ export const parts = <T>(list: T[], n = 90): T[][] => Array.from({ length: Math.
 
 /** Refused logins in one hour before the helper is told to wait (refuseLogin). */
 const REFUSED_LOGINS = 5;
+
+/** See tellWork. */
+const WORK_PART = 100;
 
 /** See inSameTime. */
 const QUIET_MS = 250;
@@ -357,9 +360,38 @@ export class MailboxBase extends DurableObject<Env> {
     // Near the end of the month (month.ts) one person gets a quarter, so that it is enough for everybody. (Coming in stays possible.)
     if (n > 0 && kind !== "logins" && stepNow() >= LESS_FOR_ONE) max = Math.ceil(max / 4);
     const used = day.n[kind] ?? 0;
+    if (n > 0 && Number.isFinite(max) && (kind === "calls" || kind === "frames") && this.netOver === day.day) throw new RelayError(429, "rate_limited", "this network did too much on the peerlink server today. It starts again at 00:00 UTC");
     if (used + n > max) throw new RelayError(429, "rate_limited", `you reached the most ${DAY_WORDS[kind]} for today (${max.toLocaleString("en-US")}). It starts again at 00:00 UTC`);
+    const before = MailboxBase.work(day.n);
     day.n[kind] = Math.max(0, used + n);
-    this.dayChanged();
+    // (A frame is a twentieth of a request: a row for each 30 of them would cost more than it protects.)
+    this.dayChanged(kind === "frames" ? 0.1 : 1);
+    if (Math.floor(MailboxBase.work(day.n) / WORK_PART) > Math.floor(before / WORK_PART)) this.tellWork(day.day);
+  }
+
+  /** What this code cost today inside its mailbox, in paid requests. */
+  private static work(n: Partial<Record<DayKind, number>>): number {
+    return (n.calls ?? 0) + (n.frames ?? 0) / 20;
+  }
+  /** The day on which the network of this person used up its work. */
+  private netOver = "";
+  /** Each 100 of them go to the count of the network: somebody with many codes is one network. */
+  private tellWork(day: string): void {
+    const net = newestOf(this.sockets())?.a.net;
+    const max = this.limits.networkWorkPerDay;
+    if (!net || max <= 0) return;
+    const hs = net.split(",");
+    this.ctx.waitUntil(
+      Promise.resolve(networks(this.env, net).addRequests(hs.map((h) => ({ k: `work:${h}`, n: WORK_PART }))))
+        .then((sums) => void (sums.some((s, i) => s > max * netFactor(i)) && (this.netOver = day)))
+        .catch(() => {}),
+    );
+  }
+
+  /** The mailbox of another person, for something that this code asked for. */
+  protected other(code: string): ReturnType<Env["MAILBOX"]["getByName"]> {
+    this.spend("calls", 1, this.limits.callsPerDay);
+    return this.env.MAILBOX.getByName(code);
   }
 
   /**
@@ -391,8 +423,8 @@ export class MailboxBase extends DurableObject<Env> {
    * row. A row is written after 30 counts, when a session ends, and for a request without a connection. So a counter is never
    * forgotten by waiting, and a stop of this object forgets at most 29 counts.
    */
-  private dayChanged(): void {
-    this.dayNew += 1;
+  private dayChanged(weight = 1): void {
+    this.dayNew += weight;
     if (this.dayWaits) return;
     this.dayWaits = true;
     this.soon(() => {
@@ -452,15 +484,15 @@ export class MailboxBase extends DurableObject<Env> {
    * The last step of the sign-up. The Worker checked the challenge, the signature and that the work fits the challenge;
    * `work` is the number of bits that were really done. Only now a new code gets its tables.
    */
-  async registerFinish(code: string, sign_pk: string, box_pk: string, nets: string, work: number): Promise<{ code: string; created: boolean }> {
+  async registerFinish(code: string, sign_pk: string, box_pk: string, nets: string, work: number): Promise<{ code: string; created: boolean; since: number }> {
     this.req();
     if (deriveCode(keysFromB64({ sign_pk, box_pk })) !== code) throw new RelayError(400, "bad_request", "code does not match keys");
-    const same = (): { code: string; created: boolean } | null => {
+    const same = (): { code: string; created: boolean; since: number } | null => {
       const cur = this.keys();
       if (!cur) return null;
       if (cur.sign_pk !== sign_pk || cur.box_pk !== box_pk)
         throw new RelayError(409, "conflict", "this code has other keys here: its keys were changed after this copy was made. Use a backup from after that key change");
-      return { code, created: false };
+      return { code, created: false, since: this.since() };
     };
     const known = same();
     if (known) return known;
@@ -480,7 +512,12 @@ export class MailboxBase extends DurableObject<Env> {
     this.setMeta("created", String(Date.now()));
     this.keyCache = undefined;
     this.count("sign_ups", 1, 10);
-    return { code, created: true };
+    return { code, created: true, since: this.since() };
+  }
+
+  /** When this code signed up. (0: before the relay wrote it.) */
+  protected since(): number {
+    return Number(this.getMeta("created") ?? 0);
   }
 
   // ---------------------------------------------------------------- websockets
@@ -654,7 +691,11 @@ export class MailboxBase extends DurableObject<Env> {
       return;
     }
     if (f.t === "probe_ok") return;
-    // Confirming a message is always possible: else it would come again and again.
+    // Confirming goes on over the limit: else the message would come again and again. Far over it, the connection ends for today.
+    if (f.t !== "req") {
+      if ((this.today().n.frames ?? 0) >= 1.5 * this.limits.framesPerDay) return closeQuietly(ws, CLOSE.RATE_LIMITED, "too many frames today");
+      this.spend("frames", 1, Infinity);
+    }
     if (f.t === "ack") return this.onAck(ws, att, f);
     if (f.t === "req") {
       const rid = typeof f.rid === "string" ? f.rid.slice(0, 64) : "";
@@ -697,7 +738,7 @@ export class MailboxBase extends DurableObject<Env> {
     const target = `${att.session}~${att.instance}`;
     const ok = typeof f.sig === "string" && (await verifyEd25519(keys.sign_pk, f.sig, wsAuthMessage(att.origin, att.code, target, att.nonce)));
     if (!ok) return this.refuseLogin(ws);
-    const pass = await passFor(this.env, att.code).catch(() => "");
+    const pass = await passFor(this.env, att.code, this.since()).catch(() => "");
     // Before the old socket of this helper goes: a session that cannot come in must not close one that works.
     try {
       this.spend("logins", 1, this.limits.loginsPerDay);
@@ -1033,7 +1074,7 @@ export class MailboxBase extends DurableObject<Env> {
     const obj = `f/${randomToken(128)}`;
     // The recipient's mailbox checks that we are an accepted contact and that the session has room.
     if (app) await this.roomFor(size, att?.net ?? "");
-    else await this.env.MAILBOX.getByName(to).fileReserve(me.code, toSession, size, id, obj, att?.net ?? "");
+    else await this.other(to).fileReserve(me.code, toSession, size, id, obj, att?.net ?? "");
     let uploadId: string;
     try {
       uploadId = (await bucket.createMultipartUpload(obj)).uploadId;
@@ -1795,7 +1836,7 @@ export class MailboxBase extends DurableObject<Env> {
   private async listSessionsOf(code: string): Promise<{ sessions: SessionInfo[] }> {
     const me = this.requireKeys();
     if (code === me.code) return { sessions: this.sessionInfos() };
-    return this.env.MAILBOX.getByName(code).sessionsFor(me.code);
+    return this.other(code).sessionsFor(me.code);
   }
 
   /** Session details, only for accepted contacts. */
@@ -1971,7 +2012,7 @@ export class MailboxBase extends DurableObject<Env> {
     if (!this.hasRoomFor(inv.code)) throw new RelayError(429, "rate_limited", `you have ${this.limits.maxContacts} contacts, the most for one person. Remove one, then accept the link again`);
     // Each side gets the other one's username from the relay's own list, never from what a client says.
     const username = this.usernamesOn() ? this.myUsername() : undefined;
-    const owner = (await this.env.MAILBOX.getByName(inv.code).acceptInvite(hash, me, relay, payload, username)) as InviteOwner;
+    const owner = (await this.other(inv.code).acceptInvite(hash, me, relay, payload, username)) as InviteOwner;
     // Messages from the inviter must not land in "requests".
     this.setContact(owner.code, "allowed");
     return owner;
@@ -2016,7 +2057,7 @@ export class MailboxBase extends DurableObject<Env> {
     }
     if (env.kind !== "peer" && env.kind !== "receipt") throw new RelayError(400, "bad_request", "clients send only peer and receipt envelopes");
     if (env.from !== me.code) throw new RelayError(403, "forbidden", "from must be your own code");
-    await this.month(ALL, "new messages");
+    await this.month(isYoung(this.since()) ? NEW_PEOPLE : ALL, "new messages");
     if (env.kind === "receipt") return this.sendReceipt(env);
     if (envelopeBytes(env) > this.limits.maxEnvelopeBytes) throw new RelayError(413, "too_large", `envelope over ${this.limits.maxEnvelopeBytes} bytes`);
 
@@ -2054,7 +2095,7 @@ export class MailboxBase extends DurableObject<Env> {
     let result: DeliverResult & { accepted?: true };
     try {
       if (env.to === me.code) result = await this.deliver(env, o);
-      else result = await this.env.MAILBOX.getByName(env.to).deliver(env, o);
+      else result = await this.other(env.to).deliver(env, o);
     } catch (e) {
       release(true);
       throw e;
@@ -2093,7 +2134,7 @@ export class MailboxBase extends DurableObject<Env> {
     this.receiptTimes.push(now);
     const me = this.requireKeys();
     if (env.to === me.code) return this.deliverReceipt(env);
-    return this.env.MAILBOX.getByName(env.to).deliverReceipt(env);
+    return this.other(env.to).deliverReceipt(env);
   }
 
   /** RPC from the receipt sender's Mailbox: push to the session that sent the message, or any live one. */

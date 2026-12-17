@@ -69,13 +69,22 @@ export interface Limits {
   opsPerDay: number;
   /** Logins of sessions (a computer with a bad connection logs in often). */
   loginsPerDay: number;
-  /** WebSocket frames. Confirming a message that came stays possible. */
+  /** WebSocket frames, confirmations too. */
   framesPerDay: number;
+  /** Calls to mailboxes of other people: a message, a receipt, a question for a state. Each is a paid request. */
+  callsPerDay: number;
+  /** Requests with the pass of this code (each new connection is one), counted by the Worker before any mailbox opens. */
+  codeRequestsPerDay: number;
+  /** Requests to all webhook URLs of one person, also refused ones, and calls for one address of a chat app. */
+  hookRequestsPerDay: number;
+  chatCallsPerDay: number;
   // One network in one UTC day: an IPv4 address or an IPv6 /64. A /56 has 2 times and a /48 4 times the number.
   /** Bytes of files announced from one network (each upload start counts, also one that never ends). */
   fileBytesPerNetworkDay: number;
   /** Requests to the relay, known webhook URLs not counted. 0: no limit. */
   networkRequestsPerDay: number;
+  /** What all codes of one network do inside their mailboxes: calls to others, and a twentieth of their frames. 0: no limit. */
+  networkWorkPerDay: number;
   /** Requests with no pass of a registered code (sign-up, an older peerlink, a script). 0: none: only a peerlink with a pass can connect. */
   unknownRequestsPerDay: number;
   /** Usernames: names one code may try per day, and names tried and new names per network (IP) per day. 0 new names: this relay has no usernames. */
@@ -147,10 +156,15 @@ export const DEFAULT_LIMITS: Limits = {
   envelopeBytesPerDay: 100_000_000,
   opsPerDay: 3000,
   loginsPerDay: 1000,
-  framesPerDay: 60_000,
+  framesPerDay: 30_000,
+  callsPerDay: 6000,
+  codeRequestsPerDay: 1000,
+  hookRequestsPerDay: 3000,
+  chatCallsPerDay: 3000,
   fileBytesPerNetworkDay: 1_000_000_000,
-  // (Many thousand people of one mobile network or company can share one IPv4 address.)
-  networkRequestsPerDay: 200_000,
+  // (More than 1,000 active people of one mobile network or company can share one IPv4 address. One person: about 15 and 60.)
+  networkRequestsPerDay: 40_000,
+  networkWorkPerDay: 80_000,
   unknownRequestsPerDay: 5000,
   usernameTriesPerCodeDay: 10,
   usernameTriesPerIpDay: 60,
