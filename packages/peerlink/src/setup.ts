@@ -300,7 +300,7 @@ export async function setup(opts: { relay?: string; name?: string; agents: Setup
           await new RelayHttp(identity.relay!, identity).register();
         } catch (e) {
           const m = (e as Error).message;
-          if (/fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENETUNREACH/i.test(m)) {
+          if (/fetch failed|timed out|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENETUNREACH/i.test(m)) {
             const custom = Boolean(opts.relay ?? process.env.PEERLINK_RELAY);
             throw new SetupError(
               `The peerlink server (${host}) cannot be reached.`,
