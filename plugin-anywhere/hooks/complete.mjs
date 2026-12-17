@@ -38,12 +38,14 @@ const TERMINAL = [
 ];
 
 const list = (x) => (Array.isArray(x) ? x : []);
+const AGENT = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", gemini: "Gemini CLI" };
 const low = (s) => String(s ?? "").toLowerCase();
 
 /** This window's session in a folder: the one that its Claude Code process has, else the folder's. */
 export function hereIn(endpoints, dir, pid) {
   const folder = endpoints?.byDir?.[dir];
-  const own = Object.values(endpoints?.byDir ?? {}).find((e) => e?.window && folder && e.dir === folder.dir && e.holder?.pid === pid);
+  // (The folder can be written in another way there, for example through a link: the process decides first.)
+  const own = Object.values(endpoints?.byDir ?? {}).find((e) => e?.holder?.pid === pid && (!folder || e.dir === folder.dir));
   return (own ?? folder)?.id;
 }
 
@@ -71,6 +73,8 @@ export function namesFrom({ contacts, state, endpoints, here }) {
       asks: pending.has(c.code),
     })),
     own: [...new Set([...new Set(ends.filter((e) => e.id !== here).map((e) => e.agent)), ...ends.filter((e) => e.id !== here).map((e) => low(e.name)), ...list(state?.links).filter((l) => l?.from === here && typeof l.name === "string").map((l) => low(l.name))])],
+    // The agent of each session of mine by its name; an agent's own word ("codex") has none.
+    agents: { ...Object.fromEntries(ends.map((e) => [e.agent, ""])), ...Object.fromEntries(ends.filter((e) => e.id !== here).map((e) => [low(e.name), AGENT[e.agent] ?? e.agent])) },
     hooks: [],
   };
 }
@@ -102,7 +106,8 @@ export function complete(before, names, { terminal = false } = {}) {
     case "task": {
       // After the colon comes the person's own text.
       if (rest.includes(":") || rest.includes("\n")) return null;
-      const own = word === "task" ? [] : names.own.map((x) => ({ text: `${x}: `, about: "your session" }));
+      // In a list each session of mine has one row; in a shell "codex" is one more word for it.
+      const own = word === "task" ? [] : names.own.filter((x) => terminal || !(x in names.agents) || names.agents[x]).map((x) => ({ text: `${x}: `, about: names.agents[x] && !terminal ? `your ${names.agents[x]} session` : "your session" }));
       // The Tab key of a shell adds to the line step by step: the person, then one of their sessions.
       if (terminal) {
         const slash = rest.indexOf("/");

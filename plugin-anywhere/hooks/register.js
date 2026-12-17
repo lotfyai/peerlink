@@ -128,9 +128,8 @@ async function load($) {
   const contacts = await json($, "contacts.json");
   const state = await json($, "state.json");
   const endpoints = await json($, "endpoints.json");
-  const dir = await $.env.get("CLAUDE_PROJECT_DIR");
-  const pid = Number((await $.process.hookEnv()).CLAUDE_PID);
-  names = namesFrom({ contacts, state, endpoints, here: hereIn(endpoints, dir ?? "", pid) });
+  const env = await $.process.hookEnv();
+  names = namesFrom({ contacts, state, endpoints, here: hereIn(endpoints, env.CLAUDE_PROJECT_DIR ?? "", Number(env.CLAUDE_PID)) });
   stamp = now;
   return names;
 }

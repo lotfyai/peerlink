@@ -2,6 +2,8 @@
 export interface Names {
   contacts: Array<{ name: string; blocked: boolean; sessions: string[]; shared: boolean; asks: boolean }>;
   own: string[];
+  /** Name of a session of mine -> its agent ("Codex"); an agent word -> "". */
+  agents: Record<string, string>;
   hooks: string[];
 }
 export interface Row {
