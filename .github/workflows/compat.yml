@@ -1,12 +1,10 @@
-# Every day, install the LATEST Claude Code, start a real session with the
+# By hand: install the LATEST Claude Code, start a real session with the
 # development channel flag, push a channel event, and check that the session
 # receives it (its UserPromptSubmit hook logs the <channel> tag). On failure,
 # open an issue. Needs the repository secret ANTHROPIC_API_KEY (paid API use), so it runs only
 # when the repository variable COMPAT_CLAUDE_CODE is "true".
 name: compat
 on:
-  schedule:
-    - cron: "17 6 * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,9 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - run: corepack enable && pnpm install --frozen-lockfile
@@ -43,9 +41,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - run: corepack enable && pnpm install --frozen-lockfile
       - run: pnpm --filter peerlink-cli build
@@ -64,9 +62,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - run: corepack enable && pnpm install --frozen-lockfile

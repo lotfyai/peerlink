@@ -1,17 +1,37 @@
 name: ci
 on:
-  # Every push on every branch, and every pull request (the secret scan must see all of them).
+  # Small on purpose. A push to main: the secret scan and the types (the tests of a version run one time, in release.yml).
+  # A pull request: the tests too. macOS and Windows: once a week, or by hand before a version that changes them.
   push:
+    branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
 jobs:
-  test:
+  types:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 }
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm -r --workspace-concurrency=1 run typecheck
+  test:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - run: corepack enable && pnpm install --frozen-lockfile
       - run: pnpm --filter @peerlink/protocol test
@@ -19,25 +39,28 @@ jobs:
       - run: pnpm --filter @peerlink/chat test
       - name: "helper tests (headless Linux: keys in an encrypted file)"
         run: pnpm --filter peerlink-cli test
-      - run: pnpm -r --workspace-concurrency=1 run typecheck
   macos:
     # macOS on ARM: the Keychain, launcher and hook code paths that Linux does not have.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - run: corepack enable && pnpm install --frozen-lockfile
       - run: pnpm --filter peerlink-cli test
   windows:
     # Windows: the guard's own start check (a path with spaces), its path rules, the
     # secret scanners and the parts of the helper that need no Unix socket, on Windows.
+    if: github.event_name != 'push'
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
@@ -45,13 +68,13 @@ jobs:
       - name: helper tests that need no Unix socket
         run: pnpm --filter peerlink-cli exec vitest run test/guard.test.ts test/safety.test.ts test/secret-files.test.ts test/names.test.ts test/invite-page.test.ts test/wording.test.ts test/hostile-relay.test.ts test/kdf.test.ts test/program.test.ts test/guard-windows.test.ts test/guard-flow.test.ts test/edge-cases.test.ts test/messages-unit.test.ts
   secrets:
-    # gitleaks over the whole history on every push and pull request. Reviewed fake test values
+    # gitleaks over the whole history on every push to main and every pull request. Reviewed fake test values
     # are split in the source or marked `gitleaks:allow`; anything new fails the job.
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
       - name: install gitleaks 8.30.1 (checksum pinned)
         run: |
