@@ -3,7 +3,7 @@ import { PREFIXED_COMMAND, PRIVATE_LINE, processInfo, withoutScreen } from "../.
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
-import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
+import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, sendProblem, type AppOptions, type Meta, type Out, type SentInfo } from "./app.ts";
 import { CHAT_CODE, dropOldLevels, readApproval, readContactList, taskCommands, tasksOn, type Source } from "../../../plugin/hooks/approval.mjs";
 import { taskView, viewKey, waitTask } from "./task-wait.ts";
 import { TaskBoard, type PeerTask } from "./tasks.ts";
@@ -36,9 +36,16 @@ import { CannotStart, runProgram } from "./program.ts";
 import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { codexState } from "./codex-state.ts";
 import { endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
+import { normalizeRelay } from "./identity.ts";
+import { RelayCallError } from "./relay-client.ts";
 import { mcpLine } from "./mcp-store.ts";
 
 import type { AgentWindow } from "./window.ts";
+
+/** Messages that wait for a connection: how many, how long, and from when another session may send those of a closed one. */
+const MAX_WAITING_OUT = 50;
+const KEPT_MS = 24 * 3600_000;
+const OTHERS_KEPT_MS = 10 * 60_000;
 
 /** The outgoing record's fields from a send: its group, and whether it is a task or a task's result. */
 function sentFields(info: SentInfo): Pick<OutgoingRecord, "group" | "task" | "result_for"> {
@@ -524,7 +531,7 @@ export class SessionApp extends PeerApp {
     // The result is another person's text. In Claude Code a subagent reads it (or the guard sees the main
     // thread read it); in other agents the session itself does: guard its turn.
     if (v.result && (await this.agentKind) !== "claude-code") this.taintTurn(v.to, null, { kind: "unknown" });
-    const words: Record<string, string> = { sent: "sent", delivered: "delivered", queued: "queued", waiting_open: "waiting for the session to open", started: "started the task", waiting_approval: "waiting for the user's OK", done: "finished; a result comes next if there is one", replied: "replied", refused: "refused", failed: "failed", expired: "expired", closed: "closed the session", lost: "lost the connection" };
+    const words: Record<string, string> = { waiting_connection: "waiting on this computer until you are connected", sent: "sent", delivered: "delivered", queued: "queued", waiting_open: "waiting for the session to open", started: "started the task", waiting_approval: "waiting for the user's OK", done: "finished; a result comes next if there is one", replied: "replied", refused: "refused", failed: "failed", expired: "expired", closed: "closed the session", lost: "lost the connection" };
     const place = v.state === "queued" && v.pos ? ` (${v.pos === 1 ? "next" : `${v.pos}${v.pos === 2 ? "nd" : v.pos === 3 ? "rd" : "th"} in line`}${v.eta_s ? `, about ${Math.max(1, Math.round(v.eta_s / 60))} min` : ""})` : "";
     const say = v.result
       ? `${v.to}'s result: ${v.result.preview}`
@@ -2496,6 +2503,75 @@ export class SessionApp extends PeerApp {
     const timeline: OutgoingRecord["timeline"] = unsure ? [{ state: "sent", at: env.ts, note }] : [{ state: "sent", at: env.ts }, { state: "refused", at: Date.now(), note }];
     const name = this.targetNames.get(env.id);
     this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: env.session, ...(name ? { session_name: name } : {}), from: this.session, sent_at: env.ts, ...sentFields(info), timeline });
+  }
+
+  // ---------------------------------------------------------------- no connection at this moment
+
+  /** This message waits on this computer, sealed, and goes out at the next connection. false: it cannot (then it was not sent). */
+  protected override async keepForLater(t: { code: string; name: string; relay: string }, env: Envelope, info: SentInfo): Promise<boolean> {
+    if (normalizeRelay(t.relay) !== this.identity.relay) return false;
+    let kept = false;
+    await updateState((s) => {
+      const list = (s.waiting_out ??= []);
+      if (list.length >= MAX_WAITING_OUT) return;
+      list.push({ env, code: t.code, from: this.session, at: Date.now() });
+      kept = true;
+    });
+    if (!kept) return false;
+    const name = this.targetNames.get(env.id);
+    this.record({ id: env.id, to: t.code, name: t.name, relay: t.relay, session: env.session, ...(name ? { session_name: name } : {}), from: this.session, sent_at: env.ts, ...sentFields(info), timeline: [{ state: "waiting_connection", at: env.ts }] });
+    this.sendAgain();
+    return true;
+  }
+
+  private againTimer: NodeJS.Timeout | undefined;
+  /** The server was busy while the connection stayed: not every session at the same moment. */
+  private sendAgain(): void {
+    clearTimeout(this.againTimer);
+    this.againTimer = setTimeout(() => void this.sendKept().catch((e) => this.log(`waiting messages: ${(e as Error).message}`)), 10_000 + Math.random() * 20_000);
+    this.againTimer.unref();
+  }
+
+  private sendingKept = false;
+  /**
+   * Connected (again): what waited goes out, in order. The same message two times is harmless (it has one id). A session that is
+   * closed now: another one sends its messages after some minutes.
+   */
+  override async sendKept(): Promise<void> {
+    if (this.sendingKept || this.conn?.state !== "online") return;
+    this.sendingKept = true;
+    try {
+      const now = Date.now();
+      const mine = ((await loadState()).waiting_out ?? []).filter((x) => x.from === this.session || now - x.at > OTHERS_KEPT_MS);
+      for (const x of mine) {
+        const c = (await loadContacts()).find((y) => isPerson(y, x.code));
+        let r: SendResult | null = null;
+        let why = !c || c.blocked ? "not sent: no contact of yours any more" : c.key_mismatch || c.key_confirm ? "not sent: the keys of this contact changed" : now - x.at > KEPT_MS ? "not sent: no connection for 24 hours" : null;
+        if (!why)
+          try {
+            r = await this.sendEnvelope(x.env, c!.relay);
+          } catch (e) {
+            const p = e instanceof RelayCallError ? sendProblem(e, c!) : null;
+            // Still no connection, or no answer: it waits for the next one.
+            if (!p || p.unsure || (e as RelayCallError).code === "offline" || (e as RelayCallError).code === "busy") return this.sendAgain();
+            why = p.note;
+          }
+        await this.outgoingWrites;
+        await updateState((s) => {
+          s.waiting_out = (s.waiting_out ?? []).filter((y) => y.env.id !== x.env.id);
+          if (!s.waiting_out.length) delete s.waiting_out;
+          const o = (s.outgoing ?? []).find((y) => y.id === x.env.id && y.to === x.code);
+          if (!o) return;
+          if (why) return void addToTimeline(o, "refused", Date.now(), why);
+          o.session = r!.session;
+          addToTimeline(o, "sent", Date.now(), r!.status === "request_sent" ? REQUEST_NOTE : undefined);
+          if (r!.status === "queued" && !r!.hidden) addToTimeline(o, "waiting_open", Date.now());
+        });
+        if (why && c) await this.noticeFor(x.from, `your message to ${c.name} from ${new Date(x.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} was ${why.startsWith("not sent") ? why : `not sent: ${why}`}`);
+      }
+    } finally {
+      this.sendingKept = false;
+    }
   }
 
   private record(o: OutgoingRecord): void {

@@ -28,6 +28,15 @@
 - **A webhook can bring a file**: a test report, a log or a picture, from GitHub Actions or any program that signs (`hmac-sha256`). The [guide](docs/GUIDE.md#webhooks) has a ready example for each. The session gets one line with the name, and your instruction decides what happens.
 - `peerlink save <file> as <path>` copies a file that you got into your project.
 
+**The server for many thousand people** (server)
+
+- Nothing that each message, login or turn of an agent does meets in one place any more. Before, one shared part of the server got 1 to 4 calls for each message and 2 for each turn, and everybody's sign-ups, invites, webhooks and chat apps depended on it. [docs/CAPACITY.md](docs/CAPACITY.md) has the numbers, and a load test comes with the code.
+- A session with more than 100 waiting messages connects without an error, and gets a long list in parts.
+- **A message typed without a connection waits on your computer** and goes out by itself when you are connected again, within 24 hours. Before, it was refused.
+- Up to about 10,000 active people can share one internet address (before: about 1,000).
+- A server that is too busy at a moment says so, and the message waits in the same way. After a lost connection, sessions come back at random moments, not all together.
+- The person who runs a server hears early about failed requests, a full file storage and a wave of sign-ups. Files of all people together can take 50 GB (before: 5 GB).
+
 ## 0.3.0-rc.13
 
 **A share belongs to one conversation**

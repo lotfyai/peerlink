@@ -20,11 +20,13 @@ import {
 import { Mailbox } from "./presence.ts";
 import { Directory, powExtraBits } from "./directory.ts";
 import { countRequest } from "./budget.ts";
+import { again, keys as addresses, nets as networks, stats } from "./shards.ts";
 import { RelayError, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readChallenge, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
 import { fileRequest, hookHeaders } from "./hooks.ts";
 
 /** Per-isolate request counters, sent to the Directory about once a minute. */
-let counts: Record<string, number> = { worker_requests: 0, rejected_early: 0, rate_limited: 0 };
+const noCounts = (): Record<string, number> => ({ worker_requests: 0, rejected_early: 0, rate_limited: 0, busy: 0 });
+let counts = noCounts();
 let lastFlush = Date.now();
 
 function countAndMaybeFlush(env: Env, ctx: ExecutionContext): void {
@@ -33,8 +35,8 @@ function countAndMaybeFlush(env: Env, ctx: ExecutionContext): void {
   if (Date.now() - lastFlush < 60_000 && counts.worker_requests! < 100) return;
   lastFlush = Date.now();
   const deltas = { ...counts, do_requests: 1 };
-  counts = { worker_requests: 0, rejected_early: 0, rate_limited: 0 };
-  ctx.waitUntil(env.DIRECTORY.getByName("global").addCounters(utcDay(), deltas).catch(() => {}));
+  counts = noCounts();
+  ctx.waitUntil(Promise.resolve(stats(env).addCounters(utcDay(), deltas)).catch(() => {}));
 }
 
 let limiterWarned = false;
@@ -121,22 +123,26 @@ export default {
       const cached = hookCache.get(hookHash);
       const knownHook = cached !== undefined && Date.now() - cached.t <= HOOK_CACHE_MS;
       const signed = req.headers.has(HDR_SIG) || p === "/ws";
+      const codeKey = normalizeCode((p === "/ws" ? url.searchParams.get("code") : req.headers.get(HDR_CODE)) ?? "");
+      // A pass tells a registered code from a made-up one. Thousands of registered people can share one address, so together
+      // they have a much higher limit than unknown requests (each code still has its own, RL_CODE).
+      const passed = req.headers.has(HDR_PASS) && (await goodPass(env, codeKey || null, req.headers.get(HDR_PASS)));
+      const people = passed && !knownHook && env.RL_KNOWN !== undefined;
       // Every route but "/" counts per network, signed ones too: a fake signature header must not skip it.
       // A webhook URL that exists has its own budget: one provider (GitHub) sends the events of many
       // people from the same few addresses, and one person's events must not stop the others.
       // (A whole IPv6 /56 and /48 have their own limits: one customer can have thousands of /64 networks.)
       if (
         p !== "/" &&
-        ((await limited(env.RL_IP, knownHook ? `hook:${hookHash}` : `ip:${net}`)) ||
-          (!knownHook && nets[1] !== undefined && env.RL_IP56 !== undefined && (await limited(env.RL_IP56, `ip:${nets[1]}`))) ||
-          (!knownHook && nets[2] !== undefined && env.RL_IP48 !== undefined && (await limited(env.RL_IP48, `ip:${nets[2]}`))))
+        ((people ? await limited(env.RL_KNOWN, `ip:${net}`) : await limited(env.RL_IP, knownHook ? `hook:${hookHash}` : `ip:${net}`)) ||
+          (!people && !knownHook && nets[1] !== undefined && env.RL_IP56 !== undefined && (await limited(env.RL_IP56, `ip:${nets[1]}`))) ||
+          (!people && !knownHook && nets[2] !== undefined && env.RL_IP48 !== undefined && (await limited(env.RL_IP48, `ip:${nets[2]}`))))
       ) {
         counts.rate_limited! += 1;
         return json({ ok: false, error: "rate_limited", message: "too many requests from this network" }, 429, { "retry-after": "60" });
       }
       // Per code AND network, on the normalized code: requests that only name a code (before any
       // signature check) cannot use up that code's budget for its owner on another network.
-      const codeKey = normalizeCode((p === "/ws" ? url.searchParams.get("code") : req.headers.get(HDR_CODE)) ?? "");
       if (signed && codeKey && (await limited(env.RL_CODE, `code:${codeKey}:${net}`))) {
         counts.rate_limited! += 1;
         return json({ ok: false, error: "rate_limited", message: "too many requests for this code" }, 429, { "retry-after": "60" });
@@ -145,7 +151,6 @@ export default {
       // The whole day of this network, before any mailbox opens. A pass tells a registered code from a made-up one.
       const limits = limitsFromEnv(env);
       const signUp = p.startsWith("/register");
-      const passed = req.headers.has(HDR_PASS) && (await goodPass(env, codeKey || null, req.headers.get(HDR_PASS)));
       if (p !== "/" && !knownHook) {
         const over = countRequest(env, ctx, ip, nets, passed || (signUp && limits.unknownRequestsPerDay === 0), limits);
         if (over) {
@@ -176,7 +181,7 @@ export default {
         // work. A new code: the base work, and more on a network with many sign-ups today.
         const known = await goodPass(env, code, req.headers.get(HDR_PASS));
         const net = await ipHash(env, ip);
-        const extra = known ? 0 : powExtraBits(await env.DIRECTORY.getByName("global").codesToday(net), limits);
+        const extra = known ? 0 : powExtraBits(await networks(env, net).codesToday(net).catch(() => 0), limits);
         const pow = known ? 0 : limits.powBits + extra;
         // More work needs more time: the challenge lives 60 s, doubled for each extra bit.
         const challenge = await makeChallenge(env, { code, sign_pk, box_pk, pow, exp: Date.now() + CHALLENGE_TTL_MS * 2 ** extra });
@@ -272,7 +277,7 @@ export default {
         let body = check || file ? new Uint8Array() : await readBodyLimited(req, limits.maxHookBodyBytes);
         let hit = knownHook ? cached : undefined;
         if (!hit) {
-          const code = await env.DIRECTORY.getByName("global").getHook(hookHash);
+          const code = await again(async () => addresses(env, hookHash).getHook(hookHash));
           if (!code) return json({ ok: false, error: "not_found", message: "no webhook has this URL (it was turned off, or the URL is not complete)" }, 404);
           hit = { code, t: Date.now() };
           if (hookCache.size > 5000) hookCache.clear();
@@ -301,6 +306,8 @@ export default {
 
       return json({ ok: false, error: "not_found", message: "no such route" }, 404);
     } catch (e) {
+      // (For the operator: an object had too much work. The next flush says it.)
+      if (parseRelayError(e).code === "busy") counts.busy! += 1;
       return errorResponse(e);
     }
   },

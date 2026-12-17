@@ -11,6 +11,12 @@ export interface Env {
   LIMITS?: string;
   /** "off" turns off the Durable Object usage counters for /stats. */
   STATS?: string;
+  /** The Durable Objects report 1 of this many things they count, with this weight. Default: 500 on the paid plan, 20 on the free one. */
+  STATS_EVERY?: string;
+  /** "on": each webhook, invite, MCP address and username is also written in the object "global", where a relay from before shards.ts finds it. */
+  DIRECTORY_MIRROR?: string;
+  /** Another word than before: every object of the Directory takes its rows from "global" again (after a way back, docs/CAPACITY.md). */
+  DIRECTORY_EPOCH?: string;
   /** The Cloudflare plan of this relay: "paid", or "free" (also when it is missing). For /stats and the alerts only. */
   PLAN?: string;
   RL_IP?: RateLimit;
@@ -18,6 +24,8 @@ export interface Env {
   RL_IP56?: RateLimit;
   RL_IP48?: RateLimit;
   RL_CODE?: RateLimit;
+  /** Per network, for requests with the pass of a registered code (optional: without it they count as all others). */
+  RL_KNOWN?: RateLimit;
   /** Worker secret (wrangler secret put IP_HASH_KEY): key of the daily IP hash used for new-code limits. */
   IP_HASH_KEY?: string;
   /** Cloudflare Email Sending (wrangler.jsonc, send_email). Absent: Resend, or no mail. */
@@ -66,6 +74,13 @@ export class RelayError extends Error {
   }
 }
 
+/** The words of Cloudflare when an object has too much work, moved or restarted. Nothing of it is a fault of the request. */
+const BUSY = /overloaded|Network connection lost|because its code was updated|storage operation exceeded timeout|storage caused object to be reset|Cannot resolve Durable Object|internal error; reference/i;
+export const isBusy = (e: unknown): boolean => {
+  const x = e as { overloaded?: boolean; retryable?: boolean } | null;
+  return !(e instanceof RelayError) && (x?.overloaded === true || x?.retryable === true || BUSY.test(e instanceof Error ? e.message : String(e)));
+};
+
 export function parseRelayError(e: unknown): { status: number; code: string; message: string } {
   const msg = e instanceof Error ? e.message : String(e);
   // RPC turns thrown errors into plain Errors that keep the message.
@@ -96,6 +111,7 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     length_required: 411,
     bad_range: 416,
     not_configured: 503,
+    busy: 503,
     // Usernames
     name_unavailable: 409,
     name_final: 409,
@@ -121,6 +137,7 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     mail_down: 502,
   };
   if (m && STATUS[m[1]!]) return { status: STATUS[m[1]!]!, code: m[1]!, message: m[2]! };
+  if (isBusy(e)) return { status: 503, code: "busy", message: "the peerlink server is busy at this moment. Try again in a few seconds" };
   return { status: 500, code: "internal", message: "internal error" };
 }
 
@@ -133,8 +150,8 @@ export function json(data: unknown, status = 200, headers: Record<string, string
 
 export function errorResponse(e: unknown): Response {
   const { status, code, message } = parseRelayError(e);
-  if (status === 500 || status === 503) console.error("relay error", e instanceof Error ? e.stack : e);
-  return json({ ok: false, error: code, message }, status);
+  if (status === 500 || (status === 503 && code !== "busy")) console.error("relay error", e instanceof Error ? e.stack : e);
+  return json({ ok: false, error: code, message }, status, code === "busy" ? { "retry-after": String(2 + Math.floor(Math.random() * 8)) } : {});
 }
 
 export async function sha256Hex(data: Uint8Array | string): Promise<string> {

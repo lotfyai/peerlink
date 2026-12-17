@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { fromB64, fromUtf8, openSealBox, type SystemPlain } from "@peerlink/protocol";
+import { keyShard } from "../src/shards.ts";
+import { sha256Hex } from "../src/util.ts";
 import type { Directory } from "../src/directory.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, register, signedPost, type Frame } from "./helpers.ts";
 
@@ -110,7 +112,7 @@ describe("invites", () => {
     const { a, b, ac, token } = await setup();
     const unsigned = await call("/invite/accept", { method: "POST", body: JSON.stringify({ token, relay: ORIGIN, payload: "p" }) });
     expect(unsigned.status).toBe(401);
-    await runInDurableObject(env.DIRECTORY.getByName("global"), async (_i: Directory, state) => {
+    await runInDurableObject(env.DIRECTORY.getByName(keyShard(await sha256Hex(token))), async (_i: Directory, state) => {
       state.storage.sql.exec("UPDATE invites SET expires = ?", Date.now() - 1000);
     });
     const expired = await signedPost(b, "/invite/accept", { token, relay: ORIGIN, payload: "p" });

@@ -2,6 +2,7 @@
 // sum now and then (about 50 times before a limit is reached), so a normal request costs nothing extra. One address goes to
 // one Cloudflare location with few isolates: a flood meets its limit there, a little late at worst.
 import type { Limits } from "@peerlink/protocol";
+import { nets as networks } from "./shards.ts";
 import { ipHash, netFactor, utcDay, type Env } from "./util.ts";
 
 interface Count {
@@ -48,8 +49,9 @@ export function countRequest(env: Env, ctx: ExecutionContext, ip: string, nets: 
   if (tell.length)
     ctx.waitUntil(
       (async () => {
-        const hashes = (await ipHash(env, ip)).split(",");
-        const sums = await env.DIRECTORY.getByName("global").addRequests(tell.map((t) => ({ k: `req-${t.kind}:${hashes[t.i]}`, n: t.n })));
+        const net = await ipHash(env, ip);
+        const hashes = net.split(",");
+        const sums = await networks(env, net).addRequests(tell.map((t) => ({ k: `req-${t.kind}:${hashes[t.i]}`, n: t.n })));
         tell.forEach((t, j) => (t.c.known = Math.max(t.c.known, sums[j] ?? 0)));
       })().catch(() => {}),
     );

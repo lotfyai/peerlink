@@ -9,7 +9,7 @@
 // One alarm per Mailbox; its time is computed from the data (pending pushes,
 // work in progress, waiting-for-permission). No pending work -> no alarm.
 import { CLOSE, isCode, isSessionName, type Envelope } from "@peerlink/protocol";
-import { MailboxBase, type Attachment } from "./mailbox.ts";
+import { MailboxBase, parts, type Attachment } from "./mailbox.ts";
 import { RelayError } from "./util.ts";
 
 const ACK_CHECK_MS = 10_000;
@@ -73,7 +73,7 @@ export class Mailbox extends MailboxBase {
   /** Envelopes pushed again on reconnect start a new 10 s delivery check. */
   protected override afterPush(seqs: number[], at: number): void {
     if (!seqs.length) return;
-    this.sql.exec(`UPDATE envelopes SET pushed_at = ? WHERE seq IN (${seqs.map(() => "?").join(",")})`, at, ...seqs);
+    for (const some of parts(seqs)) this.sql.exec(`UPDATE envelopes SET pushed_at = ? WHERE seq IN (${some.map(() => "?").join(",")})`, at, ...some);
   }
 
   /**
@@ -83,9 +83,9 @@ export class Mailbox extends MailboxBase {
    * backoff probes watch it, so a machine that stops is noticed.
    */
   protected override onAcked(att: Attachment, seqs: number[], _frame: Record<string, unknown>): void {
-    const rows = this.sql
-      .exec<{ id: string }>(`SELECT id FROM envelopes WHERE session = ? AND from_code IS NOT NULL AND seq IN (${seqs.map(() => "?").join(",")})`, att.session, ...seqs)
-      .toArray();
+    const rows = parts(seqs).flatMap((some) =>
+      this.sql.exec<{ id: string }>(`SELECT id FROM envelopes WHERE session = ? AND from_code IS NOT NULL AND seq IN (${some.map(() => "?").join(",")})`, att.session, ...some).toArray(),
+    );
     for (const { id } of rows) {
       this.sql.exec(
         "UPDATE receipts SET state = CASE WHEN state IN ('accepted','failed') THEN 'delivered' ELSE state END, delivered_at = COALESCE(delivered_at, ?), failed_at = NULL WHERE id = ?",
@@ -139,13 +139,14 @@ export class Mailbox extends MailboxBase {
   }
 
   /** The owner's helper says it at login and after each share or unshare: the whole list for one session, also an empty one. */
-  private setShares(args: Record<string, unknown>): { ok: true } {
+  private setShares(args: Record<string, unknown>, att: Attachment | null): { ok: true } {
     if (typeof args.session !== "string" || !isSessionName(args.session)) throw new RelayError(400, "bad_request", "session must be a session name");
     const codes = args.codes;
     if (!Array.isArray(codes) || codes.length > this.limits.maxContacts || !codes.every((c) => isCode(c))) throw new RelayError(400, "bad_request", `codes must be a list of at most ${this.limits.maxContacts} codes`);
     const list = JSON.stringify([...new Set(codes as string[])].sort());
     // The same list again (every login says it): nothing is written.
     if (this.sql.exec<{ codes: string }>("SELECT codes FROM shares WHERE session = ?", args.session).toArray()[0]?.codes === list) return { ok: true };
+    if (att) this.spend("ops", 1, this.limits.opsPerDay);
     this.sql.exec("INSERT INTO shares (session, codes, at) VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE SET codes = excluded.codes, at = excluded.at", args.session, list, Date.now());
     this.sql.exec("DELETE FROM shares WHERE session IN (SELECT session FROM shares ORDER BY at DESC LIMIT -1 OFFSET ?)", MAX_SHARE_LISTS);
     return { ok: true };
@@ -311,10 +312,13 @@ export class Mailbox extends MailboxBase {
     await Promise.all(
       [...groups].map(async ([ws, g]) => {
         const alive = await this.probe(ws, PROBE_TIMEOUT_MS);
-        this.sql.exec(`UPDATE envelopes SET pushed_at = NULL WHERE seq IN (${g.seqs.map(() => "?").join(",")})`, ...g.seqs);
+        for (const some of parts(g.seqs)) this.sql.exec(`UPDATE envelopes SET pushed_at = NULL WHERE seq IN (${some.map(() => "?").join(",")})`, ...some);
+        // (More of a long waiting list, also when this helper never confirms a part of it.)
+        const a = ws.deserializeAttachment() as Attachment | null;
+        if (alive && a?.state === "ok" && a.pushed !== undefined) this.pushPending(ws, a);
         if (alive) return;
         // Queued messages stay queued; their receipts say "failed" until the session comes back.
-        const ids = this.sql.exec<{ id: string }>(`SELECT id FROM envelopes WHERE seq IN (${g.seqs.map(() => "?").join(",")})`, ...g.seqs).toArray();
+        const ids = parts(g.seqs).flatMap((some) => this.sql.exec<{ id: string }>(`SELECT id FROM envelopes WHERE seq IN (${some.map(() => "?").join(",")})`, ...some).toArray());
         for (const { id } of ids) this.sql.exec("UPDATE receipts SET state = 'failed', failed_at = ? WHERE id = ? AND state = 'accepted'", now, id);
         await this.markLost(ws, g.att);
       }),
@@ -341,7 +345,7 @@ export class Mailbox extends MailboxBase {
 
   // ---------------------------------------------------------------- ops
 
-  protected override async moreOp(op: string, args: Record<string, unknown>, _att: Attachment | null): Promise<unknown> {
+  protected override async moreOp(op: string, args: Record<string, unknown>, att: Attachment | null): Promise<unknown> {
     const me = this.requireKeys();
     switch (op) {
       case "get_status": {
@@ -351,7 +355,7 @@ export class Mailbox extends MailboxBase {
         return this.env.MAILBOX.getByName(args.code).statusFor(me.code, session);
       }
       case "set_shares":
-        return this.setShares(args);
+        return this.setShares(args, att);
       case "set_status_sharing": {
         // "invisible" (= "off"): nobody sees status, sessions or last-seen times; sending and receiving still work.
         const mode = args.mode === "off" || args.mode === "invisible" ? "off" : args.mode === "contacts" ? "contacts" : null;

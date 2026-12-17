@@ -19,7 +19,7 @@ export interface TaskView {
 
 const FINAL = new Set(["replied", "refused", "failed", "expired"]);
 /** Their session ended, closed or is not open: nothing may come for hours. */
-const IDLE = new Set(["done", "closed", "lost", "waiting_open"]);
+const IDLE = new Set(["done", "closed", "lost", "waiting_open", "waiting_connection"]);
 const QUIET_MS = 30 * 60_000;
 const QUIET_IDLE_MS = 10 * 60_000;
 

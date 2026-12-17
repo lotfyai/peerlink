@@ -152,7 +152,7 @@ describe("relay-wide protection", () => {
     await register(a);
     const ac = await connect(a, "main");
     await ac.req("send", { env: peerEnvelope(a, a, "self", "nobody") });
-    const n = await runInDurableObject(env.MAILBOX.getByName(a.code), async (i: Mailbox) => (i as unknown as { stat: Record<string, number> }).stat.rows_written!);
+    const n = await runInDurableObject(env.MAILBOX.getByName(a.code), async (i: Mailbox) => (i as unknown as { written: number }).written);
     expect(n).toBeGreaterThan(0);
     ac.close();
   });
@@ -167,7 +167,7 @@ describe("/stats", () => {
     await register(other);
     expect((await call("/stats")).status).toBe(401);
     expect((await signedGet(other, "/stats")).status).toBe(403);
-    const dir = env.DIRECTORY.getByName("global");
+    const dir = env.DIRECTORY.getByName("stats");
     const day = utcDayForTest();
     await dir.addCounters(day, { worker_requests: 1000, do_requests: 500, ws_messages: 2000, rows_written: 300, probes_sent: 4, probes_failed: 1, alarms: 6 });
     const s = (await (await signedGet(op, "/stats")).json()) as { counters: Record<string, number>; plan: string; percent_of_plan: Record<string, number>; note: string };

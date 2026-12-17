@@ -118,7 +118,8 @@ export const DEFAULT_LIMITS: Limits = {
   maxFileBytes: 10_000_000,
   filesPerPersonDay: 50,
   waitingBytesPerSession: 500_000_000,
-  bucketBytes: 5_000_000_000,
+  // (R2 has no limit of its own. 50 GB that are always full cost less than 1 dollar a month.)
+  bucketBytes: 50_000_000_000,
   fileTtlMs: 24 * 3600 * 1000,
   filePartBytes: 5 * 1024 * 1024,
   newCodesPerIpDay: 100,
@@ -145,7 +146,8 @@ export const DEFAULT_LIMITS: Limits = {
   loginsPerDay: 3000,
   framesPerDay: 60_000,
   fileBytesPerNetworkDay: 1_000_000_000,
-  networkRequestsPerDay: 20_000,
+  // (Many thousand people of one mobile network or company can share one IPv4 address.)
+  networkRequestsPerDay: 200_000,
   unknownRequestsPerDay: 5000,
   usernameTriesPerCodeDay: 10,
   usernameTriesPerIpDay: 60,

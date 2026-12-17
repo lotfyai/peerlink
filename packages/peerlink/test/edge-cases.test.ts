@@ -478,6 +478,97 @@ describe("accepting a link", () => {
   });
 });
 
+describe("a message while there is no connection", () => {
+  const ready = async (name: string, sara: Identity) => {
+    const a = appFor((await project(name)).id);
+    await updateState((s) => void (s.reachable = [{ code: sara.code, endpoint: "etheirs00000000000a", name: "web", at: 1 }]));
+    return a;
+  };
+  const sentIds = () => ops.filter(([op]) => op === "send").map(([, x]) => (x.env as { id: string }).id);
+
+  it("waits on this computer, says so, and goes out in order when the connection is back; nothing readable is saved", async () => {
+    const sara = await contact("Sara");
+    const a = await ready("one", sara);
+    online = false;
+    expect(await say(a, "message sara: the first words")).toBe(
+      "peerlink is not connected now, so your message to Sara waits on this computer. It goes out by itself when the connection is back (within 24 hours, while a session with peerlink is open). Do not send it again.",
+    );
+    expect(await say(a, "message sara: the second words")).toContain("waits on this computer");
+    await a.sendsSaved();
+    expect(await say(a, "status")).toContain("Waits on this computer until you are connected.");
+    const kept = (await loadState()).waiting_out!;
+    expect(kept).toHaveLength(2);
+    expect(await fs.readFile(path.join(home, "state.json"), "utf8")).not.toContain("words");
+    // Still no connection: nothing is lost.
+    await a.sendKept();
+    expect((await loadState()).waiting_out).toHaveLength(2);
+    online = true;
+    await a.sendKept();
+    expect(sentIds()).toEqual(kept.map((x) => x.env.id));
+    expect((await loadState()).waiting_out).toBeUndefined();
+    expect((await loadState()).outgoing!.map((o) => o.timeline!.map((t) => t.state))).toEqual([["waiting_connection", "sent"], ["waiting_connection", "sent"]]);
+    await a.sendKept();
+    expect(sentIds()).toHaveLength(2);
+  });
+
+  it("a busy server: the same, and the session tries again by itself", async () => {
+    const sara = await contact("Sara");
+    const a = await ready("one", sara);
+    answers.send = async () => {
+      throw new RelayCallError(0, "busy", "the peerlink server is busy at this moment");
+    };
+    expect(await say(a, "message sara: hi")).toContain("waits on this computer");
+    expect(a.againTimer).toBeDefined();
+    delete answers.send;
+    await a.sendKept();
+    expect((await loadState()).waiting_out).toBeUndefined();
+  }, 20_000);
+
+  it("the server says no later, the person is blocked, or a day is over: it is not sent, and the person hears why", async () => {
+    const sara = await contact("Sara");
+    const a = await ready("one", sara);
+    const told: string[] = [];
+    a.noticeFor = async (_s: string, t: string) => void told.push(t);
+    const wait = async (text: string) => {
+      online = false;
+      await say(a, `message sara: ${text}`);
+      await a.sendsSaved();
+      online = true;
+    };
+    await wait("one");
+    answers.send = async () => {
+      throw new RelayCallError(0, "unknown_code", "this code is not registered");
+    };
+    await a.sendKept();
+    delete answers.send;
+    await wait("two");
+    await updateState((s) => void (s.waiting_out![0]!.at -= 25 * 3600_000));
+    await a.sendKept();
+    expect(told).toEqual([expect.stringMatching(/^your message to Sara from \d\d:\d\d was not sent: Sara is not on the peerlink server any more$/), expect.stringMatching(/was not sent: no connection for 24 hours$/)]);
+    await wait("three");
+    const before = sentIds().length;
+    await updateContacts((l) => void (l[0]!.blocked = true));
+    await a.sendKept();
+    expect(sentIds()).toHaveLength(before);
+    expect((await loadState()).waiting_out).toBeUndefined();
+    expect((await loadState()).outgoing!.map((o) => o.timeline!.at(-1)!.state)).toEqual(["refused", "refused", "refused"]);
+  });
+
+  it("the session closed before the connection came back: another session of this person sends it after some minutes", async () => {
+    const sara = await contact("Sara");
+    const a = await ready("one", sara);
+    online = false;
+    await say(a, "message sara: hi");
+    online = true;
+    const b = appFor((await project("two")).id);
+    await b.sendKept();
+    expect(sentIds()).toHaveLength(0);
+    await updateState((s) => void (s.waiting_out![0]!.at -= 11 * 60_000));
+    await b.sendKept();
+    expect(sentIds()).toHaveLength(1);
+  });
+});
+
 describe("sharing", () => {
   it("offline: share and unshare apply here at once; the contact hears what is true when the connection is back", async () => {
     const sara = await contact("Sara");

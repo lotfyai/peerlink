@@ -1,13 +1,14 @@
-// Directory: one global Durable Object with small indexes.
+// Directory: the small indexes of the whole relay, spread over many objects of this class (shards.ts says which row is where).
 //   hook secret hash  -> owner code
 //   invite token hash -> owner code, expiry
-//   new codes per IP hash per day (registration abuse)
+//   new codes and requests per IP hash per day (registration abuse)
 //   usernames         -> owner code (here, because a name is unique on the whole relay)
 //   keyed hashes of mail addresses -> owner code (email.ts; never an address)
 //   approximate daily usage counters for GET /stats (one row per day)
 // Secrets, tokens and IP addresses are stored only as SHA-256 hashes.
 import { DurableObject } from "cloudflare:workers";
 import { FREE_PLAN, PAID_PLAN, SKELETON_RULE, normalizeCode, usernameSkeleton } from "@peerlink/protocol";
+import { GLOBAL, codeShard, global, keyShard, nameShard, names } from "./shards.ts";
 import type { Env } from "./util.ts";
 import { limitsFromEnv, netFactor, utcDay } from "./util.ts";
 import { reservedUsername } from "./usernames.ts";
@@ -30,8 +31,6 @@ export interface Stats {
   plan: Plan;
   /** Of one day: the Free plan's hard limits, or a day's share of what the Paid plan includes. */
   percent_of_plan: { worker_requests: number; durable_object_requests: number; rows_written: number };
-  hooks: number;
-  invites: number;
   note: string;
 }
 
@@ -45,6 +44,14 @@ export const usageText = (plan: Plan, percent: number, metric: string): string =
   plan === "paid"
     ? `The relay used ${percent}% of one day's share of what the Workers Paid plan includes for ${metric}. Nothing stops; Cloudflare charges for what is above the month's amount.`
     : `The relay used ${percent}% of today's Workers Free plan limit for ${metric}. Above 100%, requests fail until 00:00 UTC.`;
+/** What else the operator hears about early. The client has its own words for each (app.ts, usage_alert). */
+export const WATCH = {
+  /** Requests that failed because one object had too much work, moved or restarted. Some a day are normal. */
+  busy: { levels: [100, 1000], text: (n: number) => `${n} requests to the relay failed today because an object was too busy. See "Capacity" in docs/CAPACITY.md.` },
+  sign_ups: { levels: [1000, 10_000], text: (n: number) => `About ${n} new people signed up at the relay today.` },
+  /** Percent of bucketBytes (limits.ts): at 100% nobody can send a file. */
+  file_space: { levels: [70, 90], text: (n: number) => `The file storage of the relay is ${n}% full (LIMITS bucketBytes). At 100% nobody can send a file until others are downloaded or expire.` },
+} as const;
 const DAY_MS = 24 * 3600 * 1000;
 
 /** "unavailable" never says why: taken, retired, reserved and look-alike give the same answer. */
@@ -54,8 +61,9 @@ export type ClaimResult = { ok: true } | { ok: false; why: "unavailable" | "fina
  * A person chooses one name, one time, and it never changes (owner's decision, 2026-12-17). "retired": its person left peerlink.
  * Nobody else gets it, and silence changes nothing. (The columns "changed" and "seen" are from before and stay 0.)
  */
-type NameRow = { name: string; code: string; state: "active" | "retired"; since: number };
+type NameRow = { name: string; code: string; state: "active" | "retired" | "pending"; since: number };
 const NAME_COLUMNS = "name, code, state, since";
+const ADD_NAME = "INSERT OR IGNORE INTO usernames (name, skel, rule, code, state, since) VALUES (?, ?, ?, ?, ?, ?)";
 
 /** An address after a change, and after "remove it, I forgot the address": kept for this time. */
 const EMAIL_KEEP_MS = 7 * DAY_MS;
@@ -67,12 +75,29 @@ export type MailHalf = "new" | "login";
 /** "active": checked. "old": replaced, can come back until `until`. "left": the person left peerlink. `until` of an active one: it is removed then. */
 type EmailRow = { exact: string; base: string; person: string; state: "active" | "old" | "left"; at: number; until: number };
 
+/** Rows that one object asks from "global" at its first use (the relay before shards.ts had everything there). */
+export interface Moved {
+  hooks: Array<{ hash: string; code: string }>;
+  mcp: Array<{ hash: string; code: string }>;
+  invites: Array<{ hash: string; code: string; expires: number }>;
+  names: NameRow[];
+  left: Array<{ code: string; keys: string }>;
+  /** Until this time a mailbox with the older code can still write in "global": one hour after the first object asked. */
+  until: number;
+}
+const LATE_MS = 3600_000;
+/** In that hour, one object asks at most this often for what came late. */
+const LATE_EVERY_MS = 3000;
+
 export class Directory extends DurableObject<Env> {
   private sql: SqlStorage;
+  /** The name of this object (shards.ts). */
+  private readonly shard: string;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.shard = ctx.id.name ?? "";
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS hooks (hash TEXT PRIMARY KEY, code TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS invites (hash TEXT PRIMARY KEY, code TEXT NOT NULL, expires INTEGER NOT NULL);
@@ -93,53 +118,175 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS mails_to (base TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS mails_to_base ON mails_to (base);
       CREATE TABLE IF NOT EXISTS email_key (id INTEGER PRIMARY KEY, check_hash TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS own_names (code TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (code, name));
+      CREATE INDEX IF NOT EXISTS ip_codes_day ON ip_codes (day);
+      CREATE INDEX IF NOT EXISTS invites_expires ON invites (expires);
+      CREATE TABLE IF NOT EXISTS moved (epoch TEXT PRIMARY KEY, until INTEGER NOT NULL);
     `);
   }
 
-  putHook(hash: string, code: string): void {
-    this.sql.exec("INSERT OR REPLACE INTO hooks (hash, code) VALUES (?, ?)", hash, code);
+  // ---------------------------------------------------------------- from one object to many, and the way back
+
+  /** 0: this object did not take its rows yet. */
+  private until = 0;
+  private askedLate = 0;
+  private moving: Promise<void> | null = null;
+
+  /**
+   * Before the first answer, this object takes its rows from "global" (one time, for ever). Without them it answers nothing:
+   * a name that somebody has must never look free. When "global" does not answer, the request fails and the next one tries again.
+   */
+  private async ready(): Promise<void> {
+    if (this.until) return;
+    this.until = this.untilSaved();
+    if (this.until) return;
+    this.moving ??= global(this.env)
+      .exportFor(this.shard)
+      .then((r) => {
+        this.add(r);
+        this.sql.exec("INSERT OR REPLACE INTO moved (epoch, until) VALUES (?, ?)", this.epoch, r.until);
+        this.until = r.until;
+      })
+      .finally(() => (this.moving = null));
+    await this.moving;
   }
 
-  getHook(hash: string): string | null {
-    const r = this.sql.exec<{ code: string }>("SELECT code FROM hooks WHERE hash = ?", hash).toArray()[0];
-    return r?.code ?? null;
+  private add(r: Moved): void {
+    this.ctx.storage.transactionSync(() => {
+      for (const h of r.hooks) this.sql.exec("INSERT OR IGNORE INTO hooks (hash, code) VALUES (?, ?)", h.hash, h.code);
+      for (const h of r.mcp) this.sql.exec("INSERT OR IGNORE INTO mcp (hash, code) VALUES (?, ?)", h.hash, h.code);
+      for (const h of r.invites) this.sql.exec("INSERT OR IGNORE INTO invites (hash, code, expires) VALUES (?, ?, ?)", h.hash, h.code, h.expires);
+      for (const n of r.names)
+        if (this.shard.startsWith("c-")) this.sql.exec("INSERT OR IGNORE INTO own_names (code, name, state, since) VALUES (?, ?, ?, ?)", n.code, n.name, n.state, n.since);
+        else this.sql.exec(ADD_NAME, n.name, usernameSkeleton(n.name), SKELETON_RULE, n.code, n.state, n.since);
+      for (const l of r.left) this.sql.exec("INSERT OR IGNORE INTO left_codes (code, keys) VALUES (?, ?)", l.code, l.keys);
+    });
   }
 
-  deleteHook(hash: string): void {
-    this.sql.exec("DELETE FROM hooks WHERE hash = ?", hash);
+  /** After a way back, the older relay wrote new rows in "global": another DIRECTORY_EPOCH makes every object take its rows again. */
+  private get epoch(): string {
+    return this.env.DIRECTORY_EPOCH || "1";
+  }
+  private untilSaved(): number {
+    return this.sql.exec<{ until: number }>("SELECT until FROM moved WHERE epoch = ?", this.epoch).toArray()[0]?.until ?? 0;
+  }
+
+  private early(): boolean {
+    return Date.now() <= this.until;
+  }
+
+  /** Not found here: in the first hour it can still be in "global" alone. */
+  private async late(): Promise<boolean> {
+    if (!this.early() || Date.now() - this.askedLate < LATE_EVERY_MS) return false;
+    this.askedLate = Date.now();
+    this.add(await global(this.env).exportFor(this.shard));
+    return true;
+  }
+
+  /** In "global": the rows of one object. */
+  async exportFor(shard: string): Promise<Moved> {
+    const out: Moved = { hooks: [], mcp: [], invites: [], names: [], left: [], until: 1 };
+    const part = shard.slice(2);
+    if (this.shard !== GLOBAL || !part) return out;
+    out.until = this.untilSaved();
+    if (!out.until) {
+      // (A new relay has nothing to move, and no older mailbox.)
+      const any = ["usernames", "hooks", "invites", "mcp", "left_codes"].some((t) => this.sql.exec(`SELECT 1 FROM ${t} LIMIT 1`).toArray().length);
+      out.until = any ? Date.now() + LATE_MS : 1;
+      this.sql.exec("INSERT INTO moved (epoch, until) VALUES (?, ?)", this.epoch, out.until);
+    }
+    if (shard.startsWith("k-")) {
+      const end = `${part}~`;
+      out.hooks = this.sql.exec<{ hash: string; code: string }>("SELECT hash, code FROM hooks WHERE hash >= ? AND hash < ?", part, end).toArray();
+      out.mcp = this.sql.exec<{ hash: string; code: string }>("SELECT hash, code FROM mcp WHERE hash >= ? AND hash < ?", part, end).toArray();
+      out.invites = this.sql.exec<{ hash: string; code: string; expires: number }>("SELECT hash, code, expires FROM invites WHERE hash >= ? AND hash < ? AND expires > ?", part, end, Date.now()).toArray();
+    } else if (shard.startsWith("n-")) {
+      for (const n of this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM usernames`).toArray()) if ((await nameShard(n.name)) === shard) out.names.push(n);
+    } else if (shard.startsWith("c-")) {
+      out.names = this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM usernames`).toArray().filter((n) => codeShard(n.code) === shard);
+      out.left = this.sql.exec<{ code: string; keys: string }>("SELECT code, keys FROM left_codes").toArray().filter((l) => codeShard(l.code) === shard);
+    }
+    return out;
+  }
+
+  /**
+   * The same change in "global" too: for the way back to an older relay (DIRECTORY_MIRROR), and in the first hour, so that
+   * late() never brings back what was deleted. Afterwards it never delays or stops a request.
+   */
+  private async write(q: string, ...a: Array<string | number>): Promise<void> {
+    this.sql.exec(q, ...a);
+    await this.copy(q, ...a);
+  }
+
+  private async copy(q: string, ...a: Array<string | number>): Promise<void> {
+    if (this.env.DIRECTORY_MIRROR !== "on" && !this.early()) return;
+    const copy = Promise.resolve(global(this.env).mirrored(q, a)).catch(() => console.warn('the copy in the object "global" was not written'));
+    if (this.early()) await copy;
+    else this.ctx.waitUntil(copy);
+  }
+
+  /** In "global", from another object of this class only (a Durable Object has no public door). */
+  mirrored(q: string, a: Array<string | number>): void {
+    if (this.shard === GLOBAL) this.sql.exec(q, ...a);
+  }
+
+  // ---------------------------------------------------------------- addresses, by hash (k-..)
+
+  async putHook(hash: string, code: string): Promise<void> {
+    await this.ready();
+    await this.write("INSERT OR REPLACE INTO hooks (hash, code) VALUES (?, ?)", hash, code);
+  }
+
+  async getHook(hash: string): Promise<string | null> {
+    return this.owner("hooks", hash);
+  }
+
+  async deleteHook(hash: string): Promise<void> {
+    await this.ready();
+    await this.write("DELETE FROM hooks WHERE hash = ?", hash);
+  }
+
+  private async owner(table: "hooks" | "mcp", hash: string): Promise<string | null> {
+    await this.ready();
+    const find = () => this.sql.exec<{ code: string }>(`SELECT code FROM ${table} WHERE hash = ?`, hash).toArray()[0]?.code ?? null;
+    return find() ?? ((await this.late()) ? find() : null);
   }
 
   // Addresses of session MCPs ("peerlink mcp start"), by hash.
-  putMcp(hash: string, code: string): void {
-    this.sql.exec("INSERT OR REPLACE INTO mcp (hash, code) VALUES (?, ?)", hash, code);
+  async putMcp(hash: string, code: string): Promise<void> {
+    await this.ready();
+    await this.write("INSERT OR REPLACE INTO mcp (hash, code) VALUES (?, ?)", hash, code);
   }
 
-  getMcp(hash: string): string | null {
-    return this.sql.exec<{ code: string }>("SELECT code FROM mcp WHERE hash = ?", hash).toArray()[0]?.code ?? null;
+  async getMcp(hash: string): Promise<string | null> {
+    return this.owner("mcp", hash);
   }
 
-  deleteMcp(hash: string): void {
-    this.sql.exec("DELETE FROM mcp WHERE hash = ?", hash);
+  async deleteMcp(hash: string): Promise<void> {
+    await this.ready();
+    await this.write("DELETE FROM mcp WHERE hash = ?", hash);
   }
 
-  putInvite(hash: string, code: string, expires: number): void {
-    this.sql.exec("INSERT OR REPLACE INTO invites (hash, code, expires) VALUES (?, ?, ?)", hash, code, expires);
+  /** false: this token is in use. One step, so two links can never get one token. */
+  async putInvite(hash: string, code: string, expires: number): Promise<boolean> {
+    if (await this.getInvite(hash)) return false;
+    if (this.sql.exec("SELECT 1 FROM invites WHERE hash = ? AND expires >= ?", hash, Date.now()).toArray().length) return false;
+    await this.write("INSERT OR REPLACE INTO invites (hash, code, expires) VALUES (?, ?, ?)", hash, code, expires);
     // Lazy cleanup of expired invites. Writes only when rows exist.
-    this.sql.exec("DELETE FROM invites WHERE expires < ?", Date.now() - 24 * 3600 * 1000);
+    await this.write("DELETE FROM invites WHERE expires < ?", Date.now() - 24 * 3600 * 1000);
+    return true;
   }
 
-  getInvite(hash: string): { code: string; expires: number } | null {
-    const r = this.sql.exec<{ code: string; expires: number }>("SELECT code, expires FROM invites WHERE hash = ?", hash).toArray()[0];
-    if (!r || r.expires < Date.now()) return null;
-    return r;
+  async getInvite(hash: string): Promise<{ code: string; expires: number } | null> {
+    await this.ready();
+    const find = () => this.sql.exec<{ code: string; expires: number }>("SELECT code, expires FROM invites WHERE hash = ?", hash).toArray()[0];
+    const r = find() ?? ((await this.late()) ? find() : undefined);
+    return !r || r.expires < Date.now() ? null : r;
   }
 
-  deleteInvitesOf(code: string): void {
-    this.sql.exec("DELETE FROM invites WHERE code = ?", code);
-  }
-
-  deleteInvite(hash: string): void {
-    this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
+  async deleteInvite(hash: string): Promise<void> {
+    await this.ready();
+    await this.write("DELETE FROM invites WHERE hash = ?", hash);
   }
 
   private countOf(k: string): number {
@@ -200,6 +347,7 @@ export class Directory extends DurableObject<Env> {
     // Encrypted bytes are a little more than the files: 1% margin.
     if (used + n > limitsFromEnv(this.env).bucketBytes * 1.01) return false;
     this.sql.exec("INSERT INTO ip_codes (k, n, day) VALUES ('bucket:bytes', ?, '9999-12-31') ON CONFLICT(k) DO UPDATE SET n = n + ?", n, n);
+    this.ctx.waitUntil(this.watch("file_space", (100 * (used + n)) / limitsFromEnv(this.env).bucketBytes));
     return true;
   }
 
@@ -215,25 +363,13 @@ export class Directory extends DurableObject<Env> {
    * Count a NEW code for these networks today. "limit": too many today. "work": the work was for a moment with fewer
    * sign-ups (many challenges asked at once): a new challenge names the work of now.
    */
-  allowNewCode(nets: string, work: number, code: string, keys: string): "ok" | "limit" | "work" | "other_keys" {
+  allowNewCode(nets: string, work: number): "ok" | "limit" | "work" {
     const l = limitsFromEnv(this.env);
-    const left = this.sql.exec<{ keys: string }>("SELECT keys FROM left_codes WHERE code = ?", code).toArray()[0];
-    if (left && left.keys !== keys) return "other_keys";
     if (!this.countNets("", nets, l.newCodesPerIpDay, false)) return "limit";
     if (work < l.powBits + powExtraBits(Math.max(0, this.codesToday(nets) - POW_SLACK_CODES), l)) return "work";
     this.countNets("", nets, l.newCodesPerIpDay);
     return "ok";
   }
-
-  /**
-   * A person left. A code has 40 bits, so other keys with the same code can be found with much work: the hash of the last
-   * keys stays, and only these keys can sign up for this code again. So nobody gets the code or its username.
-   */
-  codeLeft(code: string, keys: string): void {
-    this.sql.exec("INSERT INTO left_codes (code, keys) VALUES (?, ?) ON CONFLICT(code) DO UPDATE SET keys = excluded.keys", code, keys);
-  }
-
-  // ---------------------------------------------------------------- usernames
 
   /** Count one more for each network of ipHash (/64, /56, /48: the limit, 2 and 4 times); false (and not counted) when one is full. */
   private countNets(prefix: string, nets: string, max: number, add = true): boolean {
@@ -254,40 +390,96 @@ export class Directory extends DurableObject<Env> {
     return true;
   }
 
-  private namesOf(code: string): NameRow[] {
-    return this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM usernames WHERE code = ?`, code).toArray();
+  /** A network tries a name: false at a limit. The place for a new name is taken at once, and given back when the name is not free. */
+  nameTry(nets: string): boolean {
+    const l = limitsFromEnv(this.env);
+    return this.countNets("name-ip:", nets, l.usernameTriesPerIpDay) && this.countNets("name-new:", nets, l.newUsernamesPerIpDay);
+  }
+  nameNotTaken(nets: string): void {
+    for (const h of nets.split(",")) this.sql.exec("UPDATE ip_codes SET n = MAX(0, n - 1) WHERE k = ?", `${utcDay()}:name-new:${h}`);
+  }
+
+  // ---------------------------------------------------------------- what one code owns (c-..)
+  //
+  // A username needs two things that no single object can promise: the name is nobody else's (n-.., by its look-alike form),
+  // and this code has no other name (c-.., by the code). The order is always: note it here as "pending", take the name there,
+  // then "active" here. A stop in the middle leaves "pending"; the next question about this code asks n-.. whose name it is.
+  // The requests of one code come one after the other (its mailbox sees to that).
+
+  /** Do these keys fit a code that its person gave up? (Other keys with the same 40 bits can be found with much work.) */
+  async keysFit(code: string, keys: string): Promise<boolean> {
+    await this.ready();
+    const find = () => this.sql.exec<{ keys: string }>("SELECT keys FROM left_codes WHERE code = ?", code).toArray()[0]?.keys;
+    const left = find() ?? ((await this.late()) ? find() : undefined);
+    return left === undefined || left === keys;
+  }
+
+  /**
+   * A person left. A code has 40 bits, so other keys with the same code can be found with much work: the hash of the last
+   * keys stays, and only these keys can sign up for this code again. So nobody gets the code or its username.
+   */
+  async codeLeft(code: string, keys: string): Promise<void> {
+    await this.namesOf(code);
+    await this.write("INSERT INTO left_codes (code, keys) VALUES (?, ?) ON CONFLICT(code) DO UPDATE SET keys = excluded.keys", code, keys);
+    this.sql.exec("UPDATE own_names SET state = 'retired' WHERE code = ? AND state = 'active'", code);
+    await this.copy("UPDATE usernames SET state = 'retired' WHERE code = ? AND state = 'active'", code);
+  }
+
+  private async namesOf(code: string): Promise<NameRow[]> {
+    await this.ready();
+    const find = () => this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM own_names WHERE code = ?`, code).toArray();
+    let own = find();
+    if (!own.length && (await this.late())) own = find();
+    for (const r of own) if (r.state === "pending") await this.claimDone(code, r.name, (await (await names(this.env, r.name)).nameOwner(r.name)) === code);
+    return own.some((r) => r.state === "pending") ? find() : own;
   }
 
   /** The name of this code, or null. */
-  getUsername(code: string): string | null {
-    return this.namesOf(code).find((x) => x.state === "active")?.name ?? null;
+  async getUsername(code: string): Promise<string | null> {
+    return (await this.namesOf(code)).find((x) => x.state === "active")?.name ?? null;
   }
 
-  /** Claim the one username of this code, in one step with no wait in it: two people can never both get a name. */
-  claimUsername(code: string, name: string, ipHash: string): ClaimResult {
-    const l = limitsFromEnv(this.env);
-    const own = this.namesOf(code);
+  /** The first step. "take": nothing speaks against it here. "have": it is this code's name (again). "final": this code has another one. */
+  async claimStart(code: string, name: string): Promise<{ r: "take" | "have" } | { r: "final"; own: string }> {
+    const own = await this.namesOf(code);
     const active = own.find((r) => r.state === "active");
-    if (active?.name === name) return { ok: true };
+    if (active?.name === name) return { r: "have" };
     // One name, one time. A person who left and comes back with the same keys gets an own name back, and no other one.
     const back = active ? undefined : own.find((r) => r.name === name);
-    if (own.length && !back) return { ok: false, why: "final", own: (active ?? own[0]!).name };
+    if (own.length && !back) return { r: "final", own: (active ?? own[0]!).name };
     if (back) {
-      this.sql.exec("UPDATE usernames SET state = 'active' WHERE name = ?", name);
-      return { ok: true };
+      this.sql.exec("UPDATE own_names SET state = 'active' WHERE code = ? AND name = ?", code, name);
+      await this.copy("UPDATE usernames SET state = 'active' WHERE name = ?", name);
+      return { r: "have" };
     }
-    if (!this.countToday(`name-code:${code}`, l.usernameTriesPerCodeDay)) return { ok: false, why: "code_limit" };
-    if (!this.countNets("name-ip:", ipHash, l.usernameTriesPerIpDay)) return { ok: false, why: "network_limit" };
-    const skel = usernameSkeleton(name);
-    if (reservedUsername(name) || this.sql.exec("SELECT 1 FROM usernames WHERE skel = ?", skel).toArray().length) return { ok: false, why: "unavailable" };
-    if (!this.countNets("name-new:", ipHash, l.newUsernamesPerIpDay)) return { ok: false, why: "network_limit" };
-    this.sql.exec("INSERT INTO usernames (name, skel, rule, code, state, since) VALUES (?, ?, ?, ?, 'active', ?)", name, skel, SKELETON_RULE, code, Date.now());
-    return { ok: true };
+    this.sql.exec("INSERT OR REPLACE INTO own_names (code, name, state, since) VALUES (?, ?, 'pending', ?)", code, name, Date.now());
+    return { r: "take" };
   }
 
-  /** The owner leaves peerlink: the name is retired for ever. */
-  releaseUsername(code: string): void {
-    this.sql.exec("UPDATE usernames SET state = 'retired' WHERE code = ? AND state = 'active'", code);
+  /** The last step: the name is ours now, or it was not free. */
+  async claimDone(code: string, name: string, ours: boolean): Promise<void> {
+    if (!ours) return void this.sql.exec("DELETE FROM own_names WHERE code = ? AND name = ? AND state = 'pending'", code, name);
+    if (!this.sql.exec("UPDATE own_names SET state = 'active' WHERE code = ? AND name = ? AND state = 'pending'", code, name).rowsWritten) return;
+    await this.copy(ADD_NAME, name, usernameSkeleton(name), SKELETON_RULE, code, "active", Date.now());
+  }
+
+  // ---------------------------------------------------------------- usernames, one list by look-alike form (n-..)
+
+  /** Take a name for a code, in one step with no wait in it: two people can never both get it. The same code again: it has it. */
+  async takeName(name: string, code: string): Promise<boolean> {
+    if (reservedUsername(name)) return false;
+    await this.nameOwner(name); // (the rows from before are here now)
+    this.sql.exec(ADD_NAME, name, usernameSkeleton(name), SKELETON_RULE, code, "active", Date.now());
+    const r = this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM usernames WHERE skel = ?`, usernameSkeleton(name)).one();
+    return r.code === code && r.name === name;
+  }
+
+  /** The code that has exactly this name, or null. */
+  async nameOwner(name: string): Promise<string | null> {
+    await this.ready();
+    const find = () => this.sql.exec<NameRow>(`SELECT ${NAME_COLUMNS} FROM usernames WHERE skel = ?`, usernameSkeleton(name)).toArray()[0];
+    const r = find() ?? ((await this.late()) ? find() : undefined);
+    return r?.name === name ? r.code : null;
   }
 
   // ---------------------------------------------------------------- email (hashes only, see email.ts)
@@ -417,13 +609,20 @@ export class Directory extends DurableObject<Env> {
     if (!this.countToday(`mail-alert:${half}:${level}`, 1)) return;
     const what = half === "new" ? "mails to new addresses" : "mails for logins";
     const text = `The relay used ${level}% of today's ${what} (LIMITS mailsPerDay). ${level < 100 ? "At 100%, peerlink sends no more of them until 00:00 UTC." : "peerlink sends no more of them until 00:00 UTC."}`;
+    await this.tellOperator(text, { percent: level, metric: half === "new" ? "mails_new" : "mails_login", level });
+  }
+
+  private async tellOperator(text: string, data: Record<string, string | number>): Promise<void> {
     const operator = normalizeCode(this.env.OPERATOR_CODE ?? "");
-    const told =
-      operator !== null &&
-      (await this.env.MAILBOX.getByName(operator)
-        .operatorNotice("usage_alert", text, { percent: level, metric: half === "new" ? "mails_new" : "mails_login", level })
-        .catch(() => false));
+    const told = operator !== null && (await this.env.MAILBOX.getByName(operator).operatorNotice("usage_alert", text, data).catch(() => false));
+    // Nobody to tell: the log is the only place left.
     if (!told) console.warn(`${text} No operator got this alert: set OPERATOR_CODE to the peerlink code of someone who is signed up on this relay.`);
+  }
+
+  /** An early sign of a limit, one time a day for each level. */
+  private async watch(metric: keyof typeof WATCH, n: number): Promise<void> {
+    const level = WATCH[metric].levels.filter((l) => n >= l).pop();
+    if (level !== undefined && this.countToday(`alert:${metric}:${level}`, 1)) await this.tellOperator(WATCH[metric].text(Math.floor(n)), { percent: Math.floor(n), metric, level });
   }
 
   /** Add batched counter deltas (one row per day, so one row written per flush). */
@@ -442,30 +641,21 @@ export class Directory extends DurableObject<Env> {
     if (crossed) {
       const which = Object.entries(pct).sort((a, b) => b[1] - a[1])[0]!;
       const text = usageText(plan, Math.floor(which[1]), which[0].replace(/_/g, " "));
-      const operator = normalizeCode(this.env.OPERATOR_CODE ?? "");
-      const told =
-        operator !== null &&
-        (await this.env.MAILBOX.getByName(operator)
-          .operatorNotice("usage_alert", text, { percent: Math.floor(which[1]), metric: which[0], level: crossed, plan })
-          .catch(() => false));
-      // Nobody to tell: the log is the only place left.
-      if (!told) console.warn(`${text} No operator got this alert: set OPERATOR_CODE to the peerlink code of someone who is signed up on this relay.`);
+      await this.tellOperator(text, { percent: Math.floor(which[1]), metric: which[0], level: crossed, plan });
     }
+    await this.watch("busy", data.busy ?? 0);
+    await this.watch("sign_ups", data.sign_ups ?? 0);
   }
 
   stats(day: string): Stats {
     const row = this.sql.exec<{ data: string }>("SELECT data FROM usage WHERE day = ?", day).toArray()[0];
     const counters: Counters = row ? (JSON.parse(row.data) as Counters) : {};
-    const hooks = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM hooks").one().n;
-    const invites = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM invites WHERE expires >= ?", Date.now()).one().n;
     return {
       day,
       counters,
       plan: planOf(this.env),
       percent_of_plan: percentages(counters, planOf(this.env)),
-      hooks,
-      invites,
-      note: "Approximate: each Worker isolate and Durable Object sends its counts about once a minute; counts kept only in memory are lost when it is evicted.",
+      note: "Approximate: the Durable Objects report only a sample of what they do (1 of STATS_EVERY), and each Worker isolate sends its counts about once a minute.",
     };
   }
 }

@@ -7,6 +7,7 @@
 // same mailbox, encrypted, for the warning mail.
 // NEVER log or throw an address, a code or a mail company's own error text (it can hold the address).
 import { ab, emailHashInput, emailOf, emailWork, fromB64, fromUtf8, leadingZeroBits, mailCodeOf, powInput, toB64, toHex, utf8, type Limits } from "@peerlink/protocol";
+import { global } from "./shards.ts";
 import { RelayError, hmacSha256, timingSafeEqual, type Env } from "./util.ts";
 
 export const CODE_MS = 15 * 60_000;
@@ -174,7 +175,7 @@ export class EmailDesk {
   ) {}
 
   private get dir() {
-    return this.env.DIRECTORY.getByName("global");
+    return global(this.env);
   }
 
   on(): boolean {

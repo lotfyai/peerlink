@@ -37,6 +37,7 @@ import {
 } from "@peerlink/protocol";
 import { RelayError, limitsFromEnv, parseRelayError, passFor, sha256Hex, utcDay, verifyEd25519, type Env } from "./util.ts";
 import { EmailDesk, type EmailState } from "./email.ts";
+import { again, codes, global, keys as addresses, names, nets as networks, stats } from "./shards.ts";
 import {
   SIGNING_KINDS,
   dedupeKeys,
@@ -81,6 +82,8 @@ export interface Attachment {
   status_since?: number;
   /** The helper said goodbye before closing: a normal session end. */
   bye?: boolean;
+  /** A login with many waiting messages: the last one that was pushed, until all of them are. */
+  pushed?: number;
 }
 
 export interface Keys {
@@ -188,14 +191,21 @@ const FILE_OUT_GRACE_MS = 3600 * 1000;
 const newestOf = <T extends { a: Attachment }>(m: T[]): T | null => [...m].sort((x, y) => y.a.at - x.a.at)[0] ?? null;
 
 
-/** What one code may do in one UTC day (limits.ts). In memory, written as one row about 5 s after the first change. */
+/** What one code may do in one UTC day (limits.ts): one row in this mailbox. */
 type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames";
 const DAY_WORDS: Record<DayKind, string> = {
   messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests",
 };
 
-/** Operations that only read: they cost no row and do not count for opsPerDay. (Messages and receipts have their own counts.) */
-const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stats", "get_status", "list_hooks", "file_put_status", "unregister", "_http", "mcp_list", "mcp_state", "mcp_answer"]);
+/** Operations that only read: they cost no row and do not count for opsPerDay. (Messages, receipts and changed share lists have their own counts.) */
+const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stats", "get_status", "list_hooks", "file_put_status", "unregister", "_http", "mcp_list", "mcp_state", "mcp_answer", "set_shares"]);
+
+/** Cloudflare takes at most 100 values in one statement: long lists go in parts. */
+export const parts = <T>(list: T[], n = 90): T[][] => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
+
+/** What a login gets at once from a full mailbox. The rest follows when the helper confirmed this part: 2,000 long messages do not fit in this object's memory. */
+const PUSH_BYTES = 4_000_000;
+const PUSH_MAX = 200;
 
 export class MailboxBase extends DurableObject<Env> {
   protected sql: SqlStorage;
@@ -209,9 +219,6 @@ export class MailboxBase extends DurableObject<Env> {
   private alarmAt: number | null | undefined;
   protected probes = new Map<string, (ok: boolean) => void>();
 
-  /** Usage counters for /stats, flushed to the Directory about once a minute. */
-  protected stat: Record<string, number> = { do_requests: 0, ws_messages: 0, rows_written: 0, probes_sent: 0, probes_failed: 0, alarms: 0 };
-  private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -226,8 +233,9 @@ export class MailboxBase extends DurableObject<Env> {
             if (!this.open) throw new RelayError(404, "unknown_code", "this code is not registered");
             const c = t.exec(q, ...args);
             if (c.rowsWritten) {
-              this.stat.rows_written! += c.rowsWritten;
-              this.scheduleFlush();
+              this.written += c.rowsWritten;
+              if (this.dayNew) this.saveDay();
+              this.count("rows_written", c.rowsWritten);
             }
             return c;
           };
@@ -279,38 +287,50 @@ export class MailboxBase extends DurableObject<Env> {
     `);
   }
 
+  /** Rows written since this object is in memory (what a request costs; the tests measure it). */
+  protected written = 0;
+
   /** Count one billed request. */
   protected req(kind: "do_requests" | "ws_messages" = "do_requests"): void {
-    this.stat[kind] = (this.stat[kind] ?? 0) + 1;
-    this.scheduleFlush();
+    this.count(kind, 1);
   }
 
   /**
-   * Send the counters to the Directory 5 s after the first unsent count, so they
-   * are not lost when this object hibernates. Cost: one Directory request and one
-   * row written per burst of activity (not per message). STATS=off turns it off.
+   * For /stats and the operator's alerts: 1 of `every` counts goes to the one object that adds them up, with the weight
+   * `every`. So the sum is right on average, and the shared object hears almost nothing. No timer here: a waiting timer keeps
+   * this object in memory, and that costs more than everything else it does.
    */
-  private scheduleFlush(): void {
-    // (A made-up code counts nothing: its flush would write a row for each one.)
-    if (this.flushTimer || !this.open || (this.env.STATS === "off" && !this.dayDirty)) return;
-    this.flushTimer = setTimeout(() => {
-      if (this.dayDirty && this.open) this.setMeta("day", JSON.stringify(this.day));
-      this.dayDirty = false;
-      this.flushTimer = null;
-      if (this.env.STATS === "off") return;
-      const deltas = this.stat;
-      this.stat = { do_requests: 0, ws_messages: 0, rows_written: 0, probes_sent: 0, probes_failed: 0, alarms: 0 };
-      deltas.do_requests! += 1; // the flush itself is a request to the Directory
-      this.env.DIRECTORY.getByName("global")
-        .addCounters(utcDay(), deltas)
-        .catch(() => {});
-    }, 5000);
+  protected count(kind: string, n: number, weight?: number): void {
+    // (A made-up code counts nothing: a flood of them would reach the shared object.)
+    if (!this.open || this.env.STATS === "off") return;
+    const every = weight ?? Math.max(1, Number(this.env.STATS_EVERY) || (this.env.PLAN === "paid" ? 500 : 20));
+    if (Math.random() * every >= 1) return;
+    this.sample[kind] = (this.sample[kind] ?? 0) + n * every;
+    if (this.sampleGoes) return;
+    this.sampleGoes = true;
+    this.soon(() => {
+      const deltas = { ...this.sample, do_requests: (this.sample.do_requests ?? 0) + 1 };
+      [this.sample, this.sampleGoes] = [{}, false];
+      this.ctx.waitUntil(Promise.resolve(stats(this.env).addCounters(utcDay(), deltas)).catch(() => {}));
+    });
+  }
+  private sample: Record<string, number> = {};
+  private sampleGoes = false;
+
+  /** After the synchronous part that runs now: several changes at one moment become one write. */
+  private soon(f: () => void): void {
+    queueMicrotask(() => {
+      try {
+        f();
+      } catch (e) {
+        console.error("a late write failed", e);
+      }
+    });
   }
 
   // ---------------------------------------------------------------- one code, one day
 
   private day: { day: string; n: Partial<Record<DayKind, number>> } | null = null;
-  private dayDirty = false;
 
   /** Count `n` for today. An error with one sentence when the day is used up (then nothing is counted). */
   protected spend(kind: DayKind, n: number, max: number): void {
@@ -322,8 +342,21 @@ export class MailboxBase extends DurableObject<Env> {
     const used = this.day.n[kind] ?? 0;
     if (used + n > max) throw new RelayError(429, "rate_limited", `you reached the most ${DAY_WORDS[kind]} for today (${max.toLocaleString("en-US")}). It starts again at 00:00 UTC`);
     this.day.n[kind] = Math.max(0, used + n);
-    this.dayDirty = true;
-    this.scheduleFlush();
+    // Saved together with the next row that this object writes anyway (the sql proxy), and after 30 counts with no such row. So
+    // a question costs no row, and at most 29 counts are forgotten when this object leaves memory.
+    this.dayNew += 1;
+    if (this.dayNew >= 30) this.saveDay();
+  }
+  private dayNew = 0;
+  private daySaves = false;
+  private saveDay(): void {
+    if (this.daySaves) return;
+    this.daySaves = true;
+    this.soon(() => {
+      this.dayNew = 0;
+      if (this.open && this.day) this.setMeta("day", JSON.stringify(this.day));
+      this.daySaves = false;
+    });
   }
 
   /** Operator usage alerts (from the Directory). */
@@ -380,8 +413,9 @@ export class MailboxBase extends DurableObject<Env> {
     };
     const known = same();
     if (known) return known;
-    const r = await this.env.DIRECTORY.getByName("global").allowNewCode(nets, work, code, await keysHash({ sign_pk, box_pk }));
-    if (r === "other_keys") throw new RelayError(409, "conflict", "this code belonged to other keys on this server, and nobody else can get it. Make new keys");
+    const hash = await keysHash({ sign_pk, box_pk });
+    if (!(await again(async () => codes(this.env, code).keysFit(code, hash)))) throw new RelayError(409, "conflict", "this code belonged to other keys on this server, and nobody else can get it. Make new keys");
+    const r = await networks(this.env, nets).allowNewCode(nets, work);
     if (r === "limit") throw new RelayError(429, "rate_limited", `max ${this.limits.newCodesPerIpDay} new codes per network per day`);
     if (r === "work") throw new RelayError(401, "unauthorized", "unknown or expired challenge: many people of this network sign up now, so the work is larger");
     // (The same sign-up can run two times at the same moment.)
@@ -394,6 +428,7 @@ export class MailboxBase extends DurableObject<Env> {
     this.setMeta("box_pk", box_pk);
     this.setMeta("created", String(Date.now()));
     this.keyCache = undefined;
+    this.count("sign_ups", 1, 10);
     return { code, created: true };
   }
 
@@ -525,8 +560,7 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   protected countProbe(what: "sent" | "failed"): void {
-    this.stat[what === "sent" ? "probes_sent" : "probes_failed"]! += 1;
-    this.scheduleFlush();
+    this.count(what === "sent" ? "probes_sent" : "probes_failed", 1);
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -654,14 +688,25 @@ export class MailboxBase extends DurableObject<Env> {
    */
   protected pushPending(ws: WebSocket, att: Attachment): void {
     const liveInstances = new Set(this.sockets().filter((s) => s.a.session === att.session).map((s) => s.a.instance));
-    const rows = this.sql
-      .exec<{ seq: number; body: string; instance: string | null }>("SELECT seq, body, instance FROM envelopes WHERE session = ? OR session IS NULL ORDER BY seq", att.session)
-      .toArray()
+    const sent: number[] = [];
+    let bytes = 0;
+    let more: number | undefined;
+    for (const r of this.sql.exec<{ seq: number; body: string; instance: string | null }>("SELECT seq, body, instance FROM envelopes WHERE (session = ? OR session IS NULL) AND seq > ? ORDER BY seq", att.session, att.pushed ?? 0)) {
       // Meant for another live instance with the same name: leave it for that one.
-      .filter((r) => r.instance === null || r.instance === att.instance || !liveInstances.has(r.instance));
-    const now = Date.now();
-    for (const r of rows) ws.send(`{"t":"env","seq":${r.seq},"env":${r.body}}`);
-    if (rows.length) this.afterPush(rows.map((r) => r.seq), now);
+      if (r.instance !== null && r.instance !== att.instance && liveInstances.has(r.instance)) continue;
+      if (sent.length && (bytes + r.body.length > PUSH_BYTES || sent.length >= PUSH_MAX)) {
+        more = sent.at(-1);
+        break;
+      }
+      ws.send(`{"t":"env","seq":${r.seq},"env":${r.body}}`);
+      sent.push(r.seq);
+      bytes += r.body.length;
+    }
+    if (more !== att.pushed) {
+      att.pushed = more;
+      ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment), pushed: more });
+    }
+    if (sent.length) this.afterPush(sent, Date.now());
   }
 
   /** Extension point (receipts / delivery checks). */
@@ -670,12 +715,14 @@ export class MailboxBase extends DurableObject<Env> {
   /** Extension point (presence). */
   protected async onSessionOnline(_ws: WebSocket, _att: Attachment): Promise<void> {}
 
-  private onAck(_ws: WebSocket, att: Attachment, f: Record<string, unknown>): void {
+  private onAck(ws: WebSocket, att: Attachment, f: Record<string, unknown>): void {
     if (!Array.isArray(f.seqs)) return;
     const ids = f.seqs.filter((s): s is number => typeof s === "number" && Number.isInteger(s)).slice(0, 500);
     if (ids.length === 0) return;
     this.onAcked(att, ids, f);
-    this.sql.exec(`DELETE FROM envelopes WHERE (session = ? OR session IS NULL) AND seq IN (${ids.map(() => "?").join(",")})`, att.session, ...ids);
+    for (const some of parts(ids)) this.sql.exec(`DELETE FROM envelopes WHERE (session = ? OR session IS NULL) AND seq IN (${some.map(() => "?").join(",")})`, att.session, ...some);
+    // The first part of a long waiting list is confirmed: now the next one.
+    if (att.pushed !== undefined && !this.sql.exec("SELECT 1 FROM envelopes WHERE (session = ? OR session IS NULL) AND seq <= ? AND pushed_at IS NOT NULL LIMIT 1", att.session, att.pushed).toArray().length) this.pushPending(ws, att);
     this.scheduleAlarm().catch((e) => console.error("alarm", e));
   }
 
@@ -813,7 +860,7 @@ export class MailboxBase extends DurableObject<Env> {
       case "stats": {
         const me = this.requireKeys();
         if (!this.env.OPERATOR_CODE || me.code !== this.env.OPERATOR_CODE) throw new RelayError(403, "forbidden", "only the relay operator can read /stats");
-        return this.env.DIRECTORY.getByName("global").stats(utcDay());
+        return stats(this.env).stats(utcDay());
       }
       default:
         return this.extraOp(op, args, att);
@@ -826,15 +873,11 @@ export class MailboxBase extends DurableObject<Env> {
    */
   private async unregister(forget = false): Promise<{ deleted: true }> {
     const me = this.requireKeys();
-    const dir = this.env.DIRECTORY.getByName("global");
-    for (const h of this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks").toArray()) {
-      await dir.deleteHook(h.hash);
-      if (h.prev_hash) await dir.deleteHook(h.prev_hash);
-    }
-    await dir.deleteInvitesOf(me.code);
-    await dir.releaseUsername(me.code);
-    await dir.codeLeft(me.code, await keysHash(me));
-    await dir.emailLeft(me.code, forget);
+    for (const h of this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks").toArray()) await this.forgetHooks(h.hash, h.prev_hash);
+    for (const { hash } of this.sql.exec<{ hash: string }>("SELECT hash FROM invites UNION SELECT hash FROM invites_used").toArray()) await again(async () => addresses(this.env, hash).deleteInvite(hash));
+    const gone = await keysHash(me);
+    await again(async () => codes(this.env, me.code).codeLeft(me.code, gone));
+    await again(async () => global(this.env).emailLeft(me.code, forget));
     await this.mcp.closeAll();
     this.mcpDoor = this.fileLinks = undefined; // (their tables go with the rest)
     // Files: waiting files to me are deleted (their senders learn it); my uploads are aborted.
@@ -853,7 +896,7 @@ export class MailboxBase extends DurableObject<Env> {
     // The whole database goes: the code is unknown afterwards, and Cloudflare stores nothing for it.
     this.open = false;
     this.keyCache = undefined;
-    [this.day, this.dayDirty] = [null, false];
+    this.day = null;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.alarmAt = null;
@@ -874,6 +917,11 @@ export class MailboxBase extends DurableObject<Env> {
   /** Bytes the relay accepts for a file of maxFileBytes after encryption (stream header and per-chunk tags). */
   private maxCipherBytes(): number {
     return this.limits.maxFileBytes + 64 * 1024;
+  }
+
+  /** The file is gone already: a count that could not be told is corrected when the space looks full (Directory.reserveOrRecount). */
+  private async freeBytes(n: number): Promise<void> {
+    await again(async () => global(this.env).bytesRelease(n)).catch((e) => console.warn("the space of a file was not given back", (e as Error).message));
   }
 
   private static nextUtcMidnight(now = Date.now()): string {
@@ -906,7 +954,7 @@ export class MailboxBase extends DurableObject<Env> {
     try {
       uploadId = (await bucket.createMultipartUpload(obj)).uploadId;
     } catch (e) {
-      if (app) await this.env.DIRECTORY.getByName("global").bytesRelease(size);
+      if (app) await this.freeBytes(size);
       else await this.env.MAILBOX.getByName(to).fileDrop(id);
       throw e;
     }
@@ -986,7 +1034,7 @@ export class MailboxBase extends DurableObject<Env> {
     const done = await this.bucket().resumeMultipartUpload(f.obj, f.upload_id).complete(list);
     if (done.size !== f.size) {
       await this.bucket().delete(f.obj);
-      if (chat) await this.env.DIRECTORY.getByName("global").bytesRelease(f.size);
+      if (chat) await this.freeBytes(f.size);
       else await this.env.MAILBOX.getByName(f.to_code).fileDrop(id);
       this.sql.exec("UPDATE files_out SET state = 'failed' WHERE id = ?", id);
       throw new RelayError(409, "size_mismatch", "the stored file has another size than announced; nothing was sent");
@@ -1019,11 +1067,11 @@ export class MailboxBase extends DurableObject<Env> {
   private async forgetAt(to: string, id: string): Promise<void> {
     if (!to.startsWith("mcp:")) return void (await this.env.MAILBOX.getByName(to).fileForget(id));
     const f = this.sql.exec<{ size: number; state: string }>("SELECT size, state FROM files_out WHERE id = ?", id).toArray()[0];
-    if (f?.state === "uploading") await this.env.DIRECTORY.getByName("global").bytesRelease(f.size);
+    if (f?.state === "uploading") await this.freeBytes(f.size);
   }
 
   private async roomFor(size: number, nets: string): Promise<void> {
-    const room = await this.env.DIRECTORY.getByName("global").bytesReserve(size, nets);
+    const room = await global(this.env).bytesReserve(size, nets);
     if (room === "network") throw new RelayError(429, "files_limit", `your network already sent ${Math.round(this.limits.fileBytesPerNetworkDay / 1_000_000)} MB of files today, the most for one day; the limit resets at ${MailboxBase.nextUtcMidnight()} (midnight UTC)`);
     if (room === "full") throw new RelayError(507, "bucket_full", "the peerlink server's file storage is full right now; try again later");
   }
@@ -1076,14 +1124,14 @@ export class MailboxBase extends DurableObject<Env> {
       drop: (id) => this.outsideDrop(id),
       free: async (obj, size) => {
         await this.env.FILES?.delete(obj).catch(() => {});
-        await this.env.DIRECTORY.getByName("global").bytesRelease(size);
+        await this.freeBytes(size);
       },
       deliver: (env, session) => {
         this.store(env, session, newestOf(this.sockets().filter((x) => x.a.session === session)));
       },
       directory: {
-        put: async (hash) => this.env.DIRECTORY.getByName("global").putMcp(hash, this.requireKeys().code),
-        del: async (hash) => this.env.DIRECTORY.getByName("global").deleteMcp(hash),
+        put: async (hash) => again(async () => addresses(this.env, hash).putMcp(hash, this.requireKeys().code)),
+        del: async (hash) => again(async () => addresses(this.env, hash).deleteMcp(hash)),
       },
       wake: () => this.scheduleAlarm(),
     }));
@@ -1119,7 +1167,7 @@ export class MailboxBase extends DurableObject<Env> {
       // From a blocked sender (see fileReserve): nobody will read it.
       await this.env.FILES?.delete(f.obj).catch(() => {});
       this.sql.exec("UPDATE files_in SET size = 0 WHERE id = ?", id);
-      await this.env.DIRECTORY.getByName("global").bytesRelease(f.size);
+      await this.freeBytes(f.size);
       return;
     }
     this.sql.exec("UPDATE files_in SET state = 'ready' WHERE id = ?", id);
@@ -1131,7 +1179,7 @@ export class MailboxBase extends DurableObject<Env> {
     const f = this.sql.exec<{ size: number }>("SELECT size FROM files_in WHERE id = ?", id).toArray()[0];
     if (!f) return;
     this.sql.exec("DELETE FROM files_in WHERE id = ?", id);
-    await this.env.DIRECTORY.getByName("global").bytesRelease(f.size);
+    await this.freeBytes(f.size);
   }
 
   /** Recipient: a single-use download token (2 minutes). */
@@ -1161,7 +1209,7 @@ export class MailboxBase extends DurableObject<Env> {
     await this.bucket().delete(f.obj);
     this.sql.exec("DELETE FROM files_in WHERE id = ?", id);
     this.sql.exec("DELETE FROM file_tokens WHERE id = ?", id);
-    await this.env.DIRECTORY.getByName("global").bytesRelease(f.size);
+    await this.freeBytes(f.size);
     // (A chat app or a webhook has no mailbox to tell.)
     if (!f.from_code.includes(":")) await this.env.MAILBOX.getByName(f.from_code).fileOutcome(id, outcome, reason ?? null);
     return { ok: true, deleted: true };
@@ -1174,7 +1222,7 @@ export class MailboxBase extends DurableObject<Env> {
     if (!f) return;
     await this.env.FILES?.delete(f.obj).catch(() => {});
     this.sql.exec("DELETE FROM files_in WHERE id = ?", id);
-    await this.env.DIRECTORY.getByName("global").bytesRelease(f.size);
+    await this.freeBytes(f.size);
   }
 
   /** Sender side: what happened to a file it sent (system notice to the sender's sessions). */
@@ -1292,8 +1340,8 @@ export class MailboxBase extends DurableObject<Env> {
       links: () => this.links,
       wake: () => this.scheduleAlarm(),
       directory: {
-        put: async (hash) => this.env.DIRECTORY.getByName("global").putMcp(hash, this.requireKeys().code),
-        del: async (hash) => this.env.DIRECTORY.getByName("global").deleteMcp(hash),
+        put: async (hash) => again(async () => addresses(this.env, hash).putMcp(hash, this.requireKeys().code)),
+        del: async (hash) => again(async () => addresses(this.env, hash).deleteMcp(hash)),
       },
     }));
   }
@@ -1376,12 +1424,8 @@ export class MailboxBase extends DurableObject<Env> {
     const secret = randomToken(128);
     const hash = await sha256Hex(secret);
     const secretSealed = toB64(await sealBox(utf8(secret), fromB64(me.box_pk)));
-    const dir = this.env.DIRECTORY.getByName("global");
-    if (old) {
-      await dir.deleteHook(old.hash);
-      if (old.prev_hash) await dir.deleteHook(old.prev_hash);
-    }
-    await dir.putHook(hash, me.code);
+    if (old) await this.forgetHooks(old.hash, old.prev_hash);
+    await again(async () => addresses(this.env, hash).putHook(hash, me.code));
     this.sql.exec(
       `INSERT INTO hooks (name, hash, session, signing, signing_secret, header, ts_header, instruction_sealed, allow_text, extra_fields, secret_sealed, enabled, created)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
@@ -1452,12 +1496,15 @@ export class MailboxBase extends DurableObject<Env> {
     await this.notify("hook_refused", `The webhook "${name}" refused an event (${kind}). Check the signing secret at the sender.`, { hook_name: name, reason: kind }, session);
   }
 
+  /** These URLs lead nowhere from now on. */
+  private async forgetHooks(...hashes: Array<string | null>): Promise<void> {
+    for (const h of hashes) if (h) await again(async () => addresses(this.env, h).deleteHook(h));
+  }
+
   private async revokeHook(name: string): Promise<{ revoked: boolean }> {
     const row = this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks WHERE name = ?", name).toArray()[0];
     if (!row) throw new RelayError(404, "not_found", `no hook named ${name}`);
-    const dir = this.env.DIRECTORY.getByName("global");
-    await dir.deleteHook(row.hash);
-    if (row.prev_hash) await dir.deleteHook(row.prev_hash);
+    await this.forgetHooks(row.hash, row.prev_hash);
     this.sql.exec("DELETE FROM hooks WHERE name = ?", name);
     this.sql.exec("DELETE FROM meta WHERE k = ?", `hook_refused:${name}`);
     return { revoked: true };
@@ -1470,9 +1517,8 @@ export class MailboxBase extends DurableObject<Env> {
     if (!row) throw new RelayError(404, "not_found", `no hook named ${name}`);
     const secret = randomToken(128);
     const hash = await sha256Hex(secret);
-    const dir = this.env.DIRECTORY.getByName("global");
-    if (row.prev_hash) await dir.deleteHook(row.prev_hash);
-    await dir.putHook(hash, me.code);
+    await this.forgetHooks(row.prev_hash);
+    await again(async () => addresses(this.env, hash).putHook(hash, me.code));
     const until = Date.now() + 24 * 3600 * 1000;
     const secretSealed = toB64(await sealBox(utf8(secret), fromB64(me.box_pk)));
     this.sql.exec("UPDATE hooks SET prev_hash = hash, prev_until = ?, hash = ?, secret_sealed = ?, enabled = 1 WHERE name = ?", until, hash, secretSealed, name);
@@ -1496,7 +1542,7 @@ export class MailboxBase extends DurableObject<Env> {
       .toArray()[0];
     if (!row) {
       // A rotated URL past its 24 hours: forget it in the Directory too.
-      await this.env.DIRECTORY.getByName("global").deleteHook(hash);
+      await this.forgetHooks(hash);
       return { status: 404, body: { ok: false, error: "not_found" } };
     }
     const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
@@ -1718,21 +1764,45 @@ export class MailboxBase extends DurableObject<Env> {
 
   /** The Directory's answer into this mailbox's copy (also after a claim whose second half failed). */
   private async syncUsername(): Promise<UsernameAnswer> {
-    const username = await this.env.DIRECTORY.getByName("global").getUsername(this.requireKeys().code);
+    const me = this.requireKeys().code;
+    const username = await again(async () => codes(this.env, me).getUsername(me));
     if (!username) this.sql.exec("DELETE FROM meta WHERE k = 'username'");
     else if (this.getMeta("username") !== username) this.setMeta("username", username);
     return { username };
   }
 
-  private async claimUsername(args: Record<string, unknown>, net: string): Promise<UsernameAnswer> {
+  private claiming: Promise<unknown> = Promise.resolve();
+
+  /** One claim after the other: two names at the same moment for one code would both look like its first one. */
+  private claimUsername(args: Record<string, unknown>, net: string): Promise<UsernameAnswer> {
+    const r = this.claiming.then(() => this.claimNow(args, net));
+    this.claiming = r.catch(() => {});
+    return r;
+  }
+
+  private async claimNow(args: Record<string, unknown>, net: string): Promise<UsernameAnswer> {
     this.needUsernames();
     const name = usernameOf(args.name);
     if (!name) throw new RelayError(400, "bad_request", "a username has 4 to 20 letters a-z, numbers and single hyphens, and starts with a letter");
-    const r = await this.env.DIRECTORY.getByName("global").claimUsername(this.requireKeys().code, name, net);
-    if (!r.ok) {
-      if (r.why === "unavailable") throw new RelayError(409, "name_unavailable", `@${name} is not available`);
-      if (r.why === "final") throw new RelayError(409, "name_final", `your username is ${r.own}, and a username never changes`);
-      throw new RelayError(429, "rate_limited", r.why === "code_limit" ? `you tried ${this.limits.usernameTriesPerCodeDay} names today, the most for one day` : "too many usernames came from this network today");
+    const me = this.requireKeys().code;
+    const mine = codes(this.env, me);
+    const start = await mine.claimStart(me, name);
+    if (start.r === "final") throw new RelayError(409, "name_final", `your username is ${start.own}, and a username never changes`);
+    if (start.r === "take") {
+      const no = async (status: number, code: string, message: string) => {
+        await mine.claimDone(me, name, false);
+        return new RelayError(status, code, message);
+      };
+      const today = `names:${utcDay()}`;
+      const tries = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", today).toArray()[0]?.n ?? 0;
+      if (tries >= this.limits.usernameTriesPerCodeDay) throw await no(429, "rate_limited", `you tried ${this.limits.usernameTriesPerCodeDay} names today, the most for one day`);
+      this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", today, Date.now() + 2 * DAY_MS);
+      if (!(await networks(this.env, net).nameTry(net))) throw await no(429, "rate_limited", "too many usernames came from this network today");
+      if (!(await (await names(this.env, name)).takeName(name, me))) {
+        await networks(this.env, net).nameNotTaken(net);
+        throw await no(409, "name_unavailable", `@${name} is not available`);
+      }
+      await mine.claimDone(me, name, true);
     }
     return this.syncUsername();
   }
@@ -1776,12 +1846,11 @@ export class MailboxBase extends DurableObject<Env> {
     if (args.token !== undefined) {
       token = str(args.token, "token", 22);
       if (!/^[A-Za-z0-9_-]{22}$/.test(token)) throw new RelayError(400, "bad_request", "token must be 22 base64url characters");
-      if (await this.env.DIRECTORY.getByName("global").getInvite(await sha256Hex(token))) throw new RelayError(409, "conflict", "this invite token is in use");
     } else token = randomToken(128);
     const hash = await sha256Hex(token);
     const expires = Date.now() + hours * 3600 * 1000;
+    if (!(await addresses(this.env, hash).putInvite(hash, me.code, expires))) throw new RelayError(409, "conflict", "this invite token is in use");
     this.sql.exec("INSERT INTO invites (hash, expires, payload) VALUES (?, ?, ?)", hash, expires, payload);
-    await this.env.DIRECTORY.getByName("global").putInvite(hash, me.code, expires);
     return { token, expires };
   }
 
@@ -1789,7 +1858,7 @@ export class MailboxBase extends DurableObject<Env> {
   private async cancelInvite(hash: string): Promise<{ cancelled: boolean }> {
     if (!this.sql.exec("SELECT 1 FROM invites WHERE hash = ? AND expires >= ?", hash, Date.now()).toArray().length) return { cancelled: false };
     this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
-    await this.env.DIRECTORY.getByName("global").deleteInvite(hash);
+    await again(async () => addresses(this.env, hash).deleteInvite(hash));
     return { cancelled: true };
   }
 
@@ -1804,13 +1873,13 @@ export class MailboxBase extends DurableObject<Env> {
     const payload = str(args.payload, "payload", 4096);
     const hash = await sha256Hex(token);
     // (A used link stays known until it expires: the same person can ask again when the first answer was lost.)
-    const inv = await this.env.DIRECTORY.getByName("global").getInvite(hash);
+    const inv = await again(async () => addresses(this.env, hash).getInvite(hash));
     if (!inv) throw new RelayError(410, "gone", "this invite link is used, expired or unknown");
     if (inv.code === me.code) {
       // My own link, accepted in another of my sessions (the helper links the two sessions itself):
       // it is used up here too, so nobody else can accept it later. The answer stays the same.
       this.sql.exec("DELETE FROM invites WHERE hash = ?", hash);
-      await this.env.DIRECTORY.getByName("global").deleteInvite(hash);
+      await again(async () => addresses(this.env, hash).deleteInvite(hash));
       throw new RelayError(400, "bad_request", "this is your own invite link");
     }
     // Before the link is used up: a full contact list here would leave the inviter with a one-sided contact.
@@ -1880,13 +1949,17 @@ export class MailboxBase extends DurableObject<Env> {
     const slot = now + Math.random();
     this.sendTimes.push(slot);
     this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, now + 2 * 24 * 3600 * 1000);
-    if (reqOut < this.limits.requestsPerSenderDay) this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", reqKey, now + 2 * 24 * 3600 * 1000);
+    // A place for a new contact request, before the answer: but to a contact it will almost never be one (no rows for nothing).
+    const countRequest = () => void this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", reqKey, now + 2 * 24 * 3600 * 1000);
+    const known = env.to === me.code || this.contactState(env.to) === "allowed";
+    const reserved = !known && reqOut < this.limits.requestsPerSenderDay;
+    if (reserved) countRequest();
     const release = (requestToo: boolean) => {
       this.sendTimes = this.sendTimes.filter((t) => t !== slot);
       this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", k);
       this.spend("messages", -1, this.limits.messagesPerDay);
       this.spend("bytes", -bytes, this.limits.envelopeBytesPerDay);
-      if (requestToo && reqOut < this.limits.requestsPerSenderDay) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
+      if (requestToo && reserved) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
     };
 
     const o = { ...opts, noNewRequests: reqOut >= this.limits.requestsPerSenderDay };
@@ -1902,7 +1975,8 @@ export class MailboxBase extends DurableObject<Env> {
     const accepted = result.accepted === true;
     delete result.accepted;
     // The new-request slot counts only when a new request was made.
-    if (result.status !== "request_sent" && reqOut < this.limits.requestsPerSenderDay) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
+    if (result.status !== "request_sent" && reserved) this.sql.exec("UPDATE counters SET n = MAX(n - 1, 0) WHERE k = ?", reqKey);
+    if (result.status === "request_sent" && known) countRequest();
 
     // Count only what the recipient took.
     if (result.status === "needs_session_choice") release(false);
@@ -2236,22 +2310,13 @@ export class MailboxBase extends DurableObject<Env> {
   protected async scheduleAlarm(): Promise<void> {
     const want = this.nextAlarm();
     if (this.alarmAt === undefined) this.alarmAt = await this.ctx.storage.getAlarm();
-    if (want === null) {
-      if (this.alarmAt !== null) {
-        await this.ctx.storage.deleteAlarm();
-        this.stat.rows_written! += 1;
-        this.scheduleFlush();
-        this.alarmAt = null;
-      }
-      return;
-    }
-    // Each setAlarm() is billed as one row written: change it only when needed.
-    if (this.alarmAt === null || Math.abs(want - this.alarmAt) > 500) {
-      await this.ctx.storage.setAlarm(want);
-      this.stat.rows_written! += 1; // each setAlarm() is billed as one row written
-      this.scheduleFlush();
-      this.alarmAt = want;
-    }
+    // Each setAlarm() and deleteAlarm() is billed as one row written, and almost every message asks for a check 10 s later that
+    // nobody needs any more then. So an alarm that is set already stays, also when it is earlier than necessary or for nothing:
+    // when it fires, it looks at what is there, and sets the next one.
+    if (want === null || (this.alarmAt !== null && this.alarmAt <= want + 500 && this.alarmAt > Date.now() - 60_000)) return;
+    await this.ctx.storage.setAlarm(want);
+    this.count("rows_written", 1);
+    this.alarmAt = want;
   }
 
   override async alarm(): Promise<void> {
@@ -2265,7 +2330,7 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   protected countAlarm(): void {
-    this.stat.alarms! += 1;
+    this.count("alarms", 1);
     this.req();
   }
 

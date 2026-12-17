@@ -36,13 +36,19 @@
     { "name": "RL_CODE", "namespace_id": "1002", "simple": { "limit": 600, "period": 60 } },
     // A whole IPv6 /56 and /48: one customer can have thousands of /64 networks.
     { "name": "RL_IP56", "namespace_id": "1003", "simple": { "limit": 600, "period": 60 } },
-    { "name": "RL_IP48", "namespace_id": "1004", "simple": { "limit": 1200, "period": 60 } }
+    { "name": "RL_IP48", "namespace_id": "1004", "simple": { "limit": 1200, "period": 60 } },
+    // Registered people of one address together (they send the pass of their code): a whole company comes back after an outage.
+    { "name": "RL_KNOWN", "namespace_id": "1006", "simple": { "limit": 3000, "period": 60 } }
   ],
   "vars": {
-    // Code (pl-XXXX-XXXX) of the operator allowed to read GET /stats. Empty = /stats disabled.
-    "OPERATOR_CODE": "",
+    // OPERATOR_CODE, the code (pl-XXXX-XXXX) of the person who gets the alerts and can read GET /stats, is not here: set it with
+    // "wrangler secret put OPERATOR_CODE" (a var with the same name would take its place). Without it nobody hears an alert.
     // Your Cloudflare Workers plan, "paid" or "free": only for the numbers and sentences of /stats and the alerts.
     "PLAN": "paid",
+    // "on": usernames, webhooks, invites and MCP addresses are also written in the one object of the older relay, so that
+    // "wrangler rollback" loses nothing. Needed only for some weeks after the first deploy of src/shards.ts (docs/CAPACITY.md).
+    "DIRECTORY_MIRROR": "on",
+    "DIRECTORY_EPOCH": "1",
     // The chat Worker of this relay (packages/chat): the server of "peerlink mcp". Empty = off.
     "CHAT_URL": "https://chat.peerlink-cli.com",
     // Optional JSON overrides of the limits in packages/protocol/src/limits.ts.

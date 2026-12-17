@@ -4,7 +4,7 @@ import { WebSocketServer } from "ws";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { RelayConnection } from "../src/relay-client.ts";
+import { RelayConnection, reconnectWait } from "../src/relay-client.ts";
 import { loadOrCreateIdentity } from "../src/identity.ts";
 
 let wss: WebSocketServer | null = null;
@@ -13,6 +13,15 @@ let tmp = "";
 afterAll(async () => {
   wss?.close();
   if (tmp) await fs.rm(tmp, { recursive: true, force: true });
+});
+
+describe("after a lost connection", () => {
+  it("the wait is random over the whole time, so many sessions never come back at one moment", () => {
+    expect([reconnectWait(1000, 0), reconnectWait(1000, 1), reconnectWait(30_000, 0), reconnectWait(30_000, 1)]).toEqual([500, 1500, 15_000, 45_000]);
+    const waits = Array.from({ length: 1000 }, () => reconnectWait(30_000));
+    const busiest = Math.max(...Array.from({ length: 45 }, (_, s) => waits.filter((w) => Math.floor(w / 1000) === s).length));
+    expect(busiest).toBeLessThan(80);
+  });
 });
 
 describe("keepalive", () => {

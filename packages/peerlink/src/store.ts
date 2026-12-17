@@ -170,6 +170,8 @@ export interface StateFile {
   server_todo?: Array<{ code: string; op: "block" | "allow" | "forget" }>;
   /** "My keys changed" notices (made with the old keys) that did not go out yet. */
   key_notices?: Array<{ code: string; env: Envelope; at: number }>;
+  /** Messages that were typed while there was no connection: sealed already, they go out at the next connection (session-app.ts). */
+  waiting_out?: Array<{ env: Envelope; code: string; from: string; at: number }>;
   /** Messages this identity sent (newest last; see updateState for how many), each with its timeline, for message_status. */
   outgoing?: OutgoingRecord[];
   /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */
@@ -215,6 +217,7 @@ export interface StateFile {
 
 /** What happened to a sent message, in order. "done" means the turn ended, not that the task worked. */
 export type TimelineState =
+  | "waiting_connection"
   | "sent"
   | "waiting_open"
   | "delivered"

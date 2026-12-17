@@ -5,9 +5,10 @@ import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from 
 import { sha256 } from "@noble/hashes/sha2.js";
 import { CLOSE, DEFAULT_LIMITS, HDR_CODE, HDR_SIG, HDR_TIME, PAID_PLAN, leadingZeroBits, powInput, registerMessage, requestMessage, toB64, toHex, utf8, type Limits } from "@peerlink/protocol";
 import type { Mailbox } from "../src/presence.ts";
+import { codeShard } from "../src/shards.ts";
 import { ORIGIN, call, connect, newClient, newInstance, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, signedPost, sleep, solvePow, type Client, type Conn, type Frame } from "./helpers.ts";
 
-type Inner = { limits: Limits; stat: Record<string, number>; nextDay?: () => void };
+type Inner = { limits: Limits; written: number; nextDay?: () => void };
 const inside = <T>(code: string, f: (i: Inner, sql: SqlStorage) => T | Promise<T>): Promise<T> => runInDurableObject(env.MAILBOX.getByName(code), async (i: Mailbox, state) => f(i as unknown as Inner, state.storage.sql));
 const setLimit = (code: string, patch: Partial<Limits>): Promise<void> => inside(code, (i) => void (i.limits = { ...i.limits, ...patch }));
 /** Tables in the database of a code: none means that nothing was stored for it. */
@@ -44,6 +45,17 @@ describe("H1: one network cannot use up the relay", () => {
     expect(await opened(unknown)).toBe(false);
     expect((await call(`/keys/${c.code}`, { headers: { "cf-connecting-ip": "192.0.2.32" } })).status).toBe(200);
   }, 120_000);
+});
+
+describe("many people behind one address", () => {
+  it("with the pass of a registered code, one address can do more than 300 requests in a minute; a made-up pass changes nothing", async () => {
+    const a = await person();
+    const pass = await passOf(a);
+    const get = async (ip: string, p: string) => (await call(`/keys/${a.code}`, { headers: { "cf-connecting-ip": ip, "x-peerlink-pass": p, [HDR_CODE]: a.code } })).status;
+    const all = async (ip: string, p: string) => new Set(await Promise.all(Array.from({ length: 700 }, () => get(ip, p))));
+    expect([...(await all("192.0.2.61", pass))]).toEqual([200]);
+    expect((await all("192.0.2.62", "not-a-pass")).has(429)).toBe(true);
+  }, 60_000);
 });
 
 describe("H2: a code that nobody registered costs nothing", () => {
@@ -116,12 +128,12 @@ describe("H3: one signed-up code cannot use up the relay", () => {
     const x = newClient().code;
     await ac.req("allow", { code: x });
     await ac.req("set_status_sharing", { mode: "contacts" });
-    const before = await inside(a.code, (i) => i.stat.rows_written!);
+    const before = await inside(a.code, (i) => i.written);
     for (let i = 0; i < 5; i++) {
       await ac.req("allow", { code: x });
       await ac.req("set_status_sharing", { mode: "contacts" });
     }
-    expect((await inside(a.code, (i) => i.stat.rows_written!)) - before).toBe(0);
+    expect((await inside(a.code, (i) => i.written)) - before).toBe(0);
     ac.close();
   });
 
@@ -131,7 +143,7 @@ describe("H3: one signed-up code cannot use up the relay", () => {
     const bc = await connect(b, "main");
     await bc.req("allow", { code: a.code });
     await ac.req("allow", { code: b.code });
-    const rows = async () => (await inside(a.code, (i) => i.stat.rows_written!)) + (await inside(b.code, (i) => i.stat.rows_written!));
+    const rows = async () => (await inside(a.code, (i) => i.written)) + (await inside(b.code, (i) => i.written));
     const cost = async (n: number, one: (i: number) => Promise<unknown>): Promise<number> => {
       const before = await rows();
       for (let i = 0; i < n; i++) await one(i);
@@ -364,7 +376,7 @@ describe("a code that its person gave up", () => {
     expect((await register(a)).status).toBe(200);
     expect((await signedPost(a, "/op", { op: "unregister" })).status).toBe(200);
     // Other keys that make the same code (a search over 40 bits): here the relay remembers other keys for it.
-    await runInDurableObject(env.DIRECTORY.getByName("global"), async (_i, state) => void state.storage.sql.exec("UPDATE left_codes SET keys = 'other' WHERE code = ?", a.code));
+    await runInDurableObject(env.DIRECTORY.getByName(codeShard(a.code)), async (_i, state) => void state.storage.sql.exec("UPDATE left_codes SET keys = 'other' WHERE code = ?", a.code));
     const ip = randomIp();
     const r = await finish(a, await challengeFor(a, ip), ip);
     expect([r.status, ((await r.json()) as { error: string }).error]).toEqual([409, "conflict"]);

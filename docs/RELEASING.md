@@ -21,8 +21,8 @@ Before:
 
 1. Run `curl -s https://relay.peerlink-cli.com/`. Write down the version that it prints.
 2. In `packages/relay`, run `npx wrangler deployments list`. Write down the id of the present version: you need it to go back.
-3. Run `npx wrangler secret list`. It must show `IP_HASH_KEY`. Without it, every sign-up answers 503.
-4. If `OPERATOR_CODE` or `LIMITS` was set in the Cloudflare dashboard, write the same value in `packages/relay/wrangler.jsonc`. A deploy writes the values of that file over the dashboard's values.
+3. Run `npx wrangler secret list`. It must show `IP_HASH_KEY`. Without it, every sign-up answers 503. It should show `OPERATOR_CODE` too: without it nobody gets the alerts (docs/CAPACITY.md).
+4. If `LIMITS` was set in the Cloudflare dashboard, write the same value in `packages/relay/wrangler.jsonc`. A deploy writes the values of that file over the dashboard's values.
 5. Run `npx wrangler r2 bucket list`. It must show `peerlink-files`.
 
 Deploy:
@@ -34,7 +34,7 @@ Check:
 
 8. `curl -s https://relay.peerlink-cli.com/` prints the new version (`VERSION` in `packages/relay/src/index.ts`).
 9. `curl -s https://relay.peerlink-cli.com/h/abc` answers "this webhook URL is not complete" (status 404).
-10. An open session shows "connected" again in `peerlink status`. A deploy closes every connection; the helpers connect again by themselves.
+10. An open session shows "connected" again in `peerlink status`. A deploy can close connections; the helpers connect again by themselves.
 11. Send one message each way between a session with the last release and one with the new version.
 12. Send one signed webhook event (`peerlink webhook <name>` prints a test command).
 

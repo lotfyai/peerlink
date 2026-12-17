@@ -24,12 +24,15 @@ Every request is signed for the address of the relay. So give everyone the same 
 
 Optional settings in `packages/relay/wrangler.jsonc` (`vars`):
 
-- `OPERATOR_CODE`: your peerlink code (`peerlink whoami`). Only this code can read `GET /stats` (signed), and it gets a system notice about the use of the plan: on the Free plan at 70% and 90% of a daily limit, on the Paid plan when a day uses more than its share of what the plan includes (and at 5 times that). The code must be signed up on this relay. With no operator, the alert is only a line in the Worker's log.
+- `OPERATOR_CODE`: your peerlink code (`peerlink whoami`), best as a secret: `npx wrangler secret put OPERATOR_CODE`. Only this code can read `GET /stats` (signed), and it gets a system notice about the use of the plan: on the Free plan at 70% and 90% of a daily limit, on the Paid plan when a day uses more than its share of what the plan includes (and at 5 times that). It also hears when requests fail because the relay is too busy, when the file storage is 70% full, and about 1,000 sign-ups in a day. The code must be signed up on this relay. With no operator, the alert is only a line in the Worker's log.
 - `LIMITS`: JSON overrides, for example `{"peerPerMinute": 30, "hookPerMinute": 60, "powBits": 20}`. Defaults are in `packages/protocol/src/limits.ts`. A wrong value keeps its default, and the Worker's log names it.
 - `PLAN`: `"paid"` or `"free"`, your Cloudflare Workers plan. It changes only the numbers and sentences of `/stats` and of the alerts. The file in this repository says `paid` (the public relay); write `free` for the Free plan.
-- `STATS`: `"off"` turns off the Durable Object usage counters (saves one request per burst of activity).
+- `STATS`: `"off"` turns off the Durable Object usage counters. They are a sample: 1 of `STATS_EVERY` counts (500 on the Paid plan, 20 on the Free plan).
+- `DIRECTORY_MIRROR`, `DIRECTORY_EPOCH`: only for an update from an older relay ([CAPACITY.md](CAPACITY.md)).
 
-On the Free plan, requests above a daily limit fail and cost nothing. (One code that uses all its daily limits writes about 98,000 rows, 6% of a day of the Paid plan but a whole day of the Free plan. On the Free plan, set lower ones, for example `LIMITS` `{"messagesPerDay": 300, "receiptsPerDay": 1500, "opsPerDay": 300, "loginsPerDay": 300}`.) On the Paid plan they go on and cost money: peerlink warns you (`PLAN`), and you should also set a billing alert in the Cloudflare dashboard. Stored files never pass `bucketBytes` (5 GB) and are gone after a day.
+How many people a relay can carry, and what it costs: [CAPACITY.md](CAPACITY.md).
+
+On the Free plan, requests above a daily limit fail and cost nothing. (One code that uses all its daily limits writes about 98,000 rows, 6% of a day of the Paid plan but a whole day of the Free plan. On the Free plan, set lower ones, for example `LIMITS` `{"messagesPerDay": 300, "receiptsPerDay": 1500, "opsPerDay": 300, "loginsPerDay": 300}`.) On the Paid plan they go on and cost money: peerlink warns you (`PLAN`), and you should also set a billing alert in the Cloudflare dashboard. Stored files never pass `bucketBytes` (50 GB, less than 1 dollar a month; R2 has 10 GB free) and are gone after a day.
 
 ## Custom domain (recommended for webhooks)
 
@@ -37,7 +40,7 @@ Every `*.workers.dev` request passes Cloudflare's Browser Integrity Check, which
 
 ## Rate limiting in front of the Worker
 
-The Worker already uses the Workers Rate Limiting binding (300 requests a minute per network for every route but `/`, or per webhook URL for a URL that exists, and 600 per code and network for signed routes), counts the requests of one network for the whole day (`networkRequestsPerDay`), and rejects all of that before it touches a Durable Object. But a refused request has already started the Worker. On a custom domain, add one free WAF rule in front, which stops a flood before the Worker:
+The Worker already uses the Workers Rate Limiting binding (300 requests a minute per network for every route but `/`, 3,000 for requests with the pass of a registered code, or per webhook URL for a URL that exists, and 600 per code and network for signed routes), counts the requests of one network for the whole day (`networkRequestsPerDay`), and rejects all of that before it touches a Durable Object. But a refused request has already started the Worker. On a custom domain, add one free WAF rule in front, which stops a flood before the Worker:
 
 1. Cloudflare dashboard > your zone > Security > WAF > Rate limiting rules > Create rule.
 2. If incoming requests match (Edit expression): `(http.host eq "relay.example.com" and not starts_with(http.request.uri.path, "/h/"))`, with your own host name. Webhook URLs stay out: one service sends the events of many people from few addresses.

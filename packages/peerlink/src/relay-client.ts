@@ -208,6 +208,13 @@ export class RelayHttp {
   }
 }
 
+/**
+ * How long to wait before the next connection. About 1 s, 2 s, 4 s ... 30 s, and each wait is a random time from half of it to
+ * one and a half: when the server restarts, all sessions of all people lose their connection at the same moment, and they must
+ * not come back at the same moment, again and again.
+ */
+export const reconnectWait = (ms: number, random = Math.random()): number => Math.round(ms * (0.5 + random));
+
 export type ConnState = "connecting" | "online" | "offline" | "stopped";
 
 interface Pending {
@@ -404,9 +411,8 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
           !loggedIn && failure ? failure : `the connection to the peerlink server dropped (${code}${reason ? ` ${reason}` : ""}); peerlink reconnects by itself.`,
         );
       }
-      // Exponential backoff 1 s, 2 s, 4 s ... 30 s, plus jitter.
       this.backoff = Math.min(this.backoff * 2, 30_000);
-      this.reconnectTimer = setTimeout(() => this.connect(), delay + Math.random() * Math.min(delay, 1000));
+      this.reconnectTimer = setTimeout(() => this.connect(), reconnectWait(delay));
     });
 
     ws.on("error", (err) => {

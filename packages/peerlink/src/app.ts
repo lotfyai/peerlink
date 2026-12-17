@@ -442,6 +442,8 @@ export function sendProblem(e: RelayCallError, c: { name: string }): { note: str
         note: "no answer from the peerlink server: it may not have arrived",
         say: `The peerlink server did not answer, so peerlink does not know if this reached ${c.name}. Wait a minute, then type: peerlink status. If it still says "sent", send it again.`,
       };
+    case "busy":
+      return { note: "not sent: the peerlink server was busy", say: `The peerlink server is busy at this moment, so nothing was sent to ${c.name}. Send it again in a minute.` };
     case "offline":
       return { note: "not sent: no connection to the peerlink server", say: `peerlink is not connected, so nothing was sent to ${c.name}: ${m}` };
     case "rate_limited":
@@ -655,6 +657,7 @@ export class PeerApp {
       // (A terminal command is no session: the helpers say their lists.)
       if (isEndpointId(this.session) || this.openAccess) void this.sayShares().catch((e) => this.log(`share lists: ${(e as Error).message}`));
       void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
+      void this.sendKept().catch((e) => this.log(`waiting messages: ${(e as Error).message}`));
       void this.tellDownloads().then(() => this.serverTodo()).catch((e) => this.log(`open steps: ${(e as Error).message}`));
       if (!this.identity.secrets.next) void this.sendKeyNotices().catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
     });
@@ -1357,6 +1360,11 @@ export class PeerApp {
       const mails = ({ mails_new: "mails to new addresses", mails_login: "mails for logins" } as Record<string, string>)[String(s.data?.metric)];
       if (mails && Number.isFinite(pct) && pct >= 0 && pct <= 1000)
         return { text: `The relay used ${pct}% of today's ${mails} (LIMITS mailsPerDay). At 100%, it sends no more of them until 00:00 UTC.`, meta: {} };
+      if (Number.isFinite(pct) && pct >= 0 && pct <= 1_000_000_000) {
+        if (s.data?.metric === "busy") return { text: `${pct} requests to your relay failed today, because a part of it was too busy. See docs/CAPACITY.md.`, meta: {} };
+        if (s.data?.metric === "sign_ups") return { text: `About ${pct} new people signed up at your relay today.`, meta: {} };
+        if (s.data?.metric === "file_space" && pct <= 100) return { text: `The file storage of your relay is ${pct}% full. At 100%, nobody can send a file (LIMITS bucketBytes).`, meta: {} };
+      }
       const metric = ({ worker_requests: "worker requests", durable_object_requests: "Durable Object requests", rows_written: "rows written" } as Record<string, string>)[String(s.data?.metric)];
       if (!Number.isFinite(pct) || pct < 0 || pct > 100_000 || !metric) return false;
       return {
@@ -3060,8 +3068,9 @@ export class PeerApp {
     try {
       return await this.sendOnce(env, relay, prefer);
     } catch (e) {
-      // No answer: the relay may have it already. The same envelope again is safe (its id arrives only once).
-      if (!(e instanceof RelayCallError) || (e.code !== "timeout" && e.code !== "disconnected")) throw e;
+      // No answer, or a busy server: the relay may have it already. The same envelope again is safe (its id arrives only once).
+      if (!(e instanceof RelayCallError) || !["timeout", "disconnected", "busy"].includes(e.code)) throw e;
+      if (e.code === "busy") await new Promise((r) => setTimeout(r, 1000 + Math.random() * 2000));
       return this.sendOnce(env, relay, prefer);
     }
   }
@@ -4103,6 +4112,16 @@ export class PeerApp {
     if (this.recentSends.has(key))
       return { status: "already_sent", to: label(c), say: `You sent ${c.name} exactly this a moment ago, so it was not sent again. To send it again, wait 30 seconds or change the text.` };
     this.recentSends.set(key, started);
+    /** No connection (nothing was sent), or a busy server: the message waits here and goes out by itself. */
+    const later = async (x: Envelope, e: unknown): Promise<Record<string, unknown> | null> => {
+      if (!(e instanceof RelayCallError) || !["offline", "busy"].includes(e.code) || !(await this.keepForLater(t, x, info))) return null;
+      return {
+        status: "waiting_connection",
+        to: label(c),
+        msg_id: x.id,
+        say: `peerlink is not connected now, so your ${extra.task ? "task" : "message"} to ${c.name} waits on this computer. It goes out by itself when the connection is back (within 24 hours, while a session with peerlink is open). Do not send it again.`,
+      };
+    };
     /** The relay did not take it: the timeline and the user get the reason in plain words. */
     const failed = (x: Envelope, e: unknown): unknown => {
       const p = e instanceof RelayCallError ? sendProblem(e, c) : null;
@@ -4116,6 +4135,8 @@ export class PeerApp {
     try {
       r = await this.sendEnvelope(env, t.relay, prefer);
     } catch (e) {
+      const kept = await later(env, e);
+      if (kept) return kept;
       throw failed(env, e);
     }
     let auto: string | null = null;
@@ -4137,6 +4158,8 @@ export class PeerApp {
       try {
         r = await this.sendEnvelope(env, t.relay);
       } catch (e) {
+        const kept = await later(env, e);
+        if (kept) return kept;
         throw failed(env, e);
       }
     }
@@ -4151,6 +4174,12 @@ export class PeerApp {
       return { status: "not_shared", to: label(t), msg_id: r.id, say: `${t.name} did not get it: that session is not shared with you any more. To ask for it, type: peerlink ask ${shortName(t)} for access` };
     return this.describeSend(t, r, auto, extra.task ? "task" : "message");
   }
+
+  /** Extension points (session-app.ts): a message with no connection waits, and goes out later. A terminal command ends, so it keeps nothing. */
+  protected async keepForLater(_t: { code: string; name: string; relay: string }, _env: Envelope, _info: SentInfo): Promise<boolean> {
+    return false;
+  }
+  async sendKept(): Promise<void> {}
 
   /** Extension point (outgoing record for receipts). */
   protected afterSent(_t: { code: string; name: string; relay: string }, _env: Envelope, _r: SendResult, _info: SentInfo = {}): void {}

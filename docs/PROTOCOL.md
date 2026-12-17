@@ -5,7 +5,7 @@
 - **Helper** (`packages/peerlink`): the MCP server that the coding agent starts over stdio, one per session. It holds the keys, keeps one outbound WebSocket to the home relay, and brings messages into the session (Claude Code: the plugin monitor, or channel events in the advanced mode; Codex: `codex queue`; Antigravity CLI: `agy agentapi` and its hooks; OpenCode: its plugin).
 - **Relay** (`packages/relay`): a Cloudflare Worker with two Durable Object classes, both SQLite-backed:
   - **Mailbox**, one per code (`getByName(code)`): sockets of that code's sessions (Hibernation API), envelopes until acked, receipts, contacts, invites, hooks.
-  - **Directory**, one global object: hook-secret hash → code, invite-token hash → code, new codes per IP hash per day, daily usage counters.
+  - **Directory**, many small objects, each with a part of the shared indexes: hook-secret hash → code, invite-token hash → code, usernames, new codes per IP hash per day, daily usage counters. Which row is in which object: `packages/relay/src/shards.ts`, and why: [CAPACITY.md](CAPACITY.md). A relay that is too busy at a moment answers `busy` (503): try again.
 - **Plugin** (`plugin/`): the MCP server config, the skills, the task subagents, the monitor, the sharing bar, and the hooks (`signal.mjs`, `guard.mjs`).
 - **Filter** (`plugin-anywhere/`): the prompt filter that runs exact `peerlink …` commands in sessions where peerlink is not on yet.
 
@@ -160,7 +160,7 @@ Checked live with Claude Code 2.1.347: a channel event that wakes an idle sessio
 
 ## Limits (defaults)
 
-160 KB envelope, 64 KB text · 30 messages/min per sender · 300/day per pair · 7-day expiry · 60 hook events/min per hook, off after 10 minutes above · 30 status questions/min per contact · 100 pending requests per recipient, 1 per sender (the newest) · 5 new requests/day per sender, 100 per recipient, 2 from one network · one code and day: 2000 messages, 10000 receipts, 100 MB of envelopes, 3000 operations that can write, 3000 logins, 60000 frames · one network and day: 20000 requests, 5000 without a pass, 1 GB of files · proof of work 20 bits for a new code, +1 bit for every 20 new codes from one network on one day after the first 20 (at most +4), and at most 100 new codes per network per day · 10 open sessions per code · helper budgets 20/hour and 100/day per contact and per hook · 6 automatic replies per thread.
+160 KB envelope, 64 KB text · 30 messages/min per sender · 300/day per pair · 7-day expiry · 60 hook events/min per hook, off after 10 minutes above · 30 status questions/min per contact · 100 pending requests per recipient, 1 per sender (the newest) · 5 new requests/day per sender, 100 per recipient, 2 from one network · one code and day: 2000 messages, 10000 receipts, 100 MB of envelopes, 3000 operations that can write, 3000 logins, 60000 frames · one network and day: 200000 requests, 5000 without a pass, 1 GB of files · proof of work 20 bits for a new code, +1 bit for every 20 new codes from one network on one day after the first 20 (at most +4), and at most 100 new codes per network per day · 10 open sessions per code · helper budgets 20/hour and 100/day per contact and per hook · 6 automatic replies per thread.
 
 ## Not used: Claude Code's inbox socket
 

@@ -80,6 +80,7 @@ export const COMMAND_HELP = [
 
 /** Plain words for a message timeline state. */
 export const STATE_WORDS: Record<string, string> = {
+  waiting_connection: "waits on this computer until you are connected",
   sent: "sent",
   waiting_open: "waiting for the session to open",
   delivered: "delivered",

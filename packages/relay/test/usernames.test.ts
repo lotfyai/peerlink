@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { SKELETON_RULE, fromB64, fromUtf8, openSealBox, usernameLike, usernameOf, usernameSkeleton, type SystemPlain } from "@peerlink/protocol";
+import { codeShard } from "../src/shards.ts";
 import { reservedUsername } from "../src/usernames.ts";
 import { HDR_CODE, HDR_SIG, HDR_TIME, requestMessage, toHex, utf8, wsAuthMessage } from "@peerlink/protocol";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -21,10 +22,9 @@ async function person(): Promise<Client> {
   await register(c);
   return c;
 }
-const directory = () => env.DIRECTORY.getByName("global");
 /** Make everything about this code's names older. */
 const older = (c: Client, ms: number) =>
-  runInDurableObject(directory(), (_d, state) => void state.storage.sql.exec("UPDATE usernames SET since = since - ? WHERE code = ?", ms, c.code));
+  runInDurableObject(env.DIRECTORY.getByName(codeShard(c.code)), (_d, state) => void state.storage.sql.exec("UPDATE own_names SET since = since - ? WHERE code = ?", ms, c.code));
 const DAY = 24 * 3600 * 1000;
 const system = (f: Frame, c: Client): SystemPlain => JSON.parse(fromUtf8(openSealBox(fromB64((f.env as { ciphertext: string }).ciphertext), c.boxPk, c.boxSk))) as SystemPlain;
 
@@ -105,7 +105,7 @@ describe("claiming a username", () => {
   it("a longer reserved list never takes a name away", async () => {
     const a = await person();
     await claim(a, "before-list");
-    await runInDurableObject(directory(), (_d, state) => void state.storage.sql.exec("UPDATE usernames SET name = 'billing', skel = ? WHERE code = ?", usernameSkeleton("billing"), a.code));
+    await runInDurableObject(env.DIRECTORY.getByName(codeShard(a.code)), (_d, state) => void state.storage.sql.exec("UPDATE own_names SET name = 'billing' WHERE code = ?", a.code));
     expect((await op(a, "username_get")).data).toMatchObject({ username: "billing" });
     expect((await op(a, "unregister")).status).toBe(200);
     await register(a);

@@ -1,0 +1,17 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // Only for the load test (load/README.md): the relay with a meter, under its own name. Never the live relay.
+  "name": "peerlink-relay-load",
+  "main": "meter.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      { "name": "MAILBOX", "class_name": "Mailbox" },
+      { "name": "DIRECTORY", "class_name": "Directory" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mailbox", "Directory"] }],
+  // No rate limit per network: the whole test comes from a few addresses.
+  "vars": { "OPERATOR_CODE": "", "PLAN": "paid", "OBJECT_RPS": "0", "LIMITS": "{\"powBits\":4}" }
+}
