@@ -18,7 +18,7 @@ import { existsSync, promises as fs, readFileSync, unlinkSync, writeFileSync } f
 import net from "node:net";
 import path from "node:path";
 import { claudePid, processInfo } from "../../../plugin/hooks/lib.mjs";
-import { WINDOWS } from "../../../plugin/hooks/windows.mjs";
+import { WINDOWS, parentsIn, processes } from "../../../plugin/hooks/windows.mjs";
 import { homeFile, pidAlive, writeFileAtomic } from "./fsutil.ts";
 
 /** Set by the loop for the helper that it becomes: each Codex window has its own helper, so its own session too. */
@@ -362,6 +362,15 @@ export async function wakeCodex(thread: string, cwd: string, waitMs = 4000): Pro
   const all: Array<Sleeper & { same: boolean }> = [];
   for (const s of await sleepers()) if (WINDOWS || s.codex === codex) all.push({ ...s, same: (await real(s.dir)) === here });
   const fits = all.filter((s) => s.same);
+  // Windows: each window is a Codex process of its own. Two windows sleep in one folder: the helper of this window comes
+  // first, because it ends with this window. (Windows needs a moment to list its parents, so only then.)
+  if (WINDOWS && fits.length > 1)
+    try {
+      const up = parentsIn(processes(), process.pid);
+      fits.sort((a, b) => Number(up.includes(b.codex)) - Number(up.includes(a.codex)));
+    } catch {
+      /* no list: any of them works, until its window closes */
+    }
   // (Codex's /cd: the hook names another folder than the one it started in. With one window there is no doubt.)
   for (const s of fits.length ? fits : all.length === 1 && !WINDOWS ? all : []) {
     if (!s.pipe && !isLoop(s.pid)) continue;
