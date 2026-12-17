@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
-import { ANYWHERE_HELP, FULL_PLUGIN, RECEIVE_LINE, activateClaudeProject, activateCodexProject, anywhereForm, codexHookCommand, installAnywhere, removeAnywhere, runForm } from "../src/anywhere.ts";
+import { ANYWHERE_HELP, FULL_PLUGIN, RECEIVE_LINE, activateClaudeProject, activateCodexProject, anywhereChecks, anywhereForm, codexHookCommand, installAnywhere, removeAnywhere, runForm } from "../src/anywhere.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const FILTER = path.join(ROOT, "plugin-anywhere", "hooks", "filter.sh");
@@ -143,7 +143,7 @@ describe("the prompt filter (/bin/sh)", () => {
     expect(sh(hookInput("peerlink status"), { CODEX_TOOL_CALL_ID: "call_1" }).stdout).toBe("");
   });
 
-  it("anywhere.env missing, or a path in it missing: no output, exit 0", async () => {
+  it("anywhere.env or the app folder missing: no output, exit 0; only Node.js missing: the one on PATH runs, and the runner says how to repair it", async () => {
     const empty = await tmpDir("filter-empty");
     const r = sh(hookInput("peerlink status"), { PEERLINK_HOME: empty });
     expect(r.stdout).toBe("");
@@ -151,7 +151,7 @@ describe("the prompt filter (/bin/sh)", () => {
     await fs.writeFile(path.join(empty, "anywhere.env"), `PEERLINK_NODE='${process.execPath}'\nPEERLINK_APP='${path.join(empty, "gone")}'\n`);
     expect(sh(hookInput("peerlink status"), { PEERLINK_HOME: empty }).stdout).toBe("");
     await fs.writeFile(path.join(empty, "anywhere.env"), `PEERLINK_NODE='/no/such/node'\nPEERLINK_APP='${fakeApp}'\n`);
-    expect(sh(hookInput("peerlink status"), { PEERLINK_HOME: empty }).stdout).toBe("");
+    expect(JSON.parse(sh(hookInput("peerlink status"), { PEERLINK_HOME: empty, PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` }).stdout).args).toEqual(["anywhere-hook"]);
     await fs.writeFile(path.join(empty, "anywhere.env"), `PEERLINK_NODE='unterminated\n`);
     const broken = sh(hookInput("peerlink status"), { PEERLINK_HOME: empty });
     expect(broken.stdout).toBe("");
@@ -396,6 +396,69 @@ exit 0
     expect(existsSync(path.join(proj, ".codex", "hooks.json"))).toBe(false);
   });
 
+  it("Codex: files that git clean removed come back with the next command; a half-written project gets its hooks; setup refreshes peerlink's table; another CODEX_HOME leaves nothing in the old one", async () => {
+    const s = await sandbox("cx-again");
+    await installAnywhere(fakeApp, ["codex"]);
+    const proj = await tmpDir("cxa");
+    const cfg = path.join(proj, ".codex", "config.toml");
+    const hooks = path.join(proj, ".codex", "hooks.json");
+    expect(await activateCodexProject(proj)).toBe("on");
+    const fresh = await fs.readFile(cfg, "utf8");
+    expect(fresh).toContain('"PEERLINK_PASSPHRASE"');
+    await fs.rm(path.join(proj, ".codex"), { recursive: true });
+    expect(await activateCodexProject(proj)).toBe("on");
+    // peerlink's server without its guard hooks is never "already on".
+    await fs.rm(hooks);
+    expect(await activateCodexProject(proj)).toBe("on");
+    expect(await fs.readFile(hooks, "utf8")).toContain("guard.mjs");
+    expect(await fs.readFile(cfg, "utf8")).toBe(fresh);
+    expect(await activateCodexProject(proj)).toBe("already");
+    expect(JSON.parse(await fs.readFile(path.join(s.home, "anywhere.json"), "utf8")).codexProjects).toEqual([{ dir: proj, createdConfig: true, createdHooks: true }]);
+    // A table from an older version (other lines): setup writes the present one, and keeps the rest.
+    await fs.writeFile(cfg, `model = "x"\n\n${fresh.replace('"PEERLINK_PASSPHRASE", ', "")}\n[tail]\na = 1\n`);
+    await installAnywhere(fakeApp, ["codex"]);
+    expect(await fs.readFile(cfg, "utf8")).toBe(`model = "x"\n\n${fresh}\n[tail]\na = 1\n`);
+    // CODEX_HOME changes.
+    const other = path.join(s.dir, "codex-home-2");
+    process.env.CODEX_HOME = other;
+    await installAnywhere(fakeApp, ["codex"]);
+    expect(existsSync(s.hooks)).toBe(false);
+    expect(existsSync(path.join(s.codex, "skills", "peerlink-start"))).toBe(false);
+    expect(await fs.readFile(path.join(other, "hooks.json"), "utf8")).toContain("peerlink-filter");
+    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([true]);
+    process.env.CODEX_HOME = s.codex;
+    expect((await anywhereChecks("")).map((c) => c.ok)).toEqual([false]);
+    process.env.CODEX_HOME = other;
+    expect(await removeAnywhere()).toEqual([]);
+  });
+
+  it("a project inside a repository and a linked worktree: peerlink's files stay out of git; team files in a subfolder are left alone", async () => {
+    await sandbox("subdir");
+    await installAnywhere(fakeApp, ["codex"]);
+    const repo = await tmpDir("repo");
+    const git = (...a: string[]) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+    expect(spawnSync("git", ["init", "-q", repo]).status).toBe(0);
+    const sub = path.join(repo, "packages", "app");
+    const team = path.join(repo, "packages", "team");
+    await fs.mkdir(sub, { recursive: true });
+    await fs.mkdir(path.join(team, ".codex"), { recursive: true });
+    await fs.writeFile(path.join(team, ".codex", "config.toml"), "# team\n");
+    git("add", ".");
+    expect(git("commit", "-q", "-m", "x", "--no-verify").status).toBe(0);
+    expect(await activateCodexProject(team)).toBe("shared");
+    expect(await activateCodexProject(sub)).toBe("on");
+    expect(git("status", "--porcelain").stdout).toBe("");
+    const tree = path.join(await tmpDir("tree"), "wt");
+    expect(git("worktree", "add", "-q", tree).status).toBe(0);
+    expect(await activateCodexProject(tree)).toBe("on");
+    expect(spawnSync("git", ["-C", tree, "status", "--porcelain"], { encoding: "utf8" }).stdout).toBe("");
+    // No repository at all: it works, and nothing is written outside .codex.
+    const plain = await tmpDir("plain");
+    expect(await activateCodexProject(plain)).toBe("on");
+    expect(await fs.readdir(plain)).toEqual([".codex"]);
+    expect(await removeAnywhere()).toEqual([]);
+  });
+
   it("the full plugin: installed for the user but off; the first peerlink command in a project turns it on there only; uninstall turns it off", async () => {
     const s = await sandbox("claude-full");
     const log = async () => (await fs.readFile(path.join(s.claude, "log"), "utf8")).trim().split("\n");
@@ -424,6 +487,17 @@ exit 0
     expect(await fs.readFile(path.join(proj, ".git", "info", "exclude"), "utf8")).toContain(".claude/settings.local.json");
     // Once only.
     expect(await activateClaudeProject(proj)).toBe("already");
+    // Claude Code keeps one plugin copy per version, with the Node.js path in it: another Node.js needs another version.
+    const pluginVersion = async () => JSON.parse(await fs.readFile(path.join(market, "peerlink", ".claude-plugin", "plugin.json"), "utf8")).version as string;
+    expect(await pluginVersion()).toBe("9.9.9");
+    const recFile = path.join(s.home, "anywhere.json");
+    await fs.writeFile(recFile, JSON.stringify({ ...JSON.parse(await fs.readFile(recFile, "utf8")), claudeNode: "/old/node" }));
+    await installAnywhere(app, ["claude-code"]);
+    const moved = await pluginVersion();
+    expect(moved).toMatch(/^9\.9\.9\+node\.[0-9a-f]{8}$/);
+    await installAnywhere(app, ["claude-code"]);
+    expect(await pluginVersion()).toBe(moved);
+    expect(JSON.parse(await fs.readFile(recFile, "utf8")).projects).toEqual([proj]);
     // Uninstall: only peerlink's keys leave; the user's own stay.
     expect(await removeAnywhere()).toEqual([]);
     expect(JSON.parse(await fs.readFile(path.join(proj, ".claude", "settings.local.json"), "utf8"))).toEqual({ permissions: { allow: ["Bash(ls:*)"] }, theme: "dark" });
@@ -520,6 +594,13 @@ describe("the runner (peerlink anywhere-hook)", () => {
       expect(r.out, input).toBe("");
       expect(r.code, input).toBe(0);
     }
+  }, 60_000);
+
+  it("the Node.js of setup is gone (the filter found another one): a command gets the repair line, a sentence goes to the model", async () => {
+    const r = JSON.parse((await hook(ali, hookInput("peerlink status"), [], { PEERLINK_REPAIR: "1" })).out);
+    expect(r.reason).toContain("the Node.js that it used is gone");
+    expect(r.reason).toContain("npx -y peerlink-cli setup");
+    expect((await hook(ali, hookInput("peerlink delete everything"), [], { PEERLINK_REPAIR: "1" })).out).toBe("");
   }, 60_000);
 
   it("peerlink help: blocks the prompt with the help (Claude Code: suppressed; Codex: decision and reason only)", async () => {

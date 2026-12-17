@@ -33,7 +33,7 @@ case "$1" in
   --version) echo "\${FAKE_CLAUDE_VERSION:-${MIN_CLAUDE}} (Claude Code)"; exit 0 ;;
   plugin)
     case "$2" in
-      list) if [ -n "$FAKE_OLD_PLUGIN" ]; then echo "  peerlink@peerlink"; else echo "No plugins installed"; fi; exit 0 ;;
+      list) if [ -n "$FAKE_OLD_PLUGIN" ]; then echo "  peerlink@peerlink"; else echo "  peerlink-anywhere@peerlink-local"; echo "  peerlink@peerlink-local"; fi; exit 0 ;;
       uninstall) echo "uninstall $3" >> "${log}"; exit 0 ;;
       marketplace) echo "marketplace $3 $4" >> "${log}"; exit 0 ;;
       *) exit 0 ;;
@@ -101,7 +101,7 @@ describe("one-command setup (Claude Code)", () => {
     const app = path.join(env.PEERLINK_HOME, "app", VERSION);
     // The plugin runs this Node.js and this copy of the CLI; its monitor announces messages.
     const mcp = JSON.parse(await fs.readFile(path.join(app, "claude-plugin", ".mcp.json"), "utf8"));
-    expect(mcp.mcpServers.peerlink).toEqual({ command: process.execPath, args: [path.join(app, "dist", "cli.js"), "serve"], env: { PEERLINK_HOME: env.PEERLINK_HOME } });
+    expect(mcp.mcpServers.peerlink).toEqual({ command: process.execPath, args: [path.join(app, "dist", "cli.js"), "serve"], env: { PEERLINK_AGENT: "claude-code", PEERLINK_HOME: env.PEERLINK_HOME } });
     const manifest = JSON.parse(await fs.readFile(path.join(app, "claude-plugin", ".claude-plugin", "plugin.json"), "utf8"));
     // The monitor is a tail of one file (monitor.sh; the Node monitor is its fallback and the Windows one).
     // A peerlink folder other than ~/.peerlink is written into the plugin (no launcher passes it any more).
@@ -233,7 +233,7 @@ case "$1" in
   --version) echo "\${FAKE_GEM_VERSION:-0.73.0}"; exit 0 ;;
   extensions)
     case "$2" in
-      install) if [ -f "${state}" ]; then echo 'Extension "peerlink" is already installed. Please uninstall it first.' >&2; exit 1; fi; echo "$3 $4" > "${state}"; echo 'Extension "peerlink" installed successfully and enabled.'; exit 0 ;;
+      install) read answer; [ "$answer" = y ] || { echo "Installation aborted: folder not trusted" >&2; exit 1; }; if [ -f "${state}" ]; then echo 'Extension "peerlink" is already installed. Please uninstall it first.' >&2; exit 1; fi; echo "$3 $4" > "${state}"; echo 'Extension "peerlink" installed successfully and enabled.'; exit 0 ;;
       uninstall) rm -f "${state}"; exit 0 ;;
       disable) exit 0 ;;
       list) if [ -f "${state}" ]; then echo "✓ peerlink (${VERSION})"; else echo "No extensions installed."; fi; exit 0 ;;

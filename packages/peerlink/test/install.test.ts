@@ -6,8 +6,9 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { isHomeEntry, writeFileAtomic } from "../src/fsutil.ts";
+import { envNumber, isHomeEntry, updateJson, withLock, writeFileAtomic } from "../src/fsutil.ts";
 import { OsKeyStore } from "../src/keystore.ts";
 import {
   AGENT_CONFIG_SCRIPT,
@@ -100,6 +101,51 @@ describe("writeFileAtomic", () => {
   });
 });
 
+describe("withLock", () => {
+  const lock = () => path.join(home, "state.lock");
+  const old = async (seconds: number) => fs.utimes(lock(), new Date(Date.now() - seconds * 1000), new Date(Date.now() - seconds * 1000));
+
+  it("a slow holder keeps its lock, also after 5 seconds", async () => {
+    const order: string[] = [];
+    const slow = withLock("state", async () => {
+      await new Promise((r) => setTimeout(r, 6500));
+      order.push("slow");
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    await withLock("state", async () => void order.push("second"));
+    await slow;
+    expect(order).toEqual(["slow", "second"]);
+    expect(existsSync(lock())).toBe(false);
+  }, 20_000);
+
+  it("the lock of a process that stopped is free after 5 seconds; a running process keeps it for a minute; a busy lock says so", async () => {
+    await fs.writeFile(lock(), "999999 x");
+    await old(6);
+    await withLock("state", async () => {}, { waitMs: 1000 });
+    await fs.writeFile(lock(), `${process.pid} x`);
+    await old(30);
+    await expect(withLock("state", async () => {}, { waitMs: 100, busy: "wait a moment" })).rejects.toThrow("wait a moment");
+    await old(90);
+    await withLock("state", async () => {}, { waitMs: 1000 });
+  });
+
+  it("many writers at the same time lose nothing", async () => {
+    await Promise.all(Array.from({ length: 30 }, () => updateJson<{ n: number }>("count", () => ({ n: 0 }), (v) => void (v.n += 1))));
+    expect(JSON.parse(await fs.readFile(path.join(home, "count.json"), "utf8"))).toEqual({ n: 30 });
+  }, 20_000);
+});
+
+describe("numbers from the environment", () => {
+  it("a value that is not a number gives the default, so a limit never goes away", () => {
+    for (const [v, want] of [["abc", 20], ["", 20], ["-1", 20], ["Infinity", 20], ["0", 0], ["7", 7]] as const) {
+      process.env.PEERLINK_TEST_NUMBER = v;
+      expect(envNumber("PEERLINK_TEST_NUMBER", 20), v).toBe(want);
+    }
+    delete process.env.PEERLINK_TEST_NUMBER;
+    expect(envNumber("PEERLINK_TEST_NUMBER", 20)).toBe(20);
+  });
+});
+
 describe("Codex profile and the hook shim", () => {
   it("the hook commands are the same for two app versions, and name neither the version nor Node.js", () => {
     const a = codexProfile(path.join(home, "app", "0.2.6"));
@@ -154,6 +200,10 @@ describe("Codex profile and the hook shim", () => {
     // A name with a path in it, or a missing script: nothing runs.
     expect(await shim(["../echo.mjs"])).toEqual({ code: 0, out: "" });
     expect(await shim(["missing.mjs"])).toEqual({ code: 0, out: "" });
+    // The Node.js of setup is gone: the one on PATH runs the hook (the guard must not go silent).
+    await fs.writeFile(currentEnvPath(), `node=/gone/node\napp=${app}\n`);
+    process.env.PATH = `${path.dirname(process.execPath)}:${process.env.PATH}`;
+    expect(await shim(["echo.mjs", "again"])).toEqual({ code: 0, out: '["again"]' });
     await fs.rm(currentEnvPath());
     expect(await shim(["echo.mjs", "x"])).toEqual({ code: 0, out: "" });
   });
@@ -350,6 +400,17 @@ describe("generated scripts", () => {
     const js = path.join(dir, "agent-config.mjs");
     await fs.writeFile(js, AGENT_CONFIG_SCRIPT);
     await expect(run(process.execPath, ["--check", js])).resolves.toBeDefined();
+  });
+});
+
+describe("one version everywhere", () => {
+  it("package.json, the CLI, the MCP server, the Gemini CLI extension and the Claude Code plugin have the same version", async () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+    const json = async (f: string) => JSON.parse(await fs.readFile(path.join(root, f), "utf8"));
+    const { version } = await json("packages/peerlink/package.json");
+    const gemini = await json("packages/peerlink/gemini-extension.json");
+    expect([(await import("../src/setup.ts")).VERSION, (await import("../src/server.ts")).VERSION, gemini.version, (await json("plugin/.claude-plugin/plugin.json")).version]).toEqual([version, version, version, version]);
+    expect(gemini.mcpServers.peerlink.args).toContain(`peerlink-cli@${version}`);
   });
 });
 

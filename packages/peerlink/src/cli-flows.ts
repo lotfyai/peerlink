@@ -4,10 +4,10 @@
 import path from "node:path";
 import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
-import { detectAgents } from "./install.ts";
-import { AGENT_NAMES, AGENT_WORD, autoAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
-import { wrap, bold, cmd, confirm, dim, green, header, interactive, line, multiSelect, red, step, stepTitle } from "./ui.ts";
+import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
+import { wrap, bold, cmd, confirm, dim, green, header, interactive, line, red, step, stepTitle } from "./ui.ts";
 import { LEVELS, writeApproval, readApproval, type Level } from "../../../plugin/hooks/approval.mjs";
+import { peerName } from "./app.ts";
 import { SessionApp } from "./session-app.ts";
 import { runCommand } from "./command.ts";
 import { loadIdentity } from "./identity.ts";
@@ -17,6 +17,40 @@ const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "opencode", "gemini"];
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? args[i + 1] : undefined;
+}
+
+const OPTION_EXAMPLE: Record<string, string> = {
+  "--agent": "--agent codex",
+  "--relay": "--relay https://<server>",
+  "--name": "--name Sara",
+  "--level": "--level ask",
+};
+
+/**
+ * The options of a command in one form ("--name=x" becomes "--name x"). An unknown option or a missing value
+ * stops the command before it does anything: one line, and null.
+ */
+function options(command: string, args: string[], valued: string[], switches: string[]): string[] | null {
+  const out: string[] = [];
+  const bad = (why: string): null => {
+    process.stdout.write(`${why} Nothing was changed. To see all options, run: npx -y peerlink-cli help\n`);
+    process.exitCode = 1;
+    return null;
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const eq = a.startsWith("--") ? a.indexOf("=") : -1;
+    const name = eq > 0 ? a.slice(0, eq) : a;
+    if (eq < 0 && switches.includes(name)) {
+      out.push(name);
+      continue;
+    }
+    if (!valued.includes(name)) return bad(`peerlink ${command} does not know "${a}".`);
+    const value = eq > 0 ? a.slice(eq + 1) : args[++i];
+    if (!value?.trim() || (eq < 0 && value.startsWith("--"))) return bad(`${name} needs a value, for example: ${OPTION_EXAMPLE[name] ?? name}.`);
+    out.push(name, value);
+  }
+  return out;
 }
 
 /** --agent claude-code,opencode (or repeated). null: not given. false: a bad value (message printed). */
@@ -37,13 +71,27 @@ function agentsFlag(args: string[]): SetupAgent[] | null | false {
   return [...new Set(vals as SetupAgent[])];
 }
 
-export async function runSetup(args: string[]): Promise<void> {
+export async function runSetup(typed: string[]): Promise<void> {
+  const args = options("setup", typed, ["--agent", "--relay", "--name", "--level"], ["--no-anywhere", "--yes", "-y"]);
+  if (!args) return;
   const tty = interactive();
+  const name = flag(args, "name") === undefined ? undefined : peerName(flag(args, "name"), "");
+  if (name === "") {
+    process.stdout.write("--name needs letters or digits, and it cannot start with \"peerlink\", for example: --name Sara. Nothing was changed.\n");
+    process.exitCode = 1;
+    return;
+  }
   const lvl = flag(args, "level");
   if (lvl !== undefined) {
     if (!LEVELS.includes(lvl as Level)) {
       process.stdout.write(`--level must be one of: ${LEVELS.join(", ")}\n`);
       process.exitCode = 1;
+      return;
+    }
+    // As for "peerlink level": an agent's shell must not lower what peerlink asks before it acts.
+    if (lvl !== "ask" && !process.stdin.isTTY) {
+      process.stdout.write(`--level ${lvl} changes what your agent may do without asking you, so a person must type it in a terminal. Nothing was changed.\n`);
+      process.exitCode = 2;
       return;
     }
     writeApproval({ ...readApproval(), level: lvl as Level });
@@ -58,12 +106,19 @@ export async function runSetup(args: string[]): Promise<void> {
   // No --agent: Claude Code and Codex, with no question (owner decision, 2026-12-16). Both change
   // nothing unless the user starts them with peerlink. OpenCode and Gemini CLI only with --agent.
   let compact: ReturnType<typeof step> | undefined;
+  let found: Awaited<ReturnType<typeof autoAgents>> | undefined;
+  // Ctrl+C: a clean line, and the way to finish (setup repairs what is half done).
+  const stopped = () => {
+    process.stdout.write(`${tty ? "\r\x1b[2K  " : ""}Setup stopped before its end. To finish it, run: npx -y peerlink-cli setup\n`);
+    process.exit(130);
+  };
+  process.once("SIGINT", stopped);
   if (!agents) {
     compact = tty ? step("Getting peerlink ready…", { logo: true }) : undefined;
-    const auto = await autoAgents();
+    const auto = (found = await autoAgents());
     if (!auto.agents.length) {
       const msg = auto.old.length ? auto.old.join(". ") : "peerlink found neither Claude Code nor Codex on this computer.";
-      const fix = auto.old.length ? "" : "Install Claude Code or Codex, then run setup again. For OpenCode or Gemini CLI, run: npx -y peerlink-cli setup --agent opencode (or --agent gemini)";
+      const fix = auto.old.length ? "" : "Install Claude Code or Codex, then run setup again. If one is installed, this terminal does not find it: check with claude --version or codex --version. For OpenCode or Gemini CLI, run: npx -y peerlink-cli setup --agent opencode (or --agent gemini)";
       if (tty) {
         compact?.fail(msg);
         if (fix) {
@@ -83,7 +138,12 @@ export async function runSetup(args: string[]): Promise<void> {
     line(`${green("✓")} Using ${agents.map((a) => AGENT_NAMES[a]).join(", ")}.`);
     stepTitle(2, 3, "Setting up");
   }
-  const r = await setup({ relay: flag(args, "relay"), name: flag(args, "name"), agents, compact, anywhere: !args.includes("--no-anywhere") });
+  const r = await setup({ relay: flag(args, "relay"), name, agents, compact, anywhere: !args.includes("--no-anywhere"), versions: found?.versions });
+  process.off("SIGINT", stopped);
+  // An agent that is too old was left out while the other one works: say it.
+  const warnings = [...(found?.old ?? []).map((o) => `${o}. Then run setup again.`), ...(r.warnings ?? [])];
+  // Nobody chose the name that contacts see.
+  const notes = [...(r.notes ?? []), ...(r.nameIsLogin ? [`Your contacts see the name "${r.name}". To change it, run: npx -y peerlink-cli setup --name <name>`] : [])];
   // peerlink commands in every Claude Code and Codex session: added in setup's main step (no question).
   const filterOn = r.anywhere?.installed ?? [];
   const codexTrust = filterOn.includes("codex") ? 'Codex asks you to trust peerlink at its next start, and in each project where peerlink turns on: choose "Trust all and continue".' : null;
@@ -106,10 +166,10 @@ export async function runSetup(args: string[]): Promise<void> {
     // Without the prompt filter, peerlink cannot turn itself on in a project: say what works instead.
     const inSessions = r.line.startsWith("Ready. In any ") && !filterOn.length;
     const again = args.includes("--no-anywhere") ? "run setup again without --no-anywhere" : "run setup again";
-    const text = inSessions ? `Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, ${again}.` : r.line;
+    const text = !inSessions ? r.line : process.platform === "win32" ? `Ready. ${WINDOWS}` : `Ready. peerlink works in the terminal: peerlink invite <name>, peerlink accept <link>. To use it in your coding sessions too, ${again}.`;
     const extra = [...(codexTrust ? [codexTrust] : []), ...(r.anywhere?.lines ?? [])];
     process.stdout.write(`${text}\n${extra.length ? `${extra.join(" ")}\n` : ""}`);
-    for (const w of r.warnings ?? []) process.stdout.write(`${w}\n`);
+    for (const w of [...warnings, ...notes]) process.stdout.write(`${w}\n`);
     return;
   }
   // Also OpenCode or Gemini CLI from an earlier setup, connected again.
@@ -117,7 +177,7 @@ export async function runSetup(args: string[]): Promise<void> {
   const start = r.start ?? "peerlink";
   if (compact) compact.done(`peerlink is ready for ${all.map((a) => AGENT_NAMES[a]).join(" and ")}.`);
   else stepTitle(3, 3, "Done. peerlink is ready.");
-  for (const w of r.warnings ?? []) wrap(w, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
+  for (const w of warnings) wrap(w, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
   // The code: the one thing this person gives to others (it is also inside every invite link).
   if (r.code) {
     line();
@@ -140,7 +200,7 @@ export async function runSetup(args: string[]): Promise<void> {
     line(`  ${cmd(`${start} invite <name>`)}    to invite someone`);
     line(`  ${cmd(`${start} accept <link>`)}    if you got an invite link`);
     line();
-    for (const l of wrap("peerlink does not catch commands in your coding sessions, so it cannot turn itself on in your projects. To change it, run setup again.")) line(dim(l));
+    for (const l of wrap(process.platform === "win32" ? WINDOWS : "peerlink does not catch commands in your coding sessions, so it cannot turn itself on in your projects. To change it, run setup again.")) line(dim(l));
     line();
   } else if (main.length) {
     line(`In any ${main.map((a) => AGENT_NAMES[a]).join(" or ")} session, type:`);
@@ -159,6 +219,7 @@ export async function runSetup(args: string[]): Promise<void> {
     line(`  ${cmd(`${start} ${AGENT_WORD[a]}`)}`);
     line();
   }
+  for (const n of notes) for (const l of wrap(n)) line(dim(l));
   if (compact) {
     line();
     for (const l of wrap("Using OpenCode or Gemini CLI? Run: npx -y peerlink-cli setup --agent opencode (or --agent gemini)")) line(dim(l));
@@ -166,7 +227,11 @@ export async function runSetup(args: string[]): Promise<void> {
   line();
 }
 
-export async function runDoctor(args: string[]): Promise<void> {
+const WINDOWS = "On Windows, peerlink works only in the terminal for now: peerlink invite <name>, peerlink accept <link>, peerlink message <name>: <text>. To use it in your coding sessions, run your agent and peerlink in WSL.";
+
+export async function runDoctor(typed: string[]): Promise<void> {
+  const args = options("doctor", typed, ["--agent"], []);
+  if (!args) return;
   const agents = agentsFlag(args);
   if (agents === false) return;
   const tty = interactive();
@@ -192,8 +257,27 @@ export async function runDoctor(args: string[]): Promise<void> {
   if (bad.length) process.exitCode = 1;
 }
 
-export async function runUninstall(args: string[]): Promise<void> {
+export async function runUninstall(typed: string[]): Promise<void> {
+  const args = options("uninstall", typed, ["--agent"], ["--yes", "-y", "--local"]);
+  if (!args) return;
   const tty = interactive();
+  const only = agentsFlag(args);
+  if (only === false) return;
+  if (only) {
+    const names = only.map((a) => AGENT_NAMES[a]).join(" and ");
+    const d = await disconnectAgents(only);
+    const text = [
+      d.ok ? `peerlink is disconnected from ${names}. Your account, your contacts and your other agents stay. Close your open ${names} sessions. To connect it again, run: npx -y peerlink-cli setup --agent ${only.map((a) => AGENT_WORD[a]).join(",")}` : "",
+      ...d.lines,
+      ...d.notes,
+    ].filter(Boolean);
+    for (const t of text) {
+      if (tty) for (const l of wrap(t)) line(l);
+      else process.stdout.write(`${t}\n`);
+    }
+    if (!d.ok) process.exitCode = 1;
+    return;
+  }
   const yes = args.includes("--yes") || args.includes("-y");
   if (!yes) {
     if (!tty) {
@@ -244,14 +328,17 @@ export async function runUninstall(args: string[]): Promise<void> {
 
 // [commands anywhere] Exported: anywhere.ts runs the commands typed in plain sessions with it.
 /** A one-shot connection from the terminal (no coding agent): `peerlink invite <name>`, `peerlink status`. */
-export async function terminalApp(): Promise<SessionApp> {
+export async function terminalApp(opts: { offlineOk?: boolean } = {}): Promise<SessionApp> {
   await sodiumReady();
   if (!(await loadIdentity())) throw new Error("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup");
   process.env.PEERLINK_NAME ??= "terminal";
   // A terminal command prints only its answer: helper log lines only with PEERLINK_DEBUG.
   const app = new SessionApp({ notify: async () => {}, bridge: false, ...(process.env.PEERLINK_DEBUG ? {} : { log: () => {} }) });
   await app.start();
-  await app.waitConnected(10_000);
+  // The status also shows what this computer knows without the server (it says that it is not connected).
+  await app.waitConnected(opts.offlineOk ? 5000 : 10_000).catch((e: Error) => {
+    if (!opts.offlineOk) throw new Error(e.message.replace(/; peerlink keeps trying\.$/, ", then type the command again."));
+  });
   return app;
 }
 
@@ -262,7 +349,8 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
     process.exitCode = 2;
     return;
   }
-  const app = await terminalApp();
+  const s = step("Connecting to the peerlink server…");
+  const app = await terminalApp({ offlineOk: kind === "status" }).finally(() => s.clear());
   try {
     let text: string;
     if (kind === "do") {

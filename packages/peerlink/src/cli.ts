@@ -6,12 +6,13 @@ import { detectAgent, type AgentKind } from "./adapters.ts";
 import { SessionApp } from "./session-app.ts";
 import { createServer, pushChannel, VERSION } from "./server.ts";
 import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
-import { backup, restore } from "./backup.ts";
+import { MIN_PASSPHRASE, backup, restore } from "./backup.ts";
 import { runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
 import { RelayHttp } from "./relay-client.ts";
 import { loadContacts, loadState, parseAddress, updateState } from "./store.ts";
 import { normalizeName } from "./names.ts";
-import { peerlinkHome } from "./fsutil.ts";
+import { fullHomePath, peerlinkHome } from "./fsutil.ts";
+import { askHidden } from "./ui.ts";
 import { LEVELS, LEVEL_HELP, readApproval, writeApproval, type Level } from "../../../plugin/hooks/approval.mjs";
 import * as readline from "node:readline/promises";
 import path from "node:path";
@@ -50,7 +51,7 @@ In the terminal:
   peerlink doctor              check everything; each problem comes with its fix
   peerlink level [ask|trusted|auto]   how much peerlink asks before it acts on someone else's message
   peerlink backup [file] / peerlink restore <file>   save or restore your keys
-  peerlink uninstall           remove peerlink from this computer
+  peerlink uninstall           remove peerlink from this computer (--agent codex: only from that agent)
   peerlink whoami              your peerlink address and safety fingerprint
 
 Advanced:
@@ -153,43 +154,45 @@ async function init(args: string[]): Promise<void> {
       `  code:                ${identity.code}\n` +
       `  safety fingerprint:  ${identity.digits()}\n` +
       `  name:                ${identity.displayName}\n` +
-      `  relay:               ${identity.relay ?? "(none yet: run peerlink init --relay <url>)"}\n`,
+      `  relay:               ${identity.relay ?? "(none yet: run npx -y peerlink-cli setup)"}\n`,
   );
 }
 
 /** Passphrase from PEERLINK_BACKUP_PASSPHRASE, or asked on the terminal without echo. */
-async function askPassphrase(question: string): Promise<string> {
+async function askPassphrase(question: string, isNew = false): Promise<string> {
   if (process.env.PEERLINK_BACKUP_PASSPHRASE) return process.env.PEERLINK_BACKUP_PASSPHRASE;
   if (!process.stdin.isTTY) throw new Error("Set PEERLINK_BACKUP_PASSPHRASE, or run this in a terminal.");
-  process.stdout.write(question);
-  return new Promise((resolve) => {
-    let buf = "";
-    process.stdin.setRawMode(true);
-    process.stdin.resume();
-    const on = (d: Buffer) => {
-      for (const ch of d.toString()) {
-        if (ch === "\r" || ch === "\n") {
-          process.stdin.setRawMode(false);
-          process.stdin.pause();
-          process.stdin.off("data", on);
-          process.stdout.write("\n");
-          return resolve(buf);
-        }
-        if (ch === "\u0003") process.exit(130);
-        if (ch === "\u007f") buf = buf.slice(0, -1);
-        else buf += ch;
-      }
-    };
-    process.stdin.on("data", on);
-  });
+  for (;;) {
+    const pass = await askHidden(question);
+    if (!isNew) return pass;
+    // A typing mistake in a new passphrase would make the backup useless: it is typed two times.
+    if (pass.length < MIN_PASSPHRASE) process.stdout.write(`Use at least ${MIN_PASSPHRASE} characters.\n`);
+    else if ((await askHidden("Type it again: ")) === pass) return pass;
+    else process.stdout.write("The two passphrases are not the same. Try again.\n");
+  }
+}
+
+/** Is this folder in a git project? (A backup there can be committed by mistake.) */
+function inGitProject(dir: string): boolean {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (nodeFs.existsSync(path.join(d, ".git"))) return true;
+    if (path.dirname(d) === d) return false;
+  }
 }
 
 async function cmdBackup(args: string[]): Promise<void> {
   const id = await loadIdentity();
-  const file = args[0] ?? `peerlink-backup-${id?.code ?? "identity"}.json`;
-  const pass = await askPassphrase("Passphrase for the backup: ");
+  if (!id) throw new Error("There is nothing to back up: peerlink is not set up on this computer.");
+  // The home folder, not the current one (often a git project); the date keeps older backups.
+  const file = path.resolve(args[0] ?? path.join(os.homedir(), `peerlink-backup-${id.code}-${new Date().toISOString().slice(0, 10)}.json`));
+  if (nodeFs.existsSync(file)) throw new Error(`${file} already exists, so nothing was written. Type another file name: peerlink backup <file>`);
+  const pass = await askPassphrase(`Passphrase for the backup (at least ${MIN_PASSPHRASE} characters): `, true);
   const code = await backup(file, pass);
-  process.stdout.write(`Backup of ${code} written to ${file}. Keep it and the passphrase safe and separate.\n`);
+  process.stdout.write(
+    `Backup of ${code} written to ${file}. Keep it and the passphrase safe and separate.\nIt holds your keys and contacts. It does not hold your messages, shared sessions and webhook settings. After you change your keys, make a new backup.\n${
+      inGitProject(path.dirname(file)) ? "This folder is a git project: do not commit the backup.\n" : ""
+    }`,
+  );
 }
 
 async function cmdRestore(args: string[]): Promise<void> {
@@ -197,14 +200,18 @@ async function cmdRestore(args: string[]): Promise<void> {
   if (!file) throw new Error("Usage: peerlink restore <file> [--force]");
   const pass = await askPassphrase("Passphrase of the backup: ");
   const code = await restore(file, pass, { force: args.includes("--force") });
-  process.stdout.write(`Restored identity ${code}.\n`);
+  process.stdout.write(`Restored identity ${code}. Close your open sessions and start them again. Use one identity on one computer at a time: on the old computer, run: peerlink uninstall --yes --local\n`);
+  const id = await loadIdentity();
+  const keys = id?.relay ? await new RelayHttp(id.relay, id).getKeys(code).catch(() => undefined) : undefined;
+  if (id && keys && keys.sign_pk !== id.file.sign_pk)
+    process.stdout.write("This backup is older than your last key change, so the peerlink server does not accept its keys. Restore a newer backup, or start again with a new code: peerlink uninstall --yes --local, then: npx -y peerlink-cli setup\n");
 }
 
 async function whoami(): Promise<void> {
   await sodiumReady();
   const id = await loadIdentity();
   if (!id) {
-    process.stdout.write("No identity yet. Run: peerlink init --relay <url>\n");
+    process.stdout.write("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup\n");
     process.exitCode = 1;
     return;
   }
@@ -293,7 +300,11 @@ async function level(args: string[]): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  if (Number(process.versions.node.split(".")[0]) < 20) throw new Error(`Node.js ${process.versions.node} is too old. Install Node.js 20 or newer from https://nodejs.org, then run the command again.`);
+  fullHomePath();
   const [cmd = "serve", ...rest] = process.argv.slice(2);
+  // Typed by a person with no command: the help, not an MCP server that waits without a word.
+  if (process.argv.length <= 2 && process.stdin.isTTY) return usage();
   // "peerlink <command> --help" shows the help and runs nothing (setup changes this computer).
   if (rest.includes("--help") || rest.includes("-h")) return usage();
   switch (cmd) {
@@ -334,6 +345,7 @@ async function main(): Promise<void> {
       return cmdRestore(rest);
     case "version":
     case "--version":
+    case "-v":
       process.stdout.write(`${VERSION}\n`);
       return;
     case "help":
@@ -352,7 +364,7 @@ async function main(): Promise<void> {
         process.stdout.write(`Start ${cmd} as usual. In a session, type: peerlink invite <name> or peerlink accept <link>; the first time in a project, peerlink turns itself on there.\n`);
         return;
       }
-      usage();
+      process.stderr.write(`peerlink: there is no command "${cmd}". To see every command, type: peerlink help\n`);
       process.exitCode = 2;
   }
 }

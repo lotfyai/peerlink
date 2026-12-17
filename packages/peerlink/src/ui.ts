@@ -4,6 +4,7 @@
 // When stdout or stdin is not a terminal (scripts, tests, CI), nothing here prints: the caller
 // prints its single plain line instead.
 import readline from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 import { azure } from "./style.ts";
 
 export const interactive = (): boolean =>
@@ -39,8 +40,11 @@ export function line(s = ""): void {
   out(s ? `  ${s}` : "");
 }
 
-/** Words of a sentence in lines of at most `width` characters (screens stay within 80 columns). */
-export function wrap(s: string, width = 76): string[] {
+const columns = (): number => process.stdout.columns || 80;
+
+/** Words of a sentence in lines of at most `max` characters, less in a narrow terminal (screens stay within 80 columns). */
+export function wrap(s: string, max = 76): string[] {
+  const width = Math.min(max, Math.max(20, columns() - 4));
   const lines: string[] = [];
   let cur = "";
   for (const w of s.split(/\s+/).filter(Boolean)) {
@@ -88,7 +92,10 @@ export function step(label: string, opts: { logo?: boolean } = {}): Step {
   const started = Date.now();
   const draw = () => {
     const secs = Math.floor((Date.now() - started) / 1000);
-    const t = secs >= 3 ? `${text} ${dim(`${secs}s`)}` : text;
+    // One line only: a label that wraps could not be drawn over.
+    const room = Math.max(10, columns() - (opts.logo ? 23 : 12));
+    const short = text.length > room ? `${text.slice(0, room - 1)}…` : text;
+    const t = secs >= 3 ? `${short} ${dim(`${secs}s`)}` : short;
     const spin = opts.logo ? `${logoFrame(i++)}  ` : `${paint("36", FRAMES[i++ % FRAMES.length]!)} `;
     process.stdout.write(`\r\x1b[2K  ${spin}${t}`);
   };
@@ -112,76 +119,42 @@ export function step(label: string, opts: { logo?: boolean } = {}): Step {
   };
 }
 
-export interface Choice {
-  id: string;
-  label: string;
-  /** One plain line about what works. */
-  hint: string;
-  checked: boolean;
-  /** Shown but cannot be chosen (not installed, not supported yet). */
-  disabled?: boolean;
+/**
+ * What typed keys do to a hidden text: characters are added, backspace takes one whole character away (also
+ * an emoji or a letter with an accent), Ctrl+U clears it, Enter ends it, Ctrl+C stops.
+ */
+export function typeHidden(text: string, keys: string): { text: string; end?: "enter" | "stop" } {
+  let t = text;
+  for (const ch of keys) {
+    if (ch === "\r" || ch === "\n") return { text: t, end: "enter" };
+    if (ch === "\u0003") return { text: t, end: "stop" };
+    if (ch === "\u0015") t = "";
+    else if (ch === "\u007f" || ch === "\b") t = [...new Intl.Segmenter().segment(t)].slice(0, -1).map((x) => x.segment).join("");
+    else t += ch;
+  }
+  return { text: t };
 }
 
-/**
- * Arrow keys move; enter chooses the item under the cursor (or, after space was used, the items
- * that are on); space turns more items on. Returns the chosen ids (at least one).
- */
-export async function multiSelect(choices: Choice[]): Promise<string[]> {
-  const items = choices.map((c) => ({ ...c }));
-  let cur = Math.max(0, items.findIndex((c) => !c.disabled));
-  const width = Math.max(...items.map((c) => c.label.length));
-  const render = (first: boolean) => {
-    if (!first) process.stdout.write(`\x1b[${items.length + 2}A`);
-    for (const [i, c] of items.entries()) {
-      const pointer = i === cur ? cmd("›") : " ";
-      const box = c.disabled ? dim("○") : c.checked ? green("●") : "○";
-      const name = c.disabled ? dim(c.label.padEnd(width)) : c.label.padEnd(width);
-      process.stdout.write(`\r\x1b[2K  ${pointer} ${box} ${name}   ${dim(c.hint)}\n`);
-    }
-    process.stdout.write(`\r\x1b[2K\n\r\x1b[2K  ${dim("↑/↓ move · enter choose · space to choose more than one")}\n`);
-  };
-  render(true);
-  readline.emitKeypressEvents(process.stdin);
-  const raw = process.stdin.isRaw;
-  process.stdin.setRawMode(true);
-  process.stdin.resume();
+/** Ask for a text that the screen does not show (a passphrase). Needs a terminal. */
+export async function askHidden(question: string): Promise<string> {
+  process.stdout.write(question);
+  const decoder = new StringDecoder("utf8");
   return new Promise((resolve) => {
-    const onKey = (_s: string, key: { name?: string; ctrl?: boolean }) => {
-      if (key.ctrl && key.name === "c") {
-        process.stdin.setRawMode(raw);
-        process.stdout.write("\n");
-        process.exit(130);
-      }
-      const move = (d: number) => {
-        let n = cur;
-        for (let k = 0; k < items.length; k++) {
-          n = (n + d + items.length) % items.length;
-          if (!items[n]!.disabled) break;
-        }
-        cur = n;
-      };
-      if (key.name === "up" || key.name === "k") move(-1);
-      else if (key.name === "down" || key.name === "j") move(1);
-      else if (key.name === "space" && !items[cur]!.disabled) items[cur]!.checked = !items[cur]!.checked;
-      else if (key.name === "return" || key.name === "enter") {
-        let chosen = items.filter((c) => c.checked && !c.disabled).map((c) => c.id);
-        // Nothing turned on with space: enter chooses the item under the cursor.
-        if (!chosen.length && !items[cur]!.disabled) chosen = [items[cur]!.id];
-        if (!chosen.length) return;
-        process.stdin.off("keypress", onKey);
-        process.stdin.setRawMode(raw);
-        process.stdin.pause();
-        // Replace the list with the answer.
-        process.stdout.write(`\x1b[${items.length + 2}A`);
-        for (let k = 0; k < items.length + 2; k++) process.stdout.write("\r\x1b[2K\n");
-        process.stdout.write(`\x1b[${items.length + 2}A`);
-        process.stdout.write(`\r\x1b[2K  ${green("✓")} Connect: ${items.filter((c) => chosen.includes(c.id)).map((c) => c.label).join(", ")}\n`);
-        resolve(chosen);
-        return;
-      }
-      render(false);
+    let text = "";
+    process.stdin.setRawMode(true);
+    process.stdin.resume();
+    const on = (d: Buffer) => {
+      const r = typeHidden(text, decoder.write(d));
+      text = r.text;
+      if (!r.end) return;
+      process.stdin.setRawMode(false);
+      process.stdin.pause();
+      process.stdin.off("data", on);
+      process.stdout.write("\n");
+      if (r.end === "stop") process.exit(130);
+      resolve(text);
     };
-    process.stdin.on("keypress", onKey);
+    process.stdin.on("data", on);
   });
 }
 
