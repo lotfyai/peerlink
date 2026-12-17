@@ -148,10 +148,10 @@ describe("the agent opens nothing by itself", () => {
   }, 60_000);
 
   it("the single tools ask the same", async () => {
-    for (const [name, args] of [["accept_invite", { link: "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv" }], ["save_contact", { name: "Eve", code: "pl-AAAA-AAAA" }], ["accept_request", { code: "pl-AAAA-AAAA" }], ["create_hook", { name: "ci", allowed_commands: ["npm test"] }], ["rotate_hook", { name: "ci" }]] as const) {
+    for (const [name, args] of [["accept_invite", { link: "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv" }], ["save_contact", { name: "Eve", code: "pl-AAAA-AAAA" }], ["accept_request", { code: "pl-AAAA-AAAA" }], ["create_hook", { name: "ci", instruction: "Fix it and push.", allowed_commands: ["npm test"] }], ["rotate_hook", { name: "ci" }]] as const) {
       const r = await sara.call(name, args);
       expect(r.data.status, `${name}: ${r.text}`).toBe("needs_confirmation");
-      if (name === "create_hook") expect(r.data.say).toContain("run these exact commands with no question:\n  npm test");
+      if (name === "create_hook") expect(r.data.say).toMatch(/Then your agent does this: Fix it and push\.\n[\s\S]*run these exact commands with no question:\n {2}npm test/);
     }
   }, 60_000);
 

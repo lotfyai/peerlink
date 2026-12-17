@@ -542,7 +542,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
     wrap((a: Parameters<typeof createHook>[1]) => {
       app().assertUserTurn("create_hook");
       app().markExposed();
-      const q = webhookQuestion(app(), a.name, false, a.allowed_commands ?? []);
+      const q = webhookQuestion(app(), a.name, false, a.allowed_commands ?? [], a);
       return app().needsYes(q.what, q.shows, () => createHook(app(), a));
     }),
   );

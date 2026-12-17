@@ -626,11 +626,11 @@ export const acceptQuestion = (link: string): { what: string; shows: string[] } 
 };
 
 /** Also for the create_hook and rotate_hook tools. */
-export const webhookQuestion = (app: SessionApp, name: string, rotate: boolean, commands: readonly string[] = []): { what: string; shows: string[] } => ({
+export const webhookQuestion = (app: SessionApp, name: string, rotate: boolean, commands: readonly string[] = [], more: { instruction?: string; session?: string } = {}): { what: string; shows: string[] } => ({
   what: rotate
     ? `Make a new URL for the webhook "${name}"? The old URL works for 24 more hours.`
-    : `Make a URL for the webhook "${name}"? Every event that is sent to it wakes this session ("${app.sessionLabel}").${commands.length ? `\nIts events may run these exact commands with no question:\n${commands.map((c) => `  ${c}`).join("\n")}` : ""}`,
-  shows: ["webhook", name, ...commands],
+    : `Make a URL for the webhook "${name}"? Every event that is sent to it wakes ${more.session ? `the session "${more.session}"` : `this session ("${app.sessionLabel}")`}.${more.instruction?.trim() ? `\nThen your agent does this: ${more.instruction.trim()}` : ""}${commands.length ? `\nIts events may run these exact commands with no question:\n${commands.map((c) => `  ${c}`).join("\n")}` : ""}`,
+  shows: ["webhook", name, ...(more.instruction?.trim() ? [more.instruction] : []), ...commands],
 });
 
 /** An invite link, copied to the clipboard when possible. `known`: a contact with new keys connects again. */

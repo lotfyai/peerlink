@@ -565,6 +565,14 @@ export class SessionApp extends PeerApp {
     if (this.bridge) this.userNotice(`${oneLine(c.name)} shared "${session}" with you: peerlink message ${typedName(c)}/${session}: <text>`);
   }
 
+  private unknownHooks = new Set<string>();
+  protected override onUnknownHook(name: string): void {
+    // Once for each name, and never many (the server chooses the names).
+    if (this.unknownHooks.has(name) || this.unknownHooks.size >= 3) return;
+    this.unknownHooks.add(name);
+    this.userNotice(`an event of the webhook "${name}" was dropped: this computer does not know that webhook. To see yours: peerlink webhook list`);
+  }
+
   private localProblemAt = 0;
   protected override onLocalProblem(why: string): void {
     if (Date.now() - this.localProblemAt < 10 * 60_000) return;

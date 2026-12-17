@@ -82,7 +82,7 @@ async function contact(name: string, extra: Record<string, unknown> = {}): Promi
   return id;
 }
 
-const say = async (app: unknown, words: string): Promise<string> => String((await runCommand(app as SessionApp, words)).say);
+const say = async (app: unknown, words: string): Promise<string> => String((await runCommand(app as SessionApp, words, true)).say);
 const sends = () => ops.filter(([op]) => op === "send").length;
 
 beforeAll(async () => {
@@ -327,6 +327,39 @@ describe("accepting a link", () => {
     return { notice, omar, run: () => a.onInviteAccepted(notice) };
   }
 
+  it("a name that the person wrote proves nothing: no username on my server is their code, and another server is in the name", async () => {
+    const a = appFor((await project("one")).id);
+    const name = async (data: Record<string, unknown>, mine: string | null | undefined): Promise<string> => {
+      await fs.rm(path.join(home, "contacts.json"), { force: true });
+      await a.createInvite();
+      const { notice, omar } = await accepted(a, Date.now());
+      a.username = mine;
+      await a.onInviteAccepted({ ...notice, data: { ...notice.data, ...data } });
+      return (await loadContacts()).map((c) => c.name.replace(omar.code, "<code>")).join();
+    };
+    // "Omar" is what the changed client wrote into the link.
+    expect(await name({ username: "omar-h" }, "lotfy")).toBe("omar-h");
+    expect(await name({ username: null }, "lotfy")).toBe("<code>");
+    expect(await name({}, "lotfy")).toBe("<code>");
+    expect(await name({}, undefined)).toBe("Omar"); // a server with no usernames: the old way
+    expect(await name({ relay: "https://relay.evil.example", username: null }, "lotfy")).toBe("<code>@relay.evil.example");
+    expect(await name({ relay: "https://relay.evil.example" }, "lotfy")).toBe("Omar@relay.evil.example");
+  });
+
+  it("a person who names a server on my own computer is not connected, and no request goes there", async () => {
+    const a = appFor((await project("one")).id);
+    await a.createInvite();
+    const { notice } = await accepted(a, Date.now());
+    const asked: string[] = [];
+    a.relayFor = (r: string) => (asked.push(r), { register: async () => ({}), postSigned: async () => ({}) });
+    for (const relay of ["http://127.0.0.1:6379", "http://localhost:80", "https://localhost.:9200", "https://db.localhost", "https://[::1]:9200", "https://[::ffff:127.0.0.1]", "https://0.0.0.0"]) {
+      const r = await a.connectAccepter({ ...notice, data: { ...notice.data, relay } }, Object.values((await loadState()).invites)[0]);
+      expect(r, relay).toContain("named a peerlink server on your own computer");
+    }
+    expect([await loadContacts(), asked]).toEqual([[], []]);
+    expect(ops.some(([op]) => op === "block")).toBe(true);
+  });
+
   it("accepted in time, read days later (the computer was off): connected", async () => {
     const a = appFor((await project("one")).id);
     await a.createInvite();
@@ -477,7 +510,7 @@ describe("sharing", () => {
   it("their keys changed: the share notice waits until the new safety number is confirmed", async () => {
     await contact("Sara", { key_confirm: { since: 1, kind: "rotated" } });
     const a = appFor((await project("one")).id);
-    await runCommand(a, "share with sara");
+    await runCommand(a, "share with sara", true);
     expect(sends()).toBe(0);
     await a.sendWaitingControls();
     expect(sends()).toBe(0);
@@ -489,7 +522,7 @@ describe("sharing", () => {
   it("after unshare, an answer to an older message does not enter the session; an answer to a newer one does", async () => {
     const sara = await contact("Sara");
     const a = appFor((await project("one")).id);
-    await runCommand(a, "share with sara");
+    await runCommand(a, "share with sara", true);
     const sent = async () => {
       const id = ulid();
       await updateState((s) => void (s.outgoing = [...(s.outgoing ?? []), { id, to: sara.code, name: "Sara", relay: RELAY, session: "etheirs", from: a.session, sent_at: Date.now() }]));

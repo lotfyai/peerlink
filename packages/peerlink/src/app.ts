@@ -171,12 +171,19 @@ export function relayFromInviteParam(r: string): string | null {
 }
 
 /** Is this relay a server on this same computer (localhost)? */
-const onThisComputer = (relay: string): boolean => /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/.test(new URL(relay).hostname);
+const onThisComputer = (relay: string): boolean => /^((.+\.)?localhost|127(\.\d{1,3}){3}|\[::1?\]|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]|0\.0\.0\.0)$/.test(new URL(relay).hostname.replace(/\.$/, ""));
 
 /** Hook names as the relay accepts them. */
 export const HOOK_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 /** The owner's instruction for a hook, kept only in ~/.peerlink/hooks.json on this machine. */
+/** The session of a webhook that was made on this computer; null: made before peerlink saved it; undefined: no such webhook. */
+async function localHookSession(name: string): Promise<string | null | undefined> {
+  const h = (await readJson<{ hooks?: Record<string, { session?: unknown }> }>(homeFile("hooks.json")))?.hooks;
+  if (!h || !Object.hasOwn(h, name)) return undefined;
+  return typeof h[name]?.session === "string" ? h[name].session : null;
+}
+
 /** GitHub: is this event about a run that passed, for a webhook whose instruction is only about failures? */
 async function passedRun(name: string, event: string | null, summary: string): Promise<boolean> {
   if (!event || !/^github:(workflow_run|workflow_job|check_run|check_suite)$/.test(event)) return false;
@@ -1197,6 +1204,9 @@ export class PeerApp {
     return { v: 1, id, kind: "receipt", from: this.identity.code, to: to.code, session: toSession, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
   }
 
+  /** Extension point: an event came for a webhook that is not saved on this computer. */
+  protected onUnknownHook(_name: string): void {}
+
   private async onHook(env: Envelope): Promise<Out | null> {
     const sealed = fromB64(env.ciphertext);
     const pt = await this.openSealed(sealed);
@@ -1207,6 +1217,14 @@ export class PeerApp {
     if (typeof h.summary !== "string") throw new Error("bad hook summary");
     // The instruction comes only from this machine (hooks.json). Anyone can seal a box to our key,
     // so text from the relay can never be the "Owner instruction".
+    // Only a webhook that the person made for this session: the server could seal an event with any name to my key and
+    // send it to a session that has no webhook at all.
+    const mine = await localHookSession(h.hook);
+    if (mine === undefined || (mine !== null && mine !== this.session)) {
+      this.log(`dropped event ${env.id}: ${mine === undefined ? `this computer has no webhook "${h.hook}"` : `the webhook "${h.hook}" belongs to another session`}`);
+      if (mine === undefined) this.onUnknownHook(h.hook);
+      return null;
+    }
     if (await passedRun(h.hook, h.event, h.summary)) return null;
     const local = await localHookInstruction(h.hook);
     const instruction = local ?? "(no instruction for this hook on this device: tell the user what happened and ask what to do)";
@@ -1732,7 +1750,7 @@ export class PeerApp {
       throw new UserError(
         `This link names the code of your contact ${label(had)}, but with different keys, so peerlink did not connect and changed nothing. If ${had.name} uses another peerlink server now, first type: peerlink remove ${shortName(had)}. Then accept the link again.`,
       );
-    const { saved, wanted } = await this.storeInvited({ code: r.code, relay, ...keys }, r.username, info.name);
+    const { saved, wanted } = await this.storeInvited({ code: r.code, relay, ...keys }, r.username, info.name, relay);
     const savedName = saved.name;
     await updateState((s) => {
       s.accepted_invites = [...(s.accepted_invites ?? []).filter((a) => a.h !== sha256hex(token)), { h: sha256hex(token), code: r.code }].slice(-50);
@@ -1813,7 +1831,12 @@ export class PeerApp {
     } catch {
       return "Someone used your invite link, but the peerlink server address they gave is not valid, so peerlink did not connect them.";
     }
-    const { saved, wanted } = await this.storeInvited({ code: String(d.code), relay: theirRelay, ...keys }, d.username, info.name);
+    // The same rule as for a link that I accept: nobody else's server is on this computer.
+    if (onThisComputer(theirRelay) && !(this.identity.relay && onThisComputer(this.identity.relay))) {
+      await refuse();
+      return "Someone used your invite link and named a peerlink server on your own computer. That cannot be right, so peerlink did not connect them. Make a new link if you still want to connect.";
+    }
+    const { saved, wanted } = await this.storeInvited({ code: String(d.code), relay: theirRelay, ...keys }, d.username, info.name, this.identity.relay!);
     await updateContacts((list) => {
       const x = list.find((y) => isPerson(y, saved.code));
       if (x) x.used_my_link = at;
@@ -2739,11 +2762,22 @@ export class PeerApp {
 
   /**
    * The person at the other end of an invite link becomes a contact, with the username that the server gave
-   * ("wanted"). With no username (another server, an older peerlink): the name that the person gave. Two contacts
-   * never have one name: a second "sara" is "sara-2".
+   * ("wanted"). Two contacts never have one name: a second "sara" is "sara-2".
+   *
+   * The name that the person wrote in the link proves nothing: anybody can write "sara" there. So on a server with
+   * usernames a person without one is called by their code, and a person whose name another server gave (or who uses
+   * another server) has that server in the name ("sara@relay.example"). `from`: the server that gave `username`.
    */
-  private async storeInvited(c: Pick<Contact, "code" | "relay" | "sign_pk" | "box_pk">, username: unknown, given: unknown): Promise<{ saved: Contact; wanted: string }> {
-    const wanted = usernameOf(username) ?? (contactName(peerName(given, c.code)) || c.code);
+  private async storeInvited(c: Pick<Contact, "code" | "relay" | "sign_pk" | "box_pk">, username: unknown, given: unknown, from: string): Promise<{ saved: Contact; wanted: string }> {
+    const home = this.identity.relay ? originOf(this.identity.relay) : null;
+    const own = home !== null && originOf(from) === home;
+    const name = usernameOf(username);
+    const said = contactName(peerName(given, c.code)) || c.code;
+    let wanted: string;
+    // (My server has usernames: it told mine at the login, also "none".)
+    if (own && originOf(c.relay) === home) wanted = name ?? (username === null || this.username !== undefined ? c.code : said);
+    else if (own && name) wanted = name;
+    else wanted = `${name ?? (username === null ? c.code : said)}@${new URL(own ? c.relay : from).host.replace(/:/g, "-")}`.slice(0, 80);
     const saved = await this.storeContact({ ...c, name: wanted, verified: "invite", display_name: wanted }, { linkChecked: true });
     return { saved, wanted };
   }

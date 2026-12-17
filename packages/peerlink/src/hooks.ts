@@ -25,7 +25,7 @@ interface LocalHooks {
    * question in a turn that handles this hook's events. Both never leave this machine: the relay
    * could forge a sealed instruction, and a webhook body must never choose a command.
    */
-  hooks: Record<string, { signing_secret: string | null; provider: Provider; instruction?: string; allowed_commands?: string[]; github_repo?: string; github_hook_id?: number; /** GitHub: events of a run that passed do not wake the session. */ only_failures?: boolean }>;
+  hooks: Record<string, { signing_secret: string | null; provider: Provider; instruction?: string; allowed_commands?: string[]; github_repo?: string; github_hook_id?: number; /** GitHub: events of a run that passed do not wake the session. */ only_failures?: boolean; /** The session (endpoint id) it wakes: an event in another session is dropped. */ session?: string }>;
 }
 
 type LocalHook = LocalHooks["hooks"][string];
@@ -181,7 +181,7 @@ export async function createHook(
     throw new UserError(`This is a further window in this folder, and its session "${ends.name}" ends when you close it, so a webhook cannot stay here. Nothing was made.\nMake the webhook in the first window of this folder${first ? ` (session "${first.name}")` : ""}.`);
   }
   // The default GitHub instruction is about failures only: a run that passed wakes nobody.
-  const local: LocalHook = { signing_secret: secret, provider, instruction, allowed_commands: allowed, ...(provider === "github" && !a.instruction?.trim() ? { only_failures: true } : {}) };
+  const local: LocalHook = { signing_secret: secret, provider, instruction, allowed_commands: allowed, session, ...(provider === "github" && !a.instruction?.trim() ? { only_failures: true } : {}) };
   // The same name again would stop the old URL at once and replace its instruction. Only a webhook that
   // the server turned off is made again under its name.
   const same = (await serverHooks(app)).find((h) => h.name === name);
