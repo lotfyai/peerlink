@@ -9,6 +9,14 @@ import os from "node:os";
 import path from "node:path";
 import { AZURE, STATUS_COLORS, TASK_WORDS, lightBackground, paint } from "./colors.mjs";
 
+const sameFolder = (a, real) => {
+  try {
+    return realpathSync(a) === real;
+  } catch {
+    return false;
+  }
+};
+
 const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
 const readJson = (f) => {
   try {
@@ -74,7 +82,10 @@ export async function main() {
   const byDir = readJson(path.join(home(), "endpoints.json"))?.byDir;
   let ep = byDir?.[path.resolve(dir)];
   try {
-    ep ??= byDir?.[realpathSync(dir)];
+    const real = realpathSync(dir);
+    ep ??= byDir?.[real];
+    // First opened through a link (a symlink): the same session, under its first path.
+    ep ??= Object.entries(byDir ?? {}).find(([k, e]) => k === e?.dir && k !== real && sameFolder(k, real))?.[1];
   } catch {
     /* the folder is gone */
   }

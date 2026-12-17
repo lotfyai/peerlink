@@ -17,3 +17,16 @@ it("says that the part is missing and how to get it, not that this computer has 
     process.env.PEERLINK_PASSPHRASE = saved.pass;
   }
 });
+
+it("keys exist and the passphrase is not set in this shell: it asks for the same passphrase, never for a new one", async () => {
+  const saved = process.env.PEERLINK_PASSPHRASE;
+  delete process.env.PEERLINK_PASSPHRASE;
+  try {
+    const { openKeyStore } = await import("../src/keystore.ts");
+    const e = (await openKeyStore("pl-TEST-TEST", "file").catch((x: unknown) => x)) as Error;
+    expect(e.message).toContain("<the same passphrase>");
+    expect(e.message).not.toContain("Choose");
+  } finally {
+    if (saved !== undefined) process.env.PEERLINK_PASSPHRASE = saved;
+  }
+});

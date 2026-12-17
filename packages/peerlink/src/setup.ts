@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { identityPath, keystoreWarnings, loadIdentity, loadOrCreateIdentity, loginName, normalizeRelay, saveIdentity } from "./identity.ts";
+import { finishKeyChange, identityPath, keystoreWarnings, loadIdentity, loadOrCreateIdentity, loginName, normalizeRelay, saveIdentity } from "./identity.ts";
 import { KEYCHAIN_SERVICE, keychainAccount, removeKeychainItem } from "./keystore.ts";
 import { RelayHttp } from "./relay-client.ts";
 import { loadContacts, updateState } from "./store.ts";
@@ -67,7 +67,7 @@ function runAnswering(bin: string, args: string[], answer: string, timeout: numb
   });
 }
 
-export const VERSION = "0.3.0-rc.2";
+export const VERSION = "0.3.0-rc.3";
 const PKG_NAME = "peerlink-cli";
 /**
  * Oldest Claude Code with everything peerlink relies on: plugin monitors (they wake an idle session),
@@ -384,10 +384,13 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   // Uninstall deletes the keychain item by this name, also when it cannot read the keys.
   await updateRecord({ keychain: identity.store.kind === "os" ? { service: KEYCHAIN_SERVICE, account: keychainAccount(identity.code) } : null });
   notes.push(...keystoreWarnings);
+  const oldRelay = created ? null : identity.relay;
+  let newRelay = created;
   if (relayArg && identity.relay !== normalizeRelay(relayArg)) {
     if (identity.relay && (await loadContacts()).length) warnings.push(`Your peerlink server is ${new URL(relayArg).host} now. Your contacts still write to ${new URL(identity.relay).host}: send each one a new invite.`);
     identity.file.relay = normalizeRelay(relayArg);
-    await saveIdentity(identity, { keysToo: false });
+    // Saved after the sign-up: an address with a mistake must not stay for the next setup.
+    newRelay = true;
   }
   if (!created && opts.name && identity.displayName !== opts.name) {
     identity.file.display_name = opts.name;
@@ -401,8 +404,15 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
     "Signing up with the peerlink server…",
     async () => {
       try {
-        await new RelayHttp(identity.relay!, identity).register(contacts);
+        const http = new RelayHttp(identity.relay!, identity);
+        await finishKeyChange(identity, http);
+        await http.register(contacts);
+        if (newRelay) await saveIdentity(identity, { keysToo: false });
       } catch (e) {
+        if (newRelay) {
+          identity.file.relay = oldRelay;
+          await saveIdentity(identity, { keysToo: false }).catch(() => {});
+        }
         const m = (e as Error).message;
         if ((e as { code?: unknown }).code === "conflict")
           throw new SetupError(
@@ -635,7 +645,9 @@ async function identityChecks(): Promise<Check[]> {
   }
   if (id?.relay) {
     const host = new URL(id.relay).host;
-    const keys = await new RelayHttp(id.relay, id).getKeys(id.code).catch(() => undefined);
+    const http = new RelayHttp(id.relay, id);
+    await finishKeyChange(id, http).catch(() => "unknown");
+    const keys = await http.getKeys(id.code).catch(() => undefined);
     checks.push({
       name: `The peerlink server (${host})`,
       ok: Boolean(keys && keys.sign_pk === id.file.sign_pk),

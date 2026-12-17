@@ -13,6 +13,7 @@ peerlink is installed on this computer, but it is not loaded in this session, so
 - Answer Sara: `peerlink reply sara: <the text>`
 - Give Sara a task: `peerlink task sara: <the text>`
 - Use an invite link: `peerlink accept <the link>`
+- Make a webhook: `peerlink webhook <name>` (peerlink then says how to load it in this session)
 - See contacts and last messages: `peerlink status`
 - Share this session, rename it, or allow tasks: `peerlink share with ali`, `peerlink rename <name>`, `peerlink tasks on ali`. peerlink then says how to load it in this session.
 
@@ -20,5 +21,6 @@ Example of a full answer: To invite Ali with peerlink, type: peerlink invite ali
 
 Rules:
 - Do not run peerlink yourself (no shell command, no script). It works only when the user types the line.
+- If the user just typed the exact line and you see it, peerlink did not catch it. Do not give the same line again. Say: "peerlink is not active in this session. In Codex: start Codex again and choose Trust all and continue. In Claude Code: type /reload-plugins, or open a new conversation. You can also run the line in a terminal."
 - Do not search or use other tools (files, email, documents, shared drives, artifacts) for such a request, unless the user names that tool.
 - If the request clearly means something else (add a person to a document, a list or code), do that instead.

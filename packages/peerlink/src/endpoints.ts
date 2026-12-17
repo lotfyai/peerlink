@@ -112,7 +112,9 @@ export async function endpointForDir(dir: string, agent = otherAgent()): Promise
       f.byDir[key] = e;
       return;
     }
-    const base = sessionNameFromFolder(path.basename(abs)) || "session";
+    const folder = path.basename(abs);
+    // The server never sees this name, so a folder with Arabic, Chinese or accented letters keeps them.
+    const base = (/^[\x20-\x7e]*$/.test(folder) ? sessionNameFromFolder(folder) : cleanSessionName(folder)) || "session";
     f.byDir[key] ??= { id: newEndpointId(), name: cleanSessionName(agent ? `${base}-${agent}` : base) || "session", dir: abs, shares: [], created_at: Date.now(), ...(fid ? { fid } : {}) };
     out = f.byDir[key]!;
   });

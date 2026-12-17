@@ -27,3 +27,5 @@ export function request(helper: { sock?: string } | null, msg: unknown, waitMs?:
 export function codexFit(r: { thread?: unknown; cwd?: unknown }, thread: string | null | undefined, cwd: string | null | undefined): number;
 /** Does this command line run the agent without a screen (claude -p, codex exec)? */
 export function withoutScreen(args: string, agent: "claude" | "codex"): boolean;
+/** The process id space of this computer or container. */
+export function pidSpace(): string;

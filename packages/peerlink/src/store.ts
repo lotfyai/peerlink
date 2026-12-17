@@ -109,6 +109,8 @@ export interface FileIn {
   manifest: import("@peerlink/protocol").FileManifest;
   received_at: number;
   state: "waiting" | "downloaded" | "refused" | "expired" | "failed";
+  /** false: saved here, and the server does not know it yet. */
+  told?: boolean;
   path?: string;
   note?: string;
   /** The file is a long message (a text over 64 KB): it downloads with no file question. */
@@ -152,6 +154,8 @@ export interface StateFile {
    * session may close first), "tool" until the turn that read it ends (Esc can stop the answer).
    */
   shown?: Array<NonNullable<StateFile["held"]>[number] & { via: "line" | "tool"; shown_at: number }>;
+  /** Steps at the server that wait for a connection. */
+  server_todo?: Array<{ code: string; op: "block" | "allow" | "forget" }>;
   /** "My keys changed" notices (made with the old keys) that did not go out yet. */
   key_notices?: Array<{ code: string; env: Envelope; at: number }>;
   /** Messages this identity sent (newest last; see updateState for how many), each with its timeline, for message_status. */

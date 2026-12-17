@@ -163,7 +163,7 @@ export async function confirm(question: string, defaultYes = false): Promise<boo
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const a = (await new Promise<string>((r) => rl.question(`  ${question} ${dim(defaultYes ? "(Y/n)" : "(y/N)")} `, r))).trim().toLowerCase();
   rl.close();
-  return a === "" ? defaultYes : a === "y" || a === "yes";
+  return a === "" ? defaultYes : /^(y|yes|نعم|اه|أيوه|ايوه)$/.test(a);
 }
 
 /** "message sara/api: <a long paste>": the text of a paste does not fit in a line to type. */

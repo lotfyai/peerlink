@@ -99,7 +99,7 @@ const firstLine = (e: unknown): string => {
 export type AnywhereKind = "invite" | "accept" | "message" | "reply" | "task" | "status" | "help" | "load" | "hint";
 
 /** Commands that need peerlink loaded in the session: the answer says how to load it. */
-const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|level|doctor|files?|get|read|webhooks?|send|stop +files)\b/i;
+const LOAD_WORDS = /^(verify|remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|level|doctor|files?|get|read|webhooks?|send|stop +files)\b/i;
 /** A command word with a wrong form: the answer is the line to type. */
 const HINTS: Record<string, string> = {
   invite: "Type the person's name: peerlink invite <name>",

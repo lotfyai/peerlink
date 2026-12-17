@@ -3,7 +3,7 @@
 // error; guard.mjs fails closed in a guarded turn (see guard.mjs).
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -156,6 +156,17 @@ function alive(pid) {
   }
 }
 
+/** The process id space: a container that shares ~/.peerlink with this computer has its own ids, with other meanings. */
+export function pidSpace() {
+  let ns = "";
+  try {
+    ns = process.platform === "linux" ? readlinkSync("/proc/self/ns/pid") : "";
+  } catch {
+    /* no /proc */
+  }
+  return `${os.hostname()} ${ns}`.trim();
+}
+
 /**
  * The helpers of THIS session: their ancestors contain CLAUDE_PID. An agent started inside another
  * agent's session has both processes among its helper's parents, so a helper that named another agent
@@ -180,7 +191,7 @@ export function findHelpers(sessionId) {
     } catch {
       continue;
     }
-    if (!r || typeof r !== "object" || !alive(r.pid)) continue;
+    if (!r || typeof r !== "object" || (r.space !== undefined && r.space !== pidSpace()) || !alive(r.pid)) continue;
     const depth = pid && Array.isArray(r.ancestors) ? r.ancestors.indexOf(pid) : -1;
     const other = Number.isInteger(r.agent_pid) && r.agent_pid !== pid;
     const fit = isCodexHook() ? codexFit(r, sessionId, codexNow.cwd) : 2;

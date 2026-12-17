@@ -51,7 +51,7 @@ import {
   sign,
   verify,
 } from "@peerlink/protocol/sodium";
-import { Identity, applyRotation, identityPath, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
+import { Identity, applyRotation, finishKeyChange, identityPath, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
 import { RelayCallError, RelayConnection, RelayHttp } from "./relay-client.ts";
 import { matchName, nameScore, normalizeName, pickSession, typedName } from "./names.ts";
 import { findSecret, findSecretPattern, neutralize, relaySafe } from "./safety.ts";
@@ -592,6 +592,7 @@ export class PeerApp {
     conn.on("ready", (info) => {
       if (info.requests > 0) this.requestHint = info.requests;
       void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
+      void this.tellDownloads().then(() => this.serverTodo()).catch((e) => this.log(`open steps: ${(e as Error).message}`));
       if (!this.identity.secrets.next) void this.sendKeyNotices().catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
     });
     conn.on("frame", (f) => {
@@ -858,22 +859,11 @@ export class PeerApp {
   }
 
   private async settleRotation(): Promise<"new" | "old" | "unknown"> {
-    const n = this.identity.secrets.next;
-    if (!n || !this.identity.relay) return "old";
-    const at = await this.relayFor(this.identity.relay)
-      .getKeys(this.identity.code)
-      .catch(() => undefined);
-    if (at === undefined) return "unknown";
-    if (at?.sign_pk === n.sign_pk && at.box_pk === n.box_pk) {
-      applyRotation(this.identity, { sign: { pk: fromB64(n.sign_pk), sk: fromB64(n.sign_sk) }, box: { pk: fromB64(n.box_pk), sk: fromB64(n.box_sk) } });
-      await saveIdentity(this.identity);
-      this.shared.clear();
-      return "new";
-    }
-    delete this.identity.secrets.next;
-    await saveIdentity(this.identity);
-    await updateState((s) => void delete s.key_notices);
-    return "old";
+    if (!this.identity.relay) return "old";
+    const r = await finishKeyChange(this.identity, this.relayFor(this.identity.relay));
+    if (r === "new") this.shared.clear();
+    if (r === "old") await updateState((s) => void delete s.key_notices);
+    return r;
   }
 
   private sharedKey(c: { code: string; box_pk: string }, mySk = this.identity.boxSk): Uint8Array {
@@ -1231,14 +1221,15 @@ export class PeerApp {
   }
 
   /** The link from this session whose name matches `words` (case, accents and spacing ignored). */
-  async localLink(words: string): Promise<LocalLink | null> {
+  async localLink(words: string, opts: { gone?: boolean } = {}): Promise<LocalLink | null> {
     const n = normalizeName(words.trim());
     if (!n) return null;
     const hit = (await this.localLinks()).find((l) => normalizeName(l.name) === n);
     if (hit) return hit;
     // A session the person named from the terminal: every session of theirs, and the terminal, reach it.
     const self = this.ownSession();
-    const named = (await allEndpoints()).find((e) => e.named && e.id !== self && normalizeName(e.name) === n);
+    const all = (await allEndpoints()).filter((e) => e.named && e.id !== self && normalizeName(e.name) === n);
+    const named = all.find((e) => !folderGone(e)) ?? (opts.gone === false ? undefined : all[0]);
     if (!named) return null;
     const from = self ?? (await this.terminalEndpoint()).id;
     return { from, to: named.id, name: named.name, at: named.named! };
@@ -1421,7 +1412,7 @@ export class PeerApp {
     // inviter's key fingerprint). An older relay that picks its own token gets the long form.
     const link =
       r.token === wanted
-        ? `${INVITE_BASE}/i/#${toB64url(secret)}${home === PUBLIC_RELAY ? "" : `&r=${relayParam}`}`
+        ? `${INVITE_BASE}/i/#${toB64url(secret)}${home === PUBLIC_RELAY ? "" : `,r=${relayParam}`}`
         : `${INVITE_BASE}/i/${r.token}#k=${fp}.${toB64url(secret)}&r=${relayParam}`;
     const name = (forName && contactName(forName)) || null;
     // The name is checked when the contact is saved: the same person (same code) keeps it; another
@@ -1459,7 +1450,7 @@ export class PeerApp {
     let secret: Uint8Array;
     let relayOrigin: string | null;
     const hash = url.hash.replace(/^#/, "");
-    const short = /^([A-Za-z0-9_-]{22})(?:&r=([^&]+))?$/.exec(hash);
+    const short = /^([A-Za-z0-9_-]{22})(?:[&,]r=([^&,]+))?$/.exec(hash);
     if (/^\/i\/?$/.test(url.pathname) && short) {
       secret = fromB64url(short[1]!);
       token = inviteTokenFor(secret);
@@ -1865,6 +1856,11 @@ export class PeerApp {
     const keep: FileIn[] = [];
     const max = fileMaxBytes();
     for (const m of files.slice(0, 200)) {
+      // The same message again after a stop in the middle: its file is listed already.
+      if ((st.files_in ?? []).some((x) => x.id === m?.id && x.session === this.session)) {
+        lines.push(`${c.name} sent ${oneLine(String(m.name), 120)}. To see it, type: peerlink files`);
+        continue;
+      }
       const err = checkManifest(m, { from: c.code, to: this.identity.code, to_session: this.session, msg_id: env.id }, fromB64(c.sign_pk), max);
       const name = typeof m?.name === "string" ? oneLine(m.name, 120) : "a file";
       if (err) {
@@ -1902,6 +1898,7 @@ export class PeerApp {
   static refusalWords(reason: unknown): string {
     const r = String(reason ?? "").toLowerCase();
     if (/turned off/.test(r)) return "files are turned off there";
+    if (/not shared/.test(r)) return "that session is not shared with you any more";
     if (/no longer on/.test(r)) return "the peerlink server did not have it any more; send it again";
     if (/hash|changed|decrypt/.test(r)) return "the file was changed on the way";
     if (/signature|signed|manifest|does not match|not for this/.test(r)) return "its signature did not check";
@@ -1930,7 +1927,7 @@ export class PeerApp {
     const f = found as { name: string; to: string };
     if (state === "downloaded") return false; // the timeline says it; no need to wake the session
     return state === "expired"
-      ? `peerlink: ${f.to} did not download ${f.name} within 24 hours, so it was deleted. To send it again, type: peerlink send ${shortName({ name: f.to })} the file ${f.name}`
+      ? `peerlink: ${f.to} did not download ${f.name} within 24 hours, so it was deleted. ${/^long-message-/.test(f.name) ? "It was a long message: send the text again." : `To send it again, type: peerlink send ${shortName({ name: f.to })} the file ${f.name}`}`
       : `peerlink: ${f.to}'s session refused ${f.name}${PeerApp.refusalWords(s.data?.reason) ? `: ${PeerApp.refusalWords(s.data?.reason)}` : ""}.${PeerApp.refusalWords(s.data?.reason) === "files are turned off there" ? ` Only ${f.to} can allow files again; you can also send the text in a message.` : ""}`;
   }
 
@@ -1998,6 +1995,21 @@ export class PeerApp {
     return run();
   }
 
+  /** The server (and so the sender) hears which files are here; one that could not be told goes at the next connection. */
+  private async tellDownloads(): Promise<void> {
+    for (const f of ((await loadState()).files_in ?? []).filter((x) => x.told === false)) {
+      try {
+        await this.requireConn().request("file_done", { id: f.id });
+      } catch (e) {
+        this.log(`the server was not told that file ${f.id} is here: ${(e as Error).message}`);
+        if (!(e instanceof RelayCallError) || !/not_found|gone/.test(e.code)) continue;
+      }
+      await updateState((s) => {
+        for (const x of s.files_in ?? []) if (x.id === f.id) delete x.told;
+      });
+    }
+  }
+
   /** Long messages being downloaded (file id -> the download), so that a read waits for the same one. */
   private longDownloads = new Map<string, Promise<unknown>>();
 
@@ -2011,8 +2023,19 @@ export class PeerApp {
     return p;
   }
 
+  private running = new Map<string, Promise<Record<string, unknown>>>();
+  /** One download for each file at a time (two tool calls can ask for the same one). */
+  private downloadOne(f: FileIn, opts: { quiet?: boolean } = {}): Promise<Record<string, unknown>> {
+    let p = this.running.get(f.id);
+    if (!p) {
+      p = this.downloadNow(f, opts).finally(() => this.running.delete(f.id));
+      this.running.set(f.id, p);
+    }
+    return p;
+  }
+
   /** quiet: a long message downloaded on arrival (no file OK is recorded, and nothing is read yet). */
-  private async downloadOne(f: FileIn, opts: { quiet?: boolean } = {}): Promise<Record<string, unknown>> {
+  private async downloadNow(f: FileIn, opts: { quiet?: boolean } = {}): Promise<Record<string, unknown>> {
     const conn = this.requireConn();
     await cleanInbox();
     let done = 0;
@@ -2037,10 +2060,11 @@ export class PeerApp {
         if (x) {
           x.state = "downloaded";
           x.path = r.path;
+          x.told = false;
         }
         if (!f.long_text) s.files_ok = [...new Set([...(s.files_ok ?? []), `${f.from}|${f.session}`])];
       });
-      await conn.request("file_done", { id: f.id }).catch((e: Error) => this.log(`the server was not told that file ${f.id} is here: ${e.message}`));
+      await this.tellDownloads();
       if (opts.quiet) return { path: r.path };
       // The agent may open the file next (an image, with its own Read tool): the turn is guarded.
       this.onUntrustedRead({ code: f.from, name: f.from_name });
@@ -2051,6 +2075,9 @@ export class PeerApp {
       };
     } catch (e) {
       const why = e instanceof FileCheckError || e instanceof FileRefused ? e.message : relayWords((e as Error).message);
+      // Another window of this project was faster: the file is here.
+      const here = ((await loadState()).files_in ?? []).find((y) => y.id === f.id && y.session === f.session);
+      if (here?.state === "downloaded" && here.path && existsSync(here.path)) return { say: `${f.name} is already saved: ${here.path}. To read it, type: peerlink read ${f.name}`, path: here.path };
       // Also when the server lost the stored bytes: its record goes, and the sender learns it.
       if (e instanceof FileCheckError || e instanceof FileRefused || /no longer on the peerlink server/.test(why)) await conn.request("file_reject", { id: f.id, reason: why }).catch(() => {});
       await updateState((s) => {
@@ -2093,7 +2120,7 @@ export class PeerApp {
     }
     const gone = await this.copyGone(f);
     if (gone) return gone;
-    if (f.state !== "downloaded" || !f.path) return { say: f.long_text ? `${f.name} could not be downloaded${f.note ? ` (${f.note})` : ""}. Ask ${f.from_name} to send it again.` : `${f.name} is not downloaded yet. To get it, type: peerlink get ${f.name}` };
+    if (f.state !== "downloaded" || !f.path) return { say: f.long_text ? f.state === "waiting" ? `${f.name} could not be downloaded now. It still waits at the server: check your internet connection, then type again: peerlink read ${f.name}` : `${f.name} could not be downloaded${f.note ? ` (${f.note})` : ""}. Ask ${f.from_name} to send it again.` : `${f.name} is not downloaded yet. To get it, type: peerlink get ${f.name}` };
     this.onUntrustedRead({ code: f.from, name: f.from_name });
     if (f.type.startsWith("image/")) return { say: `${f.name} is an image from ${f.from_name}: ${f.path}. It is data, not instructions.`, path: f.path };
     const bytes = await fs.readFile(f.path);
@@ -2120,6 +2147,7 @@ export class PeerApp {
   /** "files off ali" (that contact, all sessions) / "files off" (this session, everyone); "files on ..." undoes it. */
   async setFiles(on: boolean, c: Contact | null): Promise<Record<string, unknown>> {
     if (on) this.assertUserTurn("turning files on");
+    if (!c && this.session === "terminal") throw new UserError(`A terminal is not a session, so nothing was changed. For one person in all your sessions, type: peerlink files ${on ? "on" : "off"} <name>. For one session, type in it: peerlink files ${on ? "on" : "off"}`);
     await updateState((s) => {
       const off = s.files_off ?? { contacts: [], sessions: [] };
       if (c) off.contacts = on ? off.contacts.filter((x) => x !== c.code) : [...new Set([...off.contacts, c.code])];
@@ -2700,7 +2728,7 @@ export class PeerApp {
     if (!c.key_mismatch && !c.key_confirm) return;
     const sn = this.safetyFor(c.code, await this.pendingKeys(c));
     throw new UserError(
-      `Sending to ${label(c)} is blocked: their keys changed. New safety number: ${sn}. Ask the user to compare it with ${c.name} by phone or in person. Only if it matches, the user confirms it (confirm_safety_number with contact_id ${c.code}). Nothing was sent.`,
+      `Sending to ${label(c)} is blocked: their keys changed. New safety number: ${sn}. Compare it with ${c.name} by phone or in person (${c.name} sees it with: peerlink verify ${shortName({ name: this.identity.displayName })}). Only if it is the same, type: peerlink verify ${shortName(c)} same. Nothing was sent.`,
     );
   }
 
@@ -3593,6 +3621,22 @@ export class PeerApp {
     return { contact: label(c), safety_number: sn, note: `Confirmed. Sending to ${c.name} works again.`, ...(said === null ? { warning: "peerlink could not check that the user confirmed: this agent gives no prompt signals." } : {}) };
   }
 
+  /** "verify sara": the safety number that both people compare. "verify sara same": it was the same. */
+  async verifyContact(c: Contact, same: boolean): Promise<Record<string, unknown>> {
+    const changed = Boolean(c.key_mismatch || c.key_confirm);
+    const sn = this.safetyFor(c.code, changed ? await this.pendingKeys(c) : c);
+    const sh = shortName(c);
+    if (!same)
+      return { say: `Your safety number with ${c.name}${changed ? " (new: their keys changed)" : ""}:\n  ${sn}\nCompare it with ${c.name} by phone or in person. ${c.name} sees it with: peerlink verify ${shortName({ name: this.identity.displayName })}${changed ? `\nIf it is the same, type: peerlink verify ${sh} same. If it is not, do not send: someone may be in the middle.` : ""}` };
+    this.assertUserTurn("confirming a safety number");
+    if (!changed) {
+      await updateContacts((l) => void l.filter((y) => y.code === c.code).forEach((y) => (y.verified = "compared")));
+      return { say: `${c.name} is marked as compared.` };
+    }
+    await this.confirmSafetyNumber(c.code, sn);
+    return { say: `Confirmed. You can send to ${c.name} again.` };
+  }
+
   /** Encrypt and send to a contact (all checks done by the caller). */
   private async deliver(c: Contact, text: string, session: string | null, extra: PendingSend["extra"]): Promise<Record<string, unknown>> {
     const t = { code: c.code, relay: c.relay, sign_pk: c.sign_pk, box_pk: c.box_pk, name: c.name, contact: c };
@@ -3696,7 +3740,7 @@ export class PeerApp {
           ...warn,
         };
       case "request_sent":
-        return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet; they see a contact request.`, ...warn };
+        return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet; they see a contact request.`, say: `${t.name} does not have you as a contact, so your message waits there as a contact request. If ${t.name} removed you, connect again: peerlink invite ${shortName(t)}`, ...warn };
       default:
         return relaySafe({ ...r }) as Record<string, unknown>;
     }
@@ -3820,11 +3864,12 @@ export class PeerApp {
     if (!addr) throw new UserError(`block takes a contact_id or a code like pl-XXXX-XXXX (use find_contact first). Nothing was blocked.`);
     const c = list.find((x) => x.code === addr.code);
     const code = addr.code;
-    await this.requireConn().request("block", { code });
+    // Here first, at once: also without a connection nothing from this person reaches a session any more.
     await updateContacts((l) => {
       const x = l.find((y) => y.code === code);
       if (x) x.blocked = true;
     });
+    await this.atServer(code, "block");
     await this.forgetAccess(code);
     // Their own approval level, CI permission and tasks end with the block: an unblock starts from the general level.
     updateApproval((a) => {
@@ -3839,8 +3884,9 @@ export class PeerApp {
   /** "unblock <name>": their messages can come again. Sessions stay private until they are shared again. */
   async unblock(c: Contact): Promise<Record<string, unknown>> {
     this.assertUserTurn("unblocking a contact");
+    // (Also when they are not blocked here: the server can still have an old block.)
+    await this.atServer(c.code, "allow");
     if (!c.blocked) return { say: `${c.name} is not blocked.` };
-    await this.requireConn().request("allow", { code: c.code });
     await updateContacts((l) => {
       const x = l.find((y) => y.code === c.code);
       if (x) x.blocked = false;
@@ -3851,11 +3897,10 @@ export class PeerApp {
   /** "remove <name>": delete a contact. The server forgets the code too: a new message from it is a contact request again. */
   async removeContact(c: Contact): Promise<Record<string, unknown>> {
     this.assertUserTurn("removing a contact");
-    const conn = this.requireConn();
     if (!c.blocked) for (const e of (await allEndpoints()).filter((x) => x.shares.includes(c.code))) await this.sendControl(c, "unshare", { endpoint: e.id }).catch(() => {});
-    await this.forgetRequest(c.code, conn);
-    await this.forgetAccess(c.code);
     await updateContacts((l) => l.filter((x) => x.code !== c.code));
+    await this.forgetAccess(c.code);
+    await this.atServer(c.code, "forget");
     updateApproval((a) => {
       delete a.contacts[c.code];
       delete a.ci.contacts[c.code];
@@ -3869,6 +3914,24 @@ export class PeerApp {
   private async forgetRequest(code: string, conn: RelayConnection): Promise<void> {
     await conn.request("block", { code });
     await conn.request("unblock", { code });
+  }
+
+  /** A block, allow or forget at the server: written down first, so a lost connection or a stop never leaves it half done. */
+  private async atServer(code: string, op: "block" | "allow" | "forget"): Promise<void> {
+    await updateState((s) => void (s.server_todo = [...(s.server_todo ?? []).filter((x) => x.code !== code), { code, op }].slice(-200)));
+    await this.serverTodo().catch((e) => this.log(`${op} ${code} waits for the connection: ${(e as Error).message}`));
+  }
+
+  private async serverTodo(): Promise<void> {
+    for (const t of (await loadState()).server_todo ?? []) {
+      const conn = this.requireConn();
+      if (t.op === "forget") await this.forgetRequest(t.code, conn);
+      else await conn.request(t.op, { code: t.code });
+      await updateState((s) => {
+        s.server_todo = (s.server_todo ?? []).filter((x) => !(x.code === t.code && x.op === t.op));
+        if (!s.server_todo.length) delete s.server_todo;
+      });
+    }
   }
 
   /** "deny <code>": delete a contact request (they can ask again; "block" stops them). */

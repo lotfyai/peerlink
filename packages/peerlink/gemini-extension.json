@@ -1,13 +1,13 @@
 {
   "name": "peerlink",
-  "version": "0.3.0-rc.2",
+  "version": "0.3.0-rc.3",
   "description": "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.",
   "mcpServers": {
     "peerlink": {
       "command": "npx",
       "args": [
         "-y",
-        "peerlink-cli@0.3.0-rc.2",
+        "peerlink-cli@0.3.0-rc.3",
         "serve"
       ],
       "env": {

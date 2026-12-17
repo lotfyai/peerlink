@@ -582,3 +582,71 @@ describe("shared files", () => {
     expect((await loadState()).outgoing!.map((x) => x.timeline!.at(-1)!.state)).toEqual(["expired", "sent"]);
   });
 });
+
+describe("steps that a lost connection must not leave half done", () => {
+  it("block without a connection works here at once, and the server hears it later; unblock always tells the server", async () => {
+    const sara = await contact("Sara");
+    const a = appFor((await project("one")).id);
+    online = false;
+    expect(await say(a, "block sara")).toContain("Sara is blocked");
+    expect((await loadContacts())[0]!.blocked).toBe(true);
+    online = true;
+    await a.serverTodo();
+    expect(ops.filter(([op]) => op === "block")).toEqual([["block", { code: sara.code }]]);
+    expect((await loadState()).server_todo).toBeUndefined();
+    // Not blocked here, but the server has an old block (a stop in the middle): unblock repairs it.
+    await updateContacts((l) => void (l[0]!.blocked = false));
+    expect(await say(a, "unblock sara")).toBe("Sara is not blocked.");
+    expect(ops.at(-1)).toEqual(["allow", { code: sara.code }]);
+  });
+
+  it("the server hears about a downloaded file at the next connection", async () => {
+    const a = appFor((await project("one")).id);
+    await updateState((s) => void (s.files_in = [{ id: "F1", session: a.session, name: "a.png", state: "downloaded", told: false } as never]));
+    online = false;
+    await a.tellDownloads();
+    expect((await loadState()).files_in![0]!.told).toBe(false);
+    online = true;
+    await a.tellDownloads();
+    await a.tellDownloads();
+    expect(ops.filter(([op]) => op === "file_done")).toHaveLength(1);
+  });
+
+  it("files off in a terminal changes nothing and says where to type it", async () => {
+    await expect(runCommand(appFor("terminal"), "files off")).rejects.toThrow(/A terminal is not a session, so nothing was changed.*peerlink files off <name>/);
+    expect((await loadState()).files_off).toBeUndefined();
+  });
+});
+
+describe("safety numbers for a person", () => {
+  it("verify shows the number; after a key change it also opens sending again", async () => {
+    await contact("Sara", { key_confirm: { since: 1, kind: "rotated" } });
+    const a = appFor("terminal");
+    a.lastUserPromptAt = Date.now();
+    await expect(runCommand(a, "message sara: hi", true)).rejects.toThrow(/type: peerlink verify sara same/);
+    expect(await say(a, "verify sara")).toMatch(/new: their keys changed\):\n  [\d ]{60,}\nCompare it/);
+    expect(await say(a, "verify sara same")).toBe("Confirmed. You can send to Sara again.");
+    expect((await loadContacts())[0]).toMatchObject({ verified: "compared" });
+    expect((await loadContacts())[0]!.key_confirm).toBeUndefined();
+  });
+});
+
+describe("what status tells", () => {
+  it("open invites, messages that wait, and (in a terminal) which session is shared with whom", async () => {
+    const sara = await contact("Sara");
+    const e = await project("one");
+    await updateEndpoint(e.id, (x) => void x.shares.push(sara.code));
+    const a = appFor(e.id);
+    await a.createInvite("Omar");
+    await updateState((s) => void (s.held = [{ id: "M1", key: sara.code, name: "Sara", content: "x", meta: { kind: "peer" }, at: Date.now(), session: e.id }]));
+    const here = await say(a, "status");
+    expect(here).toMatch(/Invite for Omar: not used yet \(it works for 24 more h\)\./);
+    expect(here).toContain("1 message waits here. To read it, ask: read my peerlink messages");
+    expect(await say(appFor("terminal"), "status")).toContain(`Your session "one" (${e.dir}) is shared with Sara.`);
+  });
+
+  it("a project folder with an Arabic name keeps it", async () => {
+    expect((await project("متجر")).name).toBe("متجر");
+    expect((await project("My Shop")).name).toBe("my-shop");
+  });
+});

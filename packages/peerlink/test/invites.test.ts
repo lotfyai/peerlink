@@ -35,7 +35,7 @@ describe("invite links", () => {
     expect(inv.data.say).toBe("Send this link to Ahmed:");
     // Short link: a static page on peerlink-cli.com; only the secret (and a relay that is not the
     // public one) after "#". No token in the path, so the website never sees anything of it.
-    expect(inv.data.link).toMatch(new RegExp(`^https://peerlink-cli\\.com/i/#[A-Za-z0-9_-]{22}&r=${encodeURIComponent(relay.url).replace(/[.]/g, "\\.")}$`));
+    expect(inv.data.link).toMatch(new RegExp(`^https://peerlink-cli\\.com/i/#[A-Za-z0-9_-]{22},r=${encodeURIComponent(relay.url).replace(/[.]/g, "\\.")}$`));
     // The link shows no code or key to the user.
     expect(inv.text).not.toContain(mo.code);
 

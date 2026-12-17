@@ -7,6 +7,7 @@
 // ancestors contain its CLAUDE_PID, connects, sends one line, and exits.
 // The MCP server's own CLAUDE_PID variable is NOT used: it is inherited from
 // whatever started Claude Code and can name another process.
+import { pidSpace } from "../../../plugin/hooks/lib.mjs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, promises as fs, readFileSync, unlinkSync } from "node:fs";
@@ -14,7 +15,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { ensureHome, peerlinkHome, withLock, writeFileAtomic } from "./fsutil.ts";
+import { ensureHome, peerlinkHome, withLock, writeFileAtomic, readJson } from "./fsutil.ts";
 
 const run = promisify(execFile);
 
@@ -74,6 +75,8 @@ export interface Registry {
   ancestors: number[];
   /** The coding agent's process, once its SessionStart hook named it (agents started inside another agent's session share ancestors). */
   agent_pid?: number;
+  /** Whose process ids these are: a container that shares ~/.peerlink has its own. */
+  space?: string;
   sock: string;
   session: string;
   instance: string;
@@ -315,6 +318,7 @@ export class HookBridge {
     this.reg = {
       pid: process.pid,
       ancestors: await processAncestors(),
+      space: pidSpace(),
       sock,
       session: info.session,
       instance: info.instance,
@@ -377,6 +381,10 @@ export class HookBridge {
       const m = /^h-(\d+)\.json$/.exec(f) ?? /^taint-(\d+)(?:-[A-Za-z0-9_-]+)?\.json$/.exec(f) ?? /^sub-(\d+)-[A-Za-z0-9_-]+\.json$/.exec(f);
       if (!m) continue;
       const pid = Number(m[1]);
+      if (f.startsWith("h-")) {
+        const r = await readJson<{ space?: unknown }>(path.join(runDir(), f)).catch(() => null);
+        if (r?.space !== undefined && r.space !== pidSpace()) continue;
+      }
       if (!alive(pid)) {
         await fs.unlink(path.join(runDir(), f)).catch(() => {});
         if (f.startsWith("h-")) await fs.unlink(path.join(runDir(), `h-${pid}.sock`)).catch(() => {});

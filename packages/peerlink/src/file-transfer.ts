@@ -54,7 +54,7 @@ export async function uploadFile(
           dropOnce.part = 0;
           throw new Error("test: connection dropped during the upload");
         }
-        const res = await fetch(`${sameOrigin(o.origin, start.upload)}?part=${i}`, { method: "PUT", body: Buffer.from(body), headers: { "content-length": String(body.length) } });
+        const res = await fetch(`${sameOrigin(o.origin, start.upload)}?part=${i}`, { method: "PUT", body: Buffer.from(body), headers: { "content-length": String(body.length) }, signal: AbortSignal.timeout(PART_MS) });
         if (!res.ok) {
           await res.body?.cancel().catch(() => {});
           throw uploadProblem(res.status, i);
@@ -118,6 +118,16 @@ export function checkManifest(m: FileManifest, b: { from: string; to: string; to
   return null;
 }
 
+/** One part of an upload has this time. */
+const PART_MS = 120_000;
+/** Stops a download that gives nothing for a minute (a sleeping computer, a lost Wi-Fi). */
+function silence(ms = 60_000): { signal: AbortSignal; heard: () => void } {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(new Error("the connection was silent for a minute")), ms);
+  t.unref();
+  return { signal: c.signal, heard: () => void t.refresh() };
+}
+
 /** Download, verify and decrypt one file into the quarantine folder. */
 export async function downloadFile(
   m: FileManifest,
@@ -127,9 +137,11 @@ export async function downloadFile(
   const parts: Uint8Array[] = [];
   let have = 0;
   for (let attempt = 1; have < m.csize; attempt++) {
+    let quiet = silence();
     try {
       const g = (await o.request("file_get", { id: m.id })) as { download: string };
-      const res = await fetch(sameOrigin(o.origin, g.download), have ? { headers: { range: `bytes=${have}-` } } : {});
+      quiet = silence();
+      const res = await fetch(sameOrigin(o.origin, g.download), { ...(have ? { headers: { range: `bytes=${have}-` } } : {}), signal: quiet.signal });
       if (!res.ok || !res.body) {
         await res.body?.cancel().catch(() => {});
         if (res.status === 410) throw new Error("this file is no longer on the peerlink server; ask the sender to send it again");
@@ -138,6 +150,7 @@ export async function downloadFile(
       const reader = res.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
+        quiet.heard();
         if (done) break;
         parts.push(value);
         have += value.length;

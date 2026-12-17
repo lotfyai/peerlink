@@ -188,6 +188,22 @@ export async function saveIdentity(id: Identity, opts: { keysToo?: boolean } = {
   await writeFileAtomic(identityPath(), JSON.stringify(id.file, null, 2));
 }
 
+/**
+ * A key change whose answer got lost: the keys that the server has decide. "new": the new keys are in use now.
+ * "old": nothing changed. "unknown": the server cannot be reached, so both key pairs stay saved.
+ */
+export async function finishKeyChange(id: Identity, http: { getKeys(code: string): Promise<{ sign_pk: string; box_pk: string } | null> }): Promise<"new" | "old" | "unknown"> {
+  const n = id.secrets.next;
+  if (!n) return "old";
+  const at = await http.getKeys(id.code).catch(() => undefined);
+  if (at === undefined) return "unknown";
+  const switched = at?.sign_pk === n.sign_pk && at.box_pk === n.box_pk;
+  if (switched) applyRotation(id, { sign: { pk: fromB64(n.sign_pk), sk: fromB64(n.sign_sk) }, box: { pk: fromB64(n.box_pk), sk: fromB64(n.box_sk) } });
+  else delete id.secrets.next;
+  await saveIdentity(id);
+  return switched ? "new" : "old";
+}
+
 export function applyRotation(id: Identity, next: { sign: { pk: Uint8Array; sk: Uint8Array }; box: { pk: Uint8Array; sk: Uint8Array } }): void {
   delete id.secrets.next;
   const prev = id.secrets.previous ?? [];

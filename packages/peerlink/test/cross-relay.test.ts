@@ -33,7 +33,7 @@ describe("two relays", () => {
     peers.push(a, b);
     const inv = await a.call("create_invite", { name: "Badr" });
     expect(inv.data.link.startsWith("https://peerlink-cli.com/i/")).toBe(true);
-    expect(inv.data.link.endsWith(`&r=${encodeURIComponent(r1.url)}`)).toBe(true);
+    expect(inv.data.link.endsWith(`,r=${encodeURIComponent(r1.url)}`)).toBe(true);
     const acc = await b.call("accept_invite", { link: inv.data.link });
     expect(acc.isError, acc.text).toBe(false);
     await nextBarNotice(a.home);

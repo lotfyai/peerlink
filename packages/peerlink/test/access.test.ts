@@ -90,7 +90,7 @@ describe("contacts vs session access", () => {
     expect(acc.data.say).toBe('Connected with Ali. To send Ali a message, type: peerlink message ali: <text>\nAli can also send messages to this session ("payments"). To stop that, type: peerlink unshare ali');
     await until(() => statusOf(aliApp), (s) => s.includes("You can send to: sara/payments"));
     // The plain words: a second "add" names the contact; "peerlink status" is the status.
-    expect((await cmd(aliApp, "add sara")).data.say).toBe("Sara is already a contact. To send a message, type: peerlink message sara: <text>");
+    expect((await cmd(aliApp, "add sara")).data.say).toBe("Sara is already a contact. To send a message, type: peerlink message sara: <text>\nTo let Sara send to this session too, type in it: peerlink share with sara");
     expect(String((await cmd(aliApp, "peerlink status")).data.say)).toContain("You can send to: sara/payments");
     // A message with no text asks, and sends nothing.
     expect((await cmd(aliApp, "message sara")).data.ask).toBe("What should I send to sara?");

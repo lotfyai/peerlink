@@ -892,7 +892,9 @@ export class SessionApp extends PeerApp {
   }
 
   /** A message for a session that is not shared with its sender: nothing entered; the sender sees "refused". */
-  protected override async onNotShared(env: Envelope, c: { code: string }, plain: { from_session?: string }): Promise<void> {
+  protected override async onNotShared(env: Envelope, c: { code: string }, plain: { from_session?: string; files?: unknown }): Promise<void> {
+    // Its files go back too: the sender hears it now, and their space is free.
+    for (const f of Array.isArray(plain.files) ? plain.files.slice(0, 200) : []) await this.conn?.request("file_reject", { id: String((f as { id?: unknown })?.id ?? ""), reason: "that session is not shared any more" }).catch(() => {});
     this.log(`message ${env.id} from ${c.code} dropped: this session is not shared with them`);
     this.sendReceipt(env.id, { from: c.code, session: plain.from_session && isSessionTarget(plain.from_session) ? plain.from_session : null }, "not_shared");
   }
