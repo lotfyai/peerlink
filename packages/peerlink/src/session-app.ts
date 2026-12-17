@@ -21,7 +21,8 @@ import { envNumber, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
 import { projectDir } from "./session-name.ts";
 import { promisify } from "node:util";
-import { MIN_CLAUDE, compareVersions, orgBlocksChannels } from "./setup.ts";
+import os from "node:os";
+import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } from "./setup.ts";
 import { codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
 import { REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile } from "./store.ts";
@@ -560,6 +561,7 @@ export class SessionApp extends PeerApp {
 
   /** The "peerlink inbox" monitor connected once in this session (Claude Code, monitor mode). */
   private monitorSeen = false;
+  private processKnown: Promise<void> = Promise.resolve();
   private monitorNoticeShown = false;
 
   /** The monitor connected before and is gone now: new messages cannot wake this session. */
@@ -837,6 +839,7 @@ export class SessionApp extends PeerApp {
 
   /** Monitor mode: announce one kept message. It stays kept until read_held takes it. */
   private async announce(id: string, meta: Record<string, string>, who: Origin | null, content?: string): Promise<void> {
+    await this.processKnown;
     this.announced.set(id, sourceOfMeta(meta));
     if (who) {
       this.pendingStart.set(id, who);
@@ -879,6 +882,7 @@ export class SessionApp extends PeerApp {
 
   /** The monitor attached (session start, or it restarted): announce what waits for this session. */
   async announceHeld(onlyTasks = false): Promise<void> {
+    await this.processKnown;
     if (this.accessPaused) {
       if (!this.pauseAsked && (await this.canAnnounce())) {
         this.pauseAsked = true;
@@ -934,6 +938,9 @@ export class SessionApp extends PeerApp {
     // Known before the first message can arrive (it may come while super.start() connects).
     if (process.env.PEERLINK_DELIVERY === "channel") this.channelOn = true;
     await super.start();
+    // Lines about messages wait until the process of Claude Code is known (the guard's file has its id).
+    let known = (): void => {};
+    this.processKnown = new Promise((r) => (known = r));
     const reg = await this.bridge?.start({ session: this.session, instance: this.instance }).catch((e) => {
       this.log(`hook bridge failed: ${(e as Error).message}`);
       return null;
@@ -944,7 +951,16 @@ export class SessionApp extends PeerApp {
     // that read channel notifications); =monitor: the monitor line even with the flag.
     const forced = process.env.PEERLINK_DELIVERY;
     // PEERLINK_TEST_CLAUDE_ARGS: tests only (the test runner is not Claude Code).
-    const args = process.env.VITEST && process.env.PEERLINK_TEST_CLAUDE_ARGS !== undefined ? process.env.PEERLINK_TEST_CLAUDE_ARGS : await claudeArgs(this.ancestors);
+    const claudeFound = (pid: number): void => {
+      // The SessionStart hook names it too, but often before this helper listens, and never after /reload-plugins.
+      if (this.agentNow !== null && this.agentNow !== "claude-code") return;
+      this.claudePid ??= pid;
+      void this.bridge?.setAgentPid(this.claudePid);
+    };
+    const test = process.env.VITEST ? process.env.PEERLINK_TEST_CLAUDE_ARGS : undefined;
+    const args = test !== undefined ? test : await claudeArgs(this.ancestors, claudeFound);
+    if (test !== undefined && Number(process.env.PEERLINK_TEST_AGENT_PID) > 1) claudeFound(Number(process.env.PEERLINK_TEST_AGENT_PID));
+    known();
     this.printMode = args !== null && PRINT_FLAG.test(` ${args}`);
     this.claudeCommandLine = args;
     this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
@@ -1333,7 +1349,10 @@ export class SessionApp extends PeerApp {
     const a = this.agentNow;
     if (!a) return true;
     if (a === "opencode") return this.bridge?.isAttached ?? false;
-    return ADAPTERS[a].capabilities.statusHooks ? this.hookSeen : true;
+    if (!ADAPTERS[a].capabilities.statusHooks || this.hookSeen) return true;
+    // Claude Code: peerlink's monitor runs, so the plugin is loaded, and its hooks run too, unless a setting turns
+    // them off. (An idle session that was just opened, or /reload-plugins: no hook has come yet.)
+    return a === "claude-code" && this.monitorSeen && this.claudePid !== null && !hooksOff();
   }
 
   /** Hook signals. A return value other than undefined goes back to the hook as one JSON line. */
@@ -2001,13 +2020,37 @@ const PRINT_FLAG = /\s(-p|--print)(\s|=|$)/;
 /** peerlink loaded as a development channel (advanced mode) on Claude Code's command line. */
 const CHANNEL_FLAG = /--(dangerously-load-development-)?channels[= ][^\n]*peerlink/;
 
+/** Do Claude Code's settings turn hooks off (all, or every hook that is not the organization's)? A file that cannot be read counts as yes. */
+export function hooksOff(dir = projectDir()): boolean {
+  const user = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  for (const f of [...managedSettingsPaths(), path.join(user, "settings.json"), path.join(dir, ".claude", "settings.json"), path.join(dir, ".claude", "settings.local.json")]) {
+    let text: string;
+    try {
+      text = readFileSync(f, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ENOTDIR") continue;
+      return true;
+    }
+    try {
+      const s = JSON.parse(text) as { disableAllHooks?: unknown; allowManagedHooksOnly?: unknown } | null;
+      if (s?.disableAllHooks === true || s?.allowManagedHooksOnly === true) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** The command line of the Claude Code process among the ancestors, or null. */
-async function claudeArgs(ancestors: number[]): Promise<string | null> {
+async function claudeArgs(ancestors: number[], found?: (pid: number) => void): Promise<string | null> {
   if (process.platform === "win32") return null;
   for (const pid of ancestors.slice(0, 6)) {
     try {
       const { stdout } = await run("ps", ["-o", "args=", "-p", String(pid)], { timeout: 2000 });
-      if (/(^|\/)claude(\s|$)|claude-code|@anthropic-ai/.test(stdout)) return stdout.trim();
+      if (/(^|\/)claude(\s|$)|claude-code|@anthropic-ai/.test(stdout)) {
+        found?.(pid);
+        return stdout.trim();
+      }
     } catch {
       /* ignore */
     }

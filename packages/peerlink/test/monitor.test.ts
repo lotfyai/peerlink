@@ -94,13 +94,41 @@ describe("monitor delivery", () => {
     mon.close();
   }, 60_000);
 
+  it("a Claude Code session that had no prompt yet (its process is known, hooks are on) shows the text at once and is guarded; with hooks turned off it shows no text", async () => {
+    const ha = await newHome("mon-e");
+    homes.push(ha);
+    const aCode = initIdentity(ha, relay.url, "Ali");
+    const ali = await startPeer(ha, "ali-app");
+    peers.push(ali);
+    for (const off of [false, true]) {
+      const hb = await newHome(off ? "mon-g" : "mon-f");
+      homes.push(hb);
+      const code = initIdentity(hb, relay.url, off ? "Omar" : "Sara");
+      const cfg = path.join(hb, "claude");
+      await fs.mkdir(cfg, { recursive: true });
+      await fs.writeFile(path.join(cfg, "settings.json"), JSON.stringify({ disableAllHooks: off }));
+      const p = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor", PEERLINK_TEST_CLAUDE_ARGS: "claude", PEERLINK_TEST_AGENT_PID: "424243", PEERLINK_AGENT: "claude-code", CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: hb, PEERLINK_MANAGED_SETTINGS: path.join(hb, "none.json") }, { waitOnline: false });
+      p.userTurns = false; // no hook signal at all
+      peers.push(p);
+      await p.waitOnline();
+      const mon = await fakeMonitor(hb);
+      await p.call("save_contact", { name: "Ali", code: aCode });
+      await ali.call("save_contact", { name: off ? "Omar" : "Sara", code });
+      await ali.send(off ? "Omar" : "Sara", "are the tests green?", { session: "payments" });
+      for (let i = 0; i < 100 && !mon.lines.length; i++) await new Promise((x) => setTimeout(x, 50));
+      expect(mon.lines[0]).toMatch(off ? /: "…"$/ : /: "are the tests green\?"$/);
+      if (!off) expect(JSON.parse(await fs.readFile(path.join(hb, "run", "taint-424243.json"), "utf8"))).toMatchObject({ tainted: true, from: "Ali" });
+      mon.close();
+    }
+  }, 60_000);
+
   it("until a hook of the session answered (hooks off, or not yet): the line has no text and read_held refuses; then it works", async () => {
     const ha = await newHome("mon-c");
     const hb = await newHome("mon-d");
     homes.push(ha, hb);
     const aCode = initIdentity(ha, relay.url, "Ali");
     initIdentity(hb, relay.url, "Sara");
-    const sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor" }, { waitOnline: false });
+    const sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor", PEERLINK_TEST_CLAUDE_ARGS: "" }, { waitOnline: false });
     sara.userTurns = false; // no hook signal before the test sends one
     const ali = await startPeer(ha, "ali-app");
     peers.push(sara, ali);
