@@ -415,12 +415,20 @@ describe("a relay without mail, and the key", () => {
     expect(warn.mock.calls.flat().join("\n")).toMatch(/EMAIL_KEY.*missing/);
     expect(emailOn({ ...full, MAIL_FROM: "" }, DEFAULT_LIMITS)).toBe(false);
     expect(emailOn(full, { ...DEFAULT_LIMITS, mailsPerDay: 0 })).toBe(false);
+    // The state between the deploy and the secret (docs/RELEASING.md): the binding of Cloudflare Email is there, EMAIL_KEY not.
+    const binding = { send: async () => ({ messageId: "1" }) };
+    expect(emailOn({ EMAIL: binding as never, MAIL_FROM: "login@peerlink-cli.com" }, DEFAULT_LIMITS)).toBe(false);
+    expect(emailOn({ EMAIL: binding as never, MAIL_FROM: "login@peerlink-cli.com", EMAIL_KEY: "k".repeat(32) }, DEFAULT_LIMITS)).toBe(true);
     warn.mockRestore();
     // The operations say it, and removing still works.
     const one = fresh();
     const c = await verified(one);
     await runInDurableObject(mailbox(c), async (_m, st) => {
-      const desk = new EmailDesk(st.storage.sql, { ...env, RESEND_API_KEY: undefined } as never, DEFAULT_LIMITS);
+      // (No mail company at all; and the binding with no EMAIL_KEY: the same answer, "this server sends no mail".)
+      const noKey = new EmailDesk(st.storage.sql, { ...env, RESEND_API_KEY: undefined, EMAIL: { send: async () => ({}) }, EMAIL_KEY: undefined } as never, DEFAULT_LIMITS);
+      expect(noKey.on()).toBe(false);
+      await expect(noKey.start(c.code, "x", { address: one }, "net")).rejects.toThrow(/^email_off: this peerlink server sends no mail$/);
+      const desk = new EmailDesk(st.storage.sql, { ...env, RESEND_API_KEY: undefined, EMAIL: undefined } as never, DEFAULT_LIMITS);
       expect(desk.on()).toBe(false);
       await expect(desk.start(c.code, "x", { address: one }, "net")).rejects.toThrow(/^email_off: this peerlink server sends no mail$/);
       await expect(desk.code(c.code, { code: "12345678" })).rejects.toThrow(/^email_off/);

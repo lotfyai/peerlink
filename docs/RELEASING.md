@@ -40,14 +40,14 @@ Check:
 
 ### Turn on mail (the verified email, and orgs)
 
-The relay sends mail only when a mail company, `MAIL_FROM` and the secret `EMAIL_KEY` are there. Without them everything else works, `peerlink email` says that this server sends no mail, and `peerlink org` says that this server has no orgs (the line for an org in setup is not shown). Only the owner of the Cloudflare account can do steps 1 to 4.
+The relay sends mail only when a mail company, `MAIL_FROM` and the secret `EMAIL_KEY` are there. Without them everything else works, `peerlink email` says that this server sends no mail, and `peerlink org` says that this server has no orgs (the line for an org in setup is not shown). Only the owner of the Cloudflare account can do these steps. State for 0.3.0: steps 1, 2 and 5 are done; 3, 4 and 6 are left.
 
-1. Workers Paid plan: Cloudflare dashboard > Compute > Workers & Pages > Plans. On the Free plan, mail goes only to verified addresses of the own account.
-2. Sending domain: Compute > Email Service > Email Sending > Onboard Domain > `peerlink-cli.com`. Cloudflare adds its DNS records under `cf-bounce` itself and leaves the present SPF and DMARC records. Wait until the domain shows as ready. Leave "Email preview" off (it stores the text of mails) and "Drop suppressed recipients" off (with it, a mail to a blocked address looks sent).
-3. The key: `openssl rand -base64 33` prints it one time. Save it in a password manager first, then run `npx wrangler secret put EMAIL_KEY` in `packages/relay` and paste it. A lost or changed key makes every saved address unknown: the relay then turns the feature off and says so in its log.
+1. Done: Workers Paid plan (on the Free plan, mail goes only to verified addresses of the own account).
+2. Done: the sending domain `peerlink-cli.com` is onboarded at Compute > Email Service > Email Sending (its DNS records under `cf-bounce` exist). Leave "Email preview" off (it stores the text of mails) and "Drop suppressed recipients" off (with it, a mail to a blocked address looks sent).
+3. The key, at the deploy: `openssl rand -base64 33` prints it one time. Save it in a password manager first, then run `npx wrangler secret put EMAIL_KEY` in `packages/relay` and paste it. Until then the deployed relay sends no mail and says so (the binding alone turns nothing on). A lost or changed key makes every saved address unknown: the relay then turns the feature off and says so in its log.
 4. The privacy page must be public before the first mail to another person. For orgs it has the lines of "What the server stores for an org" in SECURITY.md.
-5. In `packages/relay/wrangler.jsonc`, remove the `//` in front of `"send_email"`. Deploy as above.
-6. First real mail: in a test identity, `peerlink email <an own address at Gmail>`, then one at Outlook and one at a company. Check: it arrives in a minute, not in spam; "Show original" at Gmail says PASS for SPF, DKIM and DMARC; the code works. An error shows in `npx wrangler tail` as a Cloudflare error code without the address (`E_SENDER_DOMAIN_NOT_AVAILABLE`: step 2 is not ready; `E_RECIPIENT_PLAN_RESTRICTED`: step 1 is missing).
+5. Done in the code: `"send_email"` in `packages/relay/wrangler.jsonc` is on (sender `login@peerlink-cli.com`).
+6. First real mail: in a test identity, `peerlink email <an own address at Gmail>`, then one at Outlook and one at a company, then `peerlink org <an own work address>`. Check: it arrives in a minute, not in spam; "Show original" at Gmail says PASS for SPF, DKIM and DMARC; the code works. An error shows in `npx wrangler tail` as a Cloudflare error code without the address (`E_SENDER_DOMAIN_NOT_AVAILABLE`: step 2 is not ready; `E_RECIPIENT_PLAN_RESTRICTED`: step 1 is missing).
 
 Resend instead, or as the second company when Cloudflare cannot send: `npx wrangler secret put RESEND_API_KEY`, with the domain of `MAIL_FROM` verified at Resend.
 

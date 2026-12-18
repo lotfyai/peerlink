@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { CONTROL_SESSION, DEFAULT_LIMITS, emailHashInput, emailWork, leadingZeroBits, mailPartOf, openPartOf, orgWork, powInput, toHex, utf8 } from "@peerlink/protocol";
+import { CONTROL_SESSION, DEFAULT_LIMITS, emailHashInput, emailWork, leadingZeroBits, mailPartOf, openPartOf, orgWork, powInput, randomBytes, toHex, utf8 } from "@peerlink/protocol";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { LIST_RULE } from "../src/org-domains.ts";
@@ -396,8 +396,8 @@ describe("the list, and who sees what", () => {
     const omar = await member(`omar@${d}`);
     const lina = await person();
     // lina is omar's contact by a link (ORG-220): that gives her no door.
-    const made = (await (await signedPost(omar, "/invite", { payload: "p", expires_in_hours: 1 })).json()) as { token: string };
-    expect((await signedPost(lina, "/invite/accept", { token: made.token, relay: ORIGIN, payload: "q" })).status).toBe(200);
+    const made = (await (await signedPost(omar, "/invite", { payload: toHex(randomBytes(32)), expires_in_hours: 1 })).json()) as { token: string };
+    expect((await signedPost(lina, "/invite/accept", { token: made.token, relay: ORIGIN, payload: toHex(randomBytes(32)) })).status).toBe(200);
     const stranger = await person();
     const asked: string[] = [];
     const real = env.DIRECTORY.getByName.bind(env.DIRECTORY);
@@ -1086,8 +1086,8 @@ describe("an org member invites a person from outside", () => {
     const plain = await person();
     const lina = await person();
     const invite = async (from: Client, by: Client) => {
-      const made = (await (await signedPost(from, "/invite", { payload: "p", expires_in_hours: 1 })).json()) as Record<string, unknown>;
-      const got = (await (await signedPost(by, "/invite/accept", { token: made.token, relay: ORIGIN, payload: "q" })).json()) as Record<string, unknown>;
+      const made = (await (await signedPost(from, "/invite", { payload: toHex(randomBytes(32)), expires_in_hours: 1 })).json()) as Record<string, unknown>;
+      const got = (await (await signedPost(by, "/invite/accept", { token: made.token, relay: ORIGIN, payload: toHex(randomBytes(32)) })).json()) as Record<string, unknown>;
       return { made, got };
     };
     const a = await invite(omar, lina);
@@ -1105,7 +1105,7 @@ describe("an org member invites a person from outside", () => {
     expect(await dumpBook(d)).not.toContain(lina.code);
     expect(await boxRows(lina, "SELECT 1 FROM meta WHERE k = 'org'")).toEqual([]);
     // ORG-227, the link works one time: a second person who got it passed on learns nothing, also not of the org.
-    const second = await signedPost(await person(), "/invite/accept", { token: a.made.token, relay: ORIGIN, payload: "q" });
+    const second = await signedPost(await person(), "/invite/accept", { token: a.made.token, relay: ORIGIN, payload: toHex(randomBytes(32)) });
     expect(second.status).toBe(410);
     expect(await second.text()).not.toMatch(new RegExp(`\\borgs?\\b|${d}`, "i"));
   });

@@ -15,10 +15,11 @@
   "observability": { "enabled": true, "logs": { "invocation_logs": false }, "traces": { "enabled": false }, "issues": { "enabled": false } },
   "logpush": false,
   // (No R2 bucket from 0.3.0 on: the relay stores no file. The old bucket "peerlink-files" is deleted by hand after the deploy.)
-  // The verified email (src/email.ts). Off until all three are there: a mail company, MAIL_FROM below, and the
-  // secret EMAIL_KEY. Cloudflare sends to everybody only on the Workers Paid plan and from a domain that was added to
-  // Email Sending, so this line is a comment until then (docs/RELEASING.md, "Turn on mail").
-  // "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["login@peerlink-cli.com"] }],
+  // The verified email and orgs (src/email.ts, src/org.ts): Cloudflare Email Sending, from peerlink-cli.com (added to
+  // Email Sending; the relay is on the Workers Paid plan). Mail is on only when all three are there: this binding,
+  // MAIL_FROM below, and the secret EMAIL_KEY (`npx wrangler secret put EMAIL_KEY`). Without the secret the relay sends no
+  // mail and says so ("this server sends no mail"): the state between the deploy and the secret (docs/RELEASING.md).
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["login@peerlink-cli.com"] }],
   "durable_objects": {
     "bindings": [
       { "name": "MAILBOX", "class_name": "Mailbox" },
