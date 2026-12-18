@@ -98,48 +98,54 @@ beforeEach(async () => {
   await writeState(null);
 });
 
+const HINT = "  Choose a row with the arrow keys and Enter, or type its number.";
+const FOOT = "↑ ↓ choose   Enter select   Esc close";
+
 describe("a question with rows waits: its list is over the input box at once", () => {
-  it("the owner's case: /peer share lotfy, then three rows; the first is marked; Enter on row 2 sends the line of row 2", async () => {
-    helper = (line) => (line === "peerlink share lotfy" ? { say: THREE_SAY, list: list('How can lotfy use "nogli"?', THREE) } : { say: '✓ lotfy can write to "nogli" (always allow)', list: null });
+  it("the owner's case: /peer share lotfy, then three rows, none marked; Down, Down, Enter sends the line of row 2", async () => {
+    helper = (line) => (line === "peerlink share lotfy" ? { say: THREE_SAY, list: list('How can lotfy use "nogli"?', THREE) } : { say: '✓ lotfy is always allowed in "nogli"', list: null });
     const said = await enter("share lotfy");
     // The hint line says the truth for this place: the list is open.
-    expect(said).toContain("  Choose a row with the arrow keys, or type its number.");
+    expect(said).toContain(HINT);
     expect(said).not.toContain("Type the number");
+    // Over the empty box no row is marked: Enter by habit takes nothing.
     expect(await shown()).toEqual([
       'How can lotfy use "nogli"?',
-      "❯ 1  Ask first: another person. You see each message and say yes or no.",
+      "  1  Ask first: another person. You see each message and say yes or no.",
       "  2  Always allow: another person may give work. Done at once, commands too.",
       "  3  It's me: your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.",
-      "↑ ↓ choose   Enter select   Esc close",
+      FOOT,
     ]);
-    // The arrow keys belong to the list now (not to the history of the box).
+    expect(await key("return")).toBe(true);
+    expect(box.text).toBe("");
+    expect(await key("tab")).toBe(false);
+    expect(box.text).toBe("");
+    // The arrow keys belong to the list now (not to the history of the box). The first Down marks row 1.
+    expect(await key("down")).toBe(false);
+    expect((await shown())[1]).toBe("❯ 1  Ask first: another person. You see each message and say yes or no.");
     expect(await key("down")).toBe(false);
     expect((await shown())[2]).toBe("❯ 2  Always allow: another person may give work. Done at once, commands too.");
-    // Enter: the box gets "/peer 2" and Claude Code runs it, as the person's own Enter.
+    // Enter: the box gets the line of row 2 ("Always allow"), and Claude Code runs it, as the person's own Enter.
     expect(await key("return")).toBe(true);
-    expect(box.text).toBe("/peer 2");
-    await enter("2");
-    expect(ran).toEqual(["peerlink share lotfy", "peerlink 2"]);
+    expect(box.text).toBe("/peer share lotfy always allow");
+    await enter("share lotfy always allow");
+    expect(ran).toEqual(["peerlink share lotfy", "peerlink share lotfy always allow"]);
     // The question ended: nothing more is offered.
     expect(await typed("")).toEqual([]);
   });
 
-  it('"Which session should get it?" with his three sessions: Enter on row 3 sends the line of row 3, with the text', async () => {
+  it('"Which session should get it?" with his three sessions: Up marks the last row; Enter sends its line, with the text', async () => {
     const rows: Array<[string, string]> = [
       ["nogli/session", "message nogli/session: hello"],
       ["nogli/session-codex", "message nogli/session-codex: hello"],
       ["nogli/nogli", "message nogli/nogli: hello"],
     ];
     helper = (line) => (line === "peerlink message nogli: hello" ? { say: `Which session should get it?\n\n${rows.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type the number: /peer 1`, list: list("Which session should get it?", rows) } : { say: "✓ Sent to nogli/nogli", list: null });
-    expect(await enter("message nogli: hello")).toContain("Choose a row with the arrow keys, or type its number.");
-    expect(await shown()).toEqual(["Which session should get it?", "❯ 1  nogli/session", "  2  nogli/session-codex", "  3  nogli/nogli", "↑ ↓ choose   Enter select   Esc close"]);
-    // Up goes round to the last row.
+    expect(await enter("message nogli: hello")).toContain(HINT);
+    expect(await shown()).toEqual(["Which session should get it?", "  1  nogli/session", "  2  nogli/session-codex", "  3  nogli/nogli", FOOT]);
     expect(await key("up")).toBe(false);
     expect(await key("return")).toBe(true);
-    expect(box.text).toBe("/peer 3");
-    await enter("3");
-    expect(ran).toEqual(["peerlink message nogli: hello", "peerlink 3"]);
-    expect(await typed("")).toEqual([]);
+    expect(box.text).toBe("/peer message nogli/nogli: hello");
   });
 
   it('"Who gets the message?": a row that needs a text goes into the box, and nothing runs', async () => {
@@ -148,26 +154,37 @@ describe("a question with rows waits: its list is over the input box at once", (
       ["session-codex   yours, Codex", "message session-codex:"],
     ];
     helper = () => ({ say: `Who gets the message?\n\n${rows.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type the number: /peer 1: <text>`, list: list("Who gets the message?", rows) });
-    expect(await enter("message hi there now")).toContain("  Choose a row with the arrow keys, or type its number.");
-    expect(await key("down")).toBe(false);
+    expect(await enter("message hi there now")).toContain(HINT);
+    await key("down");
+    await key("down");
     expect(await key("return")).toBe(false);
     expect(box.text).toBe("/peer message session-codex: ");
     expect(ran).toEqual(["peerlink message hi there now"]);
   });
 
-  it("a text that the question keeps: Enter on the row sends the number alone, and the helper adds the text", async () => {
+  it("a text that the question keeps goes with the row", async () => {
     helper = () => ({ say: 'Who gets "hi"?\n\n    1  nogli/session\n\n  Type the number: /peer 1', list: list('Who gets "hi"?', [["nogli/session", "message nogli/session:"]], { text: "hi" }) });
     await enter("message hi");
+    await key("down");
     expect(await key("return")).toBe(true);
-    expect(box.text).toBe("/peer 1");
+    expect(box.text).toBe("/peer message nogli/session: hi");
   });
 
-  it("a typed number points to its row, and Enter takes it; the number form /peer 2 still runs as it is", async () => {
+  it("the row carries its own list: the agent writes a newer list before Enter, and Enter still sends the row that the person saw", async () => {
+    helper = () => ({ say: THREE_SAY, list: list('How can lotfy use "nogli"?', THREE) });
+    await enter("share lotfy");
+    await key("down");
+    await writeState(list("Remove which invite?", [["old link", "uninvite abc"], ["all of them", "uninvite all"]]));
+    expect(await key("return")).toBe(true);
+    expect(box.text).toBe("/peer share lotfy ask first");
+  });
+
+  it("a typed number marks its row, and Enter takes it; the number form /peer 2 still runs as it is", async () => {
     helper = () => ({ say: THREE_SAY, list: list('How can lotfy use "nogli"?', THREE) });
     await enter("share lotfy");
     expect((await typed("3"))[3]).toMatch(/^❯ 3 {2}It's me/);
     expect(await key("return")).toBe(true);
-    expect(box.text).toBe("/peer 3");
+    expect(box.text).toBe("/peer share lotfy it's me");
     // A number that is no row: no list, the box is the person's.
     await enter("share lotfy");
     expect(await typed("7")).toEqual([]);
@@ -206,7 +223,7 @@ describe("a question with rows waits: its list is over the input box at once", (
     // Too old: the helper itself says that the list is not open any more.
     await writeState({ [ME]: { ...list("Q?", THREE)[ME], at: Date.now() - 11 * 60_000 } });
     expect(await typed("")).toEqual([]);
-    // The agent's own call made the list: the person did not ask, so no list opens.
+    // The agent's own call made the list: the person did not see it from peerlink, so no list opens.
     await writeState(list("Q?", THREE, { agent: true }));
     expect(await typed("")).toEqual([]);
     // Another session's list.
@@ -231,15 +248,22 @@ describe("a question with rows waits: its list is over the input box at once", (
 
   it("a sign of a terminal in a name is no sign on the screen", async () => {
     await writeState(list("Who gets it?\u001b[2J", [["evil\u001b[31m/x", "message evil/x:"]]));
-    expect(await typed("")).toEqual(["Who gets it?", "❯ 1  evil/x", "↑ ↓ choose   Enter select   Esc close"]);
+    expect(await typed("")).toEqual(["Who gets it?", "  1  evil/x", FOOT]);
   });
+});
+
+it("a /peer word with something missing says what the box needs: a row only where the list has rows (SEL-011)", async () => {
+  expect(await enter("accept")).toBe("Paste the invite link, then press Enter");
+  expect(await enter("rename")).toBe("Type the new name, then press Enter");
+  expect(await enter("share")).toBe("Choose a row, then press Enter");
+  expect(box.text).toBe("/peer share ");
 });
 
 it("the module and the helper know one form of the list: the hint line of pick.ts is the one that the module replaces", async () => {
   const pick = await fs.readFile(path.join(__dirname, "../src/pick.ts"), "utf8");
   expect(pick).toContain("Type the number: peerlink 1${text}");
   const { CHOOSE_LINE } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { CHOOSE_LINE: string };
-  expect(CHOOSE_LINE).toBe("Choose a row with the arrow keys, or type its number.");
+  expect(CHOOSE_LINE).toBe("Choose a row with the arrow keys and Enter, or type its number.");
   expect(CHOOSE_LINE.length).toBeLessThanOrEqual(78);
   void vi;
 });

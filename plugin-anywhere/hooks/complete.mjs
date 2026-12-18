@@ -26,6 +26,9 @@ const COMMANDS = [
   ["remove ", "delete a contact"],
   ["help", "the commands of every day (help all: every word)"],
 ];
+/** The commands of the list, for the test that checks each row against the line that it gives. */
+export const COMMANDS_FOR_TEST = COMMANDS;
+
 /**
  * The rows of an agent's own list, the words of every day (root.mjs ROWS): "/peer-message" in Claude Code,
  * "$peerlink-message" in Codex. Every other word is typed after the root ("/peer invite") or chosen on the home screen.
@@ -41,10 +44,16 @@ export const SLASH = {
   status: "This session, contacts, last messages",
 };
 
-/** Who else a session can open to, in the list of "share with": the row writes the line that does it. */
+/**
+ * Who else a session can open to, in the list of "share with": the row writes the line that does what its words say.
+ * "a chat app": connect one and share this session with it, Ask first ("mcp start ask first", mcp.ts: the first chat app
+ * that uses the address gets this session). A chat app that is connected already has a row of its own ("share <name>").
+ * "a service": a webhook that wakes this session ("webhook start", the same as "share webhook"); its list of services
+ * opens next. `word`: a contact with this name has the row of its own (the line "share <word>" is that contact).
+ */
 const OTHERS = [
-  { text: "mcp", line: "mcp start", about: "a chat app: Claude, ChatGPT" },
-  { text: "webhook", line: "webhook start", about: "a service: GitHub, Stripe, a script" },
+  { text: "a chat app", more: "another chat app", word: "mcp", line: "mcp start ask first", about: "Claude, ChatGPT: connect it, then it can write here (Ask first)" },
+  { text: "a service", word: "webhook", line: "webhook start ", about: "GitHub, Stripe, a script: a webhook wakes this session" },
 ];
 
 /** What "webhook start" can make (SERVICES in webhook-command.ts). */
@@ -123,7 +132,9 @@ export function homeRows(names, states = new Map()) {
   return [
     ...[...write.slice(0, 6), ...more].map((x) => ({ ...x, group: "Write a message to" })),
     ...[
-      names.waits?.length ? { text: "Read what waits here", go: null, say: "read my peerlink messages" } : null,
+      // (Messages that wait here are for the agent to read: the row writes that request to the agent into the box, and
+      // the person sends it with Enter. Its words say so.)
+      names.waits?.length ? { text: "Ask the agent to read what waits", go: null, say: "read my peerlink messages" } : null,
       people.length ? { text: "Reply", go: "reply " } : null,
       people.some((c) => !c.shared) ? { text: "Share this session", go: "share " } : null,
       { text: "Invite a person", go: "invite" },
@@ -181,7 +192,8 @@ export function complete(before, names, { terminal = false } = {}) {
         ...people.flatMap((c) => (word === "reply" ? [{ text: `${c.name}: `, about: "answer the last message" }] : c.sessions.map((s) => ({ text: `${c.name}/${s}: `, about: `${c.name}'s session` })))),
         ...own,
         // Nothing to write to yet: the row asks for it.
-        ...(word === "reply" ? [] : people.filter((c) => !c.sessions.length).map((c) => ({ text: c.name, line: `ask ${c.name} for access`, about: "shared no session with you: ask for access" }))),
+        // (Its words say what it does: it asks for access, and sends no message.)
+        ...(word === "reply" ? [] : people.filter((c) => !c.sessions.length).map((c) => ({ text: `${c.name}: ask for access`, line: `ask ${c.name} for access`, about: "shared no session with you" }))),
       ];
       return rows(rest, all);
     }
@@ -190,7 +202,11 @@ export function complete(before, names, { terminal = false } = {}) {
     case "share":
       // A session opens to a contact, to a chat app or to a service: all three are in this one list. (A connected chat
       // app stands with its name; the row "mcp" connects a new one.) ("share sara"; the older "share with sara" is read the same.)
-      return rows(rest.replace(/^with +/i, ""), [...plain(people.filter((c) => !c.shared)), ...chats(false), ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.text))]);
+      return rows(rest.replace(/^with +/i, ""), [
+        ...plain(people.filter((c) => !c.shared)),
+        ...chats(false),
+        ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.word)).map(({ text, more, line, about }) => ({ text: more && list(names.chats).length ? more : text, line, about })),
+      ]);
     case "unshare":
       return rows(rest, [...plain(people.filter((c) => c.shared)), ...chats(true)]);
     case "ask":

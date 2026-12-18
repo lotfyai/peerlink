@@ -1,0 +1,58 @@
+// pick.ts on its own, in a test folder: what a list keeps, how it is cut, and which list a typed number answers.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+let home = "";
+const was = process.env.PEERLINK_HOME;
+beforeAll(async () => {
+  home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-pick-unit-"));
+  process.env.PEERLINK_HOME = home;
+});
+afterAll(async () => {
+  process.env.PEERLINK_HOME = was;
+  await fs.rm(home, { recursive: true, force: true });
+});
+
+const app = { session: "ep-unit" } as never;
+const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ label: `row ${i + 1}`, then: `files on c${i + 1}` }));
+const picks = async () => JSON.parse(await fs.readFile(path.join(home, "state.json"), "utf8")).picks ?? {};
+
+describe("a list of the helper", () => {
+  it("keeps its id, its question and the words of each row; a list of more than 20 rows says how many are not shown", async () => {
+    const { withNumbers } = await import("../src/pick.ts");
+    const r = await withNumbers(app, { choose: { question: "Which one?", options: rows(23) } }, "Which one?");
+    expect(r.say).toMatch(/\n {4}20 {2}row 20\n {2}3 more are not shown\. For one of them, type its name in the line\.\n\n {2}Type the number: peerlink 1$/);
+    const p = (await picks())["ep-unit"];
+    expect(p).toMatchObject({ question: "Which one?", labels: rows(20).map((x) => x.label), then: rows(20).map((x) => x.then) });
+    expect(p.id).toMatch(/^[\w-]{8}$/);
+    expect(p.agent).toBeUndefined();
+  });
+
+  it("the agent's list replaces the person's list, says to type words, and no number of it runs (SEL-007)", async () => {
+    const { withNumbers, fromNumber } = await import("../src/pick.ts");
+    await withNumbers(app, { choose: { options: rows(2) } }, "Which one?");
+    expect(await fromNumber(app, "2")).toBe("files on c2");
+    const b = await withNumbers(app, { choose: { options: [{ label: "the old link", then: "uninvite abc" }] } }, "Remove which?", true);
+    expect(b.say.split("\n").at(-1)).toBe("  To choose one, type its words, for example: peerlink uninvite abc");
+    await expect(fromNumber(app, "1")).rejects.toThrow("Your agent made the newest list, so a number does not choose a row of it. Nothing was changed.\nTo choose one, type its words:\n    peerlink uninvite abc");
+  });
+
+  it("the agent's tool list (savePicks) is the agent's too, also when the person's prompt asked for it", async () => {
+    const { savePicks, fromNumber } = await import("../src/pick.ts");
+    await savePicks("ep-unit", ["share sara ask first"], false);
+    expect((await picks())["ep-unit"].agent).toBe(true);
+    await expect(fromNumber(app, "1")).rejects.toThrow(/^Your agent made the newest list/);
+  });
+
+  it("an answer of the person that is no list closes the list (SEL-008); the agent's answer with no list does not", async () => {
+    const { withNumbers, fromNumber } = await import("../src/pick.ts");
+    await withNumbers(app, { choose: { options: rows(2) } }, "Which one?");
+    await withNumbers(app, {}, "✓ Done", true);
+    expect(await fromNumber(app, "1")).toBe("files on c1");
+    await withNumbers(app, {}, "Is Eve you?\n\n  To answer: peerlink yes   or   peerlink no");
+    await expect(fromNumber(app, "1")).rejects.toThrow(/^There is no open list in this session/);
+    expect((await picks())["ep-unit"]).toBeUndefined();
+  });
+});

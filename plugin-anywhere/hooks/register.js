@@ -46,17 +46,24 @@ let everything = false;
 let states = new Map();
 let statesAt = 0;
 /**
- * A question of peerlink with rows that waits in this session (state.json "picks", written by the helper: pick.ts
- * withNumbers): its rows open as a list over the input box, also over an empty box. A list is good for 10 minutes, as
- * in pick.ts. `endedAt`: lists of that moment or older are over (answered, or the person went on). `dismissedAt`: Esc
- * closed that one; "/peer 2" still answers it. A list that the agent made is never offered here.
+ * A question of peerlink that waits in this session: its rows open as a list over the input box, also over an empty box.
+ * The rows come from state.json "picks" (written by the helper: pick.ts withNumbers). `words`: a question whose rows
+ * are words to send as they are, not lines of a list (a further kind can set it). A list is good for 10 minutes, as in
+ * pick.ts. `endedAt`: questions of that moment or older are over (answered,
+ * or the person went on). `dismissedAt`: Esc closed that one; "/peer 2" still answers it. A list that the agent made is
+ * never offered here.
+ * Over an empty box no row is marked: Enter by habit takes nothing. The first Down (or Up) marks a row; the row that
+ * changes the least is the first one.
  */
 const OPEN_MS = 10 * 60_000;
 let picks = null;
+/** A question that is no list of the helper (none yet): { at, then, labels, question, words }. */
+let other = null;
 let endedAt = 0;
 let dismissedAt = 0;
 /** The words that replace "Type the number: /peer 1" where the list is open (a test reads them). */
-export const CHOOSE_LINE = "Choose a row with the arrow keys, or type its number.";
+export const CHOOSE_LINE = "Choose a row with the arrow keys and Enter, or type its number.";
+
 /** No sign of a terminal in a text that another person can have written (a name of a session). */
 const clean = (t) =>
   String(t ?? "")
@@ -64,26 +71,31 @@ const clean = (t) =>
     .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
     .trim();
 
-/** The question that waits in this session now, or null. */
+/** The question that waits in this session now, or null: the newer of a list of rows and another question. */
 async function waiting($) {
   const n = await load($);
-  const p = n?.me ? picks?.[n.me.id] : null;
-  if (!p || p.agent || typeof p.at !== "number" || !Array.isArray(p.then) || !Array.isArray(p.labels)) return null;
-  if (!p.then.length || p.labels.length !== p.then.length || p.at <= endedAt || Date.now() - p.at >= OPEN_MS) return null;
-  return p;
+  let p = n?.me ? picks?.[n.me.id] : null;
+  if (!p || p.agent || typeof p.at !== "number" || !Array.isArray(p.then) || !Array.isArray(p.labels) || !p.then.length || p.labels.length !== p.then.length) p = null;
+  const live = (q) => (q && q.at > endedAt && Date.now() - q.at < OPEN_MS ? q : null);
+  const a = live(p);
+  const b = live(other);
+  return a && b ? (b.at >= a.at ? b : a) : (a ?? b);
 }
 
-/** The row that the box points to while a question waits: the first row on an empty box or "/peer ", a typed number. */
+/**
+ * The row that the box points to while a question waits: -1 (none yet) on an empty box or "/peer ", the row of a typed
+ * number. null: the box is no answer to the question.
+ */
 function pointed(text, q) {
-  if (text === "" || (HOME.test(text) && !everything)) return 0;
-  const n = /^\d{1,2}$/.test(text) ? Number(text) : 0;
+  if (text === "" || (HOME.test(text) && !everything)) return -1;
+  const n = !q.words && /^\d{1,2}$/.test(text) ? Number(text) : 0;
   return n >= 1 && n <= q.then.length ? n - 1 : null;
 }
 
 /** The list of a waiting question: one row for each answer, in the words that the question showed. */
 function questionMenu(q, text, i) {
   const rows = q.then.map((then, k) => ({ n: k + 1, then: String(then), label: clean(q.labels[k]), text: String(k + 1), about: "" }));
-  return { text, head: "", rows, exact: false, i, moved: text !== "" && !HOME.test(text), title: clean(q.question) || "Choose one:", front: false, state: null, ask: { at: q.at, text: typeof q.text === "string" && q.text.trim() !== "" } };
+  return { text, head: "", rows, exact: false, i, moved: i >= 0, title: clean(q.question) || "Choose one:", front: false, state: null, ask: { at: q.at, words: q.words === true, text: typeof q.text === "string" && q.text.trim() !== "" ? q.text : null } };
 }
 
 /** The question ended: its list closes, and it opens no more. */
@@ -104,6 +116,7 @@ async function refresh($) {
   const i = q && q.at !== dismissedAt ? pointed(text, q) : null;
   if (i !== null) {
     if (!had?.ask || had.text !== text || had.ask.at !== q.at) menu = questionMenu(q, text, i);
+    else if (had.i >= 0 && i < 0) menu = had; // (the row that the person marked stays marked)
     if (menu !== had) $.ui.invalidate("ui.render");
     return;
   }
@@ -159,19 +172,24 @@ async function follow($) {
 
 /** Up or down in the list, round at its ends. */
 function step($, by) {
-  menu = { ...menu, i: (menu.i + by + menu.rows.length) % menu.rows.length, moved: true };
+  // (No row marked yet: Down marks the first, Up the last.)
+  const i = menu.i < 0 ? (by > 0 ? 0 : menu.rows.length - 1) : (menu.i + by + menu.rows.length) % menu.rows.length;
+  menu = { ...menu, i, moved: true };
   $.ui.invalidate("ui.render");
 }
 
 /** Put the chosen row into the box; the list for the next part opens by itself. */
 async function take($) {
   const row = menu.rows[menu.i];
-  // A row of a question: the same line as its number ("/peer 2"). A row that needs a text ("message sara/web:") goes into
-  // the box, and the person writes the text after it.
+  // A row of a question: its own words, the line that the row stands for ("/peer share sara always allow"), never its
+  // number. (A number answers the newest list of the session, and that can be another one by now: the words of the row
+  // that the person saw cannot.) A row that needs a text ("message sara/web:") goes into the box, and the person writes
+  // the text after it; a text that the question kept ("Who gets "hi"?") goes with the row.
   if (menu.ask) {
-    const needs = row.then.endsWith(":") && !menu.ask.text;
+    const kept = !menu.ask.words && row.then.endsWith(":") ? menu.ask.text : null;
+    const needs = !menu.ask.words && row.then.endsWith(":") && !kept;
     endQuestion(menu.ask.at);
-    const text = needs ? `${box()}${row.then} ` : `${box()}${row.n}`;
+    const text = needs ? `${box()}${row.then} ` : `${box()}${row.then}${kept ? ` ${kept}` : ""}`;
     await $.prompt.fill({ text, cursor: text.length });
     $.ui.invalidate("ui.render");
     return needs ? null : text;
@@ -521,6 +539,8 @@ export const register = (on) => {
     if (e.shift || e.ctrl || e.meta) return next(e);
     const { text } = await $.prompt.read();
     if (theirs(text.trim())) return next(e);
+    // A question's list with no row marked: Enter does what it does with no list (nothing, in an empty box).
+    if (menu?.ask && menu.i < 0) return next(e);
     // The list is open: Enter takes the row. (A name that is complete already runs, if the person did not move.)
     if (menu?.text === text && (menu.moved || !menu.exact)) {
       const ready = await take($);
@@ -571,7 +591,10 @@ export const register = (on) => {
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
     if (!words || /^(?:message|reply|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
       void ask($, !words ? "" : `${words} `);
-      return { text: direct.has(e.command) ? "Type your text, then press Enter" : "Choose a row, then press Enter", context: [DONE], isTextDisplayOnly: true };
+      // (What the box asks for: a row only where the list has rows for it.)
+      const rows = !words || complete(`${box()}${words} `, await load($).catch(() => names) ?? { contacts: [], own: [], agents: {}, chats: [] });
+      const what = direct.has(e.command) ? "Type your text" : rows ? "Choose a row" : /^accept$/i.test(words) ? "Paste the invite link" : /^rename$/i.test(words) ? "Type the new name" : /^(?:message|reply)$/i.test(words) ? "Type a name and your text" : "Type a name";
+      return { text: `${what}, then press Enter`, context: [DONE], isTextDisplayOnly: true };
     }
     if (/^(?:message|reply|send|tell)\b/i.test(words)) void start($, "out");
     // Every line of the person answers, or goes past, the question that waited.
@@ -582,7 +605,7 @@ export const register = (on) => {
     } catch {
       text = "✗ peerlink did not answer\n\n  To check it, in a terminal: peerlink doctor";
     }
-    // The answer is a new question with rows: its list opens over the empty box, and the answer says so.
+    // The answer is a new question: its list opens over the empty box, and the answer says so.
     if ((await waiting($).catch(() => null)) && text) {
       text = text.replace(/^( *)Type the number: \S+ 1(?:: <text>)?$/m, `$1${CHOOSE_LINE}`);
       void offer($);
@@ -623,6 +646,7 @@ export const register = (on) => {
 
   on("ui.key", { component: "Prompt", key: "tab" }, async ($, e, next) => {
     if (!menu || e.shift || e.ctrl || e.meta) return next(e);
+    if (menu.ask && menu.i < 0) return {};
     await take($);
     return {};
   });

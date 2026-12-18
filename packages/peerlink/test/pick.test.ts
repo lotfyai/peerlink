@@ -104,6 +104,39 @@ describe("a numbered list instead of names", () => {
   }, 60_000);
 });
 
+describe("a number answers only the list that the person saw (SEL-007, SEL-008)", () => {
+  const NO_LIST = /^There is no open list in this session, so nothing was done\./;
+  const shares = async () => JSON.parse(await fs.readFile(path.join(ali, "endpoints.json"), "utf8"));
+
+  it("the person's list A, then the agent's shell makes list B: the person's 1 runs nothing of B, and the answer gives B's words", async () => {
+    expect(await type(app, "message")).toMatch(/Type the number: peerlink 1: <text>$/);
+    const b = (await app.signal({ event: "ShellCommand", args: "message" })) as { ok: boolean; say: string };
+    // (The agent's list says how to choose it: by its words, not by a number.)
+    expect(b.say).toMatch(/To choose one, type its words, for example: peerlink message sara\/\S+:/);
+    const r = await type(app, "1: from list A");
+    expect(r).toMatch(/^Your agent made the newest list, so a number does not choose a row of it\. Nothing was changed\.\nTo choose one, type its words:\n {4}peerlink message sara\//);
+    expect(payments.events.concat(web.events).some((e) => e.content === "from list A")).toBe(false);
+  }, 60_000);
+
+  it("the agent's tool call makes the three rows for a share: the person's number opens nothing", async () => {
+    const before = JSON.stringify(await shares());
+    await type(app, "message");
+    expect((await app.call("command", { args: "share with sara" })).data.choose.options).toHaveLength(3);
+    for (const n of ["1", "2", "3"]) expect(await type(app, n)).toMatch(/^Your agent made the newest list/);
+    expect(JSON.stringify(await shares())).toBe(before);
+  }, 60_000);
+
+  it("an answer that is no list closes the list: an old list never answers under a newer answer", async () => {
+    await type(app, "message");
+    expect(await type(app, "sessions")).not.toMatch(/Type the number/);
+    expect(await type(app, "1: late")).toMatch(NO_LIST);
+    // A refusal of the number itself keeps the list (the person can type the right number).
+    await type(app, "message");
+    expect(await type(app, "9: x")).toMatch(/^The list has \d rows/);
+    expect(await type(app, "1")).toMatch(/^Write your text after the number/);
+  }, 60_000);
+});
+
 describe("a real terminal: the list is a menu", () => {
   it("peerlink message: arrow keys and Enter choose the session, then the text is asked; the message goes", async () => {
     const env = { ...process.env, PEERLINK_HOME: ali, PEERLINK_TEST_OPEN_ACCESS: "0", TERM: "xterm", NO_COLOR: "1", NODE_OPTIONS: `--import=${new URL("fixtures/tty.mjs", import.meta.url).href}` } as Record<string, string | undefined>;

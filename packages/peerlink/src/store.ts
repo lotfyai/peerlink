@@ -102,6 +102,8 @@ export interface SessionState {
 
 export interface PickList {
   at: number;
+  /** The id of this list: a row is an answer to the list that it was shown with (pick.ts). */
+  id?: string;
   /** The command of each row ("message sara/payments:"). */
   then: string[];
   /** The agent's own command made the list (not a line of the person). */

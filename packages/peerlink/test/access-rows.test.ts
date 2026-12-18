@@ -522,10 +522,11 @@ describe("three people, one shared session", () => {
     // With no row the agent only gets the list of the rows. Nothing changes.
     expect((await tool(shop, "share with sara")).data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share sara ask first", "share sara always allow", "share sara it's me"]);
     expect((await endpoint(omar, "shop")).shares).toEqual([eve.code]);
-    // A row of that list by its number (the agent says "type peerlink 2"): a strong row is not given, the agent made the list.
+    // A row of that list by its number (the agent says "type peerlink 2"): no row of it is given by a number, the agent
+    // made the list (SEL-007). The answer names the words of each row.
     await stop(shop);
-    expect(await types(shop, "2")).toMatch(/^Your agent made this list, so its row cannot give a strong row\. Nothing was changed\./);
-    expect(await types(shop, "3").catch((e: Error) => e.message)).toMatch(/Your agent made this list|no open list/);
+    expect(await types(shop, "2")).toBe("Your agent made the newest list, so a number does not choose a row of it. Nothing was changed.\nTo choose one, type its words:\n    peerlink share sara ask first\n    peerlink share sara always allow\n    peerlink share sara it's me");
+    expect(await types(shop, "1")).toMatch(/^Your agent made the newest list/);
     expect((await endpoint(omar, "shop")).shares).toEqual([eve.code]);
     // The owner's own sentence: the share happens, as "Ask first". A strong row needs its words in the sentence.
     await says(shop, "share this session with sara");
