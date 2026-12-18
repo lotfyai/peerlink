@@ -803,11 +803,9 @@ describe("status and notices", () => {
     const a = appFor((await project("one")).id, true);
     a.onHookSignal({ event: "UserPromptSubmit", user_typed: true, exact: true, msg_ids: [] });
     expect(a.status).toBe("busy");
-    // (MF3 of the fifth review: an idle notice proves the end only for the turn that it ends. With no Stop, only the notice
-    // that peerlink's module checked, with a moment after this turn's start, ends it; a bare notice changes nothing.)
+    // (access-rows 848e235: with no Stop and no record to read, Claude Code's idle notice changes only the status; a guarded
+    // turn keeps its guard until a proof.)
     a.onHookSignal({ event: "Notification", notification_type: "idle_prompt" });
-    expect(a.status).toBe("busy");
-    a.onHookSignal({ event: "Notification", notification_type: "idle_prompt", checked: true, at: Date.now() + 1 });
     expect(a.status).toBe("idle");
     a.pending.set("cf_1", { id: "cf_1", created_at: Date.now() });
     await a.onHookSignal({ event: "SessionStart", source: "resume" });
