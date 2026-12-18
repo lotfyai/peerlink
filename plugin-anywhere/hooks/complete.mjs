@@ -34,13 +34,13 @@ const COMMANDS = [
   ["rename ", "name this session", NEED.name],
   ["username ", "show your username, or choose it (one time)", "Type a username to choose it. Enter alone: yours."],
   ["email ", "check a mail address for your username", "Type the mail address, then press Enter."],
-  ["org ", "your org: see your colleagues, join with a work mail address", "Type your work mail address. Enter alone: your org."],
-  ["mcp ", "connect Claude, ChatGPT or another chat app, one time"],
-  ["webhook ", "let a webhook wake this session (GitHub, Stripe, a script)"],
+  ["org ", "your colleagues; join with your work mail", "Type your work mail address. Enter alone: your org."],
+  ["mcp ", "connect Claude, ChatGPT or another chat app"],
+  ["webhook ", "GitHub, Stripe or a script wakes this session"],
   ["block ", "stop all messages from a contact", NEED.who],
   ["unblock ", "undo it", NEED.who],
   ["remove ", "delete a contact", NEED.who],
-  ["help", "the commands of every day (help all: every word)"],
+  ["help", "the daily commands (help all: every word)"],
 ];
 /** The commands of the list, for the test that checks each row against the line that it gives. */
 export const COMMANDS_FOR_TEST = COMMANDS;
@@ -69,7 +69,7 @@ export const SLASH = {
  * opens next. `word`: a contact with this name has the row of its own (the line "share <word>" is that contact).
  */
 const OTHERS = [
-  { text: "a chat app", more: "another chat app", word: "mcp", line: "mcp start", about: "Claude, ChatGPT: connect it first, then share with it" },
+  { text: "a chat app", more: "another chat app", word: "mcp", line: "mcp start", about: "Claude, ChatGPT: connect it, then share" },
   { text: "a webhook", word: "webhook", line: "webhook start ", about: "GitHub, Stripe, a script wakes this session" },
 ];
 
@@ -81,7 +81,7 @@ const OTHERS = [
 const SECRET = "Paste the signing secret, then press Enter. Enter alone: where to find it.";
 const SERVICES = [
   ["github", "events of a repository"],
-  ["github-actions", "a step in a workflow, checked with GitHub's token", "Type the repository: owner/name. Enter alone: the one of this folder."],
+  ["github-actions", "a workflow step, checked with GitHub's token", "Type the repository: owner/name. Enter alone: the one of this folder."],
   ["stripe", "payments", SECRET],
   ["gitlab", "GitLab.com: pipelines, pushes", "Paste the signing token, then press Enter. Enter alone: where to find it."],
   ["gitlab-server", "a GitLab on your own server"],
@@ -258,7 +258,7 @@ export function complete(before, names, { terminal = false } = {}) {
     case "webhook":
       if (terminal) return null;
       if (/^start +/i.test(rest)) return rows(rest.replace(/^start +/i, ""), SERVICES.map(([text, about, need]) => (need ? { text: `${text} `, about, need } : { text, about })));
-      return rows(rest, [{ text: "start ", about: "choose a sender, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL", need: "Type the name of the webhook, then press Enter." }, { text: "resume", about: "after you looked at files that messages changed" }]);
+      return rows(rest, [{ text: "start ", about: "choose a sender, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL", need: "Type the name of the webhook, then press Enter." }, { text: "resume", about: "after you checked files that messages changed" }]);
     case "mcp":
       if (/^stop +/i.test(rest)) return rows(rest.replace(/^stop +/i, ""), list(names.chats).map((a) => ({ text: a.name, about: "chat app" })));
       if (terminal) return rows(rest, [{ text: "stop ", about: "disconnect a chat app" }]);

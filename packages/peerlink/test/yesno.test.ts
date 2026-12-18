@@ -23,22 +23,22 @@ describe("the rows of each question say what happens, the row that changes nothi
     const { questionRows, ROW_MAX } = await import("../src/yesno.ts");
     const cases: Array<[string, [string, string]]> = [
       ['Share this session ("shop") with Eve? Each message waits for your yes.', ["Not now: share nothing", 'Yes: Eve can write to "shop" (Ask first)']],
-      ['Always allow Eve in this session ("shop")? Your agent then does at once what comes from Eve. Commands too.', ["Not now: nothing changes", 'Yes: Eve can write to "shop" (Always allow)']],
-      ['Let your session docs give work in this session ("shop")? Your agent then takes ...', ["Not now: nothing changes", 'Yes: docs gives work in "shop" as you']],
+      ['Always allow Eve in this session ("shop")? Its commands then run at once. Its answers can hold this conversation.', ["Not now: nothing changes", 'Yes: Eve can write to "shop" (Always allow)']],
+      ['Let your session docs give work in this session ("shop")? Its messages then run as yours, with no peerlink block.', ["Not now: nothing changes", 'Yes: docs gives work in "shop" as you']],
       ["Is Eve you?", ["No: Eve is not me. Nothing changes", "Yes: Eve is me (It's me)"]],
       ["Take files from Eve again?", ["Not now: no files", "Yes: take files from Eve again"]],
       ['Take files in this session ("shop") again?', ["Not now: no files", 'Yes: take files in "shop" again']],
       ["Unblock Eve? Then Eve can write to you again (a session opens only when you share it).", ["Not now: Eve stays blocked", "Yes: unblock Eve"]],
-      ['Make a URL for the webhook "github"? Every event that is sent to it wakes this session ("shop").', ["Not now: no URL", 'Yes: make the URL for "github"']],
+      ['Make a URL for the webhook "github"? Each event wakes "shop".', ["Not now: no URL", 'Yes: make the URL for "github"']],
       ['Make a new URL for the webhook "github"? The old URL works for 24 more hours.', ["Not now: the URL stays as it is", 'Yes: make a new URL for "github"']],
       ["Accept this invite link? The person who made it becomes your contact. No session opens.", ["Not now: nothing changes", "Yes: accept it. The person becomes a contact"]],
-      ['Make pl-ABCD-EFGH your contact with the name "eve", and take the messages that wait from this code?', ["Not now: nothing changes", 'Yes: make "eve" a contact, take its messages']],
+      ['Make pl-ABCD-EFGH your contact "eve", with its messages?', ["Not now: nothing changes", 'Yes: make "eve" a contact, take its messages']],
       ["Take the username nogli? You can never change it, and nobody else can get it.", ["Not now: no username yet", "Yes: take nogli for ever"]],
-      ["Did you compare this number with Eve, by phone or in person, and is it the same?", ["No: sending stays blocked", "Yes: it is the same. Send to Eve's new keys"]],
+      ["Does Eve see this same number?", ["No: sending stays blocked", "Yes: it is the same. Send to Eve's new keys"]],
       ["Send this message to Sara?", ["No: do not send it", "Yes: send it to Sara"]],
       ["Send this to 2 people?", ["No: do not send it", "Yes: send it to 2 people"]],
       ["Make an invite link to connect with a person?", ["No: make no invite link", "Yes: make an invite link to connect with a person"]],
-      ["Let your contacts see when a session that you share with them is online?", ["Not now: nothing changes", "Yes: contacts see when a shared session is online"]],
+      ["Show contacts when a shared session is online?", ["Not now: nothing changes", "Yes: contacts see when a shared session is online"]],
     ];
     for (const [q, rows] of cases) expect(questionRows(q), q).toEqual(rows);
     // A question that the table does not know: its own words. A long name never makes a row longer than 76 columns.
@@ -64,7 +64,7 @@ describe("what the helper keeps for the module", () => {
     expect(p.id).toMatch(/^[\w-]{12}$/);
     expect(p.agent).toBeUndefined();
     // One question at a time: the number of the old list answers nothing now.
-    await expect(fromNumber(app(), "1")).rejects.toThrow(/^There is no open list in this session/);
+    await expect(fromNumber(app(), "1")).rejects.toThrow(/^✗ No list is open in this session/);
   });
 
   it("the agent's own call made the question (its shell): kept as the agent's, so the module never offers it", async () => {

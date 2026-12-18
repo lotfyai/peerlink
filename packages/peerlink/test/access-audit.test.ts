@@ -171,7 +171,7 @@ describe("the user-story audit of the three rows", () => {
     // Eve shares no session with Omar: the answer says it now (as with no turn), and the text stays in the input box.
     const eveLine = await typed(shop, "peerlink message eve: please review my PR");
     expect(eveLine?.decision).toBe("block");
-    expect(String(eveLine?.reason)).toContain("Eve shares no session with you yet.");
+    expect(String(eveLine?.reason)).toContain("Not sent: Eve shares no session with you yet");
     expect(String(eveLine?.reason)).toContain("Your text is still in the input box.");
     // Two lines to Sara, who stops sharing her session with Omar before the turn ends.
     // (While a turn runs the hook rejects only this prompt: never "continue": false, which ends the running turn. n3)
@@ -192,7 +192,7 @@ describe("the user-story audit of the three rows", () => {
     expect(lines.match(/did not go out/g)?.length).toBe(2);
     expect(lines).toContain("│ peerlink message sara: the cart is done");
     expect(lines).toContain("│ peerlink message sara: and the tests are green");
-    expect(lines).toContain("Sara shares no session with you yet.");
+    expect(lines).toContain("Sara shares no session with you yet");
     expect(JSON.stringify(next?.hookSpecificOutput ?? {})).not.toContain("the cart is done");
     // Shown once: the prompt after it has none.
     await stop(shop);
@@ -218,7 +218,7 @@ describe("the user-story audit of the three rows", () => {
     expect(await starts(shop, e)).toMatchObject({ tainted: true, access: "allowed" });
     await stop(shop);
     // The share says it before the person chooses the row.
-    expect(await types(shop, "share with sara always allow")).toContain("Its answers can hold what it saw in this conversation.");
+    expect(await types(shop, "share with sara always allow")).toContain("Its answers can hold this conversation.");
   }, 60_000);
 });
 
@@ -289,10 +289,10 @@ describe("the sender's and the owner's view", () => {
     peers.push(oc);
     oc.userTurns = true;
     const shared = String((await oc.call("command", { args: "share with eve ask first" })).data.say);
-    expect(shared).toContain("In OpenCode you read and answer it in your own terminal: peerlink inbox, then peerlink yes or peerlink no.");
+    expect(shared).toContain("In OpenCode, read and answer it in your own terminal: peerlink inbox");
     for (const [args, line] of [["inbox", "peerlink inbox"], ["yes #AB12CD34", "peerlink yes"], ["no #AB12CD34", "peerlink no"]]) {
       const r = String((await oc.call("command", { args })).data.say);
-      expect(r, args).toContain("In OpenCode you read and answer it in your own terminal");
+      expect(r, args).toContain("In OpenCode, read and answer it in your own terminal");
       expect(r, args).toContain(`To do it, the user types in their own terminal (not in OpenCode): ${line}`);
     }
     await oc.close().catch(() => {});
@@ -315,16 +315,16 @@ describe("the attacker audits", () => {
     const shares = async (): Promise<string[]> => (Object.values((await json(omar, "endpoints.json")).byDir).find((e: any) => e.name === "shop") as { shares: string[] }).shares;
     // Rows (SEL-020): the person, by the code, with the same row words; or nothing. Nothing is shared before a row.
     const two = await types(shop, "share with mycodex it's me");
-    expect(two).toContain(`"mycodex" names two things: your own Codex, and a person in your contacts (username mycodex, code ${myc.code}, added by an invite link on `);
+    expect(two).toContain(`"mycodex" is your own Codex, and also a person.`);
     expect(two).toMatch(new RegExp(`Share "shop" with the person mycodex\\?\\n\\n {4}1 {2}mycodex {3}${myc.code}[^\\n]*\\n {4}2 {2}No, share nothing\\n`));
     expect(await shares()).not.toContain(myc.code);
-    expect(await types(shop, "2")).toBe("Nothing was done\n\n  You chose to change nothing.");
+    expect(await types(shop, "2")).toBe("✓ Nothing changed");
     // By the code, from the agent's own call on the person's words: one person, and a question that says so in plain
     // words. The no changes nothing.
     await says(shop, `make mycodex me here`);
     const q = await tool(shop, `share with ${myc.code} it's me`);
     expect(q.data.status).toBe("needs_confirmation");
-    expect(String(q.data.say)).toMatch(new RegExp(`^Is mycodex you\\?\\n\\n {2}mycodex is a person in your contacts, not one of your own sessions:\\n {2}username mycodex, code ${myc.code}, added by an invite link on \\d{4}-\\d\\d-\\d\\d\\.\\n {2}With "It's me" your agent runs mycodex's messages as yours,\\n {2}with no peerlink block\\.\\n`));
+    expect(String(q.data.say)).toMatch(new RegExp(`^Is mycodex you\\?\\n\\n {2}mycodex: {3}${myc.code}, added by an invite link on \\d{4}-\\d\\d-\\d\\d\\n {2}Their messages then run as yours, with no peerlink block\\.\\n`));
     // Every line of the question fits a terminal of 80 columns.
     for (const l of String(q.data.say).split("\n")) expect(l.length, l).toBeLessThanOrEqual(80);
     await stop(shop);
@@ -337,21 +337,21 @@ describe("the attacker audits", () => {
     // A person with the name of an own session (a folder): the same.
     const folder = await session(omar, "eve");
     const both = await types(shop, "share with eve it's me");
-    expect(both).toContain(`"eve" names two things: your session eve, and a person in your contacts (username Eve, code ${eve.code}`);
-    expect(both).toContain("For your session: give it another name first. Type in it: peerlink rename <new name>");
+    expect(both).toContain(`"eve" is your session eve, and also a person.`);
+    expect(both).toContain(`Share "shop" with the person Eve?`);
     expect(both).toMatch(/\n {4}2 {2}No, share nothing\n/);
     await folder.close().catch(() => {});
   }, 90_000);
 
   it("ATK-M3: a code at another server in a read tool never reaches that server, in any turn; ATK-M4: uninstall removes the log and the unsent text", async () => {
-    for (const [where, why] of [["evil.invalid", /evil\.invalid is another peerlink server, and you never used it/], ["10.0.0.5:8443", /10\.0\.0\.5:8443 is a peerlink server inside a private network/]] as const) {
+    for (const [where, why] of [["evil.invalid", /evil\.invalid is a new server\n\n {2}You never used it/], ["10.0.0.5:8443", /10\.0\.0\.5:8443 is a private server\n\n {2}peerlink never uses a server in a private network/]] as const) {
       const r = await shop.call("list_sessions", { contact: `pl-AAAA-BBBB@${where}` });
       expect(r.isError, where).toBe(true);
       expect(r.text, where).toMatch(why);
     }
     // A turn that a message started: the same.
     await shop.peerTurn("Sara");
-    expect((await shop.call("get_status", { contact: "pl-AAAA-BBBB@evil.invalid" })).text).toMatch(/you never used it/);
+    expect((await shop.call("get_status", { contact: "pl-AAAA-BBBB@evil.invalid" })).text).toMatch(/You never used it/);
     await stop(shop);
     expect(Object.keys((await json(omar, "state.json")).relays ?? {}).some((r) => /evil|10\.0\.0\.5/.test(r))).toBe(false);
     const { HOME_ENTRIES } = await import("../src/fsutil.ts");
@@ -362,7 +362,7 @@ describe("the attacker audits", () => {
 describe("small texts", () => {
   it("MINOR-9: one wrong name in a line with several names changes nothing, and says so; MINOR-5: the refusal in a strong-row turn says when to ask again", async () => {
     const r = await run(shop, "share with sara and bob it's me");
-    expect(String(r.say)).toContain("The other names in this line were not changed either.");
+    expect(String(r.say)).toContain("Nothing in this line was changed.");
     const { decide } = await import("../../../plugin/hooks/guard.mjs");
     const d = decide("Read", { file_path: ".env" }, "Sara", projectOf(omar, "shop"), { access: "allowed" }) as { permissionDecisionReason?: string } | null;
     expect(d?.permissionDecisionReason).toMatch(/they ask for it when this turn has ended\.$/);
@@ -416,13 +416,13 @@ describe("the third pass of the review", () => {
     // (A Stop here is one that another hook may have blocked: no module proof after it.)
     shop.moduleIdle = false;
     const keeps = async (r: Record<string, any> | null, access: string | null = "allowed") => {
-      expect(String(r?.systemMessage ?? "")).toMatch(/still has the guard of the turn before it \(Sara\)/);
+      expect(String(r?.systemMessage ?? "")).toMatch(/still has the last turn's guard \(Sara\)/);
       expect(await turn(shop)).toMatchObject({ tainted: true, access });
       expect(existsSync(taintFile())).toBe(true);
       expect(guardSays("Read", { file_path: env })).toBe("deny");
     };
     const own = async (r: Record<string, any> | null) => {
-      expect(String(r?.systemMessage ?? "")).not.toMatch(/still has the guard/);
+      expect(String(r?.systemMessage ?? "")).not.toMatch(/still has the last turn's guard/);
       expect(await turn(shop)).toMatchObject({ tainted: false });
       expect(existsSync(taintFile())).toBe(false);
     };
@@ -447,7 +447,7 @@ describe("the third pass of the review", () => {
     await keeps(await typedLate("one more thing"));
     // The way out: Claude Code says that it finished responding a minute ago (idle_prompt) after the turn's Stop. (This
     // window has peerlink's module, so the line names no minute: there the next prompt typed after the stop is enough.)
-    expect(String((await typedLate("again"))?.systemMessage)).toContain("To give it as your own: wait until your agent has stopped, then type it again.");
+    expect(String((await typedLate("again"))?.systemMessage)).toContain("To make it your own: wait until your agent stopped, then type it again.");
     await stop(shop);
     await hook(shop, "Notification", { notification_type: "idle_prompt" });
     await own(await typedLate("now my own work", { transcript_path: record }));
@@ -487,9 +487,9 @@ describe("the third pass of the review", () => {
     again.userTurns = false;
     await again.waitOnline();
     const first = await hook(again, "UserPromptSubmit", { prompt: "go on", cwd: shopDir(), transcript_path: record });
-    expect(String(first?.systemMessage ?? "")).toMatch(/still has the guard of the turn before it \(Sara\)/);
+    expect(String(first?.systemMessage ?? "")).toMatch(/still has the last turn's guard \(Sara\)/);
     // (No module told this helper anything: the way out names the minute of Claude Code's idle_prompt.)
-    expect(String(first?.systemMessage ?? "")).toContain("To give it as your own: wait one minute after your agent has stopped, then type it again.");
+    expect(String(first?.systemMessage ?? "")).toContain("To make it your own: wait 1 minute after your agent stopped, then type it again.");
     expect(await turn(again)).toMatchObject({ tainted: true, access: null });
     expect(existsSync(taintFile())).toBe(true);
     await stop(again);
@@ -512,12 +512,12 @@ describe("the third pass of the review", () => {
     await cx.signal({ event: "Stop", turn_id: "turn-1" });
     // Another Stop hook keeps the turn going; Codex gives the queued prompt to the same turn (same id).
     const r = await said(cx, "and the docs", { turn_id: "turn-1" });
-    expect(String(r.notice ?? "")).toContain("still has the guard of the turn before it (Sara)");
-    expect(String(r.notice ?? "")).toContain("wait until your agent has stopped, then type it again");
+    expect(String(r.notice ?? "")).toContain("still has the last turn's guard (Sara)");
+    expect(String(r.notice ?? "")).toContain("wait until your agent stopped, then type it again");
     expect(await turn(cx)).toMatchObject({ tainted: true });
     await cx.signal({ event: "Stop", turn_id: "turn-1" });
     // The person's next prompt in a new turn: its own.
-    expect(String((await said(cx, "my own", { turn_id: "turn-2" })).notice ?? "")).not.toContain("still has the guard");
+    expect(String((await said(cx, "my own", { turn_id: "turn-2" })).notice ?? "")).not.toContain("still has the last turn's guard");
     expect(await turn(cx)).toMatchObject({ tainted: false });
     await cx.close();
 
@@ -778,7 +778,7 @@ describe("the third pass of the review", () => {
     expect((await run(shop, "inbox")).handled).toBe(true);
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
     const typed = await typedLate("thanks", { transcript_path: record });
-    expect(String(typed?.systemMessage ?? "")).toContain("still has the guard");
+    expect(String(typed?.systemMessage ?? "")).toContain("still has the last turn's guard");
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
     expect(guardSays("Read", { file_path: path.join(shopDir(), ".env") })).toBe("deny");
     // The control: Sara's turn ends, and the module's idle of that end (after its start) ends it.
@@ -846,6 +846,6 @@ describe("new keys", () => {
     expect(await types(saraApp, "sessions")).toMatch(/omar\/shop +(● \w+, )?Omar is asked first/);
     expect(await types(saraApp, "message omar: after my new keys: deploy")).toMatch(/Omar is asked first\./);
     // A share after the new keys sends nothing: the answer says what was not given.
-    expect(await types(shop, "share with sara always allow")).toMatch(/^✗ Sara got no strong row/);
+    expect(await types(shop, "share with sara always allow")).toMatch(/^✗ Not changed: nobody checked Sara's (new )?keys/);
   }, 60_000);
 });

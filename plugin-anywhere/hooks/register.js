@@ -693,7 +693,7 @@ async function codeEnds($, until) {
     }
     if (openNow !== until) return;
     if (menu?.ask?.at === until - CODE_MS) menu = null;
-    $.ui.log(`The code from the mail does not work any more (15 minutes). For a new mail: ${box()}${mailWait?.org ? "org" : "email"} <your address>`);
+    $.ui.log(`The code from the mail does not work any more. For a new mail: ${box()}${mailWait?.org ? "org" : "email"} <your address>`);
     $.ui.invalidate("ui.render");
   } catch {
     /* no line */
@@ -811,7 +811,7 @@ export const register = (on) => {
     if (!own(e.command)) return next(e);
     // Only the person's own Enter in this window runs a peerlink line here: a scheduled task, a channel, another session,
     // the SDK or another plugin can send "/peer ..." too, and none of them is the person (S3 of the fifth review).
-    if (e.origin?.kind !== "composer") return { text: "✗ Not done\n\n  peerlink runs this only as a line that the person types in this window." };
+    if (e.origin?.kind !== "composer") return { text: "✗ Not done\n\n  peerlink runs this only when you type it in this window." };
     const row = direct.get(e.command)?.words ?? e.command.slice(root.length + 1);
     const words = `${row.trim()} ${e.args.trim()}`.trim();
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.

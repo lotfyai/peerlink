@@ -46,10 +46,10 @@ const onDisk = async () => (await Promise.all((await fs.readdir(home)).filter((f
 
 describe("peerlink email", () => {
   it("what it is for, and the next step; no username; a server without mail, an old server", async () => {
-    expect(await type("")).toMatch(/^Your email is for one thing: using sara on another computer\.[\s\S]*\nTo check an address: peerlink email <your address>$/);
+    expect(await type("")).toBe("sara has no checked email yet\n\n  peerlink does not keep the address, and never sends news.\n  To check an address: peerlink email <your address>");
     expect(await type("", null)).toBe("First choose a username: peerlink username <name>");
     server = () => ({ ...none, can: false });
-    for (const w of ["", "sara@mail.example"]) expect(await type(w), w).toBe("This peerlink server sends no mail, so your username works on one computer. To move it, run in a terminal: peerlink backup");
+    for (const w of ["", "sara@mail.example"]) expect(await type(w), w).toBe("This peerlink server sends no mail\n\n  Your username works on this computer only.\n  To move it, in a terminal: peerlink backup");
     server = () => fail("bad_request", "op email_get is not available over HTTP", 400);
     expect(await type("")).toContain("This peerlink server sends no mail");
   });
@@ -57,7 +57,7 @@ describe("peerlink email", () => {
   it("address, code: the work fits, the steps are clear, and only the masked form stays on this computer", async () => {
     server = (op) => (op === "email_get" ? none : op === "email_start" ? { ok: true, until: 1, from: "login@peerlink-cli.com" } : { ...have });
     expect(await type("  Sara.Ali@Gmail.com ")).toBe(
-      "○ Look in your mail for a code\n\n  It comes when this address can be used. The sender is login@peerlink-cli.com.\n  It works for 15 minutes. No mail after a minute? Look in spam too.\n  Meanwhile a line of only 8 digits, in any session, is taken as the code.\n  To use the code: peerlink <the 8 digits>",
+      "✓ A mail with a code is on its way to s···@gmail.com\n\n  The code works for 15 minutes.\n  To use the code: peerlink <the 8 digits>",
     );
     const sent = calls.find(([op]) => op === "email_start")![1] as { address: string; ts: number; nonce: string; computer?: string };
     expect(sent.address).toBe("sara.ali@gmail.com");
@@ -70,7 +70,7 @@ describe("peerlink email", () => {
     expect((await loadState()).email).toEqual({ hint: "s···@gmail.com" });
     expect(await onDisk()).not.toMatch(/sara\.ali|4821/i);
     server = () => have;
-    expect(await type("")).toBe("Email: s···@gmail.com, checked on 17 December 2026.\nTo change it: peerlink email <new address> <old address>\nTo remove it: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later (it is removed in 7 days)");
+    expect(await type("")).toBe("Your email s···@gmail.com is checked\n\n  Checked on 17 December 2026.\n  To remove it: peerlink email off");
   });
 
   it("UEM-040/041/042: a wrong form and a typing mistake never leave this computer", async () => {
@@ -78,17 +78,17 @@ describe("peerlink email", () => {
     expect(await type("sara@gmial.com")).toBe("Did you mean gmail.com? Nothing was sent.\nIf yes, type the address again. If gmial.com is right, type: peerlink email <address> yes");
     expect(calls).toEqual([]);
     server = (op) => (op === "email_get" ? none : { ok: true });
-    expect(await type("sara@gmial.com yes")).toContain("Look in your mail for a code");
+    expect(await type("sara@gmial.com yes")).toContain("A mail with a code is on its way");
     expect(await onDisk()).not.toContain("sara@");
   });
 
   it("UEM-035/052: digits in other scripts; a wrong, dead, old or missing code, each with its next step", async () => {
     const say: Record<string, [string, string]> = {
       code_wrong: ["4", "✗ Not the code from the newest mail\n\n  4 tries are left. Type the 8 digits again."],
-      code_dead: ["x", "Too many wrong codes, so this code does not work any more. To get a new one: peerlink email <your address>"],
-      code_old: ["x", "The code is older than 15 minutes, so nothing was changed. To get a new one: peerlink email <your address>"],
-      no_code: ["x", "There is no open code on this computer, so nothing was changed. To get one: peerlink email <your address>"],
-      email_taken: ["x", "This address belongs to another username, so nothing was changed. Use another address."],
+      code_dead: ["x", "✗ Too many wrong codes: this code is dead\n\n  To get a new one: peerlink email <your address>"],
+      code_old: ["x", "✗ The code is older than 15 minutes\n\n  To get a new one: peerlink email <your address>"],
+      no_code: ["x", "✗ No code waits on this computer\n\n  To get one: peerlink email <your address>"],
+      email_taken: ["x", "✗ This address belongs to another username\n\n  Use another address."],
     };
     for (const [code, [m, text]] of Object.entries(say)) {
       server = () => fail(code, m);
@@ -103,13 +103,13 @@ describe("peerlink email", () => {
   it("every answer of the server to an address is one clear sentence, without the address", async () => {
     const cases: Array<[string, string, RegExp]> = [
       ["need_username", "x", /^First choose a username/],
-      ["public_mailbox", "x", /^Everybody can open this mailbox\. Use a mailbox that only you can open\.$/],
-      ["no_mail_there", "this domain gets no mail", /^This address cannot get mail/],
-      ["no_mail_there", "mail to this address does not arrive", /^Mail to this address does not arrive/],
+      ["public_mailbox", "x", /^✗ Everybody can open this mailbox\n\n {2}Use a mailbox that only you can open\.$/],
+      ["no_mail_there", "this domain gets no mail", /^✗ This address cannot get mail/],
+      ["no_mail_there", "mail to this address does not arrive", /^✗ Mail to this address does not arrive/],
       ["code_wait", "43", /try again in 43 seconds/],
       ["mail_limit", "you asked for many codes today", /^You asked for many codes today\. Try again tomorrow\.$/],
       ["mail_limit", "many codes were asked from this network today", /from this network today/],
-      ["mail_budget", "x", /^peerlink cannot send more mail today\. Try again tomorrow\. Everything else works\.$/],
+      ["mail_budget", "x", /^✗ peerlink cannot send more mail today\n\n {2}Try again tomorrow\. Everything else works\.$/],
       ["mail_down", "x", /^The mail could not be sent, so nothing was changed\. Try again in a few minutes\.$/],
       ["same_email", "x", /checked already/],
     ];
@@ -128,11 +128,11 @@ describe("peerlink email", () => {
     await type("new@mail.example old@mail.example");
     expect(calls.at(-1)![1]).toMatchObject({ address: "new@mail.example", old: "old@mail.example" });
     server = (op) => (op === "email_get" ? have : fail("old_wrong"));
-    expect(await type("new@mail.example nobody@mail.example")).toBe("The old address is not right, so nothing was changed. You have 5 tries a day.");
-    expect(await type("off")).toMatch(/type it.*: peerlink email off <address>\nIf you forgot the address, type: peerlink email off later$/);
+    expect(await type("new@mail.example nobody@mail.example")).toBe("✗ The old address is not right\n\n  You have 5 tries a day.");
+    expect(await type("off")).toMatch(/type it\n\n {2}Now: +peerlink email off <address>\n {2}Forgot it: +peerlink email off later$/);
     expect(await type("off: nobody@mail.example")).toContain("The old address is not right");
     server = (op) => (op === "email_get" ? have : { email: true, off_at: Date.UTC(2026, 11, 24, 12) });
-    expect(await type("off later")).toBe("Your email will be removed on 24 December 2026. To keep it: peerlink email <the same address>");
+    expect(await type("off later")).toBe("✓ Your email will be removed on 24 December 2026\n\n  To keep it: peerlink email <the same address>");
     expect(calls.at(-1)).toEqual(["email_off", {}]);
     server = (op) => (op === "email_get" ? have : { email: false });
     expect(await type("off old@mail.example")).toContain("Your email is removed");
@@ -142,7 +142,7 @@ describe("peerlink email", () => {
   });
 
   it("UEM-061: the agent cannot give an address or a code", async () => {
-    for (const w of ["sara@mail.example", "48217730", "off", "off sara@mail.example", "off later"]) expect((await emailCommand(id, w, "sara", false)).say, w).toMatch(/^For your privacy, the agent does not handle.*nothing was changed\. Type the line yourself: peerlink email /);
+    for (const w of ["sara@mail.example", "48217730", "off", "off sara@mail.example", "off later"]) expect((await emailCommand(id, w, "sara", false)).say, w).toMatch(/^✗ For your privacy, type this line yourself\n\n {2}The agent never handles your address or its code\.\n {2}peerlink email /);
     expect(calls).toEqual([]);
     expect((await emailCommand(id, "", "sara", false)).ok).toBe(true);
   });

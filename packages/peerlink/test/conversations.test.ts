@@ -246,7 +246,7 @@ describe("the chat link and the webhooks of an earlier conversation", () => {
     await a.close();
     const b = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder("hooks") }, { waitOnline: false });
     peers.push(b);
-    expect(((await b.signal({ event: "SessionStart", source: "startup", session_id: b.conv })) as { news: string[] }).news).toEqual(['The webhook "deploy" belongs to your last session here. To start it here: peerlink webhook start deploy']);
+    expect(((await b.signal({ event: "SessionStart", source: "startup", session_id: b.conv })) as { news: string[] }).news).toEqual(['The webhook "deploy" is off in this new session. To start it: peerlink webhook start deploy']);
     await b.waitOnline();
     const { createHmac } = await import("node:crypto");
     const post = async (n: number) => {

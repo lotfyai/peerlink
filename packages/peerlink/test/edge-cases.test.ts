@@ -153,7 +153,7 @@ describe("my own invite link from the terminal", () => {
     // The same link again: said so there, refused in the other one.
     const won = apps.find((a) => a.session === named[0]!.id)!;
     expect(["one", "two"]).toContain(named[0]!.name);
-    expect((await won.acceptInvite(link)).say).toContain("You already accepted this link in this session");
+    expect((await won.acceptInvite(link)).say).toContain("You accepted this link in this session already");
     await expect(apps.find((a) => a !== won)!.acceptInvite(link)).rejects.toThrow(/already used/);
   });
 
@@ -170,7 +170,7 @@ describe("my own invite link from the terminal", () => {
     // Rows (SEL-020): the person by the code, with the same text; or nothing. Nothing is sent before a row.
     const omar = (await loadContacts()).find((c) => c.name === "Omar")!;
     const two = (await runCommand(term, "message omar: hi")) as { say: string; choose: { options: Array<{ then: string }> } };
-    expect(two.say).toMatch(/^"omar" is a contact \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\) and also one of your own sessions\.\n/);
+    expect(two.say).toMatch(/^"omar" is a contact and also your own session\.\n/);
     expect(two.choose.options.map((o) => o.then)).toEqual([`message ${omar.code}: hi`, "not now"]);
     expect(sends()).toBe(0);
   });
@@ -194,9 +194,9 @@ describe("names", () => {
     const [w1, w2] = [appFor(e.id), appFor(e.id)];
     expect(await say(w1, "rename this session to api")).toBe("✓ This session is now called api");
     expect(await say(w2, "name")).toContain("This session is called api");
-    await expect(runCommand(w1, "rename sara to Sara Ali")).rejects.toThrow(/Sara is a contact, and a contact has its own username, so you cannot change it\. Nothing was changed/);
+    await expect(runCommand(w1, "rename sara to Sara Ali")).rejects.toThrow(/Sara is a contact: its name cannot change/);
     expect((await loadContacts()).map((c) => c.name)).toEqual(["Sara"]);
-    await expect(runCommand(w1, "rename nobody to x")).rejects.toThrow(/This session is not called "nobody"\. Nothing was changed/);
+    await expect(runCommand(w1, "rename nobody to x")).rejects.toThrow(/This session is not called "nobody"/);
     expect(await say(w1, "rename api to web")).toBe("✓ This session is now called web");
     await expect(w1.renameSession("🎉")).rejects.toThrow(/Type the new name/);
     expect(await w1.renameSession("a".repeat(50))).toBe("a".repeat(40));
@@ -300,7 +300,8 @@ describe("names", () => {
     expect(await say(a, "add logging")).toContain("looks like a coding task");
     expect(ops.filter(([op]) => op === "create_invite")).toHaveLength(0);
     expect(await say(a, "add")).toContain("Send this line to one person");
-    expect(await say(a, "add pl-ABCD-EFGH")).toContain('"pl-ABCD-EFGH" is not saved');
+    // (The words are not saved: the contact keeps its own username. GUIDE.md says it; the invite does not.)
+    expect(await say(a, "add pl-ABCD-EFGH")).toContain("Send this line to one person");
     // The word peerlink makes it clear.
     expect(await say(a, "peerlink add logging")).toContain("Send this line to one person");
   });
@@ -373,7 +374,7 @@ describe("accepting a link", () => {
     await expect(runCommand(a, "yes other.example", true)).rejects.toThrow(/^No question about the server other\.example is open, so nothing was done\./);
     expect(asked).toEqual([]);
     for (const inside of ["192.168.1.10", "10.0.0.5:8443", "169.254.169.254", "nas.local", "https://[fd00::1]"])
-      await expect(runCommand(a, `accept ${link.replace("r=relay.test", `r=${encodeURIComponent(inside)}`)} yes`, true), inside).rejects.toThrow(/inside a private network/);
+      await expect(runCommand(a, `accept ${link.replace("r=relay.test", `r=${encodeURIComponent(inside)}`)} yes`, true), inside).rejects.toThrow(/in a private network/);
     expect(asked).toEqual([]);
     // The person read the question, and types the yes with the name of the server: then it connects. A contact from
     // another server has that server in the name.
@@ -397,7 +398,7 @@ describe("accepting a link", () => {
     const a = appFor((await project("cut")).id);
     a.relayFor = () => relay;
     for (const cut of [link.replace("r=relay.test", "r=http%3A%2"), `${INVITE_BASE}/i/#KEOZVtoKvdLzP1pD2P_ezA,r=http%3A%2`, link.slice(0, link.indexOf("&"))])
-      await expect(runCommand(a, `accept ${cut}`, true), cut).rejects.toThrow(/^That invite link is not complete\. Ask the person to send the whole link again/);
+      await expect(runCommand(a, `accept ${cut}`, true), cut).rejects.toThrow(/^✗ That invite link is not complete\n\n {2}Ask for the whole link again/);
   });
 
   it("a person accepts my link: the notice has their own name, goes to the session of the invite, and nothing is shared", async () => {
@@ -476,7 +477,7 @@ describe("accepting a link", () => {
     await a.createInvite();
     const { notice, omar } = await accepted(a, Date.now());
     answers.cancel_invite = () => ({ cancelled: true });
-    expect(await say(a, "invite off")).toBe("✓ The invite link (made 1 minute ago in \"one\") does not work any more");
+    expect(await say(a, "invite off")).toBe("✓ The invite link does not work any more");
     const hash = notice.data.token_hash;
     expect(ops.at(-1)).toEqual(["cancel_invite", { hash }]);
     expect((await loadState()).invites[hash]!.secret).toBeUndefined();
@@ -504,7 +505,7 @@ describe("accepting a link", () => {
     // Somebody was faster.
     await a.createInvite();
     answers.cancel_invite = () => ({ cancelled: false });
-    expect(await say(a, "uninvite")).toMatch(/^Somebody used this link already/);
+    expect(await say(a, "uninvite")).toMatch(/^✗ This link was used already, or ended/);
     delete answers.cancel_invite;
   });
 
@@ -594,7 +595,7 @@ describe("a message while there is no connection", () => {
     const a = await ready("one", sara);
     online = false;
     expect(await say(a, "message sara: the first words")).toBe(
-      "○ Your message to Sara waits on this computer\n\n  There is no connection now. When it is back, it goes out by itself.\n  That works for 24 hours, while a session is open. Do not send it again.",
+      "○ Your message to Sara waits on this computer\n\n  It goes out by itself when the connection is back. Do not send it again.",
     );
     expect(await say(a, "message sara: the second words")).toContain("waits on this computer");
     await a.sendsSaved();
@@ -678,7 +679,7 @@ describe("sharing", () => {
     const e = await project("one");
     const a = appFor(e.id);
     online = false;
-    expect(await say(a, "share with sara always allow")).toContain("The other side hears it when the connection is back.");
+    expect(await say(a, "share with sara always allow")).toContain("Sara is always allowed in this session");
     expect((await allEndpoints()).find((x) => x.id === e.id)!.shares).toEqual([sara.code]);
     expect(await say(a, "unshare sara")).toContain("when the connection is back");
     expect((await loadState()).control_out).toHaveLength(1);
@@ -731,7 +732,7 @@ describe("sharing", () => {
     const st = await say(a, "status");
     expect(st).not.toMatch(/Sara|Contacts/);
     expect(await say(a, "status all")).toMatch(/Blocked: +Sara/);
-    await expect(runCommand(a, "message sara: hi")).rejects.toThrow(/Sara is blocked, so nothing was done\. To undo that: peerlink unblock sara/);
+    await expect(runCommand(a, "message sara: hi")).rejects.toThrow(/✗ Sara is blocked\n\n {2}To unblock: peerlink unblock sara/);
     expect(await say(a, "unblock sara")).toContain("Sara is not blocked any more");
     expect((await loadContacts())[0]!.blocked).toBe(false);
     ops = [];
@@ -784,11 +785,11 @@ describe("sharing", () => {
       { label: `Take as a contact, with the name ${kim.code}`, then: `accept ${kim.code}` },
       { label: "No", then: `deny ${kim.code}` },
     ]);
-    expect(await say(a, `accept ${kim.code}`)).toBe(`A contact needs a name.\n\n  Type a name for this person: peerlink accept ${kim.code} as <name>`);
+    expect(await say(a, `accept ${kim.code}`)).toBe(`A contact needs a name\n\n  To give one: peerlink accept ${kim.code} as <name>`);
     expect(await say(a, `deny ${kim.code}`)).toContain("To stop new tries: peerlink block");
     expect(await say(a, "accept pl-AAAA-AAAA as Eve")).toContain("did not ask to write to you");
     expect(await loadContacts()).toEqual([]);
-    expect(await say(a, `accept ${kim.code} as Kim`)).toContain("is a contact now\n\n  Compare this safety number");
+    expect(await say(a, `accept ${kim.code} as Kim`)).toContain("is a contact now\n\n  Safety number:");
     expect((await loadContacts()).map((c) => [c.name, c.verified])).toEqual([["Kim", "unverified"]]);
   });
 
@@ -807,7 +808,7 @@ describe("sharing", () => {
     answers.send = () => {
       throw new RelayCallError(0, "unknown_code", "this code is not registered");
     };
-    await expect(runCommand(appFor((await project("one")).id), "message sara: hi")).rejects.toThrow(/: peerlink remove sara, then: peerlink invite$/);
+    await expect(runCommand(appFor((await project("one")).id), "message sara: hi")).rejects.toThrow(/: peerlink remove sara$/);
   });
 });
 
@@ -935,7 +936,7 @@ describe("a contact with new keys", () => {
   it("nothing is sent, and the one way on is a new link for that person", async () => {
     await contact("Sara", { key_confirm: { since: 1, kind: "rotated" } });
     const a = appFor((await project("one")).id);
-    await expect(runCommand(a, "message sara: hi", true)).rejects.toThrow(/has new peerlink keys.*nothing was sent\. To connect again, make a new link for Sara: peerlink invite sara$/);
+    await expect(runCommand(a, "message sara: hi", true)).rejects.toThrow(/has new peerlink keys, so nothing was sent\. To connect again: peerlink invite sara$/);
     expect(await say(a, "invite sara")).toMatch(/^Send this line to Sara\b[\s\S]*peer accept https/);
   });
 
@@ -944,7 +945,7 @@ describe("a contact with new keys", () => {
     expect(await say(a, "rename")).toBe("This session is called one\n\n  To change it: peerlink rename <new name>");
     expect(await say(a, "help all")).toContain("a new name for this session, now one");
     // "help": the words of every day, and the line that shows every word (CMD-081).
-    expect(await say(a, "help")).toMatch(/^The commands of every day, with the word peerlink before them\n[\s\S]*\n\n {2}All words: peerlink help all$/);
+    expect(await say(a, "help")).toMatch(/^The commands of every day \(type peerlink first\)\n[\s\S]*\n\n {2}To see all commands: peerlink help all$/);
   });
 });
 

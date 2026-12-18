@@ -110,7 +110,7 @@ beforeEach(async () => {
 });
 
 const FOOT = "↑ ↓ choose   Enter select   Esc close";
-const ON_ITS_WAY = "○ Look in your mail for a code\n\n  It comes when this address can be used. The sender is login@peerlink-cli.com.\n  It works for 15 minutes. No mail after a minute? Look in spam too.\n  Meanwhile a line of only 8 digits, in any session, is taken as the code.\n  To use the code: /peer <the 8 digits>";
+const ON_ITS_WAY = "✓ A mail with a code is on its way to s···@gmail.com\n\n  The code works for 15 minutes.\n  To use the code: /peer <the 8 digits>";
 /** The helper sent the mail: the masked address in state.json and the account's marker (org.ts markCodeOpen). */
 const codeOpen = async (until = Date.now() + 15 * 60_000, org = false) => {
   await fs.mkdir(path.join(home, "run"), { recursive: true });
@@ -157,11 +157,9 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     expect(logs).toEqual([]);
     expect(rows).toHaveLength(1);
     expect(await row(rows[0]!)).toEqual([
-      "peer>●<link   ○ Look in your mail for a code",
+      "peer>●<link   ✓ A mail with a code is on its way to s···@gmail.com",
       " ",
-      "  It comes when this address can be used. The sender is login@peerlink-cli.com.",
-      "  It works for 15 minutes. No mail after a minute? Look in spam too.",
-      "  Meanwhile a line of only 8 digits, in any session, is taken as the code.",
+      "  The code works for 15 minutes.",
       "  Type the 8 digits and press Enter.",
     ]);
     // The wait: a list over the empty box, nothing marked.
@@ -216,7 +214,7 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     expect(late.length).toBeGreaterThan(0);
     late.forEach((ok) => ok());
     await settle();
-    expect(logs).toEqual(["The code from the mail does not work any more (15 minutes). For a new mail: /peer email <your address>"]);
+    expect(logs).toEqual(["The code from the mail does not work any more. For a new mail: /peer email <your address>"]);
   });
 
   it("8 digits with no code waiting go on to Claude Code as before (a number in a sentence is the person's)", async () => {

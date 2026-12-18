@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { defineConfig } from "vitest/config";
+import { SHAPE_LOG } from "./test/fixtures/shape-log.ts";
 
 export default defineConfig({
   test: {
@@ -17,6 +18,8 @@ export default defineConfig({
       PEERLINK_KEYSTORE: "file",
       PEERLINK_PASSPHRASE: "test passphrase 123",
       PEERLINK_TEST_FAST_KDF: "1",
+      // Every screen that breaks the rule of a screen goes here (src/screen-gate.ts); the teardown fails on it.
+      PEERLINK_SHAPE_LOG: SHAPE_LOG,
       PEERLINK_NO_CLIPBOARD: "1",
       PEERLINK_ZSH_DIRS: "",
       XDG_DATA_HOME: path.join(os.tmpdir(), "peerlink-tests-no-data"),

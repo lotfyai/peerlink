@@ -56,11 +56,11 @@ export function questionRows(question: string): [safe: string, yes: string] {
     if ((m = /^Make a new URL for the webhook "(.+?)"\?/.exec(q))) return ["Not now: the URL stays as it is", `Yes: make a new URL for "${nm(m[1]!)}"`];
     if ((m = /^Make a URL for the webhook "(.+?)"\?/.exec(q))) return ["Not now: no URL", `Yes: make the URL for "${nm(m[1]!)}"`];
     if (/^Accept this invite link\?/.test(q)) return ["Not now: nothing changes", "Yes: accept it. The person becomes a contact"];
-    if ((m = /^Make (\S+) your contact(?: with the name "(.+?)")?, and take the messages/.exec(q))) return ["Not now: nothing changes", `Yes: make ${m[2] ? `"${nm(m[2])}"` : nm(m[1]!)} a contact, take its messages`];
+    if ((m = /^Make (\S+) your contact(?: "(.+?)")?, with its messages\?/.exec(q))) return ["Not now: nothing changes", `Yes: make ${m[2] ? `"${nm(m[2])}"` : nm(m[1]!)} a contact, take its messages`];
     if ((m = /^Save the code (\S+) as your contact "(.+?)"\?/.exec(q))) return ["Not now: nothing changes", `Yes: save "${nm(m[2]!)}" as a contact`];
-    if (/^Let your contacts see when a session that you share with them is online\?/.test(q)) return ["Not now: nothing changes", "Yes: contacts see when a shared session is online"];
+    if (/^Show contacts when a shared session is online\?/.test(q)) return ["Not now: nothing changes", "Yes: contacts see when a shared session is online"];
     if ((m = /^Take the username (\S+)\?/.exec(q))) return ["Not now: no username yet", `Yes: take ${nm(m[1]!)} for ever`];
-    if ((m = /^Did you compare this number with (.+?), by phone or in person, and is it the same\?/.exec(q))) return ["No: sending stays blocked", `Yes: it is the same. Send to ${nm(m[1]!)}'s new keys`];
+    if ((m = /^Does (.+?) see this same number\?/.exec(q))) return ["No: sending stays blocked", `Yes: it is the same. Send to ${nm(m[1]!)}'s new keys`];
     if ((m = /^Send this (?:.+? )?to (.+?)\?$/.exec(q))) return ["No: do not send it", `Yes: send it to ${nm(m[1]!)}`];
     if (/^Make an invite link to connect with a person\?/.test(q)) return ["No: make no invite link", "Yes: make an invite link to connect with a person"];
     const what = q.replace(/\?[\s\S]*$/, "");

@@ -93,7 +93,7 @@ describe("peerlink email <address> in a terminal", () => {
     ]);
     expect(r.code, r.out).toBe(0);
     const at = (t: string) => r.out.indexOf(t);
-    expect(at("If this address can be used, a mail with a code is on its way. It can take a minute. Look in spam too.")).toBeGreaterThan(-1);
+    expect(at("A mail with a code is on its way. Look in spam too.")).toBeGreaterThan(-1);
     expect(at("Code from the mail (8 digits, Enter: later):")).toBeGreaterThan(at("a mail with a code is on its way"));
     expect(at("✗ Not the code from the newest mail")).toBeGreaterThan(at("Code from the mail"));
     expect(r.out).toMatch(/\d+ tries are left\. Type the 8 digits again\.|1 try is left\. Type the 8 digits again\./);

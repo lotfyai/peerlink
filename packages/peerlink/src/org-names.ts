@@ -51,4 +51,4 @@ export const shownDomain = (domain: string): string => {
 
 /** The one line for a domain whose readable form is not safe; null for every other domain. */
 export const punycodeNote = (domain: string): string | null =>
-  /(?:^|\.)xn--/i.test(domain) && !readableDomain(domain) ? "peerlink shows this name in its safe form, because some of its letters can look like other letters." : null;
+  /(?:^|\.)xn--/i.test(domain) && !readableDomain(domain) ? "This name is in its safe form: some of its letters look like others." : null;

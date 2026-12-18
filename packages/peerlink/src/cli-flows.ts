@@ -1,15 +1,17 @@
 // The terminal screens of `peerlink setup`, `doctor`, `uninstall`, `invite` and `status`.
 // In a terminal: header, step counter, one question per screen, spinners, one next command at the end.
 // In scripts (stdout or stdin not a terminal): one plain line, as before.
+import { screen, screenKind } from "./screen-gate.ts";
 import path from "node:path";
+import { readdirSync } from "node:fs";
 import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
-import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
+import { AGENT_NAMES, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { loadsItself } from "./anywhere.ts";
 import { askLine, chooseRow, chooseYes, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle, yellow } from "./ui.ts";
 import { askMissing, withNumbers } from "./pick.ts";
 import { questionRows } from "./yesno.ts";
-import { ANSWER_WORDS, answer, done, failed, step as nextStep, type Entry } from "./say.ts";
+import { ANSWER_WORDS, answer, done, failed, type Entry } from "./say.ts";
 import { peerName } from "./app.ts";
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
 import { SessionApp } from "./session-app.ts";
@@ -25,6 +27,9 @@ import { TEST_BUILD } from "./test-build.ts";
 import { SETUP_LINE } from "./version.ts";
 
 const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "antigravity", "opencode"];
+
+/** peerlink has no account on this computer: what happened, and the one line that fixes it. */
+export const NOT_SET_UP = `peerlink is not set up on this computer yet\n\n  To set it up: ${SETUP_LINE}`;
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
@@ -45,7 +50,7 @@ const OPTION_EXAMPLE: Record<string, string> = {
 export function options(command: string, args: string[], valued: string[], switches: string[]): string[] | null {
   const out: string[] = [];
   const bad = (why: string): null => {
-    process.stdout.write(`${why} Nothing was changed. To see all options, run: npx -y peerlink-cli help\n`);
+    process.stdout.write(`${why} To see all options: npx -y peerlink-cli help\n`);
     process.exitCode = 1;
     return null;
   };
@@ -75,7 +80,7 @@ function agentsFlag(args: string[]): SetupAgent[] | null | false {
   if (!vals.length) return null;
   for (const v of vals) {
     if (!AGENT_IDS.includes(v as SetupAgent)) {
-      process.stdout.write(`${/^gemini/.test(v) ? "peerlink does not work in Gemini CLI any more. Antigravity CLI (agy) took its place" : `Unknown agent "${v}"`}. Use --agent claude-code, codex, antigravity or opencode.\n`);
+      process.stdout.write(`${/^gemini/.test(v) ? "peerlink does not work in Gemini CLI any more. Use Antigravity CLI" : `Unknown agent "${v}"`}. Use: --agent claude-code, codex, antigravity or opencode\n`);
       process.exitCode = 1;
       return false;
     }
@@ -104,14 +109,14 @@ export async function runSetup(typed: string[]): Promise<void> {
   const tty = interactive();
   const name = flag(args, "name") === undefined ? undefined : peerName(flag(args, "name"), "");
   if (name === "") {
-    process.stdout.write("--name needs letters or digits, and it cannot start with \"peerlink\", for example: --name Sara. Nothing was changed.\n");
+    process.stdout.write("--name needs letters or digits and cannot start with \"peerlink\". For example: --name Sara\n");
     process.exitCode = 1;
     return;
   }
   const wantedName = flag(args, "username");
   const wrong = wantedName === undefined ? null : usernameProblem(wantedName);
   if (wrong) {
-    process.stdout.write(`${wrong.problem}${wrong.like ? ` Use: --username ${wrong.like}.` : ""} Nothing was changed.\n`);
+    process.stdout.write(`${wrong.problem}${wrong.like ? ` Use: --username ${wrong.like}` : ""}\n`);
     process.exitCode = 1;
     return;
   }
@@ -128,7 +133,7 @@ export async function runSetup(typed: string[]): Promise<void> {
   let found: Awaited<ReturnType<typeof autoAgents>> | undefined;
   // Ctrl+C: a clean line, and the way to finish (setup repairs what is half done).
   const stopped = () => {
-    process.stdout.write(`${tty ? "\r\x1b[2K  " : ""}Setup stopped before its end. To finish it, run: ${SETUP_LINE}\n`);
+    process.stdout.write(`${tty ? "\r\x1b[2K  " : ""}Setup stopped before its end\n\n  To finish it: ${SETUP_LINE}\n`);
     process.exit(130);
   };
   process.once("SIGINT", stopped);
@@ -137,16 +142,17 @@ export async function runSetup(typed: string[]): Promise<void> {
     const auto = (found = await autoAgents());
     if (!auto.agents.length) {
       // Two problems: each on its own lines, first what is wrong, then the one command.
-      const msg = auto.old.length > 1 ? auto.old.map((o) => o.replace(". Run: ", ".\n  Run: ")).join("\n\n") : auto.old.length ? auto.old[0]! : "peerlink found no Claude Code, Codex, Antigravity CLI or OpenCode on this computer.";
-      const fix = auto.old.length ? "" : "Install one of them, then run setup again. If one is installed, this terminal does not find it: check with claude --version, codex --version, agy --version or opencode --version.";
+      const msg = auto.old.length > 1 ? auto.old.map((o) => o.replace(". Run: ", ".\n  Run: ")).join("\n\n") : auto.old.length ? auto.old[0]! : "peerlink found no coding agent on this computer";
+      // (A short line, then the one step. Installed, but not found: docs/GUIDE.md.)
+      const fix = auto.old.length ? [] : ["It works in Claude Code, Codex, Antigravity CLI and OpenCode.", `To set up after you install one: ${SETUP_LINE}`];
       if (tty) {
         failScreen(compact, msg);
-        if (fix) {
+        if (fix.length) {
           line();
-          for (const l of wrap(fix)) line(l);
+          for (const l of fix) line(l);
         }
         line();
-      } else process.stdout.write(`${fix ? `${msg} ${fix}` : msg}\n`);
+      } else process.stdout.write(`${fix.length ? `${msg}. ${fix.join(" ")}` : msg}\n`);
       process.exitCode = 1;
       return;
     }
@@ -194,7 +200,7 @@ export async function runSetup(typed: string[]): Promise<void> {
     // Without the prompt filter, peerlink cannot turn itself on in a project: say what works instead.
     const inSessions = r.line.startsWith("Ready. In any ") && !filterOn.length && !(r.agents ?? []).some((a) => a === "antigravity" || a === "opencode");
     const again = args.includes("--no-anywhere") ? "run setup again without --no-anywhere" : "run setup again";
-    const text = !inSessions ? r.line : `Ready. peerlink works in the terminal: peerlink invite, peerlink accept <link>. To use it in your coding sessions too, ${again}.`;
+    const text = !inSessions ? r.line : `Ready in the terminal: peerlink invite. For your coding sessions too, ${again}.`;
     const extra = r.anywhere?.lines ?? [];
     process.stdout.write(`${text}\n${extra.length ? `${extra.join(" ")}\n` : ""}`);
     for (const w of [...warnings, ...notes]) process.stdout.write(`${w}\n`);
@@ -232,12 +238,11 @@ export async function runSetup(typed: string[]): Promise<void> {
           },
         ],
         notes: [reload ? "A session that is open already: type /reload-plugins in it first." : "A session that is open already: start it again first."],
-        next: nextStep("check it, if something does not work", `${start} doctor`),
       }),
     );
   } else if (main.length) {
     // Without the prompt filter, peerlink cannot turn itself on in a project.
-    show(answer(ready, { groups: [{ title: "In the terminal, type", rows: [[`${start} invite`, "connect with a person"], [`${start} accept <link>`, "you got an invite link"]] }], notes: ["Your coding sessions do not know peerlink commands: this setup left that out. To change it, run setup again."] }));
+    show(answer(ready, { groups: [{ title: "In the terminal, type", rows: [[`${start} invite`, "connect with a person"], [`${start} accept <link>`, "you got an invite link"]] }], notes: ["Your coding sessions do not know peerlink commands. To add them, run setup again."] }));
   }
   line();
   for (const x of fixes) {
@@ -274,20 +279,20 @@ async function chooseUsername(wanted: string | undefined, tty: boolean): Promise
   const id = await loadIdentity();
   if (!id?.relay) return { lines: [] };
   const now = await fetchUsername(id).catch(() => null);
-  const later = { name: null, lines: ["You have no username yet. Before your first invite, type: peerlink username <name>"] };
-  if (!now) return { lines: wanted === undefined ? [] : ["The peerlink server did not answer, so the username was not chosen. Type: peerlink username <name>"] };
+  const later = { name: null, lines: ["No username yet. To choose one before your first invite: peerlink username <name>"] };
+  if (!now) return { lines: wanted === undefined ? [] : ["The server did not answer: no username yet. To choose one: peerlink username <name>"] };
   if (now.name === undefined) return { lines: [] };
   if (wanted !== undefined && now.name !== wanted.toLowerCase().replace(/^@/, "")) {
     if (now.name) return { name: now.name, lines: [`${neverChanges(now.name)} (--username ${wanted})`] };
     const r = await claimUsername(id, wanted);
     if ("name" in r) return { name: r.name, lines: [] };
     process.exitCode = 1;
-    return { name: now.name, lines: [`${r.problem} To choose your username, run: peerlink username <name>`] };
+    return { name: now.name, lines: [`${r.problem} To choose one: peerlink username <name>`] };
   }
   if (now.name) return { name: now.name, lines: [] };
   if (!tty) return later;
   line("Choose your username. People see it when you invite them.");
-  line(`Choose it one time. ${FOR_EVER}`);
+  line(FOR_EVER);
   let suggestion = usernameLike(loginName()) ?? "";
   for (let i = 0; i < 5; i++) {
     const typed = await askLine("Username:", suggestion);
@@ -335,7 +340,6 @@ export async function runDoctor(typed: string[]): Promise<void> {
     line();
     if (bad.length) {
       for (const l of wrap(`${bad.length} problem${bad.length === 1 ? "" : "s"}. Fix: ${bad[0]!.fix}`)) line(l);
-      line(dim("Then run: peerlink doctor"));
     } else line(bold("Everything works."));
     line();
   }
@@ -347,7 +351,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
   if (!args) return;
   // It ends what could give the username back one day: an agent's shell or a script must not say it for the person.
   if (args.includes("--forget") && !(process.stdin.isTTY && process.stdout.isTTY) && !(TEST_BUILD && process.env.PEERLINK_TEST_TTY === "1")) {
-    process.stderr.write("--forget is for a person, so it does not run in an agent's shell or a script. Run it in your own terminal. Nothing was removed.\n");
+    process.stderr.write("--forget is for a person: run it in your own terminal. Nothing was removed.\n");
     process.exitCode = 2;
     return;
   }
@@ -357,11 +361,14 @@ export async function runUninstall(typed: string[]): Promise<void> {
   if (only) {
     const names = only.map((a) => AGENT_NAMES[a]).join(" and ");
     const d = await disconnectAgents(only);
-    const text = [
-      d.ok ? `peerlink is disconnected from ${names}. Your account, your contacts and your other agents stay. Close your open ${names} sessions. To connect it again, run: ${SETUP_LINE} --agent ${only.map((a) => AGENT_WORD[a]).join(",")}` : "",
-      ...d.lines,
-      ...d.notes,
-    ].filter(Boolean);
+    const head = `peerlink is disconnected from ${names}`;
+    const note = "Your account and contacts stay. Close the open sessions there.";
+    if (tty && d.ok) {
+      line();
+      paintAnswer(answer(done(head), { notes: [note] }), { withMark: false }).split("\n").forEach((l) => line(l));
+      line();
+    }
+    const text = [d.ok && !tty ? `${head}. ${note}` : "", ...d.lines, ...d.notes].filter(Boolean);
     for (const t of text) {
       if (tty) for (const l of wrap(t)) line(l);
       else process.stdout.write(`${t}\n`);
@@ -372,7 +379,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
   const yes = args.includes("--yes") || args.includes("-y");
   if (!yes) {
     if (!tty) {
-      process.stdout.write("peerlink uninstall removes your keys, contacts and messages. Run it with --yes to confirm.\n");
+      process.stdout.write("This removes your keys, contacts and messages. To do it: peerlink uninstall --yes\n");
       process.exitCode = 1;
       return;
     }
@@ -381,14 +388,23 @@ export async function runUninstall(typed: string[]): Promise<void> {
     const saved = await loadState().catch(() => null);
     const username = saved?.username;
     const email = Boolean(saved?.email?.hint);
-    for (const l of wrap(
-      `This removes peerlink from this computer: your keys, contacts and messages, the files you received (in ${path.join(peerlinkHome(), "inbox")}: copy the ones you want to keep first), the peerlink command, and peerlink in your coding agents. ${
-        args.includes("--local")
-          ? `Your peerlink account stays on the server (--local): peerlink does not contact the server.${saved?.org && !saved.org.open ? ` ${localStays(username)}` : ""}`
-          : `Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.${username ? ` Nobody can use the name ${username} again, also not you.` : ""} A backup cannot bring this account back.${email && !args.includes("--forget") ? " The server keeps a coded form of your checked mail address; to delete that too, run: peerlink uninstall --forget" : ""}`
-      }`,
-    ))
-      line(l);
+    // A question that deletes: what goes, and what can never come back (each fact on its own line).
+    const inbox = path.join(peerlinkHome(), "inbox");
+    let files = false;
+    try {
+      files = readdirSync(inbox).some((f) => !f.startsWith("."));
+    } catch {
+      /* no inbox: nothing to copy */
+    }
+    const lines = [
+      "This removes your keys, contacts and messages from this computer.",
+      args.includes("--local")
+        ? `Your account stays on the server.${saved?.org && !saved.org.open ? ` ${localStays(username)}` : ""}`
+        : `Your account is deleted for ever.${username ? ` Nobody can use the name ${username} again, also not you.` : ""}`,
+      files ? `Copy the files you received first: ${inbox}` : "",
+      email && !args.includes("--local") && !args.includes("--forget") ? "To delete your checked mail address too: peerlink uninstall --forget" : "",
+    ].filter(Boolean);
+    for (const t of lines) for (const l of wrap(t)) line(l);
     line();
     if (!(await chooseYes("Remove peerlink?", ["No: keep peerlink", "Yes: remove peerlink from this computer"], () => confirm("Remove peerlink?")))) {
       line("Nothing was removed.");
@@ -409,8 +425,8 @@ export async function runUninstall(typed: string[]): Promise<void> {
     line();
     // Stopped: the lines say what happened and the fix; nothing (more) was removed.
     if (!r.stopped) {
-      line(r.ok ? bold("peerlink is removed from this computer.") : "peerlink is removed from this computer, except what is listed above.");
-      line("Close your open sessions where peerlink is on.");
+      line(r.ok ? `${green("✓")} ${bold("peerlink is removed from this computer.")}` : "peerlink is removed from this computer, except what is listed above.");
+      line(r.ok ? "  Close your open sessions where peerlink is on." : "Close your open sessions where peerlink is on.");
       line();
     }
   } else {
@@ -424,7 +440,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
 /** A one-shot connection from the terminal (no coding agent): `peerlink invite`, `peerlink status`. */
 export async function terminalApp(opts: { offlineOk?: boolean } = {}): Promise<SessionApp> {
   await sodiumReady();
-  if (!(await loadIdentity())) throw new Error(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}`);
+  if (!(await loadIdentity())) throw new Error(NOT_SET_UP);
   process.env.PEERLINK_NAME ??= "terminal";
   // A terminal command prints only its answer: helper log lines only with PEERLINK_DEBUG.
   const app = new SessionApp({ notify: async () => {}, bridge: false, ...(process.env.PEERLINK_DEBUG ? {} : { log: () => {} }) });
@@ -443,6 +459,8 @@ function terminalIo(): OrgIo {
   return {
     ask: (question) => askLine(question),
     show: (text) => {
+      // (A dialog: each answer between the questions is one screen. screen-gate.ts.)
+      screen(text, "terminal question");
       // A screen (a result, then facts) stands alone; a sentence is one line.
       if (text.includes("\n")) process.stdout.write(`\n${paintAnswer(clearLines(text))}\n\n`);
       else for (const l of wrap(text)) line(l);
@@ -456,6 +474,7 @@ function terminalIo(): OrgIo {
 
 /** `peerlink org` and `peerlink org <address>` in a terminal: the list, or the two questions (the code question stays open). */
 export async function orgInTerminal(address?: string): Promise<void> {
+  screenKind("steps");
   line();
   await orgScreen(terminalIo(), address);
   line();
@@ -471,17 +490,16 @@ export async function emailScreen(first?: string): Promise<void> {
   if (!id?.relay) throw new Error(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}`);
   const { name } = await fetchUsername(id);
   const now = await emailNow(id);
-  const show = (say: string) => say.split("\n").forEach((l) => wrap(l).forEach((x) => line(x)));
+  screenKind("steps");
+  const show = (say: string) => screen(say, "terminal question").split("\n").forEach((l) => wrap(l).forEach((x) => line(x)));
   line();
   if (!now?.can || now.email || !name) {
     // Nothing to ask here: the state, or what is missing.
     show((await emailReport(id, name)).say);
-    if (now?.email) show("To remove it: peerlink email off");
     line();
     return;
   }
   if (first === undefined) {
-    show(`Your email is for one thing: using ${name} on another computer. That comes in a later version; now you can check the address.`);
     show("peerlink does not keep the address, and never sends news.");
   }
   for (let asked = 0; asked < 5; asked++) {
@@ -495,12 +513,12 @@ export async function emailScreen(first?: string): Promise<void> {
       if (r.ok || !r.again) break;
       continue;
     }
-    show("If this address can be used, a mail with a code is on its way. It can take a minute. Look in spam too.");
+    show("A mail with a code is on its way. Look in spam too.");
     for (;;) {
       // (Enter alone: later. The code works for its 15 minutes in any session too.)
       const code = await askLine("Code from the mail (8 digits, Enter: later):");
       if (!code) {
-        show("The code works for 15 minutes. To use it later: peerlink <the 8 digits>");
+        show("The code works for 15 minutes: peerlink <the 8 digits>");
         line();
         return;
       }

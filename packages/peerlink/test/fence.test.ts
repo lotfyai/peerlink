@@ -166,7 +166,7 @@ afterAll(async () => {
   for (const h of homes) await fs.rm(h, { recursive: true, force: true });
 });
 
-const NOT_DONE = (line: string, where = "") => `✗ Not done\n\n  ${where ? `Your session "${where}"` : "Your agent"} works on a message from Sara, and its programs\n  can type too. Until that turn ends, peerlink sends and opens nothing.\n  When it has ended, type it again: peerlink ${line}`;
+const NOT_DONE = (line: string, where = "") => `✗ Not done\n\n  ${where ? `Your session "${where}"` : "Your agent"} works on a message from Sara. Its programs can type too.\n  To do it when that turn ends: peerlink ${line}`;
 
 describe("the fence (S1 of the attacker audit)", () => {
   it("what passes it: lines that only read, and lines that take access away; nothing else", () => {
@@ -208,7 +208,7 @@ describe("the fence (S1 of the attacker audit)", () => {
     ].join("");
     const answers = JSON.parse((await promisify(execFile)(process.execPath, ["-e", forged], { env: { ...process.env, HOME_RUN: path.join(omar.home, "run") }, timeout: 30_000 })).stdout) as string[];
     expect(answers.length).toBe(6);
-    for (const a of answers) expect(String(JSON.parse(a).say)).toMatch(/^✗ Not done\n\n {2}Your (?:agent|session "shop") works on a message from Sara, and its programs\n/);
+    for (const a of answers) expect(String(JSON.parse(a).say)).toMatch(/^✗ Not done\n\n {2}Your (?:agent|session "shop") works on a message from Sara\. Its programs can type too\.\n/);
     // 3. peerlink under a name that the guard's pattern does not see, in the agent's shell: $'\x70eer' yes, the glob,
     //    x=pe; ${x}er, eval + printf, base64 into sh, node -e with execSync, and $'\x70eerlink'. The program finds the agent
     //    around its shell, and the helper of that session judges it as the agent's call.
@@ -241,9 +241,9 @@ describe("the fence (S1 of the attacker audit)", () => {
           const t = setTimeout(() => c.kill(), 60_000);
           c.on("exit", () => (clearTimeout(t), res(out)));
         });
-      expect(await pty(`${bin}/peer yes`, { PEERLINK_TEST_TERMINAL: "made" })).toContain("this terminal was opened after Claude Code started, so peerlink cannot be sure that a person types here");
+      expect(await pty(`${bin}/peer yes`, { PEERLINK_TEST_TERMINAL: "made" })).toContain("this terminal opened after Claude Code");
       expect((await pty(`${bin}/peer yes`, {})).replace(/\r/g, "")).toContain(NOT_DONE("yes", "shop").replace(/^✗ Not done/, "Not done"));
-      expect((await pty(`${bin}/peer message eve: hi`, {})).replace(/\r/g, "")).toContain('Your session "shop" works on a message from Sara, and its programs');
+      expect((await pty(`${bin}/peer message eve: hi`, {})).replace(/\r/g, "")).toContain('Your session "shop" works on a message from Sara. Its programs can type too.');
     }
     await nothingForEve();
     await stop(shop);
@@ -283,10 +283,10 @@ describe("the fence (S1 of the attacker audit)", () => {
   }, 120_000);
 
   it("a terminal that an agent's program made is not the person, also with no turn of another person's message", async () => {
-    expect(await cli(["yes"], { PEERLINK_TEST_TERMINAL: "made" })).toBe("Nothing was done: this terminal was opened after Claude Code started, so peerlink cannot be sure that a person types here, and not a program.\nIn the chat box of your session, type: peerlink yes\n");
-    expect(await cli(["message", "sara:", "hi"], { PEERLINK_TEST_TERMINAL: "unknown" })).toBe("Nothing was done: peerlink cannot see which program opened this terminal, so peerlink cannot be sure that a person types here, and not a program.\nIn the chat box of your session, type: peerlink message sara: hi\n");
+    expect(await cli(["yes"], { PEERLINK_TEST_TERMINAL: "made" })).toBe("✗ Not done: this terminal opened after Claude Code\n\n  peerlink cannot be sure that a person types here.\n  In the chat box of your session, type: peerlink yes\n");
+    expect(await cli(["message", "sara:", "hi"], { PEERLINK_TEST_TERMINAL: "unknown" })).toBe("✗ Not done: peerlink cannot see who opened this terminal\n\n  peerlink cannot be sure that a person types here.\n  In the chat box of your session, type: peerlink message sara: hi\n");
     // What only reads needs no person.
-    expect(await cli(["status"], { PEERLINK_TEST_TERMINAL: "made" })).not.toMatch(/Nothing was done/);
+    expect(await cli(["status"], { PEERLINK_TEST_TERMINAL: "made" })).not.toMatch(/Not done|Nothing was done/);
   }, 60_000);
 
   it("a turn of \"It's me\" (the owner's own turn: programs run) holds the fence too, here and in every other session", async () => {

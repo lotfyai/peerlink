@@ -267,6 +267,32 @@ In the terminal, the Tab key completes commands, contacts and sessions: `peerlin
 
 Each device has its own code and keys. To use the same identity on a new device, use `backup` and `restore`, run setup on the new device, then run `peerlink uninstall --yes --local` on the old one: one identity works on one computer at a time.
 
+## The code from a mail
+
+`peerlink email <address>` and `peerlink org <address>` send a mail with an 8-digit code. The answer is short; the details are here:
+
+- The mail comes from `login@peerlink-cli.com` (another peerlink server names its own sender). It comes only when the address can be used: peerlink never says whether an address is good.
+- The code works for 15 minutes. No mail after a minute? Look in spam. In Claude Code the list over the input box has the row "Send a new mail"; in a terminal, type `new` at the question for the code. A new mail is possible one minute after the last one.
+- While a code waits, a line of only the 8 digits, in any Claude Code or Codex session of this account, is taken as the code, and never reaches the model. In OpenCode and Antigravity type the code in a terminal: there the agent reads every typed line.
+- A wrong code: the answer says how many tries are left (5). After that the code is dead; ask for a new mail.
+- In an org, your colleagues see your username, and you see theirs. They reach no session of yours until you share one. You stay in the org until you leave it (`peerlink org leave`) or delete the account; when you leave, your contacts and your shares stay as they are.
+- An org list can be read 10 times a day. An org with no proof by the company takes at most 25 mailboxes, and at most 25 new ones in 30 days (`peerlink org prove` lifts the limit while the DNS record stays).
+
+## What the short answers leave out
+
+Every answer of peerlink is short: the result, at most one more line, and at most one line to type. These facts are true, but they are not in the answers:
+
+- **Invites.** An invite link works one time, for 24 hours, and shows a new person the first steps. In `invite <words>`, the words are not saved: each person keeps their own username. `peerlink accept` makes a contact; no session is shared yet.
+- **Rows.** "Always allow" and "It's me" end when the session ends: a new session starts with "Ask first". A share made while this computer is offline reaches the contact when the connection is back. If a contact has the same name as one of your sessions, rename the session (`peerlink rename <new name>`).
+- **A turn of another person.** While your agent works on a message from another person, peerlink sends, opens and answers nothing for that turn: type the line again when the turn ends. When you stop the work of a run, the sender reads that you stopped it, and what the agent changed before that stays.
+- **Sending.** A message that waits on this computer for the connection is kept for 24 hours, and only while a session is open. A message whose arrival is not known arrives one time when that computer is back; to send it again at once, change the text or wait 10 minutes. A message sent from a terminal gets no answer: write from a coding session to get one.
+- **Webhooks.** A webhook that gets false requests and no real event has a wrong secret: stop it, then make it again. In a turn that a webhook event starts, the agent runs only the exact commands that you allowed, nothing by itself.
+- **Another peerlink server.** A server that is not the public one sees your internet address and when you write, but not your messages.
+- **Backups.** A backup does not hold your messages, shared sessions or webhook settings. After you change your keys, make a new backup.
+- **Setup.** If setup finds no agent but one is installed, check that this terminal finds it: `claude --version`, `codex --version`, `agy --version` or `opencode --version`. If a project shares `.claude/settings.local.json` through git, peerlink does not turn itself on there (you can still send from there); to take the file out of git: `git rm --cached .claude/settings.local.json`.
+- **Background work** never keeps the computer awake.
+- **Uninstall.** After `peerlink uninstall`, your contacts cannot reach you, your webhook URLs stop working, and no backup can bring the account back.
+
 ## Fast commands (no model turn)
 
 **A line is for peerlink only when it starts with its root**: `/peer` in Claude Code, OpenCode and Antigravity, `$peerlink` in Codex, or the word `peerlink` anywhere. Then peerlink answers it at once, without a model turn (under a second). A plain line with no root (`share with sara`, `reply: ok`, `status`, `yes`) is text for your agent, in every agent: peerlink never takes it, so a sentence can never be taken as a command by mistake. The one line with no root that peerlink takes is the line of an invite, pasted as it is: `peer accept https://peerlink-cli.com/i/#...`.

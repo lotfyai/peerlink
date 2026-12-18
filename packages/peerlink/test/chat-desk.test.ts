@@ -425,7 +425,7 @@ describe("pure parts", () => {
     expect(names.chats).toEqual([{ name: "claude chat", shared: true }, { name: "chatgpt chat", shared: false }]);
     const rows = (line: string) => complete(line, names)?.rows.map((r) => [r.text, r.about]);
     // (One list for everybody who can get a session: the contacts, the connected chat apps, then the row that connects a new chat app and the one for a webhook.)
-    expect(rows("peerlink share with ")).toEqual([["sara", "contact"], ["chatgpt chat", "chat app"], ["another chat app", "Claude, ChatGPT: connect it first, then share with it"], ["a webhook", "GitHub, Stripe, a script wakes this session"]]);
+    expect(rows("peerlink share with ")).toEqual([["sara", "contact"], ["chatgpt chat", "chat app"], ["another chat app", "Claude, ChatGPT: connect it, then share"], ["a webhook", "GitHub, Stripe, a script wakes this session"]]);
     expect(rows("peerlink share with c")).toEqual([["chatgpt chat", "chat app"]]);
     expect(rows("peerlink unshare ")).toEqual([["claude chat", "chat app"]]);
     expect(rows("peerlink mcp stop ")).toEqual([["claude chat", "chat app"], ["chatgpt chat", "chat app"]]);

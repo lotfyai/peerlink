@@ -105,7 +105,7 @@ describe("event URLs", () => {
     await new Promise((res) => setTimeout(res, 300));
     expect(p.events.slice(before)).toEqual([]);
     // The line of the audit's F-H02: the server's count, in fixed words, in status, in "peerlink webhook" and in the list.
-    const line = /Webhook github: 6 requests in the last 24 hours had a wrong signature or were refused\. Its real events still arrive\. If you did not expect the others, give it a new URL: peerlink webhook rotate github/;
+    const line = /github: 6 false requests in a day\. Not yours\? peerlink webhook rotate github/;
     expect(String((await p.call("command", { args: "status" })).data.say).replace(/\s+/g, " ")).toMatch(line);
     expect(String((await p.call("command", { args: "webhook" })).data.say).replace(/\s+/g, " ")).toMatch(line);
     expect(String((await p.call("command", { args: "webhook list" })).data.say).replace(/\s+/g, " ")).toMatch(line);
@@ -117,10 +117,8 @@ describe("event URLs", () => {
     const say = String(r.data.say);
     expect(say).toContain("✓ Webhook deploy is ready");
     expect(say).toContain("Keep the URL and the secret private");
-    expect(flat(say)).toContain("A closed session gets nothing: the sender hears 503, and nothing is saved.");
-    expect(flat(say)).toContain("In a turn that an event starts, the agent cannot run shell commands by itself.");
     const lines = say.split("\n");
-    const start = lines.findIndex((l) => l.startsWith("  To test it: copy these 6 lines into a terminal.")) + 2;
+    const start = lines.findIndex((l) => l.startsWith("  Test:") && l.includes("copy these 6 lines")) + 1;
     const test = lines.slice(start, start + 6).join("\n");
     expect(test).toContain("curl -sS -X POST");
     for (const l of lines.slice(start, start + 6)) expect(l.length, l).toBeLessThanOrEqual(110);
@@ -129,7 +127,7 @@ describe("event URLs", () => {
     const ev = await p.waitEvent((e) => e.meta.kind === "hook" && e.meta.hook_name === "deploy");
     expect(ev.content).toContain('"event":"test"');
     // The other lines that it prints: peerlink's own sender, which seals the event before it leaves the sender's computer.
-    const at = lines.findIndex((l) => l.startsWith("  Send an event from your script. peerlink seals it on that computer")) + 3;
+    const at = lines.findIndex((l) => l === "  Send from a script:") + 1;
     const sendLines = lines.slice(at, at + 4).map((l) => l.trim());
     expect(sendLines.map((l) => l.replace(/'.*$/, ""))).toEqual(["export PEERLINK_HOOK_URL=", "export PEERLINK_HOOK_KEY=", "export PEERLINK_HOOK_SECRET=", `npx -y peerlink-cli@${VERSION} hook send --data `]);
     // (This repository's own program in place of the one from npm, and a home folder of the test: the sender needs no account.)
@@ -175,12 +173,12 @@ describe("event URLs", () => {
     const ok = await p.call("create_hook", { name: "slack", provider: "slack", signing_secret: ["fake", "slack", "signing", "value"].join("-") });
     expect(ok.isError, ok.text).toBe(false);
     expect(ok.text).not.toContain("Event Subscriptions");
-    expect((await p.call("command", { args: "webhook slack" })).data.say).toContain("Open Event Subscriptions, and turn it on.");
+    expect((await p.call("command", { args: "webhook slack" })).data.say).toContain("Event Subscriptions: on");
   });
 
   it("after a key change, list_hooks still shows the URLs made before it", async () => {
     // (What the person sees with "peerlink webhook deploy".)
-    const url = async () => /\n {7}URL: +(\S+)/.exec(String((await p.call("command", { args: "webhook deploy" })).data.say))![1]!;
+    const url = async () => /\n {2}URL: +(\S+)/.exec(String((await p.call("command", { args: "webhook deploy" })).data.say))![1]!;
     const before = await url();
     expect(before).toMatch(/\/h\/[A-Za-z0-9_-]{22}$/);
     const r = await p.call("rotate_keys");
@@ -203,12 +201,10 @@ describe("event URLs", () => {
     const run = async (args: string) => (await p.call("command", { args })).data as { say: string; choose?: { options: Array<{ then: string }> } };
     expect((await run("webhook start")).choose!.options.map((o) => o.then)).toEqual(["github", "github-actions", "stripe", "gitlab", "gitlab-server", "slack", "linear", "other"].map((x) => `webhook start ${x}`));
     // GitLab.com: GitLab makes the signing token (GitLab's own advice for new webhooks); the server never sees it.
-    expect((await run("webhook start gitlab")).say).toMatch(/^What is the signing token of your GitLab webhook\?\n\n {2}GitLab\.com makes the token\.[\s\S]*Generate signing token[\s\S]*peerlink webhook start gitlab <the token>$/);
+    expect((await run("webhook start gitlab")).say).toMatch(/^What is the signing token of your GitLab webhook\?\n\n {2}1 {2}In the GitLab project[\s\S]*Generate signing token[\s\S]*peerlink webhook start gitlab <the token>$/);
     const lab = await run(`webhook start gitlab whsec_${Buffer.from("a-gitlab-signing-key-0123456789").toString("base64")}`);
-    expect(lab.say).toMatch(/Webhook gitlab is ready[\s\S]*Do this in the GitLab form where you made the signing token:\n {2}1\. Fill in:\n {7}URL: +http[\s\S]*Select Add webhook\./);
+    expect(lab.say).toMatch(/Webhook gitlab is ready[\s\S]*At GitLab: +the form where you made the signing token\n {2}URL: +http/);
     expect(lab.say).not.toContain("Secret token");
-    // What happens to an event of this service when the session is closed, from the service's own page.
-    expect(flat(lab.say)).toContain('A closed session gets nothing: the event is lost. To send it again: open the session, then select "Resend Request" at GitLab (possible for 2 days).');
     // A GitLab on the person's own server: any network may send, and it can be a GitLab with only the older secret token.
     const own = await run("webhook start gitlab-server");
     expect(own.say).toMatch(/Webhook gitlab-2 is ready[\s\S]*Secret token: +[0-9a-f]{64}/);
@@ -216,7 +212,6 @@ describe("event URLs", () => {
     expect((await run("webhook start stripe")).say).toMatch(/^What is the signing secret of your Stripe webhook\?[\s\S]*Reveal secret[\s\S]*peerlink webhook start stripe <the secret>$/);
     const stripe = (await run("webhook start stripe whsec_" + "0123456789abcdef")).say;
     expect(stripe).toContain("Webhook stripe is ready");
-    expect(flat(stripe)).toContain("A closed session gets nothing. Stripe sends an event again by itself (in live mode for up to 3 days). After 24 hours closed, the events are lost: peerlink then answers Stripe with no error, so that Stripe does not turn the webhook off.");
     expect((await run("webhook start nightly")).say).toContain("Webhook nightly is ready");
     const all = await run("webhook");
     expect(all.say).toMatch(/ {4}gitlab +○ waits for its first event\n {4}gitlab-2 /);
@@ -237,17 +232,15 @@ describe("event URLs", () => {
   it("GitHub Actions: the repository of this folder, the step, and no secret", async () => {
     const run = async (args: string) => (await p.call("command", { args })).data as { say: string };
     const made = (await run("webhook start github-actions acme/shop")).say;
-    expect(made).toContain("Only runs of acme/shop come in.");
+    expect(made).toMatch(/Only runs of: +acme\/shop/);
     expect(made).toMatch(/id-token: write[\s\S]*URL: http:\/\/127\.0\.0\.1:\d+\/h\//);
     expect(made).not.toMatch(/[0-9a-f]{64}/);
     // The step runs peerlink's own sender, which seals the event for this person's public key on GitHub's computer.
     expect(made).toMatch(/PEERLINK_HOOK_KEY: [A-Za-z0-9+/]{43}=\n\s+PEERLINK_HOOK_STATUS: \$\{\{ job\.status \}\}\n\s+# One fixed version of peerlink\. To update it, change the number\.\n\s+run: npx -y peerlink-cli@\S+ hook send --wait 60/);
     expect(made).toContain(`npx -y peerlink-cli@${VERSION} hook send`);
     expect(made).toContain("continue-on-error: true");
-    expect(flat(made)).toContain("A closed session gets nothing. The step tries for 1 minute, then the log of the run says that nothing was sent.");
     // The audit's F-H09: the URL is safe to show because the token is checked on this computer; nothing says that it is "no secret".
     expect(made).not.toContain("no secret");
-    expect(flat(made)).toContain(`The step runs one fixed version of peerlink (${VERSION}), never a newer one by itself.`);
     // An event with no seal and no token of GitHub: false.
     expect((await fetch(/URL: (\S+)/.exec(made)![1]!, { method: "POST", body: "{}" })).status).toBe(401);
     expect(await repoHere(path.join(home, "nowhere")).catch(() => null)).toBeNull();
@@ -260,7 +253,7 @@ describe("event URLs", () => {
     expect(r.text).toContain("Stripe makes the signing secret itself");
     const s = await p.call("create_hook", { name: "pay", provider: "github", session: "payments" });
     expect(s.isError).toBe(true);
-    expect(s.text).toContain('You have no session named "payments"');
+    expect(s.text).toContain('you have no session named "payments"');
   });
 
   it("the default GitHub webhook: a run that passed does not wake the session, a failed one does", async () => {
@@ -471,7 +464,7 @@ describe("peerlink hook send, through a real server", () => {
     // A wrong secret: the command says so and exits with 1, and the session gets nothing.
     const wrong = await promisify(execFile)(process.execPath, [CLI, "hook", "send", "--data", "{}"], { env: { ...env, PEERLINK_HOOK_SECRET: "another-secret-0123456789" } }).catch((err: { code: number; stderr: string }) => err);
     expect((wrong as { code: number }).code).toBe(1);
-    expect((wrong as { stderr: string }).stderr).toContain("Not sent: the session did not accept the proof of the sender (bad signature).");
+    expect((wrong as { stderr: string }).stderr).toContain("Not sent: the session refused the proof (bad signature).");
   }, 60_000);
 });
 
@@ -512,8 +505,8 @@ describe("the answer of \"make a webhook\" is lost on the way (HOOK-045)", () =>
     try {
       const first = await q.call("create_hook", { name: "deploy", instruction: "Fix failing checks." });
       expect(first.isError).toBe(true);
-      expect(first.text).toContain('It is not known if the webhook "deploy" was made');
-      expect(first.text).toContain('ask for the webhook "deploy" again');
+      expect(first.text).toContain('Not known if the webhook "deploy" was made');
+      expect(first.text).toContain("Ask for it again in a minute");
       // The secret is kept until the server's answer is known.
       expect((await local()).deploy).toMatchObject({ signing_secret: expect.stringMatching(/^[0-9a-f]{64}$/), lost: true });
       // The server made it: its owner sees it in the list, with what to do.

@@ -163,11 +163,11 @@ describe("big messages through the fast path", () => {
 
   it("a pasted message never goes to the model: an unknown name gets a plain answer; in a running turn it waits and goes out when the turn ends", async () => {
     const r = await fast(ali, `message nobody: ${wrap(lines(5))}`);
-    expect(r).toEqual({ handled: true, say: "nobody is not a contact yet. To connect with a person: peerlink invite" });
+    expect(r).toEqual({ handled: true, say: "✗ nobody is not a contact yet\n\n  To connect with a person: peerlink invite" });
     await ali.signal({ event: "UserPromptSubmit", user_typed: true }); // a turn runs
     // (Another text than a moment ago: the same line again within 30 seconds is taken as a second Enter.)
     const busy = (await ali.signal({ event: "RunCommand", args: `message sara/payments: ${wrap(lines(7))}` })) as { handled: boolean; say?: string };
-    expect(busy).toEqual({ handled: true, mid: true, say: "✓ Kept: it goes to sara/payments when this turn ends\n\n  Nothing more to do." });
+    expect(busy).toEqual({ handled: true, mid: true, say: "✓ Kept: it goes to sara/payments when this turn ends" });
     await new Promise((r) => setTimeout(r, 300));
     expect(payments.events.some((x) => x.content === lines(7))).toBe(false);
     await ali.signal({ event: "Stop" });

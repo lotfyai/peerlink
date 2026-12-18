@@ -51,7 +51,7 @@ const GROUPS = (session: string | null): Group[] => [
     rows: [
       ["mcp start", "connect a chat app (Claude, ChatGPT), one time"],
       ["webhook start", "GitHub, Stripe or a script can wake it"],
-      ["webhook resume", "your webhooks' commands run again, after you looked at what messages changed"],
+      ["webhook resume", "your webhooks' commands run again"],
     ],
   },
   {
@@ -75,8 +75,9 @@ const GROUPS = (session: string | null): Group[] => [
  */
 export const helpText = (session: string | null, root = "peerlink", all = false): string =>
   all
-    ? answer(root === "peerlink" ? "All commands, with the word peerlink before them" : `All commands, with ${root} before them`, {
+    ? answer(`All commands (type ${root} first)`, {
+        kind: "help",
         groups: GROUPS(session),
         next: root === "$peerlink" ? step("choose from a list", "$peerlink") : step("remove peerlink, in a terminal", "peerlink uninstall"),
       })
-    : `${answer(root === "peerlink" ? "The commands of every day, with the word peerlink before them" : `The commands of every day, with ${root} before them`, { groups: [EVERY_DAY] })}\n\n  All words: peerlink help all`;
+    : answer(`The commands of every day (type ${root} first)`, { kind: "help", groups: [EVERY_DAY], next: step("see all commands", "peerlink help all") });

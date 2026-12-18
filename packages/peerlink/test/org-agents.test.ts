@@ -116,7 +116,7 @@ describe("Claude Code and Codex: the address line, then the code as the next typ
     expect(out.decision).toBe("block");
     expect(out.hookSpecificOutput?.suppressOriginalPrompt).toBe(true);
     expect(out.continue).toBeUndefined();
-    expect(out.reason).toBe("○ Look in your mail for a code\n\n  It comes when this address can be used. The sender is login@relay.test.\n  It works for 15 minutes. No mail after a minute? Look in spam too.\n  Meanwhile a line of only 8 digits, in any session, is taken as the code.\n  To use the code: peerlink <the 8 digits>");
+    expect(out.reason).toMatch(/^✓ A mail with a code is on its way to \S+\n\n {2}The code works for 15 minutes\.\n {2}To use the code: peerlink <the 8 digits>$/);
     expect(out.reason).not.toContain("omar@");
     // ORG-213, the marker: this conversation waits for a code now. The file has the end time and no code.
     expect(codeWaits(cc.peer.conv)).toBe(false); // (another peerlink home: this test process has none)
@@ -144,7 +144,7 @@ describe("Claude Code and Codex: the address line, then the code as the next typ
     const code = await codeOf(`omar@${D}`);
     const wrong = parsed(await hook(cc.home, "UserPromptSubmit", { prompt: code === "1111 1111" ? "2222 2222" : "1111 1111", session_id: cc.peer.conv }))!;
     // (The hook gives the answer its one form: the same words, the next step in a line of its own.)
-    expect(wrong.reason!.replace(/\s+/g, " ")).toMatch(/^peerlink took this line as the code from the mail, and it is not the code\. 4 tries are left\.? For your agent, write the number in a sentence\.$/);
+    expect(wrong.reason!.replace(/\s+/g, " ")).toMatch(/^✗ This line is not the code from the mail 4 tries are left\.? For your agent, write the number in a sentence\.$/);
     expect(wrong.hookSpecificOutput?.suppressOriginalPrompt).toBe(true);
     // (The scheduled text above is not the person's line for ever; the person types the code in another form.)
     const out = parsed(await hook(cc.home, "UserPromptSubmit", { prompt: code.replace(" ", "-"), session_id: cc.peer.conv }))!;
@@ -161,7 +161,7 @@ describe("Claude Code and Codex: the address line, then the code as the next typ
     const start = parsed(await hook(cx.home, "UserPromptSubmit", { prompt: `peerlink org sara@${D}`, session_id: cx.peer.conv, turn_id: "t1" }, true))!;
     // (Codex's answer form of ux-agent-forms; the words of the code screen of ux-yesno.)
     expect([start.continue, start.decision]).toEqual([false, undefined]);
-    expect(start.stopReason).toContain("Meanwhile a line of only 8 digits, in any session, is taken as the code.");
+    expect(start.stopReason).toContain("The code works for 15 minutes.");
     expect(JSON.stringify(start)).not.toContain("sara@");
     expect(existsSync(marker(cx.home, cx.peer.conv))).toBe(true);
     const out = parsed(await hook(cx.home, "UserPromptSubmit", { prompt: await codeOf(`sara@${D}`), session_id: cx.peer.conv, turn_id: "t2" }, true))!;
@@ -197,7 +197,7 @@ describe("F-O01, the code waits for the ACCOUNT: every conversation of Claude Co
     const p = await person("nour");
     expect((await typed(p.peer, "username nour yes")).say).toContain("You are nour");
     const asked = parsed(await hook(p.home, "UserPromptSubmit", { prompt: `peerlink org nour@${D2}`, session_id: p.peer.conv }))!;
-    expect(asked.reason).toContain("Look in your mail for a code");
+    expect(asked.reason).toContain("A mail with a code is on its way to");
     expect(await fs.readFile(path.join(p.home, "run", "code-open"), "utf8")).toMatch(/^\d{13}$/);
     const other = await second(p, "claude-code");
     // A number for the agent in conversation 2 while the code waits: taken, and the person reads why.
@@ -219,7 +219,7 @@ describe("F-O01, the code waits for the ACCOUNT: every conversation of Claude Co
   it("Codex: the same in another conversation: a stopped prompt, never the model's", async () => {
     const p = await person("karim", "codex");
     expect((await typed(p.peer, "username karim yes")).say).toContain("You are karim");
-    expect(parsed(await hook(p.home, "UserPromptSubmit", { prompt: `peerlink org karim@${D2}`, session_id: p.peer.conv, turn_id: "t1" }, true))!.stopReason).toContain("Look in your mail for a code");
+    expect(parsed(await hook(p.home, "UserPromptSubmit", { prompt: `peerlink org karim@${D2}`, session_id: p.peer.conv, turn_id: "t1" }, true))!.stopReason).toContain("A mail with a code is on its way to");
     const other = await second(p, "codex");
     const out = parsed(await hook(p.home, "UserPromptSubmit", { prompt: await codeOf(`karim@${D2}`), session_id: other.conv, turn_id: "t2" }, true))!;
     expect([out.continue, out.decision]).toEqual([false, undefined]);
@@ -237,7 +237,7 @@ describe("OpenCode and Antigravity: a typed line stays in the conversation there
       await oc.peer.signal({ event: "Stop" });
       return ((await oc.peer.signal({ event: "TakeNotices" })) as { notices?: string[] }).notices ?? [];
     };
-    const HERE = "A code from a mail waits. Type it in the terminal where you asked for it (or alone in a Claude Code or Codex session), not here: here the agent reads every typed line.";
+    const HERE = "✗ Type the code in the terminal where you asked for it\n\n  Not here: here the agent reads every typed line.";
     expect(await notices("fix the tests")).toContain(HERE);
     expect(await notices("and the docs")).not.toContain(HERE);
     expect(await notices("4821 7730")).toContain(HERE);
@@ -266,7 +266,7 @@ describe("OpenCode and Antigravity: a typed line stays in the conversation there
     await fs.writeFile(path.join(home, "run", "code-open"), String(Date.now() + 600_000));
     const r = run();
     expect(r.terminationBehavior).toBe("terminate");
-    expect(r.injectSteps?.map((x) => x.errorMessage?.userMessage).join("\n")).toContain("Type the code in the terminal where you asked for it");
+    expect(r.injectSteps?.map((x) => x.errorMessage?.userMessage).join("\n")).toContain("To use the code: type it in the terminal where you asked for it");
     // The model is told that the line is handled, never the digits.
     expect(JSON.stringify(r.injectSteps?.map((x) => x.systemMessage))).not.toContain("4821");
     // No code waits: the line is the model's, as before.
@@ -276,7 +276,7 @@ describe("OpenCode and Antigravity: a typed line stays in the conversation there
 
   it("ORG-132, OpenCode: the terminal line. ORG-133, Antigravity: the terminal line. No mail is sent", async () => {
     for (const p of [oc, agy]) {
-      expect((await typed(p.peer, `org x@${D}`)).say).toBe("Type this line in a terminal: peerlink org <your work mail address>");
+      expect((await typed(p.peer, `org x@${D}`)).say).toBe("Type this line in a terminal\n\n  peerlink org <your work mail address>");
       expect(existsSync(marker(p.home, p.peer.conv))).toBe(false);
     }
     expect(await mails(`x@${D}`)).toEqual([]);
@@ -293,12 +293,12 @@ describe("OpenCode and Antigravity: a typed line stays in the conversation there
   });
 
   it("ORG-134, the other org lines in four agents: the list, all, leave and the later way give the same texts", async () => {
-    const individual = "You use peerlink as an individual\n\n  With a work mail address you see the usernames of your colleagues, and they see yours.\n  To join your org: peerlink org <your work mail address>";
+    const individual = "You use peerlink as an individual\n\n  In an org, colleagues see each other's usernames.\n  To join your org: peerlink org <your work mail address>";
     for (const p of [oc, agy]) {
       expect((await typed(p.peer, "org")).say).toBe(individual);
       expect((await typed(p.peer, "org all")).say).toBe(individual);
       expect((await typed(p.peer, "org leave")).say).toMatch(/You are in no org/);
-      expect((await typed(p.peer, "4821 7730")).say).toMatch(/no open code|nothing was changed/);
+      expect((await typed(p.peer, "4821 7730")).say).toMatch(/No code waits|nothing was changed/);
     }
     // The two members, in Claude Code and in Codex: the same list form.
     expect((await typed(cc.peer, "org")).say).toBe(`${D}   you and 1 other\n\n  In your org:\n    sara\n\n  To share this session with one: peerlink share with sara`);

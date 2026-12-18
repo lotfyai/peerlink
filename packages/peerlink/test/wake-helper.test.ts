@@ -60,7 +60,7 @@ describe("wake: the background service is there only when a session needs it", (
   it("installed with the first strong row: the service is installed now, with one line that says so and how to stop it", async () => {
     await noteGrants((await session("shop", "c1", ["pl-sara"], ["pl-sara"])).id);
     const line = await syncService("Sara", host);
-    expect(line).toBe(`peerlink now runs a small background service, so that this session can work for Sara while its window is closed. To turn it off: peerlink service stop`);
+    expect(line).toBe(`peerlink now works in the background for Sara while the window is closed. To turn it off: peerlink service stop`);
     expect(line).toBe(INSTALLED_LINE("Sara"));
     expect(existsSync(plist())).toBe(true);
     expect(calls()).toEqual(["launchctl bootstrap"]);
@@ -97,7 +97,7 @@ describe("wake: the background service is there only when a session needs it", (
     const before = (await loadWake()).sessions[e.id]!.wake;
     const said = await serviceStop(host);
     expect(said).toContain("Background work: off");
-    expect(said).toContain(`To turn it on again: ${CMD.start}`);
+    expect(said).toContain("A closed session stays closed for everybody now.");
     const f = await loadWake();
     expect(f.off).toBe(true);
     expect(f.sessions[e.id]!.grants).toEqual({});
@@ -120,7 +120,7 @@ describe("wake: the background service is there only when a session needs it", (
   it("with no strong row `peerlink service` says that nothing is installed, and `service start` installs nothing", async () => {
     await session("shop", "c1", ["pl-sara"]);
     expect(await serviceReport(host)).toContain("Background work: not installed");
-    expect(await serviceStart(host)).toContain("No session has one now, so no background program is on this computer.");
+    expect(await serviceStart(host)).toContain('It starts by itself when a session has "Always allow" or "It\'s me".');
     expect(existsSync(plist())).toBe(false);
   });
 });
@@ -326,8 +326,8 @@ describe("wake: two writers, and the words", () => {
     // It came back only after the run's mark was gone.
     expect(ended).toBeGreaterThan(t0);
     expect(Date.now()).toBeGreaterThanOrEqual(ended);
-    expect(said[0]).toBe("peerlink works in this folder for Sara right now, since 14:02, in a session whose window was closed.");
-    expect(said[1]).toContain("To end it now, type in another terminal: peerlink stop work");
+    expect(said[0]).toBe("peerlink works in this folder for Sara, since 14:02");
+    expect(said).toContain("  To end it now, in another terminal: peerlink stop work");
     expect(said.at(-1)).toBe("peerlink finished that work.");
   });
 
@@ -369,7 +369,7 @@ describe("S2 of the sixth pass: a strong row taken away while the record of the 
     const { PeerApp } = await import("../src/app.ts");
     const logs: string[] = [];
     const me = { log: (l: string) => void logs.push(l), tellContact: async () => {} };
-    await expect(PeerApp.prototype.strongRowLost.call(me as never, e.id, ["pl-sara"])).rejects.toThrow(/^✗ Not done completely[\s\S]*could not tell the background service[\s\S]*peerlink service stop/);
+    await expect(PeerApp.prototype.strongRowLost.call(me as never, e.id, ["pl-sara"])).rejects.toThrow(/^✗ Not done completely[\s\S]*service can still open this session[\s\S]*peerlink service stop/);
     expect(logs.join("\n")).toMatch(/^wake: /);
     rmSync(path.join(dir, "pl", "wake.lock"), { force: true });
   }, 30_000);

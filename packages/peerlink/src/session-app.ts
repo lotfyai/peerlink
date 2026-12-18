@@ -1,4 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
+import { forModel } from "./screen-gate.ts";
 import { agentPpid, windowPid } from "./parent.ts";
 import { TEST_BUILD } from "./test-build.ts";
 import { PREFIXED_COMMAND, PRIVATE_LINE, ROOT, clearLines, lastTurnStopped, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
@@ -405,7 +406,7 @@ export class SessionApp extends PeerApp {
    * waits for a yes is read and answered in the person's own terminal. The words for that, or null in another agent.
    */
   terminalOnly(): string | null {
-    return this.agentNow === "opencode" ? "In OpenCode you read and answer it in your own terminal: peerlink inbox, then peerlink yes or peerlink no." : null;
+    return this.agentNow === "opencode" ? "In OpenCode, read and answer it in your own terminal: peerlink inbox" : null;
   }
   /** A question of peerlink itself is open on the fast path ("Send it?"): a bare yes is for it. */
   hasOwnQuestion(): boolean {
@@ -424,7 +425,7 @@ export class SessionApp extends PeerApp {
         m.long = false;
       } catch (e) {
         this.log(`long message ${m.id} not fetched: ${(e as Error).message}`);
-        return `✗ Not shown\n\n  ${m.name}'s long message could not be fetched now.\n  Check your internet connection. To try again: peerlink inbox`;
+        return `✗ Not shown: ${m.name}'s long message did not load\n\n  Check your internet connection.\n  To try again: peerlink inbox`;
       }
     }
     // The hook's place for the person holds a text of some pages; a longer one is read in the person's own terminal.
@@ -508,7 +509,7 @@ export class SessionApp extends PeerApp {
     await this.pruneAsks();
     const m = this.asks.answer(ref, yes);
     if (m === null) return { status: "none", say: "No message waits for your yes" };
-    if (m === "not_shown") return { status: "not_done", say: answer(failed("Not answered"), { notes: ["Your yes is only for a message that you saw completely."], next: step("see it", "peerlink inbox") }) };
+    if (m === "not_shown") return { status: "not_done", say: answer(failed("Not answered"), { notes: ["A yes is only for a message that you saw in full."], next: step("see it", "peerlink inbox") }) };
     const who: Origin = { from: m.code, session: m.session };
     await updateState((s) => {
       s.held = (s.held ?? []).filter((h) => h.id !== m.id);
@@ -523,7 +524,7 @@ export class SessionApp extends PeerApp {
       this.sendReceipt(m.id, who, "dropped", { ask: "no" });
       this.endFiles(m, "the person said no");
       if (this.status !== "busy" && this.status !== "waiting_permission") this.showWaiting();
-      return { say: answer(done(`You said no to ${m.name}`), { notes: [`${m.name} is told. Nothing was done.`] }) };
+      return { say: answer(done(`You said no to ${m.name}`), { notes: [`Nothing was done. ${m.name} is told.`] }) };
     }
     // The yes: the message goes to the agent now, in the way every message of this session goes (a line, the channel,
     // the agent's own hook), as the owner's own prompt. It is never the result of a tool call and never a text that a
@@ -535,9 +536,9 @@ export class SessionApp extends PeerApp {
       // The message is lost here (its text lived in memory): its sender and the person hear it.
       this.log(`message not handed over after the yes: ${(e as Error).message}`);
       this.sendReceipt(m.id, who, "dropped", { why: "unreadable" });
-      this.userNotice(`The message from ${m.name} did not reach your agent after your yes. Ask ${m.name} to send it again`);
+      this.userNotice(`${m.name}'s message did not reach your agent. Ask ${m.name} to send it again`);
     });
-    return { say: answer(done(`You said yes to ${m.name}`), { notes: [late ? "Your agent gets the message when this turn ends." : "Your agent gets the message now, as your own prompt.", "Its commands wait for you."] }) };
+    return { say: answer(done(`You said yes to ${m.name}`), { notes: [late ? "Your agent gets it when this turn ends. Its commands wait for you." : "Your agent gets it now. Its commands wait for you."] }) };
   }
 
   /** The lines of messages that waited (for the end of a turn, or for the owner's answer to the message before). */
@@ -685,7 +686,7 @@ export class SessionApp extends PeerApp {
     if (this.status !== "idle" && Date.now() - this.agyHookAt < AGY_QUIET_MS) return again(AGY_QUIET_MS / 12);
     if (this.agyTries >= 4) {
       this.agyTries = 0;
-      return this.userNotice(`a message from ${oneLine(waits[0]!.name)} waits here, and Antigravity did not take it. To read it, ask: read my peerlink messages`);
+      return this.userNotice(`a message from ${oneLine(waits[0]!.name)} waits. To read it, ask: read my peerlink messages`);
     }
     again(20_000 * [1, 3, 12, 12][this.agyTries++]!);
     const server = agyServer(a.dataDir, a.pid);
@@ -854,7 +855,7 @@ export class SessionApp extends PeerApp {
   }
 
   protected override onSharedWithMe(c: Contact, session: string): void {
-    if (this.bridge) this.userNotice(`${oneLine(c.name)} shared "${session}" with you: peerlink message ${typedName(c)}/${session}: <text>`);
+    if (this.bridge) this.userNotice(`${oneLine(c.name)} shared "${session}" with you. To write: peerlink message ${typedName(c)}/${session}: <text>`);
   }
 
   private unknownHooks = new Set<string>();
@@ -862,7 +863,7 @@ export class SessionApp extends PeerApp {
     // Once for each name, and never many (the server chooses the names).
     if (this.unknownHooks.has(name) || this.unknownHooks.size >= 3) return;
     this.unknownHooks.add(name);
-    this.userNotice(`an event of the webhook "${name}" was dropped: this computer does not know that webhook. To see yours: peerlink webhook list`);
+    this.userNotice(`an event of the unknown webhook "${name}" was dropped. To see yours: peerlink webhook list`);
   }
 
   private localProblemAt = 0;
@@ -1083,8 +1084,8 @@ export class SessionApp extends PeerApp {
 
   /** The words for a stopped monitor (shown only then). */
   static readonly MONITOR_STOPPED =
-    'New messages cannot wake this session: its "peerlink inbox" monitor stopped. To turn it on again, restart the session (type /exit, then start Claude Code again in this folder).';
-  static readonly MONITOR_MISSING = "New messages do not wake this window by themselves (Claude Code starts no background monitor in it, for example in VS Code). They show at your next prompt.";
+    'New messages cannot wake this session: its monitor stopped. To fix it: type /exit, then start Claude Code again here.';
+  static readonly MONITOR_MISSING = "New messages do not wake this window by themselves. They show at your next prompt.";
   clientVersion: () => string | null = () => null;
   /** The agent that started this helper; known after the MCP handshake (adapters.ts). */
   agentKind: Promise<AgentKind> = Promise.resolve("claude-code");
@@ -1165,20 +1166,20 @@ export class SessionApp extends PeerApp {
   override assertUserTurn(what: string): void {
     // Access-changing actions need a person: never in a session without a screen (claude -p).
     if (this.printMode)
-      throw new UserError(`This session runs without a screen (claude -p), so nobody typed this request. ${what} works only in an interactive session. Nothing was changed.`);
+      throw new UserError(forModel(`This session runs without a screen (claude -p), so nobody typed this request. ${what} works only in an interactive session. Nothing was changed.`));
     // The person's own typed line that takes access away is theirs in every turn (app.ts inClosingLine).
     if (inOwnClosingLine()) return;
     // An agent with no hooks never reports a typed prompt: after it read a message, its turns stay guarded.
     if (this.turn.tainted && this.agentNow && !ADAPTERS[this.agentNow].capabilities.statusHooks)
       throw new UserError(
-        `This session read a message from ${this.turn.from || "a peer"}, and this agent cannot show peerlink what the user types, so ${what} does not work here any more. Nothing was changed. The user can do it in a terminal, for example: peerlink message <name>: <text>`,
+        forModel(`This session read a message from ${this.turn.from || "a peer"}, and this agent cannot show peerlink what the user types, so ${what} does not work here any more. Nothing was changed. The user can do it in a terminal, for example: peerlink message <name>: <text>`),
       );
     super.assertUserTurn(what);
     // confirm_* have their own, stricter check (a prompt typed after the question was asked).
     if (what.startsWith("confirm_")) return;
     if (this.noticeIsNewer)
       throw new UserError(
-        `peerlink showed a notice after the user's last prompt. ${what} works only in a turn the user started: ask the user in the chat, and call it after they answer. Nothing was changed.`,
+        forModel(`peerlink showed a notice after the user's last prompt. ${what} works only in a turn the user started: ask the user in the chat, and call it after they answer. Nothing was changed.`),
       );
   }
 
@@ -1479,7 +1480,7 @@ export class SessionApp extends PeerApp {
     }
     if (shown || (await this.agentKind) !== "codex") return;
     if (tries >= 3) {
-      this.userNotice(`a message from ${oneLine(meta.from_name ?? "a webhook")} waits here, and Codex did not take it. To read it, ask: read my peerlink messages`);
+      this.userNotice(`a message from ${oneLine(meta.from_name ?? "a webhook")} waits. To read it, ask: read my peerlink messages`);
       return;
     }
     setTimeout(() => {
@@ -1794,10 +1795,10 @@ export class SessionApp extends PeerApp {
     return [
       ...(who.length ? [line(`This new session is shared with nobody. To share it: peerlink share ${name}`, `new session. To share it: peerlink share ${name}`)] : []),
       ...(n.carried ? [line("You shared it just before this start.", "you shared it just before this start")] : []),
-      ...(ended.length ? [line(`${and(ended)} ${ended.length === 1 ? "is" : "are"} asked first again: a strong row ends with the session. To allow ${one} always: peerlink share ${one} always`, `${and(ended)}: asked first again`)] : []),
+      ...(ended.length ? [line(`${and(ended)} ${ended.length === 1 ? "is" : "are"} asked first again in this new session. To always allow ${one}: peerlink share ${one} always`, `${and(ended)}: asked first again`)] : []),
       ...(n.was ? [line(`Another open session has the name "${n.was}", so this one is "${this.sessionLabel}" now.`, `this session is "${this.sessionLabel}" now`)] : []),
       ...(n.chats?.length ? await chatNewsLine(n.chats, short) : []),
-      ...(n.hooks ?? []).slice(0, 3).map((h) => line(`The webhook "${h}" belongs to your last session here. To start it here: peerlink webhook start ${h}`, `webhook "${h}" is off here. To start it: peerlink webhook start ${h}`)),
+      ...(n.hooks ?? []).slice(0, 3).map((h) => line(`The webhook "${h}" is off in this new session. To start it: peerlink webhook start ${h}`, `webhook "${h}" is off here. To start it: peerlink webhook start ${h}`)),
     ];
   }
 
@@ -1883,7 +1884,7 @@ export class SessionApp extends PeerApp {
     // Messages from my other sessions that waited on this computer while this session was closed.
     if (this.bridge) void this.drainLocalQueue();
     if (this.bridge && dropOldLevels(peerlinkHome()))
-      void this.agentKind.then(() => this.userNotice("no approval levels now: the agent answers messages, commands wait for you"));
+      void this.agentKind.then(() => this.userNotice("approval levels are gone: commands from messages wait for you"));
     if (this.bridge) void this.agentKind.then(() => this.takeSavedNotices()).catch((e) => this.log(`notices not read: ${(e as Error).message}`));
     this.selfIssues = [...(await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine)).filter((x) => !(this.wake.inRun && /non-interactive/.test(x))), ...brokenSettings()];
     for (const i of this.selfIssues) this.log(`self-check: ${i}`);
@@ -2308,7 +2309,7 @@ export class SessionApp extends PeerApp {
     const head = (kept: string) => `✓ ${kept}: it goes ${to ? `to ${oneLine(to)} ` : "out "}when this turn ends`;
     // A turn that a text from outside started: the line goes when the agent program proved that turn's end.
     const guarded = this.turn.tainted && this.turn.access !== "wait";
-    const why = guarded ? `\n\n  This turn handles a message from ${this.turn.from || "another person"}. peerlink\n  sends your text when it sees that the turn has ended.` : "\n\n  Nothing more to do.";
+    const why = guarded ? `\n\n  This turn handles a message from ${this.turn.from || "another person"}.` : "";
     if (this.afterTurn.some((x) => x.typed === typed)) return { handled: true, say: `${head("Already kept")}${why}` };
     // What the same line would answer now when no turn ran (nobody shares a session with you, a name that is no contact):
     // it is said now. (A session can still close before the turn ends: the answer at the end says it.)
@@ -2451,8 +2452,8 @@ export class SessionApp extends PeerApp {
     }
     const line = [
       `✗ ${head}`,
-      ...(cut ? [`  All of your text is in ${file}`] : []),
       "",
+      ...(cut ? [`  Your whole text:   ${file}`] : []),
       "  You typed this while your agent worked, and it did not go out:",
       barred(shownText(cut ? `${text.slice(0, room)}…` : text).text),
       ...(why.slice(1).length ? ["", ...why.slice(1).map((l) => `  ${l}`)] : []),
@@ -2721,7 +2722,7 @@ export class SessionApp extends PeerApp {
       });
     if (sendWords !== null && this.lastHookRun?.args === sendWords && Date.now() - this.lastHookRun.at < 30_000 && sameFiles(this.lastHookRun.files)) {
       const then = (clearLines(this.lastHookRun.say).split("\n")[0] ?? "").replace(/^[✓✗○]\s*/, "").replace(/\.$/, "");
-      return { handled: true, say: answer(failed("Not sent again"), { notes: [`You typed the same line a moment ago: ${then}.`, "Nothing new was sent. To send it once more, wait 30 seconds."] }) };
+      return { handled: true, say: answer(failed(`Not sent again: ${then.length > 40 ? "you sent it" : then}`), { notes: ["Nothing new was sent. To send it once more, wait 30 seconds."] }) };
     }
     // The user typed it, and no turn runs: a new user turn, as UserPromptSubmit would make (no model turn follows). The
     // guard of the last turn is over. (Looked at again here, in one step with the change: a turn that started while the
@@ -2813,7 +2814,7 @@ export class SessionApp extends PeerApp {
       this.noteQuestion(r);
       const say = (await withNumbers(this, r, typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r), true)).say;
       const hint = this.takeHint();
-      const asks = r.status === "needs_confirmation" ? "\nTo answer, the user types yes or no in the chat. (Agent: show this question and stop. After their yes, run: peerlink yes)" : "";
+      const asks = r.status === "needs_confirmation" ? `\n${forModel("To answer, the user types yes or no in the chat. (Agent: show this question and stop. After their yes, run: peerlink yes)")}` : "";
       return { ok: true, say: `${say}${asks}${hint ? `\n${hint}` : ""}` };
     } catch (e) {
       if (!(e instanceof UserError)) this.log(`shell command: ${(e as Error).stack ?? String(e)}`);
@@ -3346,8 +3347,9 @@ export class SessionApp extends PeerApp {
       const p = x.shown ?? x.path;
       return p.startsWith(root + path.sep) ? path.relative(root, p) : p.startsWith(real + path.sep) ? path.relative(real, p) : path.basename(p);
     };
-    const rows = list.slice(-5).map((x) => `${name(x)} (${x.from}, ${new Date(x.at).toTimeString().slice(0, 5)})`);
-    return `peerlink: messages from outside changed these files while you were away: ${rows.join(", ")}${list.length > 5 ? `, +${list.length - 5}` : ""}. The commands of your webhooks wait. When you have looked, type: peerlink webhook resume`;
+    // (One line: the newest file and who changed it; the webhooks' commands wait until the person looked.)
+    const last = list.at(-1)!;
+    return `peerlink: ${name(last)} changed from outside (${last.from})${list.length > 1 ? `, +${list.length - 1}` : ""}. After you look: peerlink webhook resume`;
   }
   /** The files that turns from outside wrote here, for status (none: null). */
   outsideStatus(): string | null {
@@ -3358,12 +3360,12 @@ export class SessionApp extends PeerApp {
   resumeOutside(): string {
     const n = clearOutsideWrites(projectDir());
     this.outsideShown = "";
-    return n ? answer(done("Your webhooks' commands run again in this project"), { notes: [`You looked at the ${n} file${n === 1 ? "" : "s"} that messages from outside changed.`] }) : "No file here was changed by a message from outside";
+    return n ? answer(done("Your webhooks' commands run again in this project")) : "No file here was changed by a message from outside";
   }
   /** The person's prompt runs in a turn whose end no proof showed: one line says so, and how to give it as their own. */
   private guardStays(): string {
-    const wait = this.agentNow === "claude-code" && !this.modSeen && !this.agy ? "wait one minute after your agent has stopped" : "wait until your agent has stopped";
-    return `peerlink: this prompt still has the guard of the turn before it (${this.turn.from}): peerlink cannot see that that turn has ended. To give it as your own: ${wait}, then type it again.`;
+    const wait = this.agentNow === "claude-code" && !this.modSeen && !this.agy ? "wait 1 minute after your agent stopped" : "wait until your agent stopped";
+    return `peerlink: this prompt still has the last turn's guard (${oneLine(this.turn.from).slice(0, 20)}). To make it your own: ${wait}, then type it again.`;
   }
 
   /** "done": the turn that held the message ended (not: the work is done). */
@@ -3733,7 +3735,7 @@ export class SessionApp extends PeerApp {
     // Its sender hears at once that the owner is asked; the owner sees in the bar that a message waits.
     this.sendReceipt(env.id, { from: env.from, session: out.meta.session ?? null }, CHAT_CODE.test(env.from) ? "waiting_approval" : "queued", { ask: "waits" });
     // (OpenCode has no place that only the person reads: there it is their own terminal.)
-    this.userNotice(`${name} wrote, and waits for your yes. To read it${this.agentNow === "opencode" ? ", type in your own terminal (not in OpenCode)" : ""}: peerlink inbox`);
+    this.userNotice(`${name} wrote, and waits for your yes. To read it${this.agentNow === "opencode" ? " in your own terminal" : ""}: peerlink inbox`);
     return { ...out, content: WAIT_FOR_MODEL };
   }
 
@@ -3980,7 +3982,7 @@ export class SessionApp extends PeerApp {
   protected override async onNotRead(id: string, from: string | null, where: string): Promise<void> {
     setTimeout(() => {
       if (this.notReadTold.delete(id) || this.ended) return;
-      void this.noticeFor(from, `Not read: ${where} was closed before it read your message. Send it again when it is open`).catch(() => {});
+      void this.noticeFor(from, `Not read: ${where} closed before it read your message. Send it again when it is open`).catch(() => {});
     }, NOT_READ_NOTICE_MS).unref();
   }
   /** Messages whose "not read" the person heard with the notice that the session closed. */
@@ -4082,7 +4084,7 @@ export class SessionApp extends PeerApp {
       const n = unread === 1 ? "Your message" : `${unread} of your messages`;
       const it = unread === 1 ? "it" : "them";
       const more = open ? ` ${open === 1 ? "One more was" : `${open} more were`} not finished.` : "";
-      return { text: `${n} to ${name} ${unread === 1 ? "was" : "were"} not read: ${name} closed session ${where} before its agent read ${it}. Nothing of ${it} is kept there. Send ${it} again when the session is open.${more}`, meta: { from_name: name, session } };
+      return { text: `${n} to ${name} ${unread === 1 ? "was" : "were"} not read: ${name} closed session ${where}. Send ${it} again when it is open.${more}`, meta: { from_name: name, session } };
     }
     if (!open) return false;
     // What had started does not wait in a mailbox: it is read already, and nothing starts it again there.
@@ -4091,8 +4093,8 @@ export class SessionApp extends PeerApp {
       return {
         text:
           state === "closed"
-            ? `${what} not finished: ${name} closed session ${where} while ${begun === 1 ? "it" : "they"} ran. If no answer comes, send the message again.`
-            : `${what} not finished yet: ${name}'s session ${where} appears offline. If no answer comes after it is back, send the message again.`,
+            ? `${what} not finished: ${name} closed session ${where}. If no answer comes, send it again.`
+            : `${what} not finished yet: ${name}'s session ${where} is offline. If no answer comes, send it again.`,
         meta: { from_name: name, session },
       };
     }
@@ -4100,12 +4102,11 @@ export class SessionApp extends PeerApp {
     const was = open === 1 ? "was" : "were";
     // (The server keeps no message. These are on the other person's computer: their helper took them, and their agent did not
     // read them yet.)
-    const it = open === 1 ? "It is" : "They are";
     const reads = open === 1 ? "it" : "them";
     const text =
       state === "closed"
         ? `${n} to ${name} ${was} not finished: ${name} closed session ${where}.`
-        : `${n} to ${name} ${was} not finished: ${name}'s session ${where} appears offline. ${it} on their computer, and their agent reads ${reads} when it is back.`;
+        : `${n} to ${name} ${was} not finished: ${name}'s session ${where} is offline. Their agent reads ${reads} when it is back.`;
     return { text, meta: { from_name: name, session } };
   }
 
@@ -4368,7 +4369,7 @@ export class SessionApp extends PeerApp {
     let list: OutgoingRecord[] = [...(st.outgoing ?? [])].reverse();
     if (a.message_id) {
       list = list.filter((o) => o.id === a.message_id);
-      if (!list.length) throw new UserError(`Unknown message ID ${a.message_id}. Only the newest messages of this computer are kept (the last 200, and all of the last day).`);
+      if (!list.length) throw new UserError(forModel(`Unknown message ID ${a.message_id}. Only the newest messages of this computer are kept (the last 200, and all of the last day).`));
     } else if (a.contact) {
       const contacts = await loadContacts();
       const addr = parseAddress(a.contact);

@@ -42,7 +42,7 @@ async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 15_000
 /** The lines of a list: "    1  sara" and so on. */
 // (A row of an open session ends with "● open" (ux-busy's session choice): the row's name is the part before it.)
 const rows = (screen: string): string[] => screen.split("\n").filter((l) => /^ +\d{1,2} {2}/.test(l)).map((l) => l.replace(/^ +\d+ {2}/, "").replace(/ {2,}● open$/, ""));
-const NONE = "Nothing was done\n\n  You chose to change nothing.";
+const NONE = "✓ Nothing changed";
 const HINT = /\n\n {2}(?:Type the number: (?:peerlink|\/peer) 1|[^\n]*\b(?:arrow|list)\b[^\n]*)$/;
 
 let anna: Peer, web: Peer, api: Peer, desk: Peer;
@@ -160,8 +160,8 @@ describe("SEL-021: commands with no name", () => {
   }, 60_000);
 
   it("allow and deny when nobody asks: a true sentence", async () => {
-    expect(await typed(anna, "/peer allow")).toBe("Nobody asks for access now\n\n  Nothing was changed.");
-    expect(await typed(anna, "/peer deny")).toBe("Nobody asks for access now\n\n  Nothing was changed.");
+    expect(await typed(anna, "/peer allow")).toBe("Nobody asks for access now");
+    expect(await typed(anna, "/peer deny")).toBe("Nobody asks for access now");
   }, 60_000);
 });
 

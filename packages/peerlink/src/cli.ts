@@ -20,7 +20,7 @@ import { SessionApp } from "./session-app.ts";
 import { WOKEN_RULES, createServer, pushChannel, VERSION } from "./server.ts";
 import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, saveIdentity } from "./identity.ts";
 import { MIN_PASSPHRASE, backup, restore } from "./backup.ts";
-import { emailScreen, orgInTerminal, runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
+import { NOT_SET_UP, emailScreen, orgInTerminal, runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
 import { RelayHttp } from "./relay-client.ts";
 import { claudePid, clearLines, inTerminal } from "../../../plugin/hooks/lib.mjs";
 import { sleepingInFront } from "./codex-front.ts";
@@ -29,6 +29,7 @@ import { normalizeName } from "./names.ts";
 import { fullHomePath, homeFile, peerlinkHome, readJson } from "./fsutil.ts";
 import { askHidden } from "./ui.ts";
 import { SETUP_LINE } from "./version.ts";
+import { answer, done as doneSign, failed as failedSign, step as stepLine } from "./say.ts";
 import * as readline from "node:readline/promises";
 import path from "node:path";
 import * as nodeFs from "node:fs";
@@ -40,7 +41,7 @@ const require_fs = () => nodeFs;
 
 export const TAGLINE = "Your agent has friends now.";
 /** What `peerlink opencode` (the start command of older versions) says now. */
-export const OPENCODE_ALIAS = "Start opencode as usual: peerlink is in every OpenCode session after setup. In the session, type: /peer status";
+export const OPENCODE_ALIAS = "Start opencode as usual: peerlink is in every session\n\n  In the session, type: /peer status";
 
 export const DESCRIPTION = "Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too.";
 
@@ -267,16 +268,17 @@ function inGitProject(dir: string): boolean {
 
 async function cmdBackup(args: string[]): Promise<void> {
   const id = await loadIdentity();
-  if (!id) throw new Error("There is nothing to back up: peerlink is not set up on this computer.");
+  if (!id) throw new Error(`There is nothing to back up\n\n  To set up peerlink: ${SETUP_LINE}`);
   // The home folder, not the current one (often a git project); the date keeps older backups.
   const file = path.resolve(args[0] ?? path.join(os.homedir(), `peerlink-backup-${id.code}-${new Date().toISOString().slice(0, 10)}.json`));
-  if (nodeFs.existsSync(file)) throw new Error(`${file} already exists, so nothing was written. Type another file name: peerlink backup <file>`);
+  if (nodeFs.existsSync(file)) throw new Error("That file exists already, so nothing was written\n\n  To choose another file: peerlink backup <file>");
   const pass = await askPassphrase(`Passphrase for the backup (at least ${MIN_PASSPHRASE} characters): `, true);
   const code = await backup(file, pass);
   process.stdout.write(
-    `Backup of ${code} written to ${file}. Keep it and the passphrase safe and separate.\nIt holds your keys and contacts. It does not hold your messages, shared sessions and webhook settings. After you change your keys, make a new backup.\n${
-      inGitProject(path.dirname(file)) ? "This folder is a git project: do not commit the backup.\n" : ""
-    }`,
+    `${answer(doneSign(`Backup of ${code} written`), {
+      facts: [["File", file]],
+      notes: [inGitProject(path.dirname(file)) ? "This folder is a git project: do not commit the backup." : "Keep the file and the passphrase safe, in different places."],
+    })}\n`,
   );
 }
 
@@ -285,24 +287,27 @@ async function cmdRestore(args: string[]): Promise<void> {
   if (!file) throw new Error("Usage: peerlink restore <file> [--force]");
   const pass = await askPassphrase("Passphrase of the backup: ");
   const code = await restore(file, pass, { force: args.includes("--force") });
-  process.stdout.write(`Restored identity ${code}. Close your open sessions and start them again. Use one identity on one computer at a time: on the old computer, run: peerlink uninstall --yes --local\n`);
   const id = await loadIdentity();
   // (F-13) The account of this backup was deleted: it never comes back.
   if (id?.relay && (await new RelayHttp(id.relay, id).hasLeft(code).catch(() => false))) {
-    process.stdout.write(`This backup is of an account that was deleted (peerlink uninstall). A deleted account never comes back, so this code cannot connect. To start again with a new code: peerlink uninstall --yes --local, then: ${SETUP_LINE}\n`);
+    process.stdout.write(`${answer(failedSign("The account of this backup was deleted"), { notes: ["A deleted account never comes back. Remove it, then run setup again."], next: stepLine("remove it", "peerlink uninstall --yes --local") })}\n`);
     process.exitCode = 1;
     return;
   }
   const keys = id?.relay ? await new RelayHttp(id.relay, id).getKeys(code).catch(() => undefined) : undefined;
-  if (id && keys && keys.sign_pk !== id.file.sign_pk)
-    process.stdout.write(`This backup is older than your last key change, so the peerlink server does not accept its keys. Restore a newer backup, or start again with a new code: peerlink uninstall --yes --local, then: ${SETUP_LINE}\n`);
+  if (id && keys && keys.sign_pk !== id.file.sign_pk) {
+    process.stdout.write(`${answer(failedSign("This backup is older than your last key change"), { notes: ["The server does not take its keys. Restore a newer backup, or start again."], next: stepLine("start again", "peerlink uninstall --yes --local") })}\n`);
+    return;
+  }
+  // (One computer for one account: the old one stops.)
+  process.stdout.write(`${answer(doneSign(`Restored ${code}`), { notes: ["Start your open sessions again."], next: stepLine("stop it on the old computer", "peerlink uninstall --yes --local") })}\n`);
 }
 
 async function whoami(): Promise<void> {
   await sodiumReady();
   const id = await loadIdentity();
   if (!id) {
-    process.stdout.write(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}\n`);
+    process.stdout.write(`${NOT_SET_UP}\n`);
     process.exitCode = 1;
     return;
   }
@@ -351,10 +356,10 @@ async function needsPerson(words: string): Promise<boolean> {
   const line = /^email\s/i.test(words) ? "peerlink email <address>" : /^org\s+(?!(?:all|leave|prove)\b)/i.test(words) ? "peerlink org <your work mail address>" : mailCodeOf(words) ? "peerlink <the 8 digits>" : `peerlink ${words.split("\n")[0]!.slice(0, 120)}`;
   process.stderr.write(
     t.is === "made" || t.is === "unknown"
-      ? `Nothing was done: ${t.is === "made" ? `this terminal was opened after ${t.agent} started` : "peerlink cannot see which program opened this terminal"}, so peerlink cannot be sure that a person types here, and not a program.\nIn the chat box of your session, type: ${line}\n`
+      ? `${answer(failedSign(`Not done: ${t.is === "made" ? `this terminal opened after ${t.agent}` : "peerlink cannot see who opened this terminal"}`), { notes: ["peerlink cannot be sure that a person types here."], next: `In the chat box of your session, type: ${line}` })}\n`
       : OF_ONE_SESSION.test(words)
-        ? `Nothing was done: this command belongs to one session, and no session runs it here.\nIn the chat box of that Claude Code or Codex session, type: ${line}\n`
-        : `Nothing was done: a script or another program runs this command, and it needs a person.\nIn your own terminal, or in the chat box of Claude Code or Codex, type: ${line}\n`,
+        ? `${answer(failedSign("Not done: this command belongs to one session"), { next: `In the chat box of that session, type: ${line}` })}\n`
+        : `${answer(failedSign("Not done: this command needs a person"), { notes: ["A script or another program runs it here."], next: `In your own terminal or chat box, type: ${line}` })}\n`,
   );
   process.exitCode = 2;
   return true;
@@ -391,9 +396,14 @@ function inTerminalForm(): void {
 }
 
 async function main(): Promise<void> {
-  if (Number(process.versions.node.split(".")[0]) < 20) throw new Error(`Node.js ${process.versions.node} is too old. Install Node.js 20 or newer from https://nodejs.org, then run the command again.`);
+  if (Number(process.versions.node.split(".")[0]) < 20) throw new Error(`Node.js ${process.versions.node} is too old for peerlink\n\n  To fix it: install Node.js 20 or newer from https://nodejs.org`);
   fullHomePath();
   const [cmd = "serve", ...rest] = process.argv.slice(2);
+  // (The tests' build: the whole output is checked as one screen. screen-gate.ts.)
+  if (cmd !== "serve" && cmd !== "__complete") {
+    const gate = await import("./screen-gate.ts");
+    gate.watchOutput(`cli ${cmd}`, () => gate.screenKind() ?? (/^(?:help|--help|-h)$/.test(cmd) || rest.includes("--help") || rest.includes("-h") || process.argv.length <= 2 ? "help" : /^(?:status|doctor|whoami|init)$/.test(cmd) ? "report" : /^(?:setup|uninstall|install)$/.test(cmd) ? "steps" : undefined));
+  }
   // Typed by a person with no command: the help, not an MCP server that waits without a word.
   if (process.argv.length <= 2 && process.stdin.isTTY) {
     inTerminalForm();
@@ -425,7 +435,7 @@ async function main(): Promise<void> {
     if (agentAbove()) {
       // A bare yes or no in an agent's shell can still be the answer to a question of peerlink (below).
       if (inbox || rest.length) {
-        process.stdout.write(`✗ ${inbox ? "Not shown" : "Not answered"}\n\n  Only the user reads and answers a message that waits for their yes.\n  peerlink shows it to the user, never to the agent.\n  To do it, the user types in their own terminal or chat box: peerlink ${typed}\n`);
+        process.stdout.write(`${answer(failedSign(inbox ? "Not shown" : "Not answered"), { notes: ["Only the user reads and answers it, never the agent."], next: `To do it, the user types in their own terminal or chat box: peerlink ${typed}` })}\n`);
         process.exitCode = 1;
         return;
       }
@@ -497,7 +507,7 @@ async function main(): Promise<void> {
       if (/^(?:start|on)$/i.test(rest[0] ?? "") && ((await needsPerson(typed)) || (await fenced(typed)))) return;
       const { wakeWords } = await import("./wake-helper.ts");
       const said = await wakeWords(typed, null);
-      if (said === null) throw new Error(`there is no command "${typed}". Try: peerlink service, peerlink service stop, peerlink service start`);
+      if (said === null) throw new Error(`there is no command "${typed}"\n\n  Try: peerlink service start   or   peerlink service stop`);
       process.stdout.write(`${clearLines(said)}\n`);
       return;
     }
@@ -508,7 +518,7 @@ async function main(): Promise<void> {
       process.exitCode = rest.length ? 2 : 0;
       return;
     case "gemini":
-      process.stdout.write("peerlink does not work in Gemini CLI any more. Antigravity CLI took its place: start agy as usual, and type there: peerlink status\n");
+      process.stdout.write(`${answer(failedSign("peerlink works in Antigravity CLI now, not in Gemini CLI"), { next: "Start agy, then type in its session: peerlink status" })}\n`);
       process.exitCode = 2;
       return;
     case "invite":
@@ -568,7 +578,7 @@ async function main(): Promise<void> {
             process.stdout.write(`${(await import("./webhook-command.ts")).detailsText({ eventsWake: () => true }, name, h, key)}\n`);
             return;
           }
-          process.stdout.write("A webhook belongs to one session, and a terminal is not a session.\nIn the chat box of that Claude Code or Codex session, type: peerlink webhook start\n");
+          process.stdout.write(`${answer(failedSign("A webhook belongs to a session, not to a terminal"), { next: "In the chat box of that session, type: peerlink webhook start" })}\n`);
           return;
         }
         // (`peerlink email <address>` too: after the mail, the program stays open for the code.)
@@ -579,10 +589,10 @@ async function main(): Promise<void> {
       }
       if (cmd === "claude" || cmd === "codex") {
         // peerlink 0.2.x started these; now they start as usual and turn peerlink on per project.
-        process.stdout.write(`Start ${cmd} as usual. In a session, type: ${cmd === "codex" ? "$peerlink" : "/peer"} invite or ${cmd === "codex" ? "$peerlink" : "/peer"} accept <link>; the first time in a project, peerlink turns itself on there.\n`);
+        process.stdout.write(`${answer(`Start ${cmd} as usual`, { next: `In a session, type: ${cmd === "codex" ? "$peerlink" : "/peer"} invite   or   ${cmd === "codex" ? "$peerlink" : "/peer"} accept <link>` })}\n`);
         return;
       }
-      process.stderr.write(`peerlink: there is no command "${cmd}". To see every command: peerlink help\n`);
+      process.stderr.write(`peerlink: there is no command "${cmd}"\n\n  To see every command: peerlink help\n`);
       process.exitCode = 2;
   }
 }

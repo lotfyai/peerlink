@@ -110,13 +110,13 @@ describe("an invite with usernames", () => {
     expect((await cmd(lotfy, "status")).say).toContain(step);
     for (const [typed, want] of [
       ["Lotfy Ali", "A username has letters a-z, numbers and single hyphens\n\n  Type: peerlink username lotfy-ali"],
-      ["José", "A username has only the letters a-z, numbers and single hyphens\n\n  Type: peerlink username jose"],
-      ["لطفي", "A username has only the letters a-z, numbers and single hyphens\n\n  Type: peerlink username <name>"],
+      ["José", "A username has only a-z, numbers and single hyphens\n\n  Type: peerlink username jose"],
+      ["لطفي", "A username has only a-z, numbers and single hyphens\n\n  Type: peerlink username <name>"],
       ["al", "Too short: a username has 4 to 20 characters\n\n  Type: peerlink username <name>"],
       ["a-very-long-username-for-me", "Too long: a username has 4 to 20 characters\n\n  Type: peerlink username a-very-long-username"],
       ["5sara", "A username starts with a letter\n\n  It has no hyphen at the end and no two hyphens together.\n  Type: peerlink username sara"],
       ["me@example.com", "That is an email address\n\n  A username is a short word, for example: sara\n  Type: peerlink username <name>"],
-      ["lot\u200bfy", "A username has only the letters a-z, numbers and single hyphens\n\n  Type: peerlink username lot-fy"],
+      ["lot\u200bfy", "A username has only a-z, numbers and single hyphens\n\n  Type: peerlink username lot-fy"],
     ] as const) expect((await cmd(lotfy, `username ${typed}`)).say, typed).toBe(want);
     // A typing mistake would stay for ever: one question, and no takes nothing.
     const question = "Take the username lotfy?\n\n  You can never change it, and nobody else can get it.\n  To answer: peerlink yes   or   peerlink no";
@@ -127,12 +127,12 @@ describe("an invite with usernames", () => {
     await lotfy.userSays();
     expect((await cmd(lotfy, "yes")).say).toBe("✓ You are lotfy, for ever\n\n  To connect with a person: peerlink invite");
     const inv = await cmd(lotfy, "invite");
-    expect(inv.say).toMatch(/^Send this line to one person(?: {3}✓ copied)?\n\n {2}peer accept https:\S+\n\n {2}It works one time, for 24 hours, and shares no session\.\n {2}New to peerlink\? The link shows the first steps\.$/);
+    expect(inv.say).toMatch(/^Send this line to one person(?: {3}✓ copied)?\n\n {2}peer accept https:\S+\n\n {2}It works one time, for 24 hours, and shares no session\.$/);
     const line = `accept ${linkIn(inv.say)}`;
     expect((await cmd(sara, line)).say).toBe(`First choose your username: the other person sees it\n\n  The link still works: accept it again after that.\n  ${step}`);
     await take(sara, "sara");
     // Each side gets the other one's username, never the computer's login name. Nothing is shared.
-    expect((await cmd(sara, line)).say).toBe("✓ Connected with lotfy\n\n  No session is shared yet. Each of you shares their own.\n  To let lotfy write to this one: peerlink share lotfy");
+    expect((await cmd(sara, line)).say).toBe("✓ Connected with lotfy\n\n  No session is shared yet.\n  To let lotfy write to this one: peerlink share lotfy");
     expect(await nextBarNotice(lotfyHome)).toBe("sara accepted your invite");
     expect([await names(saraHome), await names(lotfyHome)]).toEqual([["lotfy"], ["sara"]]);
     expect((await cmd(lotfy, "message sara: hi")).say).toContain("sara shares no session with you yet");
@@ -146,14 +146,14 @@ describe("an invite with usernames", () => {
   it("a word after invite is no name; a contact and an own agent answer as before", async () => {
     const r = await cmd(lotfy, "invite omar");
     expect(r.say).toMatch(/peer accept https:/);
-    expect(r.say).toContain('"omar" is not saved: each person has their own username.');
+    expect(r.say).toMatch(/^Send this line to one person/);
     expect((await cmd(lotfy, "invite sara")).say).toMatch(/^sara is already a contact\n/);
-    expect((await cmd(lotfy, "invite codex")).say).toMatch(/^Codex is your own agent/);
+    expect((await cmd(lotfy, "invite codex")).say).toMatch(/your own agent/);
     expect((await cmd(lotfy, "status")).say).toContain("1 not used yet");
   }, 30_000);
 
   it("a contact has no other name: rename changes only the session", async () => {
-    expect((await cmd(lotfy, "rename sara to boss")).say).toContain("✗ Nothing changed\n\n  sara is a contact, and a contact has its own username, so you cannot change it.");
+    expect((await cmd(lotfy, "rename sara to boss")).say).toContain("✗ sara is a contact: its name cannot change");
     expect((await cmd(lotfy, "rename boss")).say).toBe("✓ This session is now called boss");
     expect(await names(lotfyHome)).toEqual(["sara"]);
   }, 30_000);
@@ -173,7 +173,7 @@ describe("an invite with usernames", () => {
     await fs.writeFile(file, JSON.stringify({ v: 1, contacts: [{ name: "Lotfy", code: "pl-0000-0000", relay: relay.url, sign_pk: "", box_pk: "", added_at: 1, verified: "invite" }] }));
     const inv = await cmd(lotfy, "invite");
     const r = await cmd(mona, `accept ${linkIn(inv.say)}`);
-    expect(r.say).toMatch(/^✓ Connected with lotfy-2\n\n {2}You have another contact named lotfy, so this one is lotfy-2 here\.\n {2}No session is shared yet\./);
+    expect(r.say).toMatch(/^✓ Connected with lotfy-2\n\n {2}You have another contact named lotfy, so this one is lotfy-2 here\.\n {2}To let/);
     expect(await names(h)).toEqual(["Lotfy", "lotfy-2"]);
     expect(await nextBarNotice(lotfyHome)).toBe("mona accepted your invite");
   }, 30_000);
@@ -185,7 +185,7 @@ describe("an invite with usernames", () => {
     await lotfy.send("sara", "still there?");
     await sara.waitEvent((e) => e.content === "still there?");
     const r = await cmd(lotfy, `accept ${linkIn((await cmd(sara, "invite")).say)}`);
-    expect(r.say).toMatch(/^✓ Connected with sara\n\n {2}The sessions that were shared before stay shared\./);
+    expect(r.say).toMatch(/^✓ Connected with sara\n\n {2}Sessions shared before stay shared\./);
     expect((await names(lotfyHome)).filter((n) => n.startsWith("sara"))).toEqual(["sara"]);
   }, 30_000);
 
@@ -364,14 +364,14 @@ describe("the terminal", () => {
   it("a script: --username chooses it, a wrong or taken one is said, and with no flag nothing is asked", async () => {
     const env = await envFor("script");
     const bad = await cli(["setup", "--username", "No Good"], env);
-    expect([bad.code, bad.out]).toEqual([1, "A username has letters a-z, numbers and single hyphens. Use: --username no-good. Nothing was changed.\n"]);
+    expect([bad.code, bad.out]).toEqual([1, "A username has letters a-z, numbers and single hyphens. Use: --username no-good\n"]);
     const none = await cli(["setup"], env);
     expect(none.code, none.out).toBe(0);
     // (A line for a terminal has the short name of the program, which this setup added.)
-    expect(none.out).toContain("You have no username yet. Before your first invite, type: peer username <name>");
+    expect(none.out).toContain("No username yet. To choose one before your first invite: peer username <name>");
     const taken = await cli(["setup", "--username", "zeina"], env);
     expect(taken.code).toBe(1);
-    expect(taken.out).toContain('zeina is not available. Choose another name. To choose your username, run: peer username <name>');
+    expect(taken.out).toContain('zeina is not available. Choose another name. To choose one: peer username <name>');
     const ok = await cli(["setup", "--username", "karim-s"], env);
     expect(ok.code, ok.out).toBe(0);
     expect(ok.out).not.toContain("no username");
@@ -382,7 +382,7 @@ describe("the terminal", () => {
     // An agent's shell cannot change it.
     const agent = await cli(["username", "other-name"], env);
     expect(agent.code).toBe(2);
-    expect(agent.out).toContain("it needs a person.\nIn your own terminal, or in the chat box of Claude Code or Codex, type: peerlink username other-name");
+    expect(agent.out).toContain("needs a person\n\n  A script or another program runs it here.\n  In your own terminal or chat box, type: peerlink username other-name");
     // A session where peerlink is not loaded: the same commands.
     const plain = await new Promise<string>((resolve) => {
       const c = spawn(process.execPath, [CLI, "anywhere-hook"], { env: { ...(process.env as Record<string, string>), ...env, PEERLINK_TEST_CLAUDE_ARGS: "claude" } });

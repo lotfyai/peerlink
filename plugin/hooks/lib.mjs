@@ -8,6 +8,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { CODEX_ON_WINDOWS, WINDOWS, processes } from "./windows.mjs";
+import { screenLine, shapeLog } from "./screen-rule.mjs";
 import { GONE, ROOT, ROOT_TAKEN, SIGNED, joinedInvite, knownFirstWord, shown as shownAs, shownInTerminal, typedRoot, unknownWord } from "./root.mjs";
 export { knownFirstWord, unknownWord };
 
@@ -821,11 +822,11 @@ export const stopRunBeside = (conversation) => askService({ event: "StopWork", c
 
 const hhmm = (t) => `${String(new Date(t).getHours()).padStart(2, "0")}:${String(new Date(t).getMinutes()).padStart(2, "0")}`;
 /** The texts of a window beside a run (the same words as wake-helper.ts). */
-export const besideLine = (b) => `peerlink works in this conversation for ${b.for} right now, since ${hhmm(b.since)}. It ends by itself; to end it now: peerlink stop work`;
+export const besideLine = (b) => `peerlink works here for ${b.for} since ${hhmm(b.since)}\n  To end it now: peerlink stop work`;
 export const besideWait = (b) =>
-  `peerlink works in this conversation for ${b.for} right now, since ${hhmm(b.since)}, so your prompt did not start.\n\n  Your text is still in the input box: press Enter when the work ended.\n  To end the work now: peerlink stop work`;
+  `✗ Not started: peerlink works here for ${b.for}\n\n  Your text is still in the input box: press Enter when the work ended.\n  To end the work now: peerlink stop work`;
 export const besideOld = (who) =>
-  `peerlink finished its work for ${who} in this conversation. This window opened before that, so it does not show the end of it.\n\n  To go on here: type /resume and choose this conversation again. Your text is still in the input box.`;
+  `✗ Not started: peerlink worked here for ${who}\n\n  This window does not show it yet. Your text is still in the input box.\n  To see it: type /resume and choose this conversation again`;
 
 /** The one prompt of a run with no window that peerlink's background service starts (packages/peerlink/src/wake.ts). */
 export const WAKE_PROMPT = "peerlink: something waits for this session. peerlink's next message here says what it is.";
@@ -1028,6 +1029,8 @@ export function launchedWithChannel() {
 
 /** The answer of a hook. On Windows in plain ASCII (other letters as \\uXXXX): a shell in between can have an old code page. */
 export function out(obj) {
+  // (Inside the tests: the texts that the person reads keep the rule of a screen. screen-rule.mjs.)
+  if (shapeLog()) for (const k of ["systemMessage", "reason", "stopReason"]) screenLine(obj?.[k], `hook ${k}`);
   process.stdout.write(hookJson(obj));
 }
 /**

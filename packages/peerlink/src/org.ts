@@ -17,15 +17,15 @@ import { punycodeNote, shownDomain } from "./org-names.ts";
 import { and, answer, done, failed, groups, step, waits } from "./say.ts";
 import { isPerson, loadContacts, loadState, updateContacts, updateState, type Contact } from "./store.ts";
 
-export const NO_ORGS = "This peerlink server has no orgs. To connect with a person: peerlink invite";
+export const NO_ORGS = answer(failed("This peerlink server has no orgs"), { next: step("connect with a person", "peerlink invite") });
 export const ORG_LINE = "peerlink org <your work mail address>";
-export const NOT_TYPED = `For your privacy, the agent does not handle your address or its code, and nothing was changed. Type the line yourself: ${ORG_LINE}`;
+export const NOT_TYPED = answer(failed("For your privacy, type this line yourself"), { notes: ["The agent never handles your address or its code."], next: ORG_LINE });
 /** OpenCode and Antigravity: a typed line stays in the conversation with the model there. */
-export const IN_A_TERMINAL = `Type this line in a terminal: ${ORG_LINE}`;
+export const IN_A_TERMINAL = answer("Type this line in a terminal", { next: ORG_LINE });
 export const NOT_REACHED = "peerlink did not reach the server, so nothing was changed.";
 /** OpenCode and Antigravity, while a code of a mail waits: a typed line there stays in the conversation with the model. */
-export const CODE_NOT_HERE = "A code from a mail waits. Type it in the terminal where you asked for it (or alone in a Claude Code or Codex session), not here: here the agent reads every typed line.";
-const LATER = "You can finish in the next 15 minutes: peerlink <the 8 digits>";
+export const CODE_NOT_HERE = answer(failed("Type the code in the terminal where you asked for it"), { notes: ["Not here: here the agent reads every typed line."] });
+const LATER = "The code works for 15 minutes: peerlink <the 8 digits>";
 const NEW_CODE = `To get a new one: ${ORG_LINE}`;
 /** The list in memory, and how many rows a screen shows. */
 export const LIST_KEEP_MS = 10 * 60_000;
@@ -179,21 +179,17 @@ export const onlyCode = (prompt: unknown): string | null => (typeof prompt === "
 const refused = (domain: string, why: string): string => answer(failed(`No org for ${shownDomain(domain)}`), { notes: [why], next: step("connect with a person", "peerlink invite") });
 export const publicText = (domain: string): string => refused(domain, `${shownDomain(domain)} is a public mail service: its people are strangers.`);
 export const schoolText = (domain: string): string => refused(domain, "A school or university has too many people for one list.");
-export const pausedText = (domain: string): string => `The org ${shownDomain(domain)} is paused: its domain is on our list of public mail services.`;
+export const pausedText = (domain: string): string => `The org ${shownDomain(domain)} is paused: its domain is public mail.`;
 
-/** The join result. It is the consent text too: who sees the username, that no session is reached, and how to leave. */
-export function joinedText(domain: string, names: string[], others: number, me: string | null, managedBy: string | null = null): string {
-  const who =
-    others <= 0
-      ? [`You are the first one here. A colleague who joins sees your username${me ? `: ${me}` : "."}`, "A colleague reaches no session of yours until you share one."]
-      : others > 3 || names.length < others
-        ? [`${others} accounts there see your username now.`, "They reach no session of yours until you share one."]
-        : [`${and(names)} ${names.length === 1 ? "sees" : "see"} your username now.`, `${names.length === 1 ? `${names[0]} reaches` : "They reach"} no session of yours until you share one.`];
-  return answer(done(`You are in the org ${shownDomain(domain)}`), { notes: [punycodeNote(domain), ...who, managedBy ? `Your org is managed by ${managedBy}.` : null], next: step("leave the org", "peerlink org leave") });
+/** The join result. It is the consent text too: who sees the username, and that no session is reached. (GUIDE.md: how to leave.) */
+export function joinedText(domain: string, names: string[], others: number, _me: string | null, managedBy: string | null = null): string {
+  const named = names.length > 0 && names.length === others ? `${and(names)} ${names.length === 1 ? "sees" : "see"} your username.` : null;
+  const who = others <= 0 ? "Colleagues who join see your username." : named && named.length <= 44 ? named : `${others} ${others === 1 ? "colleague sees" : "colleagues see"} your username.`;
+  return answer(done(`You are in the org ${shownDomain(domain)}${managedBy ? `, managed by ${managedBy}` : ""}`), { notes: [punycodeNote(domain) ?? `${who} They reach no session of yours.`], next: step("leave the org", "peerlink org leave") });
 }
 
 export const individualText = (): string =>
-  answer("You use peerlink as an individual", { notes: ["With a work mail address you see the usernames of your colleagues, and they see yours."], next: step("join your org", ORG_LINE) });
+  answer("You use peerlink as an individual", { notes: ["In an org, colleagues see each other's usernames."], next: step("join your org", ORG_LINE) });
 
 /** The list: the usernames in one group, each with its mark, and one next step. `all`: every row. */
 export function listText(o: OrgInfo, contacts: Contact[], all: boolean): string {
@@ -203,7 +199,7 @@ export function listText(o: OrgInfo, contacts: Contact[], all: boolean): string 
   const mark = (m: Member): string | null => (m.same ? "same mail address" : contacts.some((c) => isPerson(c, m.code) && !c.blocked) ? "contact" : null);
   const rows = o.members.map((m) => [m.name, mark(m)] as const);
   const first = o.members.find((m) => !m.same && !contacts.some((c) => isPerson(c, m.code))) ?? o.members.find((m) => !m.same);
-  if (!rows.length) return answer(head, { notes: [punycodeNote(o.domain), "A colleague who joins sees your username, and you see theirs.", STAYS], next: step("leave the org", "peerlink org leave") });
+  if (!rows.length) return answer(head, { notes: [punycodeNote(o.domain) ?? "A colleague who joins sees your username, and you see theirs."], next: step("leave the org", "peerlink org leave") });
   // More names than one screen: the first 20, then "+5" (say.ts cuts a group so); `all` prints every name.
   const cut = !all && rows.length > LIST_ROWS;
   const next = cut ? step("see all", "peerlink org all") : first ? step("share this session with one", `peerlink share with ${first.name}`) : null;
@@ -213,7 +209,7 @@ export function listText(o: OrgInfo, contacts: Contact[], all: boolean): string 
 /** The one honest line. */
 export const STAYS = "You stay in this org until you leave it or delete the account.";
 
-const leftText = (domain: string): string => answer(done(`You left the org ${shownDomain(domain)}`), { notes: ["Your username is off its list now. Your contacts and your shares stay as they are."] });
+const leftText = (domain: string): string => answer(done(`You left the org ${shownDomain(domain)}`));
 
 /** What the server said, as an answer for the person. Never the address. `domain`: of the address that was typed, or of the org. */
 function problem(e: unknown, domain: string, ctx: { question?: boolean; bare?: boolean } = {}): OrgAnswer {
@@ -230,42 +226,42 @@ function problem(e: unknown, domain: string, ctx: { question?: boolean; bare?: b
     case "bad_address":
       return no("This is not a mail address, so nothing was sent.", { again: true });
     case "public_mailbox":
-      return no("Everybody can open this mailbox. Use a mailbox that only you can open.", { again: true });
+      return no(PUBLIC_BOX, { again: true });
     case "org_public":
       return no(publicText(domain), { again: true });
     case "org_school":
       return no(schoolText(domain), { again: true });
     case "no_mail_there":
-      return no(/domain/.test(m) ? "This address cannot get mail: its domain (the part after @) takes none. Check the address." : "Mail to this address does not arrive. Check it, or use another address.", { again: true });
+      return no(noMailThere(m), { again: true });
     case "org_same":
       return { ok: true, say: `You are in the org ${shownDomain(domain)} already.`, end: true };
     case "org_other":
-      return no(`You are in the org ${shownDomain(domain)}. To change, leave it first: peerlink org leave`, { end: true });
+      return no(answer(failed(`You are in the org ${shownDomain(domain)}`), { next: step("change it, leave it first", "peerlink org leave") }), { end: true });
     case "org_domain_limit":
-      return no(answer(failed("No mail sent"), { notes: [`peerlink cannot send more mail to ${shownDomain(domain)} today. Try again tomorrow.`] }), { end: true });
+      return no(answer(failed("No mail sent"), { notes: [`No more mail to ${shownDomain(domain)} today. Try again tomorrow.`] }), { end: true });
     case "org_wait":
-      return no(answer(failed("No mail sent"), { notes: ["This account asked for codes that nobody used.", `It can ask for a new one ${when(Number(m))}.`] }), { end: true });
+      return no(answer(failed("No mail sent: too many codes that nobody used"), { notes: [`You can ask again ${when(Number(m))}.`] }), { end: true });
     case "work_needed":
-      return no("The server asked for more work than peerlink does, so nothing was sent. Try again in a few minutes.", { end: true });
+      return no(answer(failed("Nothing was sent: the server is busy"), { notes: ["Try again in a few minutes."] }), { end: true });
     case "mail_budget":
-      return no("peerlink cannot send more mail today. Try again tomorrow. Everything else works.", { end: true });
+      return no(MAIL_BUDGET, { end: true });
     case "mail_limit":
-      return no(/network/.test(m) ? "Many codes were asked from this network today. Try again tomorrow." : "You asked for many codes today. Try again tomorrow.", { end: true });
+      return no(/network/.test(m) ? NETWORK_LIMIT : "You asked for many codes today. Try again tomorrow.", { end: true });
     case "mail_down":
     case "dns_down":
-      return no("The mail could not be sent, so nothing was changed. Try again in a few minutes.", { lost: true });
+      return no(MAIL_DOWN, { lost: true });
     case "code_wait":
-      return no(`A code was sent less than a minute ago. Look in your mail, or ${ctx.question ? "type new again" : "try again"} in ${Number(m) || 60} seconds.`);
+      return no(codeWait(Number(m), ctx.question ? "type new again" : "try again"));
     case "code_wrong": {
       const left = Number(m) === 1 ? "1 try is left." : `${Number(m) || "Some"} tries are left.`;
-      return no(ctx.bare ? `peerlink took this line as the code from the mail, and it is not the code. ${left} For your agent, write the number in a sentence.` : `This is not the code from the newest mail. ${left}`, { again: true });
+      return no(ctx.bare ? answer(failed("This line is not the code from the mail"), { notes: [`${left} For your agent, write the number in a sentence.`] }) : wrongCode(Number(m)), { again: true });
     }
     case "code_old":
     case "code_dead":
     case "no_code":
       if (ctx.question) return no("This code does not work any more. For a new mail, type: new", { again: true, dead: true });
       return no(
-        e.code === "code_old" ? `The code is older than 15 minutes, so nothing was changed. ${NEW_CODE}` : e.code === "code_dead" ? `Too many wrong codes, so this code does not work any more. ${NEW_CODE}` : `There is no open code on this computer, so nothing was changed. ${NEW_CODE}`,
+        answer(failed(e.code === "code_old" ? "The code is older than 15 minutes" : e.code === "code_dead" ? "Too many wrong codes: this code is dead" : "No code waits on this computer"), { next: NEW_CODE }),
         { dead: true },
       );
     case "org_full":
@@ -273,7 +269,7 @@ function problem(e: unknown, domain: string, ctx: { question?: boolean; bare?: b
     case "org_full_new": {
       // "25 <ms>": the number of new mailboxes in 30 days, and when the next one can join.
       const [n, at] = m.split(" ").map(Number);
-      return no(answer(failed(`The org ${shownDomain(domain)} is full for now`), { notes: [`${n || 25} new mailboxes joined it in the last 30 days, and that is the limit for now.`, `The next one can join ${when(at ?? 0)}.`], next: step("connect with a person", "peerlink invite") }), { end: true });
+      return no(answer(failed(`The org ${shownDomain(domain)} is full for now`), { notes: [`The next one can join ${when(at ?? 0)}.`], next: step("connect with a person", "peerlink invite") }), { end: true });
     }
     case "org_address_full": {
       const n = names(m);
@@ -304,7 +300,7 @@ export function when(at: number, now = Date.now()): string {
 /** The day's looks at the org list are used up: it works again at 00:00 UTC. */
 export function listLimitText(n: number, now = Date.now()): string {
   const midnight = Math.floor(now / 86_400_000 + 1) * 86_400_000;
-  return answer(failed("Your org list cannot be read now"), { notes: [`It was read ${Number(n) || 10} times today, the most for one day.`, `It works again ${when(midnight, now)}.`] });
+  return answer(failed(`Your org list was read ${Number(n) || 10} times today`), { notes: [`That is the most for one day. It works again ${when(midnight, now)}.`] });
 }
 
 /** Was this the answer of a code that belongs to an org (and not to the mail of a username)? */
@@ -341,8 +337,8 @@ export async function canJoin(id: Identity): Promise<boolean> {
 export async function orgStart(id: Identity, typed: string, how: "session" | "terminal" | "plain" = "plain"): Promise<OrgAnswer> {
   const a = emailOf(typed);
   // "josé@example.com": a real address, but the mail company takes only plain letters before the @.
-  if (!a && /^[^@\s]*[^\x00-\x7f][^@\s]*@[^@\s]+$/u.test(typed.trim())) return no("peerlink cannot send to an address with such letters before the @ yet, so nothing was sent. Use another address of the same domain.", { again: true });
-  if (!a) return no(`This is not a mail address, so nothing was sent. Type one address, for example: peerlink org omar@example.com`, { again: true });
+  if (!a && /^[^@\s]*[^\x00-\x7f][^@\s]*@[^@\s]+$/u.test(typed.trim())) return no(answer(failed("peerlink cannot send to such letters before the @"), { notes: ["Use another address of the same domain."] }), { again: true });
+  if (!a) return no(answer(failed("This is not a mail address"), { next: "For example: peerlink org omar@example.com" }), { again: true });
   // A typing mistake of a public domain is that public domain: no "did you mean" step.
   const typo = emailTypo(a);
   const shown = typo ? typo.slice(typo.indexOf("@") + 1) : a.domain;
@@ -369,12 +365,10 @@ export async function orgStart(id: Identity, typed: string, how: "session" | "te
     const until = Number(r.until) || ts + 15 * 60_000;
     const hint = maskEmail(a);
     await remember({ domain: a.domain, hint, since: ts, open: until });
-    const from = emailOf(r.from)?.exact;
-    const sender = from ? ` The sender is ${from}.` : "";
     const say =
       how === "terminal"
-        ? `A mail with a code is on its way to ${hint}. It can take a minute. Look in spam too.`
-        : codeOnItsWay(sender);
+        ? answer(done(`A mail with a code is on its way to ${hint}`), { notes: ["No mail in a minute? Look in spam, or type: new"] })
+        : codeOnItsWay(hint);
     return { ok: true, sent: true, until, say };
   } catch (e) {
     // (The org that this account is in, for "you are in the org ... already".)
@@ -383,15 +377,22 @@ export async function orgStart(id: Identity, typed: string, how: "session" | "te
 }
 
 /**
- * The one text while the code of a mail waits (an org's work mail, and the mail of a username: email.ts): where it comes
- * from, its 15 minutes, the true rule for a line of only digits (lib.mjs codeWaits: in any session of this account), and
- * how to use it.
+ * The one text while the code of a mail waits (an org's work mail, and the mail of a username: email.ts). Its sender, and
+ * that a line of only 8 digits is the code in any session (lib.mjs codeWaits), are in GUIDE.md; "no mail?" is a row of
+ * the wait list (register.js).
  */
-export const codeOnItsWay = (sender: string): string =>
-  answer(waits("Look in your mail for a code"), {
-    notes: [`It comes when this address can be used.${sender}`, "It works for 15 minutes. No mail after a minute? Look in spam too.", "Meanwhile a line of only 8 digits, in any session, is taken as the code."],
-    next: "To use the code: peerlink <the 8 digits>",
-  });
+export const codeOnItsWay = (hint: string): string =>
+  answer(done(`A mail with a code is on its way to ${hint}`), { notes: ["The code works for 15 minutes."], next: "To use the code: peerlink <the 8 digits>" });
+
+/** The texts of a mail's code that the org and the email of a username share. */
+export const PUBLIC_BOX = answer(failed("Everybody can open this mailbox"), { notes: ["Use a mailbox that only you can open."] });
+export const MAIL_DOWN = answer(failed("The mail could not be sent"), { notes: ["Try again in a few minutes."] });
+export const MAIL_BUDGET = answer(failed("peerlink cannot send more mail today"), { notes: ["Try again tomorrow. Everything else works."] });
+export const NETWORK_LIMIT = answer(failed("Too many codes from this network today"), { notes: ["Try again tomorrow."] });
+export const noMailThere = (m: string): string =>
+  /domain/.test(m) ? answer(failed("This address cannot get mail"), { notes: ["Its domain (the part after @) takes no mail. Check the address."] }) : answer(failed("Mail to this address does not arrive"), { notes: ["Check it, or use another address."] });
+export const codeWait = (seconds: number, again = "try again"): string => answer(failed("A code was sent less than a minute ago"), { notes: [`Look in your mail, or ${again} in ${seconds || 60} seconds.`] });
+export const wrongCode = (left: number): string => answer(failed("Not the code from the newest mail"), { notes: [`${left === 1 ? "1 try is" : `${left || "Some"} tries are`} left. Type the 8 digits again.`] });
 
 /** The answer of the code request, when the code was an org code: the person is a member now. */
 export async function orgJoined(r: unknown): Promise<OrgAnswer> {
@@ -420,7 +421,7 @@ export async function orgCode(id: Identity, typed: string, ctx: { question?: boo
   if (!code) return no("A code has 8 digits.", { again: true });
   try {
     const r = (await http(id).op("email_code", { code })) as { org?: unknown };
-    if (r?.org === undefined) return no("This code was for the mail of your username, and it is checked now. To join your org: peerlink org <your work mail address>", { end: true });
+    if (r?.org === undefined) return no(answer(done("This code checked the email of your username"), { next: step("join your org", ORG_LINE) }), { end: true });
     return await orgJoined(r.org);
   } catch (e) {
     return orgCodeProblem(e, ctx);
@@ -530,21 +531,21 @@ export async function orgReport(id: Identity, all: boolean, ask?: (op: string, a
 export async function orgLeave(id: Identity, name: string | null): Promise<OrgAnswer> {
   const m = await mine();
   const other = name === null ? null : usernameOf(name.replace(/^@/, ""));
-  if (name !== null && !other) return no(answer(failed("Not done"), { notes: [`"${name.slice(0, 40)}" is not a username.`], next: step("leave the org yourself", "peerlink org leave") }));
+  if (name !== null && !other) return no(answer(failed(`"${name.slice(0, 40)}" is not a username`), { next: step("leave the org yourself", "peerlink org leave") }));
   try {
     const r = (await http(id).op("org_leave", other ? { name: other } : {})) as { was?: unknown; removed?: unknown; joined?: unknown };
     cache = null;
     if (other && r.removed !== undefined) {
       // This account proved the same address a moment ago and the address had all its accounts: it is in now.
       if (r.joined !== undefined) return orgJoined(r.joined);
-      return { ok: true, say: answer(done(`${other} is off the list of ${m?.domain ?? "your org"}`), { notes: ["Its contacts and its shares stay as they are."] }) };
+      return { ok: true, say: answer(done(`${other} is off the list of ${m?.domain ?? "your org"}`)) };
     }
     if (m && !m.open) await remember(null);
     await syncMarks(null);
     if (r.was === false) return { ok: true, say: "You are in no org, so nothing was changed." };
     return { ok: true, say: leftText(m && !m.open ? m.domain : "of your work mail address") };
   } catch (e) {
-    if (e instanceof RelayCallError && e.code === "org_not_yours") return no(answer(failed("Not done"), { notes: [`${other} is not an account of your mail address.`] }));
+    if (e instanceof RelayCallError && e.code === "org_not_yours") return no(answer(failed(`${other} is not an account of your mail address`)));
     if (e instanceof RelayCallError && e.code === "bad_request") return no(NO_ORGS);
     const r = problem(e, m?.domain ?? "");
     return r.lost ? no(answer(failed("Not done"), { notes: [NOT_REACHED] }), { lost: true }) : r;
@@ -558,13 +559,13 @@ export async function orgProve(id: Identity): Promise<OrgAnswer> {
   try {
     const r = (await http(id).op("org_prove", { domain: m.domain })) as { proved?: unknown; name?: unknown; value?: unknown };
     cache = null;
-    if (r.proved === true) return { ok: true, say: answer(done(`The domain ${m.domain} is proved`), { notes: ["Your company's DNS record is there. The org has no limit of 25 mailboxes now.", "Keep the record: without it the limit comes back."] }) };
+    if (r.proved === true) return { ok: true, say: answer(done(`The domain ${m.domain} is proved`), { notes: ["The limit of 25 mailboxes is gone. Keep the DNS record, or it comes back."] }) };
     const [name, value] = [text(r.name), text(r.value)];
     if (!/^_peerlink\.[a-z0-9.-]{1,253}$/.test(name) || !/^peerlink-org=[0-9a-f]{20,64}$/.test(value)) return no(NOT_REACHED, { lost: true });
     return {
       ok: true,
       say: answer(waits(`The domain ${m.domain} is not proved yet`), {
-        notes: ["Your company adds one DNS record of the type TXT. Then the org has no limit of 25 mailboxes."],
+        notes: ["Your company adds this DNS record (type TXT). Then the limit of 25 goes."],
         facts: [
           ["Name", name],
           ["Value", value],
@@ -574,7 +575,7 @@ export async function orgProve(id: Identity): Promise<OrgAnswer> {
     };
   } catch (e) {
     if (e instanceof RelayCallError && e.code === "org_none") return no(individualText());
-    if (e instanceof RelayCallError && e.code === "dns_down") return no("The DNS gave no answer, so nothing was changed. Try again in a few minutes.", { lost: true });
+    if (e instanceof RelayCallError && e.code === "dns_down") return no(answer(failed("The DNS gave no answer"), { notes: ["Try again in a few minutes."] }), { lost: true });
     return problem(e, m.domain);
   }
 }
@@ -624,7 +625,7 @@ export async function orgQuestions(id: Identity, io: OrgIo, first?: string): Pro
     if (/^new$/i.test(typed.trim())) {
       // A new mail and a new code; the old one stops working. (Not before a minute after the last mail.)
       const r = await busy("Asking for a new code…", orgStart(id, typedAddress, "terminal"));
-      io.show(r.sent ? r.say.replace(/^A mail/, "A new mail") : /less than a minute ago/.test(r.say) ? r.say.replace("try again", "type new again") : r.say);
+      io.show(r.sent ? r.say.replace("A mail", "A new mail") : /less than a minute ago/.test(r.say) ? r.say.replace("try again", "type new again") : r.say);
       if (!r.sent && (r.end || r.again)) return false;
       continue;
     }

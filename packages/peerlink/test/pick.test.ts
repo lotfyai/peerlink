@@ -55,8 +55,8 @@ afterAll(async () => {
 
 describe("a numbered list instead of names", () => {
   it("nobody to write to: the next step; then one row for each shared session; a number with the text sends it", async () => {
-    await until(() => type(app, "message"), /^No contact shared a session with you yet\. To ask for one: peerlink ask <name> for access$/);
-    expect(await app.signal({ event: "RunCommand", args: "1: hello", prefixed: true })).toMatchObject({ handled: true, say: "There is no open list in this session, so nothing was done.\nTo see who you can write to: peerlink message" });
+    await until(() => type(app, "message"), /^No contact shared a session with you yet\n\n {2}To ask for one: peerlink ask <name> for access$/);
+    expect(await app.signal({ event: "RunCommand", args: "1: hello", prefixed: true })).toMatchObject({ handled: true, say: "✗ No list is open in this session\n\n  To see who you can write to: peerlink message" });
     for (const p of [payments, web]) await p.call("command", { args: "share with ali always allow" });
     const list = await until(() => type(app, "message"), /sara\/web[\s\S]*Type|sara\/payments[\s\S]*sara\/web/);
     expect(list).toMatch(/^Who gets the message\?\n\n {4}1 {2}sara\/(payments|web)\n {4}2 {2}sara\/(payments|web)\n\n {2}Type the number: peerlink 1: <text>$/);
@@ -66,8 +66,8 @@ describe("a numbered list instead of names", () => {
     expect(saved.question).toBe("Who gets the message?");
     expect(saved.labels[Number(n) - 1]).toBe("sara/web");
     expect(saved.labels).toHaveLength(saved.then.length);
-    expect(await type(app, n)).toBe(`Write your text after the number: peerlink ${n}: <text>\nIt goes to sara/web.`);
-    expect(await type(app, "7: hello")).toBe("The list has 2 rows, so nothing was done. Type a number from 1 to 2.");
+    expect(await type(app, n)).toBe(`Write your text after the number\n\n  It goes to sara/web.\n  To write it: peerlink ${n}: <text>`);
+    expect(await type(app, "7: hello")).toBe("✗ The list has 2 rows\n\n  Type a number from 1 to 2.");
     const first = await type(app, `${n}: line one\nline two`);
     expect(first).toMatch(/^✓ Sent to /);
     const e = await web.waitEvent((x) => x.content.includes("line two"));
@@ -102,7 +102,7 @@ describe("a numbered list instead of names", () => {
 });
 
 describe("a number answers only the list that the person saw (SEL-007, SEL-008)", () => {
-  const NO_LIST = /^There is no open list in this session, so nothing was done\./;
+  const NO_LIST = /^✗ No list is open in this session/;
   const shares = async () => JSON.parse(await fs.readFile(path.join(ali, "endpoints.json"), "utf8"));
 
   it("the person's list A, then the agent's shell makes list B: the person's 1 runs nothing of B, and the answer gives B's words", async () => {
@@ -111,7 +111,7 @@ describe("a number answers only the list that the person saw (SEL-007, SEL-008)"
     // (The agent's list says how to choose it: by its words, not by a number.)
     expect(b.say).toMatch(/To choose one, type its words, for example: peerlink message sara\/\S+:/);
     const r = await type(app, "1: from list A");
-    expect(r).toMatch(/^Your agent made the newest list, so a number does not choose a row of it\. Nothing was changed\.\nTo choose one, type its words:\n {4}peerlink message sara\//);
+    expect(r).toMatch(/^✗ A number does not choose a row of your agent's list\n\n {2}To choose one, type its words:\n {4}peerlink message sara\//);
     expect(payments.events.concat(web.events).some((e) => e.content === "from list A")).toBe(false);
   }, 60_000);
 
@@ -120,7 +120,7 @@ describe("a number answers only the list that the person saw (SEL-007, SEL-008)"
     await type(app, "message");
     // (Three rows and "Not now": ux-owner's fourth row.)
     expect((await app.call("command", { args: "share with sara" })).data.choose.options).toHaveLength(4);
-    for (const n of ["1", "2", "3", "4"]) expect(await type(app, n)).toMatch(/^Your agent made the newest list/);
+    for (const n of ["1", "2", "3", "4"]) expect(await type(app, n)).toMatch(/^✗ A number does not choose a row of your agent's list/);
     expect(JSON.stringify(await shares())).toBe(before);
   }, 60_000);
 
@@ -130,7 +130,7 @@ describe("a number answers only the list that the person saw (SEL-007, SEL-008)"
     expect(await type(app, "1: late")).toMatch(NO_LIST);
     // A refusal of the number itself keeps the list (the person can type the right number).
     await type(app, "message");
-    expect(await type(app, "9: x")).toMatch(/^The list has \d rows/);
+    expect(await type(app, "9: x")).toMatch(/^✗ The list has \d rows/);
     expect(await type(app, "1")).toMatch(/^Write your text after the number/);
   }, 60_000);
 });

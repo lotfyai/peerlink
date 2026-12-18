@@ -151,7 +151,7 @@ describe("key changes", () => {
     expect(note.content).toContain(`Ken (${ken.code}) made new peerlink keys`);
     const blocked = await me.p.call("send_message", { contact_id: ken.code, user_words: "Ken", text: "after" });
     expect(blocked.isError).toBe(true);
-    expect(blocked.text).toContain("Ken has new peerlink keys (a new computer, or new keys made by hand), so nothing was sent. To connect again, make a new link for Ken: peerlink invite ken");
+    expect(blocked.text).toContain("Ken has new peerlink keys, so nothing was sent. To connect again: peerlink invite ken");
     // A wrong number, or no answer from the user, keeps the block.
     expect((await me.p.call("confirm_safety_number", { contact_id: ken.code, safety_number: "11111 22222 33333 44444 55555 66666 77777 88888 99999 00000 11111 22222" })).isError).toBe(true);
     const mine = JSON.parse(await fs.readFile(`${me.home}/identity.json`, "utf8")) as { sign_pk: string; box_pk: string };

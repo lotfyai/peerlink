@@ -110,14 +110,14 @@ async function main() {
       const refuse = (reason) => out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
       // An input that cannot be read: the prompt in it cannot be checked or noted, so it is not scheduled.
       if (!input || typeof input !== "object" || input.tool_input === null || typeof input.tool_input !== "object") {
-        refuse("peerlink could not read this schedule call, so it was not scheduled.");
+        refuse("Not scheduled: peerlink could not read this call.");
         return;
       }
       collect(input.tool_input, 0);
       // A prompt for later that is a peerlink command ("peerlink share with eve", "/peerlink-share ...") is never made by
       // an agent: when it came, it would look like a line that the person typed. In every turn, also the person's own.
       if (texts.some(holdsPeerlinkLine)) {
-        refuse("peerlink: a scheduled prompt cannot hold a peerlink command. A peerlink command is only a line that the user types themselves. Schedule the prompt without that line.");
+        refuse("Not scheduled: a scheduled prompt cannot hold a peerlink command. Only the user types those. Schedule it without that line.");
         return;
       }
       const hashes = texts.map(promptHash).filter(Boolean);
@@ -125,13 +125,13 @@ async function main() {
       if (!hashes.length) return;
       // No helper runs to note it: it could later look typed by the user, so it is not scheduled (closed when unsure).
       if (!helpers.length) {
-        refuse("peerlink could not note this scheduled prompt (no peerlink helper runs now), so it was not scheduled. Try it again in a moment.");
+        refuse("Not scheduled: no peerlink helper runs now. Try it again in a moment.");
         return;
       }
       // Every helper that runs notes the prompt (and saves it for a session that opens later). One that does not answer
       // would take the prompt for a typed line: then the prompt is not scheduled.
       const told = await Promise.all(helpers.map((h) => request(h, { event: "Scheduled", hashes }, 3000)));
-      if (told.some((r) => !r || typeof r !== "object" || r.ok !== true)) refuse("peerlink could not note this scheduled prompt, so it was not scheduled. Try it again in a moment.");
+      if (told.some((r) => !r || typeof r !== "object" || r.ok !== true)) refuse("Not scheduled: peerlink could not note it. Try it again in a moment.");
       return;
     }
     case "SessionStart": {
@@ -153,7 +153,7 @@ async function main() {
       const shared = Array.isArray(reach?.shared_with) ? reach.shared_with.filter((x) => typeof x === "string").map((x) => x.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40)) : [];
       const and = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0]);
       const sharedLine = shared.length
-        ? `peerlink: this session is shared with ${and(shared)}. To stop it: peerlink unshare`
+        ? `peerlink: this session is shared with ${and(shared)}\n  To stop it: peerlink unshare`
         : null;
       // Its MCP stays open when the session closes: the person hears it at each start.
       const mcp = typeof reach?.mcp === "string" ? reach.mcp.replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 300) : "";
@@ -168,7 +168,7 @@ async function main() {
       // What is new: "This new session is shared with nobody", or a name that another session has now.
       const news = (Array.isArray(reach?.news) ? reach.news : []).filter((x) => typeof x === "string").slice(0, 6).map((x) => x.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300));
       // (Each line is one item: each one starts with peerlink:, FORM-010.)
-      const message = [sharedLine, mcp, ...news].filter(Boolean).map((x) => (x.startsWith("peerlink: ") ? x : `peerlink: ${x}`)).join("\n") || (first ? "peerlink is on in this session. To connect with a person: peerlink invite" : null);
+      const message = [sharedLine, mcp, ...news].filter(Boolean).map((x) => (x.startsWith("peerlink: ") ? x : `peerlink: ${x}`)).join("\n") || (first ? "peerlink is on in this session\n  To connect with a person: peerlink invite" : null);
       show({ ...(message ? { systemMessage: message } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       return;
     }
@@ -268,7 +268,7 @@ async function main() {
           return;
         }
         if (pastedMessage && !(r && typeof r === "object" && r.handled === false)) {
-          block("peerlink did not answer, so nothing was sent. Your text is still in the input box: press Enter to try again. If it happens again, type: peerlink doctor");
+          block("✗ Not sent: peerlink did not answer\n\n  Your text is still in the input box: press Enter to try again.\n  If it happens again: peerlink doctor");
           return;
         }
       }
@@ -276,7 +276,7 @@ async function main() {
       // goes to the model, in any state of the turn: when the helper did not take it (none, no answer, or not handled), the
       // prompt stops here. (Not a prompt that the agent scheduled itself: the helper says so, and the model wrote it.)
       if (!scheduledByAgent && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length && ((typedPeerlink && PRIVATE_LINE.test(fastArgs)) || (bareCode(input.prompt) && codeWaits(input.session_id)))) {
-        block("✗ Nothing done\n\n  peerlink could not take this line now. Nothing was sent to your agent.\n  Type it again in a moment.");
+        block("✗ Nothing done: peerlink could not take this line now\n\n  Nothing went to your agent. Type it again in a moment.");
         return;
       }
       // Two writers: while a run with no window works in this conversation, no prompt of this window starts (it stays in
@@ -293,7 +293,7 @@ async function main() {
         if (beside || old) {
           if (/^[/$]?peerlink\s+stop\s+work$/i.test(said.trim())) {
             const r = beside ? await stopRunBeside(input.session_id) : null;
-            block(r && r.stopped === true ? `Stopped the work for ${beside.for}\n\n  ${beside.for} will read that you stopped it.${codexHook ? "" : "\n  To go on here: type /resume and choose this conversation again."}` : "No work runs in this conversation now.", true);
+            block(r && r.stopped === true ? `✓ Stopped the work for ${beside.for}${codexHook ? "" : "\n\n  To go on here: type /resume and choose this conversation again"}` : "○ No work runs here now", true);
             if (beside && !codexHook) markStale(input.session_id, beside.for);
             return;
           }

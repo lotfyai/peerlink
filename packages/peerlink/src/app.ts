@@ -1,5 +1,6 @@
 // The local helper. One instance per Claude Code session (Claude Code spawns
 // the MCP server per session), so it knows exactly which session it serves.
+import { forModel } from "./screen-gate.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { TEST_BUILD } from "./test-build.ts";
 import os from "node:os";
@@ -207,7 +208,7 @@ export function agentNamed(words: string): string | null {
 /** The agent has no session with peerlink yet: the steps that make one. */
 export function noAgentSession(agent: string): string {
   const name = agentWord(agent);
-  const why = `${name} is your own agent, so it needs no invite. But peerlink is not on in ${name} yet.`;
+  const why = `peerlink is not on in ${name} yet\nYour own agent needs no invite.`;
   if (agent === "opencode") return `${why}\n1. In a terminal, in your project folder, run: peerlink ${agent}\n2. Then type this again here.`;
   if (agent === "antigravity") return `${why}\n1. Open Antigravity CLI (agy) in your project folder.\n2. Type there: peerlink status\n3. Then type this again here.`;
   return `${why}\n1. Open ${name} in your project folder.\n2. Type there: peerlink status\n3. ${agent === "codex" ? "Start Codex again in that folder." : "Type there: /reload-plugins"}\n4. Then type this again here.`;
@@ -446,10 +447,10 @@ export function sendProblem(e: RelayCallError, c: { name: string }): { note: str
       return {
         unsure: true,
         note: "no answer from the peerlink server: it may not have arrived",
-        say: `Not sure if this reached ${c.name}. The peerlink server did not answer. Wait a minute, then type: peerlink status. If it still says "sent", send it again.`,
+        say: `Not sure if this reached ${c.name}. The peerlink server did not answer.\nTo check in a minute: peerlink status`,
       };
     case "busy":
-      return { note: "not sent: the peerlink server was busy", say: `The peerlink server is busy at this moment, so nothing was sent to ${c.name}. Send it again in a minute.` };
+      return { note: "not sent: the peerlink server was busy", say: `Nothing was sent to ${c.name}: the peerlink server is busy. Send it again in a minute.` };
     case "server_limit": {
       const end = limitEnd(m);
       return { note: "not sent: the peerlink server reached its limit", say: `Nothing was sent to ${c.name}. ${end ? limitSentence(end) : "The peerlink server reached its limit for now. Try again tomorrow."}` };
@@ -458,19 +459,19 @@ export function sendProblem(e: RelayCallError, c: { name: string }): { note: str
       return { note: "not sent: no connection to the peerlink server", say: `peerlink is not connected, so nothing was sent to ${c.name}: ${m}` };
     case "rate_limited":
       if (/mailbox is full/i.test(m))
-        return { note: `${c.name}'s mailbox is full`, say: `Nothing was sent: too many messages already wait for ${c.name}, so the mailbox is full. ${c.name} must open the shared session first; then send it again.` };
+        return { note: `${c.name}'s mailbox is full`, say: `Nothing was sent: ${c.name}'s mailbox is full. ${c.name} must open the shared session first.` };
       if (/per day to one code/i.test(m))
-        return { note: "the daily limit of messages to one person", say: `Nothing was sent: you sent ${c.name} the most messages allowed for one day. The limit ends at midnight UTC.` };
+        return { note: "the daily limit of messages to one person", say: answer(failed(`Not sent: the limit of today for ${oneLine(c.name, 24)}`), { notes: ["It ends at midnight UTC."] }) };
       if (/contact requests?|accepts you/i.test(m))
-        return { note: "the limit of messages to someone who has not accepted you", say: `Nothing was sent: ${c.name} has not accepted you yet, and the limit of messages before that is reached. Connect with an invite link: peerlink invite` };
-      return { note: "the limit of messages in one minute", say: `Nothing was sent to ${c.name}: too many messages in one minute. Wait a minute, then send it again.` };
+        return { note: "the limit of messages to someone who has not accepted you", say: `Nothing was sent: ${c.name} has not accepted you, and that limit is reached.\nTo connect with a link: peerlink invite` };
+      return { note: "the limit of messages in one minute", say: answer(failed(`Not sent to ${oneLine(c.name, 24)}: too many in one minute`), { notes: ["Wait a minute."] }) };
     case "too_large":
       return { note: "the message is too large", say: `Nothing was sent to ${c.name}: the message is too large. Put the text in a file and type: peerlink send ${shortName(c)} the file <path>` };
     case "unknown_code":
-      return { note: `${c.name} is not on the peerlink server any more`, say: `Nothing was sent: ${c.name} is not on the peerlink server any more (they removed peerlink, or made a new account). To connect again: peerlink remove ${shortName(c)}, then: peerlink invite` };
+      return { note: `${c.name} is not on the peerlink server any more`, say: `Nothing was sent: ${c.name} is not on peerlink any more.\nTo remove ${c.name}: peerlink remove ${shortName(c)}` };
     case "wrong_clock":
     case "unauthorized":
-      if (e.code === "wrong_clock" || /request time|^the clock of this computer/i.test(m)) return { note: "this computer's clock is wrong", say: "Nothing was sent: this computer's clock is wrong. Set the date and time, then send it again." };
+      if (e.code === "wrong_clock" || /request time|^the clock of this computer/i.test(m)) return { note: "this computer's clock is wrong", say: "Nothing was sent: this computer's clock is wrong. Set the date and time." };
       return null;
     case "internal":
       return { note: "the peerlink server had a problem", say: `Nothing was sent to ${c.name}: the peerlink server had a problem. Try again in a minute.` };
@@ -896,8 +897,8 @@ export class PeerApp {
     const host = new URL(r).host;
     throw new UserError(
       (await isPrivateHost(new URL(r).hostname).catch(() => true))
-        ? `Nothing was done: ${host} is a peerlink server inside a private network, and peerlink never uses one that you did not set.`
-        : `Nothing was done: ${host} is another peerlink server, and you never used it. To connect with a person there, accept their invite link.`,
+        ? answer(failed(`Nothing done: ${oneLine(host, 30)} is a private server`), { notes: ["peerlink never uses a server in a private network that you did not set."] })
+        : answer(failed(`Nothing done: ${oneLine(host, 30)} is a new server`), { notes: ["You never used it. To connect with a person there, accept their invite link."] }),
     );
   }
 
@@ -927,7 +928,7 @@ export class PeerApp {
     }
     if (this.droppedUnknown) {
       const n = this.droppedUnknown;
-      lines.push(`${n} message${n === 1 ? " was" : "s were"} dropped: the sender is not a saved contact. To talk with someone new, use an invite link.`);
+      lines.push(`${n} message${n === 1 ? " was" : "s were"} dropped: the sender is not a saved contact.`);
     }
     const clock = this.clockWarning();
     if (clock && !this.clockTold) {
@@ -1245,7 +1246,7 @@ export class PeerApp {
       // Sending is blocked either way; only a session shared with that contact gets a notice.
       if (!(await this.keyNoticeAllowed(c))) return null;
       return {
-        content: `${label(c)} has new peerlink keys, so a message from ${c.name} could not be opened, and sending to ${c.name} is blocked. To connect again, make a new link for ${c.name}: peerlink invite ${shortName(c)}`,
+        content: `A message from ${label(c)} could not be opened: ${c.name} has new peerlink keys. To connect again: peerlink invite ${shortName(c)}`,
         meta: cleanMeta({ kind: "system", event: "key_change", from_name: c.name, msg_id: env.id }),
       };
     }
@@ -1363,7 +1364,7 @@ export class PeerApp {
     // A strong row was for the keys that the owner checked: it ends here (access.ts grantOf), and the owner hears it in this line.
     const rows = (await allEndpoints()).some((e) => e.shares.includes(c.code) && e.rows && Object.hasOwn(e.rows, c.code));
     return {
-      content: `${label(c)} made new peerlink keys. Sending to ${c.name} is blocked until you connect again.${rows ? ` ${c.name} is asked first again in your sessions.` : ""} Make a new link for ${c.name}: peerlink invite ${shortName(c)}`,
+      content: `${label(c)} made new peerlink keys. Sending to ${c.name} is blocked.${rows ? ` ${c.name} is asked first again.` : ""} To connect again: peerlink invite ${shortName(c)}`,
       meta: cleanMeta({ kind: "system", event: "key_change", from_name: c.name, msg_id: p.id }),
     };
   }
@@ -1634,7 +1635,7 @@ export class PeerApp {
     if (s.event === "hook_disabled") {
       const name = String(s.data?.hook_name ?? "");
       if (!HOOK_NAME.test(name)) return false;
-      return { text: `The event URL "${name}" was turned off: it received too many events. Ask me for a new event URL to turn it on again.`, meta: { hook_name: name } };
+      return { text: `The event URL "${name}" was turned off: too many events. Ask me for a new event URL.`, meta: { hook_name: name } };
     }
     if (s.event === "usage_alert") {
       const pct = Math.round(Number(s.data?.percent));
@@ -1788,8 +1789,8 @@ export class PeerApp {
     const names = new Set(hits.map((e) => e.name));
     throw new UserError(
       names.size === hits.length
-        ? `You have ${(open.length || hits.length)} ${open.length ? "open " : ""}sessions that "${oneLine(words, 40)}" can mean, so nothing was sent.\nType the one that you mean:\n${(open.length ? open : hits).slice(0, 8).map((e) => `  peerlink message ${e.name}: <text>`).join("\n")}`
-        : `You have ${hits.length} sessions with the name "${hits[0]!.name}" (${hits.slice(0, 4).map((e) => e.dir).join(", ")}). Nothing was sent. Give one of them another name. Type in it: peerlink rename <new name>`,
+        ? `✗ Not sent: "${oneLine(words, 24)}" can mean ${open.length || hits.length} of your sessions\n\n  Type the one that you mean:\n${(open.length ? open : hits).slice(0, 8).map((e) => `    peerlink message ${e.name}: <text>`).join("\n")}`
+        : `Nothing was sent: ${hits.length} of your sessions are named "${hits[0]!.name}" (${hits.slice(0, 4).map((e) => e.dir).join(", ")}).\nTo rename one, type in it: peerlink rename <new name>`,
     );
   }
 
@@ -1821,8 +1822,8 @@ export class PeerApp {
   }
 
   /** Where the answer to a message comes: a session shows it; a terminal cannot. */
-  private answersHere(): string {
-    return this.session === "terminal" ? "A terminal shows no answers. To get one, write from a coding session." : this.actingAgent === "codex" ? "The answer waits until Codex starts again." : "The answer shows here.";
+  private answersHere(): string | null {
+    return this.session === "terminal" ? "A terminal gets no answers." : this.actingAgent === "codex" ? "The answer waits until Codex starts again." : null;
   }
 
   /** The terminal's own address for messages to my sessions (it receives nothing). */
@@ -1844,13 +1845,13 @@ export class PeerApp {
    */
   private async nameOwnSession(hash: string, token: string, self: string | null): Promise<Record<string, unknown>> {
     const target = self ? await endpointById(self) : null;
-    if (!target) throw new UserError("This is your own invite link. Send it to the other person.\nYour own sessions need no invite. To see them: peerlink status");
+    if (!target) throw new UserError(answer(failed("This is your own invite link"), { notes: ["Send it to the other person. Your own sessions need no invite."] }));
     const inv = await this.claimOwnInvite(hash, target.id);
     if (!inv) throw new UserError("This invite link was just used in another of your sessions. To make a new one: peerlink invite");
     if (!(await this.nameOwner(target.name))) await nameEndpoint(target.id, target.name);
     // The server uses the link up too, so nobody else can accept it.
     if (this.identity.relay) await this.relayFor(this.identity.relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay), payload: "local" }).catch(() => {});
-    return { status: "connected", say: `Your own sessions need no invite. This session is "${target.name}". To send it a message from your terminal or from your other sessions: peerlink message ${target.name}: <text>`, named: target.name };
+    return { status: "connected", say: answer(done(`This session is "${oneLine(target.name, 30)}" now`), { next: step("write to it", `peerlink message ${target.name}: <text>`) }), named: target.name };
   }
 
   /**
@@ -1902,20 +1903,20 @@ export class PeerApp {
     // The session that accepts: this one, or (prompt filter, peerlink not loaded there yet) its project's.
     const self = this.ownSession();
     if (inv.used_local) {
-      if (!inv.endpoint && self && (inv.used_by ? inv.used_by === self : (await endpointById(self))?.named)) return { say: "You already accepted this link in this session. To see your sessions: peerlink status" };
+      if (!inv.endpoint && self && (inv.used_by ? inv.used_by === self : (await endpointById(self))?.named)) return { say: answer("You accepted this link in this session already", { next: step("see your sessions", "peerlink status") }) };
       const l = ((await loadState()).links ?? []).find((x) => x.from === self && x.to === inv.endpoint);
-      if (l) return { say: `You already accepted this link: this session and ${l.name} are connected. To send a message: peerlink message ${l.name}: <text>` };
+      if (l) return { say: answer(`This session and ${oneLine(l.name, 30)} are connected already`, { next: step("send a message", `peerlink message ${l.name}: <text>`) }) };
       throw new UserError("This invite link was already used. To make a new one, type in the other session: peerlink invite");
     }
-    if (!inv.expires || inv.expires < Date.now()) throw new UserError("This invite link expired (a link works for 24 hours). To make a new one, type in the other session: peerlink invite");
+    if (!inv.expires || inv.expires < Date.now()) throw new UserError("This invite link expired. To make a new one, type in the other session: peerlink invite");
     // Made in the terminal ("peerlink invite my-codex"): the session that accepts it gets that name.
     if (!inv.endpoint) return this.nameOwnSession(hash, token, self);
     if (!self)
-      throw new UserError("This is your own invite link, made in another session. To connect the two sessions, paste the line of the invite inside the other session (not in a terminal): peer accept <link>");
+      throw new UserError("This is your own invite link, made in another session.\nTo connect them, type in your other session: peer accept <link>");
     if (inv.endpoint === self)
-      throw new UserError("This invite link was made in this same session, so nothing was done.\nTo connect a person, send the line to that person.\nYour own sessions need no invite. To see them: peerlink status");
+      throw new UserError("Nothing was done: this invite link was made in this same session. Send it to the other person.");
     const there = await endpointById(inv.endpoint);
-    if (!there) throw new UserError("The window where you made this link is closed, so nothing was done.\nYour own sessions need no invite. To see them: peerlink status");
+    if (!there) throw new UserError("Nothing was done: the window that made this link is closed.\nTo see your sessions: peerlink status");
     const here = await endpointById(self);
     const mine = this.agentLabel();
     const links = (await loadState()).links ?? [];
@@ -1935,7 +1936,7 @@ export class PeerApp {
     await this.handToSession(endpoint, { event: "LocalMessage", id: ulid(), from_session: self, hop: 0, linked: true }).catch((e) => this.log(`linked notice failed: ${(e as Error).message}`));
     const what = inv.agent ? `your ${agentWord(inv.agent)} session` : "your other session";
     return {
-      say: `Connected to ${what} "${callThere}". To send it a message: peerlink message ${callThere}: <text>\nIt sends messages to this session with: message ${callHere}: <text>`,
+      say: `Connected to ${what} "${callThere}".\nTo write to it: peerlink message ${callThere}: <text>`,
       linked: callThere,
     };
   }
@@ -2021,7 +2022,7 @@ export class PeerApp {
       else if (hit) link = hit.link;
       s.server_asks = open.filter((x) => early || x !== hit);
     });
-    if (early) throw new UserError(`Not accepted. This yes came at once with the question, so it is not your answer.\nRead the question about ${h} first. If you know that server, type: peerlink yes ${h}`);
+    if (early) throw new UserError(`Not accepted. This yes came at once with the question.\nIf you know that server, type: peerlink yes ${h}`);
     if (!link) throw new UserError(`No question about the server ${h} is open, so nothing was done.\nTo accept the link, paste its whole line again.`);
     return this.acceptInvite(link, h);
   }
@@ -2039,7 +2040,7 @@ export class PeerApp {
     } catch {
       throw new UserError("That is not an invite link. Ask the person to send the whole link again (it starts with https://peerlink-cli.com/i/).");
     }
-    const incomplete = "That invite link is not complete. Ask the person to send the whole link again (it ends with a long part after #).";
+    const incomplete = answer(failed("That invite link is not complete"), { notes: ["Ask for the whole link again: it ends with a long part after #."] });
     let token: string;
     let fp: string | null; // the long form carries the inviter's fingerprint; the short form gets it from the sealed payload
     let secret: Uint8Array;
@@ -2077,12 +2078,12 @@ export class PeerApp {
     const relay = normalizeRelay(relayOrigin);
     // A link to a server on this computer: only for a peerlink that already uses one (a test server).
     if (onThisComputer(relay) && !(this.identity.relay && onThisComputer(this.identity.relay)))
-      throw new UserError(`Not connected. This link names a peerlink server on your own computer (${new URL(relay).host}), so it cannot come from another person. Ask the person for a new link.`);
+      throw new UserError(answer(failed("Not connected: this link names your own computer"), { notes: [`Its server is ${oneLine(new URL(relay).host, 30)}. Ask the person for a new link.`] }));
     // A link can name any server. One that is not the public one, not mine and never used: the person decides.
     const host = new URL(relay).host;
     if (relay !== PUBLIC_RELAY && relay !== (this.identity.relay && normalizeRelay(this.identity.relay)) && !onThisComputer(relay) && !(await loadState()).relays[relay]) {
       if (await isPrivateHost(new URL(relay).hostname))
-        throw new UserError(`Not connected. This link names a peerlink server inside a private network (${host}). If this is the server of your own company, set it first. In a terminal, run: npx -y peerlink-cli setup --relay ${relay}`);
+        throw new UserError(`Not connected: this link names a server in a private network (${host}).\nIf it is your company's server, run: npx -y peerlink-cli setup --relay ${relay}`);
       // The question names the server, and only a line of its own that names the same server answers it (answerServer):
       // never a "yes" in the line or the paste that brought the link, because whoever wrote the link wrote that too.
       if (sure !== host.toLowerCase()) {
@@ -2091,7 +2092,7 @@ export class PeerApp {
           s.server_asks = [...(s.server_asks ?? []).filter((x) => at - x.at < SERVER_ASK_MS && x.host !== host.toLowerCase()), { host: host.toLowerCase(), link: url.href, at }].slice(-5);
         });
         throw new UserError(
-          `This link uses another peerlink server: ${host}\nIt is not the public one, and you never used it, so nothing was done.\nThat server sees your internet address and when you write, but not your messages.\nIf you know this server, type: peerlink yes ${host}`,
+          `This link uses another peerlink server: ${host}\nThat server sees your internet address and when you write.\nIf you know this server, type: peerlink yes ${host}`,
         );
       }
     }
@@ -2126,10 +2127,10 @@ export class PeerApp {
     } catch (e) {
       const m = (e as Error).message;
       if (/used, expired or unknown|not_found|gone|expired/i.test(m)) {
-        throw new UserError("This invite link does not work. It was used, or it ended after 24 hours, or it is not complete. Ask the person to send the whole link again, or a new link.");
+        throw new UserError(answer(failed("This invite link does not work"), { notes: ["It was used, it ended, or it is not complete. Ask for a new link."] }));
       }
       if (/your own invite link/i.test(m))
-        throw new UserError("This is your own invite link. You made it on another computer with the same peerlink keys. Accept it on that computer, or make a new link here: peerlink invite");
+        throw new UserError("This is your own invite link, made on another computer. To make a new link here: peerlink invite");
       throw down(e);
     }
     // Another server's answer: every field is checked before it is used (INV-S4).
@@ -2148,7 +2149,7 @@ export class PeerApp {
     const info = { name: PeerApp.openName(r.name, key) };
     // A link of a peerlink before 0.3.0 carries the inviter's words in place of the check value (not 64 hex characters).
     if (!/^[0-9a-f]{64}$/.test(String(r.payload ?? "")))
-      throw new UserError("Not connected. This invite link was made with an older peerlink. Ask the person to update peerlink (in a terminal: npx -y peerlink-cli setup) and to send a new link.");
+      throw new UserError("Not connected. This invite link was made with an older peerlink. Ask the person to update peerlink and send a new link.");
     if (!theirFp || r.payload !== inviteCheck(key, r.code, theirFp) || (fp !== null && theirFp !== fp)) {
       throw new UserError("Not connected. This invite link does not match the keys of the person who made it. Ask the person for a new link.");
     }
@@ -2157,7 +2158,7 @@ export class PeerApp {
     // relay could claim any code: codes are public). Then the link re-checks the keys, as intended.
     if (had && (had.sign_pk !== keys.sign_pk || had.box_pk !== keys.box_pk) && normalizeRelay(had.relay) !== normalizeRelay(relay))
       throw new UserError(
-        `This link names the code of your contact ${label(had)}, but with different keys, so peerlink did not connect and changed nothing. If ${had.name} uses another peerlink server now, first type: peerlink remove ${shortName(had)}. Then accept the link again.`,
+        `Not connected: this link has the code of ${label(had)}, with other keys.\nIf ${had.name} moved to another peerlink server, first type: peerlink remove ${shortName(had)}`,
       );
     const { saved, wanted } = await this.storeInvited({ code: r.code, relay, ...keys }, r.username, info.name, relay);
     const savedName = saved.name;
@@ -2168,7 +2169,7 @@ export class PeerApp {
     const typed = shortName({ name: savedName });
     return {
       // A contact is trust between two people. It opens no session, on neither side.
-      say: answer(done(`Connected with ${savedName}`), { notes: [sameName(savedName, wanted), await this.noShareYet(r.code)], next: isEndpointId(this.session) ? step(`let ${savedName} write to this one`, `peerlink share ${typed}`) : step("share a session, type in it", `peerlink share ${typed}`) }),
+      say: answer(done(`Connected with ${savedName}`), { notes: [sameName(savedName, wanted) || (await this.noShareYet(r.code))], next: isEndpointId(this.session) ? step(`let ${savedName} write to this one`, `peerlink share ${typed}`) : step("share a session, type in it", `peerlink share ${typed}`) }),
       connected: label(saved),
       note: `Connected with ${label(saved)}.`,
     };
@@ -2302,7 +2303,7 @@ export class PeerApp {
     const name = saved.name;
     const low = shortName({ name });
     return {
-      text: `${label(saved)} accepted your invite. ${[sameName(name, wanted), await this.noShareYet(saved.code)].filter(Boolean).join(" ")}\nTo let ${name} send to this session: peerlink share ${low}\nTo ask for one of ${name}'s sessions: peerlink ask ${low} for access\nIf you sent the link to somebody else, type: peerlink remove ${low}`,
+      text: `${label(saved)} accepted your invite. ${sameName(name, wanted) || (await this.noShareYet(saved.code))}\nTo let ${name} write to this session: peerlink share ${low}`,
       // The notice belongs to the session where the invite was made.
       meta: (inv.endpoint && (await endpointById(inv.endpoint)) ? { for_session: inv.endpoint } : {}) as Record<string, string>,
     };
@@ -2387,7 +2388,7 @@ export class PeerApp {
     const max = fileMaxBytes();
     if (Buffer.byteLength(text, "utf8") > max) throw new UserError(`This text is ${textSize(text)}. The most is ${sizeText(max)}. Nothing was sent.`);
     if (originOf(c.relay) !== this.fileOrigin())
-      throw new UserError(`This text is ${bigSize(text)}, more than one message can carry (64 KB), and ${c.name} uses another peerlink server, so it cannot go as a file. Nothing was sent.`);
+      throw new UserError(`Nothing was sent: this text is ${textSize(text)}, too long for a contact on another peerlink server.`);
     let file: CheckedFile;
     try {
       file = textAsFile(`long-message-${ulid().slice(-6).toLowerCase()}.txt`, text, max);
@@ -2982,7 +2983,9 @@ export class PeerApp {
   protected assertGuardReady(): void {
     if (!this.guardReady())
       throw new UserError(
-        "peerlink's hooks have not reached this session yet, so its guard cannot protect a turn that reads a message or a file. Nothing was read; it stays waiting. Type any prompt in this session first, then ask again. Codex: start Codex again in this folder and choose \"Trust all and continue\" for peerlink's hooks.",
+        forModel(
+          "peerlink's hooks have not reached this session yet, so its guard cannot protect a turn that reads a message or a file. Nothing was read; it stays waiting. Type any prompt in this session first, then ask again. Codex: start Codex again in this folder and choose \"Trust all and continue\" for peerlink's hooks.",
+        ),
       );
   }
 
@@ -3320,7 +3323,7 @@ export class PeerApp {
       this.log(`wake: ${(e as Error).message}`);
       // Fail closed (S2 of the sixth pass): the background service may still hold the old row for this session. The person
       // reads that it is NOT gone there, and the one step that ends it now.
-      throw new UserError(answer(failed("Not done completely"), { notes: ["The row ended in this window, but peerlink could not tell the background service.", "While the window is closed, the service can still open this session for that sender."], next: step("end it now", "peerlink service stop") }));
+      throw new UserError(answer(failed("Not done completely"), { notes: ["The background service can still open this session for that sender."], next: step("end it now", "peerlink service stop") }));
     }
     try {
       if (held) {
@@ -3401,8 +3404,8 @@ export class PeerApp {
   private notASession(line: string): UserError {
     return new UserError(
       this.session === "terminal"
-        ? `A terminal is not a session\n\n  In Claude Code, Codex, OpenCode or Antigravity,\n  type this line in the session that you mean:\n    ${line}`
-        : "This session cannot be shared: peerlink is not on in it. Type a peerlink command in it first (the first time in a project, peerlink turns itself on there).",
+        ? `A terminal is not a session\n\n  Type this line in the session that you mean:\n    ${line}`
+        : "This session cannot be shared: peerlink is not on in it. Type a peerlink command in it first.",
     );
   }
 
@@ -3718,11 +3721,11 @@ export class PeerApp {
       for (const c of contacts) {
         // (A share sends nothing: the answer says what was not given.)
         if (c.key_mismatch || c.key_confirm)
-          throw new UserError(answer(failed(`${c.name} got no strong row`), { notes: [`${c.name} has new peerlink keys, and nobody checked them yet.`, `"Ask first" works for ${c.name} now.`], next: step("check the keys, connect again", `peerlink invite ${shortName(c)}`) }));
+          throw new UserError(answer(failed(`Not changed: nobody checked ${c.name}'s new keys`), { notes: [`"Ask first" works for ${c.name} now.`], next: step("check the keys, connect again", `peerlink invite ${shortName(c)}`) }));
         // (A colleague from my org list: the server gave the keys.)
         if (c.verified === "unverified" && c.org) throw new UserError(uncheckedText(c.name));
         if (c.verified === "unverified")
-          throw new UserError(answer(failed(`${c.name} got no strong row`), { notes: [`${c.name} was added by a code, so nobody checked their keys.`, `"Ask first" works for ${c.name} now.`], next: step("check the keys, connect with a link", `peerlink invite ${shortName(c)}`) }));
+          throw new UserError(answer(failed(`Not changed: nobody checked ${c.name}'s keys`), { notes: [`${c.name} was added by a code. "Ask first" works for ${c.name} now.`], next: step("check the keys, connect with a link", `peerlink invite ${shortName(c)}`) }));
       }
     // (The same line again changes nothing for a person who has it already: they get no second notice.)
     const same = new Set<string>();
@@ -3934,13 +3937,13 @@ export class PeerApp {
   /** Two contacts never share a name; names reserved by open invites count too. */
   private async assertNameFree(name: string, code?: string): Promise<void> {
     const owner = await this.nameOwner(name, code);
-    if (owner) throw new UserError(`The name "${name}" is already used by ${label(owner)}. Ask the user for a different name. Nothing was saved.`);
+    if (owner) throw new UserError(answer(failed(`Not saved: ${oneLine(owner.name, 24)} has the name "${oneLine(name, 20)}"`), { notes: ["Ask the user for a different name."] }));
   }
 
   /** " No session is shared yet." after a new connection. (A contact who connects again keeps what was shared.) */
   private async noShareYet(code: string): Promise<string> {
     const shared = (await allEndpoints()).some((e) => e.shares.includes(code)) || ((await loadState()).reachable ?? []).some((x) => isPerson(x, code));
-    return shared ? "The sessions that were shared before stay shared." : "No session is shared yet. Each of you shares their own.";
+    return shared ? "Sessions shared before stay shared." : "No session is shared yet.";
   }
 
   /**
@@ -4247,14 +4250,14 @@ export class PeerApp {
     const file = findSecretFileContent(text);
     if (file) {
       throw new UserError(
-        `Nothing was sent: the text contains the contents of a secret file (${shownPath(file)}). peerlink never sends secret files to anyone. Tell the user why it was not sent.`,
+        forModel(`Nothing was sent: the text contains the contents of a secret file (${shownPath(file)}). peerlink never sends secret files to anyone. Tell the user why it was not sent.`),
       );
     }
     // Over 64 KB the text goes as a file: the file rule (known secret formats; long logs hold hashes).
     const hit = Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS ? findSecretPattern(text) : findSecret(text);
     if (hit) {
       throw new UserError(
-        `Nothing was sent: the text looks like it contains a secret (${hit.kind}). Take it out, then send the text again. Ask the user before you send another version.${!/possible/.test(hit.kind) ? "" : chat ? " Is it no secret, for example the hash of a file? Put the text in a file, and send that file with this reply (files)." : " Is it no secret, for example the hash of a file? Tell the user: they can put it in a file and send it themselves: peerlink send <name> the file <path>"}`,
+        forModel(`Nothing was sent: the text looks like it contains a secret (${hit.kind}). Take it out, then send the text again. Ask the user before you send another version.${!/possible/.test(hit.kind) ? "" : chat ? " Is it no secret, for example the hash of a file? Put the text in a file, and send that file with this reply (files)." : " Is it no secret, for example the hash of a file? Tell the user: they can put it in a file and send it themselves: peerlink send <name> the file <path>"}`),
       );
     }
   }
@@ -4272,7 +4275,7 @@ export class PeerApp {
   /** Every send to a contact whose keys changed is blocked until the user confirms the new safety number. */
   private async assertKeysConfirmed(c: Contact): Promise<void> {
     if (!c.key_mismatch && !c.key_confirm) return;
-    throw new UserError(`${c.name} has new peerlink keys (a new computer, or new keys made by hand), so nothing was sent. To connect again, make a new link for ${c.name}: peerlink invite ${shortName(c)}`);
+    throw new UserError(`${c.name} has new peerlink keys, so nothing was sent. To connect again: peerlink invite ${shortName(c)}`);
   }
 
   /**
@@ -4317,7 +4320,7 @@ export class PeerApp {
    */
   refusesTools(): string | null {
     if (!this.turnView.tainted || this.turnView.access !== "wait") return null;
-    return `A message from ${this.turnView.from || "a person"} waits for the user's yes, so peerlink does nothing in this turn. Say that in one short sentence, and stop. Nothing was done.`;
+    return forModel(`A message from ${this.turnView.from || "a person"} waits for the user's yes, so peerlink does nothing in this turn. Say that in one short sentence, and stop. Nothing was done.`);
   }
 
   /**
@@ -4361,7 +4364,7 @@ export class PeerApp {
     if (closingLine.getStore()?.live) return;
     if (this.turnView.tainted) {
       throw new UserError(
-        `This turn handles a message from ${this.turnView.from || "a peer"}. ${what} works only in a turn the user started: ask the user in the chat, and call it after they answer. Nothing was changed.`,
+        forModel(`This turn handles a message from ${this.turnView.from || "a peer"}. ${what} works only in a turn the user started: ask the user in the chat, and call it after they answer. Nothing was changed.`),
       );
     }
   }
@@ -4392,7 +4395,7 @@ export class PeerApp {
 
   private loopError(): UserError {
     return new UserError(
-      `Loop protection: this thread already had ${MAX_HOP} automatic replies with no user prompt in between. Do not reply. Tell the user what the peer said and ask whether to answer.`,
+      forModel(`Loop protection: this thread already had ${MAX_HOP} automatic replies with no user prompt in between. Do not reply. Tell the user what the peer said and ask whether to answer.`),
     );
   }
 
@@ -4515,7 +4518,7 @@ export class PeerApp {
     const first = open[0]!;
     if (!yes || answered.length || first.shown) return null;
     first.shown = true;
-    return `peerlink: your "${oneLine(said!, 20)}" did not answer this open question, so nothing was done:\n${first.what}\nTo say yes to it: peerlink yes`;
+    return `peerlink: your "${oneLine(said!, 20)}" answered nothing, so nothing was done:\n${first.what}\nTo say yes to it: peerlink yes`;
   }
 
   /** The one row of a choice that these words name (the longest name wins: "Sara Ali", not "Sara"). */
@@ -4719,7 +4722,7 @@ export class PeerApp {
     const c = addr && !addr.host ? list.find((x) => isPerson(x, addr.code)) : undefined;
     if (!c) {
       throw new UserError(
-        `"${oneLine(contactId, 60)}" is not the ID of a saved contact. send_message takes a contact_id (a code like pl-XXXX-XXXX) from find_contact or list_contacts. To add someone, create an invite link. Nothing was sent.`,
+        forModel(`"${oneLine(contactId, 60)}" is not the ID of a saved contact. send_message takes a contact_id (a code like pl-XXXX-XXXX) from find_contact or list_contacts. To add someone, create an invite link. Nothing was sent.`),
       );
     }
     await this.assertKeysConfirmed(c);
@@ -4728,7 +4731,7 @@ export class PeerApp {
     const m = nameMatches(list, words);
     const candidates = [...m.exact, ...m.close];
     if (big && (m.exact.length !== 1 || m.exact[0]!.code !== c.code || candidates.length > 1))
-      throw new UserError(`This text is ${bigSize(text)}, so it goes as one file, and "${words}" does not name exactly one contact. Use the contact's exact name. Nothing was sent.`);
+      throw new UserError(`Nothing was sent: a text of ${textSize(text)} goes to one exact contact, and "${words}" is not one.`);
     if (m.exact.length !== 1 || m.exact[0]!.code !== c.code || candidates.length > 1) {
       if (this.turnView.tainted) {
         // A peer or webhook turn has no human to choose: send nothing, and leave nothing to confirm.
@@ -4785,7 +4788,8 @@ export class PeerApp {
     return {
       status: "not_sent",
       say: answer(failed("Not sent"), {
-        notes: [`This text is ${bigSize(text)}, too big to keep while you choose a session.`, `It can go to: ${rows.join(", ")}.`, "Save it in a file first."],
+        facts: [["It can go to", rows]],
+        notes: [`It is ${textSize(text)}: too big to keep while you choose. Save it in a file first.`],
         next: step("send the file", `peerlink file ${rows[0] ?? "<name>/<session>"}: <path>`),
       }),
     };
@@ -4898,8 +4902,8 @@ export class PeerApp {
       else addToTimeline(o, "refused", Date.now(), r === "full" ? "too many messages wait for that session" : "that session did not take it");
     });
     if (r === "delivered") return { status: "delivered", say: answer(done(`Sent to ${link.name}`), { notes: [this.toldWhere.has(link.name) && this.session !== "terminal" ? null : (this.toldWhere.add(link.name), this.answersHere())] }), to: link.name, msg_id: id };
-    if (r === "queued") return { status: "queued", say: answer(waits(`Sent to ${link.name}, not delivered yet`), { notes: ["That session is closed, or peerlink is off in it.", "Your message arrives when it is online."] }), to: link.name, msg_id: id };
-    if (r === "full") throw new UserError(`Nothing was sent: ${link.name}'s session is closed, or peerlink is not loaded in it, and ${LOCAL_QUEUE_MAX} messages already wait for it on this computer. Open that session, type there: peerlink status, then send again.`);
+    if (r === "queued") return { status: "queued", say: answer(waits(`Sent to ${link.name}, not delivered yet`), { notes: ["It arrives when that session is open."] }), to: link.name, msg_id: id };
+    if (r === "full") throw new UserError(`Nothing was sent: ${LOCAL_QUEUE_MAX} messages already wait for ${link.name}'s session. Open it, then send again.`);
     if (r === "refused") throw new UserError(`Nothing was sent: ${link.name}'s session did not take the message.`);
     throw new UserError(`Nothing was sent: peerlink could not give the message to ${link.name}'s session on this computer. Try again.`);
   }
@@ -5057,7 +5061,7 @@ export class PeerApp {
   async sendToMany(contactIds: string[], text: string, extra: PendingSend["extra"] = {}, userWords = ""): Promise<Record<string, unknown>> {
     if (!text.trim()) throw new UserError("text is empty");
     if (bigText(text))
-      throw new UserError(`This text is ${bigSize(text)}, more than one message can carry (64 KB). A long text goes as one file, to one person at a time: message <name>: <the text>. Nothing was sent.`);
+      throw new UserError(`Nothing was sent: a text of ${textSize(text)} goes to one person at a time.\nTo send it: message <name>: <the text>`);
     this.checkOutgoing(text);
     const list = (await loadContacts()).filter((c) => !c.blocked);
     const chosen: Contact[] = [];
@@ -5065,7 +5069,7 @@ export class PeerApp {
     for (const id of contactIds) {
       const addr = parseAddress(id);
       const c = addr && !addr.host ? list.find((x) => isPerson(x, addr.code)) : undefined;
-      if (!c) throw new UserError(`"${oneLine(id, 60)}" is not the ID of a saved contact (use find_contact). Nothing was sent.`);
+      if (!c) throw new UserError(forModel(`"${oneLine(id, 60)}" is not the ID of a saved contact (use find_contact). Nothing was sent.`));
       // A person whose keys changed is left out (and named); the others still get it.
       const list2 = c.key_mismatch || c.key_confirm ? changed : chosen;
       if (!list2.some((x) => isPerson(x, c.code))) list2.push(c);
@@ -5125,9 +5129,9 @@ export class PeerApp {
       open.push({ id });
     }
     if (!open.length) {
-      if (!expired) return { say: "There is no open question from peerlink (a question ends after 10 minutes, and when the session starts again), so nothing was done." };
+      if (!expired) return { say: "There is no open question from peerlink, so nothing was done." };
       this.dropQuestions();
-      return { say: "That question ended after 10 minutes, so nothing was done. If you still want it, type the command again." };
+      return { say: "That question ended after 10 minutes, so nothing was done. To do it, type the command again." };
     }
     // The newest first, by the order in which they were asked. The agent's "yes": the question that the person answered.
     const order = [...this.questions.keys()];
@@ -5177,7 +5181,7 @@ export class PeerApp {
     // Not answered yet: the question stays open for the user's own yes.
     const said = this.saidYes(confirmId);
     // (Short lines: a question of several lines keeps its own breaks.)
-    const notYet = (question: string, after: string) => new UserError(`The user has not said yes to this.\nAsk the user in the chat:\n${question.replace(/\? /, "?\n")}?\nCall confirm_send only after their yes.\nIf peerlink does not see it, the user can type: peerlink yes.\n${after}`);
+    const notYet = (question: string, after: string) => new UserError(forModel(`The user has not said yes to this.\nAsk the user in the chat:\n${question.replace(/\? /, "?\n")}?\nCall confirm_send only after their yes.\nIf peerlink does not see it, the user can type: peerlink yes.\n${after}`));
     const act = this.pendingActs.get(confirmId);
     if (act) {
       if (questionOver(act)) {
@@ -5262,7 +5266,7 @@ export class PeerApp {
     const allClosed = results.length > 1 && results.every((r) => r.status === "closed");
     const targets = results.map((r) => /Not sent: (\S+) is closed/.exec(String(r.say ?? ""))?.[1] ?? null);
     const say = allClosed
-      ? answer(failed(`Not sent: ${and(targets.map((t, i) => t ?? nameOf(i)))} are closed`), { notes: ["Nothing was sent, and nothing waits anywhere.", "Send it again when they are open."] })
+      ? answer(failed(`Not sent: ${and(targets.map((t, i) => t ?? nameOf(i)))} are closed`), { notes: ["Nothing waits anywhere. Send it again when they are open."] })
       : answer(went.length ? done(`Sent to ${not.length || unknown.length ? `${went.length} of ${codes.length}` : and(went)}`) : failed("Not sent"), { facts: [...(not.length || unknown.length ? (went.length ? [["Sent", went] as Row] : []) : []), ...not, ...unknown] });
     return { say, sent_to: went.length, of: codes.length, results };
   }
@@ -5276,9 +5280,9 @@ export class PeerApp {
     const keys = await this.pendingKeys(c);
     const sn = this.safetyFor(c.code, keys);
     if (sn.replace(/\D/g, "") !== String(safetyNumber).replace(/\D/g, "")) {
-      throw new UserError(`That is not the new safety number of ${label(c)}. Sending stays blocked. The number to compare is: ${sn}.`);
+      throw new UserError(forModel(`That is not the new safety number of ${label(c)}. Sending stays blocked. The number to compare is: ${sn}.`));
     }
-    if (!asked) return this.needsYes(`Did you compare this number with ${c.name}, by phone or in person, and is it the same?\n${sn}\nThen messages go to ${c.name}'s new keys.`, [sn], () => this.confirmSafetyNumber(contactId, safetyNumber, true));
+    if (!asked) return this.needsYes(`Does ${c.name} see this same number?\n  ${sn}\nCompare by phone or in person. Then messages go to the new keys.`, [sn], () => this.confirmSafetyNumber(contactId, safetyNumber, true));
     await updateContacts((l) => {
       const x = l.find((y) => isPerson(y, c.code));
       if (!x) return;
@@ -5319,10 +5323,10 @@ export class PeerApp {
         status: "already_sent",
         to: label(c),
         msg_id: unknown.id,
-        say: answer(failed("Not sent again"), { notes: [`It is not known yet if ${c.name} got this text. If that computer is back, it arrives there by itself, one time.`, "To send it as a new message anyway, change the text, or wait 10 minutes."] }),
+        say: answer(failed("Not sent again"), { notes: [`It is not known yet if ${c.name} got this text. To send anyway, change it.`] }),
       };
     if (this.recentSends.has(key))
-      return { status: "already_sent", to: label(c), say: answer(failed("Not sent again"), { notes: [`${c.name} got exactly this text a moment ago. Wait 30 seconds, or change the text.`] }) };
+      return { status: "already_sent", to: label(c), say: answer(failed("Not sent again"), { notes: [`${c.name} got this text a moment ago. Wait 30 seconds, or change it.`] }) };
     this.recentSends.set(key, started);
     /** No connection (nothing was sent), or a busy server: the message waits here and goes out by itself. */
     const later = async (x: Envelope, e: unknown): Promise<Record<string, unknown> | null> => {
@@ -5335,7 +5339,7 @@ export class PeerApp {
           to: label(c),
           msg_id: x.id,
           say: answer(waits(`It is not known yet if your message reached ${c.name}`), {
-            notes: ["The connection gave no answer. peerlink sends the same message again by itself when it answers; it arrives one time.", "Do not send it again."],
+            notes: ["It goes again by itself and arrives one time. Do not send it again."],
           }),
         };
       return {
@@ -5343,7 +5347,7 @@ export class PeerApp {
         to: label(c),
         msg_id: x.id,
         say: answer(waits(`Your message to ${c.name} waits on this computer`), {
-          notes: ["There is no connection now. When it is back, it goes out by itself.", "That works for 24 hours, while a session is open. Do not send it again."],
+          notes: ["It goes out by itself when the connection is back. Do not send it again."],
         }),
       };
     };
@@ -5422,14 +5426,14 @@ export class PeerApp {
       const where = String(sent.say).split("\n")[0]!.replace(/^\S+ Sent to /, "").replace(/^Sent to /, "");
       const why = first === "refused" ? (((await loadState()).outgoing ?? []).find((o) => o.id === r.id)?.timeline?.at(-1)?.note ?? "") : "";
       if (first === "refused") return { ...sent, status: "not_opened", say: answer(failed(`Not done by ${where}`), { notes: [why ? `${why[0]!.toUpperCase()}${why.slice(1)}.` : null] }), note: "Do not send it again by yourself: tell the user." };
-      if (first === "queued") return { ...sent, status: "queued", say: answer(waits(`Sent to ${where}: it waits there`), { notes: ["Its window is closed, and that computer does other work first. Yours starts after it."] }) };
+      if (first === "queued") return { ...sent, status: "queued", say: answer(waits(`Sent to ${where}: it waits there`), { notes: ["That computer does other work first. Yours starts after it."] }) };
       return { ...sent, say: answer(done(`Sent to ${where}`), { notes: [OPENING_NOTE(t.name)] }) };
     }
     if (first === "waiting_open")
       return { ...this.describeSend(t, r, auto), say: answer(waits(`Sent to ${t.name}, not shown yet`), { notes: ["Its agent shows it after the first prompt in that window."] }) };
     // (Refused because too many messages wait there, for a yes or unread: that is not a share that ended.)
     if (first === "refused" && /^too many /.test(((await loadState()).outgoing ?? []).find((x) => x.id === r.id)?.timeline?.at(-1)?.note ?? ""))
-      return { status: "refused", to: label(t), msg_id: r.id, say: answer(failed("Not delivered"), { notes: [`Too many messages wait in that session of ${t.name}.`, "Send it again later."] }) };
+      return { status: "refused", to: label(t), msg_id: r.id, say: answer(failed("Not delivered"), { notes: [`Too many messages wait in that session of ${t.name}. Send it later.`] }) };
     if (first === "refused")
       return { status: "not_shared", to: label(t), msg_id: r.id, say: answer(failed("Not delivered"), { notes: [`${t.name} does not share that session with you any more.`], next: step("ask for it", `peerlink ask ${shortName(t)} for access`) }) };
     return this.describeSend(t, r, auto, await this.myRowAt(t, r.session));
@@ -5459,7 +5463,7 @@ export class PeerApp {
     return null;
   }
 
-  /** Where this window wrote already: the line "The answer shows here." comes one time for each. */
+  /** Where this window wrote already: the line about where the answer shows comes one time for each. */
   private toldWhere = new Set<string>();
 
   protected describeSend(t: { name: string; code: string; contact: Contact | null }, r: SendResult, auto: string | null, row: string | null = null): Record<string, unknown> {
@@ -5474,7 +5478,7 @@ export class PeerApp {
         this.toldWhere.add(where);
         return {
           status: "delivered",
-          say: answer(done(`Sent to ${where}`), { notes: [row, first || this.session === "terminal" ? this.answersHere() : null] }),
+          say: answer(done(`Sent to ${where}`), { notes: [[row, first || this.session === "terminal" ? this.answersHere() : null].filter(Boolean).join(" ")] }),
           to: who,
           session: r.session,
           msg_id: r.id,
@@ -5486,8 +5490,8 @@ export class PeerApp {
         return {
           status: "queued",
           say: (r as SendResult).hidden
-            ? answer(waits(`Sent to ${where}, not delivered yet`), { notes: [`It is not shared with you now, so peerlink cannot see if it is open. If it is closed, your message is lost: nothing waits anywhere.`] })
-            : answer(waits(`Sent to ${where}, not delivered yet`), { notes: ["That session is closed, or peerlink is off in it.", "Your message arrives when it is online."] }),
+            ? answer(waits(`Sent to ${where}, not delivered yet`), { notes: ["It is not shared with you now. If it is closed, your message is lost."] })
+            : answer(waits(`Sent to ${where}, not delivered yet`), { notes: ["It arrives when that session is open."] }),
           to: who,
           session: r.session,
           msg_id: r.id,
@@ -5497,7 +5501,7 @@ export class PeerApp {
       case "closed":
         return {
           status: "closed",
-          say: answer(failed(`Not sent: ${where} is closed`), { notes: [`${t.name} must open it first. Nothing was sent, and nothing waits anywhere.`] }),
+          say: answer(failed(`Not sent: ${where} is closed`), { notes: [`${t.name} must open it first. Nothing waits anywhere.`] }),
           note: "Nothing was sent. Do not send it again by yourself: tell the user, who can send it again when that session is open.",
           to: who,
           session: r.session,
@@ -5506,7 +5510,7 @@ export class PeerApp {
       case "offline":
         return {
           status: "not_reachable",
-          say: answer(failed(`Not delivered: ${where} is not reachable`), { notes: ["Its computer sleeps or has no internet. Nothing was sent, and nothing waits anywhere.", "Send it again later."] }),
+          say: answer(failed(`Not delivered: ${where} is not reachable`), { notes: ["Its computer sleeps or is offline. Nothing waits anywhere."] }),
           note: "Nothing was sent. Do not send it again by yourself: tell the user.",
           to: who,
           session: r.session,
@@ -5515,14 +5519,14 @@ export class PeerApp {
       case "unconfirmed":
         return {
           status: "unknown",
-          say: answer(waits(`It is not known if ${where} got your message`), { notes: ["Its computer did not answer in time.", `If it arrived, you see it here when ${t.name}'s agent reads it. Do not send it again now.`] }),
+          say: answer(waits(`It is not known if ${where} got your message`), { notes: ["Its computer did not answer in time. Do not send it again now."] }),
           note: "It is not known if this arrived. Do not send it again by yourself: tell the user.",
           to: who,
           session: r.session,
           msg_id: r.id,
         };
       case "request_sent":
-        return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet. They see a contact request only if a session of theirs is open now; if none is, it is lost.`, say: answer(waits(`${t.name} must accept you first`), { notes: [`Your message went as a contact request. If ${t.name} has no open session now, it is lost: nothing waits anywhere.`, "An invite link always works."], next: step("connect with a link", "peerlink invite") }), ...warn };
+        return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet. They see a contact request only if a session of theirs is open now; if none is, it is lost.`, say: answer(waits(`${t.name} must accept you first`), { notes: [`It went as a contact request: lost if ${t.name} has no open session.`], next: step("connect with a link", "peerlink invite") }), ...warn };
       default:
         return relaySafe({ ...r }) as Record<string, unknown>;
     }
@@ -5622,7 +5626,7 @@ export class PeerApp {
       const w = words.trim();
       throw new UserError(
         w
-          ? `This session has no message from ${w} to answer (replies work for 7 days, in the session that got the message). To write to ${w}: peerlink message ${w.toLowerCase()}: <text>`
+          ? `This session has no message from ${w} to answer. To write to ${w}: peerlink message ${w.toLowerCase()}: <text>`
           : "This session has no message to answer. To write to someone: peerlink message <name>: <text>",
       );
     }
@@ -5638,7 +5642,7 @@ export class PeerApp {
     const ends = /^#?[0-9A-Z]{6,25}$/i.test(msgId) ? Object.keys(inbox).filter((id) => id.endsWith(msgId.replace(/^#/, "").toUpperCase())) : [];
     if (!inbox[msgId] && ends.length === 1) msgId = ends[0]!;
     const entry = inbox[msgId];
-    if (!entry) throw new UserError(`unknown msg_id ${msgId}: reply works for messages this session received in the last 7 days. Use send_message instead.`);
+    if (!entry) throw new UserError(forModel(`unknown msg_id ${msgId}: reply works for messages this session received in the last 7 days. Use send_message instead.`));
     if (CHAT_CODE.test(entry.from)) return this.replyToChat(entry.from, msgId, text, files);
     if (files.length) throw new UserError("files works only for the answer to a chat app. To send a file to a person, the user types: send <name> the file <path>. Nothing was sent.");
     const userPrompted = this.lastUserPromptAt !== null && this.lastUserPromptAt > entry.received_at;
@@ -5660,7 +5664,7 @@ export class PeerApp {
     // with me.
     if (entry.from_session === "terminal") {
       const open = (st.reachable ?? []).filter((r) => isPerson(r, c.code));
-      if (!open.length) throw new UserError(`${c.name} wrote from a terminal, where no answer can arrive. Nothing was sent. ${c.name} must first share a session with you. To ask for it: peerlink ask ${shortName(c)} for access`);
+      if (!open.length) throw new UserError(`Nothing was sent: ${c.name} wrote from a terminal, where no answer can arrive. To ask for a session: peerlink ask ${shortName(c)} for access`);
       // Several: the one that peerlink can find (sessionOf), else the question with a row for each session, the open
       // ones first, and "Not now". The typed text is in each row (a big one is kept with the list): nothing to type again.
       const big = bigText(text);
@@ -5676,7 +5680,7 @@ export class PeerApp {
     const extra = { reply_to: msgId, thread: entry.thread, hop };
     // A file goes to a session: a message from the terminal has none to go back to.
     if (bigText(text) && !entry.from_session)
-      throw new UserError(`This text is ${bigSize(text)}, so it goes as one file, and ${c.name} wrote from the terminal, where no file can go. Send it to one of ${c.name}'s sessions: message ${c.name.toLowerCase()}: <the text>. Nothing was sent.`);
+      throw new UserError(`Nothing was sent: a text of ${textSize(text)} cannot go to a terminal.\nTo send it to a session of ${c.name}: message ${c.name.toLowerCase()}: <the text>`);
     const held = this.heldReason(c.code);
     if (held) return this.hold({ code: c.code, to: label(c), name: c.name, what: "reply", text, session: entry.from_session, extra }, held);
     return this.sendNow(c, text, entry.from_session, { ...extra, ...(bigText(text) && this.targetNames.get(msgId) ? { session_name: this.targetNames.get(msgId)! } : {}) });
@@ -5751,7 +5755,7 @@ export class PeerApp {
     await this.forgetAccess(code, true);
     await this.accessTaken();
     const n = c?.name ?? code;
-    return { blocked: c ? label(c) : code, say: answer(done(`${n} is blocked`), { notes: ["No message comes from there, and no session of yours is shared there any more."], next: c ? step("undo it", `peerlink unblock ${shortName(c)}`) : null }) };
+    return { blocked: c ? label(c) : code, say: answer(done(`${n} is blocked`), { notes: ["Nothing comes from them, and none of your sessions is shared with them."], next: c ? step("undo it", `peerlink unblock ${shortName(c)}`) : null }) };
   }
 
   /** "unblock <name>": their messages can come again. Sessions stay private until they are shared again. */
@@ -5915,7 +5919,7 @@ export class PeerApp {
         await this.dropKeyNotices(ts);
         throw e;
       }
-      if (now === "unknown") throw new UserError("Not sure yet if your keys changed. The peerlink server did not answer. Both key pairs are saved. Check the internet connection, then start this session again: peerlink then finishes the change or undoes it.");
+      if (now === "unknown") throw new UserError("Not sure yet if your keys changed: the peerlink server did not answer. Both key pairs are saved. Check the internet connection, then start this session again.");
       switched = true;
     }
     // The old keys stay 7 days, to open messages already in flight.

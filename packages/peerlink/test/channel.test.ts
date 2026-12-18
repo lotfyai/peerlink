@@ -173,7 +173,7 @@ describe("two people, two sessions", () => {
     await new Promise((r) => setTimeout(r, 300));
     const r = await alice.send("bob", "while you were away", { session: "work" });
     expect(r.data.status).toBe("closed");
-    expect(r.data.say).toBe("✗ Not sent: bob is closed\n\n  bob must open it first. Nothing was sent, and nothing waits anywhere.");
+    expect(r.data.say).toBe("✗ Not sent: bob is closed\n\n  bob must open it first. Nothing waits anywhere.");
     expect(String((await alice.call("command", { args: "status" })).data.say)).toContain("not sent: the session is closed");
     bob = await peer(bobHome, "work");
     await new Promise((r2) => setTimeout(r2, 1000));
@@ -224,7 +224,7 @@ describe("two people, two sessions", () => {
     await carol.call("save_contact", { name: "Bob", code: bobCode });
     const r = await carol.send("Bob", "secret plan from carol");
     expect(r.data.status).toBe("request_sent");
-    expect(r.data.say).toContain("Your message went as a contact request. If Bob has no open session now, it is lost: nothing waits anywhere.");
+    expect(r.data.say).toContain("It went as a contact request: lost if Bob has no open session.");
     // A contact request never wakes Claude: no channel event at all ...
     await new Promise((r2) => setTimeout(r2, 500));
     expect(bob.events.filter((x) => x.meta.from_code === carolCode || x.content.includes("secret plan"))).toHaveLength(0);

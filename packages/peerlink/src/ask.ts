@@ -117,13 +117,15 @@ export class Asks {
     const lines = text.split("\n");
     const fits = text.length <= SCREEN_MAX && lines.length <= LINES * 2;
     const more = this.list.length - 1;
-    const notes = [
-      m.sentAt ? "It came late, so it asks you first." : null,
-      hidden ? `${count(hidden, "sign")} that you cannot see ${hidden === 1 ? "was" : "were"} taken out.` : null,
-      more ? `${count(more, "more message")} ${more === 1 ? "waits" : "wait"}. ${more === 1 ? "It comes" : "They come"} after your yes or no.` : null,
+    // (One line: what the person must know to decide.)
+    const note = [
+      hidden ? `${count(hidden, "hidden sign")} taken out.` : null,
+      more ? `${count(more, "more message")} ${more === 1 ? "waits" : "wait"}.` : null,
+      m.sentAt && !hidden && !more ? "It came late, so it asks you first." : null,
     ]
       .filter((x): x is string => Boolean(x))
-      .map((n) => `  ${n}`);
+      .join(" ");
+    const notes = note ? [`  ${note}`] : [];
     // The id of this message stands in the head: "peerlink yes #<id>" is a yes for this message and nothing else.
     const head = `${m.name} wrote to "${session}"${m.sentAt ? `, ${ago(m.sentAt)}` : ""} (#${m.id.slice(-8)})`;
     // No yes is possible before the owner read all of it. (The no is always possible: "peerlink no #<id>".)

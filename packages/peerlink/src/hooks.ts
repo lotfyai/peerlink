@@ -8,7 +8,7 @@ import { randomBuf } from "@peerlink/protocol/sodium";
 import { allEndpoints, earlierHere, folderGone } from "./endpoints.ts";
 import { normalizeName } from "./names.ts";
 import { projectDir } from "./session-name.ts";
-import { facts } from "./say.ts";
+import { and, answer, facts, failed, step } from "./say.ts";
 import { UserError, type PeerApp } from "./app.ts";
 import { RelayCallError } from "./relay-client.ts";
 
@@ -167,7 +167,7 @@ export function checkAllowedCommands(list: unknown): string[] {
   for (const raw of list) {
     const c = typeof raw === "string" ? raw.trim() : "";
     if (!c || c.length > 200) throw new UserError("allowed_commands: each command must have 1 to 200 characters.");
-    if (/[\r\n\0*?[\]{}$`]/.test(c)) throw new UserError(`allowed_commands: "${c.slice(0, 60)}" has a wildcard, a variable or a line break. Write each command exactly as it runs, for example: npm test`);
+    if (/[\r\n\0*?[\]{}$`]/.test(c)) throw new UserError(`allowed_commands: "${c.slice(0, 24)}" has a wildcard, a variable or a break. Write each command exactly as it runs, for example: npm test`);
     if (!out.includes(c)) out.push(c);
   }
   return out;
@@ -198,8 +198,8 @@ async function ownSessionId(words: string, self: string): Promise<string> {
   const all = (await allEndpoints()).filter((e) => !folderGone(e));
   const hit = all.filter((e) => e.id === words || normalizeName(e.name) === normalizeName(words));
   if (hit.length === 1) return hit[0]!.id;
-  const names = [...new Set(all.map((e) => e.name))].slice(0, 10).join(", ");
-  throw new UserError(`${hit.length ? `More than one of your sessions is named "${words}"` : `You have no session named "${words}"`}${names ? ` (yours: ${names})` : ""}. Nothing was made. Ask for the webhook in the session that it should wake.`);
+  const names = [...new Set(all.map((e) => e.name))];
+  throw new UserError(answer(failed(`Not made: ${hit.length ? `two sessions are named "${words.slice(0, 20)}"` : `you have no session named "${words.slice(0, 20)}"`}`), { notes: [names.length ? `Yours: ${and(names)}.` : null] }));
 }
 
 /** What the agent may do by itself when an event of a webhook wakes it. */
@@ -210,7 +210,7 @@ const lostOnTheWay = (e: unknown): boolean => e instanceof RelayCallError && (e.
 
 /** HOOK-045: the person reads what is not known, that nothing is lost, and the one step. */
 const lostText = (name: string): UserError =>
-  new UserError(`The peerlink server did not answer. It is not known if the webhook "${name}" was made. Nothing is lost: its secret stays on this computer, and nobody has its URL yet. In a minute, ask for the webhook "${name}" again: peerlink then turns off the one that may be there, and makes it again.`);
+  new UserError(answer(failed(`Not known if the webhook "${name.slice(0, 20)}" was made`), { notes: ["The peerlink server did not answer. Ask for it again in a minute."] }));
 
 export async function createHook(
   app: PeerApp,
@@ -226,27 +226,28 @@ export async function createHook(
   const ownServer = a.own_server === true && (provider === "gitlab" || provider === "github");
   // GitLab.com: its signing token (GitLab 19.0 and newer), so that the peerlink server never sees a secret. A GitLab of the
   // person's own server can be older: then peerlink makes a secret token, as before.
-  if ((provider === "slack" || provider === "linear" || provider === "stripe" || (provider === "gitlab" && !ownServer)) && !a.signing_secret)
-    throw new UserError(
+  if ((provider === "slack" || provider === "linear" || provider === "stripe" || (provider === "gitlab" && !ownServer)) && !a.signing_secret) {
+    const [service, word, where] =
       provider === "stripe"
-        ? "Stripe makes the signing secret itself. Make the endpoint in Stripe first (Developers > Webhooks > Add endpoint, any https URL for now), copy its signing secret (whsec_...), then ask for the webhook again with that secret. Nothing was made."
+        ? ["Stripe", "secret", "At Stripe: Workbench > Webhooks > your destination > Reveal secret."]
         : provider === "slack"
-          ? "Slack makes the signing secret itself. Copy it in your Slack app (Basic Information > App Credentials > Signing Secret), then ask for the webhook again with that secret. Nothing was made."
+          ? ["Slack", "secret", "At Slack: your app > Basic Information > Signing Secret."]
           : provider === "gitlab"
-            ? "GitLab makes the signing token itself. In the GitLab project open Settings > Webhooks > Add new webhook, select Generate signing token, and copy it (whsec_...). Keep that page open, then ask for the webhook again with that token. Nothing was made."
-            : "Linear makes the signing secret itself. Make the webhook in Linear first (any https URL for now), copy its signing secret, then ask for the webhook again with that secret. Nothing was made.",
-    );
+            ? ["GitLab", "token", "At GitLab: Settings > Webhooks > Add new webhook > Generate signing token."]
+            : ["Linear", "secret", "At Linear: Settings > API > New webhook, then its signing secret."];
+    throw new UserError(answer(failed(`Not made: ${service} makes the signing ${word} itself`), { notes: [where], next: step("give it", `peerlink webhook start ${provider} <the ${word}>`) }));
+  }
   if (provider === "gitlab" && a.signing_secret?.startsWith("whsec_") && !isGitlabSigningToken(a.signing_secret))
-    throw new UserError("This GitLab signing token is not complete: it starts with whsec_ and has about 50 characters. Copy it again. Nothing was made.");
+    throw new UserError(answer(failed("Not made: this GitLab signing token is not complete"), { notes: ["It starts with whsec_ and has about 50 characters. Copy it again."] }));
   // Signed providers always get a secret: the URL is only a routing id.
   // (GitHub Actions: GitHub's own token is the proof, so there is no secret.)
   const secret = provider === "github-actions" ? null : (a.signing_secret ?? toHex(randomBuf(32)));
   const repository = provider === "github-actions" ? (a.repository ? (repositoryOf(a.repository) ?? a.repository) : await repoHere()) : undefined;
   if (provider === "github-actions" && !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repository ?? ""))
-    throw new UserError(`Which GitHub repository sends the events? ${a.repository ? "That is not a repository name." : "This folder has no single GitHub remote."} Nothing was made. Ask again with the repository as owner/name.`);
+    throw new UserError(answer(failed("Not made: which GitHub repository sends the events?"), { notes: [a.repository ? "That is not owner/name, for example acme/shop." : "This folder has no single GitHub remote."], next: step("give it", "peerlink webhook start github-actions <owner>/<name>") }));
   // Which runs may send: checked on this computer, with GitHub's own token of each run.
   const rule = provider === "github-actions" ? actionsRule({ repository, branch: a.branch, workflow: a.workflow }) : null;
-  if (provider === "github-actions" && !rule) throw new UserError("The branch or the workflow file is not valid: a branch name, and a file name that ends with .yml or .yaml. Nothing was made.");
+  if (provider === "github-actions" && !rule) throw new UserError(answer(failed("Not made: the branch or the workflow file is not valid"), { notes: ["A workflow file name ends with .yml or .yaml."] }));
   const instruction = (a.instruction?.trim() || (provider === "github" ? DEFAULT_GITHUB_INSTRUCTION : "Tell me in one sentence what happened.")).slice(0, 2000);
   const allowed = checkAllowedCommands(a.allowed_commands);
   const session = a.session ? await ownSessionId(a.session, app.session) : app.session;
@@ -254,7 +255,7 @@ export async function createHook(
   const ends = (await allEndpoints()).find((e) => e.id === session && e.window && !e.convs?.length);
   if (ends) {
     const first = (await allEndpoints()).find((e) => !e.window && e.dir === ends.dir && e.agent === ends.agent);
-    throw new UserError(`This is a further window in this folder, and its session "${ends.name}" ends when you close it, so a webhook cannot stay here. Nothing was made.\nMake the webhook in the first window of this folder${first ? ` (session "${first.name}")` : ""}.`);
+    throw new UserError(answer(failed("Not made: this window's session ends when it closes"), { notes: [`Make the webhook in the first window of this folder${first ? ` ("${first.name}")` : ""}.`] }));
   }
   // The default GitHub instruction is about failures only: a run that passed wakes nobody.
   const local: LocalHook = {
@@ -278,9 +279,7 @@ export async function createHook(
   // made again here.
   if (same && same.enabled !== false && before?.lost) await conn.request("revoke_hook", { name });
   else if (same && same.enabled !== false)
-    throw new UserError(
-      `You have a webhook "${name}" already, so nothing was made. To see its URL and steps: peerlink webhook ${name}`,
-    );
+    throw new UserError(answer(failed("Not made"), { notes: [`You have a webhook "${name}" already.`], next: step("see its URL and steps", `peerlink webhook ${name}`) }));
   // Saved before the hook exists at the relay, so the first event already finds it.
   await setLocal(name, local);
   let r: { url_path: string; session: string; passes?: unknown };
@@ -299,14 +298,14 @@ export async function createHook(
     }
     await setLocal(name, before);
     // A server before 0.3.0 wants the signing secret, to check events itself.
-    if (e instanceof RelayCallError && e.code === "bad_request" && /signing secret/.test(e.message)) throw new UserError(OLD_SERVER);
+    if (e instanceof RelayCallError && e.code === "bad_request" && /signing secret/.test(e.message)) throw new UserError(oldServer());
     throw e;
   }
   if (r.passes !== true) {
     // A server before 0.3.0 made a webhook that it would check itself: end it, so that no address stays open.
     await conn.request("revoke_hook", { name }).catch(() => {});
     await setLocal(name, before);
-    throw new UserError(OLD_SERVER);
+    throw new UserError(oldServer());
   }
   if (before?.github_repo) await removeGithubWebhook(before);
   const url = `${originOf(app.identity.relay)}${r.url_path}`;
@@ -340,7 +339,7 @@ export async function createHook(
   return { ...out, ...(secret ? { signing_secret: secret } : {}), ...(provider === "hmac-sha256" || provider === "github-actions" ? { key } : {}), setup: setupSteps(provider, url, secret, key) };
 }
 
-const OLD_SERVER = "This peerlink server is older than this peerlink: it wants to keep the signing secret of a webhook. Nothing was made. The person who runs the server must update it.";
+const oldServer = (): string => answer(failed("Not made: this peerlink server is too old"), { notes: ["The person who runs the server must update it."] });
 
 /** One GitHub API call through gh. The body goes through stdin: other users of this computer can read a command's arguments. */
 async function ghApi(method: string, apiPath: string, body?: unknown): Promise<string> {
@@ -412,10 +411,10 @@ export function hookTrouble(h: Record<string, unknown>, now = Date.now()): strin
   const name = String(h.name);
   const bad = (Number(h.false_day) || 0) + (Number(h.refused_day) || 0);
   if (!bad || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) return null;
-  const head = `Webhook ${name}: ${bad} ${bad === 1 ? "request" : "requests"} in the last 24 hours had a wrong signature or were refused`;
+  const head = `${name}: ${bad} false ${bad === 1 ? "request" : "requests"} in a day`;
   // A real event came in that time: the service's own events arrive, so the others come from somebody else.
-  if (typeof h.last_event === "number" && now - h.last_event < 24 * 3600_000) return `${head}. Its real events still arrive. If you did not expect the others, give it a new URL: peerlink webhook rotate ${name}`;
-  return `${head}, and no real event came. If your service sends them, its signing secret is not the one on this computer: peerlink webhook stop ${name}, then make it again.`;
+  if (typeof h.last_event === "number" && now - h.last_event < 24 * 3600_000) return `${head}. Not yours? peerlink webhook rotate ${name}`;
+  return `${head}, and no real event. Check its signing secret.`;
 }
 
 /** The server's entry for this name; a clear error with the names that exist when there is none. */
@@ -437,7 +436,7 @@ export async function takeHookHere(app: PeerApp, words: string): Promise<string 
     await app.conn.request("move_hook", { name, session: app.session });
   } catch (e) {
     if (!(e instanceof RelayCallError) || !/unknown op|does not know/.test(e.message)) throw e;
-    throw new UserError(`This peerlink server cannot move a webhook yet. Nothing was changed. For a new one, type: peerlink webhook off ${name} and then: peerlink webhook start`);
+    throw new UserError(answer(failed("This peerlink server cannot move a webhook yet"), { notes: ["Nothing was changed. Stop it, then make a new one."], next: step("stop it", `peerlink webhook off ${name}`) }));
   }
   await setLocal(name, { ...entry, session: app.session });
   return name;
@@ -461,7 +460,7 @@ export async function rotateHook(app: PeerApp, words: string): Promise<Record<st
   const name = hookName(words);
   const old = await existingHook(app, name);
   if (old.enabled === false)
-    throw new UserError(`The webhook "${name}" was turned off because it got too many events, so a new URL alone does not help. Ask for a new webhook with the same name: it is on again, with a new URL and a new signing secret.`);
+    throw new UserError(answer(failed(`The webhook "${name}" is off: too many events`), { notes: ["A new URL does not help: ask for a new webhook with the same name."] }));
   const r = (await app.conn.request("rotate_hook", { name })) as { url_path: string; old_url_valid_until: number };
   const url = `${originOf(app.identity.relay!)}${r.url_path}`;
   const local = (await loadLocal()).hooks[name];
@@ -471,9 +470,9 @@ export async function rotateHook(app: PeerApp, words: string): Promise<Record<st
   if (local?.github_repo && local.github_hook_id) {
     try {
       await ghApi("PATCH", `repos/${local.github_repo}/hooks/${local.github_hook_id}/config`, { url });
-      github = `GitHub webhook in ${local.github_repo} now uses the new URL.`;
+      github = `the webhook in ${local.github_repo} uses it now`;
     } catch {
-      github = `Update the webhook URL in ${local.github_repo} by hand.`;
+      github = `put it in ${local.github_repo} by hand: Settings > Webhooks`;
     }
   }
   return {

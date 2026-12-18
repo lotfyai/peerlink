@@ -66,10 +66,10 @@ describe("words that are no names", () => {
       const r = await ali.p.call("command", { args });
       return String(r.data?.say ?? r.text);
     };
-    expect(await say("ask sara about the tests")).toBe("✗ Not sent\n\n  To ask sara something: peerlink message sara: <text>\n  To ask for access to one of their sessions: peerlink ask sara for access");
-    expect(await say("ask omar about the tests")).toBe("omar is not a contact yet\n\n  To connect with a person: peerlink invite");
-    expect(await say("uninstall")).toBe('"uninstall" works only in a terminal\n\n  Run there: peerlink uninstall');
-    expect(await say("backup my keys")).toBe('"backup" works only in a terminal\n\n  Run there: peerlink backup');
+    expect(await say("ask sara about the tests")).toBe("✗ Nothing was asked\n\n  To ask sara something: peerlink message sara: <text>");
+    expect(await say("ask omar about the tests")).toBe("✗ omar is not a contact yet\n\n  To connect with a person: peerlink invite");
+    expect(await say("uninstall")).toBe('"uninstall" works only in a terminal\n\n  To run it there: peerlink uninstall');
+    expect(await say("backup my keys")).toBe('"backup" works only in a terminal\n\n  To run it there: peerlink backup');
     expect(await say("status sara")).toContain("Type: peerlink status");
   }, 30_000);
 });
@@ -103,6 +103,6 @@ describe("an invite link that names a server on this computer", () => {
     const p = await startPeer(home, "zed-app", {}, { waitOnline: false });
     peers.push(p);
     const r = await p.call("accept_invite", { link: "https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv&r=http%3A%2F%2Flocalhost%3A8787" });
-    expect(r.text).toContain("names a peerlink server on your own computer");
+    expect(r.text).toContain("this link names your own computer");
   }, 60_000);
 });

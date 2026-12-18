@@ -42,7 +42,7 @@ describe("the form of an answer", () => {
   });
 
   it("a closed session: not sent, and nothing waits", () => {
-    expect(closedNow("sara/payments")).toBe("✗ Not sent\n\n  sara/payments is closed. Try again when it is online.");
+    expect(closedNow("sara/payments")).toBe("✗ Not sent: sara/payments is closed\n\n  Send it again when it is online.");
   });
 
   it("equal things are one line with a count; plain mode has words and no signs", () => {

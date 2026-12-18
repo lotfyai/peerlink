@@ -22,8 +22,8 @@ import { answer, done, failed, step } from "./say.ts";
 import { isPerson, loadContacts, updateState, type Contact } from "./store.ts";
 import { fetchUsername } from "./usernames.ts";
 
-const NOT_SET_UP = "peerlink is not set up yet. Run in a terminal: npx -y peerlink-cli setup";
-const OUTSIDE = "Your org is not shown here. Another person's message started this turn.";
+const NOT_SET_UP = answer(failed("peerlink is not set up yet"), { next: step("set it up, in a terminal", "npx -y peerlink-cli setup") });
+const OUTSIDE = answer(failed("Your org is not shown here"), { notes: ["Another person's message started this turn."] });
 
 /** In these agents the typed line stays in the conversation with the model. */
 const keepsLines = (app: SessionApp): boolean => app.agentOfNow === "opencode" || app.agentOfNow === "antigravity";
@@ -50,7 +50,7 @@ export async function orgCommand(app: SessionApp, words: string, typed: boolean)
     if (!app.isTypedClosing(`org ${w}`)) app.assertUserTurn("leaving the org");
     return { say: (await orgLeave(id, leave[1] ?? null)).say };
   }
-  if (/^leave\b/i.test(w)) return { say: answer(failed("Not done"), { notes: ["Type one username, or none."], next: step("leave the org", "peerlink org leave") }) };
+  if (/^leave\b/i.test(w)) return { say: answer(failed("Type one username, or none"), { next: step("leave the org", "peerlink org leave") }) };
   // Everything else is an address (also one with a wrong form): the agent never handles it.
   if (!typed) return { say: NOT_TYPED };
   app.assertUserTurn("joining an org");
@@ -72,7 +72,7 @@ export async function codeLine(app: SessionApp, digits: string, typed: boolean):
   // Only a prompt that a hook reported as typed counts. No try is used.
   if (!typed) return { say: open ? NOT_TYPED : (await emailCommand(app.identity, digits, null, false)).say };
   app.assertUserTurn("the code from a mail");
-  if (app.outsideTurn) return { say: "The code from a mail is not taken here. Another person's message started this turn." };
+  if (app.outsideTurn) return { say: answer(failed("The code from a mail is not taken here"), { notes: ["Another person's message started this turn."] }) };
   const session = app.hookLine?.session ?? null;
   const bare = app.hookLine?.bare === true;
   const r = await emailCommand(app.identity, digits, (await fetchUsername(app.identity)).name, true, { bare });
@@ -175,12 +175,12 @@ export async function colleaguesToShare(app: SessionApp): Promise<string[]> {
 export function sameName(app: SessionApp, c: Contact, words: string): void {
   const info = cachedList(app.identity);
   const other = info ? found(info, words).find((m) => m.code !== c.code) : undefined;
-  if (other) throw new UserError(`"${words}" is your contact ${c.name} (${c.code}) and also ${other.name} in your org (${other.code}). Nothing was done. Type the code of the one you mean.`);
+  if (other) throw new UserError(answer(failed(`"${words}" is two people: ${c.name} and ${other.name}`), { notes: [`Nothing was done. Type the code: ${c.code} or ${other.code}`] }));
 }
 
 /** The answers for a colleague whose keys nobody checked. */
 export const uncheckedText = (name: string): string =>
-  answer(failed("Not changed"), { notes: [`The server gave ${name}'s keys, and nobody checked them yet.`, `Send ${name} one link, then choose the row again.`], next: step("make the link", "peerlink invite") });
+  answer(failed(`Not changed: nobody checked ${name}'s keys yet`), { notes: [`Send ${name} one link, then choose the row again.`], next: step("make the link", "peerlink invite") });
 export const askedText = (name: string): string => answer(done(`${name} is asked`), { notes: [`${name} sees it when a session of ${name} is online.`] });
 export const colleagueSaved = (c: Contact): string => answer(done(`${c.name} is a contact now`), { notes: [`The server gave ${c.name}'s keys. One link that you send yourself checks them.`], next: step("share this session", `peerlink share with ${c.name}`) });
 

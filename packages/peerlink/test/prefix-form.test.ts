@@ -74,7 +74,7 @@ describe("the peerlink form in a session where peerlink is on", () => {
 
   it("a mail address and a mail code never stay in the model's history: the prompt is blocked and left out, in both agents; a server without mail says so", async () => {
     await hook("Stop");
-    const no = "This peerlink server sends no mail, so your username works on one computer\n\n  To move it, run in a terminal: peerlink backup";
+    const no = "This peerlink server sends no mail\n\n  Your username works on this computer only.\n  To move it, in a terminal: peerlink backup";
     for (const prompt of ["peerlink email sara@mail.example", "/peer email sara@mail.example", "peerlink email off sara@mail.example", "peerlink 4821 7730", "peerlink 48217730"]) {
       const v = JSON.parse(await hook("UserPromptSubmit", { prompt }));
       expect(v, prompt).toMatchObject({ decision: "block", hookSpecificOutput: { suppressOriginalPrompt: true } });
@@ -95,7 +95,7 @@ describe("the peerlink form in a session where peerlink is on", () => {
     await ali.userSays();
     for (const args of ["email sara@mail.example", "4821 7730", "email off", "email off later"]) {
       const r = await ali.call("command", { args });
-      expect(r.data.say, args).toContain("Type the line yourself: peerlink email");
+      expect(r.data.say, args).toContain("For your privacy, type this line yourself");
       expect(r.data.status, args).toBeUndefined();
     }
     await ali.signal({ event: "Stop" });
@@ -128,7 +128,7 @@ describe("the peerlink form in a session where peerlink is on", () => {
     const out = await hook("UserPromptSubmit", { prompt: `peerlink message nobody: \n\n<pasted_content id="8590">\n${paste}\n</pasted_content id="8590">\n` });
     expect(JSON.parse(out)).toEqual({
       decision: "block",
-      reason: "nobody is not a contact yet\n\n  To connect with a person: peerlink invite",
+      reason: "✗ nobody is not a contact yet\n\n  To connect with a person: peerlink invite",
       hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true },
     });
     expect((await fs.readdir(path.join(home, "run"))).filter((f) => f.startsWith("in-"))).toEqual([]);

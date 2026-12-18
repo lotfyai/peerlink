@@ -898,7 +898,7 @@ describe("wake: Codex's own check of a folder that is no git repository", () => 
   it("not trusted: Codex refuses the plain run, and the sender reads one clear sentence why the session did not open", () => {
     const why = failWords("codex", 1, "Reading additional input from stdin.\nNot inside a trusted directory and --skip-git-repo-check was not specified.\n");
     expect(why).toBe(CODEX_UNTRUSTED);
-    expect(wakeDropWords("not_opened", why, "Omar")).toBe("Omar's computer could not open the session: Codex does not work without a window in a folder that is no git repository and that Omar did not mark as trusted. Nothing was done");
+    expect(wakeDropWords("not_opened", why, "Omar")).toBe("Omar's computer could not open the session: Codex does not trust its folder. Nothing was done");
   });
 });
 

@@ -172,7 +172,7 @@ describe("the stories of the webhook audit, with the real helper", () => {
     expect(p.stderr).not.toContain("FALSE-");
     await new Promise((res) => setTimeout(res, 300));
     const status = String((await p.call("command", { args: "status" })).data.say).replace(/\s+/g, " ");
-    expect(status).toMatch(/Webhook github: 2 requests in the last 24 hours had a wrong signature or were refused\. Its real events still arrive\. If you did not expect the others, give it a new URL: peerlink webhook rotate github/);
+    expect(status).toMatch(/github: 2 false requests in a day\. Not yours\? peerlink webhook rotate github/);
     expect(status).not.toMatch(/Stripe|signing secret differs|come from/);
   });
 });

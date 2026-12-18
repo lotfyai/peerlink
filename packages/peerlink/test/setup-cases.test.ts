@@ -117,7 +117,7 @@ describe("the setup screen in a terminal", () => {
     expect(down.out).toContain("--relay: check it");
     const none = await screen(["setup"], envFor("tty-none", { PEERLINK_CLAUDE_BIN: "/nonexistent/claude" }));
     expect(none.code).toBe(1);
-    expect(none.out).toMatch(/✗ peerlink found no Claude Code, Codex, Antigravity CLI or OpenCode on this\s+computer\./);
+    expect(none.out).toMatch(/✗ peerlink found no coding agent on this computer\n\n {2}It works in Claude Code, Codex, Antigravity CLI and OpenCode\./);
   }, 60_000);
 
   it("Ctrl+C in the middle: a clean last line that says how to finish, exit 130; the next setup works", async () => {
@@ -130,7 +130,7 @@ describe("the setup screen in a terminal", () => {
     for (let i = 0; i < 200 && !existsSync(path.join(env.FAKE_CLAUDE_DIR, "asked")); i++) await new Promise((r) => setTimeout(r, 50));
     c.kill("SIGINT");
     expect(await ended).toBe(130);
-    expect(out).toBe(`Setup stopped before its end. To finish it, run: ${SETUP_LINE}\n`);
+    expect(out).toBe(`Setup stopped before its end\n\n  To finish it: ${SETUP_LINE}\n`);
     expect((await cli(["setup"], { ...env, FAKE_SLOW: "" })).code).toBe(0);
   }, 60_000);
 });
@@ -322,7 +322,7 @@ describe("uninstall", () => {
     expect(existsSync(hooks)).toBe(true);
     const r = await cli(["uninstall", "--agent", "codex"], env);
     expect(r.code).toBe(0);
-    expect(r.out).toContain("peerlink is disconnected from Codex. Your account, your contacts and your other agents stay.");
+    expect(r.out).toContain("peerlink is disconnected from Codex. Your account and contacts stay. Close the open sessions there.");
     expect(existsSync(hooks)).toBe(false);
     expect((await read(path.join(env.PEERLINK_HOME, "install.json"))).agents).toEqual(["claude-code"]);
     expect((await read(path.join(env.PEERLINK_HOME, "anywhere.json"))).claude).toBe(true);
@@ -349,12 +349,12 @@ describe("terminal commands", () => {
   it("a typo, -v, no command, no setup yet: one clear answer each", async () => {
     const env = envFor("cmds");
     const typo = await cli(["stauts"], env);
-    expect(typo).toEqual({ code: 2, out: "", err: 'peerlink: there is no command "stauts". To see every command: peerlink help\n' });
+    expect(typo).toEqual({ code: 2, out: "", err: 'peerlink: there is no command "stauts"\n\n  To see every command: peerlink help\n' });
     expect((await cli(["-v"], env)).out).toBe(`${VERSION}\n`);
     // A person who types the command alone gets the help, not a silent MCP server.
     expect((await screen([], env)).out).toContain(`  ${SETUP_LINE}   set up or update peerlink on this computer\n`);
-    expect((await cli(["whoami"], env)).out).toBe(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}\n`);
-    expect((await cli(["status"], env)).err).toBe(`peerlink: peerlink is not set up on this computer yet. Run: ${SETUP_LINE}\n`);
+    expect((await cli(["whoami"], env)).out).toBe(`peerlink is not set up on this computer yet\n\n  To set it up: ${SETUP_LINE}\n`);
+    expect((await cli(["status"], env)).err).toBe(`peerlink: peerlink is not set up on this computer yet\n\n  To set it up: ${SETUP_LINE}\n`);
   }, 60_000);
 
   it('PEERLINK_HOME with "~" or a relative path means one full path', async () => {
@@ -396,9 +396,10 @@ describe("terminal commands", () => {
     expect(r.code, r.err).toBe(0);
     expect(await fs.readdir(dir)).toEqual([".git"]);
     const name = (await fs.readdir(path.join(tmp, "bak"))).find((f) => /^peerlink-backup-pl-.*-\d{4}-\d\d-\d\d\.json$/.test(f));
-    expect(r.out).toContain(`written to ${path.join(tmp, "bak", name!)}.`);
-    expect(r.out).toContain("It does not hold your messages, shared sessions and webhook settings.");
-    expect((await cli(["backup"], pass)).err).toContain("already exists, so nothing was written.");
+    expect(r.out).toMatch(/^✓ Backup of pl-\S+ written\n/);
+    expect(r.out).toContain(`File:   ${path.join(tmp, "bak", name!)}\n`);
+    expect(r.out).toContain("Keep the file and the passphrase safe, in different places.");
+    expect((await cli(["backup"], pass)).err).toContain("exists already, so nothing was written");
     expect((await cli(["backup", "b.json"], pass, dir)).out).toContain("do not commit the backup");
     const no = path.join(dir, "notes.txt");
     await fs.writeFile(no, "hello");

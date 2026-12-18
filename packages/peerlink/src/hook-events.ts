@@ -198,7 +198,7 @@ export class HookEvents {
     // GitHub: a run that passed, for a webhook whose instruction is only about failures, wakes nobody.
     if (passedRun(local, got.event, got.summary)) {
       this.remember(keys);
-      return { r: "ignored", message: "this webhook wakes its session only for runs that failed" };
+      return { r: "ignored", message: "it wakes only for runs that fail" };
     }
     const instruction = (typeof local.instruction === "string" && local.instruction.trim() ? local.instruction.trim().slice(0, 2000) : null) ?? "(no instruction for this hook on this device: tell the user what happened and ask what to do)";
     // The event type comes from a request header: one plain token, so it cannot add a line.
@@ -332,7 +332,7 @@ export class HookEvents {
    * read from a false request would let its sender choose what the person reads.)
    */
   note(): string | null {
-    return this.oldServer ? "Webhook events were dropped: this peerlink server is older than this peerlink, and this computer cannot check the events that it sends. The person who runs the server must update it." : null;
+    return this.oldServer ? "Webhook events were dropped: the peerlink server must be updated." : null;
   }
 }
 

@@ -77,7 +77,7 @@ async function needed(): Promise<{ needed: boolean; off: boolean }> {
 
 /** The one line that says that peerlink put a background program on this computer, and how to stop it. */
 export const INSTALLED_LINE = (name: string | null): string =>
-  `peerlink now runs a small background service, so that this session can work for ${name ?? "them"} while its window is closed. To turn it off: ${CMD.stop}`;
+  `peerlink now works in the background for ${name ?? "them"} while the window is closed. To turn it off: ${CMD.stop}`;
 
 let syncing: Promise<string | null> | null = null;
 /**
@@ -93,7 +93,7 @@ export function syncService(forName: string | null = null, host: ServiceHost = s
       if (n.needed) {
         if (st.installed && st.pid) return null;
         const r = await installService(host);
-        if (!r.ok) return `peerlink cannot work in the background on this computer: ${r.why} A strong row works while the window is open.`;
+        if (!r.ok) return `${r.why} "Always allow" and "It's me" work only while the window is open.`;
         await waitService(6000, host);
         return r.fresh ? INSTALLED_LINE(forName) : null;
       }
@@ -166,7 +166,7 @@ export async function wakeFor(endpoint: string, code: string): Promise<{ wake?: 
 }
 
 let installedLine: string | null = null;
-/** The line "peerlink now runs a small background service ...", when this helper installed it since the last call. */
+/** The line "peerlink now works in the background ...", when this helper installed it since the last call. */
 export function takeInstalledLine(name: string | null): string | null {
   const l = installedLine;
   installedLine = null;
@@ -600,19 +600,15 @@ export async function serviceReport(host: ServiceHost = serviceHost()): Promise<
   const st = s.pid ? await askService({ event: "State" }, 1500) : null;
   const sessions = (st?.sessions as Array<{ name: string; online: boolean; waiting: number }> | undefined) ?? [];
   const lines = await runLines();
-  if (f.off) return answer("Background work: off", { notes: ["A closed session stays closed for everybody.", "No background program of peerlink is on this computer."], next: step("turn it on", CMD.start) });
-  if (!s.pid && !s.installed)
-    return answer("Background work: not installed", {
-      notes: ['peerlink puts a small background program on this computer only when a session has "Always allow" or "It\'s me".', "No session has one now."],
-    });
-  if (!s.pid) return answer(failed("Background work: installed, and it does not run now"), { next: step("start it", CMD.start) });
+  if (f.off) return answer("Background work: off", { notes: ["A closed session stays closed for everybody."], next: step("turn it on", CMD.start) });
+  if (!s.pid && !s.installed) return answer("Background work: not installed", { notes: ['It installs itself when a session has "Always allow" or "It\'s me".'] });
+  if (!s.pid) return answer(failed("Background work is installed, and it does not run"), { next: step("start it", CMD.start) });
   return answer(`Background work: on, ${mb(typeof st?.rss_mb === "number" ? st.rss_mb : s.rssMb) || "memory not known"}`, {
-    notes: [
-      sessions.length ? `Closed sessions that can open: ${sessions.map((x) => `${x.name}${x.online ? "" : " (not connected)"}`).join(", ")}` : "No closed session to open now.",
-      ...runsNow().map((m) => `Works now for ${m.for}, since ${clock(m.since)}.`),
-      ...lines.slice(-5).reverse().map((l) => `${l.session}: ${runLineText(l)}`),
-      ((st?.over as string[] | undefined) ?? []).length ? `Not held (4 at most): ${(st!.over as string[]).join(", ")}` : null,
-      "It never keeps this computer awake.",
+    facts: [
+      ["Closed sessions that can open", sessions.length ? sessions.map((x) => `${x.name}${x.online ? "" : " (not connected)"}`).join(", ") : "none now"],
+      ...runsNow().map((m): Row => ["Works now", `for ${m.for}, since ${clock(m.since)}`]),
+      ...lines.slice(-5).reverse().map((l): Row => ["Last runs", `${l.session}: ${runLineText(l)}`]),
+      ["Not held (4 at most)", ((st?.over as string[] | undefined) ?? []).join(", ")],
     ],
     next: step("turn it off", CMD.stop),
   });
@@ -633,8 +629,7 @@ export async function serviceStop(host: ServiceHost = serviceHost()): Promise<st
   });
   await removeService(host);
   return answer(done("Background work: off"), {
-    notes: [runs ? `${runs === 1 ? "1 run was" : `${runs} runs were`} ended.` : null, "A closed session stays closed for everybody now.", '"Always allow" and "It\'s me" work while a window is open.'],
-    next: step("turn it on again", CMD.start),
+    notes: [`${runs ? `${runs === 1 ? "1 run" : `${runs} runs`} ended. ` : ""}A closed session stays closed for everybody now.`],
   });
 }
 
@@ -643,11 +638,11 @@ export async function serviceStart(host: ServiceHost = serviceHost()): Promise<s
   await updateWake((f) => void delete f.off);
   const n = await needed();
   if (!n.needed)
-    return answer(done("Background work: on"), { notes: ['It starts by itself when a session has "Always allow" or "It\'s me".', "No session has one now, so no background program is on this computer."] });
+    return answer(done("Background work: on"), { notes: ['It starts by itself when a session has "Always allow" or "It\'s me".'] });
   const r = await installService(host);
   if (!r.ok) return answer(failed("Background work did not start"), { notes: [r.why] });
   const up = await waitService(8000, host);
-  return up ? answer(done("Background work: on"), { notes: ["A closed session with a strong row can open again."], next: step("turn it off", CMD.stop) }) : answer(failed("Background work is installed, and it did not answer"), { next: step("see it", CMD.service) });
+  return up ? answer(done("Background work: on"), { notes: ['A closed session with "Always allow" or "It\'s me" can open now.'] }) : answer(failed("Background work is installed, and it did not answer"), { next: step("see it", CMD.service) });
 }
 
 /** `peerlink stop work`: end the run in this session (from a terminal: the run that works now). */
@@ -655,10 +650,10 @@ export async function stopWork(session: string | null): Promise<string> {
   const now = runsNow();
   if (!now.length) return answer("No work runs in the background now.");
   const mine = session ? now.find((m) => m.endpoint === session) : null;
-  if (!mine && now.length > 1) return answer(failed(session ? "No background work runs in this session" : "More than one works now"), { notes: now.map((m) => `One works for ${m.for}, since ${clock(m.since)}.`), next: step(session ? "end all of them" : "end one, type in its window: peerlink stop work. To end all", CMD.stop) });
+  if (!mine && now.length > 1) return answer(failed(session ? "No background work runs in this session" : "More than one work runs now"), { facts: now.map((m): Row => ["Works", `for ${m.for}, since ${clock(m.since)}`]), next: step("end all of them", CMD.stop) });
   const r = await askService({ event: "StopWork", ...(mine ? { endpoint: mine.endpoint } : { all: true }) }, 4000);
   if (r?.stopped !== true) return answer(failed("The work did not stop"), { next: step("turn the background work off", CMD.stop) });
-  return answer(done(`Stopped the work for ${String(r.for || "them")}`), { notes: [`${String(r.for || "They")} will read that you stopped it.`, "What the agent changed before that stays as it is."] });
+  return answer(done(`Stopped the work for ${String(r.for || "them")}`), { notes: [`${String(r.for || "They")} will read that you stopped it.`] });
 }
 
 /** `peerlink service [stop|start]` and `peerlink stop work` as typed words. null: not one of them. */
@@ -682,9 +677,10 @@ export async function waitForRunHere(agent: string, cwd: string, o: { tickMs?: n
   let m = here();
   if (!m) return true;
   const say = o.say ?? ((l: string) => void process.stderr.write(`${l}\n`));
-  say(`peerlink works in this folder for ${m.for} right now, since ${clock(m.since)}, in a session whose window was closed.`);
-  say(`  It ends by itself, and your window opens then. To end it now, type in another terminal: ${CMD.stopWork}`);
-  say("  To give up: Ctrl+C");
+  say(`peerlink works in this folder for ${m.for}, since ${clock(m.since)}`);
+  say("");
+  say("  Your window opens when it ends. To give up: Ctrl+C");
+  say(`  To end it now, in another terminal: ${CMD.stopWork}`);
   let gaveUp = false;
   const stop = (): void => void (gaveUp = true);
   process.once("SIGINT", stop);
@@ -726,7 +722,7 @@ export function wakeDropWords(why: unknown, note: unknown, name: string): string
     case "closed":
       return `${name}'s session is closed, and it does not open for you. ${name} must be there for your messages`;
     case "not_opened":
-      if (n === CODEX_UNTRUSTED) return `${name}'s computer could not open the session: Codex does not work without a window in a folder that is no git repository and that ${name} did not mark as trusted. Nothing was done`;
+      if (n === CODEX_UNTRUSTED) return `${name}'s computer could not open the session: Codex does not trust its folder. Nothing was done`;
       return `${name}'s computer could not open the session: ${n || "the agent did not start"}. Nothing was done`;
     case "no_progress":
       return `${name}'s session made no progress for 15 minutes and was stopped. Ask ${name} to look`;

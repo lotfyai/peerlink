@@ -13,6 +13,8 @@
 // its word. Claude Code in a terminal draws the same text with weight and color (plugin-anywhere/hooks/register.js knows
 // this form: at least 3 spaces after the colon of a label, 4 spaces before a name. Keep the two together). A normal answer has
 // at most 3 lines with text, a report at most 8; details come only when asked ("peerlink status all").
+// The rule of its length is in screen-gate.ts, and the tests check every answer against it.
+import { checkParts, type ScreenKind } from "./screen-gate.ts";
 
 /** A fact. No value (empty, null, false): the row is left out. A list is cut: "+4". */
 export type Row = readonly [label: string, value: string | readonly string[] | null | undefined | false];
@@ -100,9 +102,11 @@ export function groups(all: readonly Group[], max = 20): string[][] {
 export interface Parts {
   facts?: readonly Row[];
   groups?: readonly Group[];
-  /** At most two short sentences: what the person must know now. */
+  /** At most ONE short line: what the person must know now to act or to be safe (screen-gate.ts). */
   notes?: readonly (string | null | undefined | false)[];
   next?: string | null;
+  /** A screen that may be longer: one of LONG_SCREENS (screen-gate.ts). */
+  kind?: ScreenKind;
 }
 
 /** The first line about a session: its name, its state, who can write to it. */
@@ -128,8 +132,11 @@ const blocks = (head: string, all: readonly string[][]): string => [[head], ...a
 
 /** An answer: the result, then what there is to say, then at most one next step. */
 export function answer(head: string, p: Parts = {}): string {
-  const notes = (p.notes ?? []).filter((x): x is string => Boolean(x)).map((x) => `  ${x}`);
-  return blocks(head, [facts(p.facts ?? []), ...groups(p.groups ?? []), [...notes, ...(p.next ? [`  ${p.next}`] : [])]]);
+  const kept = (p.notes ?? []).filter((x): x is string => Boolean(x));
+  const notes = kept.map((x) => `  ${x}`);
+  const text = blocks(head, [facts(p.facts ?? []), ...groups(p.groups ?? []), [...notes, ...(p.next ? [`  ${p.next}`] : [])]]);
+  checkParts(text, p.kind, head, kept, p.next);
+  return text;
 }
 
 /**
@@ -143,7 +150,9 @@ export function report(head: string, rows: readonly Row[], next: string | null, 
   const room = REPORT_LINES - 1 - notes.length - (next ? 1 : 0);
   const cut = !all && kept.length > room;
   // (Groups only when the person asked for everything: "status all".)
-  return blocks(head, [notes, facts(cut ? kept.slice(0, next ? room : room - 1) : kept, all ? 20 : NAMES), ...(all ? groups(o.groups ?? []) : []), [next ?? (cut ? more : "")].filter(Boolean).map((x) => `  ${x}`)]);
+  const text = blocks(head, [notes, facts(cut ? kept.slice(0, next ? room : room - 1) : kept, all ? 20 : NAMES), ...(all ? groups(o.groups ?? []) : []), [next ?? (cut ? more : "")].filter(Boolean).map((x) => `  ${x}`)]);
+  checkParts(text, "report", head, [], null);
+  return text;
 }
 
 /** Equal things one time, with how often: the newest first. */
@@ -171,7 +180,7 @@ export function asQuestion(what: string): string {
 /** This contact shares no session with me. */
 /** (F-14) The person deleted their account. */
 export const leftPeerlink = (name: string, typed: string): string => answer(failed("Not sent"), { notes: [`${name} left peerlink: their account was deleted.`], next: step(`remove ${name} from your contacts`, `peerlink remove ${typed}`) });
-export const notShared = (name: string, typed: string): string => answer(failed("Not sent"), { notes: [`${name} shares no session with you yet.`], next: step("ask for one", `peerlink ask ${typed} for access`) });
+export const notShared = (name: string, typed: string): string => answer(failed(`Not sent: ${name} shares no session with you yet`), { next: step("ask for one", `peerlink ask ${typed} for access`) });
 
 /** A message goes only to a session that is online now (owner's rule): closed means not sent, and nothing is kept anywhere. */
-export const closedNow = (where: string): string => answer(failed("Not sent"), { notes: [`${where} is closed. Try again when it is online.`] });
+export const closedNow = (where: string): string => answer(failed(`Not sent: ${where} is closed`), { notes: ["Send it again when it is online."] });

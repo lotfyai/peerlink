@@ -62,16 +62,16 @@ describe("GitHub Actions: the repository", () => {
     );
     // Words that name no repository: the same question, with what was wrong.
     expect(await typed("/peer webhook start github-actions my shop")).toBe(
-      'Which GitHub repository sends the events?\n\n  "my shop" is not a repository. Type it as owner/name, for example acme/shop.\n  To give it: /peer webhook start github-actions <owner>/<name>',
+      'Which GitHub repository sends the events?\n\n  "my shop" is not owner/name, for example acme/shop.\n  To give it: /peer webhook start github-actions <owner>/<name>',
     );
   });
 
   it("the repository typed as owner/name or as its address at GitHub", async () => {
-    expect(await typed("/peer webhook start github-actions acme/shop")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of acme\/shop come in\./);
+    expect(await typed("/peer webhook start github-actions acme/shop")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of: +acme\/shop\n/);
     // "webhook stop" with one webhook: the first row keeps it (SEL-037), the second one stops it.
-    expect(await typed("/peer webhook stop")).toBe('Stop the webhook "github-actions"? Its URL then never works again.\n\n    1  Not now: keep it\n    2  Stop github-actions\n\n  Type the number: /peer 1');
+    expect(await typed("/peer webhook stop")).toBe('Stop the webhook "github-actions"?\n\n    1  Not now: keep it\n    2  Stop github-actions\n\n  Type the number: /peer 1');
     expect(await typed("/peer 2")).toMatch(/^✓ The webhook github-actions is off/);
-    expect(await typed("/peer webhook start github-actions https://github.com/acme/shop.git")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of acme\/shop come in\./);
+    expect(await typed("/peer webhook start github-actions https://github.com/acme/shop.git")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of: +acme\/shop\n/);
     await stop("github-actions");
   });
 
@@ -79,14 +79,14 @@ describe("GitHub Actions: the repository", () => {
     git("init", "-q");
     git("remote", "add", "upstream", "git@github.com:acme/shop.git");
     // (A subfolder: git looks in the folders above.)
-    expect(await typed("/peer webhook start github-actions", path.join(dir, "src"))).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of acme\/shop come in\./);
+    expect(await typed("/peer webhook start github-actions", path.join(dir, "src"))).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of: +acme\/shop\n/);
     await stop("github-actions");
     git("remote", "add", "origin", "https://github.com/omar/shop");
     git("remote", "add", "gitlab", "https://gitlab.com/omar/shop.git");
     expect(await typed("/peer webhook start github-actions")).toBe(
       "Which GitHub repository sends the events?\n\n    1  omar/shop   remote origin\n    2  acme/shop   remote upstream\n\n  Type the number: /peer 1",
     );
-    expect(await typed("/peer 2")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of acme\/shop come in\./);
+    expect(await typed("/peer 2")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of: +acme\/shop\n/);
     await stop("github-actions");
     await fs.rm(path.join(dir, ".git"), { recursive: true, force: true });
   });
@@ -122,7 +122,7 @@ describe("the URL and the secret show only to the person", () => {
     expect(list.text).toMatch(/shown only to the user\. To see them, the user types: (?:peerlink|\/peer) webhook github"/);
     // The person sees the URL, the secret and the steps with their own line.
     const shown = (await typed("/peer webhook github"))!;
-    expect(shown).toMatch(/^Webhook github\n\n {2}An event wakes this session[\s\S]*\n {7}Payload URL: {3}http:\/\/127\.0\.0\.1:\d+\/h\/\S+\n {7}Content type: {2}application\/json\n {7}Secret: {8}[0-9a-f]{64}\n/);
+    expect(shown).toMatch(/^Webhook github\n\n {2}At GitHub: +repository > Settings > Webhooks > Add webhook\n {2}Payload URL: +http:\/\/127\.0\.0\.1:\d+\/h\/\S+\n {2}Content type: +application\/json\n {2}Secret: +[0-9a-f]{64}\n/);
     await stop("github");
     await stop("events");
   });
@@ -143,7 +143,7 @@ describe("the screens of each service", () => {
       await typed("/peer webhook start other"),
       await typed("/peer webhook"),
     ];
-    for (const s of screens) for (const l of s!.split("\n")) if (!/^ {5}|https?:\/\//.test(l)) expect(l.length, l).toBeLessThanOrEqual(80);
+    for (const s of screens) for (const l of s!.split("\n")) if (!/^ {5}|https?:\/\/|[0-9a-f]{40,}/.test(l)) expect(l.length, l).toBeLessThanOrEqual(80);
     for (const n of ["github", "stripe", "slack", "linear", "github-actions", "events"]) await stop(n);
   });
 
@@ -153,26 +153,15 @@ describe("the screens of each service", () => {
       [
         "✓ Webhook github is ready",
         "",
-        "  An event wakes this session, and the agent tells you what happened.",
+        "  At GitHub:      repository > Settings > Webhooks > Add webhook",
+        "  Payload URL:    http://127.0.0.1:1/h/X",
+        "  Content type:   application/json",
+        "  Secret:         S",
+        "  Events:         Let me select individual events > Workflow runs",
+        "  Wakes it:       only a run that fails",
+        "  Test:           GitHub sends a test event (ping) at once",
         "",
-        "  Do this at GitHub:",
-        "  1. In the repository, open Settings > Webhooks, and select Add webhook.",
-        "  2. Fill in:",
-        "       Payload URL:   http://127.0.0.1:1/h/X",
-        "       Content type:  application/json",
-        "       Secret:        S",
-        '  3. At "Which events would you like to trigger this webhook?", select',
-        "     Let me select individual events. Tick Workflow runs, and no other.",
-        "  4. Select Add webhook.",
-        "",
-        "  To test it: GitHub sends a test event (ping) at once. Then /peer webhook",
-        "  says: last event just now. Only a run that fails wakes this session.",
-        "",
-        "  In a turn that an event starts, the agent cannot run shell commands by",
-        "  itself.",
-        "  A closed session gets nothing. GitHub does not send an event again by",
-        '  itself: open the session, then press "Redeliver" at GitHub (possible for 3',
-        "  days).",
+        "  Keep the URL and the secret private: with both, anyone can send events.",
         "  To see if an event came: /peer webhook",
       ].join("\n"),
     );
@@ -186,12 +175,10 @@ describe("the screens of each service", () => {
       [
         "What is the signing secret of your Stripe webhook?",
         "",
-        "  Stripe makes the secret. Get it like this:",
-        "  1. In Stripe, open Workbench > Webhooks (dashboard.stripe.com/webhooks).",
-        "  2. Select Create an event destination. Choose the events, then Webhook",
-        "     endpoint. As Endpoint URL, type any https URL for now.",
-        "  3. On the page of the new destination, select Reveal secret, and copy it. It",
-        "     starts with whsec_.",
+        "  1  In Stripe, open Workbench > Webhooks (dashboard.stripe.com/webhooks).",
+        "  2  Create an event destination: the events, then Webhook endpoint. As URL,",
+        "     type any https URL for now.",
+        "  3  Open the new destination. Select Reveal secret, and copy it (whsec_...).",
         "  To give it: /peer webhook start stripe <the secret>",
       ].join("\n"),
     );
@@ -203,9 +190,9 @@ describe("the screens of each service", () => {
   it("a script: the test lines send a real event, the answer is the one the screen names, and the session gets it", async () => {
     const s = (await typed("/peer webhook start other"))!;
     const lines = s.split("\n");
-    const at = lines.findIndex((l) => l.startsWith("  To test it:"));
-    expect(lines.slice(at, at + 2).join(" ")).toContain('The answer is {"ok":true}');
-    const test = lines.slice(at + 2, at + 8).map((l) => l.slice(5)).join("\n");
+    const at = lines.findIndex((l) => l.startsWith("  Test:"));
+    expect(lines[at]).toContain('The answer is {"ok":true}');
+    const test = lines.slice(at + 1, at + 7).map((l) => l.slice(5)).join("\n");
     const out = execFileSync("/bin/sh", ["-c", test], { encoding: "utf8" });
     expect(out.trim()).toBe('{"ok":true}');
     await p.waitEvent((e) => e.meta.kind === "hook" && e.meta.hook_name === "events");
@@ -216,10 +203,10 @@ describe("the screens of each service", () => {
   it("rotate with no name: rows; rotate and stop say what to change at the service", async () => {
     await typed("/peer webhook start github");
     await typed("/peer webhook start stripe whsec_" + "abcdefghijklmnopqrstuvwxyz012345");
-    expect(await typed("/peer webhook rotate")).toBe("Give which webhook a new URL? The old URL works for 24 more hours.\n\n    1  github\n    2  stripe\n\n  Type the number: /peer 1");
-    expect(await typed("/peer 1")).toMatch(/^✓ New URL for github\n\n {2}URL: {3}http\S+\n\n {2}Put it at GitHub: in the repository, Settings > Webhooks, the webhook >\n {2}Payload URL\. Then Update webhook\.\n {2}The old URL works for 24 more hours\.$/);
-    expect(await typed("/peer webhook stop github")).toBe("✓ The webhook github is off\n\n  Its URL does not work any more.\n  Delete it at GitHub too: in the repository, Settings > Webhooks, then Delete.");
-    expect(await typed("/peer webhook stop stripe")).toBe("✓ The webhook stripe is off\n\n  Its URL does not work any more.\n  Delete it at Stripe too: Workbench > Webhooks, the destination, then Delete.");
+    expect(await typed("/peer webhook rotate")).toBe("Give which webhook a new URL?\n\n    1  github\n    2  stripe\n\n  Type the number: /peer 1");
+    expect(await typed("/peer 1")).toMatch(/^✓ New URL for github\n\n {2}URL: +http\S+\n {2}Put it at GitHub: {3}Settings > Webhooks > the webhook > Payload URL\n {2}Old URL: +works for 24 more hours$/);
+    expect(await typed("/peer webhook stop github")).toBe("✓ The webhook github is off\n\n  Delete it at GitHub too: Settings > Webhooks, then Delete.");
+    expect(await typed("/peer webhook stop stripe")).toBe("✓ The webhook stripe is off\n\n  Delete it at Stripe too: Workbench > Webhooks, the destination, then Delete.");
   });
 
   it("a name that exists: not made, and the line that shows it", async () => {
