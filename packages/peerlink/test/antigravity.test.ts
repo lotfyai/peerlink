@@ -130,6 +130,30 @@ describe("the guard in a turn that another person's message started", () => {
   it("the home folder is no project: nothing in it is read for another person", () => {
     expect(antigravityGuard("read_file", { Path: path.join(os.homedir(), "notes.txt") }, "Eve", os.homedir())?.decision).toBe("deny");
   });
+
+  it("AGY-014: a guard hook that is too slow answers by itself after 8 seconds: in a guarded turn the tool call is blocked; in the person's own turn it runs", async () => {
+    const home = await dir("pl-agy-slow-");
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
+    // The real hook (dist), held back for 20 s inside (a test switch of the test runner): agy waits longer than 8 s for it.
+    const hook = (): Promise<{ out: string; ms: number }> =>
+      new Promise((res) => {
+        const t = Date.now();
+        const child = spawn(process.execPath, [path.join(DIST, "antigravity-hook.js"), "PreToolUse"], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_PID: "424242", PEERLINK_TEST_AGY_SLOW_MS: "20000" }, stdio: ["pipe", "pipe", "ignore"] });
+        let out = "";
+        child.stdout.on("data", (d) => (out += d));
+        child.stdin.end(JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "ls" } }, cwd: home }));
+        child.on("exit", () => res({ out: out.trim(), ms: Date.now() - t }));
+      });
+    const own = await hook();
+    expect(own.out).toBe("{}");
+    expect(own.ms).toBeGreaterThanOrEqual(7_900);
+    expect(own.ms).toBeLessThan(15_000);
+    // A turn that handles another person's message: the answer that comes first is a deny.
+    await fs.writeFile(path.join(home, "run", "taint-424242.json"), JSON.stringify({ tainted: true, since: Date.now(), from: "Sara", exposed: false, hook: null }));
+    const guarded = await hook();
+    expect(JSON.parse(guarded.out)).toEqual({ decision: "deny", reason: "peerlink guard: no answer in time, so this tool call is blocked." });
+    expect(guarded.ms).toBeLessThan(15_000);
+  }, 40_000);
 });
 
 describe("the plugin's files", () => {

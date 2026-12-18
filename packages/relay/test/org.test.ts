@@ -450,6 +450,43 @@ describe("the list, and who sees what", () => {
     expect(second.data!.next).toBeUndefined();
     expect(new Set([...first.data!.members!, ...second.data!.members!].map((m) => m.name)).size).toBe(130);
   });
+
+  it("ORG-121, a list of more than 1,000 members ends: a look is its first page, the next pages are counted apart and bounded", async () => {
+    /** One whole look, as the helper reads it: page after page. The names, and the number of pages. */
+    const look = async (who: Client): Promise<{ names: Set<string>; pages: number }> => {
+      const seen = new Set<string>();
+      let after: string | undefined;
+      let pages = 0;
+      do {
+        const r = await op(who, "org_list", after ? { after } : {});
+        expect(r.status, JSON.stringify(r).slice(0, 200)).toBe(200);
+        for (const m of r.data!.members!) seen.add(m.name);
+        after = r.data!.next as string | undefined;
+        pages++;
+      } while (after);
+      return { names: seen, pages };
+    };
+    for (const n of [1_001, 2_500]) {
+      const d = company();
+      const omar = await member(`omar@${d}`);
+      await bookRows(d, "UPDATE orgs SET proved_at = 1");
+      await fill(d, n);
+      const one = await look(omar);
+      expect(one).toEqual({ names: expect.any(Set), pages: Math.ceil(n / 100) });
+      expect(one.names.size).toBe(n);
+      // One look of the day, whatever the length of the list; its next pages have a number of their own.
+      expect(await boxRows<{ k: string; n: number }>(omar, "SELECT k, n FROM counters WHERE k LIKE 'org-list%' ORDER BY k")).toEqual([
+        { k: expect.stringMatching(/^org-list-page:\d{4}-\d\d-\d\d$/), n: Math.ceil(n / 100) - 1 },
+        { k: expect.stringMatching(/^org-list:\d{4}-\d\d-\d\d$/), n: 1 },
+      ]);
+      // The 10 looks of a day stay: the 11th first page is refused, also for a long list.
+      for (let i = 1; i < DEFAULT_LIMITS.orgListsPerCodeDay; i++) expect((await op(omar, "org_list")).status).toBe(200);
+      expect(await op(omar, "org_list")).toMatchObject({ status: 429, error: "org_list_limit", message: "10" });
+      // The next pages are bounded too: 50 for each look of the day, then refused.
+      await boxRows(omar, "UPDATE counters SET n = ? WHERE k LIKE 'org-list-page:%'", DEFAULT_LIMITS.orgListsPerCodeDay * 50);
+      expect(await op(omar, "org_list", { after: "fill-00001" })).toMatchObject({ status: 429, error: "org_list_limit" });
+    }
+  }, 120_000);
 });
 
 describe("a colleague is a name in a list, never a permission", () => {

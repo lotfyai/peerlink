@@ -342,3 +342,31 @@ describe("a person with only a terminal", () => {
     expect(await cli("status")).not.toContain("You can write to");
   }, 60_000);
 });
+
+describe("one account on two computers (FIX-QUEUE B-B1)", () => {
+  it("B-B1: the backup restored on a second computer, and a session there: the contact still sees, and reaches, the session of the first computer", async () => {
+    const lina = await person("lina", "Lina");
+    const kim = await person("kim", "Kim");
+    const desk = await session(lina, "shop");
+    const kimApp = await session(kim, "kim-app");
+    const inv = await cmd(desk, "invite");
+    expect((await cmd(kimApp, `accept ${String(inv.data.link)}`)).isError).toBe(false);
+    await shareBoth(desk, "kim", kimApp, "lina");
+    await until(() => statusOf(kimApp), (s) => /You can write to: +lina\/shop/.test(s));
+    // The second computer: the same account from the backup, in another home folder (its own PEERLINK_HOME).
+    const file = path.join(lina.home, "lina-backup.json");
+    const env = (home: string) => ({ ...process.env, PEERLINK_HOME: home, PEERLINK_BACKUP_PASSPHRASE: "a passphrase for the test" });
+    await promisify(execFile)(process.execPath, [CLI, "backup", file], { env: env(lina.home), timeout: 30_000 });
+    const laptop: Person = { home: await newHome("lina2"), code: lina.code };
+    homes.push(laptop.home);
+    await promisify(execFile)(process.execPath, [CLI, "restore", file], { env: env(laptop.home), timeout: 30_000 });
+    const lap = await session(laptop, "notes");
+    await until(() => statusOf(lap), (s) => /Contacts: +Kim/.test(s), 15_000);
+    // (The notices of the second computer's first login have arrived by now.)
+    await new Promise((r) => setTimeout(r, 2_000));
+    expect(await statusOf(kimApp)).toMatch(/You can write to: +lina\/shop/);
+    // A message still reaches the session on the first computer.
+    expect((await send(kimApp, "message lina/shop: still there?")).isError).toBe(false);
+    await desk.waitEvent((e) => e.content === "still there?", 10_000);
+  }, 90_000);
+});

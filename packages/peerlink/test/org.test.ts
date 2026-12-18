@@ -562,6 +562,38 @@ describe("the texts", () => {
     }
   });
 
+  it("ORG-121, a list of more than 1,000 members ends: every page is read (1,001 and 2,500 members); a server that never ends the pages holds no loop", async () => {
+    await member();
+    /** A server that gives the list in pages of 100, as the relay does (names in order, `next` the last name of a page). */
+    const paged = (n: number) => {
+      const all = Array.from({ length: n }, (_, i) => ({ name: `fill-${String(i).padStart(5, "0")}`, code: `pl-F${String(i).padStart(3, "0").slice(-3)}-${String(i).padStart(4, "0").slice(-4)}` }));
+      return (op: string, args: Record<string, unknown>): unknown => {
+        if (op !== "org_list") return fail("internal");
+        const from = typeof args.after === "string" ? all.findIndex((m) => m.name > (args.after as string)) : 0;
+        const page = all.slice(from, from + 100);
+        return { org: true, others: n, state: "open", members: page, ...(from + 100 < n ? { next: page.at(-1)!.name } : {}) };
+      };
+    };
+    for (const n of [1_001, 2_500]) {
+      server = paged(n);
+      calls = [];
+      const info = await orgNow(id, { fresh: true });
+      expect(new Set(info!.members.map((m) => m.name)).size).toBe(n);
+      expect(calls.filter(([op]) => op === "org_list")).toHaveLength(Math.ceil(n / 100));
+    }
+    // A server that answers the same page again, or always one more: the look ends (at the relay's 50 pages at most).
+    server = () => ({ org: true, others: 2, state: "open", members: [{ name: "sara", code: "pl-SARA-0000" }], next: "sara" });
+    calls = [];
+    await orgNow(id, { fresh: true });
+    expect(calls).toHaveLength(2);
+    let k = 0;
+    server = () => ({ org: true, others: 2, state: "open", members: [], next: `n-${String(++k).padStart(6, "0")}` });
+    calls = [];
+    await orgNow(id, { fresh: true });
+    expect(calls).toHaveLength(50);
+    forgetList();
+  });
+
   it("ORG-061, one name, two people: a saved contact and a colleague with the same username and another code: peerlink never guesses", async () => {
     await member();
     const mine = { name: "amir", code: "pl-MMMM-2222", relay: "https://relay.example", sign_pk: "s", box_pk: "b", added_at: 1, verified: "invite" as const };

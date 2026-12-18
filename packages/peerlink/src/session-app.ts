@@ -2290,7 +2290,13 @@ export class SessionApp extends PeerApp {
       if (r.handled && SENT.test(r.status ?? "")) {
         const line = (r.say?.split("\n")[0] ?? "").replace(/^[✓✗○]\s*/, "").replace(/\.$/, "").slice(0, 160);
         if (line) this.userNotice(line);
-      } else this.unsent(typed, r.say ?? "✗ Not sent");
+      } else {
+        // A list to choose from (a reply with no colon, a name that is not clear): its rows, or plainly how to choose. A number
+        // typed later must never pick a row that the person did not see.
+        const say = r.say ?? "✗ Not sent";
+        const question = /\?\s*$/.test(clearLines(say).split("\n")[0] ?? "") && !/^\s*\d{1,2}[.)]\s/m.test(clearLines(say));
+        this.unsent(typed, question ? `${clearLines(say)}\n\nType it again to choose who gets it: peerlink ${unwrapPastes(typed.trim()).text.trim().replace(/^peerlink\s+/i, "")}` : say);
+      }
     }
   }
 
@@ -2444,8 +2450,17 @@ export class SessionApp extends PeerApp {
     else if (opts.prefixed && /^(?:message|tell)\s+\S/i.test(a) && (await this.lastTarget())) args = a;
     // A row of the list that peerlink showed here, and the commands that show one.
     else if (opts.prefixed && (NUMBER.test(a) || /^(?:message|tell)$/i.test(a))) args = a;
-    // "peerlink reply <text>" with no colon: the answer to the newest message. (A name alone is no answer.)
-    else if (opts.prefixed && (m = /^reply\s+(?![^:\n]{0,40}:)(\S[\s\S]*)$/i.exec(a)) && !(await contact(m[1]!.trim())) && (await this.replyTarget("", true))) args = `reply: ${m[1]!}`;
+    // "peerlink reply <text>" with no colon: the answer to the newest message. (A name alone is no answer.) A name as the
+    // first word of more words ("reply sara thanks"): never a guess; the command shows one row for each reading (CMD-048).
+    else if (opts.prefixed && (m = /^reply\s+(?![^:\n]{0,40}:)(\S[\s\S]*)$/i.exec(a)) && !(await contact(m[1]!.trim())) && (await this.replyTarget("", true))) {
+      const w = m[1]!.trim().split(/\s+/);
+      let named = false;
+      for (let k = 1; k < Math.min(4, w.length) && !named; k++) named = await contact(w.slice(0, k).join(" "));
+      args = named ? a : `reply: ${m[1]!}`;
+    }
+    // "peerlink reply sure: here is the log": the words before the colon name nobody, so the whole line is the answer to
+    // the newest message (CMD-092). (Never "no message from that name" for words that are no name.)
+    else if (longOk && (m = /^reply\s+([^:\n]{1,40}?)\s*:\s*\S/i.exec(a)) && (await this.namesNobody(m[1]!.trim())) && (await this.replyTarget("", true))) args = a;
     // "reply" or "reply sara" with no text, and a message waits for an answer: whom the answer goes to, and the line to type.
     else if (opts.prefixed && (m = /^reply(?:\s+([^:\n]{1,40}?))?\s*:?\s*$/i.exec(a)) && (await this.replyTarget(m[1]?.trim() ?? "", true).catch(() => null))) {
       const who = m[1]?.trim() ?? "";
@@ -2455,8 +2470,12 @@ export class SessionApp extends PeerApp {
       const name = c?.name ?? "your other session";
       return { handled: true, say: who ? answer(`What do you want to answer ${name}?`, { next: step("answer", `peerlink reply ${who}: <text>`) }) : answer(`The newest message is from ${name}`, { next: step("answer it", "peerlink reply <text>") }) };
     }
-    else if (longOk && /^reply\b/i.test(a))
-      return { handled: true, say: /^reply\s+[^:\n]{1,40}:/i.test(a) ? "This session has no message to answer from that name, so nothing was sent. To write to someone: peerlink message <name>: <text>" : "✗ Nothing to answer\n\n  This session has no message that waits for an answer.\n  To write to someone: peerlink message <name>: <text>" };
+    else if (longOk && /^reply\b/i.test(a)) {
+      // (A name that sent nothing here: that fact, and the line that writes to it. Words that are no name: nothing waits.)
+      const w = /^reply\s+([^:\n]{1,40}?)\s*:/i.exec(a)?.[1]?.trim();
+      const named = w && !(await this.namesNobody(w)) ? oneLine(w) : null;
+      return { handled: true, say: named ? `✗ Not sent\n\n  No message from ${named} waits for an answer here.\n  To write to ${named}: peerlink message ${named.toLowerCase()}: <text>` : "✗ Nothing to answer\n\n  This session has no message that waits for an answer.\n  To write to someone: peerlink message <name>: <text>" };
+    }
     // "invite" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
     else if (opts.prefixed && (/^email$/i.test(a) || PRIVATE_LINE.test(a))) args = a;
     else if (opts.prefixed && /^(?:invite|username(?:\s+\S{1,60}(?:\s+yes)?)?)$/i.test(a)) args = a;
@@ -2603,6 +2622,13 @@ export class SessionApp extends PeerApp {
     const r = (await this.findContact(words)) as { exact: Array<{ contact_id: string }> };
     if (r.exact.length !== 1) return false;
     return ((await loadState()).requests_in ?? []).some((x) => x.from === r.exact[0]!.contact_id && x.state === "pending");
+  }
+
+  /** Words that name nobody here exactly: no contact (blocked or not), no session of mine, no agent. */
+  async namesNobody(words: string): Promise<boolean> {
+    const r = (await this.findContact(words)) as { exact: unknown[] };
+    if (r.exact.length || agentNamed(words) !== null) return false;
+    return !nameMatches(await loadContacts(), words).exact.length;
   }
 
   /** A file someone sent to this session waits here under that name. */

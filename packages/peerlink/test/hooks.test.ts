@@ -468,3 +468,62 @@ describe("peerlink hook send, through a real server", () => {
     expect((wrong as { stderr: string }).stderr).toContain("Not sent: the session did not accept the proof of the sender (bad signature).");
   }, 60_000);
 });
+
+describe("the answer of \"make a webhook\" is lost on the way (HOOK-045)", () => {
+  /** A helper of its own, whose next answers of these requests are lost on the way (the server did the work). */
+  async function losing(label: string, lose: string): Promise<{ q: Peer; h: string; local: () => Promise<Record<string, Record<string, unknown>>>; enabled: () => Promise<string[]> }> {
+    const h = await newHome(label);
+    initIdentity(h, relay.url, "Owner");
+    const q = await startPeer(h, "lost", { PEERLINK_TEST_LOSE_ANSWERS: lose });
+    const local = async () => JSON.parse(await fs.readFile(path.join(h, "hooks.json"), "utf8").catch(() => '{"hooks":{}}')).hooks;
+    const enabled = async () => ((await q.call("list_hooks")).data as Array<{ name: string; enabled?: boolean }>).filter((x) => x.enabled !== false).map((x) => x.name);
+    return { q, h, local, enabled };
+  }
+  /** A signed event of GitHub reaches the session with this URL and secret. */
+  async function wakes(q: Peer, url: string, secret: string): Promise<void> {
+    const r = await fetch(url, { method: "POST", body: workflowFailed, headers: { "x-github-event": "workflow_run", "x-github-delivery": `d-${Date.now()}`, "x-hub-signature-256": ghSign(secret, workflowFailed) } });
+    expect(r.status).toBe(200);
+    await q.waitEvent((x) => x.meta.kind === "hook" && x.meta.hook_name === "deploy");
+  }
+
+  it("HOOK-045: only the answer is lost: peerlink looks at the server, makes it again in the same request, and one webhook stays, with the secret of this computer", async () => {
+    const { q, h, local, enabled } = await losing("hooklost1", "create_hook");
+    try {
+      const r = await q.call("create_hook", { name: "deploy", instruction: "Fix failing checks." });
+      expect(r.isError, r.text).toBe(false);
+      expect((await local()).deploy).toMatchObject({ url: r.data.url, signing_secret: r.data.signing_secret });
+      expect((await local()).deploy!.lost).toBeUndefined();
+      expect(await enabled()).toEqual(["deploy"]);
+      await wakes(q, r.data.url, r.data.signing_secret);
+    } finally {
+      await q.close();
+      await fs.rm(h, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("HOOK-045: the answer and the look are lost: the secret stays on this computer, the person reads what to do, and the next try makes it again (no second webhook at the server)", async () => {
+    const { q, h, local, enabled } = await losing("hooklost2", "create_hook,list_hooks");
+    try {
+      const first = await q.call("create_hook", { name: "deploy", instruction: "Fix failing checks." });
+      expect(first.isError).toBe(true);
+      expect(first.text).toContain('It is not known if the webhook "deploy" was made');
+      expect(first.text).toContain('ask for the webhook "deploy" again');
+      // The secret is kept until the server's answer is known.
+      expect((await local()).deploy).toMatchObject({ signing_secret: expect.stringMatching(/^[0-9a-f]{64}$/), lost: true });
+      // The server made it: its owner sees it in the list, with what to do.
+      const list = (await q.call("list_hooks")).data as Array<{ name: string; url: string }>;
+      expect(list.map((x) => x.name)).toEqual(["deploy"]);
+      expect(list[0]!.url).toMatch(/ask for the webhook "deploy" again/i);
+      // The same request again: the one from the lost try is turned off, and a new one is made. Its URL and secret work.
+      const again = await q.call("create_hook", { name: "deploy", instruction: "Fix failing checks." });
+      expect(again.isError, again.text).toBe(false);
+      expect((await local()).deploy).toMatchObject({ url: again.data.url, signing_secret: again.data.signing_secret });
+      expect((await local()).deploy!.lost).toBeUndefined();
+      expect(await enabled()).toEqual(["deploy"]);
+      await wakes(q, again.data.url, again.data.signing_secret);
+    } finally {
+      await q.close();
+      await fs.rm(h, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

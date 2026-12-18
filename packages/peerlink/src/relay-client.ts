@@ -60,6 +60,12 @@ export class RelayCallError extends Error {
 }
 
 const UA = "peerlink/0.1";
+
+/**
+ * Tests only (inside the test runner): the answers of these requests are lost on the way, one time each and in this order
+ * ("create_hook,list_hooks"): the server did the work, and this helper hears "did not answer in time".
+ */
+const LOSE_ANSWERS = TEST_BUILD ? (process.env.PEERLINK_TEST_LOSE_ANSWERS ?? "").split(",").filter(Boolean) : [];
 /** A server that takes a request but never answers must not hang a command. */
 const httpMs = (): number => (TEST_BUILD && Number(process.env.PEERLINK_TEST_HTTP_MS)) || 30_000;
 
@@ -549,7 +555,8 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         this.pending.delete(rid);
         reject(new RelayCallError(0, "timeout", "the peerlink server did not answer in time. Try again in a moment."));
       }, timeoutMs);
-      this.pending.set(rid, { resolve, reject, timer });
+      const lost = LOSE_ANSWERS[0] === op ? (LOSE_ANSWERS.shift(), () => reject(new RelayCallError(0, "timeout", "the peerlink server did not answer in time. Try again in a moment."))) : null;
+      this.pending.set(rid, lost ? { resolve: lost, reject: lost, timer } : { resolve, reject, timer });
       this.ws!.send(JSON.stringify({ t: "req", rid, op, args }));
     });
   }

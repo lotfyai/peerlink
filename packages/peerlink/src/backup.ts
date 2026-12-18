@@ -1,7 +1,5 @@
 // `peerlink backup` / `peerlink restore`: the identity (with private keys)
 // and contacts, encrypted with a passphrase (crypto_pwhash Argon2id + secretbox).
-import { allEndpoints } from "./endpoints.ts";
-import { updateState } from "./store.ts";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { fromB64, fromUtf8, toB64, utf8 } from "@peerlink/protocol";
@@ -25,7 +23,7 @@ interface BackupBody {
   identity: IdentityFile;
   secrets: Secrets;
   contacts: unknown;
-  /** The ids of the shared sessions and who they are shared with (a restore tells them that these sessions are gone). */
+  /** The ids of the shared sessions and who they are shared with. Written by older versions; a restore does not use it (B-B1). */
   shares?: Array<{ id: string; codes: string[] }>;
 }
 
@@ -39,7 +37,7 @@ export async function backup(file: string, passphrase: string): Promise<string> 
   await sodiumReady();
   const id = await loadIdentity();
   if (!id) throw new Error("No identity to back up yet.");
-  const body: BackupBody = { identity: id.file, secrets: id.secrets, contacts: await readJson(homeFile("contacts.json")), shares: (await allEndpoints()).filter((e) => e.shares.length).map((e) => ({ id: e.id, codes: e.shares })) };
+  const body: BackupBody = { identity: id.file, secrets: id.secrets, contacts: await readJson(homeFile("contacts.json")) };
   const fast = TEST_BUILD && process.env.PEERLINK_TEST_FAST_KDF === "1" ? { ops: 1, mem: 8 * 1024 * 1024 } : {};
   const { key, params } = pwhashKey(passphrase, fast);
   const out: BackupFile = {
@@ -91,11 +89,9 @@ export async function restore(file: string, passphrase: string, opts: { force?: 
       });
   // Last of these steps: a stop before it leaves the old identity, and the next restore does all of them again.
   await saveIdentity(new Identity(fileData, body.secrets, store));
-  // The sessions of the other computer do not exist here: their contacts hear it, and see only the sessions shared from now on.
-  if (body.shares?.length && !existsSync(homeFile("endpoints.json")))
-    await updateState((s) => {
-      s.control_out = [...(s.control_out ?? []), ...body.shares!.flatMap((e) => e.codes.map((code) => ({ code, op: "unshare" as const, endpoint: e.id, at: Date.now() })))].slice(-200);
-    });
+  // (The sessions of the other computer are not told "gone" to their contacts: that computer can still run them, with the
+  // same account, and its contacts would lose them for good (FIX-QUEUE B-B1). The relay's list of each session says what is
+  // shared; the old computer's sessions go with its uninstall.)
   if (body.contacts && !(await readJson(homeFile("contacts.json")))) await writeFileAtomic(homeFile("contacts.json"), JSON.stringify(body.contacts, null, 2));
   // The replaced identity's keys must not stay behind: its keychain item (another account name), or its
   // key file when the new keys went to the keychain. (A key file of the new identity was just overwritten.)

@@ -416,6 +416,9 @@ export async function orgCode(id: Identity, typed: string, ctx: { question?: boo
   }
 }
 
+/** The pages of 100 of one look (the relay's LIST_PAGES, packages/relay/src/org-book.ts): 5,000 members. */
+const LIST_PAGES = 50;
+
 let cache: { code: string; at: number; info: OrgInfo } | null = null;
 /** The list that a session has in memory (never a file), or null. */
 export const cachedList = (id: Identity): OrgInfo | null => (cache && cache.code === id.code && Date.now() - cache.at < LIST_KEEP_MS ? cache.info : null);
@@ -436,7 +439,10 @@ export async function orgNow(id: Identity, o: { fresh?: boolean; ask?: (op: stri
   let head: Record<string, unknown> | null = null;
   let after: string | undefined;
   const why = o.notice ? { for: "notice" } : {};
-  for (let page = 0; page < 20; page++) {
+  // (A look reads at most LIST_PAGES pages of 100, as the relay counts them: a list of more than 1,000 members ends, ORG-121.
+  // A next page that does not move on is the end: a server that answers the same page again never holds this loop.)
+  let prev = "";
+  for (let page = 0; page < LIST_PAGES; page++) {
     let r = (await ask("org_list", { ...why, ...(after ? { after } : {}) })) as Record<string, unknown>;
     if (r.recheck === true && m) r = (await ask("org_list", { ...why, domain: m.domain, ...(after ? { after } : {}) })) as Record<string, unknown>;
     if (r.org !== true) {
@@ -452,7 +458,8 @@ export async function orgNow(id: Identity, o: { fresh?: boolean; ask?: (op: stri
       if (name && code && code !== id.code) members.push({ name, code, ...((x as { same?: unknown }).same === true ? { same: true } : {}) });
     }
     after = typeof r.next === "string" && r.next.length <= 40 ? r.next : undefined;
-    if (!after) break;
+    if (!after || after <= prev) break;
+    prev = after;
   }
   // (The server says it; this computer knows the domain only from its own check.)
   if (!m || m.open) {

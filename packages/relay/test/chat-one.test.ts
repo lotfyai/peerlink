@@ -854,6 +854,58 @@ describe("a closed session that the background service holds", () => {
   });
 });
 
+describe("the day of a chat app, and addresses that nobody opened (MCP-016, MCP-017; the old relay mcp-door.test.ts in the form of the one connector)", () => {
+  it("MCP-016: 200 a day for one app over all its sessions; questions of chat apps use at most half of the owner's day", async () => {
+    const a = await Account.make();
+    const h = await a.open("e-shop", "shop");
+    const two = await a.open("e-two", "two");
+    const app = await connectApp(h);
+    await h.share(app.id);
+    await two.share(app.id);
+    h.onMessage = two.onMessage = () => "ok";
+    // The app's own day (200; 3 here), over all its sessions, and not for each session.
+    await runInDurableObject(env.MAILBOX.getByName(a.c.code), (i: Mailbox) => limit(i, { mcpMessagesPerDay: 3, mcpMessagesPerHour: 100 }));
+    const out: string[] = [];
+    for (const [s, t] of [["shop", "a"], ["two", "b"], ["shop", "c"], ["two", "d"]] as const) out.push((await ask(app, s, t)).content[0].text);
+    expect(out.slice(0, 3).every((t) => t.includes("ok"))).toBe(true);
+    expect(out[3]).toBe("Too many messages from this chat app today. Nothing was sent. It works again at 00:00 UTC.");
+    expect((await rows(a, "chat_apps"))[0]).toMatchObject({ day_n: 3 });
+    // The owner's day: questions of chat apps take at most half of it (people can always write). 8 a day: 4 for the chat apps.
+    await sql(a, "UPDATE chat_apps SET day_n = 0, hour_n = 0");
+    const used = (): Promise<number> => runInDurableObject(env.MAILBOX.getByName(a.c.code), (i: Mailbox) => (i as unknown as { day: { n: { messages?: number } } | null }).day?.n.messages ?? 0);
+    const before = await used();
+    await runInDurableObject(env.MAILBOX.getByName(a.c.code), (i: Mailbox) => limit(i, { mcpMessagesPerDay: 200, messagesPerDay: 2 * (before + 2) }));
+    const day: string[] = [];
+    for (const t of ["e", "f", "g"]) day.push((await ask(app, "shop", t)).content[0].text);
+    expect(day.slice(0, 2).every((t) => t.includes("ok"))).toBe(true);
+    expect(day[2]).toBe("Too many requests for today. Nothing was sent. It works again at 00:00 UTC.");
+    expect(await used()).toBe(before + 2);
+    // The refused one was not counted for the app either, and nothing of it is stored.
+    expect((await rows(a, "chat_apps"))[0]).toMatchObject({ day_n: 2 });
+    expect(await dump(a)).toMatch(/envelopes: \[\]/);
+    for (const x of [h, two]) await x.close();
+  });
+
+  it("MCP-017: guessed addresses: the page is 404, every call is not_found, and no mailbox starts for them (only the Directory is asked)", async () => {
+    const { listDurableObjectIds } = await import("cloudflare:test");
+    const count = async (): Promise<number> => (await listDurableObjectIds(env.MAILBOX)).length;
+    const before = await count();
+    for (let i = 0; i < 5; i++) {
+      const addr = toB64url(randomBytes(16));
+      const hash = chatHash(addr);
+      const auth = { app: ulid(), keyHash: "0".repeat(64) };
+      expect((await page(addr)).status).toBe(404);
+      expect(await door().look(hash)).toBeNull();
+      expect(await inDirectory(hash)).toBeNull();
+      await expect(door().send(hash, auth, { id: ulid(), tag: "0".repeat(64), ciphertext: "AAAA" })).rejects.toThrow(/not_found/);
+      await expect(door().letIn(hash, { keyHash: "0".repeat(64), host: "x", known: false, box: "AAAA" })).rejects.toThrow(/not_found/);
+      await expect(door().read(hash, auth, null, 0)).rejects.toThrow(/not_found/);
+      expect(await door().fileInfo(hash)).toBeNull();
+    }
+    expect(await count()).toBe(before);
+  });
+});
+
 // (Keeps a second connection of the same session from being counted as a session of its own in a later file.)
 describe("a second window of one session", () => {
   it("the newest connection of the session answers", async () => {

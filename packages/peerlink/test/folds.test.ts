@@ -251,3 +251,40 @@ describe("status: one screen of 8 lines; status all holds what sessions holds (D
     expect(String(await typed(ali, "/peer sessions"))).toMatch(/^Sessions\n\n {2}Shared with you:/);
   });
 });
+
+describe("reply: a name as the first word, a colon in the text (DESIGN-commands 5.4)", () => {
+  it("CMD-048: reply with a name as the first word and no colon: nothing is sent, one row for each reading; the number sends that one", async () => {
+    // Sara wrote, and Eve wrote after her: Eve's message is the newest.
+    expect(await typed(sara, "/peer message ali: are the tests green?")).toMatch(/^✓ Sent to /);
+    await got(ali, "are the tests green?");
+    expect(await typed(eve, "/peer message ali: can you look at the log?")).toMatch(/^✓ Sent to /);
+    await got(ali, "can you look at the log?");
+    for (const p of [sara, eve]) p.events.length = 0;
+    const rows = await typed(ali, "/peer reply sara thanks");
+    expect(rows).toBe('Who gets it?\n\n    1  eve/notes: "sara thanks"\n    2  sara/payments: "thanks"\n\n  Type the number: peerlink 1');
+    // Nothing went out on a guess.
+    await new Promise((r) => setTimeout(r, 1500));
+    expect([...sara.events, ...eve.events].map((e) => e.content)).toEqual([]);
+    expect(await typed(ali, `/peer ${rowOf(rows, "sara/payments")}`)).toMatch(/^✓ /);
+    const answer = await got(sara, "thanks");
+    expect(answer.meta.reply_to).toBeTruthy();
+    expect(eve.events.map((e) => e.content)).toEqual([]);
+  });
+
+  it("CMD-092: reply <words>: <text> where the words name nobody: the whole line answers the newest message", async () => {
+    // Sara writes again: her message is the newest.
+    expect(await typed(sara, "/peer message ali: can you send the log?")).toMatch(/^✓ Sent to /);
+    await got(ali, "can you send the log?");
+    const r = await typed(ali, "/peer reply sure: here is the log");
+    expect(r).toMatch(/^✓ /);
+    expect(r).not.toMatch(/no message to answer from that name|no message from/i);
+    await got(sara, "sure: here is the log");
+    // Words near the name of a contact who did not write last ("sure", "sara"): never a guess, one row for each reading.
+    expect(await typed(eve, "/peer message ali: and the screenshots?")).toMatch(/^✓ Sent to /);
+    await got(ali, "and the screenshots?");
+    const rows = await typed(ali, "/peer reply sure: here they are");
+    expect(rows).toBe('Who gets it?\n\n    1  eve/notes: "sure: here they are"\n    2  sara/payments: "here they are"\n\n  Type the number: peerlink 1');
+    expect(await typed(ali, "/peer 1")).toMatch(/^✓ /);
+    await got(eve, "sure: here they are");
+  });
+});

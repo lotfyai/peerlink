@@ -15,6 +15,8 @@ import { limitsFromEnv, utcDay, type Env } from "./util.ts";
 const DAY_MS = 24 * 3600 * 1000;
 /** A page of the list. */
 export const LIST_PAGE = 100;
+/** The pages of one look: a look is its first page, and the pages after it are counted apart (org.ts list), up to this many for each look of a day. */
+export const LIST_PAGES = 50;
 /** Names that a join gives back ("sara and ali see your username now"). */
 const NAMES = 3;
 
