@@ -361,6 +361,14 @@ async function withPictures(app: SessionApp, input: string, typed: boolean): Pro
   return { ...r, say: `${r.say}\n${[...pictureNotes(found, who.split("/")[0]!), ...lost].map((x) => `  ${x}`).join("\n")}`, pictures: found.map((p) => ({ n: p.n, how: p.how, name: p.name })) };
 }
 
+const writeIt = (who: string, name: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  // (The person's screen ends with the line to type, with only the text missing: Claude Code's list puts it back in the box.)
+  say: answer(`What should I send to ${name}?`, { next: step("write it", `peerlink message ${who}: <your text>`) }),
+  ask: `What should I send to ${name}?`,
+  next: `Then call the command tool with: message ${who}: <text>`,
+  ...extra,
+});
+
 /** The host of a peerlink server, as the question about another server names it ("relay.example.com", "10.0.0.5:8443"). */
 const SERVER_HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$/i;
 
@@ -540,6 +548,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     return { ask: `Is this a message or a file? For a message, type: peerlink message <name>: <text>. For a file, type: peerlink file <name>: <path>` };
   if (sendsFile) {
     const m = /^(?:the\s+files?\s+to\s+|files?\s+to\s+)?([^:]+?)(?:\s+(?:the\s+)?files?)?\s*:\s*([\s\S]+)$/i.exec(rest1);
+    // "send sara the file" with no path: the line to type, with only the path missing.
+    const bare = !m ? /^(\S+)\s+(?:the\s+)?files?$/i.exec(rest1) : null;
+    if (bare) return { say: answer(`Send which file to ${bare[1]}?`, { next: step("send it", `peerlink send ${bare[1]} the file <path>`) }), ask: `Which file should go to ${bare[1]}?`, next: `Then call the command tool with: file ${bare[1]}: <file path>` };
     if (!m) return { ask: "Which file, and to whom?", next: "Then call the command tool with: file <name>: <file path>" };
     const [, who, list] = m as unknown as [string, string, string];
     const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
@@ -606,7 +617,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
           const to = await splitName(app, words.slice(1), true);
           const cname = to.contactId ? ((await loadContacts()).find((x) => isPerson(x, to.contactId)) ?? null) : null;
           // "send sara": which file.
-          if (cname && !to.rest) return { say: answer(`Send which file to ${cname.name}?`, { next: step("send one", `peerlink send ${to.name} <path>`) }) };
+          if (cname && !to.rest) return { say: answer(`Send which file to ${cname.name}?`, { next: step("send it", `peerlink send ${to.name} the file <path>`) }) };
           const rest = cname ? rawRest.slice(rawRest.toLowerCase().indexOf(to.name.toLowerCase()) + to.name.length).trim() : rawRest;
           const here = splitPaths(rest, projectDir());
           // "send sara hello there": no such file here. A text is a message.
@@ -655,11 +666,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
         return r;
       };
       if (link) {
-        if (!text.trim()) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
+        if (!text.trim()) return writeIt(link.name, link.name);
         return kept(await app.sendLocal(link, exact(text)));
       }
       const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
-      if (!text.trim()) return { ask: `What should I send to ${c.name}?`, next: `Then call the command tool with: message ${short(c)}: <text>` };
+      if (!text.trim()) return writeIt(slashed ? `${short(c)}/${slashed[2]}` : short(c), slashed ? `${c.name} · ${slashed[2]}` : c.name);
       return kept(await app.sendMessage(c.code, typed ? c.code : c.name, exact(text), slashed ? slashed[2]! : null, {}));
     });
   }
@@ -797,7 +808,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (slash) {
     const c = await oneContact(app, slash[1]!);
     const text = words.slice(1).join(" ");
-    if (!text) return { ask: `What should I send to ${c.name} · ${slash[2]}?`, next: `Then call the command tool with: ${words[0]} <message>` };
+    if (!text) return writeIt(words[0]!, `${c.name} · ${slash[2]}`);
     return app.sendMessage(c.code, typed ? c.code : c.name, text, slash[2]!, {});
   }
 
@@ -810,7 +821,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (!contactId) {
     const link = await ownSession(app, name);
     if (link) {
-      if (!rest) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
+      if (!rest) return writeIt(link.name, link.name);
       return app.sendLocal(link, rest);
     }
     // A word that peerlink does not know, typed after the root ("/peer shar sara", "/peer endpoint returns 500"): never
@@ -820,7 +831,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     if (rest) return { say: `${name} is not a contact yet, so nothing was sent. To connect with a person: peerlink invite` };
     return { say: `${name} is not a contact. To connect with a person: peerlink invite` };
   }
-  if (!rest) return { ask: `What should I send to ${name}?`, contact_id: contactId, next: `Then call the command tool with: message ${name}: <message>` };
+  if (!rest) return writeIt(name, name, { contact_id: contactId });
   // "sara the build broke" can be a sentence to the agent: ask, and send nothing yet.
   return { ask: `Send "${rest}" to ${name}?`, contact_id: contactId, next: `If the user says yes, call the command tool with: message ${name}: <that text>` };
 }

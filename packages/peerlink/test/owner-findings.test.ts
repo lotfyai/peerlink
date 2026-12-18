@@ -194,3 +194,11 @@ async function shareWithLotfyBack(): Promise<void> {
   await lotfy.signal({ event: "Stop" });
 }
 
+describe("FORM-008: a line with one value missing ends with that line to type", () => {
+  it("message with no text, and send with no path: the line as typed, with only the missing part in angle brackets", async () => {
+    expect(await typed(lotfy, "/peer message nogli:")).toMatch(/^What should I send to nogli\?\n\n {2}To write it: (?:\/peer|peerlink) message nogli: <your text>$/);
+    expect(await typed(lotfy, "/peer message nogli/session-codex:")).toMatch(/^What should I send to nogli · session-codex\?\n\n {2}To write it: (?:\/peer|peerlink) message nogli\/session-codex: <your text>$/);
+    expect(await typed(lotfy, "/peer send nogli the file")).toMatch(/^Send which file to nogli\?\n\n {2}To send it: (?:\/peer|peerlink) send nogli the file <path>$/);
+    expect(await typed(lotfy, "/peer send nogli")).toMatch(/^Send which file to nogli\?\n\n {2}To send it: (?:\/peer|peerlink) send nogli the file <path>$/);
+  }, 60_000);
+});

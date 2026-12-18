@@ -169,7 +169,7 @@ describe("send: a file, never a text and never on a guess (DESIGN-commands 5.1)"
   it("CMD-049, 094: with no words, with a name and no file, and with words that are no file here", async () => {
     const plain = (s: string | null) => s?.replace(/^peerlink: .*$/gm, "").trim() ?? null;
     expect(plain(await typed(ali, "/peer send"))).toBe("Send which file?\n\n  To send one: peerlink send <name> <path>");
-    expect(await typed(ali, "/peer send sara")).toBe("Send which file to Sara?\n\n  To send one: peerlink send sara <path>");
+    expect(await typed(ali, "/peer send sara")).toBe("Send which file to Sara?\n\n  To send it: peerlink send sara the file <path>");
     expect(await typed(ali, "/peer send sara hello there")).toBe('✗ Not sent\n\n  "hello there" is not a file here.\n  To send a text: peerlink message sara: hello there');
     expect(await typed(ali, "/peer send nothere.png")).toBe('✗ Not sent\n\n  "nothere.png" is not a file here.');
   });
