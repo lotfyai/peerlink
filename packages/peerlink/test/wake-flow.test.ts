@@ -331,8 +331,9 @@ describe("wake: the whole way with real helpers", () => {
     expect(held.reason).toContain("To end the work now: peerlink stop work");
     // Codex: the run goes through Codex's own background program, which serves the window too: its prompt is held the same way.
     const heldCodex = JSON.parse(await hook("UserPromptSubmit", { session_id: conv, prompt: "go on with my work" }, true));
-    expect(heldCodex.decision).toBe("block");
-    expect(heldCodex.reason).toMatch(/^peerlink works in this conversation for Alice right now/);
+    // (Codex: a stopped prompt, "Hook stopped": Codex keeps a stopped prompt out of the turn as it does a blocked one. FORM-009.)
+    expect(heldCodex.continue).toBe(false);
+    expect(heldCodex.stopReason).toMatch(/^peerlink works in this conversation for Alice right now/);
     // (The run's own prompt is never held: it is peerlink's fixed line.)
     expect(await hook("UserPromptSubmit", { session_id: conv, prompt: HOOK_PROMPT }, true)).not.toContain('"block"');
     release();

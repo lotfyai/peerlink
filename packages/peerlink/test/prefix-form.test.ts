@@ -84,7 +84,8 @@ describe("the peerlink form in a session where peerlink is on", () => {
     expect(reason(await hook("UserPromptSubmit", { prompt: "peerlink email" }))).toBe(no);
     expect(reason(await hook("UserPromptSubmit", { prompt: "peerlink email sara@mail.example" }))).toBe(no);
     const cx = JSON.parse(await hook("UserPromptSubmit", { prompt: "peerlink email sara@mail.example", turn_id: "t" }, "codex"));
-    expect(cx).toEqual({ decision: "block", reason: no });
+    // (Codex: a stopped prompt, "Hook stopped", also for a mail line: Codex keeps it out of every history the same way. FORM-009.)
+    expect(cx).toEqual({ continue: false, stopReason: no });
     // A sentence about mail, and a number in a message, are no such line.
     const m = reason(await hook("UserPromptSubmit", { prompt: "peerlink message nobody: call 4821 7730" }));
     expect(m).toContain('No contact is named "nobody".');

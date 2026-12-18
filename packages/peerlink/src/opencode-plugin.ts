@@ -26,7 +26,8 @@
 // that they shared before. And it is awake only while an OpenCode window is open in that folder (the plugin's part in
 // the window, tui.js, says so): OpenCode's shared server keeps a folder for up to an hour after its last window closed,
 // and peerlink never sends a prompt into a session that has no window (SECURITY.md rule 1).
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -34,6 +35,8 @@ import { fileURLToPath } from "node:url";
 import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
 import { chatToolRefusal, inProject, isChatTool, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal, outsideWrites, noteOutsideWrite, outsideReason } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
+import { PRIVATE_LINE, bareCode } from "../../../plugin/hooks/lib.mjs";
+import { notHere } from "./private-here.ts";
 
 type Json = Record<string, unknown>;
 
@@ -308,6 +311,59 @@ export function windowOpen(home: string, dir: string): boolean {
   }
   return false;
 }
+
+/**
+ * A text for the person in OpenCode, never for the model: a session line (session.synthetic) is text that OpenCode's model
+ * reads ("Add a message the model reads as user input": its API doc; to-llm-message.ts). So it is a small file in
+ * peerlink's run folder, and peerlink's part in each OpenCode window (tui.js, install.ts opencodeTuiPart) shows it as a
+ * toast and deletes it. It waits there until a window of this folder showed it. Kept 7 days at most. false: not written.
+ * (Now only for the answer to a private line, below.)
+ */
+let noticeNo = 0;
+export function windowNotice(home: string, dir: string, text: string): boolean {
+  try {
+    const run = path.join(home, "run");
+    // (The names sort in the order of writing: the window shows them in that order.)
+    const name = `ocn-${Date.now()}-${String(++noticeNo).padStart(6, "0")}-${randomBytes(6).toString("hex")}.json`;
+    const tmp = path.join(run, `.${name}.tmp`);
+    writeFileSync(tmp, JSON.stringify({ dir: real(dir), text, at: Date.now() }), { mode: 0o600 });
+    renameSync(tmp, path.join(run, name));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A private line that the person typed in OpenCode: "peerlink email <address>", "/peer org <address>", "peerlink 4821
+ * 7730", a webhook's signing secret (PRIVATE_LINE in plugin/hooks/lib.mjs, the one rule of every agent), or the 8 digits
+ * alone while a code from a mail waits. Its words after the root, or null. OpenCode gives every typed line to the model,
+ * so such a line never goes on (the prompt hook stops it).
+ */
+export function privateTyped(text: unknown, home: string, session = ""): string | null {
+  if (typeof text !== "string") return null;
+  const t = text.trim();
+  const words = /^\/?peerlink\s+([\s\S]+)$/i.exec(t)?.[1] ?? /^\/peer\s+([\s\S]+)$/i.exec(t)?.[1] ?? null;
+  if (words !== null && PRIVATE_LINE.test(words.trim())) return words.trim();
+  if (bareCode(t) && codeOpen(home, session)) return t;
+  return null;
+}
+
+/** Does a code from a mail wait (the account's marker, or this conversation's)? lib.mjs codeWaits, for a given peerlink folder. */
+function codeOpen(home: string, session: string): boolean {
+  const fresh = (name: string): boolean => {
+    try {
+      const until = Number(readFileSync(path.join(home, "run", name), "utf8").trim());
+      return Number.isFinite(until) && until > Date.now() && until < Date.now() + 16 * 60_000;
+    } catch {
+      return false;
+    }
+  };
+  return fresh("code-open") || (/^[A-Za-z0-9_-]{1,100}$/.test(session) && fresh(`code-${session}`));
+}
+
+/** What the person reads when OpenCode refused a typed private line (OpenCode draws it as the error of the prompt). */
+export const PRIVATE_REFUSED = "peerlink took this line, and your agent did not get it. See peerlink's note.";
 
 /**
  * Can somebody reach this OpenCode conversation, because the person opened its session before (a share, a chat link, a
@@ -725,6 +781,13 @@ export async function setup(ctx: OcContext, extra: { home?: string; sleep?: bool
   // A prompt the user typed: a new turn without a peer message clears the guard.
   const promptHook = await ctx.session.hook("prompt", async (e) => {
     if (await isChild(e.sessionID)) return void send({ event: "UserPromptSubmit", subagent: true });
+    // A private line never goes on to the model: the person reads where to do it, and OpenCode drops the prompt (a hook
+    // that fails stops it before it is stored; OpenCode has no other way to stop a prompt). Nothing wakes for it.
+    const own = privateTyped(e.prompt?.text, home, e.sessionID);
+    if (own !== null) {
+      windowNotice(home, dir, notHere(own));
+      throw new Error(PRIVATE_REFUSED);
+    }
     // A plain `opencode`: a peerlink command typed here, or a prompt in a conversation that the person shared before, wakes
     // peerlink in this folder before the prompt goes on (OpenCode waits for this hook). Every other prompt leaves it asleep.
     if (plain && !awake && (isPeerlinkLine(e.prompt?.text) || (windowOpen(home, dir) && sharedBefore(home, dir, e.sessionID)))) await wake("a peerlink command");
@@ -754,6 +817,9 @@ export async function setup(ctx: OcContext, extra: { home?: string; sleep?: bool
             name: "peer",
             description: PEER_COMMAND_DESCRIPTION,
             execute: async (input) => {
+              // A private line: never to the model (the prompt hook's rule). The answer is the window's toast.
+              const own = privateTyped(`/peer ${String(input.prompt?.text ?? "").trim()}`, home, input.sessionID);
+              if (own !== null) return void windowNotice(home, dir, notHere(own));
               await wake("the /peer command");
               if (!ctx.session.prompt) throw new Error("This OpenCode cannot run /peer. Type the words with peerlink in front: peerlink status");
               const args = String(input.prompt?.text ?? "").trim();

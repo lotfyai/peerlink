@@ -157,15 +157,16 @@ describe("Claude Code and Codex: the address line, then the code as the next typ
     await hook(cc.home, "Stop", { session_id: cc.peer.conv });
   });
 
-  it("ORG-131, Codex: private line, and ORG-205 in Codex: the digits alone are the code; both are blocked prompts", async () => {
+  it("ORG-131, Codex: private line, and ORG-205 in Codex: the digits alone are the code; both are stopped prompts (FORM-009: \"Hook stopped\", never \"Blocked by hook\")", async () => {
     const start = parsed(await hook(cx.home, "UserPromptSubmit", { prompt: `peerlink org sara@${D}`, session_id: cx.peer.conv, turn_id: "t1" }, true))!;
-    expect(start.decision).toBe("block");
-    expect(start.reason).toContain("Meanwhile a line of only 8 digits, in any session, is taken as the code.");
-    expect(start.reason).not.toContain("sara@");
+    // (Codex's answer form of ux-agent-forms; the words of the code screen of ux-yesno.)
+    expect([start.continue, start.decision]).toEqual([false, undefined]);
+    expect(start.stopReason).toContain("Meanwhile a line of only 8 digits, in any session, is taken as the code.");
+    expect(JSON.stringify(start)).not.toContain("sara@");
     expect(existsSync(marker(cx.home, cx.peer.conv))).toBe(true);
     const out = parsed(await hook(cx.home, "UserPromptSubmit", { prompt: await codeOf(`sara@${D}`), session_id: cx.peer.conv, turn_id: "t2" }, true))!;
-    expect(out.decision).toBe("block");
-    expect(out.reason).toMatch(JOINED);
+    expect([out.continue, out.decision]).toEqual([false, undefined]);
+    expect(out.stopReason).toMatch(JOINED);
     expect(existsSync(marker(cx.home, cx.peer.conv))).toBe(false);
   });
 
@@ -215,14 +216,14 @@ describe("F-O01, the code waits for the ACCOUNT: every conversation of Claude Co
     }
   });
 
-  it("Codex: the same in another conversation: a blocked prompt, never the model's", async () => {
+  it("Codex: the same in another conversation: a stopped prompt, never the model's", async () => {
     const p = await person("karim", "codex");
     expect((await typed(p.peer, "username karim yes")).say).toContain("You are karim");
-    expect(parsed(await hook(p.home, "UserPromptSubmit", { prompt: `peerlink org karim@${D2}`, session_id: p.peer.conv, turn_id: "t1" }, true))!.reason).toContain("Look in your mail for a code");
+    expect(parsed(await hook(p.home, "UserPromptSubmit", { prompt: `peerlink org karim@${D2}`, session_id: p.peer.conv, turn_id: "t1" }, true))!.stopReason).toContain("Look in your mail for a code");
     const other = await second(p, "codex");
     const out = parsed(await hook(p.home, "UserPromptSubmit", { prompt: await codeOf(`karim@${D2}`), session_id: other.conv, turn_id: "t2" }, true))!;
-    expect(out.decision).toBe("block");
-    expect(out.reason).toContain(`You are in the org ${D2}`);
+    expect([out.continue, out.decision]).toEqual([false, undefined]);
+    expect(out.stopReason).toContain(`You are in the org ${D2}`);
   });
 
 });

@@ -1057,11 +1057,13 @@ export default plainPlugin({ home: ${jsString(home)} });
  */
 export function opencodeTuiPart(home: string): string {
   return `${OPENCODE_PART_MARKER}
-// An OpenCode window is open in this folder, while this process runs. (No connection, no other file.)
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+// An OpenCode window is open in this folder, while this process runs. (No connection.) It also shows peerlink's notices
+// for this folder as toasts: only the person sees them, never the model.
+import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const RUN = ${jsString(path.join(home, "run"))};
+${PEERLINK_NOTICES}
 
 export default {
   id: "peerlink",
@@ -1080,11 +1082,68 @@ export default {
       } catch {}
     };
     process.once("exit", gone);
-    return gone;
+    const notices = peerlinkNotices(ctx, dir);
+    return () => {
+      notices();
+      gone();
+    };
   },
 };
 `;
 }
+
+/**
+ * The part of tui.js that shows peerlink's notices (FORM-012): every second it takes the notice files of its folder
+ * (opencode-plugin.ts windowNotice writes them), claims each one (a rename: one window shows it), shows it as a toast,
+ * and deletes it. A notice that no window showed stays for the next window, 7 days at most. A notice of several lines
+ * (a block) waits longer on the screen. Returns its end.
+ */
+const PEERLINK_NOTICES = `
+function peerlinkNotices(ctx, dir) {
+  const real = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  const here = real(dir);
+  const show = (text) => {
+    const toast = ctx?.ui?.toast;
+    if (!toast || typeof toast.show !== "function") return false;
+    const lines = String(text).split("\\n").length;
+    toast.show({ title: "peerlink", message: String(text), variant: /^\\u2717 /.test(String(text)) ? "warning" : "info", duration: Math.min(30000, 6000 + 40 * String(text).length + 1500 * lines) });
+    return true;
+  };
+  const look = () => {
+    let names = [];
+    try {
+      names = readdirSync(RUN).filter((f) => /^ocn-[\\w-]+\\.json$/.test(f)).sort();
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const file = path.join(RUN, name);
+      try {
+        const n = JSON.parse(readFileSync(file, "utf8"));
+        if (typeof n.at === "number" && Date.now() - n.at > 7 * 86400000) {
+          rmSync(file, { force: true });
+          continue;
+        }
+        if (n.dir !== here || typeof n.text !== "string") continue;
+        const mine = path.join(RUN, "." + name + "." + process.pid);
+        renameSync(file, mine);
+        if (show(n.text)) rmSync(mine, { force: true });
+        else renameSync(mine, file);
+      } catch {}
+    }
+  };
+  look();
+  const timer = setInterval(look, 1000);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+`;
 
 /** The files of peerlink's OpenCode plugin folder. */
 const OPENCODE_PARTS = ["server.js", "tui.js"] as const;
