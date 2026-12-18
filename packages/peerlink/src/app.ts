@@ -4804,11 +4804,22 @@ export class PeerApp {
       }
     }
     const nameOf = (i: number) => contacts.find((y) => isPerson(y, codes[i]))?.name ?? codes[i]!;
-    const went = results.flatMap((r, i) => (r.status === "not_sent" ? [] : [nameOf(i)]));
+    // A closed session, one that is not reachable, a refusal: not sent. "Not known" is neither (the answer of one person
+    // says why). Everything else went.
+    const isNot = (r: Record<string, unknown>) => ["not_sent", "closed", "not_reachable", "not_shared", "already_sent", "refused", "needs_session_choice"].includes(String(r.status));
+    const went = results.flatMap((r, i) => (isNot(r) || r.status === "unknown" ? [] : [nameOf(i)]));
     // Why one person did not get it, in one sentence (the answers for one person have more lines).
     const why = (r: unknown) => (String(r).replace(/^✗ [^\n]*\n+/, "").trim().split(/\n|(?<=\.) /)[0] ?? "").replace(/\.$/, "");
-    const not = results.flatMap((r, i): Row[] => (r.status === "not_sent" ? [["Not sent", `${nameOf(i)}: ${why(r.reason)}`]] : []));
-    const say = answer(went.length ? done(`Sent to ${not.length ? `${went.length} of ${codes.length}` : and(went)}`) : failed("Not sent"), { facts: [...(not.length ? [["Sent", went] as Row] : []), ...not] });
+    const reasonOf = (r: Record<string, unknown>) =>
+      r.status === "not_sent" ? why(r.reason) : (String(r.say ?? "").split("\n")[0] ?? "").replace(/^[✗○]\s*/, "").replace(/^Not (?:sent|delivered)(?: again)?:?\s*/i, "").replace(/\.$/, "");
+    const not = results.flatMap((r, i): Row[] => (isNot(r) ? [["Not sent", `${nameOf(i)}: ${reasonOf(r)}`]] : []));
+    const unknown = results.flatMap((r, i): Row[] => (r.status === "unknown" ? [["Not known", `${nameOf(i)}: it is not known if it arrived; do not send it again`]] : []));
+    // All of them closed: one line that names them.
+    const allClosed = results.length > 1 && results.every((r) => r.status === "closed");
+    const targets = results.map((r) => /Not sent: (\S+) is closed/.exec(String(r.say ?? ""))?.[1] ?? null);
+    const say = allClosed
+      ? answer(failed(`Not sent: ${and(targets.map((t, i) => t ?? nameOf(i)))} are closed`), { notes: ["Nothing was sent, and nothing waits anywhere.", "Send it again when they are open."] })
+      : answer(went.length ? done(`Sent to ${not.length || unknown.length ? `${went.length} of ${codes.length}` : and(went)}`) : failed("Not sent"), { facts: [...(not.length || unknown.length ? (went.length ? [["Sent", went] as Row] : []) : []), ...not, ...unknown] });
     return { say, sent_to: went.length, of: codes.length, results };
   }
 

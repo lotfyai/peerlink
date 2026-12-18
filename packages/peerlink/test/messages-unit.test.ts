@@ -269,6 +269,53 @@ describe("replies and reading", () => {
   });
 });
 
+describe("a copy that a bad server plays again", () => {
+  it("is refused by its id inside the window (also after 2,001 newer ids), and by its signed time after it; a time that the server changed is refused; a new message of 6 days is taken", async () => {
+    const sara = new SessionApp({ session: "s", notify: async () => {}, log: () => {}, bridge: false });
+    sara.identity = ids.Sara!;
+    sara.session = END("a");
+    await updateContacts((l) => void l.push({ ...contact("Sara"), ...ids.Sara!.publicKeysB64 } as never));
+    const shown = vi.spyOn(inner, "deliverToClaude").mockImplementation(async () => {});
+    // (Open access, as in the tests that run whole helpers: this test is about the ids and the time, not the shares.)
+    process.env.PEERLINK_TEST_OPEN_ACCESS = "1";
+    const peer = (text: string) => sara.buildPeer({ code: me.code, box_pk: me.publicKeysB64.box_pk, relay: RELAY }, { text, hop: 0 }, "main");
+    const once = peer("pay the invoice");
+    await app.handleEnvelope(1, once);
+    expect(shown).toHaveBeenCalledTimes(1);
+    // 2,001 newer messages: the first one's id is still known, so its copy is dropped.
+    await updateState((st) => {
+      const sess = st.sessions.main!;
+      for (let i = 0; i < 2001; i++) sess.seen[`01NEWER${String(i).padStart(19, "0")}`] = Date.now();
+    });
+    await app.handleEnvelope(2, once);
+    expect(shown).toHaveBeenCalledTimes(1);
+    expect(Object.keys((await loadState()).sessions.main!.seen)).toContain(once.id);
+    // The server changes the time outside the seal: it does not fit the signed time inside, and it is refused.
+    await app.handleEnvelope(3, { ...peer("a changed time"), ts: Date.now() - 60_000 });
+    expect(shown).toHaveBeenCalledTimes(1);
+    // A message whose signed time is 8 days old (its id fell out of the list on day 30): refused by its time.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() - 8 * 24 * 3_600_000);
+    const old = peer("an old one");
+    const recent = (() => {
+      vi.setSystemTime(Date.now() + 2 * 24 * 3_600_000);
+      return peer("six days old");
+    })();
+    vi.useRealTimers();
+    await app.handleEnvelope(4, old);
+    expect(shown).toHaveBeenCalledTimes(1);
+    await app.handleEnvelope(5, recent);
+    expect(shown).toHaveBeenCalledTimes(2);
+    // Day 29: the id is still in the list; day 31: it is gone, and the time refuses the copy anyway.
+    await updateState((st) => void (st.sessions.main!.seen[recent.id] = Date.now() - 29 * 24 * 3_600_000));
+    expect(Object.keys((await loadState()).sessions.main!.seen)).toContain(recent.id);
+    await updateState((st) => void (st.sessions.main!.seen[recent.id] = Date.now() - 31 * 24 * 3_600_000));
+    expect(Object.keys((await loadState()).sessions.main!.seen)).not.toContain(recent.id);
+    shown.mockRestore();
+    delete process.env.PEERLINK_TEST_OPEN_ACCESS;
+  });
+});
+
 describe("messages that the other side drops", () => {
   let sara: PeerApp;
   beforeEach(() => {
