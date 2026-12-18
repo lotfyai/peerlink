@@ -22,14 +22,14 @@ import { GONE } from "../../../plugin/hooks/root.mjs";
 import { INVITE_BASE } from "./app.ts";
 import { goneAnswer } from "./gone.ts";
 import { unwrapPastes } from "./paste.ts";
-import { ensureHome, peerlinkHome, withLock, writeFileAtomic, oneSpelling, renameOver } from "./fsutil.ts";
+import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic, oneSpelling, renameOver } from "./fsutil.ts";
 import { toolsFile, wakeCodex, writeToolsFile } from "./codex-sleeper.ts";
 import { hooksTrusted, userHooks, withServer, withoutServer } from "./codex-user.ts";
 import { installCodexSkills, removeCodexSkills, syncCodexSkills } from "./codex-skills.ts";
 import { codexState } from "./codex-state.ts";
 import { helpText } from "./help.ts";
 import { off } from "./say.ts";
-import { carryToNextStart, isConversationId, sessionOf } from "./endpoints.ts";
+import { allEndpoints, carryToNextStart, isConversationId, sessionOf } from "./endpoints.ts";
 import { claudeBin, codexHome, packageRoot, readRecord } from "./install.ts";
 import { confirm, line, red, step, wrap } from "./ui.ts";
 import type { SessionApp } from "./session-app.ts";
@@ -969,13 +969,8 @@ async function deactivateClaudeProject(project: string): Promise<void> {
 async function installClaude(src: string, version: string, app: string, fullVersion: string): Promise<string | null> {
   const dir = marketplaceDir();
   // The full plugin: this app copy's Claude Code plugin (its paths already name this Node.js and copy).
-  await fs.rm(path.join(dir, "peerlink"), { recursive: true, force: true });
   const full = existsSync(path.join(app, "claude-plugin"));
-  if (full) {
-    await fs.cp(path.join(app, "claude-plugin"), path.join(dir, "peerlink"), { recursive: true });
-    const file = path.join(dir, "peerlink", ".claude-plugin", "plugin.json");
-    await fs.writeFile(file, json({ ...(JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>), version: fullVersion }));
-  }
+  await switchFull(dir, full ? path.join(app, "claude-plugin") : null, fullVersion);
   const plugin = path.join(dir, "plugin");
   await fs.mkdir(path.join(dir, ".claude-plugin"), { recursive: true });
   await fs.mkdir(path.join(plugin, ".claude-plugin"), { recursive: true });
@@ -986,9 +981,9 @@ async function installClaude(src: string, version: string, app: string, fullVers
   const hooks = JSON.parse(await fs.readFile(path.join(src, "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
   // (Windows: Node.js itself, with no shell, so it works with and without Git Bash.)
   for (const g of hooks.hooks.UserPromptSubmit ?? []) for (const h of g.hooks) Object.assign(h, WINDOWS ? { command: "node", args: [filterPath()] } : { command: claudeHookCommand() });
-  // Tab completion and the moving dot (a module that runs inside Claude Code).
-  for (const f of ["register.js", "complete.mjs", "paint.mjs", "root.mjs"]) await fs.copyFile(path.join(src, "hooks", f), path.join(plugin, "hooks", f));
-  await fs.writeFile(path.join(plugin, "hooks", "hooks.json"), json(hooks));
+  // Tab completion and the moving dot (a module that runs inside Claude Code). (Each file switched in one step: an open session may read it.)
+  for (const f of ["register.js", "complete.mjs", "paint.mjs", "root.mjs"]) await swapFile(path.join(plugin, "hooks", f), await fs.readFile(path.join(src, "hooks", f)));
+  await swapFile(path.join(plugin, "hooks", "hooks.json"), json(hooks));
   // Plain words ("please add Ali"): a small skill tells the model which peerlink line the person types.
   await fs.rm(path.join(plugin, "skills"), { recursive: true, force: true });
   await fs.cp(path.join(src, "skills"), path.join(plugin, "skills"), { recursive: true });
@@ -1028,6 +1023,49 @@ async function installClaude(src: string, version: string, app: string, fullVers
     return null;
   } catch (e) {
     return `Claude Code did not accept the peerlink-anywhere plugin (${firstLine(e)}). Run: claude plugin marketplace add ${dq(dir)} && claude plugin install ${ANYWHERE_PLUGIN} --scope user`;
+  }
+}
+
+/**
+ * One file of a plugin that an open Claude Code session may run now, written beside the old one and switched with one
+ * rename: a session never meets a missing or half-written hook file (SET-088, START-030).
+ */
+async function swapFile(file: string, data: Buffer | string, mode?: number): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.new-${process.pid}`;
+  await fs.writeFile(tmp, data, mode === undefined ? {} : { mode });
+  await renameOver(tmp, file).catch(async (e: unknown) => {
+    await fs.rm(tmp, { force: true });
+    throw e;
+  });
+}
+
+/**
+ * The full plugin's folder "peerlink" in the marketplace folder (SET-088, START-030). Claude Code reads a plugin of a
+ * marketplace folder in place ("read from that folder itself, never from the copy `claude plugin install` made"), so an
+ * open session runs these hook files at each tool call. Each file is written beside the old one and switched with one
+ * rename, the hook commands last; no file is deleted (an open session may still name one that the new version has not).
+ * `from`: the plugin to copy; null: no full plugin (the folder goes).
+ */
+async function switchFull(dir: string, from: string | null, fullVersion: string): Promise<void> {
+  const to = path.join(dir, "peerlink");
+  if (!from) return void (await fs.rm(to, { recursive: true, force: true }));
+  const files: string[] = [];
+  const walk = async (rel: string): Promise<void> => {
+    for (const e of await fs.readdir(path.join(from, rel), { withFileTypes: true })) {
+      const r = path.join(rel, e.name);
+      if (e.isDirectory()) await walk(r);
+      else if (e.isFile()) files.push(r);
+    }
+  };
+  await walk("");
+  // (The lines that start the hooks, and the guard's first step, last: what they run is new already.)
+  const last = (f: string) => Number(f === path.join("hooks", "hooks.json") || f === path.join("hooks", "guard.sh"));
+  for (const f of files.sort((x, y) => last(x) - last(y))) {
+    const st = await fs.stat(path.join(from, f));
+    let data: Buffer | string = await fs.readFile(path.join(from, f));
+    if (f === path.join(".claude-plugin", "plugin.json")) data = json({ ...(JSON.parse(data.toString("utf8")) as Record<string, unknown>), version: fullVersion });
+    await swapFile(path.join(to, f), data, st.mode & 0o777);
   }
 }
 
@@ -1177,6 +1215,33 @@ export async function installAnywhere(app: string, agents: string[]): Promise<{ 
  * hooks.json (or the exact old file), and peerlink's own files. One plain line per problem.
  * `only`: one agent leaves (peerlink uninstall --agent); the other one and peerlink's own files stay.
  */
+/**
+ * The Claude Code sessions with peerlink on that are open now (a live helper: run/h-<pid>.json), by name. Uninstall names
+ * them: their hook files go, so each tool call there is refused until they are closed (SET-088).
+ */
+export async function openClaudeSessions(): Promise<string[]> {
+  const runDir = path.join(peerlinkHome(), "run");
+  const names: string[] = [];
+  const all = await allEndpoints().catch(() => []);
+  for (const f of await fs.readdir(runDir).catch(() => [] as string[])) {
+    const m = /^h-(\d+)\.json$/.exec(f);
+    if (!m) continue;
+    const reg = (JSON.parse((await fs.readFile(path.join(runDir, f), "utf8").catch(() => "")) || "{}") as { pid?: unknown; session?: unknown });
+    const pid = typeof reg.pid === "number" ? reg.pid : Number(m[1]);
+    if (!pidAlive(pid) || typeof reg.session !== "string") continue;
+    const e = all.find((x) => x.id === reg.session);
+    // (No agent in the file: Claude Code.)
+    if (e && !e.agent && !names.includes(e.name)) names.push(e.name);
+  }
+  return names;
+}
+
+/** Uninstall's note for the Claude Code sessions that are open: what happens there, and the one step. */
+export const openSessionsNote = (names: string[]): string | null =>
+  names.length
+    ? `${names.length === 1 ? `A Claude Code session is open: ${names[0]}.` : `${names.length} Claude Code sessions are open: ${names.join(", ")}.`} peerlink is gone from ${names.length === 1 ? "it" : "them"} now, so each tool call there is refused. Close ${names.length === 1 ? "it" : "them"}, then start Claude Code again.`
+    : null;
+
 export async function removeAnywhere(only?: string[]): Promise<string[]> {
   const lines: string[] = [];
   const rec = await readAnywhereRecord();

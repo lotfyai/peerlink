@@ -65,7 +65,7 @@ import { removeService } from "./service-install.ts";
 import { programVersion, runProgram as run, whyNoVersion } from "./program.ts";
 import { firstOnPath } from "../../../plugin/hooks/lib.mjs";
 import { interactive, step, type Step } from "./ui.ts";
-import { anywhereChecks, installAnywhere, removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
+import { anywhereChecks, installAnywhere, openClaudeSessions, openSessionsNote, removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
 import { installCompletions, removeCompletions } from "./completion-install.ts";
 
 
@@ -747,7 +747,11 @@ async function removeFromAgents(rec: InstallRecord | null, lines: string[], note
   // Claude Code: only what peerlink 0.1.0 put there (the launcher sessions need nothing in Claude Code).
   if (on("claude-code")) await removeOldClaudePlugin();
   // [commands anywhere] The prompt filter in Claude Code and Codex (Codex's hooks.json goes back to how it was).
+  // (Claude Code sessions that are open now lose their hook files: they are named, with what happens there.)
+  const open = on("claude-code") ? await openClaudeSessions().catch(() => []) : [];
   if (on("claude-code") || on("codex")) lines.push(...(await removeAnywhere(only)));
+  const openNote = openSessionsNote(open);
+  if (openNote) notes.push(openNote);
   if (on("codex") && rec?.agents.includes("codex")) removedFrom.push("Codex");
   if (on("claude-code") && rec?.agents.includes("claude-code")) removedFrom.unshift("Claude Code");
   return [...new Set(removedFrom)];

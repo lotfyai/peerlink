@@ -622,6 +622,63 @@ exit 0
     expect(JSON.parse(await fs.readFile(path.join(proj, ".claude", "settings.local.json"), "utf8"))).toEqual({ permissions: { allow: ["Bash(ls:*)"] }, theme: "dark" });
     expect(await log()).toEqual(expect.arrayContaining([`plugin uninstall ${FULL_PLUGIN} --scope user`]));
   });
+
+  it("SET-088, START-030: setup again while a session runs the full plugin: each hook file is switched in one step (never missing, never half-written), no file is deleted; uninstall names the open sessions", async () => {
+    const s = await sandbox("claude-open");
+    const app = path.join(await tmpDir("app-open"), "app");
+    await fs.cp(fakeApp, app, { recursive: true });
+    const plug = path.join(app, "claude-plugin");
+    await fs.mkdir(path.join(plug, ".claude-plugin"), { recursive: true });
+    await fs.mkdir(path.join(plug, "hooks"), { recursive: true });
+    await fs.writeFile(path.join(plug, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "peerlink", version: "9.9.9" }));
+    // (Big files: a copy of them takes a moment.)
+    const guard = `#!/bin/sh\n# ${"x".repeat(400_000)}\nexit 0\n`;
+    await fs.writeFile(path.join(plug, "hooks", "guard.sh"), guard);
+    await fs.writeFile(path.join(plug, "hooks", "guard.mjs"), `// ${"y".repeat(2_000_000)}\n`);
+    await installAnywhere(app, ["claude-code"]);
+    const full = path.join(s.home, "anywhere-marketplace", "peerlink");
+    // A file that only the version before had: an open session may still name it.
+    await fs.writeFile(path.join(full, "hooks", "old-only.mjs"), "// the version before\n");
+    // An open session runs the guard at each tool call: while setup runs again, each read finds the whole file.
+    let reads = 0;
+    const bad: string[] = [];
+    let done = false;
+    const session = (async () => {
+      while (!done) {
+        const t = await fs.readFile(path.join(full, "hooks", "guard.sh"), "utf8").catch((e: NodeJS.ErrnoException) => e.code ?? "error");
+        reads++;
+        if (t !== guard) bad.push(t.length < 40 ? t : `${t.length} bytes`);
+        await new Promise((r) => setImmediate(r));
+      }
+    })();
+    for (let i = 0; i < 4; i++) await installAnywhere(app, ["claude-code"]);
+    done = true;
+    await session;
+    expect(reads).toBeGreaterThan(20);
+    expect(bad).toEqual([]);
+    expect(existsSync(path.join(full, "hooks", "old-only.mjs"))).toBe(true);
+    expect(JSON.parse(await fs.readFile(path.join(full, ".claude-plugin", "plugin.json"), "utf8")).version).toBe("9.9.9");
+    // No temp file stays beside them.
+    expect((await fs.readdir(path.join(full, "hooks"))).sort()).toEqual(["guard.mjs", "guard.sh", "old-only.mjs"]);
+    // Uninstall with an open Claude Code session: it is named, with what happens there and the one step.
+    const { endpointForDir, nameEndpoint } = await import("../src/endpoints.ts");
+    await fs.mkdir(path.join(s.dir, "shop"), { recursive: true });
+    const e = await endpointForDir(path.join(s.dir, "shop"), null);
+    expect(await nameEndpoint(e.id, "shop")).toBe("ok");
+    await fs.mkdir(path.join(s.home, "run"), { recursive: true });
+    await fs.writeFile(path.join(s.home, "run", `h-${process.pid}.json`), JSON.stringify({ pid: process.pid, session: e.id }));
+    const { openClaudeSessions, openSessionsNote } = await import("../src/anywhere.ts");
+    expect(await openClaudeSessions()).toEqual(["shop"]);
+    expect(openSessionsNote(["shop"])).toBe("A Claude Code session is open: shop. peerlink is gone from it now, so each tool call there is refused. Close it, then start Claude Code again.");
+    const { disconnectAgents } = await import("../src/setup.ts");
+    const r = await disconnectAgents(["claude-code"]);
+    expect(r.notes).toContain(openSessionsNote(["shop"]));
+    // The guard's hook line with its file gone refuses the tool call (exit 2): a missing guard is closed, never open.
+    const line = JSON.parse(await fs.readFile(path.join(ROOT, "plugin", "hooks", "hooks.json"), "utf8")).hooks.PreToolUse[0].hooks[0].command as string;
+    const gone = spawnSync("sh", ["-c", line], { input: "{}", env: baseEnv({ CLAUDE_PLUGIN_ROOT: full }), encoding: "utf8" });
+    expect(existsSync(full)).toBe(false);
+    expect(gone.status).toBe(2);
+  });
 });
 
 describe("the runner (peerlink anywhere-hook)", () => {
