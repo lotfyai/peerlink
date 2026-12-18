@@ -103,7 +103,11 @@ export async function askMissing(
   /** A list that the arrow keys move (ui.ts chooseRow): the index of the row, or null when the person stopped. */
   choose: ((labels: string[]) => Promise<number | null>) | null = null,
 ): Promise<string | null> {
+  // (A list that kept the text the person typed already, r.keep: the row sends that text, and nothing is asked again,
+  // as a number in the session does (fromNumber). SEL-024.)
+  const kept = typeof r.keep === "string" && r.keep.trim() ? r.keep : null;
   const text = async (head: string): Promise<string> => {
+    if (kept) return `${head.replace(/\s*:?\s*$/, "")}: ${kept}`;
     const t = (await ask("Message:"))?.trim();
     return t ? `${head.replace(/\s*:?\s*$/, "")}: ${t}` : "";
   };

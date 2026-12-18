@@ -118,8 +118,9 @@ describe("a number answers only the list that the person saw (SEL-007, SEL-008)"
   it("the agent's tool call makes the three rows for a share: the person's number opens nothing", async () => {
     const before = JSON.stringify(await shares());
     await type(app, "message");
-    expect((await app.call("command", { args: "share with sara" })).data.choose.options).toHaveLength(3);
-    for (const n of ["1", "2", "3"]) expect(await type(app, n)).toMatch(/^Your agent made the newest list/);
+    // (Three rows and "Not now": ux-owner's fourth row.)
+    expect((await app.call("command", { args: "share with sara" })).data.choose.options).toHaveLength(4);
+    for (const n of ["1", "2", "3", "4"]) expect(await type(app, n)).toMatch(/^Your agent made the newest list/);
     expect(JSON.stringify(await shares())).toBe(before);
   }, 60_000);
 
@@ -193,6 +194,14 @@ describe("what is missing is asked in the terminal", () => {
     expect(await go(null, [])).toBe("");
     const three = { say: 'How can sara use "shop"?', choose: { options: [{ label: "Ask first: ...", then: "share sara ask first" }, { label: "Always allow: ...", then: "share sara always allow" }, { label: "It's me: ...", then: "share sara it's me" }] } };
     expect(await askMissing(three, "share sara", async () => null, () => {}, async () => 1)).toBe("share sara always allow");
+  });
+
+  it("SEL-024 in a terminal: a list that kept the text sends it with the chosen row, and asks no \"Message:\"", async () => {
+    const kept = { ...choose, keep: "the kept text, with 'signs' & more" };
+    expect(await run(kept, "message", ["2"])).toEqual({ next: "message omar/api: the kept text, with 'signs' & more", asked: ["Number:"], shown: ["Who gets the message?\n  1  sara/web\n  2  omar/api"] });
+    const asked: string[] = [];
+    expect(await askMissing(kept, "message", async (q) => (asked.push(q), null), () => {}, async () => 0)).toBe("message sara/web: the kept text, with 'signs' & more");
+    expect(asked).toEqual([]);
   });
 
   it("a wrong number asks again; Enter alone or Ctrl+C stops; a name with no text asks only for the text", async () => {
