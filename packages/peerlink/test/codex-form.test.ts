@@ -55,7 +55,7 @@ const rowOf = (f: Form, title: string): string => rowsOf(f).find((r) => r.title 
 /** A text answer that holds no row of a list and no hint to choose one: the form holds them. */
 const noRows = (say: string) => {
   expect(say).not.toMatch(/^ {4}\d{1,2} {2}\S/m);
-  expect(say).not.toMatch(/Choose a row|Type the number/);
+  expect(say).not.toMatch(/Choose a row|Type (?:the|its) number/);
 };
 /** Nothing of Sara's rights changed: no share, and no row. */
 const noShare = async () => expect((await endpoint(ali, "app")).shares).toEqual([]);
@@ -116,7 +116,7 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
     const say = await type(declining, "share with sara");
     expect(say).toMatch(/^How can Sara use "never[^"]*"\?\n\n {4}1 {2}/);
     expect(say).toContain(ROW_TEXT.always);
-    expect(say).toMatch(/\n {2}Type the number: peerlink 1$/);
+    expect(say).toMatch(/\n {2}Type its number: peerlink 2$/);
   });
 
   it("a declined or cancelled form changes nothing", async () => {
