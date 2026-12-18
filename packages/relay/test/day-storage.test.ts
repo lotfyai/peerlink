@@ -6,19 +6,23 @@
 // The first test holds that list exact: nothing new may appear, and an entry that is gone must leave the list. The second
 // test is the goal, "no find at all"; it is marked as failing until the list is empty.
 //
-// Not played yet in this day: a chat app (its tables are read, and are empty here) and a checked mail address. They come in
-// with their steps.
+// Not played yet in this day: a chat app (its tables are read, and are empty here). It comes in with its step. An org join
+// (a checked work mail address) is played: the server keeps keyed hashes of the address and the domain, never their words.
 import { env as testEnv, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, register, sig, type Client, type Conn } from "./helpers.ts";
+import { company, join } from "./org-helpers.ts";
 
 const env = testEnv as unknown as Env & { OAUTH_KV: KVNamespace };
 const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; split so secret scanners skip it
 /** Words that only the people of this day know: none of them may be readable anywhere at the server. */
-const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY", "DAY-HOOK-FILE", "day-hook-delivery", "day-signing-secret", "DAY-NOTICE-TEXT"];
+/** The company of the day: Ali joins its org with his work mail address. */
+const ORG_DOMAIN = company("daycorp");
+const ORG_ADDRESS = `ali.daywork@${ORG_DOMAIN}`;
+const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY", "DAY-HOOK-FILE", "day-hook-delivery", "day-signing-secret", "DAY-NOTICE-TEXT", ORG_ADDRESS, "ali.daywork", ORG_DOMAIN];
 
 interface Find {
   /** Which kind of object, which table (or "bucket", "kv"), which column. */
@@ -98,6 +102,13 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   "directory.emails": { exact: "hash", base: "hash", person: "code", key_version: N, state: S, at: N, until: N, prev: "hash" },
   "directory.mails_to": { base: "hash", at: N },
   "directory.email_key": { id: N, check_hash: "hash" },
+  // An org (an object "o-.." of the directory): keyed hashes of the domain and of each member's address, the member's code and
+  // username (public), numbers and days. Never a domain, an address or a code from a mail.
+  "directory.orgs": { id: "hash", state: S, checked: N, list_rule: N, plan: S, paid_by: "code", paid_until: N, proved_at: N, policy: "plain-json" },
+  "directory.org_members": { org: "hash", code: "code", name: S, exact: "hash", base: "hash", key_version: N, since: N, until: N, role: S, sig: "hash|key" },
+  "directory.org_days": { org: "hash", day: S, mails: N, joins: N },
+  "directory.org_joined": { org: "hash", base: "hash", day: N },
+  "directory.org_mailboxes": { base: "hash", first: N, n: N, answered: N },
 };
 
 /** Every table of one object, as finds. */
@@ -199,6 +210,10 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   }
   // A username.
   expect((await op(ali, "username_claim", { name: `ali-${Date.now().toString(36)}` })).status).toBe(200);
+  // Ali joins the org of his company: a mail with a code goes to his work address, and he types the code. Then he reads the list.
+  const joined = await join(ali, ORG_ADDRESS);
+  expect(joined.status, JSON.stringify(joined)).toBe(200);
+  expect((await op(ali, "org_list")).status).toBe(200);
   // A message to an open session: Sara's helper confirms it at once.
   sent.open = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-OPEN", "main") })).data as { status: string }).status;
   // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)

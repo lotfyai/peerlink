@@ -34,6 +34,7 @@ public key; the server cannot open it.
 | **An invite link** | The words in it (your name, your keys) are encrypted with the secret part of the link, which the server never gets. | That a link was made and used, by which codes, and when. | `invites`: a hash of the link, the encrypted words, its end (24 hours, at most 7 days). `invites_used`: who used it, until the same end. |
 | **A username** | No. It is public by its nature. | The name and your code. | `usernames`, `own_names`: the name with your code, **for ever**, also after you leave (nobody else can take it). |
 | **A checked mail address** (`peerlink email`) | No. | The address, for the moment of sending the code. The mail company (Cloudflare) sees the address, the text and the time, and keeps its own record for up to 30 days. | `emails`: two keyed hashes of the address (the key is a secret of the Worker, not in the database). `mail_code`: a hash of the code for 15 minutes. `mails_to`: counts. A replaced address goes after 7 days. Never the address. |
+| **An org** (`peerlink org`: the usernames of the accounts at one company mail domain) | No. A username is public by its nature; the work mail address is checked as above. | The address, for the moment of sending the code. The mail domain at the join, and when its daily check is due (then the domain goes to Cloudflare's DNS service for one question). Who asks for the list: each request is signed by one account. | In an object of its own (`orgs`, `org_members`, `org_days`, `org_joined`): a keyed hash of the domain as the org's id; for each member its code, username, day of joining and two keyed hashes of its address; numbers of each day; for 30 days a keyed hash of each mailbox that joined. `org_mailboxes`: a keyed hash of each mailbox that got an org mail, with a number and two times (7 days, or 90 days after a right code). `mail_code`: a hash of the code for 15 minutes. Never the domain, the address or the code. Until `peerlink org leave` or `peerlink uninstall`; the full list is "What the server stores for an org" in [SECURITY.md](SECURITY.md). |
 
 ## Everything else that is stored
 
@@ -103,5 +104,5 @@ most one time in 5 minutes. GitHub sees that request from your computer. No othe
 ## Deleting your data
 
 `peerlink uninstall` deletes everything of your code at the server: keys, contacts, shares, waiting messages, webhooks,
-chat addresses, invites and files. Two things stay: your username with your old code, and a hash of your last keys (both
+chat addresses, invites, files and your place in an org. Two things stay: your username with your old code, and a hash of your last keys (both
 so that nobody can take your place). What other people have stays with them.
