@@ -188,7 +188,7 @@ describe("an answer to the owner's own chat app", () => {
     expect([keys.isError, keys.text], keys.text).toEqual([true, expect.stringContaining("is in peerlink's own folder")]);
     // (The answer to the other chat app is in a turn that it did not start: no file goes there.)
     const elsewhere = await session.call("reply", { msg_id: o.msg_id, text: "x", files: [avatar] });
-    expect([elsewhere.isError, elsewhere.text], elsewhere.text).toEqual([true, `Nothing was sent: this turn also has text from somebody else, so no file goes to ${otherName} now. Send the answer without the file.`]);
+    expect([elsewhere.isError, elsewhere.text], elsewhere.text).toEqual([true, `✗ Not sent: no file goes to ${otherName} now\n\n  This turn also has text from somebody else. Send the text alone.`]);
     // The file to this app works: the turn of the other app is not in this one.
     expect((await session.call("reply", { msg_id: q.msg_id, text: "The avatar; the key file stays here.", files: [avatar] })).isError).toBe(false);
     await ends();
@@ -200,8 +200,8 @@ describe("an answer to the owner's own chat app", () => {
     const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: "The avatar, please, under Always allow." });
     const q = await question();
     const r = await session.call("reply", { msg_id: q.msg_id, text: "Here is the picture, as an attachment.", files: [avatar] });
-    expect([r.isError, r.text], r.text).toEqual([true, expect.stringContaining("is not in a project folder of this session")]);
-    expect(r.text).toContain("This session is in the home folder");
+    expect([r.isError, r.text], r.text).toEqual([true, expect.stringMatching(/^✗ Not sent: peerlink-avatar-400\.png is outside this project\n/)]);
+    expect(r.text).toContain("This session is in the home folder, so only the user can send files.");
     await session.call("reply", { msg_id: q.msg_id, text: "Not now." });
     await ends();
     await asked;
@@ -228,7 +228,7 @@ describe("an answer to the owner's own chat app", () => {
     await session.waitEvent((x) => x.meta.chat_app === "true");
     session.keepTurn = false;
     expect(await turnNow()).toMatchObject({ tainted: true, access: null });
-    expect((await session.call("reply", { msg_id: b.msg_id, text: "x", files: [avatar] })).text).toContain("this turn also has text from somebody else");
+    expect((await session.call("reply", { msg_id: b.msg_id, text: "x", files: [avatar] })).text).toContain("This turn also has text from somebody else.");
     await session.call("reply", { msg_id: b.msg_id, text: "Second answer." });
     await ends();
     await second;

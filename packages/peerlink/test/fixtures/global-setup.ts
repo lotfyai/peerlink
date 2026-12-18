@@ -1,7 +1,7 @@
 // Build the CLI and the relay bundle once before the tests.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { COLLECT, SCREENS_THAT_FILES_IN_MESSAGES_REMOVES, SHAPE_LOG } from "./shape-log.ts";
+import { COLLECT, SHAPE_LOG } from "./shape-log.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,20 +37,6 @@ function shapeGate(): void {
       /* a line cut by a killed process */
     }
   }
-  // The screens of the file commands that another branch removes: listed, never silent (shape-log.ts).
-  const listed = SCREENS_THAT_FILES_IN_MESSAGES_REMOVES;
-  const used = new Set<RegExp>();
-  for (const [text, x] of seen) {
-    const r = listed.find((p) => p.test(x.text));
-    if (!r) continue;
-    used.add(r);
-    seen.delete(text);
-  }
-  // A complete run (no test files named on the command line): each listed screen must still be there.
-  const complete = !process.argv.slice(process.argv.indexOf("run") + 1).some((a) => !a.startsWith("-") && /test|\.ts$/.test(a));
-  const stale = complete && process.argv.includes("run") ? listed.filter((p) => !used.has(p)) : [];
-  if (stale.length) console.log(`screen gate: listed screens not produced any more: ${stale.join(", ")}`);
-  if (stale.length && !COLLECT) throw new Error(`These screens are not produced any more: take them out of SCREENS_THAT_FILES_IN_MESSAGES_REMOVES (test/fixtures/shape-log.ts): ${stale.join(", ")}`);
   if (!seen.size) return;
   const list = [...seen.values()].map((x) => `--- ${x.origin}${x.kind ? ` (${x.kind})` : ""}: ${x.why.join("; ")}\n${x.at.join("\n")}\n${x.text}\n`).join("\n");
   writeFileSync(`${SHAPE_LOG}.txt`, list);

@@ -115,7 +115,7 @@ describe("links between two sessions of one person", () => {
     expect(line, inv).not.toBe("");
     // In a terminal: the answer says whose link it is, and the link stays good.
     expect(await cli(line.split(" ").slice(1))).toContain("This is your own invite link");
-    expect(await typed(line)).toContain('✓ This session is "cx-codex" now\n\n  To write to it: peerlink message cx-codex: <text>');
+    expect(await typed(line)).toContain('✓ This session is "cx-codex" now\n\n  To write to it: $peerlink message cx-codex: <text>');
     // Nobody else can use the link now.
     const sara = await session(otherHome, "sara-own-link");
     expect((await cmd(sara, line.replace(/^peer /, ""))).isError).toBe(true);
@@ -142,7 +142,7 @@ describe("links between two sessions of one person", () => {
     expect(await arrives(0)).toMatch(/new message from terminal \(#[0-9A-Z]{8}\): "hi from the terminal"$/);
     const back = await cmd(cx, "reply terminal: ok");
     expect(back.isError).toBe(true);
-    expect(back.text).toContain("a terminal cannot receive messages");
+    expect(back.text).toBe("✗ Not sent: this message came from your terminal\n\n  A terminal cannot receive messages. Show the answer here, in this session.");
     await cx.signal({ event: "Stop" });
 
     // Another session of mine reaches it by the same name, and gets its answer.

@@ -68,7 +68,7 @@ import { textSize } from "./paste.ts";
 import { wishes, type Wish } from "./wish.ts";
 import { accessOfMessage, keyMark, rowOf, shownText, type StrongRow, type TurnAccess } from "./access.ts";
 import { FileCheckError, FileGone, LivePull, checkManifest, cleanInbox, downloadFile, downloadFileBytes, dropOutbox, keepForPeer, outboxPieces, saveInInbox, saveOutsideFile, signManifest } from "./file-transfer.ts";
-import { inProject, isSecretPath, noProject, noProjectText, outsideProject, persistentKind } from "../../../plugin/hooks/guard.mjs";
+import { inProject, isSecretPath, noProject, outsideProject, persistentKind } from "../../../plugin/hooks/guard.mjs";
 import type { FileIn, LocalLink } from "./store.ts";
 import { existsSync, promises as fs, realpathSync } from "node:fs";
 import { DEFAULT_LIMITS, usernameOf, type FileManifest } from "@peerlink/protocol";
@@ -138,6 +138,16 @@ const NOT_SHARED_CHAT = "This session is not shared with that chat app any more,
 /** Files that one message can carry: the most that one person sends in a day. */
 export const MAX_FILES_IN = 50;
 /** Files between two sessions of the same person on this computer: no copy goes, the other session opens the file itself. */
+const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+/** A file that did not go: "✗ Not sent", and why (the reason of FileRefused). */
+const fileNotSent = (why: string): string => answer(failed("Not sent"), { notes: [`${/^(?:the|there)\b/.test(why) ? capital(why) : why}.`] });
+/** A file in a turn that somebody else's text started, to somebody else: the text can go alone. */
+const heldFile = (name: string, held: string): string => answer(failed(`Not sent: no file goes to ${name} now`), { notes: [`${capital(held)}. Send the text alone.`] });
+/** An answer to a message that came from the terminal: nothing goes back there. */
+const fromTerminal = (): string => answer(failed("Not sent: this message came from your terminal"), { notes: ["A terminal cannot receive messages. Show the answer here, in this session."] });
+/** A file outside this session's project, in a turn that somebody else's text started: only the person sends it. */
+const outsideFile = (p: string, cwd: string): string =>
+  answer(failed(`Not sent: ${path.basename(p)} is outside this project`), { notes: [{ disk: "This session is at the top of a disk, so only the user can send files.", home: "This session is in the home folder, so only the user can send files." }[noProject(cwd) as string] ?? "Only the user can send it, in a message of their own."] });
 export const OWN_SESSION_FILES = "Nothing was sent: a file goes only to a contact's session. Your other session is on this computer, so write the file's full path in the message, and it opens the file there.";
 
 /**
@@ -2353,7 +2363,7 @@ export class PeerApp {
     text = "",
     cwd = projectDir(),
     extra: { reply_to?: string; thread?: string; hop?: number } = {},
-    opts: { ownMarked?: readonly string[]; pictures?: readonly string[] } = {},
+    opts: { ownMarked?: readonly string[]; pictures?: readonly string[]; copies?: readonly string[] } = {},
   ): Promise<Record<string, unknown>> {
     if (!paths.length) throw new UserError("Name the file to send, for example: message sara: here it is @design.png");
     if (originOf(c.relay) !== this.fileOrigin()) throw new UserError(`${c.name} uses another peerlink server; files work only between people on the same server. Nothing was sent.`);
@@ -2365,10 +2375,9 @@ export class PeerApp {
     // files and the size and kind limits stay for every turn (prepareFile).
     if (this.turnView.tainted) {
       const held = this.heldReason(extra.reply_to ? c.code : undefined);
-      if (held) throw new UserError(`Nothing was sent: ${held}, so no file goes to ${c.name} now. Send the text without the file.`);
+      if (held) throw new UserError(heldFile(c.name, held));
       const own = this.turnView.access === "me";
-      for (const p of paths)
-        if (!own && (noProject(cwd) || !inProject(path.resolve(cwd, p), cwd))) throw new UserError(`Nothing was sent: ${path.basename(p)} is not in this project folder, so it needs the user's own words.${noProjectText(cwd)}`);
+      for (const p of paths) if (!own && (noProject(cwd) || !inProject(path.resolve(cwd, p), cwd))) throw new UserError(outsideFile(p, cwd));
     }
     const t = await this.reachableTarget(c, session, (target) => `message ${target}: ${text}${paths.map((p) => ` @${/\s/.test(p) ? `"${p}"` : p}`).join("")}`);
     if ("result" in t) return t.result;
@@ -2397,9 +2406,9 @@ export class PeerApp {
     }
     if (refused.length) {
       void dropOutbox(kept.flatMap((f) => (f.kept ? [f.kept.id] : [])));
-      throw new UserError(`Nothing was sent: ${refused.join("; ")}.`);
+      throw new UserError(fileNotSent(refused.join("; ")));
     }
-    return this.uploadAndSend(c, t, kept, [], text, { ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(extra.thread ? { thread: extra.thread } : {}), ...(extra.hop !== undefined ? { hop: extra.hop } : {}) }, opts.pictures ?? []);
+    return this.uploadAndSend(c, t, kept, [], text, { ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(extra.thread ? { thread: extra.thread } : {}), ...(extra.hop !== undefined ? { hop: extra.hop } : {}) }, opts.pictures ?? [], opts.copies ?? []);
   }
 
   /**
@@ -2420,7 +2429,7 @@ export class PeerApp {
     try {
       file = textAsFile(`long-message-${ulid().slice(-6).toLowerCase()}.txt`, text, max);
     } catch (e) {
-      if (e instanceof FileRefused) throw new UserError(`Nothing was sent: ${e.message}.`);
+      if (e instanceof FileRefused) throw new UserError(fileNotSent(e.message));
       throw e;
     }
     return this.uploadAndSend(c, t, [file], [], "", {
@@ -2438,6 +2447,7 @@ export class PeerApp {
     text: string,
     extra: { long_text?: boolean; reply_to?: string; thread?: string; hop?: number } = {},
     pictures: readonly string[] = [],
+    copies: readonly string[] = [],
   ): Promise<Record<string, unknown>> {
     const conn = this.requireConn();
     const msgId = ulid();
@@ -2508,7 +2518,10 @@ export class PeerApp {
     const isPic = (i: number): boolean => Boolean(files[i]!.path && pictures.includes(files[i]!.path!));
     const pics = manifests.filter((_, i) => isPic(i)).length;
     const others = manifests.filter((_, i) => !isPic(i));
-    const picWords = pics ? `${pics} ${pics === 1 ? "picture" : "pictures"}` : "";
+    // (A picture that went as Claude Code's copy can be smaller: the person must know it, in the same line.)
+    const cps = manifests.filter((_, i) => isPic(i) && copies.includes(files[i]!.path!)).length;
+    const copyWords = !cps ? "" : cps < pics ? ` (${cps} as Claude Code's ${cps === 1 ? "copy" : "copies"}: smaller)` : ` (Claude Code's ${cps === 1 ? "copy: it" : "copies: they"} can be smaller)`;
+    const picWords = pics ? `${pics} ${pics === 1 ? "picture" : "pictures"}${copyWords}` : "";
     const fileWords = others.length ? `${others.length} ${others.length === 1 ? "file" : "files"}` : "";
     const counts = [picWords, fileWords].filter(Boolean).join(" and ");
     const fits = (x: string): boolean => x.length <= 76;
@@ -4663,7 +4676,7 @@ export class PeerApp {
    * the relay. `answer`: it answers a message from my other session. */
   async sendLocal(link: LocalLink, text: string, extra: PendingSend["extra"] = {}, answer = false): Promise<Record<string, unknown>> {
     if (!text.trim()) throw new UserError("text is empty");
-    if (await this.isTerminalEndpoint(link.to)) throw new UserError("This message came from your terminal, and a terminal cannot receive messages. Nothing was sent. Show the answer here, in this session.");
+    if (await this.isTerminalEndpoint(link.to)) throw new UserError(fromTerminal());
     if (Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS)
       throw new UserError(`This text is ${textSize(text)}. Between your own sessions one message holds at most 64 KB. Save the text to a file that both sessions can read, and send its path. Nothing was sent.`);
     this.checkOutgoing(text);
@@ -5114,16 +5127,13 @@ export class PeerApp {
     // says why). Everything else went.
     const isNot = (r: Record<string, unknown>) => ["not_sent", "closed", "not_reachable", "not_shared", "already_sent", "refused", "needs_session_choice"].includes(String(r.status));
     const went = results.flatMap((r, i) => (isNot(r) || r.status === "unknown" ? [] : [nameOf(i)]));
-    // Why one person did not get it, in one sentence (the answers for one person have more lines).
-    const why = (r: unknown) => (String(r).replace(/^✗ [^\n]*\n+/, "").trim().split(/\n|(?<=\.) /)[0] ?? "").replace(/\.$/, "");
+    // Why one person did not get it, in one sentence (the answers for one person have more lines): the reason, never the
+    // next step, the first line that says something after "Not sent" (in the line of the mark, or under it).
     const reasonOf = (r: Record<string, unknown>) =>
-      r.status === "not_sent"
-        ? why(r.reason)
-        : // (The reason, never the next step: the first line that says something after "Not sent".)
-          (String(r.say ?? "")
-            .split("\n")
-            .map((l) => l.trim().replace(/^[✗○]\s*/, "").replace(/^Not (?:sent|delivered)(?: again)?:?\s*/i, "").replace(/\.$/, ""))
-            .find((l) => l && !/^To [^:]{1,60}: /.test(l)) ?? "it was not sent");
+      (String((r.status === "not_sent" ? r.reason : r.say) ?? "")
+        .split("\n")
+        .map((l) => (l.trim().replace(/^[✗○]\s*/, "").replace(/^Not (?:sent|delivered)(?: again)?:?\s*/i, "").split(/(?<=\.) /)[0] ?? "").replace(/\.$/, ""))
+        .find((l) => l && !/^To [^:]{1,60}: /.test(l)) ?? "it was not sent");
     const not = results.flatMap((r, i): Row[] => (isNot(r) ? [["Not sent", `${nameOf(i)}: ${reasonOf(r)}`]] : []));
     const unknown = results.flatMap((r, i): Row[] => (r.status === "unknown" ? [["Not known", `${nameOf(i)}: it is not known if it arrived; do not send it again`]] : []));
     // All of them closed: one line that names them.
@@ -5427,7 +5437,7 @@ export class PeerApp {
     if (!app || !(await chatSharesOf(this.session)).some((x) => x.app === app.id)) throw new UserError(NOT_SHARED_CHAT);
     const held = this.heldReason(code);
     if (files.length) {
-      if (held) throw new UserError(`Nothing was sent: ${held}, so no file goes to ${app.name} now. Send the answer without the file.`);
+      if (held) throw new UserError(heldFile(app.name, held));
       const ready: CheckedFile[] = [];
       // The owner's own turn from this same chat app (the row "It's me", for every text of the turn): the file goes back
       // to the owner, from any place that their own turn could read. peerlink's own folder (prepareFile: a secret path),
@@ -5435,11 +5445,11 @@ export class PeerApp {
       const own = this.turnView.access === "me" && this.turnView.sources.some((s) => s.kind === "peer" && s.code === code) && (await chatGrant(this.session, code, process.pid))?.row === "me";
       for (const p of files) {
         // A contact's or a chat's own words must not take a file from anywhere on this computer.
-        if (this.turnView.tainted && !own && (noProject(projectDir()) || !inProject(path.resolve(projectDir(), p), projectDir()))) throw new UserError(`Nothing was sent: ${p} is not in a project folder of this session, so it needs the user's own words.${noProjectText(projectDir())}`);
+        if (this.turnView.tainted && !own && (noProject(projectDir()) || !inProject(path.resolve(projectDir(), p), projectDir()))) throw new UserError(outsideFile(p, projectDir()));
         try {
           ready.push(await prepareFile(p, fileMaxBytes(), projectDir()));
         } catch (e) {
-          if (e instanceof FileRefused) throw new UserError(`Nothing was sent: ${e.message}.`);
+          if (e instanceof FileRefused) throw new UserError(fileNotSent(e.message));
           throw e;
         }
       }
@@ -5498,7 +5508,7 @@ export class PeerApp {
   }
 
   /** `files`: only for a chat app ("peerlink mcp"). */
-  async reply(msgId: string, text: string, files: string[] = [], opts: { ownMarked?: readonly string[]; pictures?: readonly string[] } = {}): Promise<Record<string, unknown>> {
+  async reply(msgId: string, text: string, files: string[] = [], opts: { ownMarked?: readonly string[]; pictures?: readonly string[]; copies?: readonly string[] } = {}): Promise<Record<string, unknown>> {
     await this.freshLabel();
     const st = await loadState();
     const inbox = st.sessions[this.session]?.inbox ?? {};

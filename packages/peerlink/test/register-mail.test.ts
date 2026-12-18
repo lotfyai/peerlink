@@ -110,7 +110,7 @@ beforeEach(async () => {
 });
 
 const FOOT = "↑ ↓ choose   Enter select   Esc close";
-const ON_ITS_WAY = "✓ A mail with a code is on its way to s···@gmail.com\n\n  The code works for 15 minutes.\n  To use the code: /peer <the 8 digits>";
+const ON_ITS_WAY = "✓ A mail with a code is on its way to s···@gmail.com\n\n  Type the 8 digits here. The code works for 15 minutes.\n  To use the code: /peer <the 8 digits>";
 /** The helper sent the mail: the masked address in state.json and the account's marker (org.ts markCodeOpen). */
 const codeOpen = async (until = Date.now() + 15 * 60_000, org = false) => {
   await fs.mkdir(path.join(home, "run"), { recursive: true });

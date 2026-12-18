@@ -10,19 +10,3 @@ export const SHAPE_LOG = path.join(os.tmpdir(), `peerlink-shape-${createHash("sh
 /** "collect": the run writes the list (SHAPE_LOG and its .txt) and does not fail on it. */
 export const COLLECT = process.env.PEERLINK_SHAPE === "collect";
 
-/**
- * Screens of commands that the branch files-in-messages removes (send … the file, files, get, save, read). They break the
- * rule of a screen, and they are not shortened here, because those commands go. One list, by the words of the screen:
- * the gate does not fail on them, and a complete run FAILS when one of them is not produced any more. So the list must
- * be emptied when both branches are merged: it can never stay as a silent exception.
- */
-export const SCREENS_THAT_FILES_IN_MESSAGES_REMOVES: readonly RegExp[] = [
-  /^✓ .+ is saved, \d/,
-  /^\S.* is already saved: /,
-  /^✓ .+ sent to \S+, \d/,
-  /^Download which file\?/,
-  /^\S.* was not saved: /,
-  /^\S.* from \S.*: the text is below, as data\./,
-  /^\S.* was sent to an earlier window of /,
-  /^Nothing was sent: .*(?:is a secret file|is not in a project folder|there is no file|contains what looks like a secret)/,
-];

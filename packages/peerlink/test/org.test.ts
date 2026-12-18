@@ -361,10 +361,10 @@ describe("the question for the code, in an open terminal", () => {
 
   it("ORG-202, no terminal: no question. The answer ends with the later way", async () => {
     const r = await orgStart(id, `omar@${D}`, "plain");
-    expect(r.say).toBe(`✓ A mail with a code is on its way to o···@${D}\n\n  The code works for 15 minutes.\n  To use the code: peerlink <the 8 digits>`);
+    expect(r.say).toBe(`✓ A mail with a code is on its way to o···@${D}\n\n  Type the 8 digits here. The code works for 15 minutes.\n  To use the code: peerlink <the 8 digits>`);
     // In a session of Claude Code or Codex: the next typed line.
     await updateState((s) => void delete s.org);
-    expect((await orgStart(id, `omar@${D}`, "session")).say).toBe(`✓ A mail with a code is on its way to o···@${D}\n\n  The code works for 15 minutes.\n  To use the code: peerlink <the 8 digits>`);
+    expect((await orgStart(id, `omar@${D}`, "session")).say).toBe(`✓ A mail with a code is on its way to o···@${D}\n\n  Type the 8 digits here. The code works for 15 minutes.\n  To use the code: peerlink <the 8 digits>`);
     // The sender is never shown (GUIDE.md names it), also one that is no address (the relay chooses it).
     server = (op) => (op === "email_get" ? can : { ok: true, until: 1, from: "<script>" });
     await updateState((s) => void delete s.org);

@@ -148,16 +148,16 @@ export function classify(name: string, b: Uint8Array, maxBytes: number, opts: { 
   if (sn?.startsWith("blocked:")) throw new FileRefused(`${name} is ${sn.slice(8)}; peerlink does not send that kind of file`);
   if (ext === "svg") throw new FileRefused(`${name} is an SVG image, which can carry scripts; send a PNG instead`);
   if (IMAGE_EXT[ext]) {
-    if (sn !== IMAGE_EXT[ext]) throw new FileRefused(`${name} does not contain a ${ext.toUpperCase()} image (its content is ${sn ?? "something else"}); nothing was sent`);
+    if (sn !== IMAGE_EXT[ext]) throw new FileRefused(`${name} does not contain a ${ext.toUpperCase()} image (its content is ${sn ?? "something else"})`);
     return { kind: "image", type: sn };
   }
   if (ext === "pdf") {
-    if (sn !== "application/pdf") throw new FileRefused(`${name} does not contain a PDF; nothing was sent`);
+    if (sn !== "application/pdf") throw new FileRefused(`${name} does not contain a PDF`);
     return { kind: "pdf", type: "application/pdf" };
   }
   if (textName) {
-    if (sn) throw new FileRefused(`${name} is named like text, but its content is ${sn}; nothing was sent`);
-    if (!isUtf8Text(b)) throw new FileRefused(`${name} is not plain UTF-8 text; nothing was sent`);
+    if (sn) throw new FileRefused(`${name} is named like text, but its content is ${sn}`);
+    if (!isUtf8Text(b)) throw new FileRefused(`${name} is not plain UTF-8 text`);
     return { kind: "text", type: TEXT_TYPE[ext] ?? "text/plain" };
   }
   const other = OTHER_KINDS.find(([re]) => re.test(ext));
@@ -177,7 +177,7 @@ export function textAsFile(name: string, text: string, maxBytes: number): Checke
   const bytes = new TextEncoder().encode(text);
   if (bytes.length > maxBytes) throw new FileRefused(`the text is ${mb(bytes.length)}; the most is ${mb(maxBytes)}`);
   const hit = findSecretPattern(text);
-  if (hit) throw new FileRefused(`the text contains what looks like a secret (${hit.kind}); nothing was sent`);
+  if (hit) throw new FileRefused(`the text contains what looks like a secret (${hit.kind})`);
   return { name: safeName(name), kind: "text", type: "text/plain", bytes, notes: [] };
 }
 
@@ -224,13 +224,13 @@ export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd
   try {
     st = await fs.lstat(abs);
   } catch {
-    throw new FileRefused(path.isAbsolute(p) ? `there is no file ${p}` : `there is no file ${p} in the project folder ${cwd}; type its full path`);
+    throw new FileRefused(path.isAbsolute(p) ? `there is no file ${p}` : `there is no file ${p} in this project; type its full path`);
   }
   if (st.isSymbolicLink()) throw new FileRefused(`${path.basename(abs)} is a link to another file; send the file itself`);
   if (st.isDirectory()) throw new FileRefused(`${path.basename(abs)} is a folder; peerlink sends single files`);
   if (!st.isFile()) throw new FileRefused(`${path.basename(abs)} is not a regular file`);
-  if (inPeerlinkHome(abs)) throw new FileRefused(`${path.basename(abs)} is in peerlink's own folder (its keys and settings); peerlink never sends those`);
-  if (isSecretPath(abs, cwd) && !opts.ownMark) throw new FileRefused(`${path.basename(abs)} is a secret file (keys, tokens or credentials); peerlink never sends those`);
+  if (inPeerlinkHome(abs)) throw new FileRefused(`${path.basename(abs)} is in peerlink's own folder; peerlink never sends those files`);
+  if (isSecretPath(abs, cwd) && !opts.ownMark) throw new FileRefused(`${path.basename(abs)} is a secret file (a key, token or password)`);
   if (st.size > maxBytes) throw new FileRefused(`${path.basename(abs)} is ${mb(st.size)}; a file can be at most ${mb(maxBytes)}`);
   const name = safeName(path.basename(abs));
   let bytes: Uint8Array = new Uint8Array(await fs.readFile(abs));
@@ -241,13 +241,13 @@ export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd
   if (kind === "text" || kind === "pdf" || (kind === "other" && isUtf8Text(bytes))) {
     const text = kind === "pdf" ? pdfText(bytes) : new TextDecoder().decode(bytes);
     const hit = findSecretPattern(text);
-    if (hit) throw new FileRefused(`${name} contains what looks like a secret (${hit.kind}); nothing was sent`);
+    if (hit) throw new FileRefused(`${name} contains what looks like a secret (${hit.kind})`);
   }
   // The words inside a picture or a PDF that nobody sees (comments, author, keywords, camera notes): the same check. The
   // file itself is never changed: it goes byte for byte, or it is refused.
   if (kind === "image" || kind === "pdf") {
     const hit = findSecretPattern(metadataText(bytes, type));
-    if (hit) throw new FileRefused(`${name} has what looks like a secret (${hit.kind}) in its hidden data (comments, author or keywords); nothing was sent. Remove it there first`);
+    if (hit) throw new FileRefused(`${name} has what looks like a secret (${hit.kind}) in its hidden data (comments, author or keywords); remove it there first`);
   }
   if (kind === "image" && carriesCameraData(bytes, type)) notes.push(`${name} keeps its camera data, which can hold the place of the photo: it goes exactly as it is`);
   return { name, kind, type, bytes, notes, path: abs };

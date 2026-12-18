@@ -415,10 +415,20 @@ async function withAttachments(app: SessionApp, input: string, typed: boolean, o
   } else return null;
   const att = findAttachments(withoutPictures(text), projectDir(), { dragged: own });
   const pictures = hasPicture(text);
-  // A path with no mark that names a secret file stays words: the message goes as it is, and the answer says so.
-  const secretNotes = att.secret.map((p) => `${path.basename(p)} was not attached: it looks like a secret file. To send it: @${p}`);
-  const withSecretNotes = (r: Record<string, unknown>): Record<string, unknown> => (secretNotes.length && typeof r.say === "string" ? { ...r, say: `${r.say}\n${secretNotes.map((x) => `  ${x}`).join("\n")}` } : r);
-  if (!att.files.length && !att.missing.length && !pictures) return secretNotes.length ? withSecretNotes(await run(app, input, typed, typed)) : null;
+  // A path with no mark that names a secret file stays words: the message goes as it is, and the answer says so. (That
+  // is the one line under the result: the person must know it, more than what else went.)
+  const n = att.secret.length;
+  const withSecretNotes = (r: Record<string, unknown>): Record<string, unknown> =>
+    n && typeof r.say === "string"
+      ? {
+          ...r,
+          say: answer(r.say.split("\n")[0]!, {
+            notes: [`${and(att.secret.map((p) => path.basename(p)))} ${n === 1 ? "was" : "were"} not attached: ${n === 1 ? "it looks like a secret file" : "they look like secret files"}.`],
+            next: `To send ${n === 1 ? "it" : "them"}: ${att.secret.map((p) => `@${p}`).join(" ")}`,
+          }),
+        }
+      : r;
+  if (!att.files.length && !att.missing.length && !pictures) return n ? withSecretNotes(await run(app, input, typed, typed)) : null;
   if (att.missing.length) return { status: "not_done", say: answer(failed("Not sent"), { notes: [`${att.missing[0]!.slice(1)} is not a file here.`], next: step("send it", `peerlink message ${who ?? "<name>"}: <text> @<full path>`) }) };
   if (!who && !replyId) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["Nobody is chosen for this file yet."], next: step("send it", "peerlink message <name>: <text> @<path>") }) };
   const { found, missing } = pictures ? await app.picturesFor(line, typed) : { found: [], missing: [] as number[] };
@@ -431,12 +441,12 @@ async function withAttachments(app: SessionApp, input: string, typed: boolean, o
     // Nothing goes when one picture of the line is not there: a line taken back from the history of another session, or
     // a picture that Claude Code never saved. The person pastes it again.
     const marks = missing.map((n) => `[Image #${n}]`);
-    return { status: "not_done", say: answer(failed("Not sent"), { notes: [`${and(marks)} ${marks.length === 1 ? "is" : "are"} not in this session. Paste the picture${marks.length === 1 ? "" : "s"} again.`] }) };
+    return { status: "not_done", say: answer(failed("Not sent"), { notes: [`${and(marks)} ${marks.length === 1 ? "is" : "are"} not in this session. Paste ${marks.length === 1 ? "the picture" : "them"} again.`] }) };
   }
   const files = [...found.map((p) => p.path), ...att.files];
   const words = att.text.trim() ? att.text : "";
   let r: Record<string, unknown>;
-  const opts = { ownMarked: own ? att.marked : [], pictures: found.map((p) => p.path) };
+  const opts = { ownMarked: own ? att.marked : [], pictures: found.map((p) => p.path), copies: found.filter((p) => p.how === "copy").map((p) => p.path) };
   if (replyId) r = await app.reply(replyId, words, files, opts);
   else {
     const slashed = /^([^/]+)\/(.+)$/.exec(who!.trim());
@@ -447,10 +457,7 @@ async function withAttachments(app: SessionApp, input: string, typed: boolean, o
   }
   if (typeof r.say !== "string" || !/^(?:✓ )?\S/.test(r.say) || r.status === "not_done") return r;
   if (!found.length) return withSecretNotes(r);
-  // (Only what the person must know: a picture that went as Claude Code's smaller copy.)
-  const copies = found.filter((p) => p.how === "copy").length;
-  const notes = [copies ? `${copies === found.length ? "The" : copies === 1 ? "One" : `${copies} of the`} ${copies === 1 && found.length === 1 ? "picture" : "pictures"} went as Claude Code's copy: it can be smaller.` : null, ...secretNotes].filter((x): x is string => x !== null);
-  return { ...r, ...(notes.length ? { say: `${r.say}\n${notes.map((x) => `  ${x}`).join("\n")}` } : {}), pictures: found.map((p) => ({ n: p.n, how: p.how, name: p.name })) };
+  return { ...withSecretNotes(r), pictures: found.map((p) => ({ n: p.n, how: p.how, name: p.name })) };
 }
 
 const writeIt = (who: string, name: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({

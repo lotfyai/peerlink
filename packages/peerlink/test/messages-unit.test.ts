@@ -470,7 +470,7 @@ describe("files", () => {
 
   it("one file that is refused stops the whole message: nothing goes, and no copy stays", async () => {
     answer = offer(50);
-    await expect(app.sendFiles(contact("Sara"), null, ["a.md", "missing.md"], "", dir)).rejects.toThrow(/^Nothing was sent: there is no file missing\.md/);
+    await expect(app.sendFiles(contact("Sara"), null, ["a.md", "missing.md"], "", dir)).rejects.toThrow(/^✗ Not sent\n\n  There is no file missing\.md/);
     expect(sends()).toEqual([]);
   });
 });

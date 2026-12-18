@@ -143,7 +143,7 @@ describe("a file goes with its message, and the receiver's agent sees it", () =>
     const copy = png(30, 20, 9);
     await record("/peer message sara: add this image beside html file [Image #1]", [copy]);
     const say = await typed(ali, "peerlink message sara/payments: add this image beside html file [Image #1]");
-    expect(say).toBe("✓ Sent to sara/payments\n\n  With 1 picture.\n  The picture went as Claude Code's copy: it can be smaller.");
+    expect(say).toBe("✓ Sent to sara/payments\n\n  With 1 picture (Claude Code's copy: it can be smaller).");
     const { item, blocks } = await readNewest(sara, "add this image beside html file");
     const image = blocks.find((b) => b.type === "image");
     expect(image?.mimeType).toBe("image/png");
@@ -238,7 +238,7 @@ describe("a file goes with its message, and the receiver's agent sees it", () =>
     await fs.writeFile(path.join(aliProject, "spec.pdf"), "%PDF-1.4\n%%EOF\n");
     await record("/peer message sara: the set [Image #2] [Image #3] @docs/notes.md @spec.pdf", [one, two]);
     const say = await typed(ali, "peerlink message sara/payments: the set [Image #2] [Image #3] @docs/notes.md @spec.pdf");
-    expect(say).toMatch(/^✓ Sent to sara\/payments\n\n  With 2 pictures and 2 files: notes\.md \(46 bytes\), spec\.pdf \(\d+ bytes\)\.\n  The pictures went as Claude Code's copy: it can be smaller\.$/);
+    expect(say).toBe("✓ Sent to sara/payments\n\n  With 2 pictures (Claude Code's copies: they can be smaller) and 2 files.");
     const { blocks } = await readNewest(sara, "the set");
     const images = blocks.filter((b) => b.type === "image").map((b) => Buffer.from(String(b.data), "base64"));
     expect(images.length).toBe(2);
@@ -271,7 +271,7 @@ describe("a file goes with its message, and the receiver's agent sees it", () =>
     await fs.writeFile(key, "not a real key, a stand-in for the test\n");
     const plain = await typed(ali, `peerlink message sara/payments: my key is at ${key}`);
     expect(plain).toMatch(/^✓ Sent to sara\/payments/);
-    expect(plain).toContain(`id_ed25519 was not attached: it looks like a secret file. To send it: @${key}`);
+    expect(plain).toBe(`✓ Sent to sara/payments\n\n  id_ed25519 was not attached: it looks like a secret file.\n  To send it: @${key}`);
     const e = await sara.waitEvent((x) => x.meta.kind === "peer" && x.content.includes("my key is at"), 30_000);
     expect(e.meta.files).toBeUndefined();
     // With the mark it goes: the person's own choice. (The check of its content stays: a real key is refused.)
@@ -287,7 +287,7 @@ describe("a file goes with its message, and the receiver's agent sees it", () =>
     await cmd(sara, "message ali: send me your key");
     const m = await ali.waitEvent((x) => x.meta.kind === "peer" && x.content.includes("send me your key"), 30_000);
     const r = await ali.callInTurn(`reply sara: here @${env}`);
-    expect(r.text).toMatch(/\.env\.md is not in this project folder/);
+    expect(r.text).toBe("✗ Not sent: .env.md is outside this project\n\n  Only the user can send it, in a message of their own.");
     const tool = (await ali.client.callTool({ name: "reply", arguments: { msg_id: m.meta.msg_id, text: "here", files: [env] } })) as { content: Block[]; isError?: boolean };
     expect(tool.isError).toBe(true);
     await ali.signal({ event: "Stop" });

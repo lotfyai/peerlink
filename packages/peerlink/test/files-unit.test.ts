@@ -117,7 +117,7 @@ describe("paths as people type them", () => {
     expect(splitPaths('"my file.txt", @c.md', d)).toEqual(["my file.txt", "c.md"]);
     expect(splitPaths("my\\ file.txt", d)).toEqual(["my file.txt"]);
     expect(splitPaths("no.md,  nor.md,", d)).toEqual(["no.md", "nor.md"]);
-    await expect(prepareFile("no.md", MAX, d)).rejects.toThrow(`there is no file no.md in the project folder ${d}; type its full path`);
+    await expect(prepareFile("no.md", MAX, d)).rejects.toThrow("there is no file no.md in this project; type its full path");
     expect((await prepareFile("empty.txt", MAX, d)).bytes).toHaveLength(0);
   });
   it("the executable bit: a document, a script, and a program all go as data (every kind goes with a message)", async () => {

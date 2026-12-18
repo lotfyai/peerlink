@@ -57,7 +57,7 @@ describe("peerlink email", () => {
   it("address, code: the work fits, the steps are clear, and only the masked form stays on this computer", async () => {
     server = (op) => (op === "email_get" ? none : op === "email_start" ? { ok: true, until: 1, from: "login@peerlink-cli.com" } : { ...have });
     expect(await type("  Sara.Ali@Gmail.com ")).toBe(
-      "✓ A mail with a code is on its way to s···@gmail.com\n\n  The code works for 15 minutes.\n  To use the code: peerlink <the 8 digits>",
+      "✓ A mail with a code is on its way to s···@gmail.com\n\n  Type the 8 digits here. The code works for 15 minutes.\n  To use the code: peerlink <the 8 digits>",
     );
     const sent = calls.find(([op]) => op === "email_start")![1] as { address: string; ts: number; nonce: string; computer?: string };
     expect(sent.address).toBe("sara.ali@gmail.com");

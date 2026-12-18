@@ -152,7 +152,7 @@ describe("a picture in a message is sent", () => {
     const copy = png(30, 20, 9);
     await record("/peer message sara: add this image beside the html file [Image #1]", [copy]);
     const say = await typed(ali, "peerlink message sara: add this image beside the html file [Image #1]");
-    expect(say).toBe("✓ Sent to sara/payments\n\n  With 1 picture.\n  The picture went as Claude Code's copy: it can be smaller.");
+    expect(say).toBe("✓ Sent to sara/payments\n\n  With 1 picture (Claude Code's copy: it can be smaller).");
     expect(sha(await arrives("picture-1.png"))).toBe(sha(copy));
     // The text goes with it, without the mark of the picture.
     const line = sara.events.map((e) => e.content).find((t) => t.includes("Ali sent picture-1.png")) ?? "";
@@ -190,7 +190,7 @@ describe("a picture in a message is sent", () => {
     await fs.rm(path.join(clipboard, "file", "holiday.png"));
     await fs.writeFile(path.join(clipboard, "file", "other.png"), png(500, 500, 6));
     await record("/peer message sara: and this [Image #8]", [png(60, 20, 7)]);
-    expect(await typed(ali, "peerlink message sara: and this [Image #8]")).toContain("The picture went as Claude Code's copy: it can be smaller.");
+    expect(await typed(ali, "peerlink message sara: and this [Image #8]")).toBe("✓ Sent to sara/payments\n\n  With 1 picture (Claude Code's copy: it can be smaller).");
     await fs.rm(path.join(clipboard, "file", "other.png"));
   }, 60_000);
 
@@ -206,7 +206,7 @@ describe("a picture in a message is sent", () => {
   it("two pictures in one line: both go in one message, each with its line", async () => {
     await record("/peer message sara: the two logos [Image #10] [Image #11]", [png(10, 10, 1), png(12, 10, 2)]);
     const say = await typed(ali, "peerlink message sara: the two logos [Image #10] [Image #11]");
-    expect(say).toBe("✓ Sent to sara/payments\n\n  With 2 pictures.\n  The pictures went as Claude Code's copy: it can be smaller.");
+    expect(say).toBe("✓ Sent to sara/payments\n\n  With 2 pictures (Claude Code's copies: they can be smaller).");
   }, 60_000);
 
   it("the agent's own call with the number of a picture of the person's prompt sends it too", async () => {
@@ -214,7 +214,7 @@ describe("a picture in a message is sent", () => {
     await ali.signal({ event: "Stop", transcript });
     await ali.userSays("send this picture to sara [Image #12]");
     const r = await cmd(ali, "message sara: [Image #12]");
-    expect(String(r.data.say), r.text).toMatch(/^✓ Sent to sara\/payments\n\n  With 1 picture\./);
+    expect(String(r.data.say), r.text).toMatch(/^✓ Sent to sara\/payments\n\n  With 1 picture[ .]/);
     await ali.signal({ event: "Stop" });
   }, 60_000);
 
@@ -300,7 +300,7 @@ describe("a picture in a message is sent", () => {
     const said = await typed(ali, "peerlink message sara: both [Image #40] [Image #41]");
     expect(said).toBe("○ Sending with the picture\n\n  The result shows at your next prompt.");
     const st = await until(() => typed(ali, "peerlink status"), (t) => t.includes("[Image #41]"), 30_000);
-    expect(st).toContain("not in this session. Paste the pictures again.");
+    expect(st).toContain("not in this session. Paste them again.");
     expect(sara.events.map((e) => e.content).join("\n")).not.toContain("both");
   }, 60_000);
 });

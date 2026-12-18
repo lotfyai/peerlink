@@ -567,8 +567,11 @@ async function withList($, text, t0) {
   return q.words ? withoutHint(shown) : questionOnly(shown);
 }
 
-/** The key hint of a list, said in the answer: the list itself says it. */
-const HINT_LINE = /^ {2}(?:Type its number|Choose a row|To answer: |To use the code|Type the 8 digits|To choose one)/;
+/**
+ * The key hint of a list, said in the answer: the list itself says it. (The note of a mail's code, "Type the 8 digits here.
+ * The code works for 15 minutes.", stays: its 15 minutes are not in the list.)
+ */
+const HINT_LINE = /^ {2}(?:Type its number|Choose a row|To answer: |To use the code|Type the 8 digits(?! here\. )|To choose one)/;
 
 /** The answer of a list's question as one row: the question, and at most one short note. */
 export function questionOnly(text) {
@@ -590,13 +593,17 @@ export function withoutHint(text) {
  * A message that waits for its picture (Claude Code writes the picture's record right after the command): peerlink sends
  * it a moment later. Its result shows here by itself, as a row of its own: the person types nothing.
  */
-async function showLater($) {
+async function showLater($, id) {
   for (let i = 0; i < 8; i++) {
     try {
       await $.clock.sleep(i === 0 ? 700 : 1500);
       const t = await answer($, "result");
       if (t && t.trim()) {
-        $.ui.log(t.trim());
+        // The row that said "Sending" says the result now: one row, in peerlink's own form, as a normal message.
+        if (id) {
+          placed.set(id, t.trim());
+          $.ui.invalidate("ui.render");
+        } else $.ui.log(t.trim().split("\n").map((l) => l.trim()).filter(Boolean).join(" · "));
         return;
       }
     } catch {
@@ -933,7 +940,18 @@ export const register = (on) => {
     // A message that waits for its picture: its result comes by itself a moment later (showLater), not at the next prompt.
     if (text && /^○ Sending with the picture/.test(text)) {
       text = text.replace(/\n\n {2}The result shows at your next prompt\.?\s*$/, "");
-      void showLater($);
+      // One row that changes: "Sending" now, the result a moment later. The command itself shows no text of its own.
+      const id = `peerlink-private-${++placedNo}`;
+      placed.set(id, text);
+      let row = false;
+      try {
+        await $.ui.place({ id });
+        row = true;
+      } catch {
+        placed.delete(id);
+      }
+      void showLater($, row ? id : null);
+      if (row) return { context: [DONE], isTextDisplayOnly: true };
     }
     // The answer is a new question: its list opens over the empty box, and the answer says so.
     hint = null;

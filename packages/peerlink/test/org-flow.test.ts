@@ -147,7 +147,7 @@ describe("joining, in a session of Claude Code", () => {
 
   it("ORG-005, start in a session: one answer, and this session waits for the code. ORG-213, the marker has the end time and no code", async () => {
     const r = await typed(omar, `org omar@${D}`);
-    expect(r).toEqual({ handled: true, say: expect.stringMatching(/^✓ A mail with a code is on its way to \S+\n\n {2}The code works for 15 minutes\.\n {2}To use the code: peerlink <the 8 digits>$/) });
+    expect(r).toEqual({ handled: true, say: expect.stringMatching(/^✓ A mail with a code is on its way to \S+\n\n {2}Type the 8 digits here\. The code works for 15 minutes\.\n {2}To use the code: peerlink <the 8 digits>$/) });
     const m = await fs.readFile(marker("omar", omar.conv), "utf8");
     expect(Number(m)).toBeGreaterThan(Date.now() + 14 * 60_000);
     expect(Number(m)).toBeLessThan(Date.now() + 16 * 60_000);

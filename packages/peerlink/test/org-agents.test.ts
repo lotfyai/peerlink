@@ -116,7 +116,7 @@ describe("Claude Code and Codex: the address line, then the code as the next typ
     expect(out.decision).toBe("block");
     expect(out.hookSpecificOutput?.suppressOriginalPrompt).toBe(true);
     expect(out.continue).toBeUndefined();
-    expect(out.reason).toMatch(/^✓ A mail with a code is on its way to \S+\n\n {2}The code works for 15 minutes\.\n {2}To use the code: peerlink <the 8 digits>$/);
+    expect(out.reason).toMatch(/^✓ A mail with a code is on its way to \S+\n\n {2}Type the 8 digits here\. The code works for 15 minutes\.\n {2}To use the code: peerlink <the 8 digits>$/);
     expect(out.reason).not.toContain("omar@");
     // ORG-213, the marker: this conversation waits for a code now. The file has the end time and no code.
     expect(codeWaits(cc.peer.conv)).toBe(false); // (another peerlink home: this test process has none)

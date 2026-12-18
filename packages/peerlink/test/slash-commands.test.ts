@@ -530,7 +530,7 @@ describe("every slash command", () => {
     expect(help).toMatch(/^The commands of every day \(type \/peer first\)\n/);
     expect(help.split("\n").length).toBeLessThanOrEqual(13);
     expect(help.endsWith("\n\n  To see all commands: /peer help all")).toBe(true);
-    for (const w of ["message", "reply", "send", "share", "unshare", "inbox", "status"]) expect(help, w).toMatch(new RegExp(`\\n {4}${w}\\b`));
+    for (const w of ["message", "reply", "share", "unshare", "inbox", "status"]) expect(help, w).toMatch(new RegExp(`\\n {4}${w}\\b`));
     const all = (await typed(ali, "/peer help all", { root: "/peer" }))!;
     expect(all).toMatch(/^All commands \(type \/peer first\)/);
     // The words that folded are out of the help (they still work as typed lines, with their new name).
