@@ -791,8 +791,8 @@ describe("the documents", () => {
       "**Other parties:** Cloudflare's mail service sends the mail, so it sees the address, and it keeps its own records of sent mails for up to 30 days. peerlink cannot delete them.",
       // ORG-152, the operator with the secret key.
       "**The operator:** with the secret key of the server, the operator can test if a domain or an address that the operator guesses is in the table. A stolen database without the key shows no domain and no address. An alert about a paused org names its domain.",
-      // F-O05: the log.
-      "the Worker's log never holds a domain, an address or a code: when no operator gets the alert, the log names the keyed id of the org only.",
+      // F-O05: the log. (relay-fixes S8: a server notice goes to an open helper or nowhere.)
+      "That alert goes to an open helper of the operator and is kept nowhere; the Worker's log never holds a domain, an address or a code: when no helper of the operator is open, the log names the keyed id of the org only.",
       "**Removal:** `/peer org leave` and `peerlink uninstall` (in a terminal) delete the rows at once.",
     ])
       expect(part, line).toContain(line);
