@@ -303,8 +303,15 @@ describe("every slash command", () => {
     expect(await typed(ali, "/peer share with sara always allow")).toMatch(/^✓ Sara is always allowed in this session/);
     expect(await typed(sara, "/peer message ali: are the tests green?")).toMatch(/^✓ Sent to /);
     await ali.waitEvent((e) => e.content === "are the tests green?", 10_000);
+    // With no text: whom the answer goes to, and the line to type (never "Nothing to answer" while a message waits).
+    expect(await typed(ali, "/peer reply", { root: "/peer" })).toBe("The newest message is from Sara\n\n  To answer it: /peer reply <text>");
+    expect(await typed(ali, "/peer reply sara", { root: "/peer" })).toBe("What do you want to answer Sara?\n\n  To answer: /peer reply sara: <text>");
+    expect(await typed(ali, "$peerlink reply", { codex: true })).toBe("The newest message is from Sara\n\n  To answer it: $peerlink reply <text>");
     expect(await typed(ali, "/peer reply yes, all green")).toMatch(/^✓ /);
     await sara.waitEvent((e) => e.content === "yes, all green", 10_000);
+    // A text with no name after a reply goes to the same person, as a reply (Sara shares no session with Ali).
+    expect(await typed(ali, "/peer message found it, fixing")).toMatch(/^✓ /);
+    await sara.waitEvent((e) => e.content === "found it, fixing", 10_000);
   }, 60_000);
 
   it("plain lines pass: a line with no root is the person's text for the agent, in every agent; the same words after the root run (CMD-071, CMD-076)", async () => {
@@ -350,8 +357,18 @@ describe("every slash command", () => {
     expect(question).not.toMatch(/Type yes or no/);
   }, 240_000);
 
-  it("an old name is no command any more: \"/peerlink ...\" goes to the model untouched; \"$peer\" is a variable, not a root", async () => {
-    for (const line of ["/peerlink", "/peerlink status", "/peerlink-status", "/peerlink-share sara", "/peerlink share with sara", "/peerlink-to-sara-payments hello", "/peerlink:status"]) expect(await typed(ali, line), line).toBeNull();
+  it("an old name is no command any more: \"/peerlink ...\" runs nothing and names the new form (where the hook sees it); \"$peer\" is a variable, not a root", async () => {
+    const was = (line: string) => `✗ Not done\n\n  /peerlink is /peer now.\n  To do it: ${line}`;
+    const old: Array<[string, string]> = [["/peerlink", "peerlink help"], ["/peerlink status", "peerlink status"], ["/peerlink-status", "peerlink status"], ["/peerlink-share sara", "peerlink share sara"], ["/peerlink share with sara", "peerlink share with sara"], ["/peerlink-to-sara-payments hello", "peerlink message"], ["/peerlink:status", "peerlink status"]];
+    for (const [line, now] of old) {
+      // With the mod (the root is /peer): the new form with its sign. With no mod: the long word, which works there.
+      expect(await typed(ali, line, { root: "/peer" }), line).toBe(was(now.replace(/^peerlink/, "/peer")));
+      expect(await typed(ali, line), line).toBe(was(now));
+    }
+    // Where another tool has "/peer", "/peerlink" is peerlink's root: the mod runs it, and this hook takes no part.
+    expect(await typed(ali, "/peerlink-status", { root: "/peerlink" })).toBeNull();
+    // Nothing that only starts with the letters.
+    for (const line of ["/peerlinks", "/peerlink.md is old"]) expect(await typed(ali, line, { root: "/peer" }), line).toBeNull();
     for (const line of ["/peerlink status", "/peerlink-status", "$peer status", "$peer message is empty when the socket closes", "$peer-share sara"]) expect(await typed(ali, line, { codex: true }), `Codex: ${line}`).toBeNull();
     // (A path and a call are no root either.)
     for (const line of ["/peer/handler.ts has a bug", "/peers", "/peerless code"]) expect(await typed(ali, line), line).toBeNull();
@@ -371,7 +388,7 @@ describe("every slash command", () => {
       expect(await typed(ali, `${first} send`, where), root).toContain(`To send one: ${root} send <name> the file <path>`);
       expect(await typed(ali, `${first} help`, where), root).toMatch(root === "peerlink" ? /^All commands, with the word peerlink before them/ : new RegExp(`^All commands, with ${root.replace("$", "\\$")} before them`));
       // What is for a terminal stays the program's own line, in every place. (Codex: its own list in that place.)
-      expect(await typed(ali, `${first} help`, where), root).toContain(root === "$peerlink" ? "To choose from a list: $peer" : "To remove peerlink, in a terminal: peerlink uninstall");
+      expect(await typed(ali, `${first} help`, where), root).toContain(root === "$peerlink" ? "To choose from a list: $peerlink" : "To remove peerlink, in a terminal: peerlink uninstall");
       // The line that goes to another person is the same in every place, and every place takes it as it is.
       expect(await typed(ali, `${first} invite`, where), root).toMatch(/\n {2}peer accept https:\/\//);
     }

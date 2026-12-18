@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, goneLine, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, goneLine, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -152,6 +152,17 @@ async function main() {
       // "/peer status" is the same command, typed as a slash command (in Codex: "$peerlink status").
       // The user stopped the last turn with Esc (no Stop hook comes then) and types: that turn is over.
       if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
+      // An old slash command of an earlier version ("/peerlink-share sara", "/peerlink status"), where the root is "/peer"
+      // now: no command, and the person reads the new form. (Claude Code itself refuses a slash name that nobody
+      // registered, often before any hook: this is for a line that reaches this hook. Codex refuses every "/" line itself.)
+      const old = !isCodexHook() && rootHere(input) !== ROOT_TAKEN && userTyped(input.prompt) ? /^\/peerlink(?:[-:]([a-z][a-z0-9-]{0,63}))?(?=\s|$)\s*(.*)$/is.exec(String(input.prompt ?? "").trim()) : null;
+      if (old && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
+        const rest = old[2].replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 120);
+        const word = (old[1] ?? "").toLowerCase();
+        const line = word.startsWith("to-") ? "peerlink message" : word ? `peerlink ${word}${rest ? ` ${rest}` : ""}` : rest ? `peerlink ${rest}` : "peerlink help";
+        block(`✗ Not done\n\n  /peerlink is /peer now.\n  To do it: ${line}`, true);
+        return;
+      }
       const form = typedCommand(input.prompt);
       const said = form.text;
       // Only a line with the root is a command ("/peer share sara", "$peerlink share sara", "peerlink share sara", and the

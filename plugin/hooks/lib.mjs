@@ -3,7 +3,7 @@
 // error; guard.mjs fails closed in a guarded turn (see guard.mjs).
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { accessSync, closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -19,9 +19,35 @@ export const LAUNCHER_MARKER = 'peerlink launcher (written by "peerlink setup")'
 
 let terminalKnown = null;
 /**
- * The name of the program in a terminal of this computer (root.mjs): "peer" where setup added the short name and its file
- * is still peerlink's own, else "peerlink". Setup records the file in install.json ("peer"); another program with that
- * name is never replaced, so on such a computer the record is empty and every text says "peerlink".
+ * The file that a shell here runs for a program name: the first one in the folders of PATH (a relative folder, and an
+ * empty one, are the current folder). Windows: the current folder first (cmd.exe looks there first), with the endings of
+ * PATHEXT and .ps1. macOS and Linux: a file that can run. null: none.
+ */
+export function firstOnPath(name, env = process.env, cwd = process.cwd()) {
+  const dirs = String(env.PATH ?? env.Path ?? "").split(path.delimiter);
+  const ends = WINDOWS ? [...String(env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean), ".PS1"] : [""];
+  for (const d of WINDOWS ? [cwd, ...dirs] : dirs) {
+    const dir = path.resolve(cwd, d || ".");
+    for (const e of ends) {
+      const f = path.join(dir, `${name}${e.toLowerCase()}`);
+      try {
+        if (!statSync(f).isFile()) continue;
+        if (!WINDOWS) accessSync(f, fsConstants.X_OK);
+        return f;
+      } catch {
+        /* not here */
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The name of the program in a terminal of this computer (root.mjs): "peer" where setup added the short name, and the
+ * "peer" that a shell finds first (PATH; on Windows the current folder first) is peerlink's own launcher; else "peerlink".
+ * So a text never tells the person or the agent to run "peer ..." where a project's file or another tool would run.
+ * Setup records the file in install.json ("peer"); another program with that name is never replaced, so on such a
+ * computer the record is empty and every text says "peerlink". (A shell alias or function "peer" is not seen here.)
  */
 export function terminalRoot(homeDir = home()) {
   const now = Date.now();
@@ -29,7 +55,8 @@ export function terminalRoot(homeDir = home()) {
   let root = ROOT.terminal;
   try {
     const file = JSON.parse(readFileSync(path.join(homeDir, "install.json"), "utf8")).peer;
-    if (typeof file === "string" && file && readFileSync(file, "utf8").slice(0, 400).includes(LAUNCHER_MARKER)) root = "peer";
+    const own = (f) => typeof f === "string" && Boolean(f) && readFileSync(f, "utf8").slice(0, 400).includes(LAUNCHER_MARKER);
+    if (own(file) && own(firstOnPath("peer"))) root = "peer";
   } catch {
     /* no setup record, or no such file: the long name */
   }

@@ -1146,7 +1146,7 @@ export async function installAnywhere(app: string, agents: string[]): Promise<{ 
     // The same small skill as in Claude Code (Codex has no user-invocable key).
     const skill = (await fs.readFile(path.join(src, "skills", "add-invite-or-message-a-person-with-peerlink", "SKILL.md"), "utf8")).replace(/^user-invocable: .*\n/m, "");
     await writeFileAtomic(codexSkill(), skill);
-    await installCodexSkills(codexHome()).catch((e: unknown) => lines.push(`Codex: peerlink could not write its list for "$peer" (${firstLine(e)}). "peerlink ..." works as before.`));
+    await installCodexSkills(codexHome()).catch((e: unknown) => lines.push(`Codex: peerlink could not write its list for "$peerlink" (${firstLine(e)}). "peerlink ..." works as before.`));
   } else if (codex?.line) lines.push(codex.line);
   if (rec.claude || rec.codex)
     await withLock("anywhere", async () => {

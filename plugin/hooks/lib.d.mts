@@ -64,3 +64,5 @@ export const AFTER_PEERLINK: RegExp;
 export function fastCommand(line: string): { args: string; prefixed: boolean } | null;
 /** A line with a word that peerlink has no more (the task words), after the root: its words. Else null. */
 export function goneLine(line: unknown): string | null;
+/** The file that a shell here runs for a program name (PATH; on Windows the current folder first), or null. */
+export function firstOnPath(name: string, env?: Record<string, string | undefined>, cwd?: string): string | null;

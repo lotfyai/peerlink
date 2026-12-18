@@ -3741,10 +3741,17 @@ export class PeerApp {
     return ep?.last_to && ep.last_to.conv === (ep.convs?.[0] ?? null) ? ep.last_to.to : null;
   }
 
-  async rememberTarget(to: string): Promise<void> {
+  async rememberTarget(to: string, reply = false): Promise<void> {
     const words = oneLine(to, 90);
     if (!words || !isEndpointId(this.session)) return;
-    await updateEndpoint(this.session, (e) => void (e.last_to = { to: words, conv: e.convs?.[0] ?? null })).catch(() => {});
+    await updateEndpoint(this.session, (e) => void (e.last_to = { to: words, conv: e.convs?.[0] ?? null, ...(reply ? { reply: true } : {}) })).catch(() => {});
+  }
+
+  /** The person's last text in this conversation was a reply to `lastTarget()`: the next text with no name answers again. */
+  async lastWasReply(): Promise<boolean> {
+    if (!isEndpointId(this.session)) return false;
+    const ep = await endpointById(this.session);
+    return ep?.last_to?.reply === true && ep.last_to.conv === (ep.convs?.[0] ?? null);
   }
 
   async findContact(words: string): Promise<Record<string, unknown>> {
@@ -4551,6 +4558,14 @@ export class PeerApp {
   /** "reply <name>: <text>": answer the newest message from that person (it goes back to the session it came from). */
   async replyByName(words: string, text: string, typed = false): Promise<Record<string, unknown>> {
     const id = await this.replyTarget(words, typed);
+    // The person typed the answer: "message <text>" with no name answers the same person again (the last person).
+    if (id && typed) {
+      const from = (await loadState()).sessions[this.session]?.inbox[id]?.from;
+      const c = from ? (await loadContacts()).find((x) => isPerson(x, from) && !x.blocked) : undefined;
+      const r = await this.reply(id, text);
+      if (c && /^(?:delivered|queued|waiting_open|sent)$/.test(String(r.status ?? "delivered"))) await this.rememberTarget(shortName(c), true);
+      return r;
+    }
     if (!id) {
       const w = words.trim();
       throw new UserError(

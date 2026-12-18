@@ -45,6 +45,7 @@ import {
   opencodeCommandPath,
   opencodeGlobalPlugin,
   otherCommandFirst,
+  ownProgram,
   otherCommandFix,
   packageRoot,
   readRecord,
@@ -60,6 +61,7 @@ import {
   type LaunchAgent,
 } from "./install.ts";
 import { programVersion, runProgram as run, whyNoVersion } from "./program.ts";
+import { firstOnPath } from "../../../plugin/hooks/lib.mjs";
 import { interactive, step, type Step } from "./ui.ts";
 import { anywhereChecks, installAnywhere, removeAnywhere } from "./anywhere.ts"; // [commands anywhere]
 import { installCompletions, removeCompletions } from "./completion-install.ts";
@@ -635,17 +637,25 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
     });
     const other = exists && launcherOnPath(launcher) ? otherCommandFirst(launcher) : null;
     if (other) checks.push({ name: "Only one peerlink command", ok: false, fix: otherCommandFix(other) });
-    // The second name. null in the record: another program is named peer, and setup left it alone.
-    if (rec && rec.peer === null) checks.push({ name: "The peer command (not added: another program has that name; peerlink is the name here)", ok: true, fix: "" });
+    // The second name, looked at again each time (setup looked only once): another program named peer on PATH now, or a
+    // file that a shell finds before peerlink's own (a project's file, "." on PATH, on Windows one in the current folder).
+    // null in the record: another program was named peer at setup, and setup left it alone.
+    const first = firstOnPath("peer");
+    const taken = (await foreignPeer(launcher)) ?? (first && !(await ownProgram(first)) ? first : null);
+    if (rec && rec.peer === null)
+      checks.push(
+        taken
+          ? { name: "The peer command (not added: another program has that name; peerlink is the name here)", ok: true, fix: "" }
+          : { name: "The peer command", ok: false, fix: `No other program is named peer now, so the short name can be added. To add it, run: ${AGAIN}` },
+      );
     else if (exists) {
       const peer = rec?.peer ?? peerFile(launcher);
       const own = (await removeable(peer)) === "own";
-      const taken = await foreignPeer(launcher);
       checks.push({
         name: "The peer command",
         ok: own && !taken,
         fix: taken
-          ? `Another program named peer is on this computer (${taken}), so type peerlink in its place. To correct peerlink's texts, run: ${AGAIN}`
+          ? `Another program named peer runs first on this computer (${taken}), so type peerlink in its place. To correct peerlink's texts, run: ${AGAIN}`
           : `The short name peer is missing; peerlink works. To add it, run: ${AGAIN}`,
       });
     }

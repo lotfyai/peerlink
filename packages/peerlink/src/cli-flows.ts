@@ -211,7 +211,7 @@ export async function runSetup(typed: string[]): Promise<void> {
             rows: [
               [`${slash ? "/peer" : "$peerlink"} invite`, "connect with a person"],
               [`${slash ? "/peer" : "$peerlink"} accept <link>`, "you got an invite link"],
-              [slash ? "/peer" : "$peer", "all commands, in a list"],
+              [slash ? "/peer" : "$peerlink", "all commands, in a list"],
               ...(slash && filterOn.includes("codex") ? [["$peerlink invite", "the same, where your agent refuses /peer"] as Entry] : []),
             ],
           },

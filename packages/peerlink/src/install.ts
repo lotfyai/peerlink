@@ -870,7 +870,7 @@ const peerNames = (): string[] => (process.platform === "win32" ? ["peer", "peer
  * Is this file peerlink's own program: a launcher with peerlink's marker, or the link (Windows: the small script) that
  * npm makes for the package peerlink-cli? Only the start of the file is read: another program can be a large binary.
  */
-async function ownProgram(file: string): Promise<boolean> {
+export async function ownProgram(file: string): Promise<boolean> {
   const real = await fs.realpath(file).catch(() => file);
   if (/[\\/]node_modules[\\/]peerlink-cli[\\/]/.test(real)) return true;
   const fh = await fs.open(file, "r").catch(() => null);

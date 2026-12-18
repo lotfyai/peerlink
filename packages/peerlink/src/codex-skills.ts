@@ -1,4 +1,4 @@
-// The list for "$peer" in Codex: Codex shows its skills while a person types "$", so each common peerlink command, and
+// The list for "$peerlink" in Codex: Codex shows its skills while a person types "$", so each common peerlink command, and
 // each session that the person can write to, is one small skill in $CODEX_HOME/skills. Nothing here sends anything: the
 // prompt hook takes the typed line ("$peerlink-to-sara-payments hello", lib.mjs typedCommand) and runs the command.
 //

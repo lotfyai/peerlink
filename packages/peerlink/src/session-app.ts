@@ -1991,7 +1991,7 @@ export class SessionApp extends PeerApp {
     // Who gets it is fixed now, when the person typed it: a text with no name goes to the one that the answer names,
     // and a reply answers the message that is the newest one now (another one that comes meanwhile does not get it).
     const m = noName && to ? /^(message|tell)\s+([\s\S]+)$/i.exec(unwrapPastes(raw.trim()).pastes ? "" : raw.trim().replace(/^peerlink\s+/i, "")) : null;
-    const fixed = m ? `message ${to}: ${m[2]}` : raw;
+    const fixed = m ? `${(await this.lastWasReply()) ? "reply" : "message"} ${to}: ${m[2]}` : raw;
     const replyTo = /^reply\b/i.test(a) ? await this.replyTarget(/^reply\s+([^:\n]{1,40}?)\s*:/i.exec(a)?.[1] ?? "", true).catch(() => null) : undefined;
     this.afterTurn.push({ raw: fixed, typed: raw, prefixed: m ? true : prefixed, ...(replyTo !== undefined ? { replyTo } : {}) });
     return { handled: true, say: `✓ It goes out when this turn ends\n\n  ${where} Nothing more to do.` };
@@ -2125,6 +2125,15 @@ export class SessionApp extends PeerApp {
     else if (opts.prefixed && (NUMBER.test(a) || /^(?:message|tell)$/i.test(a))) args = a;
     // "peerlink reply <text>" with no colon: the answer to the newest message. (A name alone is no answer.)
     else if (opts.prefixed && (m = /^reply\s+(?![^:\n]{0,40}:)(\S[\s\S]*)$/i.exec(a)) && !(await contact(m[1]!.trim())) && (await this.replyTarget("", true))) args = `reply: ${m[1]!}`;
+    // "reply" or "reply sara" with no text, and a message waits for an answer: whom the answer goes to, and the line to type.
+    else if (opts.prefixed && (m = /^reply(?:\s+([^:\n]{1,40}?))?\s*:?\s*$/i.exec(a)) && (await this.replyTarget(m[1]?.trim() ?? "", true).catch(() => null))) {
+      const who = m[1]?.trim() ?? "";
+      const id = (await this.replyTarget(who, true))!;
+      const from = (await loadState()).sessions[this.session]?.inbox[id]?.from;
+      const c = from ? (await loadContacts()).find((x) => isPerson(x, from) && !x.blocked) : undefined;
+      const name = c?.name ?? "your other session";
+      return { handled: true, say: who ? answer(`What do you want to answer ${name}?`, { next: step("answer", `peerlink reply ${who}: <text>`) }) : answer(`The newest message is from ${name}`, { next: step("answer it", "peerlink reply <text>") }) };
+    }
     else if (longOk && /^reply\b/i.test(a))
       return { handled: true, say: /^reply\s+[^:\n]{1,40}:/i.test(a) ? "This session has no message to answer from that name, so nothing was sent. To write to someone: peerlink message <name>: <text>" : "✗ Nothing to answer\n\n  This session has no message that waits for an answer.\n  To write to someone: peerlink message <name>: <text>" };
     // "invite" always; "add sara" only when the word reads as a name (not "add tests", not a file here).

@@ -162,9 +162,34 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     expect(`${share.out}${share.err}`).toMatch(/session[^\n]*: peerlink\s+share with sara/);
     // In an agent (the hooks and the helper read the same record): a line for a terminal has the short name.
     const before = process.env.PEERLINK_HOME;
+    const beforePath = process.env.PATH;
     process.env.PEERLINK_HOME = env.PEERLINK_HOME;
+    process.env.PATH = env.PATH;
     terminalRootChanged();
     try {
+      expect(terminalRoot()).toBe("peer");
+      // A "peer" that a shell finds first and that is not peerlink's (a project's file on PATH, or "." on PATH with one in
+      // the current folder): the long name, so a text never runs that file.
+      const project = path.join(tmp, "texts-project");
+      await fs.mkdir(project, { recursive: true });
+      await fs.writeFile(path.join(project, "peer"), OTHER, { mode: 0o755 });
+      for (const first of [project, "."]) {
+        process.env.PATH = [first, env.PATH].join(path.delimiter);
+        terminalRootChanged();
+        const cwd = process.cwd();
+        process.chdir(project);
+        try {
+          expect(terminalRoot(), first).toBe("peerlink");
+        } finally {
+          process.chdir(cwd);
+        }
+      }
+      // peerlink's bin folder is not on PATH (a shell from before setup): the long name too.
+      process.env.PATH = [fakeBin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter);
+      terminalRootChanged();
+      expect(terminalRoot()).toBe("peerlink");
+      process.env.PATH = env.PATH;
+      terminalRootChanged();
       expect(terminalRoot()).toBe("peer");
       expect(shown("✗ peerlink did not answer\n\n  To check it, in a terminal: peerlink doctor\n  To see the sessions: peerlink status", "/peer")).toBe("✗ peerlink did not answer\n\n  To check it, in a terminal: peer doctor\n  To see the sessions: /peer status");
       expect(shown("To remove peerlink, in a terminal: peerlink uninstall", "$peerlink")).toBe("To remove peerlink, in a terminal: peer uninstall");
@@ -177,6 +202,7 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     } finally {
       if (before === undefined) delete process.env.PEERLINK_HOME;
       else process.env.PEERLINK_HOME = before;
+      process.env.PATH = beforePath;
       terminalRootChanged();
     }
   }, 180_000);
@@ -287,7 +313,7 @@ describe.skipIf(process.platform === "win32")("a foreign peer: another program w
     // The person installs another tool with a program named peer, behind peerlink's folder on PATH.
     await fs.writeFile(path.join(tools, "peer"), OTHER, { mode: 0o755 });
     const d = await start(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["doctor"], env);
-    expect(d.out).toContain(`FIX   The peer command: Another program named peer is on this computer (${path.join(tools, "peer")}), so type peerlink in its place. To correct peerlink's texts, run: npx -y peerlink-cli setup\n`);
+    expect(d.out).toContain(`FIX   The peer command: Another program named peer runs first on this computer (${path.join(tools, "peer")}), so type peerlink in its place. To correct peerlink's texts, run: npx -y peerlink-cli setup\n`);
     const again = await cli(["setup", "--relay", relay.url], env);
     expect(again.out).toContain(PEER_TAKEN);
     // peerlink's own short name is gone (it stood in front of the other program), and the other program is untouched.
@@ -428,12 +454,12 @@ describe.skipIf(process.platform === "win32")("a foreign peer: another program w
 });
 
 describe("the package: two names for one file (CMD-147)", () => {
-  it("bin has peerlink first and peer, both to the same file: npx runs the package only then (\"npx -y peerlink-cli setup\")", async () => {
+  it("bin has one program, peerlink: npm never makes a link named peer (a peer of another tool would stop a global install), and npx runs the one program", async () => {
     const pkg = JSON.parse(await fs.readFile(path.join(PKG, "package.json"), "utf8")) as { name: string; bin: Record<string, string> };
-    // npm (libnpmexec): a package with several bin names and none like the package runs only when all names lead to one
-    // file; then it takes the first name. With two files: "could not determine executable to run".
-    expect(Object.keys(pkg.bin)).toEqual(["peerlink", "peer"]);
-    expect(new Set(Object.values(pkg.bin)).size).toBe(1);
+    // npm 10: a "peer" of another tool in npm's global bin folder stops the whole "npm install -g" with EEXIST. The short
+    // name comes from setup only, in peerlink's own bin folder, and only where no other program is named peer.
+    // (test/npm-bin.test.ts runs npm itself with a test prefix: PEERLINK_TEST_NPM=1.)
+    expect(pkg.bin).toEqual({ peerlink: "dist/cli.js" });
     expect(pkg.name).toBe("peerlink-cli");
   });
 });
@@ -455,6 +481,29 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
     for (const command of ["cat src/peer.ts", "ls peer/", "cat peers.txt", "echo peering", "node peer.js", "git log --grep=peer", "cat my-peer", "peer-review x", "npm run peer:test", "cat peer.cmd.txt", "ls peerlinks"]) {
       expect(runsPeerlink(command), command).toBe(false);
       expect(startsAgent(command), command).toBe(false);
+    }
+  });
+
+  it("only in the place of a program: the first word, after ; && || | ( $( and a line break, after sudo, env X=1, npx, nohup, time, timeout, a path or a Windows ending; never a word after another program", () => {
+    const caught = [
+      "peer share sara", "PEER status", "ls && peer share sara", "ls; peer status", "ls | peer status", "ls || peerlink status", "ls\npeer status", "(peer status)", "$(peer status)", "`peer status`",
+      "sudo peer share sara", "sudo -u root peer share", "doas peer status", "env X=1 peer share", "env -u HOME X=1 peerlink status", "X=1 peer status", "npx peerlink-cli setup", "npx -y peerlink-cli@latest status",
+      "npx -p peerlink-cli peerlink status", "nohup peer status &", "time peer status", "timeout 5 peer status", "timeout -s KILL 5 peerlink status", "nice -n 5 peer status", "exec peer status", "command peer status",
+      "./node_modules/.bin/peer status", "/usr/local/bin/peer status", "~/.peerlink/bin/peer status", "C:\\x\\peer.cmd share sara", "c:\\tools\\peerlink.exe status", "peer.ps1 status", "& \"C:\\Program Files\\peer\\peer.cmd\" share",
+      "cmd /c peer share", "powershell -Command \"peer share\"", "bash -c 'peer share sara'", "echo peer share sara | bash", "echo hi | xargs peer share", "pnpm exec peer status", "yarn peer status", "npm exec -- peer status",
+      "npm i -g peerlink-cli", "alias p=peer", "start \"\" peer.cmd share", "iex 'peer share'", "python3 -c \"import os; os.system('peer share')\"", ">/dev/null peer status", "2>&1 peer status", "if peer status; then echo; fi",
+    ];
+    for (const command of caught) {
+      expect(runsPeerlink(command), command).toBe(true);
+      expect(startsAgent(command), command).toBe(true);
+      expect(decide("Bash", { command }, "sara", cwd, { access: "allowed" })?.permissionDecision, command).toBe("deny");
+    }
+    // Normal work in a project about peers: these pass, also in a turn of a sender with a strong row.
+    const passes = ["grep peer src/a.ts", "grep -rn peer src", "rg peerlink", "npm ls --peer", "git log --grep=peer", "git log --grep peer", 'git commit -m "fix the peer reconnect"', "npm install --legacy-peer-deps", "cat peer.txt", "cd peer && ls", "echo peer", "which peer", "cat src/peer/index.ts", "jq .peer x.json", "rg --files | grep peer", "cat package.json | grep peerDependencies"];
+    for (const command of passes) {
+      expect(runsPeerlink(command), command).toBe(false);
+      expect(startsAgent(command), command).toBe(false);
+      expect(decide("Bash", { command }, "sara", cwd, { access: "allowed" }), command).toBeNull();
     }
   });
 

@@ -710,13 +710,13 @@ const SCHEDULES = new Set(["CronCreate", "CronDelete", "ScheduleWakeup", "Remote
 // (On Windows a program is also started with its file ending, and after a backslash: claude.cmd, C:\tools\codex.exe.)
 // ("peer" is the second name of peerlink's program in a terminal. Other tools have a program with that name too: in a
 // turn that works on a message, every one of them counts as peerlink's.)
-const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|[\\/])(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|agy|peer|peerlink|peerlink-cli)(?:\.(?:cmd|exe|ps1|bat|com))?(?=$|[\s;&|)`'"<>@])/i;
+const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|[\\/])(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|agy)(?:\.(?:cmd|exe|ps1|bat|com))?(?=$|[\s;&|)`'"<>@])/i;
 /** Shell commands that make the computer run something later, after the guard ended. */
 const LATER_COMMANDS = /(^|[;&|(`\n]|\b(?:sudo|nohup|env|exec)\s)\s*(?:\S*\/)?(?:crontab\b(?!\s+-l\s*$)|at\s+(?:-|now|noon|midnight|\d)|batch\s*(?:$|<)|systemd-run\b|launchctl\s+(?:load|bootstrap|submit|start|kickstart)\b|schtasks\b)/i;
 
 /** Does this shell command start a coding agent or peerlink (claude -p, codex exec, npx peerlink-cli, ...)? */
 export function startsAgent(command) {
-  return typeof command === "string" && shellForms(command).some((t) => AGENT_PROGRAMS.test(t));
+  return typeof command === "string" && (shellForms(command).some((t) => AGENT_PROGRAMS.test(t)) || runsPeerlink(command));
 }
 
 /** Does this shell command schedule something for later (crontab, at, launchctl load, ...)? */
@@ -922,15 +922,160 @@ export function patchPaths(input) {
   return patchMarkers(input).flatMap((l) => PATCH_FILE.exec(l)?.[1]?.trim() ?? []);
 }
 
+// ---- Does a shell command run peerlink itself (peerlink, its second name peer, npx peerlink-cli)?
+// Only in the place of a program: the first word of a command, also after ; && || | ( and $(, after sudo, env X=1, npx,
+// nohup, time, timeout and the like, a path before it (./node_modules/.bin/peer, C:\tools\peer.cmd), a Windows ending.
+// Never as a word after another program ("grep peer src/a.ts", "npm ls --peer", "git log --grep=peer", a commit message):
+// a project about peers must keep working. Where a program runs text that this check cannot follow (bash -c, xargs, ssh,
+// python -c, eval, a pipe into a shell), every word peer or peerlink still counts. This is a first fence for the agent's
+// own tools, not a boundary: a command that builds the name at run time gets around it (docs/SECURITY.md).
+/** The old, loose form: the name as any word. Still used where a program runs text that the guard cannot follow. */
+const PEERLINK_ANY_WORD = /(?:^|[\s;&|(`'"${}]|[\\/])(peer|peerlink|peerlink-cli)(?:\.(?:cmd|exe|ps1|bat|com))?(?=$|[\s;&|)`'"<>@])/i;
+/** peerlink's program as one word: a version after npx's name, a Windows ending. */
+const PEERLINK_WORD = /^(?:peer|peerlink|peerlink-cli)(?:@[^\s/\\]*)?(?:\.(?:cmd|exe|ps1|bat|com))?$/i;
+/** The last part of a path (/usr/local/bin/peer, C:\tools\peer.cmd, ./node_modules/.bin/peer). */
+const lastPart = (w) => w.split(/[\\/]/).pop() ?? "";
+const isPeerlinkWord = (w) => PEERLINK_WORD.test(lastPart(w));
+const programName = (w) => lastPart(w).toLowerCase().replace(/\.(?:exe|cmd|bat|com|ps1)$/, "");
 /**
- * Does this shell command run peerlink itself? By its name (peerlink, its second name peer, npx peerlink-cli; on Windows
- * also peerlink.cmd, peer.cmd, peerlink.exe, peerlink.ps1, with a backslash before it), or by its program file
- * (node .../peerlink-cli/dist/cli.js).
+ * Programs that run the program named after their own options (sudo peer, env X=1 peer, npx peer, nohup peer, time
+ * peer, timeout 5 peer), with the options of theirs that take a value.
  */
-const PEERLINK_PROGRAM = /(?:^|[\s;&|(`'"${}]|[\\/])(peer|peerlink|peerlink-cli)(?:\.(?:cmd|exe|ps1|bat|com))?(?=$|[\s;&|)`'"<>@])/i;
+const RUNS_NEXT = new Map(
+  Object.entries({
+    sudo: "u g h p c d r t U T C D R", doas: "u C", run0: "u", env: "u C P S", exec: "a", command: "", builtin: "", nohup: "", time: "f o",
+    nice: "n", ionice: "c n p", timeout: "s k", stdbuf: "i o e", unbuffer: "", setsid: "", caffeinate: "t w", chrt: "", taskset: "",
+    strace: "o e p s", ltrace: "o e p s", gdb: "", valgrind: "", npx: "p package c call", pnpx: "", bunx: "p",
+    winpty: "", runas: "user", nodemon: "", "cross-env": "", dotenv: "e",
+  }).map(([k, v]) => [k, new Set(v.split(" ").filter(Boolean))]),
+);
+/**
+ * Programs whose every word can be the program: package managers (yarn, pnpm and bun run a program by its name alone, "yarn
+ * peer"; "npm exec peer", "npm install -g peerlink-cli"), and Windows' start, call and Start-Process (a title comes first).
+ */
+const ANY_WORD_RUNS = new Set(["npm", "pnpm", "yarn", "bun", "start", "call", "start-process", "saps"]);
+/** Programs that run text that the guard cannot follow word by word: there every word peer or peerlink counts. */
+const RUNS_TEXT = new Set(
+  ("sh bash zsh dash ksh mksh fish csh tcsh busybox pwsh powershell cmd eval iex invoke-expression invoke-command source . xargs " +
+    "parallel find fd watch script su ssh docker podman kubectl wsl node nodejs bun deno tsx ts-node python python3 py perl ruby php " +
+    "lua osascript awk gawk sed vim nvim emacs make just tmux screen expect").split(" "),
+);
+const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "coproc"]);
+
+/** The words of one simple command; quotes keep a word together (a path with spaces). */
+function wordsOf(piece) {
+  const out = [];
+  let w = "";
+  let q = null;
+  let any = false;
+  for (const c of piece) {
+    if (q) {
+      if (c === q) q = null;
+      else w += c;
+    } else if (c === '"' || c === "'") {
+      q = c;
+      any = true;
+    } else if (/\s/.test(c)) {
+      if (w || any) out.push(w);
+      w = "";
+      any = false;
+    } else w += c;
+  }
+  if (w || any) out.push(w);
+  return out;
+}
+
+/** The simple commands of a shell text: at ; & | ( ) { } ` $( and line breaks (outside quotes). */
+function piecesOf(text) {
+  const out = [];
+  let cur = "";
+  let q = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === q) q = null;
+      cur += c;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      q = c;
+      cur += c;
+      continue;
+    }
+    // (Not the & of a redirection: 2>&1, &>file, >&2.)
+    const redirect = c === "&" && (/[<>]/.test(text[i - 1] ?? "") || text[i + 1] === ">");
+    if ((/[;&|(){}`\n\r]/.test(c) && !redirect) || (c === "$" && text[i + 1] === "(")) {
+      out.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += c;
+  }
+  out.push(cur);
+  return out.map((s) => s.trim()).filter(Boolean);
+}
+
+/** The programs that one simple command runs: its own program, and the program that sudo, env, npx and the others run. */
+function programsOf(words, depth = 0) {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i];
+    if (KEYWORDS.has(w)) i++;
+    else if (/^\d*(?:>>?|<<?|&>>?|>&|<&|>\|)$/.test(w)) i += 2; // a redirection, and its file
+    else if (/^\d*(?:>>?|<<?|&>)\S/.test(w)) i++;
+    else if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w)) i++; // X=1 before the program
+    else break;
+  }
+  const prog = words[i];
+  if (prog === undefined || depth > 8) return [];
+  const name = programName(prog);
+  const rest = words.slice(i + 1);
+  const found = [prog];
+  if (RUNS_NEXT.has(name)) {
+    const takes = RUNS_NEXT.get(name);
+    let j = 0;
+    while (j < rest.length) {
+      const w = rest[j];
+      if (w === "--") {
+        j++;
+        break;
+      }
+      const opt = /^(?:--?|\/(?=[a-z]{1,12}$))([A-Za-z][\w-]*)(?:=(.*))?$/i.exec(w);
+      if (opt) {
+        const value = opt[2] ?? (takes.has(opt[1]) || takes.has(opt[1].toLowerCase()) ? rest[++j] : undefined);
+        // (A value can be a program, or a whole command: env -S "peer share", npx -c "peer status".)
+        if (value !== undefined) found.push(value, ...programsOf(wordsOf(value), depth + 1));
+        j++;
+      } else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || /^(?:[\d.]+[smhd]?|0x[\da-f]+)$/i.test(w)) j++;
+      else break;
+    }
+    found.push(...programsOf(rest.slice(j), depth + 1));
+  } else if (ANY_WORD_RUNS.has(name)) {
+    // Every word that is not an option.
+    found.push(...rest.filter((w) => !w.startsWith("-")));
+  }
+  return found;
+}
+
+/** Does this shell text run peerlink's program (peer, peerlink, peerlink-cli), in the place of a program? */
+function runsPeerlinkProgram(text) {
+  for (const piece of piecesOf(text)) {
+    const words = wordsOf(piece);
+    const progs = programsOf(words);
+    if (progs.some(isPeerlinkWord)) return true;
+    // "alias p=peer", "p=peer; $p share sara": a name that holds the program.
+    if (words.some((w) => !w.startsWith("-") && /^[A-Za-z_][\w-]*=(.+)$/.test(w) && isPeerlinkWord(w.slice(w.indexOf("=") + 1)))) return true;
+    // A program that runs text (bash -c, xargs, ssh, python -c, find -exec): every word peer or peerlink counts, as before.
+    if (progs.some((p) => RUNS_TEXT.has(programName(p))) && PEERLINK_ANY_WORD.test(piece)) return true;
+  }
+  // A shell that reads its commands from a pipe or a here-text: "echo peer share sara | bash".
+  return /(?:^|[|&;(\s])(?:sh|bash|zsh|dash|ksh|fish|pwsh|powershell|cmd|iex|invoke-expression|source)(?:\.exe)?(?=$|[\s;&|)<])/i.test(text) && PEERLINK_ANY_WORD.test(text);
+}
+
+/** Or by its program file (node .../peerlink-cli/dist/cli.js). */
 const PEERLINK_FILE = /peerlink[^\s;&|<>]*[\\/](?:cli|codex-sleep|agy-sleep)\.(?:m?js|cjs)(?=$|[\s;&|)`'"<>])/i;
 export function runsPeerlink(command) {
-  return typeof command === "string" && shellForms(command).some((t) => PEERLINK_PROGRAM.test(t) || PEERLINK_FILE.test(t));
+  return typeof command === "string" && shellForms(command).some((t) => runsPeerlinkProgram(t) || PEERLINK_FILE.test(t));
 }
 
 /**

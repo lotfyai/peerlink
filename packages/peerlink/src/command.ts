@@ -363,7 +363,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     if (!m && !rest1 && first !== "send") return whoList(app);
     // A typed text with no name: it goes to the one this conversation wrote to last (`named`: that name is in the line now).
     const last = typed && !named && first !== "send" ? await app.lastTarget() : null;
-    const toLast = (): Promise<Record<string, unknown>> => run(app, `message ${last}: ${rawRest}`, typed, agreed, true);
+    // (The last one was a reply: the text answers that person again, as a reply. A person who only wrote to me shares no
+    // session with me, so a message to them would go nowhere.)
+    const toLast = async (): Promise<Record<string, unknown>> => run(app, `${(await app.lastWasReply()) ? "reply" : "message"} ${last}: ${rawRest}`, typed, agreed, true);
     const nobody = async (w: string): Promise<boolean> => {
       const r = (await app.findContact(w)) as { exact: unknown[]; similar: unknown[] };
       return !r.exact.length && !r.similar.length && agentNamed(w) === null;
@@ -637,7 +639,10 @@ async function invite(app: SessionApp, known?: Contact): Promise<Record<string, 
   // The one line to send: the whole accept command, so the other person pastes it as it is. It is taken with no sign in
   // every agent (lib.mjs typedCommand: the word peer, the word accept and a peerlink invite link) and in a terminal.
   const line = `peer accept ${String(inv.link)}`;
-  const copied = await copyToClipboard(`Join me on peerlink:\n1. In a terminal: npx -y peerlink-cli setup\n2. In your coding session, or in a terminal: ${line}`);
+  // For a person who has nothing yet: setup first; then the line in a coding session (every agent takes it as it is). In
+  // a terminal only the program "peerlink" is surely peerlink's (another program can be named peer, and before setup
+  // there is none).
+  const copied = await copyToClipboard(`Join me on peerlink:\n1. New to peerlink? In a terminal: npx -y peerlink-cli setup\n2. Paste this line in your coding session:\n${line}\n(In a terminal: peerlink accept ${String(inv.link)})`);
   return {
     say: `Send this line to ${known ? known.name : "one person"}${copied ? `   ${done("copied")}` : ""}\n\n  ${line}\n\n  It works one time, for 24 hours, and shares no session.\n  New to peerlink? The link shows the first steps.`,
     link: inv.link,

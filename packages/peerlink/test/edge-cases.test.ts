@@ -237,6 +237,28 @@ describe("names", () => {
     expect(Object.fromEntries((await loadState()).reachable!.map((r) => [r.endpoint, r.name]))).toEqual({ e1: "web", e2: "Web-2", e3: "web" });
   });
 
+  it.skipIf(process.platform === "win32")("invite: the copied text works for a person who has nothing yet: setup first, the line for a coding session, the terminal line with the long name", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pl-copy-"));
+    const saved = { PATH: process.env.PATH, NO: process.env.PEERLINK_NO_CLIPBOARD, SSH: process.env.SSH_CONNECTION, TTY: process.env.SSH_TTY };
+    delete process.env.SSH_CONNECTION;
+    delete process.env.SSH_TTY;
+    try {
+      for (const name of ["pbcopy", "wl-copy", "xclip", "xsel"]) await fs.writeFile(path.join(dir, name), `#!/bin/sh\ncat > "${dir}/copied.txt"\n`, { mode: 0o755 });
+      process.env.PATH = `${dir}${path.delimiter}${saved.PATH}`;
+      delete process.env.PEERLINK_NO_CLIPBOARD;
+      const r = (await runCommand(appFor((await project("one")).id), "invite", true)) as { line: string; link: string };
+      expect(await fs.readFile(path.join(dir, "copied.txt"), "utf8")).toBe(`Join me on peerlink:\n1. New to peerlink? In a terminal: npx -y peerlink-cli setup\n2. Paste this line in your coding session:\n${r.line}\n(In a terminal: peerlink accept ${r.link})`);
+      expect(r.line).toBe(`peer accept ${r.link}`);
+    } finally {
+      process.env.PATH = saved.PATH;
+      if (saved.NO === undefined) delete process.env.PEERLINK_NO_CLIPBOARD;
+      else process.env.PEERLINK_NO_CLIPBOARD = saved.NO;
+      if (saved.SSH !== undefined) process.env.SSH_CONNECTION = saved.SSH;
+      if (saved.TTY !== undefined) process.env.SSH_TTY = saved.TTY;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("invite: no name is needed; a coding word makes no invite", async () => {
     const a = appFor((await project("one")).id);
     expect(await say(a, "add logging")).toContain("looks like a coding task");
