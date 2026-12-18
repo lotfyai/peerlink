@@ -248,7 +248,10 @@ export type InstallResult = { ok: true; fresh: boolean } | { ok: false; why: str
 
 async function startFake(h: ServiceHost, prog: { node: string; script: string }): Promise<void> {
   if (serviceInfo()) return;
-  const child = spawn(prog.node, [prog.script], { detached: true, stdio: "ignore", env: { ...h.env, PEERLINK_SERVICE_FAKE_STARTED: "1" } });
+  // (The stand-in keeps the service's own output in its test folder: no message text is in it, service-core.ts logs names.)
+  const out = await fs.open(path.join(h.fake!.dir, "service.log"), "a");
+  const child = spawn(prog.node, [prog.script], { detached: true, stdio: ["ignore", out.fd, out.fd], env: { ...h.env, PEERLINK_SERVICE_FAKE_STARTED: "1", PEERLINK_SERVICE_LOG: "1" } });
+  await out.close();
   child.on("error", () => {});
   child.unref();
   await fs.appendFile(path.join(h.fake!.dir, "calls.log"), `${JSON.stringify(["(the stand-in started the service)", String(child.pid)])}\n`);

@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { randomInstanceId } from "@peerlink/protocol";
+import { sodiumReady } from "@peerlink/protocol/sodium";
 import { fullHomePath, homeFile } from "./fsutil.ts";
 import { Identity, loadIdentity, type IdentityFile } from "./identity.ts";
 import type { KeyStore, Secrets } from "./keystore.ts";
@@ -28,6 +29,8 @@ function version(): string {
  * goes with it. (The system keychain needs no such step.)
  */
 async function keys(): Promise<Identity | null> {
+  // (This thread signs and opens messages: libsodium must be ready here too, whichever way the keys come.)
+  await sodiumReady();
   let kind: unknown = null;
   try {
     kind = (JSON.parse(readFileSync(homeFile("identity.json"), "utf8")) as { keystore?: unknown }).keystore;
