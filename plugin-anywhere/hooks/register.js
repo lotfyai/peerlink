@@ -388,6 +388,9 @@ export const register = (on) => {
   });
 
   on("command.run", { command: /^peerlink(?:-|$)/ }, async ($, e, next) => {
+    // Only the person's own Enter in this window runs a peerlink line here: a scheduled task, a channel, another session,
+    // the SDK or another plugin can send "/peerlink ..." too, and none of them is the person (S3 of the fifth review).
+    if (e.origin?.kind !== "composer") return { text: "✗ Not done\n\n  peerlink runs this only as a line that the person types in this window." };
     const own = direct.get(e.command)?.words ?? e.command.slice("peerlink-".length);
     const words = `${own.trim()} ${e.args.trim()}`.trim();
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.

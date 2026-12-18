@@ -144,7 +144,7 @@ describe("the list over the input box", () => {
     await typed("peerlink ");
     await key("escape");
     expect(box.text).toBe("peerlink ");
-    await hooks["command.run"]!($, { command: "peerlink", args: "" }, async () => null);
+    await hooks["command.run"]!($, { command: "peerlink", args: "", origin: { kind: "composer" } }, async () => null);
     await vi.waitFor(async () => expect((await list()).join("\n")).toContain("Write a message to"));
     expect(box.text).toBe("peerlink ");
     await key("escape");
@@ -241,13 +241,20 @@ describe("peerlink ... and Enter", () => {
     await hooks["ui.key return"]!($, { component: "Prompt", key: "return" }, same);
     return box.text;
   };
-  const run = (args: string) => hooks["command.run"]!($, { command: "peerlink", args }, same);
+  const run = (args: string) => hooks["command.run"]!($, { command: "peerlink", args, origin: { kind: "composer" } }, same);
 
   it("/pe: each command and each shared session is a slash command; with something missing, the line goes into the box", async () => {
     registered = [];
     await hooks["session.start"]!($, {}, same);
     expect(registered).toEqual(expect.arrayContaining(["peerlink", "peerlink-message", "peerlink-sessions", "peerlink-status", "peerlink-to-sara-payments", "peerlink-to-sara-web", "peerlink-to-omar-api"]));
-    const slash = (command: string, args = "") => hooks["command.run"]!($, { command, args }, same);
+    const slash = (command: string, args = "") => hooks["command.run"]!($, { command, args, origin: { kind: "composer" } }, same);
+    // (S3 of the fifth review: a "/peerlink ..." that no person typed here runs nothing.)
+    for (const kind of ["scheduled-trigger", "channel", "peer", "sdk", "plugin", "unclassified"]) {
+      const before = ran.length;
+      const r = await hooks["command.run"]!($, { command: "peerlink-share", args: "eve always allow", origin: { kind } }, same);
+      expect(String((r as { text?: string }).text), kind).toMatch(/^✗ Not done/);
+      expect(ran.length, kind).toBe(before);
+    }
     await slash("peerlink-to-sara-web");
     await vi.waitFor(() => expect(box.text).toBe("peerlink message sara/web: "));
     await slash("peerlink-share");
