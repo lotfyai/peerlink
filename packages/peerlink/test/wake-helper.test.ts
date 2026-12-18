@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { endpointById, openConversation, updateEndpoint, type Endpoint } from "../src/endpoints.ts";
 import { SERVICE_LABEL, serviceHost, type ServiceHost } from "../src/service-install.ts";
-import { CMD, INSTALLED_LINE, sessionById, adopt, begin, noteGrants, busyLine, forgetPerson, forgetWake, handOver, needsYesWords, newWakeAddress, ownGrants, serviceReport, serviceStart, serviceStop, statusRows, stopWork, syncService, waitForRunHere, wakeAddress, wakeDropWords } from "../src/wake-helper.ts";
+import { CMD, INSTALLED_LINE, sessionById, adopt, begin, learnRun, noteGrants, busyLine, forgetPerson, forgetWake, handOver, needsYesWords, newWakeAddress, ownGrants, serviceReport, serviceStart, serviceStop, statusRows, stopWork, syncService, waitForRunHere, wakeAddress, wakeDropWords } from "../src/wake-helper.ts";
 import { addRunLine, clearMark, isHeld, loadWake, markEnded, soonHeld, updateWake, writeMark } from "../src/wake-store.ts";
 
 let dir: string;
@@ -284,6 +284,28 @@ describe("wake: two writers, and the words", () => {
     process.env.PEERLINK_WAKE_RUN = "r1";
     // (It takes the record's grants as its own at once: a message that reaches it directly is never "ask first".)
     expect(await begin(e.id, "c1")).toEqual({ run: "r1", busy: null, adopted: ["pl-sara"] });
+  });
+
+  it("Codex gives peerlink's server no PEERLINK_WAKE_RUN in a plain `codex exec` run: the helper learns its run from the run's mark when the run's agent process is one of its parents; another window learns nothing", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    await handOver(e.id);
+    delete process.env.PEERLINK_WAKE_RUN;
+    delete process.env.PEERLINK_WAKE_CONV;
+    const mark = { run: "r1", service: process.pid, endpoint: e.id, conv: "c1", for: "Sara", since: Date.now() };
+    // Another window of the conversation: the run's agent is not one of its parents.
+    await writeMark({ ...mark, agent_pid: 999_999 });
+    expect(await learnRun("c1", async () => [process.ppid, 1])).toBeNull();
+    expect(process.env.PEERLINK_WAKE_RUN).toBeUndefined();
+    expect(await begin(e.id, "c1")).toMatchObject({ run: null, busy: { for: "Sara" } });
+    // No run in another conversation.
+    expect(await learnRun("c2", async () => [999_999])).toBeNull();
+    // The run's own helper: Codex started its server below the run's agent.
+    await writeMark({ ...mark, agent_pid: process.ppid });
+    expect(await learnRun("c1", async () => [12345, process.ppid, 1])).toBe("r1");
+    expect([process.env.PEERLINK_WAKE_RUN, process.env.PEERLINK_WAKE_CONV]).toEqual(["r1", "c1"]);
+    // From here on it is the run's helper, as with the variable: it takes the grants at once.
+    expect(await begin(e.id, "c1")).toEqual({ run: "r1", busy: null, adopted: ["pl-sara"] });
+    delete process.env.PEERLINK_WAKE_CONV;
   });
 
   it("the run ends first: a window of that agent in that folder waits until the run ended; another folder or agent does not wait", async () => {
