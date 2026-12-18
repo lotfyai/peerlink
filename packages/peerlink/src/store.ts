@@ -360,9 +360,10 @@ export async function loadState(): Promise<StateFile> {
 const WEEK = 7 * 24 * 3600 * 1000;
 /**
  * Dedupe window for envelope ids: an envelope lives at most 7 days (checkBinding refuses an older one), so the ids of the
- * opened ones are kept for 8 days, with no count limit: a server can never push an id out of the list and replay it (INV-S6).
+ * opened ones are kept for 30 days (nothing-stored; more than the 8 days that INV-S6 needs), with no count limit: a server can
+ * never push an id out of the list and replay it.
  */
-const SEEN_MS = 8 * 24 * 3600 * 1000;
+const SEEN_MS = 30 * 24 * 3600 * 1000;
 
 export async function updateState(fn: (s: StateFile) => void): Promise<StateFile> {
   return updateJson<StateFile>("state", emptyState, (s) => {

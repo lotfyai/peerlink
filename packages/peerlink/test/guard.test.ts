@@ -34,7 +34,8 @@ describe("the task mark of an older peerlink", () => {
   it("gives a turn nothing: no command of its own, no agent of peerlink, no tool to follow a task", () => {
     const d = (tool: string, input: Record<string, unknown>) => decide(tool, input, "Ali", cwd, { task: true, exposed: false } as never)?.permissionDecision;
     expect(d("mcp__plugin_peerlink_peerlink__reply", { msg_id: "m1", text: "done" })).toBeUndefined();
-    expect(d("Bash", { command: "git status" })).toBeUndefined();
+    // (A plain read passes; git with no question only in a real repository (MF1 of the fifth review): this folder is none.)
+    expect(d("Bash", { command: "ls" })).toBeUndefined();
     for (const cmd of ["npm test", "git push", "npm publish"]) expect(d("Bash", { command: cmd }), cmd).toBe("deny");
     for (const a of ["peerlink:peer-task", "peerlink:task-watch", "general-purpose"]) expect(d("Agent", { subagent_type: a, prompt: "#QEYBW3DY" }), a).toBe("deny");
     expect(d("mcp__plugin_peerlink_peerlink__wait_task", { id: "#AB12CD34" })).toBe("deny");
