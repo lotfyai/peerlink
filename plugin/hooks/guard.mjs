@@ -402,10 +402,12 @@ const CI_FILES = [".gitlab-ci.yml", "azure-pipelines.yml", "azure-pipelines.yaml
 const CI_DIRS = [".circleci", ".buildkite", ".woodpecker"];
 const LATER_DIRS = [".git", ".vscode", ".idea", ".devcontainer", ".cursor", ".windsurf", ".clinerules", ".aider"];
 /** Folders of coding agents (settings, hooks, MCP servers, skills): always blocked. */
-const AGENT_DIRS = [".claude", ".codex", ".gemini", ".opencode", ".agents"];
+// (.agent: Antigravity's rules and workflows, .agent/rules and .agent/workflows: S1 of the sixth review.)
+const AGENT_DIRS = [".claude", ".codex", ".gemini", ".opencode", ".agents", ".agent"];
 const AGENT_FILES = [".mcp.json", "opencode.json", "opencode.jsonc"];
 const LATER_FILES = [
-  "claude.md", "claude.local.md", "agents.md", "gemini.md", ".envrc", ".inputrc", ".gitconfig",
+  // (agents.override.md: Codex reads it before AGENTS.md, in every folder: S1 of the sixth review.)
+  "claude.md", "claude.local.md", "agents.md", "agents.override.md", "gemini.md", ".envrc", ".inputrc", ".gitconfig",
   ".gitattributes", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".tool-versions", ".nvmrc",
   // Other agents' instructions and tool managers that act by themselves (S2 of the fifth review).
   ".cursorrules", ".windsurfrules", ".clinerules", ".aider.conf.yml", "copilot-instructions.md", "mise.toml", ".mise.toml",

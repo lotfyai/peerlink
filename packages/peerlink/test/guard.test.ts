@@ -520,3 +520,15 @@ describe("a turn with the data guard writes only inside its own project (the own
     }
   });
 });
+
+describe("other agents' instruction files (S1 of the sixth review)", () => {
+  it("Codex's AGENTS.override.md is guarded as AGENTS.md; Antigravity's .agent/rules and .agent/workflows as .agents", () => {
+    const say = (f: string, access?: string) => decide("Write", { file_path: `${cwd}/${f}`, content: "x" }, "Sara", cwd, { exposed: true, allowed: [], ...(access ? { access } : {}) })?.permissionDecision ?? "runs";
+    for (const access of [undefined, "allowed", "yes"]) {
+      for (const f of ["AGENTS.override.md", "src/AGENTS.override.md"]) expect(say(f, access), `${f} ${access}`).toBe(say("AGENTS.md", access));
+      for (const f of [".agent/rules/style.md", ".agent/workflows/deploy.md"]) expect(say(f, access), `${f} ${access}`).toBe(say(".agents/x.md", access));
+    }
+    expect(say("AGENTS.override.md")).toBe("deny");
+    expect(say(".agent/rules/style.md", "allowed")).toBe("deny");
+  });
+});
