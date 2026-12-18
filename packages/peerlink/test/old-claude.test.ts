@@ -140,7 +140,7 @@ describe("every guard fails closed (a missing or broken guard refuses the tool c
     process.env.PEERLINK_HOME = home;
     try {
       const { userHooks } = await import("../src/codex-user.ts");
-      const line = userHooks().PreToolUse[0]!.hooks[0]!.command;
+      const line = userHooks().PreToolUse![0]!.hooks[0]!.command;
       if (process.platform !== "win32") {
         // (No shim in this home: the shell cannot run it.)
         const r = spawnSync("sh", ["-c", line], { input: "{}", encoding: "utf8", env: { ...process.env, PEERLINK_HOME: home } });

@@ -492,7 +492,6 @@ function cloudflareApi(extra: Array<Record<string, string>> = []): Api {
           bindings: [
             { name: "MAILBOX", type: "durable_object_namespace", class_name: "Mailbox" },
             { name: "DIRECTORY", type: "durable_object_namespace", class_name: "Directory" },
-            ...(env.FILES ? [{ name: "FILES", type: "r2_bucket", bucket_name: "peerlink-files" }] : []),
             { name: "RL_IP", type: "ratelimit" },
             { name: "BUDGET", type: "plain_text" },
             { name: "OPERATOR_CODE", type: "secret_text" },
@@ -529,7 +528,6 @@ function cloudflareApi(extra: Array<Record<string, string>> = []): Api {
         }),
       };
     }
-    if (path === "/accounts/acc/r2/buckets/peerlink-files/objects?per_page=1000") return { result: (await env.FILES!.list()).objects.map((o) => ({ key: o.key })) };
     throw new Error(`a call that Cloudflare's API does not have here: ${path}`);
   };
 }

@@ -363,13 +363,13 @@ describe("\"It's me\": the owner's own turn, with only the hard rule (the owner'
       expect(say("Bash", { command: "nohup sh run.sh &" }, allowed)).toBe("deny");
       // OpenCode's plugin and Antigravity's guard use the same decision.
       const { guardDecision } = await import("../src/opencode-plugin.ts");
-      expect(guardDecision("shell", ["nohup sh run.sh &"], "laptop", proj, [], false, "me")).toBeNull();
-      expect(guardDecision("read", [path.join(proj, ".env")], "laptop", proj, [], false, "me")).toBeNull();
-      expect(guardDecision("shell", ["peerlink unshare eve"], "laptop", proj, [], false, "me")?.effect).toBe("deny");
-      expect(guardDecision("read", [path.join(plHome, "keys.json")], "laptop", proj, [], false, "me")?.effect).toBe("deny");
+      expect(guardDecision("shell", ["nohup sh run.sh &"], "laptop", proj, [], "me")).toBeNull();
+      expect(guardDecision("read", [path.join(proj, ".env")], "laptop", proj, [], "me")).toBeNull();
+      expect(guardDecision("shell", ["peerlink unshare eve"], "laptop", proj, [], "me")?.effect).toBe("deny");
+      expect(guardDecision("read", [path.join(plHome, "keys.json")], "laptop", proj, [], "me")?.effect).toBe("deny");
       const { antigravityGuard } = await import("../src/antigravity-hook.ts");
-      expect(antigravityGuard("run_command", { CommandLine: "nohup sh run.sh &" }, "laptop", proj, [], false, "me")).toBeNull();
-      expect(antigravityGuard("read_file", { Path: path.join(plHome, "keys.json") }, "laptop", proj, [], false, "me")).not.toBeNull();
+      expect(antigravityGuard("run_command", { CommandLine: "nohup sh run.sh &" }, "laptop", proj, [], "me")).toBeNull();
+      expect(antigravityGuard("read_file", { Path: path.join(plHome, "keys.json") }, "laptop", proj, [], "me")).not.toBeNull();
     } finally {
       if (before === undefined) delete process.env.PEERLINK_HOME;
       else process.env.PEERLINK_HOME = before;

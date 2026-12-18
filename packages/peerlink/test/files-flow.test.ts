@@ -222,8 +222,9 @@ describe("files between contacts", () => {
     await fs.writeFile(f, "version one\n");
     expect(await typed(aliApp, "peerlink send sara/payments the file same.md")).toContain("same.md sent to Sara");
     const again = await typed(aliApp, "peerlink send sara/payments the file same.md");
-    expect(again).toContain("This exact file was sent a moment ago");
-    expect(again).toContain("Nothing was sent again.");
+    // (The rows code's one answer for a send typed again: nothing new went out. A changed file goes as new: below.)
+    expect(again).toMatch(/^✗ Not sent again/);
+    expect(again).toContain("Nothing new was sent.");
     await fs.writeFile(f, "version two\n");
     expect(await typed(aliApp, "peerlink send sara/payments the file same.md")).toContain("same.md sent to Sara");
     await until(async () => peerText(payments), (t) => (t.match(/Ali sent same\.md/g) ?? []).length === 2);

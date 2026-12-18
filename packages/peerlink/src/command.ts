@@ -343,7 +343,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   const exact = (text: string): string => {
     const i = input.indexOf(":", input.toLowerCase().indexOf(words[0]!.toLowerCase()) + words[0]!.length);
     if (i < 0) return text.trim();
-    const t = input.slice(i + 1).replace(/^[ \t]*(?:\r?\n)?/, "").replace(/\r?\n$/, "");
+    // (Every line break right after the colon goes too: a pasted text comes after an empty line of its own.)
+    const t = input.slice(i + 1).replace(/^[ \t]*(?:\r?\n)*/, "").replace(/\r?\n$/, "");
     // (Only when it is the same text: a line that was changed on its way here keeps the trimmed form.)
     return t.trim() === text.trim() ? t : text.trim();
   };

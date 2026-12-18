@@ -255,7 +255,7 @@ export class HookBridge {
   }
 
   /** Tell the attached plugin (OpenCode) that the helper guarded the current turn (read_held, read <file>). */
-  tellTaint(from: string, hook: string | null, access: "wait" | "allowed" | "yes" | null = null): void {
+  tellTaint(from: string, hook: string | null, access: "wait" | "allowed" | "yes" | "me" | null = null): void {
     const c = this.attached;
     if (c && !c.destroyed) c.write(`${JSON.stringify({ type: "taint", from, hook, ...(access ? { access } : {}) })}\n`);
   }
