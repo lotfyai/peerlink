@@ -226,6 +226,12 @@ export async function syncAgyCommands(all = false): Promise<void> {
       const f = folderOf(name);
       if (f && (all || now.skills[name]?.about !== s.about)) await put(path.join(root, f), f, s.about);
     }
+    // Setup: an older version's words that no record names ("/peerlink:task"): peerlink's own folders only.
+    if (all) {
+      const keep = new Set(Object.keys(want).map(folderOf));
+      for (const f of await fs.readdir(root).catch(() => [] as string[]))
+        if (!keep.has(f) && !(await foreign(path.join(root, f), "SKILL.md", ownSkill))) await fs.rm(path.join(root, f), { recursive: true, force: true });
+    }
   });
 }
 

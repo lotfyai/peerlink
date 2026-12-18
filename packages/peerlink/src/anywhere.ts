@@ -17,12 +17,13 @@ import { anyShell, hookShimPath, shimCommand } from "./install.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { GONE } from "../../../plugin/hooks/root.mjs";
 import { INVITE_BASE } from "./app.ts";
 import { goneAnswer } from "./gone.ts";
 import { unwrapPastes } from "./paste.ts";
-import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic, oneSpelling, renameOver } from "./fsutil.ts";
+import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic, oneSpelling, renameOver, readJson } from "./fsutil.ts";
 import { toolsFile, wakeCodex, writeToolsFile } from "./codex-sleeper.ts";
 import { hooksTrusted, userHooks, withServer, withoutServer } from "./codex-user.ts";
 import { installCodexSkills, removeCodexSkills, syncCodexSkills } from "./codex-skills.ts";
@@ -1025,6 +1026,9 @@ async function installClaude(src: string, version: string, app: string, fullVers
       else await run(claude, ["plugin", "install", FULL_PLUGIN, "--scope", "user"], { timeout: 180000 }).catch(unlessAlready);
       await run(claude, ["plugin", "disable", FULL_PLUGIN, "--scope", "user"], { timeout: 60000 }).catch(() => {});
     }
+    // A copy of an older version in one project gets this version too (in that project's folder, as Claude Code asks).
+    for (const p of await projectInstalls())
+      if (p.version !== (p.id === FULL_PLUGIN ? fullVersion : version)) await run(claude, ["plugin", "update", p.id, "--scope", p.scope], { timeout: 120000, cwd: p.projectPath }).catch(() => {});
     return null;
   } catch (e) {
     return `Claude Code did not accept the peerlink-anywhere plugin (${firstLine(e)}). Run: claude plugin marketplace add ${dq(dir)} && claude plugin install ${ANYWHERE_PLUGIN} --scope user`;
@@ -1072,6 +1076,30 @@ async function switchFull(dir: string, from: string | null, fullVersion: string)
     if (f === path.join(".claude-plugin", "plugin.json")) data = json({ ...(JSON.parse(data.toString("utf8")) as Record<string, unknown>), version: fullVersion });
     await swapFile(path.join(to, f), data, st.mode & 0o777);
   }
+  // A skill, an agent or a command of an older version that this one has not (0.3.0-rc.3 to rc.5: the skill "/peerlink";
+  // rc.3 to rc.17: the agents peer-task and task-watch): it would stay in Claude Code's lists. No hook file is among them.
+  for (const kind of ["skills", "agents", "commands"]) {
+    const now = new Set(await fs.readdir(path.join(from, kind)).catch(() => [] as string[]));
+    for (const e of await fs.readdir(path.join(to, kind)).catch(() => [] as string[])) if (!now.has(e)) await fs.rm(path.join(to, kind, e), { recursive: true, force: true });
+  }
+}
+
+/**
+ * peerlink's plugins that Claude Code has in one project only (scope "local" or "project"): an older version put the full
+ * plugin there (0.3.0-rc.3: "local" in the folder where it turned itself on). Claude Code keeps such a copy at its old
+ * version, with the old commands, in that project. Read from Claude Code's own list; never changed here.
+ */
+async function projectInstalls(): Promise<Array<{ id: string; scope: string; projectPath: string; version: string }>> {
+  const file = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "plugins", "installed_plugins.json");
+  const all = await readJson<{ plugins?: Record<string, unknown> }>(file).catch(() => null);
+  const out: Array<{ id: string; scope: string; projectPath: string; version: string }> = [];
+  for (const id of [ANYWHERE_PLUGIN, FULL_PLUGIN]) {
+    const list = all?.plugins?.[id];
+    for (const e of Array.isArray(list) ? (list as Array<Record<string, unknown>>) : [])
+      if ((e.scope === "local" || e.scope === "project") && typeof e.projectPath === "string" && existsSync(e.projectPath))
+        out.push({ id, scope: e.scope, projectPath: e.projectPath, version: typeof e.version === "string" ? e.version : "" });
+  }
+  return out;
 }
 
 /**
@@ -1130,7 +1158,9 @@ async function removeClaude(known: boolean): Promise<void> {
   const claude = claudeBin();
   const has =
     known || (await output(claude, ["plugin", "list"])).includes(ANYWHERE_PLUGIN) || (await output(claude, ["plugin", "marketplace", "list"])).includes(ANYWHERE_MARKETPLACE);
-  if (!has) return;
+  const inProjects = await projectInstalls();
+  if (!has && !inProjects.length) return;
+  for (const p of inProjects) await run(claude, ["plugin", "uninstall", p.id, "--scope", p.scope], { timeout: 60000, cwd: p.projectPath }).catch(() => {});
   await run(claude, ["plugin", "uninstall", FULL_PLUGIN, "--scope", "user"], { timeout: 60000 }).catch(() => {});
   await run(claude, ["plugin", "uninstall", ANYWHERE_PLUGIN, "--scope", "user"], { timeout: 60000 }).catch(() => {});
   await run(claude, ["plugin", "marketplace", "remove", ANYWHERE_MARKETPLACE], { timeout: 60000 }).catch(() => {});
@@ -1265,9 +1295,11 @@ export async function removeAnywhere(only?: string[]): Promise<string[]> {
   if (codexLine) lines.push(codexLine);
   // A Codex session that is open now keeps its sleeping loop, which needs nothing more.
   if (codex && !codexLine) await fs.rm(toolsFile(), { force: true }).catch(() => {});
+  // (No record of Codex: peerlink's marked skills there go all the same.)
+  if (codex && !rec?.codex) await removeCodexSkills(path.join(codexHome(), "skills")).catch(() => {});
   if (codex && rec?.codex) {
     await fs.rm(path.dirname(codexSkill()), { recursive: true, force: true }).catch(() => {});
-    await removeCodexSkills().catch(() => {});
+    await removeCodexSkills(path.join(codexHome(), "skills")).catch(() => {});
     // Codex's skills folder goes only when it is empty.
     await fs.rmdir(path.dirname(path.dirname(codexSkill()))).catch(() => {});
   }
