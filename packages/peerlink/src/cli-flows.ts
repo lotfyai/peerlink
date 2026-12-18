@@ -237,7 +237,7 @@ export async function runSetup(typed: string[]): Promise<void> {
             ],
           },
         ],
-        notes: [reload ? "A session that is open already: type /reload-plugins in it first." : "A session that is open already: start it again first."],
+        notes: [reload ? "A session that is open already: type /reload-plugins in it first." : "A session that is open already: open the same conversation again."],
       }),
     );
   } else if (main.length) {

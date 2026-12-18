@@ -271,13 +271,9 @@ export async function openConversation(dir: string, agent: string | null, win: A
     const retire = (k: string, e: Endpoint): void => {
       delete f.byDir[k];
       for (const x of ["holder", "pending", "carry", "news", "named", "fid"] as const) delete e[x];
-      // A new conversation here ends the strong rows of the one that it parks: opened again later, that one asks first.
-      // (Another conversation that is opened again does not: only a new one.)
-      if (newConversation && e.rows) {
-        const codes = Object.keys(e.rows).filter((c) => e.shares.includes(c) || (c.startsWith("mcp:") && (e.chats ?? []).includes(c.slice(4))));
-        delete e.rows;
-        if (codes.length) e.news = { ended: codes };
-      }
+      // The owner's rule (2026-12-18): a session with a conversation (a "topic session") keeps its shares and their rows
+      // as they are while it is parked; opened again (resumed), it has them all. A new, empty conversation is another
+      // session, shared with nobody.
       if (!(e.convs?.length || past.doors.has(e.id) || past.hooks.has(e.id)) || !hasPast(e)) return void ended.push(e);
       e.window = true;
       e.parked = Date.now();
@@ -356,7 +352,9 @@ export async function openConversation(dir: string, agent: string | null, win: A
     const carry = base.carry;
     // (One more typed command, of an agent that does not say which conversation it is.)
     if (as.soft && conv === null && carry && Date.now() < carry.until && !open(base)) return take(base);
-    if (!own && !as.soft && !as.fresh && !twice && carry && Date.now() < carry.until && !open(base)) {
+    // (Only for an agent that names no conversation: a new conversation that it names is an empty session, shared with
+    // nobody, by the owner's rule. To keep a topic's access after an update: /reload-plugins, or open that conversation again.)
+    if (!own && !as.soft && !as.fresh && !twice && conv === null && carry && Date.now() < carry.until && !open(base)) {
       delete base.carry;
       for (const code of base.shares.filter((c) => !carry.codes.includes(c))) dropped.push({ id: base.id, code });
       base.shares = base.shares.filter((c) => carry.codes.includes(c));
