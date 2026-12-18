@@ -63,7 +63,7 @@ describe("documents", () => {
   });
 
   it("every command in the README is a command of peerlink", () => {
-    const known = new Set(`${helpText(null)} opencode`.match(/[a-z]+/g));
+    const known = new Set(`${helpText(null, "peerlink", true)} opencode`.match(/[a-z]+/g));
     // (In a session a line starts with "/peer"; in a terminal with the name of the program.)
     const used = [...read("README.md").matchAll(/`(?:\/peer|peerlink) ([a-z]+)/g)].map((m) => m[1]!);
     expect(used.length).toBeGreaterThan(20);
@@ -78,7 +78,7 @@ describe("documents", () => {
       for (const m of text.matchAll(/[`"' (]\/peerlink(?![\w./-])[^\n]{0,80}/g)) expect(text.slice(Math.max(0, m.index - 200), m.index + 120), `${f}: ${m[0]}`).toMatch(/another tool|of your own|leaves it alone|skills\/peerlink|\/peerlink:/);
     }
     expect(read("README.md")).toMatch(/`\/share` alone is not peerlink/);
-    expect(read("README.md")).toContain("`/peer share with sara`");
+    expect(read("README.md")).toContain("`/peer share sara`");
   });
 
   it("the README stays short: the details are in docs", () => {

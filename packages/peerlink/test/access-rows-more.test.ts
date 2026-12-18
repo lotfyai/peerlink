@@ -134,7 +134,7 @@ describe("more cases of the three rows", () => {
     await until(() => tool(eveApp, "status all").then((r) => String(r.data.say)), (s) => /too many unread messages waited there/.test(s), 15_000);
     expect(await types(shop, "inbox")).toMatch(/19 more messages wait/);
     expect(await types(shop, "unshare eve")).toMatch(/^✓ Eve cannot write to this session any more/);
-    expect(await types(shop, "inbox")).toBe("No message waits for your yes");
+    expect(await types(shop, "inbox")).toBe("Nothing waits for you");
     expect(await types(shop, "yes")).not.toContain("flood");
     await until(() => tool(eveApp, "status all").then((r) => String(r.data.say)), (s) => /Omar said no/.test(s));
   }, 60_000);

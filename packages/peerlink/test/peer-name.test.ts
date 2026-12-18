@@ -236,8 +236,8 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
   it("completion, two names: the Tab key gives the same rows after peer and after peerlink; fish and bash get a file for each name", async () => {
     const names = namesFrom({ contacts: null, state: null, endpoints: null });
     for (const typed of ["sh", "message ", "status", "", "send peer "]) expect(candidates(`peer ${typed}`, names), typed).toEqual(candidates(`peerlink ${typed}`, names));
-    expect(candidates("peer sh", names).map((r) => r.text)).toEqual(["share with "]);
-    expect(candidates("sudo ~/bin/peer sh", names).map((r) => r.text)).toEqual(["share with "]);
+    expect(candidates("peer sh", names).map((r) => r.text)).toEqual(["share "]);
+    expect(candidates("sudo ~/bin/peer sh", names).map((r) => r.text)).toEqual(["share "]);
     for (const shell of ["zsh", "bash", "fish"] as const) {
       const [one, two] = [completionScript(shell), completionScript(shell, true)];
       // With no short name on this computer, no script names the word peer: the Tab key of another program stays its own.
@@ -265,7 +265,7 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     expect((await start(path.join(env.PEERLINK_BIN_DIR, "peer"), ["__complete", "peer sh"], env)).out).toBe((await start(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["__complete", "peerlink sh"], env)).out);
     // bash itself: the function takes a line that starts with the short name.
     const bash = await start("/bin/bash", ["-c", `source "${f.bashPeer}"; COMP_LINE="peer sh"; COMP_POINT=7; COMP_WORDBREAKS=" "; _peerlink; printf '%s|' "\${COMPREPLY[@]}"; complete -p peer`], env);
-    expect(bash.out).toContain("share with |");
+    expect(bash.out).toContain("share |");
     expect(bash.out).toContain("complete -o nospace -F _peerlink peer");
     // uninstall removes every file that setup wrote, for both names.
     expect((await cli(["uninstall", "--yes", "--local"], env)).code).toBe(0);

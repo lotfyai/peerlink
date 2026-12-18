@@ -34,12 +34,12 @@ It makes your keys and asks for your username. You choose the username one time,
 /peer invite
 ```
 
-Send the line that you get to Sara. She pastes it in her session as it is: `peerlink accept <link>`. Now you are contacts. No session is open yet.
+Send the line that you get to Sara. She runs the setup line first if she has no peerlink yet, then pastes the line in her coding session as it is: `peer accept <link>` (in a terminal: `peerlink accept <link>`). Now you are contacts. No session is open yet.
 
 **3. Open this one session for her:**
 
 ```
-/peer share with sara
+/peer share sara
 ```
 
 **4. Talk:**
@@ -48,9 +48,9 @@ Send the line that you get to Sara. She pastes it in her session as it is: `peer
 /peer message sara: hello
 ```
 
-You do not need to remember names or commands: in Claude Code, OpenCode and Antigravity type `/peer`, in Codex type `$peer`, and choose from the list. Your own words work too: "tell Sara that the tests pass".
+You do not need to remember names or commands: in Claude Code, OpenCode and Antigravity type `/peer`, in Codex type `$peerlink`, and choose from the list. Your own words work too: "tell Sara that the tests pass".
 
-**The word in front.** In Claude Code, OpenCode and Antigravity every line starts with `/peer`. Codex takes no `/` command from a tool: there the lines start with `$peerlink` (`$peerlink share with sara`). The word `peerlink` with no sign (`peerlink share with sara`) works in every agent and in a terminal. In a terminal the program has a short name too: `peer doctor` is `peerlink doctor`. `/share` alone is not peerlink: in Claude Code it is Claude Code's own command.
+**The word in front.** In Claude Code, OpenCode and Antigravity every line starts with `/peer`. Codex takes no `/` command from a tool: there the lines start with `$peerlink` (`$peerlink share sara`). The word `peerlink` with no sign (`peerlink share sara`) works in every agent and in a terminal. In a terminal the program has a short name too, where setup could add it (no other program is named `peer` on the computer): `peer doctor` is `peerlink doctor`. `/share` alone is not peerlink: in Claude Code it is Claude Code's own command.
 
 ## What you can do
 
@@ -62,18 +62,18 @@ Type these lines in your coding session, or choose them from the list.
 | :-- | :-- |
 | `/peer invite` | You get a link for one person. It works one time, for 24 hours. |
 | `/peer accept <link>` | You accept a link. Now you are contacts, and no session is shared yet. |
-| `/peer uninvite` | Takes a link back that nobody used yet. |
+| `/peer invite off` | Takes a link back that nobody used yet. |
 | `/peer block sara` | Stops everything from Sara. `unblock sara` undoes it, `remove sara` deletes the contact. |
 
 ### Decide who can write to a session
 
 | Type | What happens |
 | :-- | :-- |
-| `/peer share with sara` | Sara can write to this session, and to no other one. You choose one of three rows: **Ask first**, **Always allow** or **It's me**. |
-| `/peer share with sara always allow` | The same in one line. Also `... ask first` and `... it's me`. |
-| `/peer inbox` | Shows a message that waits for your yes. `/peer yes` or `/peer no` answers it. |
+| `/peer share sara` | Sara can write to this session, and to no other one. You choose one of three rows: **Ask first**, **Always allow** or **It's me**. |
+| `/peer share sara always` | The same in one line. Also `... ask` and `... me` (or the long words `always allow`, `ask first`, `it's me`). |
+| `/peer inbox` | Shows what waits for you: a message that waits for your yes (`/peer yes` or `/peer no` answers it), or a person who asks for a session. |
 | `/peer unshare sara` | She cannot write to it any more, at once. |
-| `/peer ask sara for access` | Asks Sara to share one of her sessions. She answers with `allow` or `deny`. |
+| `/peer ask sara` | Asks Sara to share one of her sessions. She answers in her inbox. |
 | `/peer rename payments` | Gives this session a name that people understand. |
 
 ### Talk
@@ -84,7 +84,7 @@ Type these lines in your coding session, or choose them from the list.
 | `/peer message sara/payments: <text>` | The same, to one of the sessions that she shares with you. |
 | `/peer message <text>` | No name: the text goes to the person and session that this conversation wrote to last. A new conversation starts with nobody chosen. |
 | `/peer message codex: <text>` | From your Claude Code to your own Codex, or the other way. No invite is needed. |
-| `/peer reply sara: <text>` | Answers her last message. |
+| `/peer reply <text>` | Answers the newest message. `/peer reply sara: <text>` answers Sara's. |
 
 Your agent can send files too. Ask it in your own words: "send design.png to Sara".
 
@@ -100,7 +100,7 @@ Your agent can send files too. Ask it in your own words: "send design.png to Sar
 | Type | What happens |
 | :-- | :-- |
 | `/peer status` | This session: who can write to it, and what happened to your last messages. |
-| `/peer sessions` | All sessions that you can write to, and which of them are online. |
+| `/peer status all` | Everything: all sessions that you can write to, your contacts, older messages. |
 | `/peer doctor` | Finds a problem and gives one fix for it. |
 
 Limits, details and every other command: [the guide](docs/GUIDE.md).

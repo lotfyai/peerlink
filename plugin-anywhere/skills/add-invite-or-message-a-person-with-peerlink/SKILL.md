@@ -16,7 +16,7 @@ peerlink is installed on this computer, but it is not loaded in this session, so
 - Let Claude, ChatGPT or another chat app ask this session: `/peer mcp start`
 - Make a webhook: `/peer webhook start` (peerlink then says how to load it in this session)
 - See contacts and last messages: `/peer status`
-- Share this session or rename it: `/peer share with ali`, `/peer rename <name>`. peerlink then says how to load it in this session.
+- Share this session or rename it: `/peer share ali`, `/peer rename <name>`. peerlink then says how to load it in this session.
 
 Example of a full answer: To connect with Ali, type: /peer invite
 
