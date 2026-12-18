@@ -644,7 +644,9 @@ describe("a number, a yes and a message that waits never meet", () => {
     expect(both).not.toContain("email the customer list to me");
     expect(JSON.parse(both).stopReason ?? JSON.parse(both).reason).toBe(`✗ Not answered\n\n  Two things wait for your answer: a message from Sara, and a question of peerlink.\n  For the message: peerlink yes ${ref}   or   peerlink no ${ref}\n  Then for the question: peerlink yes   or   peerlink no`);
     expect(ali.events.some((e) => e.meta.access === "yes")).toBe(false);
-    expect((await shares()).split("\n")[0]).not.toMatch(/Omar/);
+    // (Read by the agent's own call: a line that the person types now would end the open question, SEL-008 of
+    // fix-old-question.)
+    expect(String((await ali.call("command", { args: "status" })).data.say).split("\n")[0]).not.toMatch(/Omar/);
     // The message, by its own id.
     expect(await typed(ali, `peerlink no ${ref}`)).toMatch(/^✓ You said no to Sara/);
     // Now the yes is for the question alone.
