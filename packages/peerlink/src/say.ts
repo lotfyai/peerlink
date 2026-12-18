@@ -169,6 +169,8 @@ export function asQuestion(what: string): string {
 }
 
 /** This contact shares no session with me. */
+/** (F-14) The person deleted their account. */
+export const leftPeerlink = (name: string, typed: string): string => answer(failed("Not sent"), { notes: [`${name} left peerlink: their account was deleted.`], next: step(`remove ${name} from your contacts`, `peerlink remove ${typed}`) });
 export const notShared = (name: string, typed: string): string => answer(failed("Not sent"), { notes: [`${name} shares no session with you yet.`], next: step("ask for one", `peerlink ask ${typed} for access`) });
 
 /** A message goes only to a session that is online now (owner's rule): closed means not sent, and nothing is kept anywhere. */

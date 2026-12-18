@@ -534,7 +534,9 @@ export class MailboxBase extends DurableObject<Env> {
     const known = same();
     if (known) return known;
     const hash = await keysHash({ sign_pk, box_pk });
-    if (!(await again(async () => codes(this.env, code).keysFit(code, hash)))) throw new RelayError(409, "conflict", "this code belonged to other keys on this server, and nobody else can get it. Make new keys");
+    const left = await again(async () => codes(this.env, code).leftAs(code, hash));
+    if (left === "deleted") throw new RelayError(410, "deleted", "this peerlink account was deleted (peerlink uninstall), and a deleted account never comes back, also not from a backup. To use peerlink again, make a new one: npx -y peerlink-cli setup");
+    if (left === "other") throw new RelayError(409, "conflict", "this code belonged to other keys on this server, and nobody else can get it. Make new keys");
     const r = await networks(this.env, nets).allowNewCode(nets, work, stepNow() >= STRANGERS);
     if (r === "limit") throw new RelayError(429, "rate_limited", `max ${this.limits.newCodesPerIpDay} new codes per network per day`);
     if (r === "work") throw new RelayError(401, "unauthorized", "unknown or expired challenge: many people of this network sign up now, so the work is larger");
@@ -2033,16 +2035,18 @@ export class MailboxBase extends DurableObject<Env> {
     // No words, and no notice that waits: an open helper hears it at once (tell), a closed one asks at its login.
     this.sql.exec(
       "INSERT OR REPLACE INTO invites_used (hash, code, payload, expires, theirs, sign_pk, box_pk, relay, username, their_name, at, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-      hash, accepter.code, row.payload, row.expires, payload, accepter.sign_pk, accepter.box_pk, relay, theirName ?? null, sealed, now,
+      // (username: "" = this person has no username; NULL = this server has no usernames.)
+      hash, accepter.code, row.payload, row.expires, payload, accepter.sign_pk, accepter.box_pk, relay, theirName === null ? "" : (theirName ?? null), sealed, now,
     );
     this.setContact(accepter.code, "allowed");
     await this.tell("invite_accepted", `${accepter.code} accepted your invite.`, MailboxBase.acceptedData(hash, { code: accepter.code, sign_pk: accepter.sign_pk, box_pk: accepter.box_pk, relay, theirs: payload, username: theirName, name: sealed }), null);
     return { code: me.code, sign_pk: me.sign_pk, box_pk: me.box_pk, payload: row.payload, ...(row.name ? { name: row.name } : {}), ...mine };
   }
 
-  private static acceptedData(hash: string, r: { code: string; sign_pk: string; box_pk: string; relay: string; theirs: string; username: string | null | undefined; name?: string | null }): Record<string, string> {
-    // (username: null says "this person has no username" on a relay with usernames; no field: a relay without them.)
-    return { code: r.code, sign_pk: r.sign_pk, box_pk: r.box_pk, relay: r.relay, payload: r.theirs, token_hash: hash, ...(r.username !== undefined ? { username: r.username } : {}), ...(r.name ? { name: r.name } : {}) } as Record<string, string>;
+  private static acceptedData(hash: string, r: { code: string; sign_pk: string; box_pk: string; relay: string; theirs: string; username: string | null | undefined; name?: string | null }): Record<string, string | null> {
+    // (username: null says "this person has no username", and the inviter's helper never takes a name that a client gave;
+    // no username at all: this server has no usernames.)
+    return { code: r.code, sign_pk: r.sign_pk, box_pk: r.box_pk, relay: r.relay, payload: r.theirs, token_hash: hash, ...(r.username === undefined ? {} : { username: r.username }), ...(r.name ? { name: r.name } : {}) };
   }
 
   /** The inviter's helper at its login: the links of mine that people used, which no helper of mine has taken yet. */
@@ -2051,7 +2055,7 @@ export class MailboxBase extends DurableObject<Env> {
     const rows = this.sql.exec<{ hash: string; code: string; theirs: string | null; sign_pk: string | null; box_pk: string | null; relay: string | null; username: string | null; their_name: string | null; at: number | null }>(
       "SELECT hash, code, theirs, sign_pk, box_pk, relay, username, their_name, at FROM invites_used WHERE seen = 0 AND theirs IS NOT NULL ORDER BY at LIMIT 50",
     ).toArray();
-    return { used: rows.map((r) => ({ ...MailboxBase.acceptedData(r.hash, { code: r.code, sign_pk: r.sign_pk!, box_pk: r.box_pk!, relay: r.relay!, theirs: r.theirs!, username: this.usernamesOn() ? r.username : undefined, name: r.their_name }), at: r.at ?? 0 })) };
+    return { used: rows.map((r) => ({ ...MailboxBase.acceptedData(r.hash, { code: r.code, sign_pk: r.sign_pk!, box_pk: r.box_pk!, relay: r.relay!, theirs: r.theirs!, username: r.username === "" ? null : (r.username ?? undefined), name: r.their_name }), at: r.at ?? 0 })) };
   }
 
   // ---------------------------------------------------------------- send and deliver

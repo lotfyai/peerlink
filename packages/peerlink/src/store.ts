@@ -6,6 +6,8 @@ import { homeFile, readJson, updateJson } from "./fsutil.ts";
 export interface Contact {
   name: string;
   code: string;
+  /** When the server said that this person deleted their account (peerlink uninstall): a deleted account never comes back. */
+  left?: number;
   /** Relay where this contact receives messages. */
   relay: string;
   sign_pk: string;

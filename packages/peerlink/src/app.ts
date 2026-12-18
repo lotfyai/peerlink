@@ -75,7 +75,7 @@ import { DEFAULT_LIMITS, usernameOf, type FileManifest } from "@peerlink/protoco
 const fileMaxBytes = () => Number(process.env.PEERLINK_MAX_FILE_BYTES) || DEFAULT_LIMITS.maxFileBytes;
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
 import { HookEvents } from "./hook-events.ts";
-import { ANSWER_WORDS, and, answer, asQuestion, done, failed, notShared, off, on, step, waits, type Row } from "./say.ts";
+import { ANSWER_WORDS, and, answer, asQuestion, done, failed, leftPeerlink, notShared, off, on, step, waits, type Row } from "./say.ts";
 import { projectDir, stableSessionName } from "./session-name.ts";
 import { windowOf } from "./window.ts";
 import { emailCommand } from "./email.ts";
@@ -3781,6 +3781,24 @@ export class PeerApp {
     return clean;
   }
 
+  private leftAsked = new Map<string, number>();
+  /**
+   * (F-14) Did this contact delete their account? Known from an earlier answer, or asked now: one request to the contact's
+   * server, at most every 10 minutes for one contact, and only when no session of theirs is shared with me.
+   */
+  private async contactLeft(c: Contact): Promise<boolean> {
+    if (c.left) return true;
+    const now = Date.now();
+    if (now - (this.leftAsked.get(c.code) ?? 0) < 600_000) return false;
+    this.leftAsked.set(c.code, now);
+    if (!(await this.relayFor(c.relay).hasLeft(c.code).catch(() => false))) return false;
+    await updateContacts((list) => {
+      const x = list.find((y) => isPerson(y, c.code));
+      if (x) x.left = now;
+    });
+    return true;
+  }
+
   /**
    * Which of the contact's shared sessions a message goes to. `want`: a session name or endpoint id the
    * user typed. Returns the endpoint and its name, or the result to give back (nothing was sent).
@@ -3791,6 +3809,7 @@ export class PeerApp {
     if (want) {
       const hit = list.find((r) => r.endpoint === want || r.name.toLowerCase() === want.toLowerCase());
       if (hit) return { endpoint: hit.endpoint, name: hit.name };
+      if (!list.length && (await this.contactLeft(c))) return { result: { status: "left", say: leftPeerlink(c.name, lower) } };
       return {
         result: {
           status: "not_shared",
@@ -3802,6 +3821,7 @@ export class PeerApp {
     }
     if (list.length === 1) return { endpoint: list[0]!.endpoint, name: list[0]!.name };
     if (!list.length) {
+      if (await this.contactLeft(c)) return { result: { status: "left", say: leftPeerlink(c.name, lower) } };
       return { result: { status: "not_shared", say: notShared(c.name, lower) } };
     }
     return {

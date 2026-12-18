@@ -213,14 +213,13 @@ describe("H4: a link in the wrong hands", () => {
   it("the owner cancels a link: nobody can use it; only the owner can do that", async () => {
     const [a, b] = [await person(), await person()];
     const ac = await connect(a, "main");
-    // (An invite carries a check value, never words: nothing-stored 84e04f1.)
-    const token = async () => ((await ac.req("create_invite", { payload: toHex(randomBytes(32)) })).data as { token: string }).token;
+    const token = async () => ((await ac.req("create_invite", { payload: "c9d0036bed6744bcdf692fc980d8717d7e5f5a4f4e8266b4a84982602fb1cd09" })).data as { token: string }).token;
     const [one, two] = [await token(), await token()];
     const bc = await connect(b, "main");
     expect((await bc.req("cancel_invite", { hash: toHex(sha256(utf8(two))) })).data).toEqual({ cancelled: false });
     expect((await ac.req("cancel_invite", { hash: toHex(sha256(utf8(one))) })).data).toEqual({ cancelled: true });
     expect((await ac.req("cancel_invite", { hash: toHex(sha256(utf8(one))) })).data).toEqual({ cancelled: false });
-    const accept = (t: string) => signedPost(b, "/invite/accept", { token: t, relay: ORIGIN, payload: "x" });
+    const accept = (t: string) => signedPost(b, "/invite/accept", { token: t, relay: ORIGIN, payload: "c9d0036bed6744bcdf692fc980d8717d7e5f5a4f4e8266b4a84982602fb1cd09" });
     expect((await accept(one)).status).toBe(410);
     expect((await accept(two)).status).toBe(200);
     ac.close();
@@ -400,9 +399,11 @@ describe("a code that its person gave up", () => {
     const a = await person();
     expect((await signedPost(a, "/op", { op: "username_claim", args: { name: `gone-${a.code.slice(3, 7).toLowerCase()}x` } })).status).toBe(200);
     expect((await signedPost(a, "/op", { op: "unregister" })).status).toBe(200);
-    // The same person comes back.
-    expect((await register(a)).status).toBe(200);
-    expect((await signedPost(a, "/op", { op: "unregister" })).status).toBe(200);
+    // The same person does not come back (F-13: a deleted account stays deleted, also from a backup); /keys says "left".
+    const back = await register(a, { ip: randomIp() });
+    expect([back.status, ((await back.json()) as { error: string }).error]).toEqual([410, "deleted"]);
+    const keys = await call(`/keys/${a.code}`);
+    expect([keys.status, ((await keys.json()) as { error: string }).error]).toEqual([410, "deleted"]);
     // Other keys that make the same code (a search over 40 bits): here the relay remembers other keys for it.
     await runInDurableObject(env.DIRECTORY.getByName(codeShard(a.code)), async (_i, state) => void state.storage.sql.exec("UPDATE left_codes SET keys = 'other' WHERE code = ?", a.code));
     const ip = randomIp();

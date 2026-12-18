@@ -383,7 +383,7 @@ describe("markers and keys", () => {
     expect(isOwnOpencodeCommand('---\ndescription: "peerlink: /peerlink <name> invites"\n---\nCall the peerlink command tool with args set to exactly: $ARGUMENTS\n')).toBe(true);
     expect(isOwnOpencodeCommand("---\ndescription: my own command\n---\nDo things\n")).toBe(false);
     expect(isOwnLauncher("#!/bin/sh\necho peerlink\n")).toBe(false);
-    for (const n of ["identity.json", "app", "run", "bin", "current.env", "contacts.lock", "state.json.123.0123456789abcdef.tmp"]) expect(isHomeEntry(n), n).toBe(true);
+    for (const n of ["identity.json", "app", "run", "bin", "current.env", "contacts.lock", "state.json.123.0123456789abcdef.tmp", "allowed.log", "allowed.log.1", "outbox", "codex-tools.json"]) expect(isHomeEntry(n), n).toBe(true);
     for (const n of ["notes.txt", "my-project", ".ssh", "id_rsa"]) expect(isHomeEntry(n), n).toBe(false);
   });
 

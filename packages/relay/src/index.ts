@@ -23,7 +23,7 @@ import { Mailbox } from "./presence.ts";
 import { Directory, powExtraBits } from "./directory.ts";
 import { countKey, countRequest, countWorker, levelFor, refuseSocket } from "./budget.ts";
 import { ALL, NEW_PEOPLE, STRANGERS, outsideStops, sentence, type Level } from "./month.ts";
-import { again, keys as addresses, nets as networks } from "./shards.ts";
+import { again, codes, keys as addresses, nets as networks } from "./shards.ts";
 import { RelayError, countHash, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readPass, readChallenge, sha256Hex, verifyEd25519, type Env } from "./util.ts";
 import { fileRequest, hookHeaders, limitAnswer, type HookAnswer } from "./hooks.ts";
 import { HookGate, sourceOf, type Source } from "./hook-gate.ts";
@@ -276,6 +276,8 @@ export default {
         const code = normalizeCode(decodeURIComponent(keysMatch[1]!));
         if (!code) throw new RelayError(400, "bad_request", "bad code");
         const k = await mailbox(env, code).getKeys();
+        // A person who deleted their account: their contacts learn "left peerlink", not "unknown".
+        if (!k && (await codes(env, code).leftAs(code)) === "deleted") throw new RelayError(410, "deleted", "this person left peerlink: their account was deleted");
         if (!k) throw new RelayError(404, "unknown_code", "this code is not registered here");
         return json({ ok: true, ...k });
       }

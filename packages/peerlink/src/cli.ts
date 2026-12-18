@@ -277,6 +277,12 @@ async function cmdRestore(args: string[]): Promise<void> {
   const code = await restore(file, pass, { force: args.includes("--force") });
   process.stdout.write(`Restored identity ${code}. Close your open sessions and start them again. Use one identity on one computer at a time: on the old computer, run: peerlink uninstall --yes --local\n`);
   const id = await loadIdentity();
+  // (F-13) The account of this backup was deleted: it never comes back.
+  if (id?.relay && (await new RelayHttp(id.relay, id).hasLeft(code).catch(() => false))) {
+    process.stdout.write("This backup is of an account that was deleted (peerlink uninstall). A deleted account never comes back, so this code cannot connect. To start again with a new code: peerlink uninstall --yes --local, then: npx -y peerlink-cli setup\n");
+    process.exitCode = 1;
+    return;
+  }
   const keys = id?.relay ? await new RelayHttp(id.relay, id).getKeys(code).catch(() => undefined) : undefined;
   if (id && keys && keys.sign_pk !== id.file.sign_pk)
     process.stdout.write("This backup is older than your last key change, so the peerlink server does not accept its keys. Restore a newer backup, or start again with a new code: peerlink uninstall --yes --local, then: npx -y peerlink-cli setup\n");

@@ -100,6 +100,7 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     unknown_code: 404,
     conflict: 409,
     gone: 410,
+    deleted: 410,
     too_large: 413,
     rate_limited: 429,
     // Files
