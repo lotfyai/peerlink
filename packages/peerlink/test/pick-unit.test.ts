@@ -56,4 +56,13 @@ describe("a list of the helper", () => {
     // (The list of this session is now the yes/no question: its rows are words, never a number. yesno.ts)
     expect((await picks())["ep-unit"]).toMatchObject({ words: true, then: ["no", "yes"], labels: ["No: Eve is not me. Nothing changes", "Yes: Eve is me (It's me)"] });
   });
+
+  it("one order for every list: the row that changes nothing comes first, also when its maker put it last (access.ts safeFirst)", async () => {
+    const { withNumbers } = await import("../src/pick.ts");
+    const r = await withNumbers(app, { choose: { options: [{ label: "Keep both", then: "save a as a-2" }, { label: "Replace a", then: "save a over a" }, { label: "Not now", then: "not now save a" }] } }, "a is here already");
+    expect(r.say).toMatch(/\n {4}1 {2}Not now\n {4}2 {2}Keep both\n {4}3 {2}Replace a\n/);
+    expect((await picks())["ep-unit"].then).toEqual(["not now save a", "save a as a-2", "save a over a"]);
+    const { ROW_TEXT } = await import("../src/access.ts");
+    for (const t of Object.values(ROW_TEXT)) expect(t.length).toBeLessThanOrEqual(76);
+  });
 });

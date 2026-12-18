@@ -73,10 +73,11 @@ export function listForm(list: PickList & { labels: string[] }, root = "peerlink
   // The row that changes nothing is the marked one, so Enter by habit changes nothing. A list that has one of its own
   // keeps it in its place ("Not now: share nothing.", the words "not now"). A question with yes or no has its own first
   // row that runs nothing ("Not yet: keep it waiting"); its text has no numbers, so that row stays first. (A first row
-  // that would send a prompt to the agent cannot do that here: it says so.) Any other list gets "Not now" as its last row.
+  // that would send a prompt to the agent cannot do that here: it says so.) Any other list gets "Not now" as its first row.
   const own = list.then.findIndex((t) => NOTHING.test(t));
   const safe = { const: NOT_NOW, title: first ? (first.prompt ? "No: this is not for peerlink. To give it to Codex, type it again." : clean(first.label).slice(0, 200)) : "Not now: change nothing" };
-  const oneOf = first || words ? [safe, ...rows] : own >= 0 ? rows : [...rows, safe];
+  // (The row that changes nothing is always the first one: the owner's order, access.ts safeFirst.)
+  const oneOf = first || words ? [safe, ...rows] : own >= 0 ? [rows[own]!, ...rows.filter((_, i) => i !== own)] : [safe, ...rows];
   return {
     mode: "form",
     message: clean(list.question).slice(0, 300) || "Choose one:",

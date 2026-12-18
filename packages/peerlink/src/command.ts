@@ -150,7 +150,7 @@ async function nameRows(e: NameChoice, input: string): Promise<Record<string, un
   const at = start + m.index;
   const options = (await personRows(e.people)).map((p) => ({ label: p.label, then: `${line.slice(0, at)}${p.c.code}${line.slice(at + m[0].length)}` }));
   const before = e.before.filter((x): x is string => Boolean(x));
-  return { status: "needs_choice", say: [...before, e.question].join("\n"), choose: { question: e.question, multi: false, options: [...options, { label: e.none, then: "not now" }] } };
+  return { status: "needs_choice", say: [...before, e.question].join("\n"), choose: { question: e.question, multi: false, options: [{ label: e.none, then: "not now" }, ...options] } };
 }
 
 /** One contact by the words the user typed, or a sentence that says why not. */
@@ -900,7 +900,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const people = [...found.exact, ...found.similar].flatMap((x) => known.filter((c) => !c.blocked && isPerson(c, x.contact_id)));
     if (people.length) {
       const question = rest ? `Who gets "${clip(rest)}"?` : `"${name}" could mean more than one contact. Which one?`;
-      return { say: question, choose: { question, multi: false, options: [...(await personRows(people)).map((p) => ({ label: p.label, then: `message ${p.c.code}:${rest ? ` ${rest}` : ""}` })), { label: "None of them", then: "not now" }] } };
+      return { say: question, choose: { question, multi: false, options: [{ label: "None of them", then: "not now" }, ...(await personRows(people)).map((p) => ({ label: p.label, then: `message ${p.c.code}:${rest ? ` ${rest}` : ""}` }))] } };
     }
     return {
       say: `"${name}" could mean more than one contact: ${candidates.join(", ")}. Nothing was sent. Type the full name, for example: message ${candidates[0]!.replace(/ \(.*$/, "").toLowerCase()}: ${rest || "<text>"}`,
@@ -1100,11 +1100,11 @@ function rowChoice(session: string, people: Contact[]): Record<string, unknown> 
       question,
       multi: false,
       options: [
-        // (Each row fits a terminal of 80 columns with its number; the safe row first, and a row that changes nothing last.)
+        // (The row that changes nothing first, then the weakest to the strongest: ROW_TEXT, safeFirst.)
+        { label: ROW_TEXT.notNow, then: "not now share" },
         { label: ROW_TEXT.ask, then: `share ${names} ask first` },
         { label: ROW_TEXT.always, then: `share ${names} always allow` },
         { label: ROW_TEXT.me, then: `share ${names} it's me` },
-        { label: "Not now: share nothing.", then: "not now share" },
       ],
     },
   };
@@ -1335,6 +1335,7 @@ async function requestRows(app: SessionApp, r: { from: string; name: string }, m
   const strong = !!c && c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm;
   // (The same words as every list of the three rows: ROW_TEXT.)
   const options = [
+    { label: ROW_TEXT.notNow, then: "not now inbox" },
     { label: ROW_TEXT.ask, then: `share ${who} ask first` },
     ...(strong
       ? [
@@ -1343,7 +1344,6 @@ async function requestRows(app: SessionApp, r: { from: string; name: string }, m
         ]
       : []),
     { label: "No: do not share", then: `deny ${who}` },
-    { label: "Not now", then: "not now inbox" },
   ];
   return { say: question, choose: { question, multi: false, options } };
 }
@@ -1365,7 +1365,7 @@ async function whoAsks(app: SessionApp, act: "allow" | "deny"): Promise<Record<s
   });
   if (act === "allow") {
     const question = "Who may use this session?";
-    return { say: question, choose: { question, multi: false, options: [...people.slice(0, 18).map((p) => ({ label: p.name, then: `allow ${p.who}` })), { label: "Not now", then: "not now inbox" }] } };
+    return { say: question, choose: { question, multi: false, options: [{ label: "Not now", then: "not now inbox" }, ...people.slice(0, 18).map((p) => ({ label: p.name, then: `allow ${p.who}` }))] } };
   }
   const question = "Say no to whom?";
   const rows = [...people.map((p) => ({ label: `${p.name}: do not share`, then: `deny ${p.who}` })), ...codes.map((code) => ({ label: `${code}: not a contact, delete what they sent`, then: `deny ${code}` }))];

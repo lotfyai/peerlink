@@ -65,15 +65,16 @@ describe("OpenCode: the person's own share list is OpenCode's own list", () => {
     await until(() => w.dialogs.length === 1);
     const d = w.dialogs[0]!.d;
     expect(d.title).toBe("How can sara use this session?");
-    expect(d.options.map((o) => o.title)).toEqual(["1  Ask first", "2  Always allow", "3  It's me", "Not now: change nothing"]);
-    expect(d.current).toBe(d.options[3]!.value);
+    // (The row that changes nothing comes first: the one order of every list.)
+    expect(d.options.map((o) => o.title)).toEqual(["Not now: change nothing", "1  Ask first", "2  Always allow", "3  It's me"]);
+    expect(d.current).toBe(d.options[0]!.value);
     w.dialogs[0]!.answer(undefined);
     await savePicks(SESSION, [...THREE, "not now"], false);
     await until(() => w.dialogs.length === 2);
     const d4 = w.dialogs[1]!.d;
     expect(d4.options).toHaveLength(4);
-    expect(d4.options[3]!.title).toBe("4  Not now: share nothing.");
-    expect(d4.current).toBe(d4.options[3]!.value);
+    expect(d4.options[0]!.title).toBe("4  Not now");
+    expect(d4.current).toBe(d4.options[0]!.value);
     // (Its own "not now" row runs nothing here: nothing to tell the agent.)
     w.dialogs[1]!.answer(d4.current);
     await sleep(500);

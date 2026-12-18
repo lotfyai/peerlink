@@ -3096,9 +3096,9 @@ export class PeerApp {
         question,
         multi: false,
         options: [
+          { label: "Not now", then: `not now save ${query}` },
           { label: `Keep both: save it as ${base}-${n}${ext}`, then: `save ${query} as ${base}-${n}${ext}` },
           { label: `Replace ${f.name}`, then: `save ${query} over ${f.name}` },
-          { label: "Not now", then: `not now save ${query}` },
         ],
       },
     };
@@ -5669,7 +5669,7 @@ export class PeerApp {
         const r = big && t.result.choose ? this.keptBig(t.result, text) : t.result;
         const choose = r.choose as { question: string; options: Array<{ label: string; then: string }> } | undefined;
         if (!choose) return r;
-        return { ...r, say: `${c.name} wrote from a terminal, where no answer can arrive.\n${String(r.say)}`, choose: { ...choose, multi: false, options: [...choose.options, { label: "Not now", then: "not now" }] } };
+        return { ...r, say: `${c.name} wrote from a terminal, where no answer can arrive.\n${String(r.say)}`, choose: { ...choose, multi: false, options: [{ label: "Not now", then: "not now" }, ...choose.options] } };
       }
       entry.from_session = t.endpoint;
     }

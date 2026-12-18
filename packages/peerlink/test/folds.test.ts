@@ -202,15 +202,16 @@ describe("files: a number for each file that waits; get is a row of it; save int
     // A name that is there already: three rows, and the first one keeps the project's file (SEL-023). (The same line
     // again within 30 seconds is a second Enter: other spellings.)
     const three = await typed(ali, "/peer save the file b.md");
-    expect(three).toBe("b.md is in this project already\n\n    1  Keep both: save it as b-2.md\n    2  Replace b.md\n    3  Not now\n\n  Type the number: peerlink 1");
-    expect(String(await typed(ali, "/peer 1"))).toContain(path.join(dirs.get(ali)!, "b-2.md"));
+    // (The one order of every list: the row that changes nothing first.)
+    expect(three).toBe("b.md is in this project already\n\n    1  Not now\n    2  Keep both: save it as b-2.md\n    3  Replace b.md\n\n  Type the number: peerlink 1");
+    expect(String(await typed(ali, "/peer 2"))).toContain(path.join(dirs.get(ali)!, "b-2.md"));
     await fs.writeFile(path.join(dirs.get(ali)!, "b.md"), "changed\n");
     // "Not now": nothing is saved, and the line to save it later.
     expect(await typed(ali, "/peer save B.md")).toMatch(/^b\.md is in this project already\n/);
-    expect(await typed(ali, "/peer 3")).toBe("Nothing was saved\n\n  The file waits in your received files.\n  To save it later: peerlink save B.md");
+    expect(await typed(ali, "/peer 1")).toBe("Nothing was saved\n\n  The file waits in your received files.\n  To save it later: peerlink save B.md");
     expect(await fs.readFile(path.join(dirs.get(ali)!, "b.md"), "utf8")).toBe("changed\n");
-    expect(await typed(ali, "/peer save b.md")).toBe("b.md is in this project already\n\n    1  Keep both: save it as b-3.md\n    2  Replace b.md\n    3  Not now\n\n  Type the number: peerlink 1");
-    expect(String(await typed(ali, "/peer 2"))).toMatch(/^✓ b\.md is saved, /);
+    expect(await typed(ali, "/peer save b.md")).toBe("b.md is in this project already\n\n    1  Not now\n    2  Keep both: save it as b-3.md\n    3  Replace b.md\n\n  Type the number: peerlink 1");
+    expect(String(await typed(ali, "/peer 3"))).toMatch(/^✓ b\.md is saved, /);
     expect(await fs.readFile(path.join(dirs.get(ali)!, "b.md"), "utf8")).toBe("# notes from sara\n");
     // "save" alone: the rows; "get" typed: it works, and names the new word.
     expect(await typed(ali, "/peer save")).toMatch(/^Save which file\?\n\n {4}1 {2}b\.md {3}from Sara\n/);

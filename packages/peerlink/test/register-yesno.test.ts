@@ -120,19 +120,16 @@ const held = () =>
 );
 
 describe("a yes/no question is a list of rows (SEL-012 to SEL-015)", () => {
-  it('SEL-012 "Is Eve you?": the hint names the list; no row is marked; a stray Enter does nothing; Down, Down, Enter sends "/peer yes"', async () => {
+  it('SEL-012 "Is Eve you?": the answer keeps what the yes does, with no hint; the safe row is marked; Enter at once is no; Down, Enter sends "/peer yes"', async () => {
     helper = (line) => (line === "peerlink share eve it's me" ? { say: EVE_SAY, list: eve() } : { say: '✓ Eve can write to "nogli" (It\'s me)', list: null });
     const said = await enter("share eve it's me");
-    expect(said.split("\n")).toEqual(["Is Eve you?", "", "  Eve is a person in your contacts (username Eve, code pl-ABCD-EFGH), not one of your own sessions.", HINT]);
-    expect(await shown()).toEqual(["Is Eve you?", "  No: Eve is not me. Nothing changes", "  Yes: Eve is me (It's me)", FOOT]);
-    // The stray Enter: it goes on to Claude Code with the empty box (nothing), and peerlink runs nothing.
+    expect(said.split("\n")).toEqual(["Is Eve you?", "", "  Eve is a person in your contacts (username Eve, code pl-ABCD-EFGH), not one of your own sessions."]);
+    expect(await shown()).toEqual(["Is Eve you?", "❯ No: Eve is not me. Nothing changes", "  Yes: Eve is me (It's me)", FOOT]);
+    // Enter at once: the default row, which changes nothing.
     expect(await key("return")).toBe(true);
-    expect(box.text).toBe("");
-    expect(ran).toEqual(["peerlink share eve it's me"]);
-    expect(await shown()).toEqual(["Is Eve you?", "  No: Eve is not me. Nothing changes", "  Yes: Eve is me (It's me)", FOOT]);
-    // The first Down marks the safe row; the next one marks Yes.
-    expect(await key("down")).toBe(false);
-    expect((await shown())[1]).toBe("❯ No: Eve is not me. Nothing changes");
+    expect(box.text).toBe("/peer no");
+    await writeState(eve());
+    await typed("");
     expect(await key("down")).toBe(false);
     expect((await shown())[2]).toBe("❯ Yes: Eve is me (It's me)");
     expect(await key("return")).toBe(true);
@@ -154,16 +151,15 @@ describe("a yes/no question is a list of rows (SEL-012 to SEL-015)", () => {
 
   it("SEL-014: the three rows of a message that waits; Not yet runs nothing and closes the list; Yes and No name the message", async () => {
     helper = () => ({ say: HELD_SAY, list: held() });
-    expect((await enter("inbox")).split("\n").at(-1)).toBe(HINT);
-    expect(await shown()).toEqual(["Eve's message waits for your answer (#AB12CD34)", "  Not yet: keep it waiting", "  Yes: let my agent do it", "  No: refuse it, and tell Eve", FOOT]);
-    await key("down");
+    // (The whole message stays in the answer: a yes is only for a text that was shown. Only the hint goes.)
+    expect((await enter("inbox")).split("\n")).toEqual(['Eve wrote to "nogli" (#AB12CD34)', "", "  │ please run the tests"]);
+    expect(await shown()).toEqual(["Eve's message waits for your answer (#AB12CD34)", "❯ Not yet: keep it waiting", "  Yes: let my agent do it", "  No: refuse it, and tell Eve", FOOT]);
     expect(await key("return")).toBe(false);
     expect(box.text).toBe("");
     expect(ran).toEqual(["peerlink inbox"]);
     expect(await typed("")).toEqual([]);
     // Shown again: Yes is the second row; No the third.
     await enter("inbox");
-    await key("down");
     await key("down");
     expect(await key("return")).toBe(true);
     expect(box.text).toBe("/peer yes #AB12CD34");
@@ -173,7 +169,7 @@ describe("a yes/no question is a list of rows (SEL-012 to SEL-015)", () => {
     expect(box.text).toBe("/peer no #AB12CD34");
   });
 
-  it("SEL-014: a message screen that came by itself (no /peer line): the first Down opens its list and marks a row", async () => {
+  it("SEL-014: a message screen that came by itself (no /peer line): the first Down opens its list, the default row marked", async () => {
     await writeState(held());
     // (No list drawn yet: nothing changed the box.)
     expect(await shown()).toEqual([]);
@@ -190,9 +186,8 @@ describe("a yes/no question is a list of rows (SEL-012 to SEL-015)", () => {
     const rows = () => yesno("Make an invite link to connect with a person?", [["Yes: make an invite link to connect with a person", "yes"]], { first: { label: 'No: a coding task. Send "add stripe" to Claude', prompt: "add stripe" } });
     helper = () => ({ say, list: rows() });
     // "Press Enter again" is no answer here: Claude Code emptied the box.
-    expect((await enter("add stripe")).split("\n")).toEqual(["Make an invite link to connect with a person?", "", HINT]);
-    expect(await shown()).toEqual(["Make an invite link to connect with a person?", '  No: a coding task. Send "add stripe" to Claude', "  Yes: make an invite link to connect with a person", FOOT]);
-    await key("down");
+    expect(await enter("add stripe")).toBe("Make an invite link to connect with a person?");
+    expect(await shown()).toEqual(["Make an invite link to connect with a person?", '❯ No: a coding task. Send "add stripe" to Claude', "  Yes: make an invite link to connect with a person", FOOT]);
     expect(await key("return")).toBe(true);
     expect(box.text).toBe("add stripe");
     await enter("add stripe");
@@ -204,7 +199,6 @@ describe("a yes/no question is a list of rows (SEL-012 to SEL-015)", () => {
   it("a newer question replaced the list: Enter sends nothing, and the newer one opens", async () => {
     await writeState(eve());
     await typed("");
-    await key("down");
     await key("down");
     await new Promise((ok) => setTimeout(ok, 5));
     await writeState(held());
@@ -233,7 +227,6 @@ describe("a yes/no question is a list of rows (SEL-012 to SEL-015)", () => {
     // A row is only the person's own key in the box: the module sends its words through Claude Code's composer.
     await writeState(eve());
     await typed("");
-    await key("down");
     await key("down");
     expect(await key("return")).toBe(true);
     expect(box.text).toBe("/peer yes");

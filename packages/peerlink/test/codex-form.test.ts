@@ -82,17 +82,17 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
   it("the form has the question, the rows with the numbers of the text, and 'Not now' marked; the hint says that the list opens", async () => {
     const n = forms.list.length;
     const say = await type(app, "share with sara");
-    // (The share list's own fourth row "Not now: share nothing." (ux-owner) is the marked row of the form, in its place.)
-    expect(say).toMatch(/^How can Sara use "app[^"]*"\?\n\n {4}1 {2}Ask first[^\n]*\n {4}2 {2}Always allow[^\n]*\n {4}3 {2}It's me[^\n]*\n {4}4 {2}Not now[^\n]*\n\n {2}Choose a row with the arrow keys and Enter, or type its number\.$/);
+    // (The share list's own first row "Not now" is the marked row of the form: the one order of every list, access.ts.)
+    expect(say).toMatch(/^How can Sara use "app[^"]*"\?\n\n {4}1 {2}Not now\n {4}2 {2}Ask first[^\n]*\n {4}3 {2}Always allow[^\n]*\n {4}4 {2}It's me[^\n]*\n\n {2}Choose a row with the arrow keys and Enter, or type its number\.$/);
     expect(OPEN_QUESTION.test(say)).toBe(true);
     const f = await forms.next(n);
     expect(f.params.message).toMatch(/^How can Sara use "app[^"]*"\?$/);
     expect(rowsOf(f).map((r) => r.const)).toEqual(["1", "2", "3", "4"]);
-    expect(rowsOf(f)[1]!.title).toMatch(/^Always allow: /);
-    expect(rowsOf(f)[3]!.title).toBe("Not now: share nothing.");
-    expect(f.params.requestedSchema.properties.row.default).toBe("4");
+    expect(rowsOf(f)[2]!.title).toMatch(/^Always allow: /);
+    expect(rowsOf(f)[0]!.title).toBe("Not now");
+    expect(f.params.requestedSchema.properties.row.default).toBe("1");
     // Enter by habit: the marked row. Nothing changes, and the typed number still works.
-    f.answer({ action: "accept", content: { row: "4" } });
+    f.answer({ action: "accept", content: { row: "1" } });
     await sleep(300);
     await noShare();
     expect(forms.list.length).toBe(n + 1);
@@ -117,7 +117,7 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
     await type(app, "share with sara");
     const f = await forms.next(n);
     await sleep(300);
-    f.answer({ action: "accept", content: { row: "2" } });
+    f.answer({ action: "accept", content: { row: "3" } });
     let ep = await endpoint(ali, "app");
     for (const end = Date.now() + 5000; !ep.shares.length && Date.now() < end; await sleep(50)) ep = await endpoint(ali, "app");
     expect(ep.shares).toHaveLength(1);
@@ -184,7 +184,7 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
     }
     expect(f.params.message).toBe("Who gets the message?");
     const rows = rowsOf(f);
-    expect(rows.at(-1)!.title).toBe("Not now: change nothing");
+    expect(rows[0]!.title).toBe("Not now: change nothing");
     const web = rows.find((r) => r.title.startsWith("sara/web"))!;
     expect(web.title).toBe(`sara/web (type it: $peerlink ${web.const}: <text>)`);
     await sleep(300);
@@ -206,7 +206,8 @@ describe("the form's parts", () => {
   it("a list with its own row that changes nothing: that row is marked, and no second one is added", () => {
     const f = listForm({ ...base, then: ["share sara ask first", "share sara always allow", "not now"], labels: ["Ask first", "Always allow", "Not now: share nothing."] });
     const p = (f.requestedSchema.properties as Record<string, any>).row;
-    expect(p.oneOf.map((r: { const: string }) => r.const)).toEqual(["1", "2", "3"]);
+    // (It comes first: the one order of every list.)
+    expect(p.oneOf.map((r: { const: string }) => r.const)).toEqual(["3", "1", "2"]);
     expect(p.default).toBe("3");
   });
   it("a question with yes or no (words): its own first row comes first and is marked", () => {
@@ -221,7 +222,7 @@ describe("the form's parts", () => {
   });
   it("labels lose every sign of a terminal", () => {
     const p = (listForm({ ...base, then: ["message eve/x:"], labels: ["eve/\u001b[31mx\u0007\nnew line"] }).requestedSchema.properties as Record<string, any>).row;
-    expect(p.oneOf[0].title).toBe("eve/x new line (type it: peerlink 1: <text>)");
+    expect(p.oneOf[1].title).toBe("eve/x new line (type it: peerlink 1: <text>)");
   });
   it("the hint where the list opens; the yes or no line too", () => {
     expect(withChooseLine("Q?\n\n    1  a\n\n  Type the number: peerlink 1")).toBe(`Q?\n\n    1  a\n\n  ${CHOOSE_LINE}`);

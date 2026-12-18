@@ -316,9 +316,10 @@ describe("the attacker audits", () => {
     // Rows (SEL-020): the person, by the code, with the same row words; or nothing. Nothing is shared before a row.
     const two = await types(shop, "share with mycodex it's me");
     expect(two).toContain(`"mycodex" names two things: your own Codex, and a person in your contacts (username mycodex, code ${myc.code}, added by an invite link on `);
-    expect(two).toMatch(new RegExp(`Share "shop" with the person mycodex\\?\\n\\n {4}1 {2}mycodex {3}${myc.code}[^\\n]*\\n {4}2 {2}No, share nothing\\n`));
+    // (The row that changes nothing first: the one order of every list.)
+    expect(two).toMatch(new RegExp(`Share "shop" with the person mycodex\\?\\n\\n {4}1 {2}No, share nothing\\n {4}2 {2}mycodex {3}${myc.code}[^\\n]*\\n`));
     expect(await shares()).not.toContain(myc.code);
-    expect(await types(shop, "2")).toBe("Nothing was done\n\n  You chose to change nothing.");
+    expect(await types(shop, "1")).toBe("Nothing was done\n\n  You chose to change nothing.");
     // By the code, from the agent's own call on the person's words: one person, and a question that says so in plain
     // words. The no changes nothing.
     await says(shop, `make mycodex me here`);
@@ -339,7 +340,7 @@ describe("the attacker audits", () => {
     const both = await types(shop, "share with eve it's me");
     expect(both).toContain(`"eve" names two things: your session eve, and a person in your contacts (username Eve, code ${eve.code}`);
     expect(both).toContain("For your session: give it another name first. Type in it: peerlink rename <new name>");
-    expect(both).toMatch(/\n {4}2 {2}No, share nothing\n/);
+    expect(both).toMatch(/\n {4}1 {2}No, share nothing\n/);
     await folder.close().catch(() => {});
   }, 90_000);
 

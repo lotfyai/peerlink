@@ -250,11 +250,11 @@ describe("contacts vs session access", () => {
     const req = await cmd(frontend, "requests");
     // (ux-rows SEL-009, SEL-018: a request is one list, and its rows are the answers: the rows of a share, No and Not now.)
     expect(req.data.choose.options.map((o: { label: string; then: string }) => [o.label, o.then])).toEqual([
-      ["Ask first: you see each message and say yes or no.", "share omar ask first"],
-      ["Always allow: may give work, done at once. Commands too.", "share omar always allow"],
-      ["It's me: only for yourself. Runs as yours, no peerlink block.", "share omar it's me"],
-      ["No: do not share", "deny omar"],
       ["Not now", "not now inbox"],
+      ["Ask first: you say yes or no to each message.", "share omar ask first"],
+      ["Always allow: work and commands run at once.", "share omar always allow"],
+      ["It's me: runs as your own prompt.", "share omar it's me"],
+      ["No: do not share", "deny omar"],
     ]);
     const allow = await cmd(frontend, "allow omar always allow");
     expect(allow.data.say).toBe("✓ Omar is always allowed in this session\n\n  Your agent does at once what comes from Omar. Commands too.\n  Its answers can hold what it saw in this conversation.\n  It holds until this session ends.\n  To stop it: peerlink unshare omar");

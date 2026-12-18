@@ -359,7 +359,7 @@ describe("SEL-017: the person shares several sessions, and the line names none",
     // goes. (After a choice this conversation has a last target, and peerlink sends there by itself: ux-owner item 7.)
     await ownTurn();
     expect(await typed("/peer message nogli: not this one")).toMatch(/^Which of nogli's sessions should get it\?/);
-    expect(await typed("/peer 4")).toBe('✗ Not sent\n\n  You chose "Not now".');
+    expect(await typed("/peer 1")).toBe('✗ Not sent\n\n  You chose "Not now".');
     await stop();
     await new Promise((r) => setTimeout(r, 600));
     for (const p of [s["session-codex"]!, s.nogli!]) expect(p.events.some((e) => e.content === "not this one")).toBe(false);
@@ -368,8 +368,10 @@ describe("SEL-017: the person shares several sessions, and the line names none",
     const lines = q.split("\n");
     expect(lines.slice(0, 3)).toEqual(["Which of nogli's sessions should get it?", "", "  Your text is kept with this list: its number sends it."]);
     const rows = lines.filter((l) => /^ {4}\d  /.test(l)).map((l) => l.trim().replace(/ {2,}/g, " | "));
-    expect(rows.slice(0, 2).map((r) => r.replace(/^\d \| /, "")).sort()).toEqual(["nogli/nogli | ● open", "nogli/session-codex | ● open"]);
-    expect(rows.slice(2)).toEqual(["3 | nogli/session", "4 | Not now"]);
+    // ("Not now" first: the one order of every list.)
+    expect(rows[0]).toBe("1 | Not now");
+    expect(rows.slice(1, 3).map((r) => r.replace(/^\d \| /, "")).sort()).toEqual(["nogli/nogli | ● open", "nogli/session-codex | ● open"]);
+    expect(rows.slice(3)).toEqual(["4 | nogli/session"]);
     expect(lines.at(-1)).toMatch(/^ {2}Type the number: (?:\/peer|peerlink) 1$/);
     const pick = rows.findIndex((r) => r.includes("nogli/session-codex")) + 1;
     expect(await typed(`/peer ${pick}`)).toBe("✓ Kept: it goes to nogli/session-codex when this turn ends\n\n  Nothing more to do.");

@@ -133,11 +133,11 @@ describe("every slash command", () => {
       ["/peer help message", /^The commands of every day/],
       ["/peer sessions sara", /sara\/payments/],
       // Share with no row: one question with the three rows; the number chooses the row.
-      ["/peer share sara", /^How can Sara use "ali-app"\?\n\n +1 {2}Ask first: .*\n +2 {2}Always allow: .*\n +3 {2}It's me: /],
-      ["peerlink 1", /^✓ Sara can write to this session\n\n {2}Ask first: each message waits for your yes\./],
+      ["/peer share sara", /^How can Sara use "ali-app"\?\n\n +1 {2}Not now\n +2 {2}Ask first: .*\n +3 {2}Always allow: .*\n +4 {2}It's me: /],
+      ["peerlink 2", /^✓ Sara can write to this session\n\n {2}Ask first: each message waits for your yes\./],
       ["/peer unshare sara", /^✓ Sara cannot write to this session any more/],
       ["/peer share with sara", /^How can Sara use "ali-app"\?/],
-      ["peerlink 2", /^✓ Sara is always allowed in this session/],
+      ["peerlink 3", /^✓ Sara is always allowed in this session/],
       // The row in the line: no question.
       ["/peer share sara ask first", /^✓ Sara can write to this session\n\n {2}Ask first: each message waits for your yes\./],
       // ("It's me" for a person in the person's own line: no second question; the answer says what it means.)
@@ -145,7 +145,7 @@ describe("every slash command", () => {
       ["/peer unshare sara", /^✓ Sara cannot write to this session any more/],
       // (The number of the row "It's me", typed by the person: the same, with no second question.)
       ["/peer share sara", /^How can Sara use "ali-app"\?/],
-      ["peerlink 3", /^✓ Sara is you in this session\n\n {2}Your agent runs Sara's messages as yours/],
+      ["peerlink 4", /^✓ Sara is you in this session\n\n {2}Your agent runs Sara's messages as yours/],
       ["/peer share sara always allow", /^✓ Sara is always allowed in this session/],
       ["/peer inbox", /^Nothing waits for you/],
       ["/peer ask sara", /^✓ Sara is asked for access/],
@@ -586,12 +586,12 @@ describe("a number, a yes and a message that waits never meet", () => {
   }, 60_000);
 
   it("a list is open, a message arrives, the person types the number: it is the row of the list, and the message still waits", async () => {
-    expect(await typed(ali, "/peer share omar")).toMatch(/^How can Omar use "[^"]+"\?\n\n +1 {2}Ask first: /);
+    expect(await typed(ali, "/peer share omar")).toMatch(/^How can Omar use "[^"]+"\?\n\n +1 {2}Not now\n +2 {2}Ask first: /);
     const m = await arrives("delete the old build folder");
     // The screen of a message has no numbered rows.
     expect(m.screen).not.toMatch(/^ +\d+ {2}\S/m);
     expect(m.screen).not.toContain("peerlink 1");
-    const out = await hook(ali, "peerlink 1");
+    const out = await hook(ali, "peerlink 2");
     expect(out).not.toContain("delete the old build folder");
     expect(out).not.toContain("You said yes");
     expect(JSON.parse(out).stopReason ?? JSON.parse(out).reason).toMatch(/^✓ Omar can write to this session\n\n {2}Ask first: /);
@@ -619,7 +619,7 @@ describe("a number, a yes and a message that waits never meet", () => {
     await arrives("push it to production");
     expect(await typed(ali, "/peer inbox")).toContain("push it to production");
     expect(await typed(ali, "/peer share omar")).toMatch(/^How can Omar use /);
-    const out = await hook(ali, "peerlink 1");
+    const out = await hook(ali, "peerlink 2");
     expect(out).not.toContain("push it to production");
     expect(out).not.toContain("You said yes");
     expect(JSON.parse(out).stopReason ?? JSON.parse(out).reason).toMatch(/^✓ Omar can write to this session/);

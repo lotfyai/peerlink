@@ -72,10 +72,12 @@ const enter = async (args: string, kind = "composer") => {
   return r.text;
 };
 
+// (The one order of every list: the row that changes nothing first, then the weakest to the strongest. access.ts)
 const THREE: Array<[string, string]> = [
-  ["Ask first: another person. You see each message and say yes or no.", "share lotfy ask first"],
-  ["Always allow: another person may give work. Done at once, commands too.", "share lotfy always allow"],
-  ["It's me: your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.", "share lotfy it's me"],
+  ["Not now", "not now share"],
+  ["Ask first: you say yes or no to each message.", "share lotfy ask first"],
+  ["Always allow: work and commands run at once.", "share lotfy always allow"],
+  ["It's me: runs as your own prompt.", "share lotfy it's me"],
 ];
 const THREE_SAY = `How can lotfy use "nogli"?\n\n${THREE.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type the number: /peer 1`;
 
@@ -102,36 +104,64 @@ const HINT = "  Choose a row with the arrow keys and Enter, or type its number."
 const FOOT = "↑ ↓ choose   Enter select   Esc close";
 
 describe("a question with rows waits: its list is over the input box at once", () => {
-  it("the owner's case: /peer share lotfy, then three rows, none marked; Down, Down, Enter sends the line of row 2", async () => {
+  it("the owner's case: /peer share lotfy: the answer row holds the question only; the list holds the rows, Not now marked; Down, Down, Enter sends Always allow", async () => {
     helper = (line) => (line === "peerlink share lotfy" ? { say: THREE_SAY, list: list('How can lotfy use "nogli"?', THREE) } : { say: '✓ lotfy is always allowed in "nogli"', list: null });
     const said = await enter("share lotfy");
-    // The hint line says the truth for this place: the list is open.
-    expect(said).toContain(HINT);
-    expect(said).not.toContain("Type the number");
-    // Over the empty box no row is marked: Enter by habit takes nothing.
-    expect(await shown()).toEqual([
-      'How can lotfy use "nogli"?',
-      "  1  Ask first: another person. You see each message and say yes or no.",
-      "  2  Always allow: another person may give work. Done at once, commands too.",
-      "  3  It's me: your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.",
-      FOOT,
-    ]);
-    expect(await key("return")).toBe(true);
-    expect(box.text).toBe("");
-    expect(await key("tab")).toBe(false);
-    expect(box.text).toBe("");
-    // The arrow keys belong to the list now (not to the history of the box). The first Down marks row 1.
+    // No text twice: the rows and the key hint are in the list only.
+    expect(said).toBe('How can lotfy use "nogli"?');
+    // The default row is marked at once: the first one, which changes nothing.
+    expect(await shown()).toEqual(['How can lotfy use "nogli"?', "❯ 1  Not now", "  2  Ask first: you say yes or no to each message.", "  3  Always allow: work and commands run at once.", "  4  It's me: runs as your own prompt.", FOOT]);
+    // The arrow keys belong to the list now (not to the history of the box): the mark moves.
     expect(await key("down")).toBe(false);
-    expect((await shown())[1]).toBe("❯ 1  Ask first: another person. You see each message and say yes or no.");
+    expect((await shown()).slice(1, 3)).toEqual(["  1  Not now", "❯ 2  Ask first: you say yes or no to each message."]);
     expect(await key("down")).toBe(false);
-    expect((await shown())[2]).toBe("❯ 2  Always allow: another person may give work. Done at once, commands too.");
-    // Enter: the box gets the line of row 2 ("Always allow"), and Claude Code runs it, as the person's own Enter.
+    expect((await shown())[3]).toBe("❯ 3  Always allow: work and commands run at once.");
+    // Enter: the box gets the line of row 3 ("Always allow"), and Claude Code runs it, as the person's own Enter.
     expect(await key("return")).toBe(true);
     expect(box.text).toBe("/peer share lotfy always allow");
     await enter("share lotfy always allow");
     expect(ran).toEqual(["peerlink share lotfy", "peerlink share lotfy always allow"]);
     // The question ended: nothing more is offered.
     expect(await typed("")).toEqual([]);
+  });
+
+  it("Enter at once takes the default row, which changes nothing; a list whose open is refused keeps the whole text", async () => {
+    helper = () => ({ say: THREE_SAY, list: list('How can lotfy use "nogli"?', THREE) });
+    await enter("share lotfy");
+    expect(await key("return")).toBe(true);
+    expect(box.text).toBe("/peer not now share");
+    // The box is not empty when the answer comes (the person typed already): no list opens, so the answer keeps its rows.
+    type("a draft");
+    const r = (await hooks["command.run"]!($, { command: "peer", args: "share lotfy", origin: { kind: "composer" } }, same)) as { text: string };
+    expect(r.text).toContain("    2  Ask first: you say yes or no to each message.");
+    expect(r.text).toContain(HINT);
+  });
+
+  it("the shared drawing: the default row is marked and painted Azure at open, the others in the normal colour; Down moves both", async () => {
+    const { AZURE } = (await import("../../../plugin-anywhere/hooks/paint.mjs" as string)) as { AZURE: string };
+    await writeState(list('How can lotfy use "nogli"?', THREE));
+    await typed("");
+    const painted = async (): Promise<Array<[string, unknown]>> => {
+      const rows: Array<[string, unknown]> = [];
+      (globalThis as { h?: unknown }).h = (tag: unknown, p: unknown, ...kids: unknown[]): string => {
+        const t = kids.flat().filter((k) => typeof k === "string").join("");
+        if (tag === "Text") rows.push([t, p]);
+        return t;
+      };
+      await hooks["ui.render AbovePrompt"]!({ ...$, ui: { ...$.ui, resolve: () => ({ Box: "Box", Text: "Text" }) } }, { component: "AbovePrompt", props: {} }, async () => null);
+      return rows.filter(([t]) => /^[❯ ] \d/.test(t));
+    };
+    expect(await painted()).toEqual([
+      ["❯ 1  Not now", { color: AZURE, bold: true }],
+      ["  2  Ask first: you say yes or no to each message.", null],
+      ["  3  Always allow: work and commands run at once.", null],
+      ["  4  It's me: runs as your own prompt.", null],
+    ]);
+    await key("down");
+    expect((await painted()).slice(0, 2)).toEqual([
+      ["  1  Not now", null],
+      ["❯ 2  Ask first: you say yes or no to each message.", { color: AZURE, bold: true }],
+    ]);
   });
 
   it('"Which session should get it?" with his three sessions: Up marks the last row; Enter sends its line, with the text', async () => {
@@ -141,8 +171,8 @@ describe("a question with rows waits: its list is over the input box at once", (
       ["nogli/nogli", "message nogli/nogli: hello"],
     ];
     helper = (line) => (line === "peerlink message nogli: hello" ? { say: `Which session should get it?\n\n${rows.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type the number: /peer 1`, list: list("Which session should get it?", rows) } : { say: "✓ Sent to nogli/nogli", list: null });
-    expect(await enter("message nogli: hello")).toContain(HINT);
-    expect(await shown()).toEqual(["Which session should get it?", "  1  nogli/session", "  2  nogli/session-codex", "  3  nogli/nogli", FOOT]);
+    expect(await enter("message nogli: hello")).toBe("Which session should get it?");
+    expect(await shown()).toEqual(["Which session should get it?", "❯ 1  nogli/session", "  2  nogli/session-codex", "  3  nogli/nogli", FOOT]);
     expect(await key("up")).toBe(false);
     expect(await key("return")).toBe(true);
     expect(box.text).toBe("/peer message nogli/nogli: hello");
@@ -154,8 +184,7 @@ describe("a question with rows waits: its list is over the input box at once", (
       ["session-codex   yours, Codex", "message session-codex:"],
     ];
     helper = () => ({ say: `Who gets the message?\n\n${rows.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type the number: /peer 1: <text>`, list: list("Who gets the message?", rows) });
-    expect(await enter("message hi there now")).toContain(HINT);
-    await key("down");
+    expect(await enter("message hi there now")).toBe("Who gets the message?");
     await key("down");
     expect(await key("return")).toBe(false);
     expect(box.text).toBe("/peer message session-codex: ");
@@ -182,9 +211,9 @@ describe("a question with rows waits: its list is over the input box at once", (
   it("a typed number marks its row, and Enter takes it; the number form /peer 2 still runs as it is", async () => {
     helper = () => ({ say: THREE_SAY, list: list('How can lotfy use "nogli"?', THREE) });
     await enter("share lotfy");
-    expect((await typed("3"))[3]).toMatch(/^❯ 3 {2}It's me/);
+    expect((await typed("3"))[3]).toMatch(/^❯ 3 {2}Always allow/);
     expect(await key("return")).toBe(true);
-    expect(box.text).toBe("/peer share lotfy it's me");
+    expect(box.text).toBe("/peer share lotfy always allow");
     // A number that is no row: no list, the box is the person's.
     await enter("share lotfy");
     expect(await typed("7")).toEqual([]);
@@ -248,7 +277,7 @@ describe("a question with rows waits: its list is over the input box at once", (
 
   it("a sign of a terminal in a name is no sign on the screen", async () => {
     await writeState(list("Who gets it?\u001b[2J", [["evil\u001b[31m/x", "message evil/x:"]]));
-    expect(await typed("")).toEqual(["Who gets it?", "  1  evil/x", FOOT]);
+    expect(await typed("")).toEqual(["Who gets it?", "❯ 1  evil/x", FOOT]);
   });
 });
 

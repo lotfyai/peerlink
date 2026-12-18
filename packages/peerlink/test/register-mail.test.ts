@@ -162,10 +162,9 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
       "  It comes when this address can be used. The sender is login@peerlink-cli.com.",
       "  It works for 15 minutes. No mail after a minute? Look in spam too.",
       "  Meanwhile a line of only 8 digits, in any session, is taken as the code.",
-      "  Type the 8 digits and press Enter.",
     ]);
-    // The wait: a list over the empty box, nothing marked.
-    expect(await typed("")).toEqual(["Code from the mail to s···@gmail.com", "Type the 8 digits and press Enter", "  Send a new mail", "  Later", FOOT]);
+    // The wait: a list over the empty box, its default row "Later" marked (it changes nothing); the hint is in the list only.
+    expect(await typed("")).toEqual(["Code from the mail to s···@gmail.com", "Type the 8 digits and press Enter", "❯ Later", "  Send a new mail", FOOT]);
     // The digits in the box keep the list; Enter takes them as the code (never a prompt for the model).
     expect((await typed("4821 7730"))[0]).toBe("Code from the mail to s···@gmail.com");
     helper = (line) => (line === "peerlink 4821 7730" ? (void codeUsed(), { say: "✓ Your email s···@gmail.com is checked" }) : { say: "" });
@@ -188,23 +187,20 @@ describe("the owner's screen, item 12: the address, the wait, the code, the resu
     expect((await typed(""))[0]).toBe("Code from the mail to s···@gmail.com");
   });
 
-  it('the rows: "Send a new mail" writes the line for it into the box; "Later" closes the list and runs nothing; Enter with no row marked does nothing', async () => {
+  it('the rows: "Later" first: Enter at once closes the list and runs nothing; "Send a new mail" writes the line for it into the box', async () => {
     await codeOpen();
     await typed("");
-    expect(await key("return")).toBe(true);
-    expect(ran).toEqual([]);
     await key("down");
     expect(await key("return")).toBe(false);
     expect(box.text).toBe("/peer email ");
     type("");
     await codeOpen(Date.now() + 14 * 60_000, true);
-    expect(await typed("")).toEqual(["Code from the mail to s···@example.com", "Type the 8 digits and press Enter", "  Send a new mail", "  Later", FOOT]);
+    expect(await typed("")).toEqual(["Code from the mail to s···@example.com", "Type the 8 digits and press Enter", "❯ Later", "  Send a new mail", FOOT]);
     await key("down");
     await key("return");
     expect(box.text).toBe("/peer org ");
     type("");
     await typed("");
-    await key("up");
     expect(await key("return")).toBe(false);
     expect(await typed("")).toEqual([]);
     expect(ran).toEqual([]);

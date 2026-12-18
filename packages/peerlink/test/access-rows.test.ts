@@ -504,10 +504,10 @@ describe("three people, one shared session", () => {
   it("ACCESSKIND-001, 002, 013: share with no row asks one question with the three rows; row 1 is Ask first; the lists say the row", async () => {
     const list = await types(shop, "share with eve");
     expect(list).toBe(
-      'How can Eve use "shop"?\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: may give work, done at once. Commands too.\n    3  It\'s me: only for yourself. Runs as yours, no peerlink block.\n    4  Not now: share nothing.\n\n  Type the number: peerlink 1',
+      'How can Eve use "shop"?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands run at once.\n    4  It\'s me: runs as your own prompt.\n\n  Type the number: peerlink 1',
     );
     expect((await endpoint(omar, "shop")).shares).toEqual([]);
-    expect(await types(shop, "1")).toBe("✓ Eve can write to this session\n\n  Ask first: each message waits for your yes.\n  To stop it: peerlink unshare eve");
+    expect(await types(shop, "2")).toBe("✓ Eve can write to this session\n\n  Ask first: each message waits for your yes.\n  To stop it: peerlink unshare eve");
     const ep = await endpoint(omar, "shop");
     expect(ep.shares).toEqual([eve.code]);
     expect(ep.rows ?? {}).toEqual({});
@@ -530,12 +530,12 @@ describe("three people, one shared session", () => {
     // A chat app's address is never the agent's (M4 of the sixth review): no question either, only the line that the owner types.
     for (const args of ["mcp start it's me", "mcp start ask first"]) expect([(await tool(shop, args)).data.status, (await tool(shop, args)).data.confirm_id], args).toEqual(["not_done", undefined]);
     // With no row the agent only gets the list of the rows. Nothing changes.
-    expect((await tool(shop, "share with sara")).data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share sara ask first", "share sara always allow", "share sara it's me", "not now share"]);
+    expect((await tool(shop, "share with sara")).data.choose.options.map((o: { then: string }) => o.then)).toEqual(["not now share", "share sara ask first", "share sara always allow", "share sara it's me"]);
     expect((await endpoint(omar, "shop")).shares).toEqual([eve.code]);
     // A row of that list by its number (the agent says "type peerlink 2"): no row of it is given by a number, the agent
     // made the list (SEL-007). The answer names the words of each row.
     await stop(shop);
-    expect(await types(shop, "2")).toBe("Your agent made the newest list, so a number does not choose a row of it. Nothing was changed.\nTo choose one, type its words:\n    peerlink share sara ask first\n    peerlink share sara always allow\n    peerlink share sara it's me\n    peerlink not now share");
+    expect(await types(shop, "2")).toBe("Your agent made the newest list, so a number does not choose a row of it. Nothing was changed.\nTo choose one, type its words:\n    peerlink not now share\n    peerlink share sara ask first\n    peerlink share sara always allow\n    peerlink share sara it's me");
     expect(await types(shop, "1")).toMatch(/^Your agent made the newest list/);
     expect((await endpoint(omar, "shop")).shares).toEqual([eve.code]);
     // The owner's own sentence: the share happens, as "Ask first". A strong row needs its words in the sentence.
