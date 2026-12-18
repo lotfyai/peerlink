@@ -340,7 +340,7 @@ export function findHelpers(sessionId) {
     } catch {
       continue;
     }
-    if (!r || typeof r !== "object" || (r.space !== undefined && r.space !== pidSpace()) || !alive(r.pid)) continue;
+    if (!r || typeof r !== "object" || (r.space !== undefined && r.space !== pidSpace()) || !alive(r.pid) || !keeperOf(r)) continue;
     const depth = pid && Array.isArray(r.ancestors) ? r.ancestors.indexOf(pid) : -1;
     const other = Number.isInteger(r.agent_pid) && r.agent_pid !== pid;
     // Codex: the hooks in the user's own settings belong to the helpers from there, a project's hooks to the others.
@@ -358,6 +358,19 @@ export function findHelpers(sessionId) {
   // Codex, and no helper knows this conversation yet: one takes it, and the others stay free for the other windows.
   if (isCodexHook() && fit < 3) return [best];
   return mine.map((x) => x.r).filter((r) => r === best || (typeof r.session === "string" && r.session === best.session)).slice(0, 3);
+}
+
+/**
+ * A helper behind a keeper belongs to the window only while that window's keeper has the helper's mark: a keeper that is gone
+ * can leave its number to a new one (packages/peerlink/src/keeper-sh.ts, "its mark").
+ */
+function keeperOf(r) {
+  if (r.kept !== true || typeof r.keeper !== "string") return true;
+  try {
+    return readFileSync(path.join(runDir(), `k-${r.pid}.id`), "utf8").trim() === r.keeper;
+  } catch {
+    return false;
+  }
 }
 
 /** The one helper that answers for this session. */
@@ -398,7 +411,7 @@ export async function request(helper, msg, waitMs = 60, onTimeout = null) {
     } catch {
       /* being written */
     }
-    if (!now?.sock || now.sock === helper.sock || !alive(now.pid)) continue;
+    if (!now?.sock || now.sock === helper.sock || !alive(now.pid) || !keeperOf(now)) continue;
     const r = await requestOnce(now, msg, waitMs, onTimeout);
     if (r !== NO_HELPER) return r;
   }

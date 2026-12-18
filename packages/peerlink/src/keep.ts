@@ -14,7 +14,7 @@ import path from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
-import { keepEnds, keepFile } from "./parent.ts";
+import { keepEnds, keepFile, keepId, keeperOwns } from "./parent.ts";
 
 export const NOT_KNOWN = "peerlink stopped for a moment. It is not known if this was done.";
 const AGAIN = "peerlink stops again and again. Run in a terminal: peerlink doctor";
@@ -34,6 +34,8 @@ export interface Kept {
   taken: number;
   /** The helper that wrote this. */
   pid: number;
+  /** The mark of the keeper whose window this is (keeper-sh.ts): a note with another mark is never taken over. */
+  keeper?: string;
   /** The folder that the helper works in (Antigravity's sleeping server goes to the project's folder when it wakes). */
   cwd?: string;
   note: unknown;
@@ -42,11 +44,18 @@ export interface Kept {
 const file = keepFile();
 /** The keeper's copies of the agent's lines: one file for each, named by its number. */
 const copies = file ? file.replace(/\.json$/, ".q") : null;
-const fresh = (): Kept => ({ v: 1, hello: null, helloAnswered: false, initialized: false, open: [], taken: 0, pid: process.pid, note: null });
+const fresh = (): Kept => ({ v: 1, hello: null, helloAnswered: false, initialized: false, open: [], taken: 0, pid: process.pid, ...(keepId() ? { keeper: keepId()! } : {}), note: null });
 function load(): Kept | null {
   if (!file) return null;
   try {
+    // Not this keeper's window any more (a new keeper has its number): nothing of it is taken.
+    if (!keeperOwns()) return null;
     const k = JSON.parse(readFileSync(file, "utf8")) as Kept;
+    // A note that a helper of another keeper wrote (one that was gone, with the same number): it goes, and is not read.
+    if (keepId() && k?.keeper !== keepId()) {
+      rmSync(file, { force: true });
+      return null;
+    }
     return k?.v === 1 ? { ...fresh(), ...k, open: Array.isArray(k.open) ? k.open : [], taken: Number(k.taken) || 0 } : null;
   } catch {
     return null;
@@ -78,6 +87,8 @@ let dirty = false;
 function save(): void {
   if (!file) return;
   dirty = false;
+  // (The keeper of this window is gone, and a new one has its number: its files are not this helper's to write.)
+  if (!keeperOwns()) return;
   try {
     now.cwd = process.cwd();
     writeFileSync(`${file}.${process.pid}`, JSON.stringify(now), { mode: 0o600 });

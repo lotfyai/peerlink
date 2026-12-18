@@ -7,7 +7,7 @@ import path from "node:path";
 import { askHelper, type Registry } from "./bridge.ts";
 import { homeFile } from "./fsutil.ts";
 import { note } from "./keep.ts";
-import { agentPpid, kept, windowPid } from "./parent.ts";
+import { agentPpid, keeperOwns, kept, windowPid } from "./parent.ts";
 
 // (In tests the agent is the test runner, which never ends: no wait, if a test does not ask for one.)
 const WAIT_MS = process.env.VITEST ? Number(process.env.PEERLINK_KEPT_WAIT_MS ?? 1) : 30_000;
@@ -101,7 +101,7 @@ export function behindKeeper(app: () => KeptSession | null, shutdown: (why: stri
   // finds it under the window's number. So peerlink is off in this window, and says so.
   if (kept())
     setInterval(() => {
-      if (!deciding && !alive(windowPid())) void shutdown("the keeper of this window is gone");
+      if (!deciding && (!alive(windowPid()) || !keeperOwns())) void shutdown("the keeper of this window is gone");
     }, 2000).unref();
   return { closed };
 }
