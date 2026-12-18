@@ -427,10 +427,18 @@ export class Directory extends DurableObject<Env> {
 
   /** Do these keys fit a code that its person gave up? (Other keys with the same 40 bits can be found with much work.) */
   async keysFit(code: string, keys: string): Promise<boolean> {
+    return (await this.leftAs(code, keys)) !== "other";
+  }
+
+  /**
+   * A code that its person deleted (`peerlink uninstall`) never comes back, also not with its own keys from a backup
+   * ("deleted"); other keys with the same code never get it ("other"). Without keys: "deleted" when the person left.
+   */
+  async leftAs(code: string, keys?: string): Promise<"free" | "deleted" | "other"> {
     await this.ready();
     const find = () => this.sql.exec<{ keys: string }>("SELECT keys FROM left_codes WHERE code = ?", code).toArray()[0]?.keys;
     const left = find() ?? ((await this.late()) ? find() : undefined);
-    return left === undefined || left === keys;
+    return left === undefined ? "free" : keys === undefined || left === keys ? "deleted" : "other";
   }
 
   /**

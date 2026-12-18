@@ -59,6 +59,10 @@ export class RelayCallError extends Error {
 }
 
 const UA = "peerlink/0.1";
+
+/** This code was deleted at the server (peerlink uninstall, here or on another computer with the same identity). */
+export const ACCOUNT_DELETED =
+  "this peerlink account was deleted (peerlink uninstall, on this computer or on another one with the same identity). A deleted account never comes back, also not from a backup. To use peerlink again with a new code, run in a terminal: peerlink uninstall --yes --local, then: npx -y peerlink-cli setup";
 /** A server that takes a request but never answers must not hang a command. */
 const httpMs = (): number => (process.env.VITEST && Number(process.env.PEERLINK_TEST_HTTP_MS)) || 30_000;
 
@@ -129,9 +133,17 @@ export class RelayHttp {
 
   async getKeys(code: string): Promise<{ code: string; sign_pk: string; box_pk: string } | null> {
     const res = await this.http(`/keys/${code}`, { headers: { "user-agent": UA, ...this.pass() } });
-    if (res.status === 404) return null;
+    // (410: the person deleted their account; see hasLeft.)
+    if (res.status === 404 || res.status === 410) return null;
     const j = await this.parse(res);
     return { code: String(j.code), sign_pk: String(j.sign_pk), box_pk: String(j.box_pk) };
+  }
+
+  /** Did the person of this code delete their account (peerlink uninstall)? (F-14; false when the server does not say.) */
+  async hasLeft(code: string): Promise<boolean> {
+    const res = await this.http(`/keys/${code}`, { headers: { "user-agent": UA, ...this.pass() } });
+    await res.body?.cancel().catch(() => {});
+    return res.status === 410;
   }
 
   /**
@@ -322,6 +334,13 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
       await this.opts.onAuthFailed();
       this.accountLost = null;
     } catch (e) {
+      // (F-13) A deleted account never comes back, also not from a backup: stop, and say how to start with a new code.
+      if (e instanceof RelayCallError && e.code === "deleted") {
+        this.stopped = true;
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+        this.setState("stopped", ACCOUNT_DELETED);
+        return;
+      }
       if (e instanceof RelayCallError && e.code === "conflict")
         this.lastError = this.accountLost =
           "the peerlink server lost this account, and an account with changed keys cannot sign up again. To start new, run in a terminal: peerlink uninstall, then npx -y peerlink-cli setup. Then invite your contacts again.";
@@ -441,7 +460,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         this.setState("offline", `the peerlink server (${host}) says: ${relayText(reason)}. This session tries again by itself, about every 20 minutes.`);
       } else if (code === CLOSE.DELETED) {
         this.stopped = true;
-        this.setState("stopped", "this peerlink identity was deleted (peerlink uninstall, on this computer or on another one with the same identity). To use peerlink again, run: npx -y peerlink-cli setup");
+        this.setState("stopped", ACCOUNT_DELETED);
         return;
       } else if (unknownCode || (code === CLOSE.AUTH_FAILED && !/timeout|waiting/i.test(reason))) {
         // ("login timeout" and "too many logins waiting" are slow logins, not refused ones.)

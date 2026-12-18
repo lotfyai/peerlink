@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
-import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { fromB64, fromUtf8, openSealBox, toB64, randomBytes, registerMessage, type SystemPlain } from "@peerlink/protocol";
 import type { Mailbox } from "../src/presence.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, serverNotice, sig, signedPost, sleep, type Frame, randomIp, solvePow } from "./helpers.ts";
@@ -507,7 +507,7 @@ describe("signed HTTP", () => {
 });
 
 describe("what the relay keeps", () => {
-  it("unregister deletes every row, the webhook URLs and the invites; the code is unknown afterwards and can sign up again", async () => {
+  it("unregister deletes every row, the webhook URLs and the invites; the code is gone afterwards and never signs up again (F-13)", async () => {
     const a = newClient();
     await register(a);
     const ac = await connect(a, "main");
@@ -516,12 +516,24 @@ describe("what the relay keeps", () => {
     await ac.req("send", { env: peerEnvelope(a, a, "self", "closed") });
     expect((await signedPost(a, "/op", { op: "unregister" })).status).toBe(200);
     expect((await ac.waitClosed()).code).toBe(4011);
-    expect((await call(`/keys/${a.code}`)).status).toBe(404);
+    expect((await call(`/keys/${a.code}`)).status).toBe(410);
     expect((await call(hook, { method: "POST", body: "{}" })).status).toBe(404);
     await sleep(50);
     const tables = await runInDurableObject(env.MAILBOX.getByName(a.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%'").toArray());
     expect(tables).toEqual([]);
-    expect((await register(a)).status).toBe(200);
+    // Every object of the server, every table, every row: the code is only where it must stay, so that nobody gets it
+    // (left_codes: the code and a hash of its keys) and nobody gets its name (a retired username row; this person had none).
+    const where = new Set<string>();
+    for (const [label, ns] of [["mailbox", env.MAILBOX], ["directory", env.DIRECTORY]] as const)
+      for (const id of await listDurableObjectIds(ns as unknown as DurableObjectNamespace))
+        await runInDurableObject((ns as unknown as DurableObjectNamespace).get(id), async (_i: unknown, state: DurableObjectState) => {
+          for (const { name } of state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").toArray())
+            for (const row of state.storage.sql.exec(`SELECT * FROM "${name}"`).toArray()) if (Object.values(row).some((v) => typeof v === "string" && v.includes(a.code))) where.add(`${label}.${name}`);
+        });
+    expect([...where].sort()).toEqual(["directory.left_codes"]);
+    // The same keys again (a backup): refused, and the object stays empty.
+    expect((await register(a, { ip: randomIp() })).status).toBe(410);
+    expect(await runInDurableObject(env.MAILBOX.getByName(a.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%'").toArray())).toEqual([]);
   });
 
   it("a session that did not connect for 30 days is forgotten; a live one is not", async () => {

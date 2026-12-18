@@ -73,7 +73,7 @@ describe("claiming a username", () => {
     expect(r.filter((x) => x.status === 200)).toHaveLength(1);
   });
 
-  it("one time: no other name, not in the first minute, not after years, not after leaving; the same keys get only their own name back", async () => {
+  it("one time: no other name, not in the first minute, not after years, not after leaving; a deleted account never comes back, also not with its own keys", async () => {
     const [a, b] = [await person(), await person()];
     await claim(a, "sarra-one");
     const again = async (name: string) => {
@@ -88,10 +88,10 @@ describe("claiming a username", () => {
     expect((await op(a, "username_release")).status).toBe(400);
     expect((await op(a, "unregister")).status).toBe(200);
     for (const n of ["sarra-one", "sarra-0ne"]) expect((await claim(b, n)).error).toBe("name_unavailable");
-    await register(a);
-    expect((await op(a, "username_get")).data).toEqual({ username: null });
-    await again("sara-one");
-    expect((await claim(a, "sarra-one")).data).toEqual({ username: "sarra-one" });
+    // (F-13) The same keys again, as from a backup: refused, and the name stays taken for ever.
+    const back = await register(a, { ip: `10.${Math.floor(Math.random() * 250)}.1.1` });
+    expect([back.status, ((await back.json()) as { error: string }).error]).toEqual([410, "deleted"]);
+    expect((await claim(b, "sarra-one")).error).toBe("name_unavailable");
     // A try that cannot work takes nothing away from anybody.
     expect((await claim(b, "sara-one")).status).toBe(200);
   });
@@ -107,9 +107,9 @@ describe("claiming a username", () => {
     await claim(a, "before-list");
     await runInDurableObject(env.DIRECTORY.getByName(codeShard(a.code)), (_d, state) => void state.storage.sql.exec("UPDATE own_names SET name = 'billing' WHERE code = ?", a.code));
     expect((await op(a, "username_get")).data).toMatchObject({ username: "billing" });
-    expect((await op(a, "unregister")).status).toBe(200);
-    await register(a);
+    // (Its own name, asked for again, stays its own. Leaving and coming back is not possible any more: F-13.)
     expect((await claim(a, "billing")).status).toBe(200);
+    expect((await op(a, "username_get")).data).toMatchObject({ username: "billing" });
   });
 
   it("limits: 10 names for one person, and new names for one network, per day; the network is the Worker's, not the client's", async () => {

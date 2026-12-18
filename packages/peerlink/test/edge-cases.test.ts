@@ -5,7 +5,7 @@ import { LocalProblem } from "../src/fsutil.ts";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { keyFingerprint, keysFromB64, toB64, toB64url, ulid, utf8 } from "@peerlink/protocol";
+import { inviteCheck, keyFingerprint, keysFromB64, toB64, toB64url, ulid, utf8 } from "@peerlink/protocol";
 import { deriveKey, randomBuf, secretSeal, sodiumReady } from "@peerlink/protocol/sodium";
 import { INVITE_BASE } from "../src/app.ts";
 import { runCommand } from "../src/command.ts";
@@ -252,10 +252,13 @@ describe("accepting a link", () => {
   /** The server's answer for a link made by `who`, and that link in the long form of older versions. */
   function linkOf(who: Identity, keys = who.publicKeysB64): { link: string; relay: Record<string, unknown> } {
     const secret = randomBuf(16);
-    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: who.displayName, fp: who.fingerprint(), code: who.code })), deriveKey(secret, "invite")));
+    // (0.3.0: the server has a check value of the inviter's code and keys, and the display name sealed with the link's secret.)
+    const key = deriveKey(secret, "invite");
+    const payload = inviteCheck(key, who.code, who.fingerprint());
+    const name = toB64(secretSeal(utf8(who.displayName), key));
     return {
       link: `${INVITE_BASE}/i/${"t".repeat(22)}#k=${who.fingerprint()}.${toB64url(secret)}&r=relay.test`,
-      relay: { register: async () => ({ created: false }), postSigned: async () => ({ code: who.code, ...keys, payload }) },
+      relay: { register: async () => ({ created: false }), postSigned: async () => ({ code: who.code, ...keys, payload, name }) },
     };
   }
 
@@ -319,8 +322,10 @@ describe("accepting a link", () => {
     await a.createInvite();
     const [hash, inv] = Object.entries((await loadState()).invites)[0]!;
     const omar = await newIdentity("Omar");
-    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: "Omar", fp: keyFingerprint(keysFromB64(omar.publicKeysB64)), code: omar.code })), deriveKey(new Uint8Array(Buffer.from(inv.secret!, "base64")), "invite")));
-    const r = await a.onInviteAccepted({ event: "invite_accepted", data: { token_hash: hash, code: omar.code, relay: RELAY, ...omar.publicKeysB64, payload } });
+    const ikey = deriveKey(new Uint8Array(Buffer.from(inv.secret!, "base64")), "invite");
+    const payload = inviteCheck(ikey, omar.code, keyFingerprint(keysFromB64(omar.publicKeysB64)));
+    const name = toB64(secretSeal(utf8("Omar"), ikey));
+    const r = await a.onInviteAccepted({ event: "invite_accepted", data: { token_hash: hash, code: omar.code, relay: RELAY, ...omar.publicKeysB64, payload, name } });
     expect(r.text).toMatch(/^Omar \(pl-\S+\) accepted your invite\. No session is shared yet\./);
     expect(r.meta).toEqual({ for_session: e.id });
     expect((await allEndpoints()).find((x) => x.id === e.id)!.shares).toEqual([]);
@@ -330,8 +335,10 @@ describe("accepting a link", () => {
   async function accepted(a: any, ts: number) {
     const [hash, inv] = Object.entries((await loadState()).invites)[0]!;
     const omar = await newIdentity("Omar");
-    const payload = toB64(secretSeal(utf8(JSON.stringify({ name: "Omar", fp: keyFingerprint(keysFromB64(omar.publicKeysB64)), code: omar.code })), deriveKey(new Uint8Array(Buffer.from(inv.secret!, "base64")), "invite")));
-    const notice = { ts, event: "invite_accepted", data: { token_hash: hash, code: omar.code, relay: RELAY, ...omar.publicKeysB64, payload } };
+    const ikey = deriveKey(new Uint8Array(Buffer.from(inv.secret!, "base64")), "invite");
+    const payload = inviteCheck(ikey, omar.code, keyFingerprint(keysFromB64(omar.publicKeysB64)));
+    const name = toB64(secretSeal(utf8("Omar"), ikey));
+    const notice = { ts, event: "invite_accepted", data: { token_hash: hash, code: omar.code, relay: RELAY, ...omar.publicKeysB64, payload, name } };
     return { notice, omar, run: () => a.onInviteAccepted(notice) };
   }
 
@@ -388,7 +395,8 @@ describe("accepting a link", () => {
     expect(ops.at(-1)).toEqual(["cancel_invite", { hash }]);
     expect((await loadState()).invites[hash]!.secret).toBeUndefined();
     expect(await a.onInviteAccepted(notice)).toBe("Someone used an invite link that you took back, so peerlink did not connect them.");
-    expect(ops.at(-1)).toEqual(["block", { code: omar.code }]);
+    // (Then the helper says that it took the row: invite_seen, 0.3.0.)
+    expect(ops.slice(-2)).toEqual([["block", { code: omar.code }], ["invite_seen", { hash }]]);
     expect(await loadContacts()).toEqual([]);
     // Two links: a list, with one row for all.
     await a.createInvite();

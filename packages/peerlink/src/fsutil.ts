@@ -127,7 +127,11 @@ export const HOME_ENTRIES = [
   "secrets.enc", "current.env", "app", "run", "inbox", "bin",
   // Commands anywhere (anywhere.ts).
   "anywhere.env", "anywhere.json", "anywhere-codex-hooks.backup", "anywhere-marketplace", "anywhere-last.json",
-  "codex-skills.json",
+  "codex-skills.json", "codex-tools.json",
+  // What a strong row let through, for the owner's eyes (session-app.ts noteAllowed), and its older half.
+  "allowed.log", "allowed.log.1",
+  // Encrypted files that wait for their receiver to take them (file-transfer.ts, 0.3.0).
+  "outbox",
   // The Tab key in zsh, when no zsh folder fits (completion-install.ts).
   "completions",
   // The files of an identity that "peerlink restore --force" replaced (backup.ts).

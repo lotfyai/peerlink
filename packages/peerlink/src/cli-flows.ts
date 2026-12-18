@@ -350,7 +350,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
       `This removes peerlink from this computer: your keys, contacts and messages, the files you received (in ${path.join(peerlinkHome(), "inbox")}: copy the ones you want to keep first), the peerlink command, and peerlink in your coding agents. ${
         args.includes("--local")
           ? "Your peerlink account stays on the server (--local): peerlink does not contact the server."
-          : `Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.${username ? ` Nobody can use the name ${username} again, also not you.` : ""}${email && !args.includes("--forget") ? " The server keeps a coded form of your checked mail address; to delete that too, run: peerlink uninstall --forget" : ""}`
+          : `Your peerlink account is deleted from the server: your contacts can no longer reach you, and your webhook URLs stop working.${username ? ` Nobody can use the name ${username} again, also not you.` : ""} A backup cannot bring this account back.${email && !args.includes("--forget") ? " The server keeps a coded form of your checked mail address; to delete that too, run: peerlink uninstall --forget" : ""}`
       }`,
     ))
       line(l);
