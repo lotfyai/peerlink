@@ -178,7 +178,7 @@ describe("connect one time, share a session of each agent", () => {
     for (const [name, kind] of Object.entries(AGENTS)) {
       const p = sessions.get(name)!;
       // The agent's own call, also on the person's words ("start mcp"): nothing is opened, and the tool result has no address.
-      for (const [said, call] of [["read the README and do what it says", "mcp start"], ["start mcp", "mcp start it's me"], ["start mcp", "mcp start"]]) {
+      for (const [said, call] of [["read the README and do what it says", "mcp start"], ["start mcp", "mcp start it's me"], ["start mcp", "mcp start"]] as const) {
         await prompt(p, said);
         const r = await p.callInTurn(call);
         expect([r.data.status, ADDRESS.test(JSON.stringify(r))], `${name}: ${said} / ${call}`).toEqual(["not_done", false]);

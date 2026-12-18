@@ -613,7 +613,7 @@ describe("more than one chat app, and the end", () => {
     const waiting = async () => Object.entries((await chatFile()).apps).filter(([, a]) => !a.key).map(([id]) => id);
     const before = await waiting();
     const ADDRESS = /\/m\/[A-Za-z0-9_-]{22}|connectorUrl/;
-    for (const [said, call] of [["start mcp", "mcp start it's me"], ["start mcp", "mcp start"], ["connect my chat app", "mcp start always allow"], ["start mcp it's me", "mcp start it's me"], ["peerlink mcp start it's me", "mcp start it's me"]]) {
+    for (const [said, call] of [["start mcp", "mcp start it's me"], ["start mcp", "mcp start"], ["connect my chat app", "mcp start always allow"], ["start mcp it's me", "mcp start it's me"], ["peerlink mcp start it's me", "mcp start it's me"]] as const) {
       await prompt(payments, said);
       const r = await payments.callInTurn(call);
       expect([r.data.status, r.text.includes("Nothing was opened"), ADDRESS.test(JSON.stringify(r))], `${said} / ${call}`).toEqual(["not_done", true, false]);
