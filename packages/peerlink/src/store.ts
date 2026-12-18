@@ -140,6 +140,11 @@ export interface StateFile {
   v: 1;
   /** Relays where this identity is registered. */
   relays: Record<string, { registered_at: number }>;
+  /**
+   * Invite links of another peerlink server that wait for the person's own yes (`peerlink yes <host>`, a line of its
+   * own). At most 10 minutes; a yes counts only some seconds after the question (app.ts answerServer).
+   */
+  server_asks?: Array<{ host: string; link: string; at: number }>;
   /** The pass of my code at each server (pass.ts). */
   passes?: Record<string, string>;
   sessions: Record<string, SessionState>;

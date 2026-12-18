@@ -1,6 +1,7 @@
 // The local helper. One instance per Claude Code session (Claude Code spawns
 // the MCP server per session), so it knows exactly which session it serves.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { TEST_BUILD } from "./test-build.ts";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -307,6 +308,10 @@ export function notePlace(o: OutgoingRecord, state: TimelineState, r: { pos?: un
   else last.eta_s = eta;
 }
 
+/** A question about another peerlink server is open this long; its yes counts only after this time (answerServer). */
+const SERVER_ASK_MS = 10 * 60_000;
+const SERVER_YES_AFTER_MS = 2_000;
+
 /** Sends that need the user's yes stay pending this long. */
 export const CONFIRM_TTL_MS = 10 * 60_000;
 
@@ -516,9 +521,20 @@ export async function inClosingLine<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-declare const __PEERLINK_TEST_BUILD__: boolean | undefined;
-/** True in the build that the tests make, and in source that a test runner runs; false in every build that is published (tsup.config.ts). */
-const TEST_BUILD: boolean = typeof __PEERLINK_TEST_BUILD__ === "undefined" ? true : __PEERLINK_TEST_BUILD__;
+/**
+ * A line that only reads (status, sessions, help), typed by the person while a turn runs that another person's text is
+ * in. Its answer goes to the person alone (the hook's own output), so it shows what the person may see. Only this call
+ * is in that context, as with inClosingLine: a tool call of the agent at the same moment is not.
+ */
+const personRead = new AsyncLocalStorage<{ live: boolean }>();
+export async function inPersonRead<T>(fn: () => Promise<T>): Promise<T> {
+  const mark = { live: true };
+  try {
+    return await personRead.run(mark, fn);
+  } finally {
+    mark.live = false;
+  }
+}
 
 export const cleanTurn = (): TurnState => ({ tainted: false, from: "", exposed: false, asked: new Set(), hook: null, sources: [], access: null, by: null });
 
@@ -564,6 +580,8 @@ export interface Out {
    * owner's yes, and no list names them. `text`: the sender's own text; `after`: the lines that follow it after the yes.
    */
   ask?: AskFiles;
+  /** The message came in as a reply in a thread that this session started, not by a share (mayReachThisSession). */
+  byThread?: boolean;
 }
 
 export interface AskFiles {
@@ -1154,6 +1172,7 @@ export class PeerApp {
       await this.onNotShared(env, c, plain);
       return null;
     }
+    const byThread = this.countedReply === env.id;
     // A reply to one of our messages: that message's timeline says "replied".
     if (typeof plain.reply_to === "string" && ULID_RE.test(plain.reply_to)) {
       await updateState((s) => {
@@ -1174,6 +1193,7 @@ export class PeerApp {
     const body = [plain.text, ...fileLines].filter((x) => x).join("\n");
     return {
       ...(waits && held.length ? { ask: { text: plain.text, files: held, long: held.length === 1 && held[0]!.long_text === true } } : {}),
+      ...(byThread ? { byThread } : {}),
       content: body,
       meta: cleanMeta({
         kind: "peer",
@@ -1788,7 +1808,8 @@ export class PeerApp {
     const link =
       r.token === wanted
         ? `${INVITE_BASE}/i/#${toB64url(secret)}${home === PUBLIC_RELAY ? "" : `,r=${relayParam}`}`
-        : `${INVITE_BASE}/i/${r.token}#k=${fp}.${toB64url(secret)}&r=${relayParam}`;
+        : // ("," between the parts, not "&": in a terminal "&" ends the command. Both are read.)
+          `${INVITE_BASE}/i/${r.token}#k=${fp}.${toB64url(secret)},r=${relayParam}`;
     await updateState((s) => {
       // The expiry is counted here, not taken from the relay (a relay could return any value).
       const agent = this.agentLabel();
@@ -1803,13 +1824,38 @@ export class PeerApp {
   }
 
   /** `sure`: the person typed "yes" behind a link to a server that this computer never used. */
-  async acceptInvite(link: string, sure = false): Promise<Record<string, unknown>> {
+  /**
+   * "peerlink yes <host>": the person's own answer to the question about another peerlink server, typed as a line of its
+   * own after the question (never in the line that carried the link). It counts from some seconds after the question
+   * (lines that were pasted together run one right after the other) and for 10 minutes, for that one host.
+   */
+  async answerServer(host: string): Promise<Record<string, unknown>> {
+    this.assertUserTurn("accepting an invite");
+    const h = host.trim().toLowerCase().replace(/\.$/, "");
+    const now = Date.now();
+    let link = null as string | null;
+    let early = false as boolean;
+    await updateState((s) => {
+      const open = (s.server_asks ?? []).filter((x) => now - x.at < SERVER_ASK_MS);
+      const hit = open.find((x) => x.host === h);
+      if (hit && now - hit.at < SERVER_YES_AFTER_MS) early = true;
+      else if (hit) link = hit.link;
+      s.server_asks = open.filter((x) => early || x !== hit);
+    });
+    if (early) throw new UserError(`Not accepted. This yes came at once with the question, so it is not your answer.\nRead the question about ${h} first. If you know that server, type: peerlink yes ${h}`);
+    if (!link) throw new UserError(`No question about the server ${h} is open, so nothing was done.\nTo accept the link, paste its whole line again.`);
+    return this.acceptInvite(link, h);
+  }
+
+  /** `sure`: the host of another server that the person said yes to (answerServer). Never from the line of the link. */
+  async acceptInvite(link: string, sure: string | false = false): Promise<Record<string, unknown>> {
     this.assertUserTurn("accepting an invite");
     let url: URL;
     try {
       // A link copied from a terminal can come with line breaks and spaces where the screen wrapped it; from a
       // chat with the words before it, or with a bracket, a quote or a full stop around it.
-      const text = link.replace(/\s+/g, "");
+      // (PowerShell gives the two parts of "#...,r=..." as two words: "#... r=...".)
+      const text = link.replace(/([^\s,&])\s+(?=r=)/g, "$1,").replace(/\s+/g, "");
       url = new URL(text.slice(Math.max(0, text.search(/https?:\/\//i))).replace(/[>)\]}"'`.,;:!?]+$/, ""));
     } catch {
       throw new UserError("That is not an invite link. Ask the person to send the whole link again (it starts with https://peerlink-cli.com/i/).");
@@ -1820,22 +1866,30 @@ export class PeerApp {
     let secret: Uint8Array;
     let relayOrigin: string | null;
     const hash = url.hash.replace(/^#/, "");
+    // The server's address is written with %XX; a link that was cut in the middle of one is not complete.
+    const server = (r: string): string | null => {
+      try {
+        return relayFromInviteParam(decodeURIComponent(r));
+      } catch {
+        return null;
+      }
+    };
     const short = /^([A-Za-z0-9_-]{22})(?:[&,]r=([^&,]+))?$/.exec(hash);
     if (/^\/i\/?$/.test(url.pathname) && short) {
       secret = fromB64url(short[1]!);
       token = inviteTokenFor(secret);
       fp = null;
-      relayOrigin = short[2] ? relayFromInviteParam(decodeURIComponent(short[2])) : PUBLIC_RELAY;
+      relayOrigin = short[2] ? server(short[2]) : PUBLIC_RELAY;
       if (!relayOrigin) throw new UserError(incomplete);
     } else {
+      // The long form: "k=<fingerprint>.<secret>", then the server, after "," (or "&" in a link of an earlier version).
       const m = /^\/i\/([A-Za-z0-9_-]{16,64})\/?$/.exec(url.pathname);
-      const params = new URLSearchParams(hash);
-      const frag = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{22})$/.exec(params.get("k") ?? "");
-      relayOrigin = relayFromInviteParam(params.get("r") ?? "");
-      if (!m || !frag || !relayOrigin) throw new UserError(incomplete);
+      const long = /^k=([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{22})[,&]r=([^&,]+)$/.exec(hash);
+      relayOrigin = long ? server(long[3]!) : null;
+      if (!m || !long || !relayOrigin) throw new UserError(incomplete);
       token = m[1]!;
-      fp = frag[1]!;
-      secret = fromB64url(frag[2]!);
+      fp = long[1]!;
+      secret = fromB64url(long[2]!);
     }
     // My own link (made in another of my sessions): link the two sessions, with no server step.
     const ownHash = sha256hex(token);
@@ -1850,14 +1904,24 @@ export class PeerApp {
     if (relay !== PUBLIC_RELAY && relay !== (this.identity.relay && normalizeRelay(this.identity.relay)) && !onThisComputer(relay) && !(await loadState()).relays[relay]) {
       if (await isPrivateHost(new URL(relay).hostname))
         throw new UserError(`Not connected. This link names a peerlink server inside a private network (${host}). If this is the server of your own company, set it first. In a terminal, run: npx -y peerlink-cli setup --relay ${relay}`);
-      if (!sure)
-        throw new UserError(`This link uses another peerlink server: ${host}. It is not the public one, and you never used it, so nothing was done.\nThat server sees your internet address and when you write, but not your messages.\nIf you know this server, type: peerlink accept ${link.replace(/\s+/g, "")} yes`);
+      // The question names the server, and only a line of its own that names the same server answers it (answerServer):
+      // never a "yes" in the line or the paste that brought the link, because whoever wrote the link wrote that too.
+      if (sure !== host.toLowerCase()) {
+        const at = Date.now();
+        await updateState((s) => {
+          s.server_asks = [...(s.server_asks ?? []).filter((x) => at - x.at < SERVER_ASK_MS && x.host !== host.toLowerCase()), { host: host.toLowerCase(), link: url.href, at }].slice(-5);
+        });
+        throw new UserError(
+          `This link uses another peerlink server: ${host}\nIt is not the public one, and you never used it, so nothing was done.\nThat server sees your internet address and when you write, but not your messages.\nIf you know this server, type: peerlink yes ${host}`,
+        );
+      }
     }
     const down = (e: unknown): unknown =>
       UNREACHABLE.test((e as Error).message) ? new UserError(`The peerlink server of this link (${new URL(relay).host}) cannot be reached. Check the internet connection, then accept the link again.`) : e;
     if (!this.identity.relay) {
-      // First contact on a new install: use the inviter's relay as home.
-      this.identity.file.relay = relay;
+      // A helper with no server of its own yet (setup never ran): the public server is its home. A link's server never
+      // becomes the person's home (another server is set only by setup --relay).
+      this.identity.file.relay = PUBLIC_RELAY;
       await saveIdentity(this.identity);
       await this.connectHome();
       await this.conn!.waitOnline(15_000).catch(() => {});
@@ -2607,8 +2671,9 @@ export class PeerApp {
    * contact. PEERLINK_TEST_OPEN_ACCESS=1: with the row "Always allow"; =ask: with "Ask first" (openRow).
    */
   protected get openAccess(): boolean {
-    // Only inside the test runner: a user's environment (or a project's .envrc) must never open every session.
-    return Boolean(process.env.VITEST) && (process.env.PEERLINK_TEST_OPEN_ACCESS === "1" || process.env.PEERLINK_TEST_OPEN_ACCESS === "ask");
+    // Only in the tests' own build, inside the test runner (test-build.ts): a user's environment (or a project's .envrc)
+    // must never open every session.
+    return TEST_BUILD && (process.env.PEERLINK_TEST_OPEN_ACCESS === "1" || process.env.PEERLINK_TEST_OPEN_ACCESS === "ask");
   }
   /**
    * The row of every contact in those tests. "Always allow" only in the build that the tests make (TEST_BUILD): in a
@@ -3813,6 +3878,7 @@ export class PeerApp {
 
   /** This turn handles a message from somebody else: what I have (contacts, other sessions) is not for this turn. */
   get outsideTurn(): boolean {
+    if (personRead.getStore()?.live) return false;
     return this.turn.tainted && (!this.turn.sources.length || this.turn.sources.some((s) => !(s.kind === "peer" && s.code === this.identity.code)));
   }
 

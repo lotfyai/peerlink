@@ -183,6 +183,9 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
   return r;
 }
 
+/** The host of a peerlink server, as the question about another server names it ("relay.example.com", "10.0.0.5:8443"). */
+const SERVER_HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$/i;
+
 /** `agreed`: the person typed it, or said yes to the question of rightsQuestion. */
 async function run(app: SessionApp, input: string, typed: boolean, agreed: boolean, named = false): Promise<Record<string, unknown>> {
   // A task word of an earlier version ("task sara: ...", "tasks on sara"): the one answer. Nothing is done.
@@ -414,13 +417,20 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       say: [`peerlink in ${r.agent}: connection ${r.relay}.`, none ? "No problems found." : `Problems:\n${r.problems.map((x) => `  ${x}`).join("\n")}`, `Test event: ${r.test_event}.`].join("\n"),
     };
   }
+  // "yes relay.example.com": the person's own answer to the question about another peerlink server (app.ts answerServer).
+  // Only a line that the person typed: never the agent's call.
+  if (first === "yes" && SERVER_HOST.test(rest1)) {
+    if (!typed) return { status: "not_done", say: answer(failed("Not accepted"), { notes: ["Only you can say yes to another peerlink server, in a line of your own."], next: step("say it", `peerlink yes ${rest1.trim().toLowerCase()}`) }) };
+    return app.answerServer(rest1);
+  }
   if (first === "accept") {
     if (!rest1) return { say: "Paste the invite link after the word accept: peerlink accept <link>" };
     const as = /^([\s\S]+?)\s+as\s+(\S.{0,39})$/i.exec(rest1);
     const what = (as?.[1] ?? rest1).trim();
     if (parseAddress(what)) return as ? contactRequest(app, what, true, as[2]) : { say: `Type the person's name too: peerlink accept ${what} as <name>` };
-    // "yes" behind the link: the person knows that other server (only a typed line counts, never the model's).
-    return app.acceptInvite(what.replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(what));
+    // A "yes" behind the link is no answer: whoever wrote the link wrote it too. The question about another server comes
+    // first, and its answer is a line of its own ("peerlink yes <host>").
+    return app.acceptInvite(what.replace(/\s+yes$/i, ""));
   }
   if (first === "uninvite") return uninvite(app, rest1);
   if (first === "email") return app.emailWords(rawRest, typed);

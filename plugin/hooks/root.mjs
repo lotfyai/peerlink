@@ -128,5 +128,21 @@ export function typedRoot(text, { slash = [], dollar = [] } = {}) {
   return { sign: m[1], root: m[2].toLowerCase(), sep: m[3] ?? "", name: (m[4] ?? "").toLowerCase(), rest: m[5] };
 }
 
+/** A whole invite link, in each form that peerlink makes (the short one, and the long one with "," or "&"). */
+export const INVITE_LINK = /^https:\/\/peerlink-cli\.com\/i\/(?:#[A-Za-z0-9_-]{22}(?:[,&]r=[A-Za-z0-9.%_~-]{1,300})?|[A-Za-z0-9_-]{16,64}#k=[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{22}[,&]r=[A-Za-z0-9.%_~-]{1,300})$/;
+/**
+ * The line of an invite that a paste broke in two ("peer accept https://peerlink-cli.com/i/#AbCd" and "Ef,r=..." on the
+ * next line): one line again, when the parts make one whole link. Else the text as it is.
+ */
+export function joinedInvite(text) {
+  if (typeof text !== "string" || !/[\r\n]/.test(text)) return text;
+  const m = /^((?:[/$]?peer(?:link)?)\s+accept\s+)(https:\/\/peerlink-cli\.com\/i\/\S*(?:\s*[\r\n]+\s*\S+)+?)((?:[ \t]+as[ \t]+\S.{0,39})?)$/i.exec(text.trim());
+  if (!m) return text;
+  const link = m[2].replace(/\s+/g, "");
+  // A first line that is a whole link already, and a next line of letters only ("yes"), are two lines: never joined.
+  const first = m[2].split(/\s/)[0];
+  if (INVITE_LINK.test(first) && /^[A-Za-z]*$/.test(link.slice(first.length))) return text;
+  return INVITE_LINK.test(link) ? `${m[1]}${link}${m[3]}` : text;
+}
 /** The roots that each place takes with a sign. (The plain word peerlink, with no sign, counts everywhere.) */
 export const SIGNED = { claude: { slash: ["peer"] }, opencode: { slash: ["peer"] }, antigravity: { slash: ["peer"] }, codex: { dollar: ["peerlink"] }, terminal: {} };

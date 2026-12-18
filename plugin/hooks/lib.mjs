@@ -8,7 +8,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { CODEX_ON_WINDOWS, WINDOWS, processes } from "./windows.mjs";
-import { GONE, ROOT, ROOT_TAKEN, SIGNED, shown as shownAs, shownInTerminal, typedRoot } from "./root.mjs";
+import { GONE, ROOT, ROOT_TAKEN, SIGNED, joinedInvite, shown as shownAs, shownInTerminal, typedRoot } from "./root.mjs";
 
 export { ROOT, ROOT_TAKEN };
 
@@ -290,9 +290,9 @@ export const PRIVATE_LINE = /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s
  * never was one (root.mjs). `place`: "antigravity" has its own list, and "/peerlink" as its root when another skill has
  * "/peer" there (antigravity-plugin.ts writes that into the list).
  */
-export const PASTED_INVITE = /^peer\s+(accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39}|\s+yes)?)$/i;
+export const PASTED_INVITE = /^peer\s+(accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:[ \t]+as[ \t]+\S.{0,39}|[ \t]+yes)?)$/i;
 export function typedCommand(prompt, place = "") {
-  const text = typeof prompt === "string" ? prompt.trim() : "";
+  const text = joinedInvite(typeof prompt === "string" ? prompt.trim() : "");
   // The line of an invite, pasted as it is: "peer accept https://peerlink-cli.com/i/#...". The plain word peer is no root
   // (a sentence can start with it: "peer review this change"); this one exact form, with a peerlink invite link, is safe.
   const pasted = PASTED_INVITE.exec(text);
@@ -341,13 +341,19 @@ export function rootHere(input, codex = isCodexHook(), pid = claudePid()) {
 }
 
 /**
- * Does this text hold a line that peerlink would take as a command of the person: one that starts with the word
- * peerlink, or with a slash or dollar form of it (/peerlink-share, /peer..., $peerlink)? (A sentence about peerlink,
- * as in "peerlink build is red", is none.)
+ * Does this text hold a line that peerlink would take as a command of the person? Only a line with the root is one
+ * (rooted: a plain line is never a command): one that starts with the word peerlink, or with a slash or dollar form of
+ * it (/peer..., /peerlink, $peerlink), and the line of an invite, which is taken as it is pasted ("peer accept <link>").
+ * Plain words ("yes", "share with eve") are no command any more, so they pass. (A sentence about peerlink, as in
+ * "peerlink build is red", is none.)
  */
 export function holdsPeerlinkLine(text) {
   if (typeof text !== "string") return false;
-  return text.split(/\r?\n/).some((l) => /^[\s"'`>*-]*(?:[/$]peer|peerlink(?:\s+\S|-[a-z]))/i.test(l) && !/^[\s"'`>*-]*peerlink\s+(?:is|was|has|had|repo|project|build|tests?|code|docs?|issue|pr|ci)\b/i.test(l));
+  return text.split(/\r?\n/).some((raw) => {
+    const l = raw.replace(/^[\s"'`>*-]+/, "").replace(/["'`\s]+$/, "");
+    if (/^(?:[/$]peer|peerlink(?:\s+\S|-[a-z]))/i.test(l) && !/^peerlink\s+(?:is|was|has|had|repo|project|build|tests?|code|docs?|issue|pr|ci)\b/i.test(l)) return true;
+    return /^peer\s+accept\s+https:\/\/peerlink-cli\.com\/i\//i.test(l);
+  });
 }
 
 /**
@@ -372,7 +378,7 @@ export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|msg|invite|uninvite|add|a
  * of two words, "message <text>" with no name, "reply <text>", "send <file> to <name>"). Not "read" (the agent must
  * see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|yes\s+[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * A line with a word that peerlink has no more (root.mjs GONE: the task words), after the root: the words for the helper,

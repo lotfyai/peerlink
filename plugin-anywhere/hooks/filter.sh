@@ -72,9 +72,10 @@ esac
 # The prompt starts with the word peerlink.
 p='"[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk] '
 # A message or reply may carry line breaks (a paste); every other command is one line. (A task line of an earlier
-# version too: tasks are gone, and the runner answers it with one fixed text.)
+# version too: tasks are gone, and the runner answers it with one fixed text. And the line of an invite that a paste
+# broke in two: the runner joins the link again.)
 case $rest in
-  $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:* | $p[Tt][Aa][Ss][Kk]' '* | $p[0-9]:* | $p[0-9][0-9]:*) ;;
+  $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:* | $p[Tt][Aa][Ss][Kk]' '* | $p[Aa][Cc][Cc][Ee][Pp][Tt]' '* | $p[0-9]:* | $p[0-9][0-9]:*) ;;
   *'\n'* | *'\r'*) exit 0 ;;
   $p* | ${p% }'"'*) ;;
   *) exit 0 ;;

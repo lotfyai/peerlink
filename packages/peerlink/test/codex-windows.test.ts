@@ -84,6 +84,10 @@ describe("two Codex windows in two projects", () => {
     await prompt("T-web", webDir, "please fix the tests");
     expect(await tool("T-web", webDir)).toBe(null);
     expect((await tool("T-api", apiDir))?.hookSpecificOutput.permissionDecision).toBe("deny");
+    // A prompt typed in the same window while its guarded turn runs joins that turn; after its end the next one is clean.
+    await prompt("T-api", apiDir, "thanks, go on");
+    expect((await tool("T-api", apiDir))?.hookSpecificOutput.permissionDecision).toBe("deny");
+    await hook("signal.mjs", ["Stop"], { session_id: "T-api", cwd: apiDir, hook_event_name: "Stop" });
     await prompt("T-api", apiDir, "thanks, go on");
     expect(await tool("T-api", apiDir)).toBe(null);
   });

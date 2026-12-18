@@ -123,7 +123,7 @@ describe('hiding a secret in a shell command', () => {
   });
 
   it("normal commands are no secret: they wait for the user", () => {
-    for (const c of ["npm test", "git log --oneline -5", "echo {a,b}", "sed 's/a/b/' x.txt", "crontab -l", "git diff HEAD~2"]) expect(decide("Bash", { command: c }, "Eve", cwd, {})?.permissionDecisionReason, c).toContain("their next prompt allows it");
+    for (const c of ["npm test", "git log --oneline -5", "echo {a,b}", "sed 's/a/b/' x.txt", "crontab -l", "git diff HEAD~2"]) expect(decide("Bash", { command: c }, "Eve", cwd, {})?.permissionDecisionReason, c).toContain("their prompt after it allows it");
     expect(mentionsSecret("node scripts/env-check.js")).toBe(false);
   });
 

@@ -188,6 +188,8 @@ export function anywhereForm(input: unknown): { kind: AnywhereKind; words: strin
   if (/^email$/i.test(one) || PRIVATE_LINE.test(w)) return { kind: "email", words: w };
   if (/^username(?: +@?[\p{L}\p{N}._@-]{1,60}(?: +yes)?)?$/iu.test(one)) return { kind: "username", words: one };
   if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME}| +yes)?$`, "iu").test(one)) return { kind: "accept", words: one };
+  // The person's own yes to the question about another peerlink server, a line of its own ("peerlink yes relay.example.com").
+  if (/^yes +[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$/i.test(one)) return { kind: "accept", words: one };
   if (/^(?:message|tell) +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
   // "peerlink message" shows the list; "peerlink 2: hello" takes a row of it.
   if (/^(?:message|tell|sessions|uninvite(?: +all| +[0-9a-f]{8,64})?)$/i.test(w) || NUMBER.test(w)) return { kind: "message", words: w };

@@ -905,7 +905,13 @@ describe("three people, one shared session", () => {
     expect(y.content).toMatch(/^Eve sent notes\.md \(\d+ bytes, text\)\. To get it: peerlink get notes\.md$/);
     expect(existsSync(path.join(omar.home, "inbox"))).toBe(false);
     expect(((await state(omar)).files_in ?? []).map((f: { name: string; state: string }) => [f.name, f.state])).toEqual([["notes.md", "waiting"]]);
-    await starts(shop, y);
+    // The state after the yes: the turn works on the message with the yes. The file is not part of that yes: when the
+    // agent takes it (the owner never saw it), the rest of the turn has the data guard.
+    expect(await starts(shop, y)).toMatchObject({ tainted: true, access: "yes" });
+    expect(String((await tool(shop, "get notes.md")).data.say)).toContain("notes.md is saved");
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
+    expect(JSON.stringify((await tool(shop, "read notes.md")).data)).toContain("FILESECRET");
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
     await stop(shop);
     // A file of a sender who gets a no is refused at the server, and never listed here.
     await fs.writeFile(path.join(dir, "second.md"), "# Second\nFILESECRET again\n");

@@ -466,10 +466,11 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
 
   it("never inside a running turn; add asks first; a question from the model path takes a typed yes", async () => {
     const run = async (args: string) => (await aliApp.signal({ event: "RunCommand", args })) as { handled: boolean; say?: string };
-    // A peer's message is being handled (its turn runs): a typed fast command goes to the model, and the
-    // turn stays guarded (no reply to the peer without the user's yes).
+    // A peer's message is being handled (its turn runs): a typed peerlink line never goes to the model there. What only
+    // reads is answered for the person; the turn stays guarded (no reply to the peer without the user's yes).
     await aliApp.peerTurn("Eve");
-    expect((await run("peerlink status")).handled).toBe(false);
+    expect((await run("peerlink status")).handled).toBe(true);
+    expect(await aliApp.signal({ event: "TurnState" })).toMatchObject({ tainted: true });
     expect((await cmd(aliApp, "share with sara")).text).toContain("works only in a turn the user started");
     await aliApp.signal({ event: "Stop" });
     expect((await run("peerlink status")).handled).toBe(true);

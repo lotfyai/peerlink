@@ -287,15 +287,17 @@ describe("accepting a link", () => {
     expect(await loadContacts()).toEqual([]);
   });
 
-  it("a link to a server that I never used: nothing connects before the typed yes, the model cannot give it, and never a private address", async () => {
+  it("a link to a server that I never used: the question names the server; only a line of its own that names it is the yes, never a yes in the line of the link, never the model's; never a private address", async () => {
     const omar = await newIdentity("Omar");
     const { link, relay } = linkOf(omar);
     const a = appFor((await project("one")).id);
     const asked: string[] = [];
     a.relayFor = (b: string) => (asked.push(b), relay);
     const other = link.replace("r=relay.test", "r=evil.example");
-    const question = /^This link uses another peerlink server: evil\.example\.[\s\S]*type: peerlink accept https:\S+ yes$/;
+    const question = /^This link uses another peerlink server: evil\.example\n[\s\S]*\nIf you know this server, type: peerlink yes evil\.example$/;
     await expect(runCommand(a, `accept ${other}`, true)).rejects.toThrow(question);
+    // A "yes" in the line of the link (as an inviter can write it), typed or pasted: the question again, nothing connects.
+    for (const line of [`accept ${other} yes`, `peerlink accept ${other} yes`, `peer accept ${other} yes`]) await expect(runCommand(a, line, true), line).rejects.toThrow(question);
     // The agent passes it on: the person is asked, and that yes is no yes to the other server.
     const q = await runCommand(a, `accept ${other} yes`);
     expect(q).toMatchObject({ status: "needs_confirmation", opens: true });
@@ -304,13 +306,37 @@ describe("accepting a link", () => {
     a.notePrompt("yes");
     await expect(a.confirmSend(String(q.confirm_id))).rejects.toThrow(question);
     await expect(a.acceptInvite(other)).rejects.toThrow(question);
+    // The model cannot say the yes; a yes at once with the question (two lines pasted together) is not the person's.
+    expect((await runCommand(a, "yes evil.example")).say).toMatch(/^✗ Not accepted\n\n {2}Only you can say yes to another peerlink server, in a line of your own\./);
+    await expect(runCommand(a, "yes evil.example", true)).rejects.toThrow(/^Not accepted\. This yes came at once with the question/);
+    await expect(runCommand(a, "yes other.example", true)).rejects.toThrow(/^No question about the server other\.example is open, so nothing was done\./);
     expect(asked).toEqual([]);
     for (const inside of ["192.168.1.10", "10.0.0.5:8443", "169.254.169.254", "nas.local", "https://[fd00::1]"])
       await expect(runCommand(a, `accept ${link.replace("r=relay.test", `r=${encodeURIComponent(inside)}`)} yes`, true), inside).rejects.toThrow(/inside a private network/);
     expect(asked).toEqual([]);
-    // A contact from another server has that server in the name.
-    expect((await runCommand(a, `accept ${other} yes`, true)).say).toContain("✓ Connected with Omar@evil.example\n");
+    // The person read the question, and types the yes with the name of the server: then it connects. A contact from
+    // another server has that server in the name.
+    await new Promise((r) => setTimeout(r, 2100));
+    expect((await runCommand(a, "yes evil.example", true)).say).toContain("✓ Connected with Omar@evil.example\n");
     expect(new Set(asked)).toEqual(new Set(["https://evil.example"]));
+    // The question is answered: the same yes again finds none.
+    await expect(runCommand(a, "yes evil.example", true)).rejects.toThrow(/^No question about the server evil\.example is open/);
+  });
+
+  it("the forms of a link: the long form with \",\" (made now) and with \"&\" (older), split in two words by PowerShell; a cut link is not complete", async () => {
+    for (const [n, change] of [["comma", (l: string) => l.replace("&r=", ",r=")], ["powershell", (l: string) => l.replace("&r=", " r=")]] as const) {
+      const { link, relay } = linkOf(await newIdentity("Omar"));
+      const a = appFor((await project(n)).id);
+      a.relayFor = () => relay;
+      expect(await say(a, `accept ${change(link)}`), n).toContain("✓ Connected with Omar");
+      // (The test links share one token: the next one is a new link again.)
+      await updateState((s) => void (s.accepted_invites = []));
+    }
+    const { link, relay } = linkOf(await newIdentity("Omar"));
+    const a = appFor((await project("cut")).id);
+    a.relayFor = () => relay;
+    for (const cut of [link.replace("r=relay.test", "r=http%3A%2"), `${INVITE_BASE}/i/#KEOZVtoKvdLzP1pD2P_ezA,r=http%3A%2`, link.slice(0, link.indexOf("&"))])
+      await expect(runCommand(a, `accept ${cut}`, true), cut).rejects.toThrow(/^That invite link is not complete\. Ask the person to send the whole link again/);
   });
 
   it("a person accepts my link: the notice has their own name, goes to the session of the invite, and nothing is shared", async () => {
