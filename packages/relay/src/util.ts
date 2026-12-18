@@ -202,12 +202,33 @@ export function utcDay(ts = Date.now()): string {
   return new Date(ts).toISOString().slice(0, 10);
 }
 
+/**
+ * The body, at most `max` bytes. A body with no Content-Length (chunked) is read piece by piece, and the reading stops at the
+ * first byte over `max`: a big body is never read whole only to be refused.
+ */
 export async function readBodyLimited(req: Request, max: number): Promise<Uint8Array> {
   const len = Number(req.headers.get("content-length") ?? "0");
-  if (len > max) throw new RelayError(413, "too_large", `body over ${max} bytes`);
-  const buf = new Uint8Array(await req.arrayBuffer());
-  if (buf.length > max) throw new RelayError(413, "too_large", `body over ${max} bytes`);
-  return buf;
+  const tooLarge = () => new RelayError(413, "too_large", `body over ${max} bytes`);
+  if (len > max) throw tooLarge();
+  if (!req.body) return new Uint8Array();
+  const reader = req.body.getReader();
+  const parts: Uint8Array[] = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    got += value.byteLength;
+    if (got > max) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    parts.push(value);
+  }
+  if (parts.length === 1) return parts[0]!;
+  const out = new Uint8Array(got);
+  let at = 0;
+  for (const part of parts) (out.set(part, at), (at += part.byteLength));
+  return out;
 }
 
 /**

@@ -113,7 +113,7 @@ describe("a relay that lies", () => {
       if (op === "list_hooks") return { hooks: [] };
       throw new RelayCallError(0, "bad_request", "a signing secret of at least 16 characters is required");
     });
-    await expect(createHook(app, { name: "old2", provider: "gitlab" })).rejects.toThrow("Nothing was made.");
+    await expect(createHook(app, { name: "old2", provider: "github" })).rejects.toThrow("Nothing was made.");
     expect(await local()).toEqual(before);
     // What the server was told: the name, the session and the kind. Never a secret.
     for (const a of asked.filter((x) => x.op === "create_hook")) expect(Object.keys(a.args).sort()).toEqual(["name", "session", "signing"]);

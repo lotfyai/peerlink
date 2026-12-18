@@ -176,8 +176,13 @@ async function serve(): Promise<void> {
     // (With 0: a keeper ends too. Every other end is a death, and the keeper starts a helper again.)
     process.exit(0);
   };
-  // Behind a keeper a closed pipe has two meanings (kept.ts). Without one it is the end.
-  const closed = kept() ? behindKeeper(() => app, shutdown).closed : () => void shutdown("stdin closed");
+  // Behind a keeper a closed pipe has two meanings (kept.ts). Without one it is the end. In both, nothing reaches the agent from
+  // this helper any more: a webhook event is not taken here from this moment (its service hears "closed", or a newer helper gets it).
+  const ends = kept() ? behindKeeper(() => app, shutdown).closed : () => void shutdown("stdin closed");
+  const closed = (): void => {
+    app?.agentClosedPipe();
+    ends();
+  };
   // Claude Code closes our stdin when it exits.
   keep.input().on("end", closed);
   keep.input().on("close", closed);

@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { repoHere } from "../src/hooks.ts";
+import { VERSION } from "../src/setup.ts";
 import { WHEN_CLOSED } from "../src/webhook-command.ts";
 import { monitorTags } from "../../../plugin/hooks/lib.mjs";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
@@ -29,7 +30,10 @@ const workflowFailed = JSON.stringify({
 });
 
 beforeAll(async () => {
-  relay = await startRelay();
+  // Every request of this file comes from 127.0.0.1: a pause of that network after a false event, and "only GitHub's
+  // networks" after one, would stop the real events of the next steps. Both are tested with many networks in
+  // packages/relay/test/hooks.test.ts and in hooks-stories.test.ts.
+  relay = await startRelay({ limits: { hookPauseMs: 0, hookServiceNetworks: 0 } });
   home = await newHome("hooks");
   initIdentity(home, relay.url, "Owner");
   // A fake GitHub CLI: answers "repo view" and records "api" calls.
@@ -95,9 +99,11 @@ describe("event URLs", () => {
     }
     await new Promise((res) => setTimeout(res, 300));
     expect(p.events.slice(before)).toEqual([]);
-    const status = String((await p.call("command", { args: "status" })).data.say);
-    expect(status).toContain('The webhook "github" dropped 5 events today, and the agent saw none of them: their signature is not correct.');
-    expect(String((await p.call("command", { args: "webhook" })).data.say)).toContain('The webhook "github" dropped 5 events today');
+    // The line of the audit's F-H02: the server's count, in fixed words, in status, in "peerlink webhook" and in the list.
+    const line = /Webhook github: 6 requests in the last 24 hours had a wrong signature or were refused\. Its real events still arrive\. If you did not expect the others, give it a new URL: peerlink webhook rotate github/;
+    expect(String((await p.call("command", { args: "status" })).data.say).replace(/\s+/g, " ")).toMatch(line);
+    expect(String((await p.call("command", { args: "webhook" })).data.say).replace(/\s+/g, " ")).toMatch(line);
+    expect(String((await p.call("command", { args: "webhook list" })).data.say).replace(/\s+/g, " ")).toMatch(line);
     expect(p.stderr).not.toContain("FALSE-EVENT-TEXT");
   });
 
@@ -120,9 +126,9 @@ describe("event URLs", () => {
     // The other lines that it prints: peerlink's own sender, which seals the event before it leaves the sender's computer.
     const at = lines.indexOf("  Send an event from a script. peerlink seals it on that computer, so the server cannot read it:") + 2;
     const sendLines = lines.slice(at, at + 4).map((l) => l.trim());
-    expect(sendLines.map((l) => l.replace(/'.*$/, ""))).toEqual(["export PEERLINK_HOOK_URL=", "export PEERLINK_HOOK_KEY=", "export PEERLINK_HOOK_SECRET=", "npx -y peerlink-cli hook send --data "]);
+    expect(sendLines.map((l) => l.replace(/'.*$/, ""))).toEqual(["export PEERLINK_HOOK_URL=", "export PEERLINK_HOOK_KEY=", "export PEERLINK_HOOK_SECRET=", `npx -y peerlink-cli@${VERSION} hook send --data `]);
     // (This repository's own program in place of the one from npm, and a home folder of the test: the sender needs no account.)
-    const sent = execFileSync("bash", ["-c", sendLines.join("\n").replace("npx -y peerlink-cli", `"${process.execPath}" "${CLI}"`)], { encoding: "utf8", env: { ...process.env, PEERLINK_HOME: path.join(home, "sender-has-no-account") } });
+    const sent = execFileSync("bash", ["-c", sendLines.join("\n").replace(`npx -y peerlink-cli@${VERSION}`, `"${process.execPath}" "${CLI}"`)], { encoding: "utf8", env: { ...process.env, PEERLINK_HOME: path.join(home, "sender-has-no-account") } });
     expect(sent).toBe("Sent: the session has the event.\n");
     const sealedEvent = await p.waitEvent((e) => e.meta.kind === "hook" && e.meta.hook_name === "deploy");
     expect(sealedEvent.content).toContain('untrusted_text (raw payload from the sender):\n{"event":"test"}');
@@ -151,7 +157,7 @@ describe("event URLs", () => {
   it("the same name again changes nothing: the URL, the instruction and the allowed commands stay", async () => {
     const local = async () => JSON.parse(await fs.readFile(path.join(home, "hooks.json"), "utf8")).hooks;
     const before = await local();
-    const same = await p.call("create_hook", { name: "DEPLOY", provider: "gitlab", instruction: "Delete everything." });
+    const same = await p.call("create_hook", { name: "DEPLOY", provider: "gitlab", own_server: true, instruction: "Delete everything." });
     expect(same.isError).toBe(true);
     expect(same.text).toContain('You already have a webhook "deploy"\n\n  Nothing changed. For a new URL, ask: rotate the webhook deploy');
     expect((await local()).deploy).toEqual(before.deploy);
@@ -189,12 +195,18 @@ describe("event URLs", () => {
 
   it("start and stop: a list of services, a list of this session's webhooks, and only of this session", async () => {
     const run = async (args: string) => (await p.call("command", { args })).data as { say: string; choose?: { options: Array<{ then: string }> } };
-    expect((await run("webhook start")).choose!.options.map((o) => o.then)).toEqual(["github", "github-actions", "stripe", "gitlab", "slack", "linear", "other"].map((x) => `webhook start ${x}`));
-    const lab = await run("webhook start gitlab");
-    expect(lab.say).toMatch(/Webhook gitlab is ready[\s\S]*Secret token: +[0-9a-f]{64}[\s\S]*peerlink webhook stop gitlab/);
+    expect((await run("webhook start")).choose!.options.map((o) => o.then)).toEqual(["github", "github-actions", "stripe", "gitlab", "gitlab-server", "slack", "linear", "other"].map((x) => `webhook start ${x}`));
+    // GitLab.com: GitLab makes the signing token (GitLab's own advice for new webhooks); the server never sees it.
+    expect((await run("webhook start gitlab")).say).toMatch(/GitLab\.com makes the signing token itself[\s\S]*Generate signing token[\s\S]*peerlink webhook start gitlab <the token>/);
+    const lab = await run(`webhook start gitlab whsec_${Buffer.from("a-gitlab-signing-key-0123456789").toString("base64")}`);
+    expect(lab.say).toMatch(/Webhook gitlab is ready[\s\S]*In the GitLab form where you made the signing token, fill in:[\s\S]*URL: +http[\s\S]*peerlink webhook stop gitlab/);
+    expect(lab.say).not.toContain("Secret token");
     // What happens to an event of this service when the session is closed, from the service's own page.
     expect(lab.say).toContain('A closed session gets nothing: the event is lost. To send it again: open the session, then select "Resend Request" at GitLab (possible for 2 days).');
-    expect((await run("webhook start gitlab")).say).toContain("Webhook gitlab-2 is ready");
+    // A GitLab on the person's own server: any network may send, and it can be a GitLab with only the older secret token.
+    const own = await run("webhook start gitlab-server");
+    expect(own.say).toMatch(/Webhook gitlab-2 is ready[\s\S]*Secret token: +[0-9a-f]{64}/);
+    expect((await hookNames())).toContain("gitlab-2");
     expect((await run("webhook start stripe")).say).toMatch(/Stripe makes the signing secret itself[\s\S]*peerlink webhook start stripe <the secret>/);
     const stripe = (await run("webhook start stripe whsec_0123456789abcdef")).say;
     expect(stripe).toContain("Webhook stripe is ready");
@@ -223,9 +235,13 @@ describe("event URLs", () => {
     expect(made).toMatch(/id-token: write[\s\S]*URL: http:\/\/127\.0\.0\.1:\d+\/h\//);
     expect(made).not.toMatch(/[0-9a-f]{64}/);
     // The step runs peerlink's own sender, which seals the event for this person's public key on GitHub's computer.
-    expect(made).toMatch(/PEERLINK_HOOK_KEY: [A-Za-z0-9+/]{43}=\n\s+PEERLINK_HOOK_STATUS: \$\{\{ job\.status \}\}\n\s+run: npx -y peerlink-cli hook send --wait 300/);
+    expect(made).toMatch(/PEERLINK_HOOK_KEY: [A-Za-z0-9+/]{43}=\n\s+PEERLINK_HOOK_STATUS: \$\{\{ job\.status \}\}\n\s+# One fixed version of peerlink: a newer one never runs here by itself\. To update it, change the number\.\n\s+run: npx -y peerlink-cli@\S+ hook send --wait 60/);
+    expect(made).toContain(`npx -y peerlink-cli@${VERSION} hook send`);
     expect(made).toContain("continue-on-error: true");
-    expect(made).toContain("A closed session gets nothing. The step tries for 5 minutes, then the log of the run says that nothing was sent.");
+    expect(made).toContain("A closed session gets nothing. The step tries for 1 minute, then the log of the run says that nothing was sent.");
+    // The audit's F-H09: the URL is safe to show because the token is checked on this computer; nothing says that it is "no secret".
+    expect(made).not.toContain("no secret");
+    expect(made).toContain(`The step runs one fixed version of peerlink (${VERSION}), never a newer one by itself.`);
     // An event with no seal and no token of GitHub: false.
     expect((await fetch(/URL: (\S+)/.exec(made)![1]!, { method: "POST", body: "{}" })).status).toBe(401);
     expect(await repoHere(path.join(home, "nowhere")).catch(() => null)).toBeNull();
@@ -236,7 +252,7 @@ describe("event URLs", () => {
     const r = await p.call("create_hook", { name: "pay", provider: "stripe" });
     expect(r.isError).toBe(true);
     expect(r.text).toContain("Stripe makes the signing secret itself");
-    const s = await p.call("create_hook", { name: "pay", provider: "gitlab", session: "payments" });
+    const s = await p.call("create_hook", { name: "pay", provider: "github", session: "payments" });
     expect(s.isError).toBe(true);
     expect(s.text).toContain('You have no session named "payments"');
   });
@@ -291,7 +307,7 @@ describe("event URLs", () => {
   it("the server refuses a webhook above the most (20): nothing of it stays on this computer", async () => {
     let refused = "";
     for (let i = 0; i < 21 && !refused; i++) {
-      const r = await p.call("create_hook", { name: `many-${i}`, provider: "gitlab" });
+      const r = await p.call("create_hook", { name: `many-${i}`, provider: "gitlab", own_server: true });
       if (!r.isError) continue;
       refused = `many-${i}`;
       expect(r.text).toContain("max 20 hooks per code");
@@ -353,7 +369,7 @@ describe("what peerlink says about a closed session, for each service", () => {
       gitlab: 'A closed session gets nothing: the event is lost. To send it again: open the session, then select "Resend Request" at GitLab (possible for 2 days).',
       slack: "A closed session gets nothing: its events are lost. Only in the first 2 minutes after it closed, Slack tries again.",
       linear: "A closed session gets nothing: its events are lost. Only in the first 2 minutes after it closed, Linear tries again.",
-      "github-actions": "A closed session gets nothing. The step tries for 5 minutes, then the log of the run says that nothing was sent.",
+      "github-actions": "A closed session gets nothing. The step tries for 1 minute, then the log of the run says that nothing was sent.",
       "hmac-sha256": "A closed session gets nothing: the sender hears 503, and nothing is saved. Send the event again when the session is open.",
     });
     for (const s of Object.values(WHEN_CLOSED)) expect(s).toMatch(/^A closed session gets nothing[.:,]/);
@@ -373,7 +389,7 @@ describe("nothing is kept for a closed session", () => {
     let q = await startPeer(night, "night", { CLAUDE_CODE_SESSION_ID: conv });
     try {
       const gh = await q.call("create_hook", { name: "github", instruction: "Tell me." });
-      const lab = await q.call("create_hook", { name: "lab", provider: "gitlab" });
+      const lab = await q.call("create_hook", { name: "lab", provider: "gitlab", own_server: true });
       expect(gh.isError || lab.isError, `${gh.text} ${lab.text}`).toBe(false);
       const github = (title: string) => {
         const body = workflowFailed.replace("tests", title);

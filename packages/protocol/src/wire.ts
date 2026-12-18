@@ -56,12 +56,14 @@ export interface HookPartFrame {
  * What the helper did with it: `taken` (checked, and the session has it), `duplicate` (it came before), `ignored` (a
  * good event that wakes nobody: GitHub's ping), `challenge` (a service checks the URL and wants this token back),
  * `false` (the signature is not correct, or this computer has no such webhook: the agent never sees it), `refused`
- * (a good sender, and something that the session does not take: a file of a wrong kind).
+ * (a good sender, and something that the session does not take: a file of a wrong kind), `closed` (this helper lost its
+ * agent: the window closed, or the agent loads peerlink again; nothing was delivered, and the server answers as for a
+ * closed session). `taken` comes only after the agent has the event, or after it is kept on the person's computer.
  */
 export interface HookAnswerFrame {
   t: "hook_ok";
   n: string;
-  r: "taken" | "duplicate" | "ignored" | "challenge" | "false" | "refused";
+  r: "taken" | "duplicate" | "ignored" | "challenge" | "false" | "refused" | "closed";
   /** One short sentence for the sender's log. */
   message?: string;
   challenge?: string;

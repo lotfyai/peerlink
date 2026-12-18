@@ -4,7 +4,7 @@
 import { createHash, createHmac, timingSafeEqual as nodeEqual } from "node:crypto";
 import { fromB64, fromHex, fromUtf8, outsideFileName, utf8 } from "@peerlink/protocol";
 
-const hmacSha256 = async (key: string, data: Uint8Array): Promise<Uint8Array> => new Uint8Array(createHmac("sha256", key).update(data).digest());
+const hmacSha256 = async (key: string | Uint8Array, data: Uint8Array): Promise<Uint8Array> => new Uint8Array(createHmac("sha256", key).update(data).digest());
 export const sha256Hex = async (data: Uint8Array | string): Promise<string> => createHash("sha256").update(data).digest("hex");
 const timingSafeEqual = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && nodeEqual(a, b);
 
@@ -20,9 +20,14 @@ export interface SigningConfig {
   tsHeader?: string | null;
 }
 
-/** Replay window for timestamps (Stripe and generic HMAC): 5 minutes. */
+/** Replay window for timestamps (Stripe, Slack, GitLab's signing token and generic HMAC): 5 minutes. */
 export const STRIPE_TOLERANCE_S = 300;
 export const TIMESTAMP_TOLERANCE_S = 300;
+/** Linear signs the time in the body (webhookTimestamp, ms) and asks to refuse one more than a minute off (linear.app/developers/webhooks). */
+export const LINEAR_TOLERANCE_S = 60;
+
+/** GitLab's signing token (GitLab 19.0 and newer): "whsec_" and the key in base64 (docs.gitlab.com/user/project/integrations/webhooks). */
+export const isGitlabSigningToken = (secret: string | null | undefined): boolean => typeof secret === "string" && /^whsec_[A-Za-z0-9+/=]{16,}$/.test(secret);
 
 /** The request's headers as the server passed them on, lower case. */
 export interface HookHeaders {
@@ -110,10 +115,45 @@ export async function verifyHookSignature(cfg: SigningConfig, headers: HookHeade
   if (cfg.kind === "linear") {
     const h = (headers["linear-signature"] ?? "").trim();
     if (!/^[0-9a-fA-F]{64}$/.test(h)) return "missing signature header linear-signature";
-    return timingSafeEqual(fromHex(h), await hmacSha256(cfg.secret, body)) ? null : "bad signature";
+    if (!timingSafeEqual(fromHex(h), await hmacSha256(cfg.secret, body))) return "bad signature";
+    // The signature covers the body, so its time is signed too: an old event (a copy sent again later) is refused, also after
+    // the session started again with an empty list of the events that came.
+    const sent = (tryParseJson(body) as { webhookTimestamp?: unknown } | null)?.webhookTimestamp;
+    if (typeof sent !== "number" || !Number.isFinite(sent)) return "missing or malformed timestamp webhookTimestamp";
+    return Math.abs(nowMs - sent) > LINEAR_TOLERANCE_S * 1000 ? "timestamp outside tolerance" : null;
   }
   if (cfg.kind === "gitlab") {
-    // GitLab signs nothing: it sends the secret itself in a header.
+    // GitLab's signing token: HMAC-SHA256 of "<webhook-id>.<webhook-timestamp>.<body>", the key is the token's base64 part,
+    // and the header holds one or more "v1,<base64>" (the Standard Webhooks form). The server never sees the token.
+    if (isGitlabSigningToken(cfg.secret)) {
+      const sig = (headers["webhook-signature"] ?? "").trim();
+      if (!sig) return "missing signature header webhook-signature";
+      const id = (headers["webhook-id"] ?? "").trim();
+      const ts = (headers["webhook-timestamp"] ?? "").trim();
+      if (!id || id.length > 200 || !/^\d{9,11}$/.test(ts)) return "missing or malformed timestamp header webhook-timestamp";
+      if (Math.abs(nowMs / 1000 - Number(ts)) > TIMESTAMP_TOLERANCE_S) return "timestamp outside tolerance";
+      let key: Uint8Array;
+      try {
+        key = fromB64(cfg.secret.slice("whsec_".length));
+      } catch {
+        return "hook has no signing secret";
+      }
+      const expected = await hmacSha256(key, withPrefix(`${id}.${ts}.`, body));
+      let ok = false;
+      for (const part of sig.split(/\s+/)) {
+        const [version, value = ""] = part.split(",");
+        if (version !== "v1") continue;
+        let got: Uint8Array;
+        try {
+          got = fromB64(value);
+        } catch {
+          continue;
+        }
+        ok = timingSafeEqual(got, expected) || ok;
+      }
+      return ok ? null : "bad signature";
+    }
+    // The older secret token: GitLab sends the secret itself in a header (GitLab: "not recommended for new webhooks").
     const h = headers["x-gitlab-token"];
     if (!h) return "missing signature header x-gitlab-token";
     return timingSafeEqual(utf8(h), utf8(cfg.secret)) ? null : "bad signature";
@@ -189,7 +229,9 @@ export function hmacTimestampHeader(name: string | null | undefined): string {
  *    delivery id is still caught);
  *  - Stripe: the event id (the signature also covers a 5-minute timestamp);
  *  - hmac-sha256: the SHA-256 of the signed "<timestamp>.<body>" (the timestamp window is 5 minutes);
- *  - linear, slack, gitlab: the SHA-256 of the body.
+ *  - GitLab's signing token: webhook-id (signed, the same in GitLab's own repeats), and the SHA-256 of the body;
+ *  - Linear: Linear-Delivery, and the SHA-256 of the body (its signed time allows 60 seconds);
+ *  - slack, gitlab with the older secret token: the SHA-256 of the body.
  */
 export async function eventIds(kind: SigningKind, headers: HookHeaders, parsed: unknown, body: Uint8Array, tsHeader: string | null): Promise<string[]> {
   if (kind === "hmac-sha256") {
@@ -201,6 +243,9 @@ export async function eventIds(kind: SigningKind, headers: HookHeaders, parsed: 
     const gh = headers["x-github-delivery"];
     return [...(gh ? [`gh:${gh.slice(0, 100)}`] : []), `ghbody:${await sha256Hex(body)}`];
   }
+  // (A header that a false request sets is never remembered: only the ids of an event with a correct signature are.)
+  if (kind === "gitlab" && headers["webhook-signature"] && headers["webhook-id"]) return [`glid:${headers["webhook-id"].slice(0, 100)}`, `sha256:${await sha256Hex(body)}`];
+  if (kind === "linear" && headers["linear-delivery"]) return [`linear:${headers["linear-delivery"].slice(0, 100)}`, `sha256:${await sha256Hex(body)}`];
   if (parsed && typeof parsed === "object" && (parsed as { object?: unknown }).object === "event") {
     const id = (parsed as { id?: unknown }).id;
     if (typeof id === "string") return [`stripe:${id.slice(0, 100)}`];

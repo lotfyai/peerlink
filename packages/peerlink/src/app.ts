@@ -1286,12 +1286,28 @@ export class PeerApp {
       });
     },
     unknownHook: (name) => this.onUnknownHook(name),
+    hasAgent: () => !this.agentGone,
     give: (id, hook, content, meta) => {
-      // Like a message of the server: after everything that came before it.
+      if (this.agentGone) return false;
+      // Like a message of the server: after everything that came before it. The service hears "taken" only after this.
       const env: Envelope = { v: 1, id, kind: "hook", from: `hook:${hook}`, to: this.identity.code, session: this.session, hop: 0, ts: Date.now(), ciphertext: "" };
-      this.queue = this.queue.then(() => this.deliverToClaude(env, { content, meta: cleanMeta(meta) })).catch((e) => this.log(`webhook event ${id} failed: ${(e as Error).message}`));
+      const done = this.queue.then(
+        () => this.deliverToClaude(env, { content, meta: cleanMeta(meta) }).then(
+          // (A push into a pipe that closed meanwhile reaches nobody.)
+          () => !this.agentGone,
+          (e: unknown) => (this.log(`webhook event ${id} failed: ${(e as Error).message}`), false),
+        ),
+      );
+      this.queue = done.then(() => {});
+      return done;
     },
   });
+
+  /** The agent closed the pipe of this helper (cli.ts): from now on no webhook event is taken here (hook-events.ts). */
+  private agentGone = false;
+  agentClosedPipe(): void {
+    this.agentGone = true;
+  }
 
   /** One line when a webhook of this session dropped several false events today (hook-events.ts), or null. */
   hookNote(): string | null {

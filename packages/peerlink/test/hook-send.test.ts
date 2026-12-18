@@ -80,7 +80,8 @@ function helper(name: string) {
     maxFileBytes: () => 10_000_000,
     fileTaken: async (f) => void files.push(f),
     unknownHook: () => {},
-    give: (_id, _hook, content) => void given.push(content),
+    hasAgent: () => true,
+    give: (_id, _hook, content) => (given.push(content), true),
   });
   const answers: HookAnswerFrame["r"][] = [];
   /** What the server does: it passes the bytes on, and turns the helper's answer into the answer for the sender. */

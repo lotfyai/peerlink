@@ -17,6 +17,8 @@ const run = promisify(execFile);
 export type { Provider } from "./hook-local.ts";
 import { loadLocalHooks as loadLocal, setLocalHook as setLocal, type LocalHook, type Provider } from "./hook-local.ts";
 import { actionsRule } from "./hook-oidc.ts";
+import { isGitlabSigningToken } from "./hook-check.ts";
+import { VERSION } from "./setup.ts";
 
 export const DEFAULT_GITHUB_INSTRUCTION = "Tell me which workflow failed and on which branch, and ask me if you should find the cause.";
 export const DEFAULT_GITHUB_EVENTS = ["workflow_run"];
@@ -35,13 +37,23 @@ function setupSteps(provider: Provider, url: string, secret: string | null, key:
     case "stripe":
       return ["In Stripe, open Developers > Webhooks. Change the URL of the endpoint whose secret you gave:", rows([["URL", url]])];
     case "gitlab":
-      return ["In the GitLab project, open Settings > Webhooks > Add new webhook:", rows([["URL", url], ["Secret token", secret], ["Events", "for example Pipeline events"]]), "Then save it."];
+      // GitLab's signing token: GitLab made it, and the person gave it to peerlink. The older secret token: peerlink made it.
+      return isGitlabSigningToken(secret)
+        ? ["In the GitLab form where you made the signing token, fill in:", rows([["URL", url], ["Trigger", "for example Pipeline events"]]), "Then save it."]
+        : ["In the GitLab project, open Settings > Webhooks > Add new webhook:", rows([["URL", url], ["Secret token", secret], ["Trigger", "for example Pipeline events"]]), "Then save it."];
     case "slack":
       return ["In your Slack app, open Event Subscriptions and turn it on:", rows([["Request URL", url]]), "Choose the events, then save it."];
     case "linear":
       return ["In Linear, open Settings > API > Webhooks, and change the URL of the webhook:", rows([["URL", url]]), "Then save it."];
     case "github-actions":
-      return ["Add this step at the end of a job in .github/workflows:", actionsYaml(url, key), "The step seals the event for your key on GitHub's computer, so the peerlink server cannot read it. GitHub signs each run itself, so the URL is no secret and nothing goes into your repository secrets.", "A pull request from a fork gets no such token from GitHub: nothing arrives for it.", "To send a file too, for example a test report, add to the last line: --file report.xml"];
+      return [
+        "Add this step at the end of a job in .github/workflows:",
+        actionsYaml(url, key),
+        "The step seals the event for your key on GitHub's computer, so the peerlink server cannot read it. Your computer checks GitHub's own token of each run, so the URL can be in the workflow file: a stranger who copies it cannot send events, and peerlink pauses a network that sends false ones.",
+        `The step runs one fixed version of peerlink (${VERSION}), never a newer one by itself. To update it, change the number.`,
+        "A pull request from a fork gets no such token from GitHub: nothing arrives for it.",
+        "To send a file too, for example a test report, add to the last line: --file report.xml",
+      ];
     default:
       return [
         `From a script, peerlink seals the event on that computer, so the peerlink server cannot read it:\n${sendCommand(url, key, secret!)}`,
@@ -60,6 +72,11 @@ function setupSteps(provider: Provider, url: string, secret: string | null, key:
  * token that says which repository it is, made for this one URL and this one event
  * (docs.github.com/actions/reference/security/oidc), and the event is sealed for `key` before it leaves the runner.
  * Values go in through env, never into the shell text, so the step is the same in bash and in PowerShell.
+ *
+ * With `id-token: write`, every step of the job can ask GitHub for a token for any audience (a cloud account may trust such a
+ * token). So the step runs one exact version of peerlink (npm never changes a version once it is out, and peerlink-cli has no
+ * dependencies that npm installs: all its code is in the package), never the newest one; and peerlink asks GitHub for one token
+ * only, made for this webhook's address and the hash of this one event (hook-send.ts).
  */
 export function actionsYaml(url: string, key: string): string {
   return `permissions:            # in the job (add "contents: read" when it checks out code)
@@ -74,12 +91,13 @@ steps:
       PEERLINK_HOOK_URL: ${url}
       PEERLINK_HOOK_KEY: ${key}
       PEERLINK_HOOK_STATUS: \${{ job.status }}
-    run: npx -y peerlink-cli hook send --wait 300`;
+    # One fixed version of peerlink: a newer one never runs here by itself. To update it, change the number.
+    run: npx -y peerlink-cli@${VERSION} hook send --wait 60`;
 }
 
 /** Shell lines that send one sealed event from a script (macOS, Linux, Git Bash). The secret goes in through env, not as an argument. */
 export function sendCommand(url: string, key: string, secret: string): string {
-  return [`export PEERLINK_HOOK_URL='${url}'`, `export PEERLINK_HOOK_KEY='${key}'`, `export PEERLINK_HOOK_SECRET='${secret}'`, `npx -y peerlink-cli hook send --data '{"event":"test"}'`].join("\n");
+  return [`export PEERLINK_HOOK_URL='${url}'`, `export PEERLINK_HOOK_KEY='${key}'`, `export PEERLINK_HOOK_SECRET='${secret}'`, `npx -y peerlink-cli@${VERSION} hook send --data '{"event":"test"}'`].join("\n");
 }
 
 /** The GitHub repository of this folder ("owner/name"), from git, else from the GitHub CLI. */
@@ -160,21 +178,28 @@ export const COMMANDS_SENTENCE = "In a turn that an event starts, the agent cann
 
 export async function createHook(
   app: PeerApp,
-  a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[]; /** GitHub Actions: "owner/name" (absent: the repository of this folder), and only this branch or workflow file. */ repository?: string; branch?: string; workflow?: string },
+  a: { name: string; instruction?: string; provider?: Provider; signing_secret?: string; session?: string; allow_text?: boolean; header?: string; timestamp_header?: string; extra_fields?: string[]; github_setup?: boolean; events?: string[]; allowed_commands?: string[]; /** GitHub Actions: "owner/name" (absent: the repository of this folder), and only this branch or workflow file. */ repository?: string; branch?: string; workflow?: string; /** GitLab or GitHub on the person's own server: events may come from any network. */ own_server?: boolean },
 ): Promise<Record<string, unknown>> {
   app.assertUserTurn("making a webhook");
   const conn = app.conn;
   if (!conn || !app.identity.relay) throw new UserError("peerlink is not set up yet. Run `npx -y peerlink-cli setup`.");
   const provider: Provider = a.provider ?? "github";
   const name = hookName(a.name) || "events";
-  if ((provider === "slack" || provider === "linear" || provider === "stripe") && !a.signing_secret)
+  const ownServer = a.own_server === true && (provider === "gitlab" || provider === "github");
+  // GitLab.com: its signing token (GitLab 19.0 and newer), so that the peerlink server never sees a secret. A GitLab of the
+  // person's own server can be older: then peerlink makes a secret token, as before.
+  if ((provider === "slack" || provider === "linear" || provider === "stripe" || (provider === "gitlab" && !ownServer)) && !a.signing_secret)
     throw new UserError(
       provider === "stripe"
         ? "Stripe makes the signing secret itself. Make the endpoint in Stripe first (Developers > Webhooks > Add endpoint, any https URL for now), copy its signing secret (whsec_...), then ask for the webhook again with that secret. Nothing was made."
         : provider === "slack"
-        ? "Slack makes the signing secret itself. Copy it in your Slack app (Basic Information > App Credentials > Signing Secret), then ask for the webhook again with that secret. Nothing was made."
-        : "Linear makes the signing secret itself. Make the webhook in Linear first (any https URL for now), copy its signing secret, then ask for the webhook again with that secret. Nothing was made.",
+          ? "Slack makes the signing secret itself. Copy it in your Slack app (Basic Information > App Credentials > Signing Secret), then ask for the webhook again with that secret. Nothing was made."
+          : provider === "gitlab"
+            ? "GitLab makes the signing token itself. In the GitLab project open Settings > Webhooks > Add new webhook, select Generate signing token, and copy it (whsec_...). Keep that page open, then ask for the webhook again with that token. Nothing was made."
+            : "Linear makes the signing secret itself. Make the webhook in Linear first (any https URL for now), copy its signing secret, then ask for the webhook again with that secret. Nothing was made.",
     );
+  if (provider === "gitlab" && a.signing_secret?.startsWith("whsec_") && !isGitlabSigningToken(a.signing_secret))
+    throw new UserError("This GitLab signing token is not complete: it starts with whsec_ and has about 50 characters. Copy it again. Nothing was made.");
   // Signed providers always get a secret: the URL is only a routing id.
   // (GitHub Actions: GitHub's own token is the proof, so there is no secret.)
   const secret = provider === "github-actions" ? null : (a.signing_secret ?? toHex(randomBuf(32)));
@@ -220,7 +245,7 @@ export async function createHook(
   let r: { url_path: string; session: string; passes?: unknown };
   try {
     // The server hears the name, the session and the kind of the service. Never the signing secret, and no rule.
-    r = (await conn.request("create_hook", { name, session, signing: provider })) as typeof r;
+    r = (await conn.request("create_hook", { name, session, signing: provider, ...(ownServer ? { any_network: true } : {}) })) as typeof r;
   } catch (e) {
     await setLocal(name, before);
     // A server before 0.3.0 wants the signing secret, to check events itself.
@@ -243,6 +268,7 @@ export async function createHook(
     name,
     url,
     session: r.session,
+    ...(ownServer ? { own_server: true } : {}),
     instruction,
     allowed_commands: allowed.length
       ? allowed
@@ -310,6 +336,21 @@ export async function listHooks(app: PeerApp): Promise<Array<Record<string, unkn
       ...(mine?.github_repo ? { github_repo: mine.github_repo } : {}),
     };
   });
+}
+
+/**
+ * One line for the person when requests to a webhook had a wrong signature or were refused in the last 24 hours (the server
+ * counts them: false_day, refused_day), or null. Only fixed words and numbers: nothing of a request is in it, so a stranger
+ * cannot choose what the person reads.
+ */
+export function hookTrouble(h: Record<string, unknown>, now = Date.now()): string | null {
+  const name = String(h.name);
+  const bad = (Number(h.false_day) || 0) + (Number(h.refused_day) || 0);
+  if (!bad || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) return null;
+  const head = `Webhook ${name}: ${bad} ${bad === 1 ? "request" : "requests"} in the last 24 hours had a wrong signature or were refused`;
+  // A real event came in that time: the service's own events arrive, so the others come from somebody else.
+  if (typeof h.last_event === "number" && now - h.last_event < 24 * 3600_000) return `${head}. Its real events still arrive. If you did not expect the others, give it a new URL: peerlink webhook rotate ${name}`;
+  return `${head}, and no real event came. If your service sends them, its signing secret is not the one on this computer: peerlink webhook stop ${name}, then make it again.`;
 }
 
 /** The server's entry for this name; a clear error with the names that exist when there is none. */

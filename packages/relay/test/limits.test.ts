@@ -150,9 +150,13 @@ describe("one code cannot use up the relay's quota", () => {
     conn.hook = "taken";
     const paths: string[] = [];
     for (const name of ["a", "b"]) paths.push(((await conn.req("create_hook", { name, signing: "gitlab" })).data as { url_path: string }).url_path);
-    const status: number[] = [];
-    for (let i = 0; i < 4; i++) status.push((await call(paths[i % 2]!, { method: "POST", body: JSON.stringify({ i }), headers: { "cf-connecting-ip": "192.0.2.90", "x-gitlab-token": "a-test-secret-of-32-characters-00" } })).status);
-    expect(status).toEqual([200, 200, 200, 429]);
+    const status: unknown[] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = await call(paths[i % 2]!, { method: "POST", body: JSON.stringify({ i }), headers: { "cf-connecting-ip": "192.0.2.90", "x-gitlab-token": "a-test-secret-of-32-characters-00" } });
+      status.push([r.status, ((await r.json()) as { accepted?: boolean }).accepted]);
+    }
+    // (GitLab turns a webhook off after 4 failures in a row: at a limit it hears 200 with "accepted": false.)
+    expect(status).toEqual([[200, undefined], [200, undefined], [200, undefined], [200, false]]);
     conn.close();
   });
 });

@@ -49,12 +49,17 @@ async function helper(conn: Conn, answer: Partial<HookAnswerFrame> | null = { r:
   return { hook: f.hook as string, headers: f.headers as Record<string, string>, body, ...(f.file ? { file: f.file as { name: string | null } } : {}) };
 }
 
-const post = (path: string, body: string | Uint8Array = "{}", headers: Record<string, string> = {}) => call(path, { method: "POST", body: body as string, headers });
+/** A request of a service. `ip`: the network it comes from (without one, each request comes from a new random network). */
+const post = (path: string, body: string | Uint8Array = "{}", headers: Record<string, string> = {}, ip?: string) => call(path, { method: "POST", body: body as string, headers: { ...headers, ...(ip ? { "cf-connecting-ip": ip } : {}) } });
 /** Post, with the helper answering. Returns the service's answer and what the helper got. */
-async function through(conn: Conn, path: string, body: string | Uint8Array = "{}", headers: Record<string, string> = {}, answer: Partial<HookAnswerFrame> = { r: "taken" }) {
-  const [res, got] = await Promise.all([post(path, body, headers), helper(conn, answer)]);
+async function through(conn: Conn, path: string, body: string | Uint8Array = "{}", headers: Record<string, string> = {}, answer: Partial<HookAnswerFrame> = { r: "taken" }, ip?: string) {
+  const [res, got] = await Promise.all([post(path, body, headers, ip), helper(conn, answer)]);
   return { status: res.status, json: (await res.json()) as Record<string, unknown>, got };
 }
+/** GitHub's own network (api.github.com/meta "hooks"), with the id of the person's GitHub webhook. */
+const GITHUB = "140.82.115.10";
+const FROM_GITHUB = { "x-github-hook-id": "4242", "x-github-event": "workflow_run" };
+const hooksOf = async (conn: Conn) => ((await conn.req("list_hooks")).data as { hooks: Array<Record<string, unknown>> }).hooks;
 const inside = <T>(code: string, f: (i: Mailbox, sql: SqlStorage) => T) => runInDurableObject(env.MAILBOX.getByName(code), (i: Mailbox, state: DurableObjectState) => f(i, state.storage.sql));
 /** The connection ends (with a goodbye: a closed session; without: a lost one), and the server has seen it. */
 async function hangUp(c: { code: string }, conn: Conn, bye = false): Promise<void> {
@@ -165,7 +170,7 @@ describe("nothing of a webhook event is stored", () => {
       return { tables, text, columns: sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('hooks')").toArray().map((x) => x.name), envelopes: sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes").one().n };
     });
     expect(all.tables).not.toContain("hook_dedupe");
-    expect(all.columns.sort()).toEqual(["created", "enabled", "hash", "last_event", "name", "prev_hash", "prev_until", "session", "signing"]);
+    expect(all.columns.sort()).toEqual(["any_network", "created", "enabled", "hash", "last_event", "name", "prev_hash", "prev_until", "session", "signing"]);
     expect(all.envelopes).toBe(0);
     for (const word of ["STORED-NOWHERE", "stored-nowhere", "a-secret-that-the-server-must-not-keep", "KEEP-NOTHING", path.slice(3)]) expect(all.text.includes(word), word).toBe(false);
     // The session opens again: nothing waited for it.
@@ -181,7 +186,7 @@ describe("nothing of a webhook event is stored", () => {
     expect(made.data).toMatchObject({ name: "gh", session: "ci", signing: "github", passes: true });
     expect((made.data as { url_path: string }).url_path).toMatch(/^\/h\/[A-Za-z0-9_-]{22}$/);
     const list = ((await conn.req("list_hooks")).data as { hooks: Array<Record<string, unknown>> }).hooks;
-    expect(Object.keys(list[0]!).sort()).toEqual(["created", "enabled", "last_event", "name", "session", "signing"]);
+    expect(Object.keys(list[0]!).sort()).toEqual(["created", "enabled", "false_day", "last_event", "name", "refused_day", "session", "signing"]);
     conn.close();
   });
 
@@ -218,7 +223,7 @@ describe("nothing of a webhook event is stored", () => {
     }));
     expect(after.tables).not.toContain("hook_dedupe");
     expect(after.meta.filter((k) => k.startsWith("hook_refused"))).toEqual([]);
-    expect(Object.keys(after.hooks[0]!).sort()).toEqual(["created", "enabled", "hash", "last_event", "name", "prev_hash", "prev_until", "session", "signing"]);
+    expect(Object.keys(after.hooks[0]!).sort()).toEqual(["any_network", "created", "enabled", "hash", "last_event", "name", "prev_hash", "prev_until", "session", "signing"]);
     expect(JSON.stringify(after.hooks)).not.toMatch(/OLD-/);
     expect((await through(conn, path)).status).toBe(200);
     conn.close();
@@ -331,7 +336,7 @@ describe("the limits stay at the server, before anything is passed on", () => {
     conn.close();
   });
 
-  it("a file: only for peerlink's own senders, at most 12 MB here, and a number of files in a day; files that the session did not take have their own number, so a flood of false files ends too", async () => {
+  it("a file: only for peerlink's own senders, at most 12 MB here, and a number of files in a day; after many files with a wrong signature, files come only from a network whose events arrived today (events still pass)", async () => {
     const { c, conn } = await owner();
     const gh = await createHook(conn, "github", "gh");
     const own = await createHook(conn, "hmac-sha256", "report");
@@ -345,83 +350,102 @@ describe("the limits stay at the server, before anything is passed on", () => {
     expect((await through(conn, `${own}?file=a.png`, "x")).status).toBe(200);
     const over = await post(`${own}?file=b.png`, "y");
     expect([over.status, ((await over.json()) as { error: string }).error]).toEqual([429, "files_limit"]);
-    // A file that the helper does not take (a false signature, a wrong kind) went to the person's computer too: it counts, apart.
+    // A file with a wrong signature went to the person's computer too: it counts, apart, against the files of strangers.
+    const sender = "198.51.100.61";
+    expect((await through(conn, `${other}?file=a.png`, "x", {}, { r: "taken" }, sender)).status).toBe(200);
+    await inside(c.code, (_i, sql) => void sql.exec("DELETE FROM counters WHERE k LIKE 'outside:%'"));
     expect((await through(conn, `${other}?file=a.png`, "x", {}, { r: "false", message: "bad signature" })).status).toBe(401);
-    expect((await post(`${other}?file=a.png`, "x")).status).toBe(429);
+    const stranger = await post(`${other}?file=a.png`, "x");
+    expect([stranger.status, ((await stranger.json()) as { message: string }).message]).toEqual([429, expect.stringContaining("files come only from a network whose events arrived today")]);
     await sleep(50);
     expect(conn.frames.filter(isHook)).toHaveLength(0);
-    // An event with no file still passes.
+    // The real sender's network still sends files, and an event with no file passes from anywhere.
+    expect((await through(conn, `${other}?file=c.png`, "z", {}, { r: "taken" }, sender)).status).toBe(200);
     expect((await through(conn, own)).status).toBe(200);
     conn.close();
   });
 
-  it("the data of events that goes to one person's computer in a day has an end, also when every event is false", async () => {
+  it("the data of events that goes to one person's computer in a day has an end; false events do not count in it", async () => {
     const { c, conn } = await owner();
-    const path = await createHook(conn);
+    const path = await createHook(conn, "hmac-sha256", "deploy");
     await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookBytesPerDay: 1000 }));
-    expect((await through(conn, path, "x".repeat(600), {}, { r: "false", message: "bad signature" })).status).toBe(401);
-    const over = await post(path, "x".repeat(600));
-    expect([over.status, await over.json()]).toEqual([429, { ok: false, error: "rate_limited", message: "the webhooks of this person got too much data today. They work again at 00:00 UTC" }]);
-    expect((await through(conn, path, "x".repeat(300))).status).toBe(200);
+    for (let i = 0; i < 3; i++) expect((await through(conn, path, "x".repeat(600), {}, { r: "false", message: "bad signature" })).status).toBe(401);
+    const script = "203.0.113.40";
+    expect((await through(conn, path, "x".repeat(600), {}, { r: "taken" }, script)).status).toBe(200);
+    const over = await post(path, "x".repeat(600), {}, script);
+    expect([over.status, await over.json()]).toEqual([429, { ok: false, error: "rate_limited", message: "the webhooks of this person got too much data today. They work again at 00:00 UTC. Nothing was delivered." }]);
+    expect((await through(conn, path, "x".repeat(300), {}, { r: "taken" }, script)).status).toBe(200);
     await sleep(50);
     expect(conn.frames.filter(isHook)).toHaveLength(0);
     conn.close();
   });
 
-  it("60 requests a minute for one webhook are passed on; more hear 429, and the helper gets none of them", async () => {
+  it("60 requests a minute from one network to one webhook are passed on; more hear the limit's answer, and the helper gets none of them; another network goes on", async () => {
     const { c, conn } = await owner();
     const path = await createHook(conn);
     // The limit counts per clock minute: start early in one. (Then the limit of this test: an object that waits 10 seconds leaves memory, and its limits are the real ones again.)
     const left = 60_000 - (Date.now() % 60_000);
     if (left < 10_000) await sleep(left + 100);
     await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookPerMinute: 5 }));
+    const service = "198.51.100.71";
     const status: number[] = [];
-    for (let i = 0; i < 5; i++) status.push((await through(conn, path, "{}", {}, { r: "false", message: "bad signature" })).status);
-    const over = await post(path);
-    expect([...status, over.status, over.headers.get("retry-after")]).toEqual([401, 401, 401, 401, 401, 429, "60"]);
+    for (let i = 0; i < 5; i++) status.push((await through(conn, path, "{}", {}, { r: "taken" }, service)).status);
+    const over = await post(path, "{}", {}, service);
+    expect([...status, over.status]).toEqual([200, 200, 200, 200, 200, 429]);
+    expect(Number(over.headers.get("retry-after"))).toBeGreaterThan(0);
     await sleep(50);
     expect(conn.frames.filter(isHook)).toHaveLength(0);
+    // GitLab would count the 429 as a failure: it hears 200 with "accepted": false.
+    const gl = await createHook(conn, "gitlab", "gl", { any_network: true });
+    for (let i = 0; i < 5; i++) await through(conn, gl, "{}", {}, { r: "taken" }, service);
+    const glOver = await post(gl, "{}", {}, service);
+    expect([glOver.status, ((await glOver.json()) as { accepted: boolean }).accepted]).toEqual([200, false]);
+    expect((await through(conn, path, "{}", {}, { r: "taken" }, "198.51.100.72")).status).toBe(200);
     conn.close();
   });
 
-  it("false events never turn a webhook off; real events above the limit for 10 minutes do, and the owner hears it", async () => {
+  it("false events never turn a webhook off; real events at the limit for 10 minutes do, and the owner hears it", async () => {
     const { c, conn } = await owner();
     const path = await createHook(conn);
     const left = 60_000 - (Date.now() % 60_000);
     if (left < 15_000) await sleep(left + 100);
     await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookPerMinute: 3 }));
-    type Rate = { hookRate: Map<string, { count: number; real: number; overSince: number | null }> };
-    // Somebody who has the address and not the secret: a flood of false events, for "11 minutes".
-    for (let i = 0; i < 3; i++) await through(conn, path, "{}", {}, { r: "false", message: "bad signature" });
-    expect((await post(path)).status).toBe(429);
+    type Rate = { hookRate: Map<string, { real: number; refused: boolean; overSince: number | null }> };
+    // Somebody who has the address and not the secret, from one network: one false event, then that network is paused.
+    const eve = "198.51.100.81";
+    await through(conn, path, "{}", {}, { r: "false", message: "bad signature" }, eve);
+    // (A GitHub webhook takes only GitHub's networks now: 403. Elsewhere the network would be paused: 429.)
+    for (let i = 0; i < 5; i++) expect((await post(path, "{}", {}, eve)).status).toBe(403);
     await inside(c.code, (i) => void ((i as unknown as Rate).hookRate.get("gh")!.overSince = Date.now() - 11 * 60_000));
-    expect((await post(path)).status).toBe(429);
+    expect((await post(path, "{}", {}, eve)).status).toBe(403);
     expect(await inside(c.code, (_i, sql) => sql.exec<{ enabled: number }>("SELECT enabled FROM hooks").one().enabled)).toBe(1);
     // The service itself sends too much: every passed event was real.
-    await inside(c.code, (i) => void Object.assign((i as unknown as Rate).hookRate.get("gh")!, { count: 0, real: 0, overSince: null }));
-    for (let i = 0; i < 3; i++) expect((await through(conn, path)).status).toBe(200);
-    expect((await post(path)).status).toBe(429);
+    await inside(c.code, (i) => void Object.assign((i as unknown as Rate).hookRate.get("gh")!, { real: 0, refused: false, overSince: null }));
+    for (let i = 0; i < 3; i++) expect((await through(conn, path, "{}", FROM_GITHUB, { r: "taken" }, GITHUB)).status).toBe(200);
+    expect((await post(path, "{}", FROM_GITHUB, GITHUB)).status).toBe(429);
     await inside(c.code, (i) => void ((i as unknown as Rate).hookRate.get("gh")!.overSince = Date.now() - 11 * 60_000));
-    expect((await post(path)).status).toBe(410);
+    expect((await post(path, "{}", FROM_GITHUB, GITHUB)).status).toBe(410);
     const notice = await conn.next((f) => f.t === "env" && (f.env as { kind: string }).kind === "system", 5000);
     expect((JSON.parse(fromUtf8(openSealBox(fromB64((notice.env as { ciphertext: string }).ciphertext), c.boxPk, c.boxSk))) as SystemPlain).event).toBe("hook_disabled");
-    expect((await post(path)).status).toBe(410);
+    expect((await post(path, "{}", FROM_GITHUB, GITHUB)).status).toBe(410);
     // A new address turns it on again.
     const next = ((await conn.req("rotate_hook", { name: "gh" })).data as { url_path: string }).url_path;
-    expect((await through(conn, next)).status).toBe(200);
+    expect((await through(conn, next, "{}", FROM_GITHUB, { r: "taken" }, GITHUB)).status).toBe(200);
     conn.close();
   });
 
-  it("all webhooks of one person: a number for one day, stored, also when the session is closed", async () => {
+  it("all webhooks of one person: a number of real events for one day, stored; false events do not count in it", async () => {
     const { c, conn } = await owner();
-    const path = await createHook(conn, "gitlab", "gl");
-    await hangUp(c, conn);
+    const path = await createHook(conn, "gitlab", "gl", { any_network: true });
     await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookEventsPerDay: 3 }));
-    const status: number[] = [];
-    for (let i = 0; i < 5; i++) status.push((await post(path, JSON.stringify({ i }))).status);
-    expect(status).toEqual([200, 200, 200, 429, 429]);
-    const saved = await inside(c.code, (_i, sql) => JSON.parse(sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'day'").one().v) as { n: { hooks: number } });
-    expect(saved.n.hooks).toBe(3);
+    for (let i = 0; i < 4; i++) expect((await through(conn, path, JSON.stringify({ i }), {}, { r: "false", message: "bad signature" })).status).toBe(401);
+    const real: number[] = [];
+    for (let i = 0; i < 3; i++) real.push((await through(conn, path, JSON.stringify({ i }))).status);
+    // The day is full: GitLab hears 200 with "accepted": false, never a failure that turns the webhook off.
+    const over = await post(path, "{}");
+    expect([...real, over.status, ((await over.json()) as { accepted: boolean }).accepted]).toEqual([200, 200, 200, 200, false]);
+    expect(await inside(c.code, (i) => (i as unknown as { today(): { n: { hooks?: number } } }).today().n.hooks)).toBe(3);
+    conn.close();
   });
 
   it("a URL that exists has its own request budget: a provider's shared address does not use it up for others", async () => {
@@ -434,6 +458,143 @@ describe("the limits stay at the server, before anything is passed on", () => {
     for (let i = 0; i < 700 && !limited; i++) limited = (await get("/h/AAAAAAAAAAAAAAAAAAAAAA")) === 429;
     expect(limited).toBe(true);
     expect(await get(path)).toBe(200);
+    conn.close();
+  });
+});
+
+describe("a stranger who has the address of a webhook (the audit's attacks WH-44, WH-45)", () => {
+  it("61 false requests in one minute from one network, then the real event in the same minute: the real event arrives; the helper checked only the first false one", async () => {
+    const { conn } = await owner();
+    // The address of the GitHub Actions step is in the workflow file: anybody who reads the repository has it.
+    const path = await createHook(conn, "github-actions", "ci");
+    const eve = "198.51.100.90";
+    const first = await through(conn, path, "{}", { "content-type": "application/vnd.peerlink.sealed" }, { r: "false", message: "missing GitHub Actions token" }, eve);
+    expect(first.status).toBe(401);
+    const rest: number[] = [];
+    for (let i = 0; i < 60; i++) rest.push((await post(path, "{}", { "content-type": "application/vnd.peerlink.sealed" }, eve)).status);
+    expect(new Set(rest)).toEqual(new Set([429]));
+    await sleep(50);
+    expect(conn.frames.filter(isHook)).toHaveLength(0);
+    // The real event of the person's own run, from another network (a GitHub runner), in the same minute.
+    const real = await through(conn, path, "SEALED-RUN", { "content-type": "application/vnd.peerlink.sealed" }, { r: "taken" }, "203.0.113.17");
+    expect([real.status, real.json, fromUtf8(real.got.body)]).toEqual([200, { ok: true }, "SEALED-RUN"]);
+    conn.close();
+  });
+
+  it("false requests from many networks to ONE webhook never use up the person's day: real events to another webhook and to another session still arrive, also after the day's number of events", async () => {
+    const { c, conn } = await owner("shop");
+    const api = await connect(c, "api");
+    const ci = await createHook(conn, "hmac-sha256", "ci");
+    const gh = await createHook(conn, "github", "gh");
+    const deploy = await createHook(api, "hmac-sha256", "deploy", { session: "api" });
+    // The audit lowered the day's numbers to see the effect in seconds: 40 events of the person.
+    await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookEventsPerDay: 40 }));
+    for (let i = 0; i < 45; i++) expect((await through(conn, ci, JSON.stringify({ n: 1000 + i }), {}, { r: "false", message: "bad signature" })).status).toBe(401);
+    expect((await through(conn, gh, '{"run":"failed"}', FROM_GITHUB, { r: "taken" }, GITHUB)).status).toBe(200);
+    expect((await through(api, deploy, '{"n":3}', {}, { r: "taken" }, "203.0.113.30")).status).toBe(200);
+    for (let i = 0; i < 20; i++) await through(conn, ci, "{}", {}, { r: "false", message: "bad signature" });
+    expect((await through(conn, gh, '{"run":"failed again"}', FROM_GITHUB, { r: "taken" }, GITHUB)).status).toBe(200);
+    expect(await inside(c.code, (i) => (i as unknown as { today(): { n: { hooks?: number } } }).today().n.hooks)).toBe(3);
+    // The person learns it: the list counts them (peerlink status and peerlink webhook list say one line).
+    const ciRow = (await hooksOf(conn)).find((h) => h.name === "ci")!;
+    expect(ciRow).toMatchObject({ false_day: 65, refused_day: 0 });
+    for (const x of [conn, api]) x.close();
+  });
+
+  it("a GitHub webhook that got a false event takes events only from GitHub's networks for the rest of the day; GitLab.com hears 200 for that refusal; a GitLab of the person's own server stays open to all", async () => {
+    const { conn } = await owner();
+    const gh = await createHook(conn, "github", "gh");
+    await through(conn, gh, "{}", {}, { r: "false", message: "bad signature" }, "198.51.100.101");
+    const outside = await post(gh, "{}", {}, "198.51.100.102");
+    expect([outside.status, ((await outside.json()) as { error: string }).error]).toEqual([403, "forbidden"]);
+    expect((await through(conn, gh, "{}", FROM_GITHUB, { r: "taken" }, GITHUB)).status).toBe(200);
+    // Somebody who points their own GitHub webhook at the address: GitHub's network too, but another webhook id. Its false
+    // event pauses only that webhook of GitHub.
+    const strangersGithub = { "x-github-hook-id": "666", "x-github-event": "push" };
+    expect((await through(conn, gh, "{}", strangersGithub, { r: "false", message: "bad signature" }, "140.82.115.11")).status).toBe(401);
+    expect((await post(gh, "{}", strangersGithub, "140.82.115.11")).status).toBe(429);
+    expect((await through(conn, gh, "{}", FROM_GITHUB, { r: "taken" }, "140.82.115.11")).status).toBe(200);
+    const glcom = await createHook(conn, "gitlab", "glcom");
+    await through(conn, glcom, "{}", {}, { r: "false", message: "bad signature" }, "198.51.100.103");
+    const notGitlab = await post(glcom, "{}", {}, "198.51.100.104");
+    expect([notGitlab.status, ((await notGitlab.json()) as { accepted: boolean }).accepted]).toEqual([200, false]);
+    const own = await createHook(conn, "gitlab", "own", { any_network: true });
+    await through(conn, own, "{}", {}, { r: "false", message: "bad signature" }, "198.51.100.105");
+    expect((await through(conn, own, "{}", {}, { r: "taken" }, "198.51.100.106")).status).toBe(200);
+    expect((await hooksOf(conn)).find((h) => h.name === "own")).toMatchObject({ any_network: true });
+    await sleep(50);
+    expect(conn.frames.filter(isHook)).toHaveLength(0);
+    conn.close();
+  });
+
+  it("the list of webhooks counts the false and the refused requests of the last 24 hours; a new address starts again from 0", async () => {
+    const { conn } = await owner();
+    const path = await createHook(conn, "hmac-sha256", "deploy");
+    const eve = "198.51.100.111";
+    await through(conn, path, "{}", {}, { r: "false", message: "bad signature" }, eve);
+    for (let i = 0; i < 3; i++) await post(path, "{}", {}, eve);
+    await sleep(100);
+    const row = (await hooksOf(conn)).find((h) => h.name === "deploy")!;
+    expect(row.false_day).toBe(1);
+    expect(row.refused_day).toBeGreaterThanOrEqual(1);
+    await conn.req("rotate_hook", { name: "deploy" });
+    expect((await hooksOf(conn)).find((h) => h.name === "deploy")).toMatchObject({ false_day: 0, refused_day: 0 });
+    conn.close();
+  });
+});
+
+describe("a helper that lost its agent (the audit's WH-33: a closed window, or a reload of peerlink)", () => {
+  it("it answers 'closed': the service hears the answer for a closed session at once, and the next request does not go to it", async () => {
+    const { conn } = await owner();
+    const path = await createHook(conn, "stripe", "pay");
+    const t0 = Date.now();
+    const r = await through(conn, path, '{"id":"evt_1"}', {}, { r: "closed", message: "the agent of this session is gone" });
+    expect([r.status, r.json.error]).toEqual([503, "session_closed"]);
+    expect(Date.now() - t0).toBeLessThan(5000);
+    const next = await post(path, '{"id":"evt_2"}');
+    expect(next.status).toBe(503);
+    await sleep(50);
+    expect(conn.frames.filter(isHook)).toHaveLength(0);
+    // GitLab: no failure that turns the webhook off.
+    const gl = await createHook(conn, "gitlab", "gl", { any_network: true });
+    const glr = await post(gl, "{}");
+    expect([glr.status, ((await glr.json()) as { accepted: boolean }).accepted]).toEqual([200, false]);
+    conn.close();
+  });
+
+  it("a reload: the helper whose agent is gone says 'closed', and the other helper of the session takes the event", async () => {
+    const { c, conn } = await owner();
+    const path = await createHook(conn, "github", "gh");
+    await sleep(5);
+    const reloaded = await connect(c, "ci");
+    const waiting = post(path, "{}", FROM_GITHUB, GITHUB);
+    // The newest connection gets it first: here that helper lost its agent.
+    await helper(reloaded, { r: "closed" });
+    const got = await helper(conn, { r: "taken" });
+    const res = await waiting;
+    expect([res.status, got.hook]).toEqual([200, "gh"]);
+    for (const x of [conn, reloaded]) x.close();
+  });
+});
+
+describe("a body with no Content-Length (the audit's WH-41)", () => {
+  it("is read piece by piece, and the reading stops at the first byte over the limit: an 8 MB stream is never read whole", async () => {
+    const { conn } = await owner();
+    const path = await createHook(conn);
+    let pulled = 0;
+    const chunk = new Uint8Array(64 * 1024);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        if (pulled >= 8 * 1024 * 1024) return ctl.close();
+        pulled += chunk.length;
+        ctl.enqueue(chunk);
+      },
+    });
+    const res = await call(path, { method: "POST", body: stream, duplex: "half" } as RequestInit);
+    expect(res.status).toBe(413);
+    expect(pulled).toBeLessThan(2 * 1024 * 1024);
+    await sleep(50);
+    expect(conn.frames.filter(isHook)).toHaveLength(0);
     conn.close();
   });
 });

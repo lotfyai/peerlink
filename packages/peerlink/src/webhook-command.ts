@@ -4,7 +4,7 @@ import { ago, answer, count, done, off as notNow, step } from "./say.ts";
 import { UserError } from "./app.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints } from "./endpoints.ts";
-import { actionsYaml, COMMANDS_SENTENCE, createHook, hmacTestCommand, listHooks, revokeHook, rotateHook, sendCommand, takeHookHere, type Provider } from "./hooks.ts";
+import { actionsYaml, COMMANDS_SENTENCE, createHook, hmacTestCommand, hookTrouble, listHooks, revokeHook, rotateHook, sendCommand, takeHookHere, type Provider } from "./hooks.ts";
 import type { SessionApp } from "./session-app.ts";
 
 type Say = Record<string, unknown>;
@@ -14,12 +14,15 @@ interface Service {
   provider: Provider;
   /** The service makes the signing secret itself: where it is. */
   secret?: string;
+  /** A service on the person's own server: its events may come from any network. */
+  ownServer?: boolean;
 }
 export const SERVICES: readonly Service[] = [
   { word: "github", name: "GitHub (events of a repository)", provider: "github" },
-  { word: "github-actions", name: "GitHub Actions (a step in a workflow, no secret)", provider: "github-actions" },
+  { word: "github-actions", name: "GitHub Actions (a step in a workflow, checked with GitHub's token)", provider: "github-actions" },
   { word: "stripe", name: "Stripe", provider: "stripe", secret: "In Stripe open Developers > Webhooks, and add an endpoint with any https URL for now. Copy its signing secret (whsec_...)." },
-  { word: "gitlab", name: "GitLab", provider: "gitlab" },
+  { word: "gitlab", name: "GitLab.com", provider: "gitlab", secret: "In the GitLab project open Settings > Webhooks > Add new webhook, select Generate signing token, and copy it (whsec_...). Keep that page open." },
+  { word: "gitlab-server", name: "GitLab on your own server", provider: "gitlab", ownServer: true },
   { word: "slack", name: "Slack", provider: "slack", secret: "In your Slack app open Basic Information > App Credentials. Copy the Signing Secret." },
   { word: "linear", name: "Linear", provider: "linear", secret: "In Linear open Settings > API > Webhooks, and add a webhook with any https URL for now. Copy its signing secret." },
   { word: "other", name: "Another service or script (you sign with curl)", provider: "hmac-sha256" },
@@ -37,12 +40,14 @@ export const WHEN_CLOSED: Record<Provider, string> = {
   gitlab: 'A closed session gets nothing: the event is lost. To send it again: open the session, then select "Resend Request" at GitLab (possible for 2 days).',
   slack: "A closed session gets nothing: its events are lost. Only in the first 2 minutes after it closed, Slack tries again.",
   linear: "A closed session gets nothing: its events are lost. Only in the first 2 minutes after it closed, Linear tries again.",
-  "github-actions": "A closed session gets nothing. The step tries for 5 minutes, then the log of the run says that nothing was sent.",
+  "github-actions": "A closed session gets nothing. The step tries for 1 minute, then the log of the run says that nothing was sent.",
   "hmac-sha256": "A closed session gets nothing: the sender hears 503, and nothing is saved. Send the event again when the session is open.",
 };
 
 /** Does this command only look or close? Everything else opens a way into the session, so it needs the person. */
 export const webhookOpens = (rest: string): boolean => rest !== "" && !/^(?:list|start|off|delete|remove|stop|rotate|new)$/i.test(rest) && !/^(?:off|delete|remove|stop)\s/i.test(rest);
+/** The lines about requests with a wrong signature or refused ones (hooks.ts hookTrouble), for these webhooks. */
+const troubles = (hooks: Array<Record<string, unknown>>): string[] => hooks.map((h) => hookTrouble(h)).filter((l): l is string => l !== null);
 /** The name that `rest` makes or changes, for the question before it. */
 export function webhookName(rest: string): { name: string; rotate: boolean } {
   const rotate = /^(?:rotate|new)\s+(\S.*)$/i.exec(rest);
@@ -82,7 +87,7 @@ async function report(app: SessionApp): Promise<Say> {
   const more = elsewhere ? `${elsewhere} more in your other sessions.` : null;
   return {
     say: here.length
-      ? answer(`${count(here.length, "webhook wakes", "webhooks wake")} this session`, { groups: [{ title: "Webhooks", rows: here.map((h) => [String(h.name), typeof h.last_event === "number" ? `last event ${ago(h.last_event)}` : "no event yet"]) }], notes: [app.hookNote(), "A closed session gets nothing: the peerlink server keeps no event.", more], next: step("add one", "peerlink webhook start") })
+      ? answer(`${count(here.length, "webhook wakes", "webhooks wake")} this session`, { groups: [{ title: "Webhooks", rows: here.map((h) => [String(h.name), typeof h.last_event === "number" ? `last event ${ago(h.last_event)}` : "no event yet"]) }], notes: [...troubles(here), app.hookNote(), "A closed session gets nothing: the peerlink server keeps no event.", more], next: step("add one", "peerlink webhook start") })
       : answer("No webhook wakes this session", { notes: ["With one, GitHub, Stripe or your own script can.", more], next: step("add one", "peerlink webhook start") }),
   };
 }
@@ -100,9 +105,16 @@ async function start(app: SessionApp, word: string, rest: string): Promise<Say> 
   // "webhook start deploy": a name for a service of their own.
   if (!s) return signed(app, [word, rest].filter(Boolean).join(" "));
   if (s.provider === "hmac-sha256") return signed(app, rest || (await freeName(app, "events")));
-  if (s.secret && !rest) return { say: answer(`${s.name} makes the signing secret itself`, { notes: [s.secret], next: step("make the webhook with it", `peerlink webhook start ${s.word} <the secret>`) }) };
+  if (s.secret && !rest)
+    return { say: answer(`${s.name} makes the signing ${s.provider === "gitlab" ? "token" : "secret"} itself`, { notes: [s.secret], next: step("make the webhook with it", `peerlink webhook start ${s.word} <the ${s.provider === "gitlab" ? "token" : "secret"}>`) }) };
   app.markExposed();
-  const h = await createHook(app, { name: await freeName(app, s.word), provider: s.provider, ...(s.secret ? { signing_secret: rest } : {}), ...(s.provider === "github-actions" && rest ? { repository: rest } : {}) });
+  const h = await createHook(app, {
+    name: await freeName(app, s.provider === "gitlab" ? "gitlab" : s.word),
+    provider: s.provider,
+    ...(s.secret || (s.ownServer && rest) ? { signing_secret: rest } : {}),
+    ...(s.ownServer ? { own_server: true } : {}),
+    ...(s.provider === "github-actions" && rest ? { repository: rest } : {}),
+  });
   const name = String(h.name);
   const copied = s.provider === "github-actions" && (await copyToClipboard(actionsYaml(String(h.url), String(h.key))));
   return {
@@ -186,6 +198,7 @@ async function everyWebhook(app: SessionApp): Promise<Say> {
   return {
     say: answer(count(all.length, "webhook"), {
       groups: [{ title: "Your webhooks", rows: all.map((h) => [String(h.name), `${h.enabled === false ? `${notNow("turned off")}, ` : ""}${names.get(String(h.session)) ?? "another session"}, ${typeof h.last_event === "number" ? `last event ${ago(h.last_event)}` : "no event yet"}`]) }],
+      notes: troubles(all),
       next: step("stop one", "peerlink webhook stop"),
     }),
   };

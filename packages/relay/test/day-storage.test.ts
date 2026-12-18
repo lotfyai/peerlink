@@ -75,9 +75,11 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   "mailbox.seen_sigs": { h: "hash", exp: N },
   "mailbox.invites": { hash: "hash", expires: N },
   "mailbox.invites_used": { hash: "hash", code: "code", expires: N },
-  // A webhook: its name, a hash of its address, the session, the kind of the service, on or off, two times. No secret, no
-  // address, no rule, and nothing of an event. A column that is not here must be empty: a new one with content fails the test.
-  "mailbox.hooks": { name: S, hash: "hash", prev_hash: "hash", prev_until: N, session: S, signing: S, enabled: N, created: N, last_event: N },
+  // A webhook: its name, a hash of its address, the session, the kind of the service, on or off, two times, and whether any
+  // network may send (a service on the person's own server). No secret, no address, no rule, and nothing of an event. A
+  // column that is not here must be empty: a new one with content fails the test. (Its counts, in `counters`: numbers, under
+  // the webhook's name and a daily hash of a sender's network.)
+  "mailbox.hooks": { name: S, hash: "hash", prev_hash: "hash", prev_until: N, session: S, signing: S, enabled: N, created: N, last_event: N, any_network: N },
   "mailbox.mcp_doors": { hash: "hash", session: S, created: N },
   "mailbox.mcp_apps": { app: S, door: "hash", key_hash: "hash", created: N, last: N },
   "mailbox.mcp_new": { door: "hash", until: N, label: S },
@@ -292,7 +294,7 @@ describe("what the server holds after a day", () => {
         for (const r of sql.exec("SELECT * FROM hooks").toArray()) for (const k of Object.keys(r)) columns.add(k);
       });
     expect(events).toBe(0);
-    expect([...columns].sort()).toEqual(["created", "enabled", "hash", "last_event", "name", "prev_hash", "prev_until", "session", "signing"]);
+    expect([...columns].sort()).toEqual(["any_network", "created", "enabled", "hash", "last_event", "name", "prev_hash", "prev_until", "session", "signing"]);
     for (const where of Object.keys(STILL_STORED)) expect(where, "a webhook entry is in the list of what is still stored").not.toMatch(/hook/);
   });
 

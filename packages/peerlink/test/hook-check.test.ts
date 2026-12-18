@@ -67,8 +67,46 @@ describe("the signature of each service, checked with the secret of this compute
     const old = sec(now - 6 * 60_000);
     expect(await check("slack", { "x-slack-request-timestamp": old, "x-slack-signature": `v0=${mac(SECRET, `v0:${old}:${body}`)}` }, body)).toBe("timestamp outside tolerance");
     expect(await check("slack", { "x-slack-request-timestamp": ts, "x-slack-signature": `v0=${mac("another-secret-0123456789", `v0:${ts}:${body}`)}` }, body)).toBe("bad signature");
-    expect(await check("linear", { "linear-signature": mac(SECRET, body) }, body)).toBeNull();
-    expect(await check("linear", { "linear-signature": mac("another-secret-0123456789", body) }, body)).toBe("bad signature");
+    const issue = JSON.stringify({ action: "create", type: "Issue", webhookTimestamp: now - 2000 });
+    expect(await check("linear", { "linear-signature": mac(SECRET, issue) }, issue)).toBeNull();
+    expect(await check("linear", { "linear-signature": mac("another-secret-0123456789", issue) }, issue)).toBe("bad signature");
+  });
+
+  it("Linear signs its time in the body (webhookTimestamp): an event more than a minute old is refused, also a copy that came before (the audit's WH-24, WH-25)", async () => {
+    const at = (ms: number) => JSON.stringify({ action: "update", type: "Issue", data: { id: "i-1" }, webhookTimestamp: ms, webhookId: "w-1" });
+    const hourOld = at(now - 3600_000);
+    expect(await check("linear", { "linear-signature": mac(SECRET, hourOld) }, hourOld)).toBe("timestamp outside tolerance");
+    expect(await check("linear", { "linear-signature": mac(SECRET, at(now - 61_000)) }, at(now - 61_000))).toBe("timestamp outside tolerance");
+    expect(await check("linear", { "linear-signature": mac(SECRET, at(now - 59_000)) }, at(now - 59_000))).toBeNull();
+    // Its own clock a little ahead of this one is fine; the time is part of what is signed, so nobody can change it.
+    expect(await check("linear", { "linear-signature": mac(SECRET, at(now + 30_000)) }, at(now + 30_000))).toBeNull();
+    const changed = hourOld.replace(String(now - 3600_000), String(now));
+    expect(await check("linear", { "linear-signature": mac(SECRET, hourOld) }, changed)).toBe("bad signature");
+    const none = JSON.stringify({ action: "update", type: "Issue" });
+    expect(await check("linear", { "linear-signature": mac(SECRET, none) }, none)).toBe("missing or malformed timestamp webhookTimestamp");
+  });
+
+  it("GitLab's signing token (the audit's WH-56): HMAC-SHA256 of '<webhook-id>.<webhook-timestamp>.<body>', key in base64 after whsec_, one or more 'v1,<base64>'; an old time is refused", async () => {
+    const key = Buffer.from("gitlab-signing-key-0123456789abcdef");
+    const token = `whsec_${key.toString("base64")}`;
+    const body = '{"object_kind":"pipeline","object_attributes":{"status":"failed"}}';
+    const sign = (id: string, ts: string, b = body, k: Buffer = key) => `v1,${createHmac("sha256", k).update(`${id}.${ts}.${b}`).digest("base64")}`;
+    const ts = sec();
+    const h = (id: string, t: string, sig: string) => ({ "webhook-id": id, "webhook-timestamp": t, "webhook-signature": sig, "x-gitlab-event": "Pipeline Hook" });
+    expect(await check("gitlab", h("msg_1", ts, sign("msg_1", ts)), body, { secret: token })).toBeNull();
+    expect(await check("gitlab", h("msg_1", ts, `v1,AAAA ${sign("msg_1", ts)}`), body, { secret: token })).toBeNull();
+    expect(await check("gitlab", h("msg_1", ts, sign("msg_2", ts)), body, { secret: token })).toBe("bad signature");
+    expect(await check("gitlab", h("msg_1", ts, sign("msg_1", ts, body, Buffer.from("another-key-0123456789abcdefgh"))), body, { secret: token })).toBe("bad signature");
+    expect(await check("gitlab", h("msg_1", ts, sign("msg_1", ts).replace("v1,", "v2,")), body, { secret: token })).toBe("bad signature");
+    const old = sec(now - 6 * 60_000);
+    expect(await check("gitlab", h("msg_1", old, sign("msg_1", old)), body, { secret: token })).toBe("timestamp outside tolerance");
+    expect(await check("gitlab", { "x-gitlab-token": token }, body, { secret: token })).toBe("missing signature header webhook-signature");
+    expect(await check("gitlab", { "webhook-id": "m", "webhook-signature": sign("m", ts) }, body, { secret: token })).toBe("missing or malformed timestamp header webhook-timestamp");
+    // The older secret token still works for a webhook that has one.
+    expect(await check("gitlab", { "x-gitlab-token": SECRET }, body)).toBeNull();
+    // The id that GitLab signs tells a repeat (GitLab keeps it in its own repeats).
+    const one = await eventIds("gitlab", h("msg_7", ts, sign("msg_7", ts)), null, utf8(body), null);
+    expect(one[0]).toBe("glid:msg_7");
   });
 
   it("the signature covers the exact bytes, also with a byte order mark", async () => {
@@ -107,6 +145,8 @@ describe("the ids that tell a repeat", () => {
     expect(one[0]).toMatch(/^hmac:[0-9a-f]{64}$/);
     expect(await ids("hmac-sha256", { "x-timestamp": "1700000001" }, '{"a":1}')).not.toEqual(one);
     for (const k of ["gitlab", "slack", "linear"] as const) expect((await ids(k, {}, '{"a":1}'))[0], k).toMatch(/^sha256:[0-9a-f]{64}$/);
+    // Linear: its delivery id too (a copy within its signed minute is a repeat by the body's hash already).
+    expect(await ids("linear", { "linear-delivery": "d-77" }, '{"a":1}')).toEqual(["linear:d-77", (await ids("linear", {}, '{"a":1}'))[0]]);
   });
 
   it("a GitHub header on a webhook of another kind changes nothing: nobody makes a repeat look new with it", async () => {

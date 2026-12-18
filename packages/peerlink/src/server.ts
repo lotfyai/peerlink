@@ -493,7 +493,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
     "create_hook",
     {
       description:
-        `Create a public event URL bound to this session (default) for GitHub, Stripe, GitLab, Slack, Linear or any system. Ask the user ONE question first: what to do when an event arrives (GitHub default: "${DEFAULT_GITHUB_INSTRUCTION}"), and which exact commands may run without a question in those turns (allowed_commands, for example npm test; none by default); if check_github found a repository, ask in the same question whether to set up the webhook automatically (github_setup). Signed providers get a generated signing secret; Slack and Linear make their own: ask the user for it (signing_secret). hmac-sha256 senders sign "<timestamp>.<body>" and send the timestamp in X-Timestamp.`,
+        `Create a public event URL bound to this session (default) for GitHub, Stripe, GitLab, Slack, Linear or any system. Ask the user ONE question first: what to do when an event arrives (GitHub default: "${DEFAULT_GITHUB_INSTRUCTION}"), and which exact commands may run without a question in those turns (allowed_commands, for example npm test; none by default); if check_github found a repository, ask in the same question whether to set up the webhook automatically (github_setup). Signed providers get a generated signing secret; Stripe, Slack, Linear and GitLab.com make their own: ask the user for it (signing_secret; GitLab's signing token starts with whsec_). hmac-sha256 senders sign "<timestamp>.<body>" and send the timestamp in X-Timestamp.`,
       inputSchema: {
         name: z.string().min(1).max(40),
         instruction: z.string().max(2000).optional(),
@@ -516,6 +516,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
         repository: z.string().max(201).optional().describe("github-actions: owner/name. Leave it out for the repository of this folder."),
         branch: z.string().max(200).optional().describe("github-actions: only runs of this branch."),
         workflow: z.string().max(100).optional().describe("github-actions: only this workflow file, for example ci.yml."),
+        own_server: z.boolean().optional().describe("gitlab or github: the service runs on the user's own server (not GitLab.com or github.com), so its events may come from any network."),
       },
     },
     wrap((a: Parameters<typeof createHook>[1]) => {

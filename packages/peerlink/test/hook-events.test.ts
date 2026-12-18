@@ -8,7 +8,8 @@ import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { HOOK_PART_BYTES, openSealBox, toB64, utf8, type HookAnswerFrame } from "@peerlink/protocol";
 import { genBoxKeyPair, sodiumReady, type KeyPair } from "@peerlink/protocol/sodium";
-import { FALSE_TOLD_AT, HookEvents, SEEN_MAX, type HookHost } from "../src/hook-events.ts";
+import { HookEvents, SEEN_MAX, type HookHost } from "../src/hook-events.ts";
+import { hookTrouble } from "../src/hooks.ts";
 import { localHook, setLocalHook, type LocalHook } from "../src/hook-local.ts";
 import { SEALED_TYPE, audienceOf, macOf, sealEvent, type SealedHead } from "../src/hook-sealed.ts";
 import type { FileIn } from "../src/store.ts";
@@ -34,9 +35,11 @@ interface World {
   unknown: string[];
   logs: string[];
   off: { files: boolean };
+  /** The agent: there, or gone (it closed the pipe); and whether the next push reaches it. */
+  agent: { there: boolean; takes: boolean };
 }
 function world(): World {
-  const w: World = { given: [], files: [], unknown: [], logs: [], off: { files: false } } as unknown as World;
+  const w: World = { given: [], files: [], unknown: [], logs: [], off: { files: false }, agent: { there: true, takes: true } } as unknown as World;
   const host: HookHost = {
     session: () => SESSION,
     log: (l) => void w.logs.push(l),
@@ -51,7 +54,12 @@ function world(): World {
     maxFileBytes: () => 10_000_000,
     fileTaken: async (f) => void w.files.push(f),
     unknownHook: (n) => void w.unknown.push(n),
-    give: (id, hook, content, meta) => void w.given.push({ id, hook, content, meta }),
+    hasAgent: () => w.agent.there,
+    give: async (id, hook, content, meta) => {
+      if (!w.agent.takes) return false;
+      w.given.push({ id, hook, content, meta });
+      return true;
+    },
   };
   w.events = new HookEvents(host);
   return w;
@@ -143,23 +151,29 @@ describe("the signature is checked on this computer, before anything else", () =
     expect(w.files).toEqual([]);
     expect(JSON.stringify(w.logs)).not.toContain("FALSE-EVENT-TEXT");
     expect(w.events.falseToday("gh")).toBe(2);
-    // Few false events say nothing: one line in status only after several.
     expect(w.events.note()).toBeNull();
   });
 
-  it(`after ${FALSE_TOLD_AT} false events in a day, status says one line with the cause; a good event ends it`, async () => {
+  it("the line that the person reads about false events has fixed words and numbers only: a sender who signs in the way of another service cannot choose it (the audit's F-H03)", async () => {
     const w = world();
-    for (let i = 0; i < FALSE_TOLD_AT; i++) await githubEvent(w, failed(), { secret: "another-secret-0123456789" });
-    expect(w.events.note()).toBe(
-      `The webhook "gh" dropped ${FALSE_TOLD_AT} events today, and the agent saw none of them: their signature is not correct. The sender probably has another signing secret than this computer: set it again at the sender, or make the webhook again (peerlink webhook stop gh, then peerlink webhook start).`,
-    );
-    // The sender signs in the way of another service: the kind of the webhook is wrong, not the secret.
+    // Somebody sends 5 requests to the GitHub webhook that look like Stripe's.
     const stripe = failed();
-    for (let i = 0; i < FALSE_TOLD_AT; i++) await pass(w, "deploy", { "stripe-signature": `t=${ts()},v1=${mac(SECRET, `${ts()}.${stripe}`)}` }, stripe);
-    expect(w.events.note()).toContain('The webhook "deploy" dropped 5 events today, and the agent saw none of them: they come from Stripe, and this webhook is of another kind. Make one for Stripe: peerlink webhook start stripe');
+    for (let i = 0; i < 5; i++) expect((await pass(w, "gh", { "stripe-signature": `t=${ts()},v1=00` }, stripe)).r).toBe("false");
+    expect(w.events.falseToday("gh")).toBe(5);
+    // This helper says nothing of its own about it: the server counts the false events for all sessions.
+    expect(w.events.note()).toBeNull();
+    // The line of `peerlink status` and `peerlink webhook list`: from the server's numbers, never from a request.
+    const now = Date.now();
+    const line = hookTrouble({ name: "gh", false_day: 5, refused_day: 0, last_event: null }, now)!;
+    expect(line).toBe("Webhook gh: 5 requests in the last 24 hours had a wrong signature or were refused, and no real event came. If your service sends them, its signing secret is not the one on this computer: peerlink webhook stop gh, then make it again.");
+    expect(line).not.toMatch(/Stripe|stripe/);
+    // Real events of the service still arrive: the others come from somebody else.
+    expect(hookTrouble({ name: "gh", false_day: 5, refused_day: 56, last_event: now - 60_000 }, now)).toBe(
+      "Webhook gh: 61 requests in the last 24 hours had a wrong signature or were refused. Its real events still arrive. If you did not expect the others, give it a new URL: peerlink webhook rotate gh",
+    );
+    expect(hookTrouble({ name: "gh", false_day: 0, refused_day: 0, last_event: now }, now)).toBeNull();
+    expect(hookTrouble({ name: "gh", false_day: 1, refused_day: 0, last_event: null }, now)).toContain("1 request in the last 24 hours");
     expect(w.given).toEqual([]);
-    expect((await githubEvent(w, failed())).r).toBe("taken");
-    expect(w.events.note()).not.toContain('The webhook "gh"');
   });
 
   it("an event for a webhook that this computer does not know, or that belongs to another session: false, and nothing reaches the agent", async () => {
@@ -201,6 +215,29 @@ describe("the signature is checked on this computer, before anything else", () =
     expect(await pass(w, "slack", { "x-slack-request-timestamp": t, "x-slack-signature": `v0=${mac("another-secret-0123456789", `v0:${t}:${body}`)}` }, body)).toMatchObject({ r: "false" });
     expect(await pass(w, "slack", { "x-slack-request-timestamp": t, "x-slack-signature": `v0=${mac(SECRET, `v0:${t}:${body}`)}` }, body)).toMatchObject({ r: "challenge", challenge: "3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P" });
     expect(w.given).toEqual([]);
+  });
+});
+
+describe("a helper whose agent is gone (the audit's F-H04: a closed window, or a reload of peerlink)", () => {
+  it("it answers 'closed' at once, before any check: the server answers the service as for a closed session, and nothing is lost in a closed pipe", async () => {
+    const w = world();
+    w.agent.there = false;
+    expect(await githubEvent(w, failed())).toMatchObject({ r: "closed" });
+    expect(await githubEvent(w, failed(), { secret: "another-secret-0123456789" })).toMatchObject({ r: "closed" });
+    expect(w.given).toEqual([]);
+  });
+
+  it("'taken' only after the agent has it: an event that the agent could not take is 'closed', and is no repeat when it comes again", async () => {
+    const w = world();
+    const body = failed("pipe closed during the push");
+    w.agent.takes = false;
+    expect((await githubEvent(w, body, { delivery: "d-pipe" })).r).toBe("closed");
+    expect(w.given).toEqual([]);
+    // The service's next try (or a newer helper of a reload) brings it, one time.
+    w.agent.takes = true;
+    expect((await githubEvent(w, body, { delivery: "d-pipe" })).r).toBe("taken");
+    expect((await githubEvent(w, body, { delivery: "d-pipe" })).r).toBe("duplicate");
+    expect(w.given).toHaveLength(1);
   });
 });
 

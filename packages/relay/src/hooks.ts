@@ -108,6 +108,41 @@ export function closedAnswer(kind: SigningKind, closedForMs: number): HookAnswer
   return { status: 200, body: { ok: true, accepted: false, message: ["The session of this webhook is closed. Nothing was saved, and this event is lost.", LOST[kind]].filter(Boolean).join(" ") } };
 }
 
+/**
+ * How long each service goes on trying by itself after a failure (its own page, read on 2026-12-18; the links are in
+ * docs/GUIDE.md): GitHub and GitLab never try again; Slack at once, after 1 and after 5 minutes; Linear after 1 minute, 1 hour
+ * and 6 hours; Stripe for up to 3 days. peerlink's own senders read the answer themselves.
+ */
+const TRIES_FOR_S: Record<SigningKind, number> = { github: 0, gitlab: 0, slack: 5 * 60, linear: 6 * 3600, stripe: 3 * 86_400, "hmac-sha256": Infinity, "github-actions": Infinity };
+
+/**
+ * A limit refuses a request for `seconds` (a minute, or until 00:00 UTC). The answer must never get the webhook turned off:
+ *  - GitLab turns a webhook off after 4 failures in a row (any 4xx or 5xx) and tries nothing again by itself: always 200,
+ *    with "accepted": false. The event is lost; GitLab's list of events shows the sentence.
+ *  - GitHub tries nothing again, and no rule that turns a failing webhook off is on its pages: 429, so that the delivery shows
+ *    as failed, and a person can press "Redeliver".
+ *  - Slack, Linear and Stripe try again by themselves: 429 when one of their next tries comes after the limit ends; else
+ *    200 with "accepted": false (a try that fails again only counts against the webhook).
+ *  - peerlink's own senders: 429; `peerlink hook send --wait` tries again.
+ */
+export function limitAnswer(kind: string, seconds: number, message: string): HookAnswer {
+  const k = (SIGNING_KINDS as readonly string[]).includes(kind) ? (kind as SigningKind) : "hmac-sha256";
+  const s = Math.max(1, Math.ceil(seconds));
+  if (k === "github" || s <= TRIES_FOR_S[k]) return { status: 429, headers: { "retry-after": String(s) }, body: { ok: false, error: "rate_limited", message } };
+  return { status: 200, body: { ok: true, accepted: false, message: `${message.replace(/ ?Nothing was delivered\.$/, "")} Nothing was delivered, and this event is lost.` } };
+}
+
+/**
+ * A request from a network that the service does not publish, for a webhook of that service, on a day with events of a
+ * wrong signature (hook-gate.ts). GitLab and Linear can turn a failing webhook off: 200 with "accepted": false for them.
+ */
+export function outsideAnswer(kind: string): HookAnswer {
+  const name = ({ github: "GitHub", stripe: "Stripe", gitlab: "GitLab.com", linear: "Linear" } as Record<string, string>)[kind] ?? "the service";
+  const message = `this webhook takes events only from the networks that ${name} publishes for its webhooks today, because events with a wrong signature came. Nothing was delivered.`;
+  if (kind === "gitlab" || kind === "linear") return { status: 200, body: { ok: true, accepted: false, message } };
+  return { status: 403, body: { ok: false, error: "forbidden", message } };
+}
+
 /** The session is open, and its helper did not answer in time: it is not known if it has the event. A repeat arrives one time. */
 export function noAnswer(kind: SigningKind): HookAnswer {
   const message = "The session of this webhook did not answer in time. It is not known if it has the event.";
@@ -161,6 +196,18 @@ interface Waiting {
 /** Requests that are on their way to a helper now. In memory only: when this object stops, the service gets no answer and sends again. */
 export class HookPass {
   private waiting = new Map<string, Waiting>();
+  /** Connections whose helper said that its agent is gone (a closed window, or a reload): they get no request any more. */
+  private shut = new Set<WebSocket>();
+
+  /** The helper of this connection lost its agent. */
+  agentGone(ws: WebSocket): void {
+    this.shut.add(ws);
+  }
+
+  /** Can this connection still hand an event to its agent? */
+  takes(ws: WebSocket): boolean {
+    return !this.shut.has(ws);
+  }
 
   /**
    * One request to one connection: the headers and the bytes exactly as they came, in pieces. Resolves with the helper's
@@ -193,6 +240,7 @@ export class HookPass {
 
   /** A connection ended: nobody waits for its answers. */
   gone(ws: WebSocket): void {
+    this.shut.delete(ws);
     for (const w of [...this.waiting.values()]) if (w.ws === ws) w.done(null);
   }
 }

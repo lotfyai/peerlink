@@ -37,7 +37,7 @@ describe("documents", () => {
       `${kb(l.maxEnvelopeBytes)} envelope, ${kb(MAX_TEXT_BYTES)} text`,
       `${l.peerPerMinute} messages/min per sender`,
       `${l.peerPerDayPair}/day per pair`,
-      `${l.hookPerMinute} hook events/min per hook, off after ${l.hookDisableAfterMinutes} minutes above`,
+      `${l.hookPerMinute} hook requests/min per hook from one network, real events at that for ${l.hookDisableAfterMinutes} minutes turn it off`,
       `${l.maxPendingRequests} pending requests per recipient, ${l.maxRequestsPerSender} per sender (the newest)`,
       `${l.requestsPerSenderDay} new requests/day per sender, ${l.requestsPerRecipientDay} per recipient, ${l.requestsPerNetworkDay} from one network`,
       `one code and day: ${l.messagesPerDay} messages, ${l.receiptsPerDay} receipts, ${l.envelopeBytesPerDay / 1e6} MB of envelopes, ${l.opsPerDay} operations that can write, ${l.loginsPerDay} logins, ${l.framesPerDay} frames`,
