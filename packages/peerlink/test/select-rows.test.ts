@@ -115,6 +115,19 @@ describe("SEL-006: the share list", () => {
   }, 60_000);
 });
 
+describe("SEL-024: a text too big for one message, to a person with two sessions", () => {
+  it("the row's number sends the kept text: nobody pastes it again", async () => {
+    const big = `${"x".repeat(70)}\n`.repeat(1000);
+    const screen = await typed(anna, `/peer message sara: ${big}`);
+    expect(screen).not.toContain("paste");
+    expect(rows(screen).sort()).toEqual(["sara/api", "sara/web"]);
+    expect(screen).toMatch(/Type the number: (?:peerlink|\/peer) 1$|list/);
+    const sent = await typed(anna, "/peer 1");
+    expect(sent).toMatch(/^✓ /);
+    expect(sent).not.toMatch(/paste|Write your text/);
+  }, 60_000);
+});
+
 describe("SEL-020: words that can mean more than one contact", () => {
   it("rows with the name and the code; the chosen row runs the same line, the text is not typed again", async () => {
     const contacts = (await json(annaHome, "contacts.json")).contacts as Array<{ name: string; code: string }>;
