@@ -292,8 +292,8 @@ describe("the fence (S1 of the attacker audit)", () => {
   it("a turn of \"It's me\" (the owner's own turn: programs run) holds the fence too, here and in every other session", async () => {
     await stop(shop);
     await new Promise((r) => setTimeout(r, AFTER + 300));
-    expect(await types(shop, "share with sara it's me")).toMatch(/^Is Sara you\?/);
-    expect(await types(shop, "yes")).toMatch(/^✓ Sara is you in this session/);
+    // (The person's own typed line: no second question, item 2.)
+    expect(await types(shop, "share with sara it's me")).toMatch(/^✓ Sara is you in this session/);
     shop.events.length = 0;
     await sends(saraApp, `message omar: build it ${Date.now()}`);
     const f = await shop.waitEvent((x) => x.meta.access === "allowed" && x.meta.row === "me");
