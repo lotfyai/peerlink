@@ -230,7 +230,7 @@ async function main() {
         let req = null;
         try {
           // (The record of the conversation: a pasted or dragged picture of the line is found there: pictures.ts.)
-          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen, prompt_hash: promptHash(input.prompt), root, ...(bare ? { bare_code: true } : {}), ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}) };
+          req = { ...runCommandRequest(fastArgs, typedPeerlink), rid: randomBytes(8).toString("hex"), ...screen, prompt_hash: promptHash(input.prompt), root, ...(bare ? { bare_code: true } : {}), ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}) };
         } catch {
           /* the run folder cannot be written: answered below */
         }
@@ -238,7 +238,9 @@ async function main() {
         const r = req ? await request(helper, { ...req, session_id: input.session_id }, (process.env.VITEST && Number(process.env.PEERLINK_TEST_HOOK_WAIT_MS)) || 20000, "timeout") : null;
         scheduledByAgent = Boolean(r && typeof r === "object" && r.handled === false && r.scheduled === true);
         if (r === "timeout") {
-          block("○ This takes longer than usual\n\n  The result comes here by itself.", isCodexHook());
+          // (The helper keeps the whole answer for the person only when the hook says that it stopped waiting.)
+          await request(helper, { event: "HookGaveUp", rid: req.rid, session_id: input.session_id }, 1000);
+          block("○ This takes longer than usual\n\n  The result shows at your next prompt, or with: peerlink status", isCodexHook());
           return;
         }
         if (r && typeof r === "object" && r.handled === true && typeof r.say === "string") {

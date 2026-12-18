@@ -154,8 +154,13 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
   // After Esc there is no "Stop" hook: the last turn is over in any case, because the person could send a new prompt.
   await Promise.all([helper, ...others].map((h) => request(h, { event: "Stop", ...base, ...over, user_typed: true }, 1000)));
   if (run) {
-    const r = await request(helper, { ...runCommand(run), ...base }, 20_000, "timeout");
-    if (r === "timeout") return end("peerlink is still working on this. In a moment, type: peerlink status");
+    const rid = randomBytes(8).toString("hex");
+    const r = await request(helper, { ...runCommand(run), rid, ...base }, 20_000, "timeout");
+    // (The helper keeps the whole answer for the person only when the hook says that it stopped waiting: session-app.ts.)
+    if (r === "timeout") {
+      await request(helper, { event: "HookGaveUp", rid, ...base }, 1000);
+      return end("○ This takes longer than usual\n\n  The result shows at your next prompt, or with: peerlink status");
+    }
     const a = rec(r);
     if (a.handled === true && typeof a.say === "string") return end(a.say, PRIVATE_LINE.test(run.args));
     if (a.handled !== false && /^(?:message|reply|send|file)\b/i.test(run.args)) return end("peerlink did not answer, so it is not sure that anything was sent.\nTo check: peerlink status");
