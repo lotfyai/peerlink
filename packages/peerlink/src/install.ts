@@ -436,8 +436,22 @@ export function setHookCommand(h: { command: string; args?: string[] }, node: st
  * Copy this package into ~/.peerlink/app/<version>/ and write the files that need absolute paths:
  * the Claude Code plugin's MCP server, hooks and monitor (this Node.js), and the session settings.
  */
-export async function installApp(version: string): Promise<string> {
+export async function installApp(version: string, phase: (what: string) => void = () => {}): Promise<string> {
+  // Each part says its name on the screen and writes its time to setup-times.log: a slow part on one computer
+  // (Windows took minutes for the owner) is then named, not guessed.
+  const t0 = Date.now();
+  let last = t0;
+  let name = "start";
+  const times: string[] = [];
+  const at = (next: string): void => {
+    const now = Date.now();
+    times.push(`${name} ${now - last} ms`);
+    [name, last] = [next, now];
+    phase(next);
+  };
+  const log = (): Promise<void> => fs.appendFile(path.join(peerlinkHome(), "setup-times.log"), `${new Date().toISOString()} ${process.platform} ${version}: ${[...times, `${name} ${Date.now() - last} ms`].join(", ")}; all ${Date.now() - t0} ms\n`).catch(() => {});
   await ensureHome();
+  at("copying files");
   const src = packageRoot();
   const dst = appDir(version);
   const tmp = `${dst}.tmp-${process.pid}`;
@@ -447,7 +461,9 @@ export async function installApp(version: string): Promise<string> {
   for (const p of ["dist", "claude-plugin", "plugin-anywhere", "package.json", "LICENSE"]) {
     if (existsSync(path.join(src, p))) await fs.cp(path.join(src, p), path.join(tmp, p), { recursive: true, dereference: true });
   }
+  at("copying the key library");
   await copyDependency("@napi-rs/keyring", src, path.join(tmp, "node_modules"));
+  at("writing settings");
   const node = process.execPath;
   const cli = path.join(dst, "dist", "cli.js");
   const plugin = path.join(tmp, "claude-plugin");
@@ -486,6 +502,7 @@ export async function installApp(version: string): Promise<string> {
   }
   // Swap by rename: the new copy takes its name in one step. (Deleting first left a moment, and with a slow
   // delete a long one, in which a running session found no files.)
+  at("putting the new copy in place");
   const old = `${dst}.old-${process.pid}`;
   await fs.rm(old, { recursive: true, force: true });
   let hadOld = false;
@@ -497,9 +514,11 @@ export async function installApp(version: string): Promise<string> {
     // Windows: an open session uses a file of this copy, so the folder keeps its name. The new files go over the old
     // ones; only a library that is loaded now stays (it is the same version).
     if (process.platform === "win32" && /^(EPERM|EACCES|EBUSY)$/.test(code)) {
+      at("copying over the open copy");
       await copyOver(tmp, dst);
       await fs.rm(tmp, { recursive: true, force: true });
       await writeCurrent(dst);
+      await log();
       return dst;
     }
     if (code !== "ENOENT") throw e;
@@ -512,7 +531,9 @@ export async function installApp(version: string): Promise<string> {
   }
   if (hadOld) await removeSwapped(old);
   await writeCurrent(dst);
+  at("removing older copies");
   await removeOldVersions(version);
+  await log();
   return dst;
 }
 

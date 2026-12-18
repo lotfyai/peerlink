@@ -444,7 +444,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   );
   // 4. The app copy (everything runs from it) and the hook shim.
   await updateRecord({ version: VERSION, app: appDir(VERSION), shim: hookShimPath() });
-  const app = await withStep("Installing peerlink…", () => installApp(VERSION), () => `Installed peerlink ${VERSION}.`);
+  const app = await withStep("Installing peerlink…", (s) => installApp(VERSION, (what) => s.label(`Installing peerlink: ${what}…`)), () => `Installed peerlink ${VERSION}.`);
   // Gemini CLI is not supported any more: an extension of an older version goes, and its name in the record.
   await removeOldGeminiExtension().catch(() => false);
   if (before?.agents.includes("gemini")) await forgetAgents(["gemini"]);
