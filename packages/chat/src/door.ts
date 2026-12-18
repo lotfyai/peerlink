@@ -1,7 +1,7 @@
 // The relay behind this Worker (packages/relay/src/chat-entry.ts), and the keys between the two. This Worker gives the
 // relay only the HASH of an address and of a link for a file, never the plain value, and a session's name only as a tag
 // and as a locked name (packages/protocol/src/chat.ts).
-import { CHAT_ADDR_RE, chatConnectProof, chatHash, chatKeyHash, chatNameTag, fromB64, openChatAnswer, openChatName, randomBytes, sealBox, toB64, toB64url, utf8, type ChatGot } from "@peerlink/protocol";
+import { CHAT_ADDR_RE, chatConnectProof, chatHash, chatKeyHash, chatNameTag, chatSameHolds, fromB64, openChatAnswer, openChatName, randomBytes, sealBox, toB64, toB64url, utf8, type ChatGot } from "@peerlink/protocol";
 
 export interface AppAuth {
   app: string;
@@ -138,8 +138,10 @@ export function nameOf(p: Props, label: string): { name: string; folder: string;
   const name = cleanName(n?.name ?? "");
   return n && name ? { name, folder: cleanFolder(n.folder), two: n.two } : null;
 }
-/** One answer: null when it is not for this key. */
-export const openAnswer = (p: Props, box: string): string | null => openChatAnswer(keyOf(p), box);
+/** One answer, with the message and the session's tag that the helper locked into it: null when it is not for this key. */
+export const openAnswer = (p: Props, box: string): ReturnType<typeof openChatAnswer> => openChatAnswer(keyOf(p), box);
+/** The helper's proof that the asked message is a repeat of `first` (its answers are those of `first`). */
+export const sameHolds = (p: Props, asked: string, first: string, proof: unknown): boolean => chatSameHolds(keyOf(p), asked, first, proof);
 
 /**
  * A new app's key. The owner's helper gets it sealed, with the host that the sign-in checked and this Worker's proof that it

@@ -121,7 +121,9 @@ must not need that trust, and where it still does, this page says it:
   gets (it has only the address's hash), so the server can neither make a sign-in nor give a real one of another address
   again. After that each message carries a proof with the app's key, which the server never gets either (it has only the
   key's hash). It cannot give a message for one session to another one, and cannot give it later: your computer checks
-  the session and the time in each message, and its own list of shared sessions decides. (The one way around this: a
+  the session and the time in each message, and its own list of shared sessions decides. It cannot give the answer of one
+  message, or of one session, for another one: your computer locks each answer with the app's key, with the message's id
+  and the session's tag inside, and the chat Worker shows it only for that message of that session. (The one way around this: a
   person who has the address in its 10 minutes, for example the chat company or a screenshot of it, can sign in with it
   anyway; with a changed server, that person could also make the proof.)
 - It could show a chat app the locked name of a session again after you unshared it. A message for that session is

@@ -1,6 +1,6 @@
 // The relay and the owner's helper in one object, with the same rules on the outside (the real ones: packages/relay and
 // packages/peerlink). One account ("omar"), its chat apps, and its sessions with the apps that each one is shared with.
-import { CHAT_REPEAT_MS, chatHash, chatKeyHash, checkChatConnected, chatNameTag, chatProof, equalName, fromB64, fromUtf8, lockChatAnswer, lockChatName, openCheckedFile, openSealBox, randomBytes, toB64, toB64url, ulid, type ChatMessageState, type ChatPlain } from "@peerlink/protocol";
+import { CHAT_REPEAT_MS, chatHash, chatKeyHash, chatSameProof, checkChatConnected, chatNameTag, chatProof, equalName, fromB64, fromUtf8, lockChatAnswer, lockChatName, openCheckedFile, openSealBox, randomBytes, toB64, toB64url, ulid, type ChatMessageState, type ChatPlain } from "@peerlink/protocol";
 import { x25519 } from "@noble/curves/ed25519.js";
 import type { AddrInfo, AppAuth, LinkInfo, ReadAnswer, Relay, SendAnswer, SessionState, SharedSession } from "../src/door.ts";
 
@@ -164,7 +164,9 @@ export class FakeRelay implements Relay {
       this.msgs.set(id, { app: from!.app, session: this.session(from!.session), state: "done", text: "", answers: [], at: 0, read: false, sent: Date.now() + this.msgs.size });
     }
     const m = this.msgs.get(id)!;
-    m.answers.push(lockChatAnswer(this.apps.get(m.app)!.key, text));
+    const key = this.apps.get(m.app)!.key;
+    // (As the helper: the message's id and the session's tag are inside the answer.)
+    m.answers.push(lockChatAnswer(key, text, { id, tag: this.tagOf(m.app, key, m.session) }));
     m.at ||= Date.now() + this.msgs.size;
     m.read = false;
     m.state = done ? "done" : "working";
@@ -194,7 +196,8 @@ export class FakeRelay implements Relay {
     if (s.state === "closed" || s.lost) return { gone: s.lost ? "offline" : "closed", label, session: s.lost ? "offline" : "closed", account: this.account };
     if (!m || m.app !== a.app || m.session !== s) return null;
     if (m.answers.length) m.read = true;
-    return { got: { id, state: m.state, answers: m.answers }, label, session: s.state, account: this.account };
+    // A repeat: the helper proves with the app's key that its answers are those of the first message.
+    return { got: { id, state: m.state, answers: m.answers, ...(id !== msg.id ? { same: chatSameProof(app.key, msg.id, id) } : {}) }, label, session: s.state, account: this.account };
   }
 
   links = new Map<string, LinkInfo & { msg: string; out?: Uint8Array }>();

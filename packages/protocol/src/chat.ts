@@ -153,9 +153,28 @@ export function openChatName(key: Uint8Array, box: string): { name: string; fold
 export const lockForPage = (id: string, text: string): string => lock(boxKey("page", utf8(id)), text);
 export const openForPage = (id: string, box: string): string | null => open(boxKey("page", utf8(id)), box)?.slice(0, 200) ?? null;
 
-/** One answer of a session for one chat app: only that app's token opens it. */
-export const lockChatAnswer = (key: Uint8Array, text: string): string => lock(key, text);
-export const openChatAnswer = (key: Uint8Array, box: string): string | null => open(key, box);
+/**
+ * One answer of a session for one chat app: only that app's token opens it. Locked with it (S10 of the sixth review): the id
+ * of the message that it answers and the session's name tag for this app, so a relay that gives the answer of one message
+ * (or of one session) for another one is caught by the chat Worker (tools.ts), and an old answer is no answer to a new message.
+ */
+export interface ChatAbout {
+  /** The id of the message that the answer belongs to (ULID). */
+  id: string;
+  /** The session's name tag for this app (chatNameTag) when the answer was written. */
+  tag: string;
+}
+export const lockChatAnswer = (key: Uint8Array, text: string, about: ChatAbout): string => lock(key, `peerlink answer v2\n${about.id}\n${about.tag}\n${text}`);
+export function openChatAnswer(key: Uint8Array, box: string): (ChatAbout & { text: string }) | null {
+  const m = /^peerlink answer v2\n([0-9A-HJKMNP-TV-Z]{26})\n([0-9a-f]{64})\n([\s\S]*)$/.exec(open(key, box) ?? "");
+  return m ? { id: m[1]!, tag: m[2]!, text: m[3]! } : null;
+}
+/**
+ * The helper's word that the chat app's message `asked` is a repeat of `first` (the same text in CHAT_REPEAT_MS): the answers
+ * of `first` are its answers. An HMAC with the app's key, so the relay cannot say it for two messages that are not one.
+ */
+export const chatSameProof = (key: Uint8Array, asked: string, first: string): string => toHex(hmac(sha256, key, utf8(`peerlink chat same\n${asked}\n${first}`)));
+export const chatSameHolds = (key: Uint8Array, asked: string, first: string, proof: unknown): boolean => typeof proof === "string" && sameText(proof, chatSameProof(key, asked, first));
 
 /** A message that a chat app sent to one session. Sealed to the owner by the chat Worker. */
 export interface ChatPlain {
@@ -271,6 +290,8 @@ export interface ChatGot {
   state: ChatMessageState;
   /** lockChatAnswer(): only the app's token opens them. */
   answers: string[];
+  /** `id` is not the asked id: the asked message is a repeat of this one (chatSameProof, made by the helper). */
+  same?: string;
   /** When the oldest answer that nobody read was written. */
   at?: number;
 }

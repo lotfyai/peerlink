@@ -10,6 +10,7 @@ import {
   checkChatConnected,
   chatNameTag,
   chatProof,
+  chatSameProof,
   fromB64,
   fromUtf8,
   lockChatAnswer,
@@ -195,7 +196,7 @@ export class Helper {
       if (!m || m.app !== f.app || !this.with.has(f.app)) return ok({ found: false });
       if (!m.answers.length && (m.state === "sent" || m.state === "working") && f.wait > 0) await new Promise<void>((done) => (this.waiting.set(id, [...(this.waiting.get(id) ?? []), done]), setTimeout(done, f.wait)));
       if (m.answers.length) m.read = true;
-      return ok({ found: true, id, state: m.state, answers: m.answers });
+      return ok({ found: true, id, state: m.state, answers: m.answers, ...(id !== f.id ? { same: chatSameProof(this.account.key(m.app), f.id, id) } : {}) });
     }
     if (f.do === "has") return ok({ found: this.with.has(f.app) && this.msgs.get(this.alias.get(f.id) ?? f.id)?.app === f.app });
     if (f.do === "link") {
@@ -254,7 +255,8 @@ export class Helper {
       this.msgs.set(id, { app: app!, state: "done", text: "", answers: [], at: Date.now(), read: false });
     }
     const m = this.msgs.get(id)!;
-    m.answers.push(lockChatAnswer(this.account.key(m.app), text));
+    // (As the real helper: the message's id and this session's tag are inside the answer.)
+    m.answers.push(lockChatAnswer(this.account.key(m.app), text, { id, tag: chatNameTag(this.account.key(m.app), this.name) }));
     m.at = Date.now();
     m.read = false;
     m.state = done ? "done" : "working";

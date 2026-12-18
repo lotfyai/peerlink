@@ -504,9 +504,10 @@ async function writeFirst(app: SessionApp, raw: string): Promise<ChatWords | nul
   app.assertUserTurn(`a message to ${a.name}`);
   const text = m[2]!.trim();
   const ep = isEndpointId(app.session) ? await endpointById(app.session) : null;
-  if (!ep?.chats?.includes(a.id)) return { rest: "", result: { say: answer(failed("Not sent"), { notes: [`This session is not shared with ${a.name}.`], next: step("share it", cmd(`share with ${a.name}`)) }) } };
+  const here = ep?.chats?.includes(a.id) ? await chatTagHere(ep.id, a) : null;
+  if (!here) return { rest: "", result: { say: answer(failed("Not sent"), { notes: [`This session is not shared with ${a.name}.`], next: step("share it", cmd(`share with ${a.name}`)) }) } };
   if (!text) return { rest: "", result: { say: `Type the text: ${cmd(`message ${a.name}: <text>`)}` } };
-  app.chat.say(a, text);
+  app.chat.say(a, text, here.tag);
   return { rest: "", result: { status: "sent", to: a.name, say: answer(done(`Kept for ${a.name}`), { notes: ["The chat app gets it when it asks for news. It is gone when this session ends."] }) } };
 }
 

@@ -549,7 +549,9 @@ export class ChatApps {
     const answers = Array.isArray(r.answers) ? r.answers.filter((b): b is string => typeof b === "string" && b.length <= MAX_BOX && B64.test(b)).slice(0, 50) : [];
     const state = STATES.find((x) => x === r.state) ?? "sent";
     if (answers.length) this.h.spend("answer", answers.reduce((n, b) => n + b.length, 0));
-    return { got: { id: typeof r.id === "string" && ULID_RE.test(r.id) ? r.id : id, state, answers }, label: s.label, session: this.stateOf(s.session, row.app), account };
+    // (`same`: the helper's proof that the asked message is a repeat of this one; the chat Worker checks it with the app's key.)
+    const same = typeof r.same === "string" && /^[0-9a-f]{64}$/.test(r.same) ? { same: r.same } : {};
+    return { got: { id: typeof r.id === "string" && ULID_RE.test(r.id) ? r.id : id, state, answers, ...same }, label: s.label, session: this.stateOf(s.session, row.app), account };
   }
 
   /** The open session, of those that are shared with this app, whose helper has this message of the app. */

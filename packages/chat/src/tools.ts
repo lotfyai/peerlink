@@ -7,7 +7,7 @@
 // Every answer names its session and the account.
 import { CHAT_TOOLS, FILE_KINDS_TEXT, chatMessageId, equalName, chatProof, fromB64, lockForPage, outsideFileName, sealCheckedFile, splitChatMessageId, ulid, type ChatPlain } from "@peerlink/protocol";
 import { fetchFromChat, linkRefusal } from "./files.ts";
-import { authOf, cleanFolder, cleanName, hashOf, nameOf, newLink, openAnswer, sealFor, tagOf, type Env, type Props, type ReadAnswer, type SendAnswer, type SessionState, type SharedSession } from "./door.ts";
+import { authOf, cleanFolder, cleanName, hashOf, nameOf, newLink, openAnswer, sameHolds, sealFor, tagOf, type Env, type Props, type ReadAnswer, type SendAnswer, type SessionState, type SharedSession } from "./door.ts";
 
 /** Chat apps cut a call that takes too long (one measured 60 seconds): the answer comes before that. */
 export const WAIT_MS = 45_000;
@@ -239,15 +239,28 @@ const about = (session: string | Named, account: string | null, state: string, i
 };
 const says = (session: string | Named, account: string | null, state: string, id?: string, say = state): ToolResult => result({ ...about(session, account, state, id), tell_user: SAYS[say]!(typeof session === "string" ? session : session.name) });
 
-/** What the session has for a message, in the words for the chat. */
-function shown(p: Props, session: Named, tag: string, r: ReadAnswer, part = 1): ToolResult {
+/** An answer that did not belong to the asked message of that session (S10 of the sixth review): nothing of it is shown. */
+export const NOT_ITS_ANSWER = "The answer is not valid: it does not belong to this message of this session. Nothing of it is shown. Ask the session again.";
+
+/**
+ * What the session has for a message, in the words for the chat. `tag`: the session's name tag for this app. `asked`: the
+ * message that the chat app asked about (its id, and the first part of the session's tag when it was sent); null: the newest
+ * answer of any shared session. Each answer holds the message's id and the session's tag (locked by the helper with the app's
+ * key): an answer of another message, or of another session, that the relay gives here is refused (S10 of the sixth review).
+ */
+function shown(p: Props, session: Named, tag: string, r: ReadAnswer, part = 1, asked: { id: string; tag16: string } | null = null): ToolResult {
   const account = r.account;
   if (r.gone || !r.got) return r.gone === "offline" ? says(session, account, "not_reachable", undefined, "away") : says(session, account, "closed", undefined, "closed_later");
   const g = r.got;
   const id = chatMessageId(g.id, tag);
-  const texts = g.answers.map((b) => openAnswer(p, b)).filter((t): t is string => t !== null);
+  // The message that the answers are for: the asked one, or (a repeat of the same text) the first one, which the helper proves.
+  const forAsked = asked === null || g.id === asked.id || sameHolds(p, asked.id, g.id, g.same);
+  const opened = g.answers.map((b) => openAnswer(p, b));
+  // (The tag of the session when the answer was written: the tag of the name now, or, after a rename, the tag in the asked id.)
+  const ours = (o: (typeof opened)[number]): boolean => o !== null && o.id === g.id && (o.tag === tag || (asked !== null && o.tag.startsWith(asked.tag16)));
+  if (g.answers.length && (!forAsked || opened.some((o) => !ours(o)))) return failed(opened.some((o) => o === null) ? "The answer cannot be opened. Ask the session again." : NOT_ITS_ANSWER);
+  const texts = opened.map((o) => o!.text);
   if (!texts.length) {
-    if (g.answers.length) return failed("The answer cannot be opened. Ask the session again.");
     const state =
       g.state === "upload"
         ? "waiting_for_file"
@@ -352,7 +365,7 @@ export async function callTool(env: Env, p: Props, name: string, args: Record<st
     // Busy with something else: the chat hears it at once, and the message waits in the session's helper.
     if (sent.session === "busy") return says(n, sent.account, "busy", chatMessageId(m.id, m.tag));
     const r = await env.RELAY.read(hash, auth, { id: m.id, tag: m.tag.slice(0, 16) }, ms);
-    return r ? shown(p, { name: n.name, folder: n.folder ?? folderIn(p, r) }, m.tag, r) : failed("There is no such message.");
+    return r ? shown(p, { name: n.name, folder: n.folder ?? folderIn(p, r) }, m.tag, r, 1, { id: m.id, tag16: m.tag.slice(0, 16) }) : failed("There is no such message.");
   }
   if (name === FILE) return sendFile(env, p, args, ms);
   if (name === GET) {
@@ -368,7 +381,7 @@ export async function callTool(env: Env, p: Props, name: string, args: Record<st
     if (r.none) return result({ state: "nothing_new", tell_user: `${NOTHING_NEW}${others}` });
     const n = nameOf(p, r.label);
     if (!n) return failed("There is no such message. Nothing was sent again.");
-    const out = shown(p, { name: n.name, folder: n.folder }, tagOf(p, n.name, n.two ? n.folder : undefined), r, part);
+    const out = shown(p, { name: n.name, folder: n.folder }, tagOf(p, n.name, n.two ? n.folder : undefined), r, part, id ? { id: id.id, tag16: id.tag } : null);
     if (id !== null || out.isError) return out;
     // Nothing was unread: this is the newest answer, read before (a new chat conversation asks "is it done?": audit F-05).
     const before = r.again ? `Nothing new since the last read. The newest message to "${n.name}" was this one, read before.` : "";
@@ -419,7 +432,7 @@ async function sendFile(env: Env, p: Props, args: Record<string, unknown>, ms: n
     // (This Worker has the file from the chat app's store: it makes the SHA-256 that the session's computer checks.)
     await env.RELAY.filePut(hashOf(link), await sealCheckedFile({ name: fileName!, bytes: got.bytes }, fromB64(p.pk), file));
     const r = await env.RELAY.read(hash, auth, { id: m.id, tag: m.tag.slice(0, 16) }, ms);
-    return r ? shown(p, { name: n.name, folder: n.folder ?? folderIn(p, r) }, m.tag, r) : failed("There is no such message.");
+    return r ? shown(p, { name: n.name, folder: n.folder ?? folderIn(p, r) }, m.tag, r, 1, { id: m.id, tag16: m.tag.slice(0, 16) }) : failed("There is no such message.");
   } catch (e) {
     // ("not_found" of the address itself is handled by the caller: the connection ended.)
     const no = /(?:^|: )(?:not_found|unknown_code|unauthorized|mcp_off): /.test(e instanceof Error ? e.message : "") ? null : linkRefusal(e);

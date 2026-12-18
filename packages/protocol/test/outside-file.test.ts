@@ -10,6 +10,8 @@ import {
   chatProof,
   chatProofText,
   equalName,
+  chatSameHolds,
+  chatSameProof,
   lockChatAnswer,
   lockChatFirst,
   lockChatName,
@@ -130,8 +132,14 @@ describe("a chat app as a sender: what the chat Worker and the helper make in th
     expect(openChatName(key, lockChatName(key, "api", "client-a/api", true))).toEqual({ name: "api", folder: "client-a/api", two: true });
     // A locked name never opens as an answer, and an answer never as a name.
     expect(openChatAnswer(key, name)).toBeNull();
-    const answer = lockChatAnswer(key, "41 tests ran");
-    expect([openChatAnswer(key, answer), openChatAnswer(other, answer), openChatName(key, answer)]).toEqual(["41 tests ran", null, null]);
+    const about = { id: ulid(), tag: chatNameTag(key, "shop") };
+    const answer = lockChatAnswer(key, "41 tests ran", about);
+    expect([openChatAnswer(key, answer), openChatAnswer(other, answer), openChatName(key, answer)]).toEqual([{ ...about, text: "41 tests ran" }, null, null]);
+    // S10 of the sixth review: an answer holds its message and its session; a text that a key locked with no such head opens as nothing.
+    expect(openChatAnswer(key, lockChatName(key, "x\ny"))).toBeNull();
+    // The helper's word that one message is a repeat of another: only the app's key makes it.
+    const [asked, one] = [ulid(), ulid()];
+    expect([chatSameHolds(key, asked, one, chatSameProof(key, asked, one)), chatSameHolds(key, one, asked, chatSameProof(key, asked, one)), chatSameHolds(other, asked, one, chatSameProof(key, asked, one)), chatSameHolds(key, asked, one, undefined)]).toEqual([true, false, false, false]);
     // Words for a page with no token: the key comes from the plain address or link, never from its hash.
     const link = toB64url(randomBytes(16));
     const words = lockForPage(link, "shop");

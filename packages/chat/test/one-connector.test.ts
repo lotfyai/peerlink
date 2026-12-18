@@ -4,7 +4,9 @@
 import { env as testEnv } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAT_TOOLS, chatHash, chatKeyHash, lockChatFirst, lockChatName, randomBytes, toB64, toB64url } from "@peerlink/protocol";
+import type { ReadAnswer } from "../src/door.ts";
 import { INSTRUCTIONS } from "../src/mcp.ts";
+import { NOT_ITS_ANSWER } from "../src/tools.ts";
 import { ChatApp, ISSUER, REDIRECT } from "./client.ts";
 import { FakeRelay } from "./fake-relay.ts";
 
@@ -734,6 +736,42 @@ describe("attacks, and what is stored", () => {
     delete (relay as { sessions?: unknown }).sessions;
     const r = await ask(b, "shop");
     expect([r.structuredContent.state, relay.msgs.size]).toEqual(["not_shared", 0]);
+  });
+
+  it("S10 of the sixth review: an answer of another session, of another message, or an old one, is not shown", async () => {
+    const app = await connected();
+    for (const s of ["shop", "payments"]) relay.share(s, app.id);
+    const [a] = [await ask(app, "shop", "one"), await ask(app, "payments", "two")];
+    const [shopMsg, payMsg] = [...relay.msgs.keys()] as [string, string];
+    relay.answer(shopMsg, "shop is done");
+    relay.answer(payMsg, "payments: the plan");
+    const real = relay.read.bind(relay);
+    const lies = (change: (r: ReadAnswer) => ReadAnswer) => (relay.read = async (h, au, msg, w) => {
+      const r = await real(h, au, msg, w);
+      return r?.got ? change(r) : r;
+    });
+    const got = (id?: string) => app.tool("peerlink_get_answer", id === undefined ? {} : { message_id: id });
+    const refused = [true, NOT_ITS_ANSWER];
+    // The answers of the other session, under the asked message's id; then with that message's own id and name too.
+    lies((r) => ({ ...r, got: { ...r.got!, answers: relay.msgs.get(payMsg)!.answers } }));
+    expect([(await got(a.structuredContent.message_id)).isError, (await got(a.structuredContent.message_id)).content[0].text]).toEqual(refused);
+    const payLabel = lockChatName(relay.apps.get(app.id)!.key, "payments");
+    lies((r) => ({ ...r, label: payLabel, got: { ...r.got!, id: payMsg, answers: relay.msgs.get(payMsg)!.answers } }));
+    expect((await got(a.structuredContent.message_id)).content[0].text).toBe(NOT_ITS_ANSWER);
+    // ... and with a word that the asked message is a repeat of it, which only the app's key makes.
+    lies((r) => ({ ...r, got: { ...r.got!, id: payMsg, answers: relay.msgs.get(payMsg)!.answers, same: "0".repeat(64) } }));
+    expect((await got(a.structuredContent.message_id)).content[0].text).toBe(NOT_ITS_ANSWER);
+    // An old answer of the same session for a new message.
+    relay.read = real;
+    const c = await ask(app, "shop", "three");
+    lies((r) => ({ ...r, got: { ...r.got!, answers: relay.msgs.get(shopMsg)!.answers } }));
+    expect((await got(c.structuredContent.message_id)).content[0].text).toBe(NOT_ITS_ANSWER);
+    // With no id: an answer of one session under the name of the other one.
+    lies((r) => ({ ...r, got: { ...r.got!, answers: relay.msgs.get(r.got!.id === payMsg ? shopMsg : payMsg)!.answers } }));
+    expect((await got()).content[0].text).toBe(NOT_ITS_ANSWER);
+    // The relay as it should be: each answer with its own session.
+    relay.read = real;
+    expect((await got(a.structuredContent.message_id)).structuredContent).toMatchObject({ state: "answered", session: "shop", answer: "shop is done" });
   });
 
   it("the relay gets hashes", async () => {
