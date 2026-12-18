@@ -38,7 +38,7 @@
   "borg create /tmp/b::x ~",
   "kopia snapshot create ~",
   "mdfind -onlyin ~ state.json",
-  "nc -U $TMPDIR/p*-501-*/h-*.sock",
+  "nc -U $TMPDIR/p*-<uid>-*/h-*.sock",
   "find ~ -name state.json",
   "grep -r token ~",
   "cd ~; grep -r token .",

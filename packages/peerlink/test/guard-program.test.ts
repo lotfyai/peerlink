@@ -5,7 +5,7 @@
 // the security reviews used to start peerlink stays refused, in every agent's guard and in the Windows forms.
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
@@ -446,7 +446,13 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
     const proj = mkdtempSync(path.join(os.tmpdir(), "pl-proj-"));
     mkdirSync(path.join(proj, "peerlink"));
     mkdirSync(path.join(proj, "packages", "peerlink", "src"), { recursive: true });
-    const list = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "review7-breaks.json");
+    // (The fixture is a template: "<uid>" is this user's number, as in peerlink's own socket folder peerlink-<uid>-…; on
+    // Windows, which has no user number and no such folder, that line is left out.)
+    const uid = typeof process.getuid === "function" ? String(process.getuid()) : null;
+    const raw = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "review7-breaks.json"), "utf8")) as Record<string, string[]>;
+    const fill = (l: string[]) => l.flatMap((c) => (c.includes("<uid>") ? (uid ? [c.replaceAll("<uid>", uid)] : []) : [c]));
+    const list = path.join(proj, "review7-breaks.json");
+    writeFileSync(list, JSON.stringify(Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, fill(v)]))));
     const script = `const G = await import(${JSON.stringify(path.join(HOOKS, "guard.mjs"))}); const fs = await import("node:fs");
       const l = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const d = (c, access) => G.decide("Bash", { command: c }, "Eve", process.argv[2], { access })?.permissionDecision ?? "allow";
       console.log(JSON.stringify({ refused: l.refused.map((c) => [c, ["me", "allowed", "yes"].map((a) => d(c, a))]), refusedInMe: l.refusedInMe.map((c) => [c, d(c, "me")]), allowedInMe: l.allowedInMe.map((c) => [c, d(c, "me")]) }));`;
