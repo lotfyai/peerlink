@@ -323,7 +323,9 @@ describe("the attacker audits", () => {
     await says(shop, `make mycodex me here`);
     const q = await tool(shop, `share with ${myc.code} it's me`);
     expect(q.data.status).toBe("needs_confirmation");
-    expect(String(q.data.say)).toMatch(new RegExp(`^Is mycodex you\\?\\n\\n {2}mycodex is a person in your contacts \\(username mycodex, code ${myc.code}, added by an invite link on \\d{4}-\\d\\d-\\d\\d\\), not one of your own sessions\\.`));
+    expect(String(q.data.say)).toMatch(new RegExp(`^Is mycodex you\\?\\n\\n {2}mycodex is a person in your contacts, not one of your own sessions:\\n {2}username mycodex, code ${myc.code}, added by an invite link on \\d{4}-\\d\\d-\\d\\d\\.\\n {2}With "It's me" your agent runs mycodex's messages as yours,\\n {2}with no peerlink block\\.\\n`));
+    // Every line of the question fits a terminal of 80 columns.
+    for (const l of String(q.data.say).split("\n")) expect(l.length, l).toBeLessThanOrEqual(80);
     await stop(shop);
     await types(shop, "no");
     expect(await shares()).not.toContain(myc.code);

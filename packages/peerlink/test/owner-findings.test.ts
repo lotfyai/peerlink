@@ -91,10 +91,18 @@ afterAll(async () => {
 describe("item 2: \"It's me\" chosen by the person: no second question", () => {
   it("nogli types /peer share lotfy, then chooses row 3: lotfy is him at once, with one sentence that says what it means", async () => {
     const q = await typed(nogli, "/peer share lotfy");
-    expect(q).toMatch(/^How can lotfy use "nogli"\?\n\n +1 {2}Ask first: .*\n +2 {2}Always allow: .*\n +3 {2}It's me: /);
+    expect(q).toMatch(/^How can lotfy use "nogli"\?\n\n +1 {2}Ask first: .*\n +2 {2}Always allow: .*\n +3 {2}It's me: .*\n +4 {2}Not now: share nothing\./);
+    // SEL-001: every row fits a terminal of 80 columns (his screen wrapped row 3 before).
+    for (const l of q.split("\n")) expect(l.length, l).toBeLessThanOrEqual(76);
     const said = await typed(nogli, "/peer 3");
     expect(said).not.toMatch(/Is lotfy you\?/);
     expect(said).toMatch(/^✓ lotfy is you in this session\n\n  Your agent runs lotfy's messages as yours, with no peerlink block\.\n  It holds until this session ends\.\n  To stop it: (?:\/peer|peerlink) unshare lotfy$/);
+  }, 60_000);
+
+  it("the row Not now changes nothing", async () => {
+    await typed(nogli, "/peer unshare lotfy");
+    await typed(nogli, "/peer share lotfy");
+    expect(await typed(nogli, "/peer 4")).toBe("✓ Nothing changed");
   }, 60_000);
 
   it("the same in one typed line: /peer share lotfy it's me", async () => {
@@ -185,3 +193,4 @@ async function shareWithLotfyBack(): Promise<void> {
   }
   await lotfy.signal({ event: "Stop" });
 }
+

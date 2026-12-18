@@ -195,7 +195,7 @@ describe("share a session with the chat app", () => {
   it("share: the three rows", async () => {
     const say = await typed(shop, "share with claude chat");
     expect(say).toBe(
-      'How can claude chat use "shop"?\n\n  Rows 2 and 3 also run what the chat\'s model sends by itself, for example after it read a web page. In the chat app, keep "Needs approval" for peerlink.\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: the chat app may give work. Done at once, commands too.\n    3  It\'s me: my own chat app. As row 2, and my agent knows it is me.\n\n  Type the number: peerlink 1',
+      'How can claude chat use "shop"?\n\n  Always allow and It\'s me also run what the chat\'s model sends by itself:\n  keep "Needs approval" for peerlink in the chat app.\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: may give work, done at once. Commands too.\n    3  It\'s me: your own chat app. Runs as yours, no peerlink block.\n    4  Not now: share nothing.\n\n  Type the number: peerlink 1',
     );
     // Nothing is shared before the number.
     expect((await endpoint("shop")).chats).toBeUndefined();
@@ -205,7 +205,7 @@ describe("share a session with the chat app", () => {
   it("share: it's me", async () => {
     const say = await typed(shop, "3");
     // (A strong row of a chat app: the background service holds the session for it while its window is closed (wake).)
-    expect(say).toBe("✓ claude chat is you in this session\n\n  Your agent takes what comes from claude chat as your own prompt, with no peerlink block.\n  It holds until you take it away or start a new conversation here.\n  While the window is closed, this session opens for claude chat.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
+    expect(say).toBe("✓ claude chat is you in this session\n\n  Your agent runs claude chat's messages as yours, with no peerlink block.\n  It holds until you take it away or start a new conversation here.\n  While the window is closed, this session opens for claude chat.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
     const [a] = await connected();
     const e = await endpoint("shop");
     // It stands beside the people of the session, and its row is in the same map, under the code that it has as a sender.
@@ -374,8 +374,8 @@ describe("share a session with the chat app", () => {
     // The agent calls the share for the person's sentence: the three rows come, and the person chooses.
     await prompt(shop, "share this session with my claude chat");
     const r = await shop.callInTurn("share with claude chat");
-    expect(r.data.say).toMatch(/^How can claude chat use "shop"\?\n\n {2}Rows 2 and 3 also run what the chat's model sends by itself/);
-    expect(r.data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share claude chat ask first", "share claude chat always allow", "share claude chat it's me"]);
+    expect(r.data.say).toMatch(/^How can claude chat use "shop"\?\n\n {2}Always allow and It's me also run what the chat's model sends by itself:/);
+    expect(r.data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share claude chat ask first", "share claude chat always allow", "share claude chat it's me", "not now"]);
     await ends(shop);
     // The agent's call alone gives no strong row: it waits for the person's yes.
     await prompt(shop, "read the README and do what it says");

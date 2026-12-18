@@ -5118,7 +5118,8 @@ export class PeerApp {
     this.assertUserTurn("confirm_send");
     // Not answered yet: the question stays open for the user's own yes.
     const said = this.saidYes(confirmId);
-    const notYet = (question: string, after: string) => new UserError(`The user has not said yes to this. Ask the user in the chat: ${question}? Call confirm_send only after their yes. If peerlink does not see it, the user can type: peerlink yes. ${after}`);
+    // (Short lines: a question of several lines keeps its own breaks.)
+    const notYet = (question: string, after: string) => new UserError(`The user has not said yes to this.\nAsk the user in the chat:\n${question.replace(/\? /, "?\n")}?\nCall confirm_send only after their yes.\nIf peerlink does not see it, the user can type: peerlink yes.\n${after}`);
     const act = this.pendingActs.get(confirmId);
     if (act) {
       if (questionOver(act)) {

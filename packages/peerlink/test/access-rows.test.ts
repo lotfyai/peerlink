@@ -494,7 +494,7 @@ describe("three people, one shared session", () => {
   it("ACCESSKIND-001, 002, 013: share with no row asks one question with the three rows; row 1 is Ask first; the lists say the row", async () => {
     const list = await types(shop, "share with eve");
     expect(list).toBe(
-      'How can Eve use "shop"?\n\n    1  Ask first: another person. You see each message and say yes or no.\n    2  Always allow: another person may give work. Done at once, commands too.\n    3  It\'s me: your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.\n\n  Type the number: peerlink 1',
+      'How can Eve use "shop"?\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: may give work, done at once. Commands too.\n    3  It\'s me: only for yourself. Runs as yours, no peerlink block.\n    4  Not now: share nothing.\n\n  Type the number: peerlink 1',
     );
     expect((await endpoint(omar, "shop")).shares).toEqual([]);
     expect(await types(shop, "1")).toBe("✓ Eve can write to this session\n\n  Ask first: each message waits for your yes.\n  To stop it: peerlink unshare eve");
@@ -520,7 +520,7 @@ describe("three people, one shared session", () => {
     // A chat app's address is never the agent's (M4 of the sixth review): no question either, only the line that the owner types.
     for (const args of ["mcp start it's me", "mcp start ask first"]) expect([(await tool(shop, args)).data.status, (await tool(shop, args)).data.confirm_id], args).toEqual(["not_done", undefined]);
     // With no row the agent only gets the list of the rows. Nothing changes.
-    expect((await tool(shop, "share with sara")).data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share sara ask first", "share sara always allow", "share sara it's me"]);
+    expect((await tool(shop, "share with sara")).data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share sara ask first", "share sara always allow", "share sara it's me", "not now"]);
     expect((await endpoint(omar, "shop")).shares).toEqual([eve.code]);
     // A row of that list by its number (the agent says "type peerlink 2"): a strong row is not given, the agent made the list.
     await stop(shop);

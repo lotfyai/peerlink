@@ -3,7 +3,7 @@
 //
 //   Ask first      each message of the chat app waits for the person's yes
 //   Always allow   the chat app may give work: done at once
-//   It's me        the person's own chat app: as "Always allow", and the agent knows that its user writes
+//   It's me        the person's own chat app: runs as the person's own prompt, with no peerlink block
 //
 // In endpoints.json a session's chat apps stand beside its people (`chats`: app ids), and the row of each is in the same
 // `rows` map as for a person, under the code that a chat app has as a sender ("mcp:<app id>"). A chat app is a sender of
@@ -289,12 +289,12 @@ export function sharedSay(name: string, row: ChatRow, later = false, closed: "op
   const stop = step("stop it", cmd(`unshare ${name}`));
   const offline = later ? "It is told to the server when this computer is online." : null;
   if (row === "always") return answer(done(`${name} is always allowed in this session`), { notes: [`Your agent does at once what comes from ${name}. Commands too.`, ...strongRowEnd(name, closed), offline ?? AWAKE], next: stop });
-  if (row === "me") return answer(done(`${name} is you in this session`), { notes: [`Your agent takes what comes from ${name} as your own prompt, with no peerlink block.`, ...strongRowEnd(name, closed), offline ?? AWAKE], next: stop });
+  if (row === "me") return answer(done(`${name} is you in this session`), { notes: [`Your agent runs ${name}'s messages as yours, with no peerlink block.`, ...strongRowEnd(name, closed), offline ?? AWAKE], next: stop });
   return answer(done(`${name} can write to this session`), { notes: ["Ask first: each message waits for your yes.", offline ?? AWAKE], next: stop });
 }
 
 /** The risk of a strong row for a chat app (audit F-02): the chat's model can write by itself. One plain sentence. */
-export const CHAT_RISK = 'Rows 2 and 3 also run what the chat\'s model sends by itself, for example after it read a web page. In the chat app, keep "Needs approval" for peerlink.';
+export const CHAT_RISK = 'Always allow and It\'s me also run what the chat\'s model sends by itself:\n  keep "Needs approval" for peerlink in the chat app.';
 
 /** The three rows as one list, with the words for a chat app: the person chooses (a row number, or the list of the agent). */
 export function rowChoice(session: string, names: string[]): Record<string, unknown> {
@@ -307,8 +307,9 @@ export function rowChoice(session: string, names: string[]): Record<string, unkn
       multi: false,
       options: [
         { label: "Ask first: you see each message and say yes or no.", then: `share ${who} ask first` },
-        { label: "Always allow: the chat app may give work. Done at once, commands too.", then: `share ${who} always allow` },
-        { label: "It's me: my own chat app. As row 2, and my agent knows it is me.", then: `share ${who} it's me` },
+        { label: "Always allow: may give work, done at once. Commands too.", then: `share ${who} always allow` },
+        { label: "It's me: your own chat app. Runs as yours, no peerlink block.", then: `share ${who} it's me` },
+        { label: "Not now: share nothing.", then: "not now" },
       ],
     },
   };

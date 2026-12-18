@@ -480,6 +480,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (/^(yes|y|ok|send it|yes please)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(true, typed);
   if (/^(no|n|cancel|don'?t)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(false, typed);
   if (first === "confirm" && /^[A-Za-z0-9_-]{4,40}$/.test(rest1)) return app.confirmSend(rest1);
+  // The row "Not now" of a list: nothing changes.
+  if (/^not now$/i.test(words.join(" "))) return { say: answer(done("Nothing changed")) };
   // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
   // The raw rest: the text of a message keeps its line breaks, and a command keeps its spaces.
   // "peerlink add logging": the word peerlink makes it clear that this is an invite.
@@ -991,9 +993,11 @@ function rowChoice(session: string, people: Contact[]): Record<string, unknown> 
       question,
       multi: false,
       options: [
-        { label: "Ask first: another person. You see each message and say yes or no.", then: `share ${names} ask first` },
-        { label: "Always allow: another person may give work. Done at once, commands too.", then: `share ${names} always allow` },
-        { label: "It's me: your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.", then: `share ${names} it's me` },
+        // (Each row fits a terminal of 80 columns with its number; the safe row first, and a row that changes nothing last.)
+        { label: "Ask first: you see each message and say yes or no.", then: `share ${names} ask first` },
+        { label: "Always allow: may give work, done at once. Commands too.", then: `share ${names} always allow` },
+        { label: "It's me: only for yourself. Runs as yours, no peerlink block.", then: `share ${names} it's me` },
+        { label: "Not now: share nothing.", then: "not now" },
       ],
     },
   };
@@ -1126,7 +1130,8 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   // (Keys that nobody checked get no strong row at all: shareWith says why at once, with no question before it.)
   if (row === "me" && !asked && !own && picked.every((c) => c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm)) {
     const who = and(picked.map((c) => c.name));
-    const what = `Is ${who} you? ${picked.map((c) => `${c.name} is a person in your contacts (${whoIs(c)}), not one of your own sessions.`).join(" ")} With "It's me" your agent takes what comes from ${who} as your own prompt, with no peerlink block.`;
+    // (Short lines: each one fits a terminal of 80 columns.)
+    const what = `Is ${who} you? ${picked.map((c) => `${c.name} is a person in your contacts, not one of your own sessions:\n${whoIs(c)}.`).join("\n")}\nWith "It's me" your agent runs ${who}'s messages as yours,\nwith no peerlink block.`;
     return app.needsYes(what, [app.sessionLabel, ...picked.map((c) => c.name)], () => share(app, names, typed, true, own));
   }
   // No row said: the person chooses one of the three. A list that the agent's call made cannot give a strong row by
