@@ -374,13 +374,24 @@ export async function orgStart(id: Identity, typed: string, how: "session" | "te
     const say =
       how === "terminal"
         ? `A mail with a code is on its way to ${hint}. It can take a minute. Look in spam too.`
-        : answer(waits("Look in your mail for a code"), { notes: [`It comes when this address can be used.${sender}`], next: how === "session" ? "To join: type the 8 digits here, as your next line" : "To use the code: peerlink <the 8 digits>" });
+        : codeOnItsWay(sender);
     return { ok: true, sent: true, until, say };
   } catch (e) {
     // (The org that this account is in, for "you are in the org ... already".)
     return problem(e, e instanceof RelayCallError && /^org_(?:same|other)$/.test(e.code) ? (have?.domain ?? shown) : shown);
   }
 }
+
+/**
+ * The one text while the code of a mail waits (an org's work mail, and the mail of a username: email.ts): where it comes
+ * from, its 15 minutes, the true rule for a line of only digits (lib.mjs codeWaits: in any session of this account), and
+ * how to use it.
+ */
+export const codeOnItsWay = (sender: string): string =>
+  answer(waits("Look in your mail for a code"), {
+    notes: [`It comes when this address can be used.${sender}`, "It works for 15 minutes. No mail after a minute? Look in spam too.", "Meanwhile a line of only 8 digits, in any session, is taken as the code."],
+    next: "To use the code: peerlink <the 8 digits>",
+  });
 
 /** The answer of the code request, when the code was an org code: the person is a member now. */
 export async function orgJoined(r: unknown): Promise<OrgAnswer> {

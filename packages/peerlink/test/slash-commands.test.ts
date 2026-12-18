@@ -242,7 +242,7 @@ describe("every slash command", () => {
     // The list above the input box (COMMANDS) and the rows of an agent's own list (SLASH).
     const complete = await fs.readFile(path.join(repo, "plugin-anywhere", "hooks", "complete.mjs"), "utf8");
     const commands = /\nconst COMMANDS = \[\n([\s\S]*?)\n\];/.exec(complete)?.[1] ?? "";
-    expect(commands).toContain('["message ", "send a message"]');
+    expect(commands).toContain('["message ", "send a message"');
     expect(commands).not.toMatch(TASK_WORD);
     expect(JSON.stringify(SLASH)).not.toMatch(TASK_WORD);
     // Every word that a session takes after the root. ("allow" stays: "allow sara" answers a request for access.)

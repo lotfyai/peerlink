@@ -116,7 +116,7 @@ describe("Claude Code and Codex: the address line, then the code as the next typ
     expect(out.decision).toBe("block");
     expect(out.hookSpecificOutput?.suppressOriginalPrompt).toBe(true);
     expect(out.continue).toBeUndefined();
-    expect(out.reason).toBe("○ Look in your mail for a code\n\n  It comes when this address can be used. The sender is login@relay.test.\n  To join: type the 8 digits here, as your next line");
+    expect(out.reason).toBe("○ Look in your mail for a code\n\n  It comes when this address can be used. The sender is login@relay.test.\n  It works for 15 minutes. No mail after a minute? Look in spam too.\n  Meanwhile a line of only 8 digits, in any session, is taken as the code.\n  To use the code: peerlink <the 8 digits>");
     expect(out.reason).not.toContain("omar@");
     // ORG-213, the marker: this conversation waits for a code now. The file has the end time and no code.
     expect(codeWaits(cc.peer.conv)).toBe(false); // (another peerlink home: this test process has none)
@@ -160,7 +160,7 @@ describe("Claude Code and Codex: the address line, then the code as the next typ
   it("ORG-131, Codex: private line, and ORG-205 in Codex: the digits alone are the code; both are blocked prompts", async () => {
     const start = parsed(await hook(cx.home, "UserPromptSubmit", { prompt: `peerlink org sara@${D}`, session_id: cx.peer.conv, turn_id: "t1" }, true))!;
     expect(start.decision).toBe("block");
-    expect(start.reason).toContain("To join: type the 8 digits here, as your next line");
+    expect(start.reason).toContain("Meanwhile a line of only 8 digits, in any session, is taken as the code.");
     expect(start.reason).not.toContain("sara@");
     expect(existsSync(marker(cx.home, cx.peer.conv))).toBe(true);
     const out = parsed(await hook(cx.home, "UserPromptSubmit", { prompt: await codeOf(`sara@${D}`), session_id: cx.peer.conv, turn_id: "t2" }, true))!;

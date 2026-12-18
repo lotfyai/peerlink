@@ -6,7 +6,7 @@ import { emailOf, emailTypo, emailWork, mailCodeOf, maskEmail, type EmailAddress
 import type { Identity } from "./identity.ts";
 import { MAX_POW_BITS, RelayCallError, RelayHttp, solvePow } from "./relay-client.ts";
 import { updateState } from "./store.ts";
-import { NOT_TYPED, clearCodeOpen, markCodeOpen, mine as orgMine, orgCodeError, orgCodeProblem, orgJoined } from "./org.ts";
+import { NOT_TYPED, clearCodeOpen, codeOnItsWay, markCodeOpen, mine as orgMine, orgCodeError, orgCodeProblem, orgJoined } from "./org.ts";
 
 export interface EmailNow {
   email: boolean;
@@ -95,7 +95,7 @@ function problem(e: unknown): EmailAnswer {
   const again = (say: string): EmailAnswer => ({ ...no(say), again: true });
   if (e.code === "public_mailbox" || e.code === "email_taken") return again(CLEAR[e.code]!);
   if (CLEAR[e.code]) return no(CLEAR[e.code]!);
-  if (e.code === "code_wrong") return again(`This is not the code from the newest mail. ${Number(m) === 1 ? "1 try is" : `${Number(m) || "Some"} tries are`} left.`);
+  if (e.code === "code_wrong") return again(`✗ Not the code from the newest mail\n\n  ${Number(m) === 1 ? "1 try is" : `${Number(m) || "Some"} tries are`} left. Type the 8 digits again.`);
   if (e.code === "code_wait") return no(`A code was sent less than a minute ago. Look in your mail, or try again in ${Number(m) || 60} seconds.`);
   if (e.code === "mail_limit")
     return no(/network/.test(m) ? "Many codes were asked from this network today. Try again tomorrow." : /wrong/.test(m) ? "You typed a wrong address 5 times today. Try again tomorrow." : "You asked for many codes today. Try again tomorrow.");
@@ -154,7 +154,8 @@ async function send(id: Identity, a: EmailAddress, bits: number, old?: string): 
   return {
     ok: true,
     sent: true,
-    say: `If this address can be used, a mail with a code is on its way.\nTo use the code: peerlink <the 8 digits>\nNo mail after a minute? Look in spam too.${from ? ` The sender is ${from}.` : ""} For a new mail, type the address again.`,
+    // (One answer in peerlink's form: the head, the facts, the next step last. The same as the org's mail, org.ts.)
+    say: codeOnItsWay(from ? ` The sender is ${from}.` : ""),
   };
 }
 
@@ -183,7 +184,8 @@ export async function emailCode(id: Identity, typed: string, ctx: { bare?: boole
     delete e.open;
   });
   clearCodeOpen();
-  return { ok: true, say: `Your email ${hint ? `${hint} ` : ""}is checked. A later version uses it to open your username on another computer.` };
+  // (What it gives today: nothing more yet. No line about a later version: GUIDE.md says it.)
+  return { ok: true, say: `✓ Your email ${hint ? `${hint} ` : ""}is checked` };
 }
 
 /** Remove the email: at once with the address; `later`: without it, in 7 days. */

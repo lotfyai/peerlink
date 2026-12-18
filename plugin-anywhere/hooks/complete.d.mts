@@ -1,6 +1,8 @@
 // Types for complete.mjs (the helper bundles it for "peerlink __complete").
 /** The commands with an entry of their own in an agent's list -> one short line. */
 export const SLASH: Record<string, string>;
+/** The commands of the list: [the words, one short line]. */
+export const COMMANDS_FOR_TEST: Array<[string, string]>;
 export interface Names {
   contacts: Array<{ name: string; blocked: boolean; sessions: string[]; shared: boolean; asks: boolean }>;
   own: string[];
@@ -18,6 +20,8 @@ export interface Row {
   about: string;
   /** This row is another command: it replaces the whole line after the word peerlink. */
   line?: string;
+  /** The line still needs a value from the person: what to type (the row fills the box and runs nothing). */
+  need?: string;
 }
 /** The names in peerlink's own files (each one as parsed JSON, or null). */
 export function namesFrom(files: { contacts?: unknown; state?: unknown; endpoints?: unknown; here?: string }): Names;

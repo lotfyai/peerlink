@@ -97,12 +97,13 @@ function sentWord(last, own, wake = false) {
  *   state     state.json (outgoing, requests_in, sessions[id].inbox)
  *   live      the helper's own word (run/state-<id>.json): { state, waits?: { who }, notice?: { at, who?, short? },
  *             update?: true }, or null: no helper runs for this session (not on yet, or it stopped)
+ *   code      the end time of a mail's code that waits for this account (run/code-open, org.ts markCodeOpen), or 0
  *   door      the chat apps (chatDoor): { apps: { <id>: { name, at, row } } of the apps that this session is shared with,
  *             fresh: { name, at } of an app that connected in the last 10 minutes, or null }, or null
  * Returns { state: "online" | "lost" | "failed" | "off", senders: [{ name, row }], thing }.
  * thing: { who, word, kind, short? }. kind: "need" (the person must do something), "wrong", "wait", "good", "quiet".
  */
-export function barModel({ ep = null, contacts = [], state = null, live = null, door = null, now = Date.now() } = {}) {
+export function barModel({ ep = null, contacts = [], state = null, live = null, door = null, code = 0, now = Date.now() } = {}) {
   const list = Array.isArray(contacts) ? contacts : [];
   const contact = (code) => list.find((c) => c && c.code === code);
   const nameOf = (code, other) => barName(contact(code)?.name ?? other ?? code);
@@ -124,6 +125,8 @@ export function barModel({ ep = null, contacts = [], state = null, live = null, 
   if (live?.waits && typeof live.waits.who === "string") thing = { who: barName(live.waits.who), word: "waits for your yes", short: "your yes?", kind: "need" };
   else if (asks.length) thing = { who: nameOf(asks.at(-1).from, asks.at(-1).name), word: "asks", kind: "need" };
   else if (fresh) thing = { who: null, word: `new: ${barName(fresh.name)}`, short: "new chat app", kind: "need", app: barName(fresh.name) };
+  // (The code of a mail waits: the person types its 8 digits. Its 15 minutes, as the hooks count them: lib.mjs codeWaits.)
+  else if (Number.isFinite(code) && code > now && code < now + 16 * 60_000) thing = { who: null, word: "waits for your code", short: "your code?", kind: "need" };
 
   if (!thing) {
     const things = [];

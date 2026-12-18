@@ -26,7 +26,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
 import { findPictures, hasPicture, type FoundPicture } from "./pictures.ts";
-import { NUMBER, OPEN_QUESTION, fromNumber, savePicks, withNumbers } from "./pick.ts";
+import { NUMBER, OPEN_QUESTION, closePicks, fromNumber, savePicks, withNumbers } from "./pick.ts";
+import { addQuestion, withAnswers } from "./yesno.ts";
 import { envNumber, testNumber, homeFile, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
 import { helperWindow, projectDir, startConversation } from "./session-name.ts";
@@ -45,7 +46,7 @@ import { waitsForCode } from "./org.ts";
 import { codeNotHere } from "./org-command.ts";
 import { codexState } from "./codex-state.ts";
 import type { BarLive } from "../../../plugin/hooks/colors.mjs";
-import { ANSWER_WORDS, HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
+import { HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
 import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
 import { normalizeRelay } from "./identity.ts";
 import { RelayCallError } from "./relay-client.ts";
@@ -421,7 +422,8 @@ export class SessionApp extends PeerApp {
       this.asks.hide();
       return this.asks.screen(name, false, 0, "type: peerlink inbox")?.say ?? null;
     }
-    return sc.say;
+    // (Its rows for the list of Claude Code's module, yesno.ts; with the module here, the hint of that list.)
+    return terminal ? sc.say : ((await withAnswers(this, {}, sc.say, false, this.agentNow === "claude-code" && this.rootHere() !== "peerlink")) ?? sc.say);
   }
 
   /**
@@ -2197,6 +2199,8 @@ export class SessionApp extends PeerApp {
   noteQuestion(v: unknown): void {
     const r = v as { status?: unknown; confirm_id?: unknown } | null;
     if (r && r.status === "needs_confirmation" && typeof r.confirm_id === "string") this.hookQuestion = { id: r.confirm_id, at: Date.now() };
+    // (The agent asks now: the list that the person saw before closes, so no row of it answers this question. yesno.ts)
+    if (r && r.status === "needs_confirmation") void closePicks(this.session).catch(() => {});
   }
 
   /**
@@ -2495,7 +2499,7 @@ export class SessionApp extends PeerApp {
           return { handled: false };
         }
         this.hookQuestion = { id: key, at: Date.now() };
-        return { handled: true, say: `Make an invite link to connect with a person?\n\n  A coding task? Press Enter again.\n  ${ANSWER_WORDS}` };
+        return { handled: true, say: await addQuestion(this, a, key) };
       }
       args = a;
     }

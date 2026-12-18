@@ -310,7 +310,7 @@ export function clearLines(say, width = 78) {
  * (After "org", one word that is not a word of the command is an address, also with a wrong form; and every line with an @.
  * A sentence about the org, "peerlink org is slow, find out why", is for the model.)
  */
-export const PRIVATE_LINE = /^(?:email\s+\S|org\s+(?!(?:all|leave|prove)(?:\s|$))(?:\S+$|\S*@)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu;
+export const PRIVATE_LINE = /^(?:email\s+\S|webhooks?\s+start\s+(?:stripe|slack|linear|gitlab(?:-server)?)\s+\S|org\s+(?!(?:all|leave|prove|list|members|status|help)(?:\s|$))(?:\S+$|\S*@)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu;
 
 /** A whole prompt that is only the 8 digits of a mail code: spaces and one hyphen between them, and nothing else. */
 export function bareCode(prompt) {

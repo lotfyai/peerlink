@@ -6,8 +6,9 @@ import { peerlinkHome } from "./fsutil.ts";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { AGENT_NAMES, AGENT_WORD, autoAgents, disconnectAgents, doctor, setup, uninstall, type SetupAgent } from "./setup.ts";
 import { loadsItself } from "./anywhere.ts";
-import { askLine, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle, yellow } from "./ui.ts";
+import { askLine, chooseRow, chooseYes, wrap, bold, cmd, confirm, dim, green, header, interactive, line, paintAnswer, red, step, stepTitle, yellow } from "./ui.ts";
 import { askMissing, withNumbers } from "./pick.ts";
+import { questionRows } from "./yesno.ts";
 import { ANSWER_WORDS, answer, done, failed, step as nextStep, type Entry } from "./say.ts";
 import { peerName } from "./app.ts";
 import { clearLines } from "../../../plugin/hooks/lib.mjs";
@@ -285,7 +286,8 @@ async function chooseUsername(wanted: string | undefined, tty: boolean): Promise
     // A typing mistake would stay for ever: the person looks at the name one time.
     const name = usernameOf(typed);
     // (Enter is No, as in `peerlink username`: a choice for ever needs a typed yes. Audit B-B2.)
-    if (name && !/^(?:y|yes)$/i.test((await askLine(`Take "${name}" for ever? (yes or no)`, "no")) ?? "no")) {
+    // (A real terminal: two rows, "No" first and marked. Elsewhere the typed question, as before.)
+    if (name && !(await chooseYes(`Take "${name}" for ever?`, ["No: choose another name", `Yes: take "${name}" for ever`], async () => /^(?:y|yes)$/i.test((await askLine(`Take "${name}" for ever? (yes or no)`, "no")) ?? "no")))) {
       suggestion = "";
       continue;
     }
@@ -379,7 +381,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
     ))
       line(l);
     line();
-    if (!(await confirm("Remove peerlink?"))) {
+    if (!(await chooseYes("Remove peerlink?", ["No: keep peerlink", "Yes: remove peerlink from this computer"], () => confirm("Remove peerlink?")))) {
       line("Nothing was removed.");
       line();
       return;
@@ -454,7 +456,7 @@ export async function orgInTerminal(address?: string): Promise<void> {
  * `peerlink email` in a terminal: two questions, so that neither the address nor the code is in the shell's history.
  * With words after it, or without a terminal, it is one command (runTerminalCommand).
  */
-export async function emailScreen(): Promise<void> {
+export async function emailScreen(first?: string): Promise<void> {
   await sodiumReady();
   const id = await loadIdentity();
   if (!id?.relay) throw new Error(`peerlink is not set up on this computer yet. Run: ${SETUP_LINE}`);
@@ -469,14 +471,16 @@ export async function emailScreen(): Promise<void> {
     line();
     return;
   }
-  show(`Your email is for one thing: using ${name} on another computer. That comes in a later version; now you can check the address.`);
-  show("peerlink does not keep the address, and never sends news.");
+  if (first === undefined) {
+    show(`Your email is for one thing: using ${name} on another computer. That comes in a later version; now you can check the address.`);
+    show("peerlink does not keep the address, and never sends news.");
+  }
   for (let asked = 0; asked < 5; asked++) {
-    const address = await askLine("Email:");
+    const address = asked === 0 && first !== undefined ? first : await askLine("Email:");
     if (!address) break;
     const s = step("Asking for a code…");
     let r = await emailStart(id, address).finally(() => s.clear());
-    if (!r.ok && r.typo) r = (await confirm(`Is ${r.typo} right?`)) ? await emailStart(id, address, undefined, true) : { ...r, say: "Nothing was sent. Type the address again." };
+    if (!r.ok && r.typo) r = (await chooseYes(`Is ${r.typo} right?`, ["No: type the address again", `Yes: ${r.typo.length > 40 ? "it" : r.typo} is right. Send the code`], () => confirm(`Is ${r.typo} right?`))) ? await emailStart(id, address, undefined, true) : { ...r, say: "Nothing was sent. Type the address again." };
     if (!r.sent) {
       show(r.say);
       if (r.ok || !r.again) break;
@@ -484,7 +488,8 @@ export async function emailScreen(): Promise<void> {
     }
     show("If this address can be used, a mail with a code is on its way. It can take a minute. Look in spam too.");
     for (;;) {
-      const code = await askLine("Code (8 digits, or Enter to stop):");
+      // (Enter alone: later. The code works for its 15 minutes in any session too.)
+      const code = await askLine("Code from the mail (8 digits, Enter: later):");
       if (!code) {
         show("The code works for 15 minutes. To use it later: peerlink <the 8 digits>");
         line();
@@ -514,7 +519,8 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
       // A person at the terminal: peerlink asks for the row and the text here.
       if (process.stdin.isTTY && process.stdout.isTTY)
         for (let more = 0; more < 3; more++) {
-          const next = await askMissing(r, words, askLine, (t) => void process.stdout.write(`${paintAnswer(clearLines(t))}\n\n`));
+          // (A real terminal: the rows are a list for the arrow keys. TERM=dumb or PEERLINK_PLAIN: the numbers.)
+          const next = await askMissing(r, words, askLine, (t) => void process.stdout.write(`${paintAnswer(clearLines(t))}\n\n`), interactive() ? (labels) => chooseRow(labels) : null);
           if (next === null) break;
           if (!next) {
             process.stdout.write(`${paintAnswer(failed("Not sent"))}\n`);
@@ -528,7 +534,8 @@ export async function runTerminalCommand(kind: "invite" | "status" | "do", name?
         // (Also with PEERLINK_PLAIN=1 and TERM=dumb: a question needs a person, not colors.)
         // The question itself comes once, as the terminal prompt below.
         process.stdout.write(`${paintAnswer(clearLines(String(r.say ?? "")).replace(new RegExp(`\\n*\\s*${ANSWER_WORDS}\\s*$`), ""))}\n\n`);
-        const yes = await confirm(r.change || r.opens ? "Do it?" : "Send it?");
+        // (A real terminal: the two rows of the question, the one that changes nothing first. yesno.ts)
+        const yes = await chooseYes(null, questionRows(clearLines(String(r.say ?? "")).trim().split("\n")[0] ?? ""), () => confirm(r.change || r.opens ? "Do it?" : "Send it?"));
         // The person typed the answer here, after the question.
         r = await app.answerOpenQuestion(yes, true);
       }
