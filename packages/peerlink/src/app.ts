@@ -4371,6 +4371,23 @@ export class PeerApp {
     this.questions.clear();
   }
 
+  /** The questions that a later line of the person ended: the agent's confirm_send for one of them is told so. */
+  private endedByLine = new Set<string>();
+
+  /**
+   * The person typed a line of their own that is no yes or no: every older open question of this session ends, the
+   * agent's and the person's own (one open question at a time). Nothing of them can be confirmed any more. A message that
+   * waits for the person's yes (ask.ts) is no question: it stays.
+   */
+  endOlderQuestions(): void {
+    for (const id of [...this.pending.keys(), ...this.pendingActs.keys()]) this.endedByLine.add(id);
+    // (The newest 200 ids are enough to answer a late confirm_send.)
+    while (this.endedByLine.size > 200) this.endedByLine.delete(this.endedByLine.values().next().value!);
+    this.pending.clear();
+    this.pendingActs.clear();
+    this.questions.clear();
+  }
+
   private loopError(): UserError {
     return new UserError(
       `Loop protection: this thread already had ${MAX_HOP} automatic replies with no user prompt in between. Do not reply. Tell the user what the peer said and ask whether to answer.`,
@@ -5153,6 +5170,8 @@ export class PeerApp {
 
   async confirmSend(confirmId: string): Promise<Record<string, unknown>> {
     this.assertUserTurn("confirm_send");
+    // (As a question that timed out: the agent reads why, and asks again if it is still wanted.)
+    if (this.endedByLine.has(confirmId)) throw new UserError("That question ended: the user typed other lines after it, so nothing was changed. If it is still wanted, ask again.");
     // Not answered yet: the question stays open for the user's own yes.
     const said = this.saidYes(confirmId);
     // (Short lines: a question of several lines keeps its own breaks.)
