@@ -456,7 +456,8 @@ export const register = (on) => {
     const mine = /^(?:peerlink|peer(?=\s+accept\s+https:\/\/peerlink-cli\.com\/i\/\S))(?:\s+([\s\S]+))?$/i.exec(line);
     // (A plain "yes" is no line of peerlink: a question of peerlink names its answer, "/peer yes".)
     const words = mine ? (mine[1] ?? "") : null;
-    // (A pasted picture in a message: peerlink itself says that it is only a changed copy. Nothing of it goes to the model to send.)
+    // (A pasted picture in a line of peerlink that sends: peerlink sends the picture itself (pictures.ts). With another word the
+    // line goes to the model, which sees the picture.)
     const picture = /\[Image #\d/.test(text) && !/^(?:message|tell|reply|send|file)\b/i.test(words ?? "");
     if (words === null || !answers(words) || /\[Pasted text #\d/.test(text) || picture) return next(e);
     // (No name of peerlink in the list here: the long word goes on as a prompt, and peerlink's normal hook takes it.)

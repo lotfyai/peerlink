@@ -17,7 +17,8 @@ async function session(label: string, display: string, project: string): Promise
   initIdentity(home, relay.url, display);
   const dir = path.join(`${home}-projects`, project);
   await fs.mkdir(dir, { recursive: true });
-  const p = await startPeer(home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir });
+  // (Claude Code's folder of the test: a picture of a line is looked for there, never in the real one.)
+  const p = await startPeer(home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, CLAUDE_CONFIG_DIR: path.join(home, "claude-config") });
   peers.push(p);
   return p;
 }
@@ -121,12 +122,12 @@ describe("a typed message with no name", () => {
     await typed(sara, "share with ali always allow");
   });
 
-  it("a pasted picture is only the agent program's changed copy: it is not sent, and the answer names the exact way", async () => {
+  it("a pasted picture that peerlink cannot find: nothing goes out, and the answer names the way by path (pictures.test.ts sends one)", async () => {
     await ali.signal({ event: "Stop" });
     const say = await typed(ali, "message sara/payments: this is the photo [Image #1]");
-    expect(say).toBe("✗ Not sent\n\n  A pasted picture is only a changed copy of your file (smaller,\n  other colours). peerlink sends a file exactly as it is.\n  To send it: peerlink send sara the file <path>");
+    expect(say).toBe("✗ Not sent\n\n  peerlink cannot find the picture that you pasted.\n  To send it by its path: peerlink send sara the file <path>");
     // With no name: the one this conversation wrote to last.
-    expect(await typed(ali, "message [Image #2] and this one")).toMatch(/To send it: peerlink send sara the file <path>$/);
+    expect(await typed(ali, "message [Image #2] and this one")).toMatch(/To send it by its path: peerlink send sara the file <path>$/);
     await new Promise((r) => setTimeout(r, 300));
     expect(sara.events.some((e) => /Image #/.test(e.content))).toBe(false);
   });

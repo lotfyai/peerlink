@@ -25,6 +25,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
+import { hasPicture } from "./pictures.ts";
 import { NUMBER, OPEN_QUESTION, fromNumber, savePicks, withNumbers } from "./pick.ts";
 import { envNumber, testNumber, homeFile, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
@@ -705,6 +706,10 @@ export class SessionApp extends PeerApp {
     return this.bridge?.isAttached ? (await this.bridge.inject(line, {})).ok : false;
   }
 
+  /** Claude Code's conversation ids of this session, newest first (its folder of pasted pictures has one for each). */
+  claudeConversations(): string[] {
+    return [...this.claudeSessionIds];
+  }
   /** Claude Code session ids this helper heard of (hooks, its own environment): the monitor file is named by one. */
   private claudeSessionIds: string[] = process.env.CLAUDE_CODE_SESSION_ID && /^[A-Za-z0-9_-]{1,100}$/.test(process.env.CLAUDE_CODE_SESSION_ID) ? [process.env.CLAUDE_CODE_SESSION_ID] : [];
 
@@ -2359,12 +2364,6 @@ export class SessionApp extends PeerApp {
     // message" (the word peerlink makes it clear); a typed line break may start a coding request.
     const isMessage = /^(?:(?:message|reply)\b|\d{1,2}\s*:)/i.test(a);
     const longOk = isMessage && (u.pastes > 0 ? !u.typed.trim().includes("\n") && u.typed.length <= 4000 : opts.prefixed === true);
-    // A pasted picture is the agent program's changed copy (smaller, other colours), never the file: it does not go out as "the picture".
-    if (/\[Image #\d+\]/.test(a) && /^(?:message|tell|reply|send|file)\b/i.test(a) && (opts.prefixed === true || isMessage)) {
-      const named = /^(?:message|tell|file)\s+([^:/\n]{1,40}?)\s*[:/]/i.exec(a)?.[1]?.trim() ?? /^send\s+(\S{1,40})\s+the\s+file/i.exec(a)?.[1];
-      const who = (named && (await this.findContact(named).then((r) => (r as { exact: unknown[] }).exact.length === 1, () => false)) ? named : (await this.lastTarget())?.split("/")[0]) ?? "<name>";
-      return { handled: true, say: `✗ Not sent\n\n  A pasted picture is only a changed copy of your file (smaller,\n  other colours). peerlink sends a file exactly as it is.\n  To send it: peerlink send ${who} the file <path>` };
-    }
     // A task word of an earlier version ("task sara: ...", "tasks on sara"): the one answer, in every state of the turn.
     // Nothing is done. (Never in a session without a screen: nobody typed it; the model handles it.)
     const gone = goneAnswer(a);
@@ -2502,7 +2501,7 @@ export class SessionApp extends PeerApp {
     else if ((m = /^unblock\s+(\S{1,40})$/i.exec(a)) && nameMatches((await loadContacts()).filter((c) => c.blocked), m[1]!).exact.length === 1) args = a;
     else if (/^peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)$/i.test(a)) args = a.slice("peerlink ".length).replace(/^(help)\b(?!\s+all$).*$/i, "$1");
     // Files: a saved contact and files that exist here; "stop files from sara"; "files on/off sara"; "files".
-    else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && filesHere(m[2]!)) args = a;
+    else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && (filesHere(m[2]!) || hasPicture(m[2]!))) args = a;
     else if ((m = /^(?:stop|allow)\s+files\s+from\s+(\S{1,40})$/i.exec(a) ?? /^files\s+(?:on|off)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if (/^files(\s+(on|off))?$/i.test(a)) args = a;
     // Access: "ask sara for access"; "allow sara" / "deny sara" only when Sara asked and waits.

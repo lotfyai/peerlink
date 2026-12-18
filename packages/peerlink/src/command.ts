@@ -40,6 +40,7 @@ import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { normalizeName, typedName } from "./names.ts";
 import { fromNumber, recipients } from "./pick.ts";
+import { findPictures, hasPicture, pictureNotes, withoutPictures } from "./pictures.ts";
 import { helpText } from "./help.ts";
 import { goneAnswer } from "./gone.ts";
 import { WORDS, unknownWord as unknownLine } from "../../../plugin/hooks/root.mjs";
@@ -299,12 +300,65 @@ const later = (app: SessionApp, who: string): string => (app.noticeWaits ? `${/ 
  * name is similar (Sara and Sarah). Words from the agent can hold its own spelling: then peerlink asks.
  */
 export async function runCommand(app: SessionApp, input: string, typed = false): Promise<Record<string, unknown>> {
+  // A pasted or dragged picture in a message or a file line ("[Image #1]"): it goes with the line (pictures.ts).
+  if (hasPicture(input)) {
+    const p = await withPictures(app, input, typed);
+    if (p) return p;
+  }
   // The line that takes access away, exactly as the person typed it a moment ago, passed on by an agent that has no
   // hook for typed lines: it is the person's own line also in a turn that another person's text started.
   const r = !typed && app.isTypedClosing(input) ? await inClosingLine(() => run(app, input, typed, typed)) : await run(app, input, typed, typed);
   // The person typed it: they see this answer, so also the question in it.
   if (typed) app.markShown(r.confirm_id);
   return r;
+}
+
+/**
+ * "message sara: the logo [Image #1]", "send sara the file [Image #2]", "reply: like this [Image #1]": each picture of the
+ * line is found (the person's file first, then the clipboard, then Claude Code's copy) and goes as a file, with the text.
+ * The answer says which one went. null: no line of these (the line runs as it is).
+ */
+async function withPictures(app: SessionApp, input: string, typed: boolean): Promise<Record<string, unknown> | null> {
+  const line = input.trim().replace(/^peerlink\s+/i, "");
+  let who: string | null = null;
+  let text = "";
+  let others: string[] = [];
+  let m: RegExpExecArray | null;
+  if ((m = /^send\s+(?!the\s)(.+?)\s+the\s+files?\s+([\s\S]+)$/i.exec(line) ?? /^file\s+([^:\n]{1,80}?)\s*:\s*([\s\S]+)$/i.exec(line))) {
+    who = m[1]!.trim();
+    const [list, ...said] = m[2]!.split(/\s+--\s+/);
+    text = said.join(" -- ").trim();
+    others = withoutPictures(list!).split(",").map((x) => x.trim()).filter(Boolean);
+  } else if ((m = /^send\s+the\s+files?\s+([\s\S]+?)\s+to\s+(\S[^\n]{0,80}?)$/i.exec(line))) {
+    who = m[2]!.trim();
+    others = withoutPictures(m[1]!).split(",").map((x) => x.trim()).filter(Boolean);
+  } else if ((m = /^(?:message|msg|tell)\s+([\s\S]*)$/i.exec(line))) {
+    const rest = m[1]!;
+    const head = /^([^:\n]{1,80}?)\s*:\s*([\s\S]*)$/.exec(rest);
+    const name = head?.[1]?.trim() ?? "";
+    const names = name && !hasPicture(name) && (name.includes("/") || ((await app.findContact(name.split("/")[0]!)) as { exact: unknown[] }).exact.length === 1 || (await app.localLink(name).catch(() => null)));
+    if (names) [who, text] = [name, head![2]!];
+    else [who, text] = [await app.lastTarget(), rest];
+  } else if ((m = /^reply\b\s*([\s\S]*)$/i.exec(line))) {
+    const head = /^([^:\n]{0,40}?)\s*:\s*([\s\S]*)$/.exec(m[1]!);
+    const named = head && head[1]!.trim() && !hasPicture(head[1]!) ? head[1]!.trim() : "";
+    const id = await app.replyTarget(named, true).catch(() => null);
+    const from = id ? (await loadState()).sessions[app.session]?.inbox[id]?.from : undefined;
+    const c = from ? (await loadContacts()).find((x) => isPerson(x, from) && !x.blocked) : undefined;
+    who = c ? short(c) : null;
+    text = head && named ? head[2]! : head ? head[2]! : m[1]!;
+    if (!who) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["No message from a person waits for an answer here, so the picture has nobody to go to."], next: step("send it to a person", "peerlink message <name>: <text> [Image #1]") }) };
+  } else return null;
+  if (!who) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["Nobody is chosen for this picture yet."], next: step("send it", "peerlink message <name>: <text> [Image #1]") }) };
+  const { found, missing } = await findPictures(line, app.claudeConversations());
+  if (!found.length)
+    return { status: "not_done", say: answer(failed("Not sent"), { notes: [`peerlink cannot find the picture${missing.length > 1 ? "s" : ""} that you pasted.`], next: step("send it by its path", `peerlink send ${who.split("/")[0]} the file <path>`) }) };
+  const files = [...found.map((p) => p.path), ...others];
+  const words = withoutPictures(text);
+  const r = await runCommand(app, `file ${who}: ${files.join(", ")}${words ? ` -- ${words}` : ""}`, typed);
+  if (typeof r.say !== "string" || !/^(?:✓ )?\S/.test(r.say) || r.status === "not_done") return r;
+  const lost = missing.length ? [`Not found: picture ${missing.join(", ")}. To send it, use its path.`] : [];
+  return { ...r, say: `${r.say}\n${[...pictureNotes(found, who.split("/")[0]!), ...lost].map((x) => `  ${x}`).join("\n")}`, pictures: found.map((p) => ({ n: p.n, how: p.how, name: p.name })) };
 }
 
 /** The host of a peerlink server, as the question about another server names it ("relay.example.com", "10.0.0.5:8443"). */
