@@ -281,7 +281,7 @@ async function statusLine(): Promise<void> {
 }
 
 /** The session command words that also work in the terminal (peerlink message sara: hi). */
-const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "task", "tasks", "share", "unshare", "ask", "allow", "disallow", "deny", "requests", "sessions", "uninvite", "file", "get", "read", "save", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username", "email", "mcp", "webhook", "webhooks"]);
+const SESSION_WORDS = new Set(["add", "accept", "message", "tell", "send", "reply", "share", "unshare", "ask", "allow", "deny", "requests", "sessions", "uninvite", "file", "get", "read", "save", "files", "rename", "block", "unblock", "remove", "stop", "connect", "yes", "no", "username", "email", "mcp", "webhook", "webhooks"]);
 /** These belong to one session, so a terminal can only say where to type them. */
 const OF_ONE_SESSION = /^(?:share|rename|webhooks?|mcp)\b/i;
 
@@ -336,10 +336,18 @@ async function main(): Promise<void> {
     return usage();
   }
   const typed = [cmd, ...rest].join(" ");
+  // A task word of an earlier version ("peerlink task sara: ..."): the one answer (gone.ts). Nothing is done.
+  const gone = (await import("./gone.ts")).goneAnswer(typed);
+  if (gone) {
+    inTerminalForm();
+    process.stdout.write(`${gone}\n`);
+    process.exitCode = 2;
+    return;
+  }
   // "peerlink 2: hello": a row of the list that "peerlink message" showed here. "peerlink 4821 7730": the code from a mail.
   const ofSession = SESSION_WORDS.has(cmd.toLowerCase()) || cmd === "invite" || cmd === "status" || /^\d{1,2}:?$/.test(cmd) || mailCodeOf(typed) !== null;
   // Reading (requests, files) is fine from a script; the rest needs a person, or the session around this shell.
-  const readOnly = cmd === "status" || cmd === "requests" || cmd === "sessions" || (/^(?:message|task|username|email|mcp|files|tasks)$/i.test(cmd) && !rest.length);
+  const readOnly = cmd === "status" || cmd === "requests" || cmd === "sessions" || (/^(?:message|username|email|mcp|files)$/i.test(cmd) && !rest.length);
   // The message that waits for a yes: shown and answered here only for a person at a terminal. (Inside an agent's shell
   // it is refused below, as every tool call of an agent is.)
   if (/^(?:inbox|yes|no)$/i.test(cmd) && (rest.length === 0 || (rest.length === 1 && /^#[0-9A-Za-z]{6,26}$/.test(rest[0]!)))) {

@@ -85,7 +85,7 @@ Switch off without a deploy: `LIMITS {"mcpDoors": 0}` at the relay closes every 
 cd packages/peerlink && corepack pnpm build && npm pack --dry-run
 ```
 
-`LICENSE`, `README.md`, `package.json`, `claude-plugin/` (a copy of `plugin/`), `plugin-anywhere/`, and in `dist/`: `cli.js`, `opencode-plugin.js`, `opencode-tui.js`, `antigravity-hook.js`, `antigravity-sleep.js`, `THIRD_PARTY_LICENSES.txt`. No install scripts and no `dependencies` (only the optional `@napi-rs/keyring`): the runtime code is bundled at the versions in `pnpm-lock.yaml`, and `dist/THIRD_PARTY_LICENSES.txt` lists the bundled packages.
+`LICENSE`, `README.md`, `package.json`, `claude-plugin/` (a copy of `plugin/`), `plugin-anywhere/`, and in `dist/`: `cli.js`, `opencode-plugin.js`, `antigravity-hook.js`, `antigravity-sleep.js`, `THIRD_PARTY_LICENSES.txt`. No install scripts and no `dependencies` (only the optional `@napi-rs/keyring`): the runtime code is bundled at the versions in `pnpm-lock.yaml`, and `dist/THIRD_PARTY_LICENSES.txt` lists the bundled packages.
 
 ## Verify a release
 

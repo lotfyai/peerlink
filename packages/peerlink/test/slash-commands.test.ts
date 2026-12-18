@@ -2,20 +2,23 @@
 // (plugin/hooks/signal.mjs, as the agent starts it) and gets peerlink's own answer: no line of the list is left
 // for the model, and none answers with a mistake ("... is not a contact") when it is typed with no words.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
-import { SLASH } from "../../../plugin-anywhere/hooks/complete.mjs";
-import { ROWS, WORDS } from "../../../plugin/hooks/root.mjs";
-import { fastCommand, rooted, shown, typedCommand } from "../../../plugin/hooks/lib.mjs";
+import { CLI, initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
+import { GONE as GONE_IN_THE_LIST, SLASH, answers } from "../../../plugin-anywhere/hooks/complete.mjs";
+import { GONE, ROWS, WORDS } from "../../../plugin/hooks/root.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, fastCommand, goneLine, rooted, shown, typedCommand } from "../../../plugin/hooks/lib.mjs";
+import { anywhereForm } from "../src/anywhere.ts";
+import { goneAnswer } from "../src/gone.ts";
+import { helpText } from "../src/help.ts";
 import { OPEN_QUESTION } from "../src/pick.ts";
 import { asQuestion } from "../src/say.ts";
 
 /** Every word that had a row of its own in the list before (as "/peerlink-<word>"): now it is typed after the root. */
-const AFTER_THE_ROOT = ["message", "msg", "sessions", "status", "invite", "username", "uninvite", "email", "accept", "share", "unshare", "ask", "requests", "inbox", "reply", "task", "send", "files", "tasks", "rename", "mcp", "webhook", "help"];
+const AFTER_THE_ROOT = ["message", "msg", "sessions", "status", "invite", "username", "uninvite", "email", "accept", "share", "unshare", "ask", "requests", "inbox", "reply", "send", "files", "rename", "mcp", "webhook", "help"];
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 let relay: LocalRelay;
@@ -111,7 +114,6 @@ describe("every slash command", () => {
     }
     // What each of the commands that need more shows first.
     expect(await typed(ali, "/peer message")).toMatch(/^Who gets the message\?\n\n +1 {2}sara\/payments/);
-    expect(await typed(ali, "/peer task")).toMatch(/^Who gets the task\?/);
     expect(await typed(ali, "/peer send")).toBe("Send which file, and to whom?\n\n  To send one: peerlink send <name> the file <path>");
     expect(await typed(ali, "/peer ask")).toBe("Ask whom for access?\n\n  To ask a contact for one of their sessions: peerlink ask <name>");
     expect(await typed(ali, "/peer reply")).toMatch(/^✗ Nothing to answer\n\n {2}This session has no message that waits for an answer\./);
@@ -147,7 +149,6 @@ describe("every slash command", () => {
       // No name: the one this conversation wrote to last, also for a long text.
       ["/peer message good, please serve it to a local port for me and tell me the address", /^✓ Sent to sara\/payments/],
       ["peerlink message thanks", /^✓ Sent to sara\/payments/],
-      ["/peer task sara: say hi", /^✓ Task sent to sara\/payments/],
       ["/peer webhook start", /^Which service sends the events\?/],
       // The share list has everybody who can get this session: a chat app and a service too.
       ["/peer share with webhook", /^Which service sends the events\?/],
@@ -164,6 +165,94 @@ describe("every slash command", () => {
     await sara.waitEvent((e) => e.content === "good, please serve it to a local port for me and tell me the address", 10_000);
     await sara.waitEvent((e) => e.content === "thanks", 10_000);
   }, 240_000);
+
+  it("a task word of an earlier version: peerlink answers it itself in every place, in the form of the place, and nothing goes out (CMD-072)", async () => {
+    const FACT = '  Tasks are gone. "Always allow" does that work now.';
+    const gone = (word: string, next: string) => `✗ peerlink does not know "${word}"\n\n${FACT}\n  ${next}`;
+    const sent = async () => (JSON.parse(await fs.readFile(path.join(ali.home, "state.json"), "utf8")).outgoing ?? []).length as number;
+    const before = { shares: await typed(ali, "/peer status"), sent: await sent(), got: sara.events.length };
+    // Claude Code with no mod (the plain word), Claude Code with the mod's root, and Codex.
+    expect(await typed(ali, "peerlink task sara: run the tests")).toBe(gone("task", "To send it as a message: peerlink message sara: run the tests"));
+    expect(await typed(ali, "/peer task sara: run the tests", { root: "/peer" })).toBe(gone("task", "To send it as a message: /peer message sara: run the tests"));
+    expect(await typed(ali, "$peerlink task sara: run the tests", { codex: true })).toBe(gone("task", "To send it as a message: $peerlink message sara: run the tests"));
+    expect(await typed(ali, "peerlink tasks")).toBe(gone("tasks", "To send a message: peerlink message <name>: <text>"));
+    expect(await typed(ali, "/peer tasks", { root: "/peer" })).toBe(gone("tasks", "To send a message: /peer message <name>: <text>"));
+    expect(await typed(ali, "$peerlink tasks", { codex: true })).toBe(gone("tasks", "To send a message: $peerlink message <name>: <text>"));
+    // The other forms that tasks had: the same result and fact, and the step that takes their place.
+    expect(await typed(ali, "peerlink task sara/payments: check the logs")).toBe(gone("task", "To send it as a message: peerlink message sara/payments: check the logs"));
+    expect(await typed(ali, "/peer task")).toBe(gone("task", "To send a message: peerlink message <name>: <text>"));
+    expect(await typed(ali, "peerlink tasks on sara")).toBe(gone("tasks", "To choose the row for this person: peerlink share with sara"));
+    expect(await typed(ali, "peerlink tasks off sara", { codex: true })).toBe(gone("tasks", "To choose the row for this person: $peerlink share with sara"));
+    expect(await typed(ali, "peerlink allow sara to run: npm test")).toBe(gone("allow ... to run", "To choose the row for this person: peerlink share with sara"));
+    expect(await typed(ali, "peerlink disallow sara to run: npm test")).toBe(gone("disallow", "To choose the row for this person: peerlink share with sara"));
+    // A text with line breaks is taken too (after the root), and is not repeated in the next step.
+    expect(await typed(ali, "peerlink task sara: line one\nline two")).toBe(gone("task", "To send it as a message: peerlink message sara: <text>"));
+    // The same line again in the same seconds: the same answer, never "the answer from a moment ago".
+    expect(await typed(ali, "peerlink tasks")).toBe(gone("tasks", "To send a message: peerlink message <name>: <text>"));
+    // The answer is for the person: the hook stops the prompt, and hands the model nothing.
+    for (const where of [{}, { root: "/peer" }, { codex: true }] as Where[]) {
+      const raw = await hook(ali, where.codex ? "$peerlink task sara: run the tests" : "/peer task sara: run the tests", where);
+      expect(raw, JSON.stringify(where)).toMatch(/"continue":false|"decision":"block"/);
+      expect(raw, JSON.stringify(where)).not.toContain("additionalContext");
+    }
+    // Antigravity reads the line with the same function, and its hook hands the words to the helper.
+    const agy = fastCommand(typedCommand("/peer task sara: run the tests", "antigravity").text);
+    expect(agy).toEqual({ args: "task sara: run the tests", prefixed: true });
+    await ali.signal({ event: "Stop" });
+    expect(await ali.signal({ event: "RunCommand", ...agy })).toEqual({ handled: true, say: gone("task", "To send it as a message: peerlink message sara: run the tests") });
+    // The agent's own call of the command tool (OpenCode's "/peer" goes this way): the same answer, and nothing is done.
+    for (const args of ["task sara: run the tests", "peerlink task sara: run the tests"]) {
+      const r = await cmd(ali, args);
+      expect([r.data.status, r.data.say], args).toEqual(["not_done", gone("task", "To send it as a message: peerlink message sara: run the tests")]);
+    }
+    expect((await cmd(ali, "tasks on sara")).data.say).toBe(gone("tasks", "To choose the row for this person: peerlink share with sara"));
+    // A terminal.
+    const cli = spawnSync(process.execPath, [CLI, "task", "sara:", "run", "the", "tests"], { env: { ...process.env, PEERLINK_HOME: ali.home }, encoding: "utf8", timeout: 30_000 });
+    expect([cli.stdout, cli.status]).toEqual([`${gone("task", "To send it as a message: peerlink message sara: run the tests")}\n`, 2]);
+    // A session where peerlink is not on yet (the prompt filter): its runner takes the line for the same answer.
+    expect(anywhereForm("peerlink task sara: run the tests")).toEqual({ kind: "gone", words: "task sara: run the tests" });
+    expect(anywhereForm("/peer task sara: a\nb")).toEqual({ kind: "gone", words: "task sara: a\nb" });
+    for (const line of ["peerlink tasks", "peerlink tasks on sara", "peerlink allow sara to run: npm test", "$peerlink disallow sara to run: npm test"]) expect(anywhereForm(line)?.kind, line).toBe("gone");
+    // Claude Code's mod: the line is one that peerlink answers by itself.
+    for (const line of ["task sara: run the tests", "tasks", "tasks off sara", "allow sara to run: npm test", "disallow sara to run: x"]) expect(answers(line), line).toBe(true);
+    // Nothing was done: no message went out, nothing came to Sara, and the shares are the same.
+    expect(await sent()).toBe(before.sent);
+    expect(sara.events.length).toBe(before.got);
+    expect(await typed(ali, "/peer status")).toBe(before.shares);
+    // With no root it is no line for peerlink at all (CMD-071): the agent gets it as the person's text.
+    for (const line of ["task sara: run the tests", "tasks", "tasks on sara", "allow sara to run: npm test"]) {
+      expect(goneLine(typedCommand(line).text), line).toBeNull();
+      expect(anywhereForm(line), line).toBeNull();
+    }
+  }, 240_000);
+
+  it("no list holds a task word any more: the rows, the words after the root, the fast forms and the help (CMD-072)", async () => {
+    const TASK_WORD = /\b(?:tasks?|disallow)\b|to run/i;
+    const repo = path.resolve(HOOKS, "../..");
+    // The list above the input box (COMMANDS) and the rows of an agent's own list (SLASH).
+    const complete = await fs.readFile(path.join(repo, "plugin-anywhere", "hooks", "complete.mjs"), "utf8");
+    const commands = /\nconst COMMANDS = \[\n([\s\S]*?)\n\];/.exec(complete)?.[1] ?? "";
+    expect(commands).toContain('["message ", "send a message"]');
+    expect(commands).not.toMatch(TASK_WORD);
+    expect(JSON.stringify(SLASH)).not.toMatch(TASK_WORD);
+    // Every word that a session takes after the root. ("allow" stays: "allow sara" answers a request for access.)
+    expect(WORDS.filter((w: string) => TASK_WORD.test(w))).toEqual([]);
+    expect(WORDS).toContain("allow");
+    // The forms that run with no model.
+    for (const [name, re] of [["FAST", FAST], ["AFTER_PEERLINK", AFTER_PEERLINK], ["PREFIXED_COMMAND", PREFIXED_COMMAND]] as const) expect(re.source, name).not.toMatch(/task|disallow|to\\s\+run/);
+    for (const line of ["task sara: run the tests", "task sara/payments: run the tests", "tasks", "tasks on sara", "tasks off sara", "allow sara to run: npm test", "disallow sara to run: npm test", "task"]) {
+      expect(FAST.test(line), line).toBe(false);
+      if (!line.startsWith("allow")) expect([AFTER_PEERLINK.test(`peerlink ${line}`), PREFIXED_COMMAND.test(line)], line).toEqual([false, false]);
+    }
+    // (The forms that were there beside them still match.)
+    for (const line of ["message sara: hi", "allow sara", "deny sara", "allow files from sara", "files on sara"]) expect(FAST.test(line), line).toBe(true);
+    // The help, in every place.
+    for (const root of ["peerlink", "/peer", "$peerlink"]) for (const session of [null, "shop"]) expect(helpText(session, root), root).not.toMatch(TASK_WORD);
+    // The words that are gone are in one list of their own, which only answers: the same in both plugins.
+    expect(GONE_IN_THE_LIST.source).toBe(GONE.source);
+    for (const line of ["task", "task sara: x", "Tasks", "tasks on sara", "allow sara to run: npm test", "allow sara ali to run : x", "disallow sara to run: x", "disallow"]) expect(GONE.test(line), line).toBe(true);
+    for (const line of ["allow sara", "allow files from sara", "taskmaster", "tasksheet on", "message sara: task", "allow sara to run", "disallowed"]) expect([GONE.test(line), goneAnswer(line)], line).toEqual([false, null]);
+  });
 
   it("a message that waits: /peer inbox shows it, and only the person's own line answers it (peerlink no, peerlink yes, peerlink yes #id)", async () => {
     expect(await typed(ali, "/peer share sara ask first")).toMatch(/^✓ Sara can write to this session/);

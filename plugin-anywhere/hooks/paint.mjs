@@ -23,8 +23,8 @@ function state(text, style, hollow = QUIET) {
 function value(text) {
   const parts = text.split(", ");
   if (parts.every((x) => /^\S+$/.test(x))) return parts.flatMap((x, i) => [...(i ? [["   ", null]] : []), [x, /^\+\d+$/.test(x) ? QUIET : STRONG]]);
-  const m = /^((?:task to )?)(\S+?)([,:] .*)$/.exec(text);
-  return m && !/^\d+$/.test(m[2]) ? [[m[1], null], [m[2], STRONG], [m[3], null]] : state(text, null);
+  const m = /^(\S+?)([,:] .*)$/.exec(text);
+  return m && !/^\d+$/.test(m[1]) ? [[m[1], STRONG], [m[2], null]] : state(text, null);
 }
 
 /** One line as pieces [text, style]. `first`: the line beside peerlink's mark. */

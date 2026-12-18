@@ -118,7 +118,6 @@ describe("what is missing is asked in the terminal", () => {
     expect((await run(choose, "message", [""])).next).toBe("");
     expect((await run(choose, "message", ["1", null])).next).toBe("");
     expect(await run({ ask: "What should I send to Sara?" }, "message sara:", ["it's done"])).toMatchObject({ next: "message sara: it's done", asked: ["Message:"] });
-    expect((await run({ ask: "What is the task for Sara?" }, "task sara", ["run the tests"])).next).toBe("task sara: run the tests");
     expect((await run({ say: "Sent." }, "message sara: hi", [])).next).toBeNull();
   });
 });

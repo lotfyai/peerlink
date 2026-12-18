@@ -94,6 +94,12 @@ describe("the prompt filter (/bin/sh)", () => {
     for (const p of ["peerlink", "PeerLink", "peerlink share with ali always allow", "peerlink invite", "peerlink tasks on sara"]) expect(JSON.parse(sh(hookInput(p)).stdout).args, p).toEqual(["anywhere-hook"]);
   });
 
+  it("a task line of an earlier version starts the runner too, with line breaks in its text; the runner gives the one answer", () => {
+    for (const p of ["peerlink task sara: run the tests", "Peerlink Task sara: a\nb", "peerlink tasks", "peerlink tasks on sara", "peerlink allow sara to run: npm test"]) expect(JSON.parse(sh(hookInput(p)).stdout).args, p).toEqual(["anywhere-hook"]);
+    // (Line breaks belong to a text only: a list or a switch with more lines is a prompt for the agent.)
+    expect(sh(hookInput("peerlink tasks on sara\nand more")).stdout).toBe("");
+  });
+
   it("the slash form, and the rows of Codex's \"$\" list, start the runner; the Windows filter takes the same ones", () => {
     const win = (prompt: string) => {
       const bin = path.join(home, "bin");
@@ -691,6 +697,20 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(await say("peerlink invite sara, omar")).toBe("One invite link is for one person\n\n  For each person: peerlink invite");
     expect(await say("peerlink message sara hi")).toBe("Type a name, then a colon, then the text: peerlink message <name>: <text>");
     expect(await say("peerlink")).toMatch(/\n {4}invite +a link/);
+  }, 60_000);
+
+  it("a task word of an earlier version: the runner answers it itself, in Claude Code and in Codex, and turns nothing on in the project", async () => {
+    const dir = await tmpDir("gone");
+    const say = async (prompt: string, codex = false) =>
+      answer((await hook(ali, hookInput(prompt, { cwd: dir, ...(codex ? { turn_id: "t-1" } : {}) }), codex ? ["--codex"] : [], codex ? { PEERLINK_TEST_CLAUDE_ARGS: "codex" } : {})).out).reason as string;
+    const fact = '  Tasks are gone. "Always allow" does that work now.';
+    expect(await say("peerlink task sara: run the tests")).toBe(`✗ peerlink does not know "task"\n\n${fact}\n  To send it as a message: peerlink message sara: run the tests`);
+    expect(await say("$peerlink task sara: run the tests", true)).toBe(`✗ peerlink does not know "task"\n\n${fact}\n  To send it as a message: $peerlink message sara: run the tests`);
+    expect(await say("peerlink tasks")).toBe(`✗ peerlink does not know "tasks"\n\n${fact}\n  To send a message: peerlink message <name>: <text>`);
+    expect(await say("peerlink tasks on sara", true)).toBe(`✗ peerlink does not know "tasks"\n\n${fact}\n  To choose the row for this person: $peerlink share with sara`);
+    expect(await say("peerlink allow sara to run: npm test")).toBe(`✗ peerlink does not know "allow ... to run"\n\n${fact}\n  To choose the row for this person: peerlink share with sara`);
+    // No answer of this kind turns peerlink on in the project, or makes a session for it.
+    expect(await fs.readdir(dir)).toEqual([]);
   }, 60_000);
 
   it("refuses a sentence about peerlink and every prompt a person did not type: no output, exit 0", async () => {

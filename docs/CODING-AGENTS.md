@@ -89,7 +89,7 @@ MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels p
 
 ## What your coding agent can do with peerlink
 
-`command` (every peerlink command in one tool), `create_invite`, `accept_invite`, `find_contact` (by name, Arabic or English spelling), `send_message`, `confirm_send`, `reply`, `list_contacts`, `confirm_safety_number`, `list_sessions`, `create_hook`, `list_hooks`, `revoke_hook`, `rotate_hook`, `get_status`, `message_status`, `set_status_sharing`, `list_requests`, `accept_request`, `block`, `save_contact` (advanced: add by raw code), `rotate_keys`, `read_held`, `wait_task` (Claude Code: the task-watch subagent follows a task this session sent), `doctor`, `check_github`, `my_code`.
+`command` (every peerlink command in one tool), `create_invite`, `accept_invite`, `find_contact` (by name, Arabic or English spelling), `send_message`, `confirm_send`, `reply`, `list_contacts`, `confirm_safety_number`, `list_sessions`, `create_hook`, `list_hooks`, `revoke_hook`, `rotate_hook`, `get_status`, `message_status`, `set_status_sharing`, `list_requests`, `accept_request`, `block`, `save_contact` (advanced: add by raw code), `rotate_keys`, `read_held`, `doctor`, `check_github`, `my_code`.
 
 Normal use shows you only links, names, and event URLs. Codes, keys, safety numbers, receipts and statuses appear only when you ask, or when something fails.
 
@@ -108,8 +108,7 @@ Normal use shows you only links, names, and event URLs. Codes, keys, safety numb
     "mcp__plugin_peerlink_peerlink__confirm_send", "mcp__plugin_peerlink_peerlink__get_status",
     "mcp__plugin_peerlink_peerlink__message_status", "mcp__plugin_peerlink_peerlink__list_hooks",
     "mcp__plugin_peerlink_peerlink__list_requests", "mcp__plugin_peerlink_peerlink__read_held",
-    "mcp__plugin_peerlink_peerlink__doctor", "mcp__plugin_peerlink_peerlink__check_github",
-    "mcp__plugin_peerlink_peerlink__wait_task"
+    "mcp__plugin_peerlink_peerlink__doctor", "mcp__plugin_peerlink_peerlink__check_github"
   ] } }
   ```
 

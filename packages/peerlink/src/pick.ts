@@ -13,14 +13,15 @@ interface Option {
   then: string;
 }
 
-/** The rows for "message" or "task" with no name: each session that a contact shared with me, then my own sessions. */
-export async function recipients(app: SessionApp, word: "message" | "task"): Promise<Option[]> {
+/** The rows for "message" with no name: each session that a contact shared with me, then my own sessions. */
+export async function recipients(app: SessionApp): Promise<Option[]> {
+  const word = "message";
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
   const open = ((await loadState()).reachable ?? []).flatMap((r) => {
     const c = contacts.find((x) => isPerson(x, r.code));
     return c ? [`${typedName(c)}/${r.name}`] : [];
   });
-  const own = word === "task" || app.outsideTurn ? [] : await app.otherSessions();
+  const own = app.outsideTurn ? [] : await app.otherSessions();
   return [...open.map((x) => ({ label: x, then: `${word} ${x}:` })), ...own.map((l) => ({ label: `${l.name}   yours${l.agent ? `, ${agentWord(l.agent)}` : ""}`, then: `${word} ${l.name}:` }))].slice(0, MAX);
 }
 
@@ -51,7 +52,7 @@ export async function withNumbers(app: SessionApp, r: Record<string, unknown>, s
  */
 export async function askMissing(r: Record<string, unknown>, words: string, ask: (question: string) => Promise<string | null>, show: (text: string) => void): Promise<string | null> {
   const text = async (head: string): Promise<string> => {
-    const t = (await ask(/^task\b/i.test(head) ? "Task:" : "Message:"))?.trim();
+    const t = (await ask("Message:"))?.trim();
     return t ? `${head.replace(/\s*:?\s*$/, "")}: ${t}` : "";
   };
   const options = ((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string").slice(0, MAX);
@@ -66,7 +67,7 @@ export async function askMissing(r: Record<string, unknown>, words: string, ask:
     }
     return "";
   }
-  if (typeof r.ask === "string" && /^(?:message|tell|task)\s+\S/i.test(words) && /^What (?:should I send to|is the task for) /.test(r.ask)) {
+  if (typeof r.ask === "string" && /^(?:message|tell)\s+\S/i.test(words) && /^What should I send to /.test(r.ask)) {
     show(r.ask);
     return text(words);
   }

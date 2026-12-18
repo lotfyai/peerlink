@@ -2,6 +2,8 @@ export declare const ROOT: { claude: string; opencode: string; antigravity: stri
 export declare const ROOT_TAKEN: string;
 export declare const ROWS: string[];
 export declare const WORDS: string[];
+/** Words that peerlink had and has no more (the task words), after the root. */
+export declare const GONE: RegExp;
 export declare const TERMINAL_WORDS: string[];
 export declare const PROGRAMS: string[];
 export declare function shown<T>(text: T, root: string | null | undefined, terminal?: string): T;

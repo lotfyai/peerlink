@@ -117,7 +117,7 @@ export async function runInSession(words: string, reads: boolean): Promise<{ say
   const r = await askHelper(h.sock, msg, 100_000);
   if (typeof r?.say === "string") return { say: r.say, ok: r.ok === true };
   // Codex can keep its shell away from everything outside the project.
-  return { ok: false, say: `peerlink did not answer this shell. It is not sure that anything was done.\nIn the chat box, type: ${/^(?:message|reply|task|send|file)\b/i.test(words) ? "peerlink status" : here}` };
+  return { ok: false, say: `peerlink did not answer this shell. It is not sure that anything was done.\nIn the chat box, type: ${/^(?:message|reply|send|file)\b/i.test(words) ? "peerlink status" : here}` };
 }
 
 /**

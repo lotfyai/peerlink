@@ -8,7 +8,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { CODEX_ON_WINDOWS, WINDOWS, processes } from "./windows.mjs";
-import { ROOT, ROOT_TAKEN, SIGNED, shown as shownAs, shownInTerminal, typedRoot } from "./root.mjs";
+import { GONE, ROOT, ROOT_TAKEN, SIGNED, shown as shownAs, shownInTerminal, typedRoot } from "./root.mjs";
 
 export { ROOT, ROOT_TAKEN };
 
@@ -362,21 +362,33 @@ export const rooted = (line) => typeof line === "string" && /^peerlink(?=\s|$)/i
  * The exact forms after the root that the fast path may try (the helper checks each one again before it does
  * anything). They count only in a line that has the root (`rooted`).
  */
-export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
+export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
 
 /** "peerlink " in front of a command that has a form without it. ("peerlink status" keeps the word.) */
-export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|msg|invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|msg|invite|uninvite|add|accept|message|reply|share|unshare|block|unblock|send|files?|stop|allow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
  * of two words, "message <text>" with no name, "reply <text>", "send <file> to <name>"). Not "read" (the agent must
  * see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|task$|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+
+/**
+ * A line with a word that peerlink has no more (root.mjs GONE: the task words), after the root: the words for the helper,
+ * which answers with one fixed text. Else null.
+ */
+export function goneLine(line) {
+  if (!rooted(line)) return null;
+  const words = line.replace(/^peerlink\s+/i, "");
+  return GONE.test(words) ? words : null;
+}
 
 /** A typed line that may run with no model: the words for the helper (which checks them again), and whether "peerlink" was typed. */
 export function fastCommand(line) {
   if (!rooted(line)) return null;
+  const gone = goneLine(line);
+  if (gone) return { args: gone, prefixed: true };
   const prefixed = AFTER_PEERLINK.test(line);
   // ("msg" is the short word of "message"; only after the root.)
   const args = prefixed ? line.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite").replace(/^msg(?=\s|$)/i, "message") : line;
@@ -604,12 +616,7 @@ const MONITOR_LINE = {
   // A message that asks the owner first: the line has no text of its sender.
   wait: /^peerlink: a message from (.{1,200}?) waits for the user's yes \(#([0-9A-Za-z]{6,40})\)$/,
   hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})"(?: with the file [^()"#]{1,90})? \(#([0-9A-Za-z]{6,40})\)$/,
-  // A task (tasks are on for that person): no text in the line; a peer-task subagent reads it.
-  task: /^peerlink: task from (.{1,200}?) \(#([0-9A-Za-z]{6,40})\)$/,
 };
-
-/** A task line is not peer text: the main thread only hands the id to a peer-task subagent. */
-const taskTag = (x) => ({ kind: "system", kinds: ["task"], from_name: x[1], msg_id: x[2], monitor: true, task: true });
 
 /**
  * Lines from peerlink's monitor in a prompt that Claude Code started for a monitor event
@@ -627,7 +634,6 @@ export function monitorTags(prompt) {
       let x;
       if ((x = MONITOR_LINE.peer.exec(line) ?? MONITOR_LINE.wait.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
       else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
-      else if ((x = MONITOR_LINE.task.exec(line))) out.push(taskTag(x));
       else out.push({ kind: "system", kinds: ["system"], monitor: true });
     }
     return out;
@@ -642,7 +648,6 @@ export function monitorTags(prompt) {
         let x;
         if ((x = MONITOR_LINE.peer.exec(line) ?? MONITOR_LINE.wait.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
         else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
-        else if ((x = MONITOR_LINE.task.exec(line))) out.push(taskTag(x));
         else if (line.startsWith("peerlink: ")) out.push({ kind: "system", kinds: ["system"], monitor: true });
         else out.push({ kind: "peer", kinds: ["peer"], monitor: true });
       }
@@ -802,11 +807,12 @@ export function out(obj) {
 export const hookJson = (obj) => (WINDOWS ? JSON.stringify(obj).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) : JSON.stringify(obj));
 
 /**
- * Task subagents of this Claude Code process: a marker file run/task-<pid>-<msg id>.json exists while a
- * task waits for its subagent or runs in one (the helper writes and deletes it), and run/sub-<pid>-<agent id>.json
- * while a subagent that a guarded turn started runs. The guard then asks the helper about every subagent tool call.
+ * Guarded subagents of this Claude Code process: a marker file run/sub-<pid>-<agent id>.json exists while a subagent
+ * that a guarded turn started runs (the helper writes and deletes it). The guard then asks the helper about every
+ * subagent tool call. (run/task-<pid>-<msg id>.json is the marker of a version that still had tasks: the guard refuses
+ * the agents of that time, guard.mjs.)
  */
-export function taskMarkers() {
+export function subagentMarkers() {
   const pid = claudePid();
   if (!pid) return false;
   try {

@@ -9,51 +9,6 @@ export const STATUS_COLORS = {
   dark: { online: "#3CCB7F", working: "#5AA2F7", closed: "#9AA0A8", lost: "#F5A524", failed: "#F0605A" },
 };
 
-/**
- * A task sent to another person's session (`task sara: run the payment tests`) is shown with the same rule:
- * a dot in one of the five session status colors, and a word for its last state. Which color:
- *   online  (green)  sent, delivered, queued     it reached the other side (or is on its way) and waits its turn
- *   working (blue)   started, waiting_approval   their session works on it (an approval there is part of the work)
- *   closed  (gray)   done, replied               the turn that held it ended
- *   lost    (amber)  waiting_open, lost, closed  not finished and waiting: their session is not open, offline, or
- *                                                was closed before the end (the task waits in their mailbox)
- *   failed  (red)    refused, failed, expired    it will not run: refused, failed, or undelivered after 7 days
- */
-export const TASK_STATUS = {
-  sent: "online",
-  delivered: "online",
-  queued: "online",
-  started: "working",
-  waiting_approval: "working",
-  done: "closed",
-  replied: "closed",
-  waiting_open: "lost",
-  waiting_connection: "lost",
-  lost: "lost",
-  closed: "lost",
-  refused: "failed",
-  failed: "failed",
-  expired: "failed",
-};
-
-/** The word for a task's (or a message's) last state. A message's "started" reads "reading" in the bar. */
-export const TASK_WORDS = {
-  sent: "sent",
-  delivered: "delivered",
-  queued: "queued",
-  waiting_open: "waiting",
-  waiting_connection: "waiting",
-  started: "started",
-  waiting_approval: "waiting for approval",
-  done: "done",
-  replied: "replied",
-  refused: "refused",
-  closed: "closed",
-  lost: "lost",
-  expired: "expired",
-  failed: "failed",
-};
-
 /** A light terminal background? Only COLORFGBG ("fg;bg") says so; unknown means dark. */
 export function lightBackground(env = process.env) {
   const bg = Number(String(env.COLORFGBG ?? "").split(";").at(-1));
@@ -126,14 +81,6 @@ function sentWord(last, own) {
   return last.state === "delivered" || last.state === "queued" ? ["delivered", "good"] : ["sent", "good"];
 }
 
-/** The same for a task. `result`: its one result came. */
-function taskWord(last, result) {
-  if (result || last.state === "done" || last.state === "replied") return ["task done", "good", true];
-  if (last.state === "refused" || last.state === "failed" || last.state === "expired") return ["task failed", "wrong", true];
-  if (last.state === "waiting_open" || last.state === "waiting_connection" || last.state === "closed" || last.state === "lost") return ["task waits", "wait", false];
-  return last.state === "started" || last.state === "waiting_approval" ? ["task started", "good", false] : ["task sent", "good", false];
-}
-
 /**
  * What the bar says, from peerlink's records. Nothing is read here.
  *   ep        this session's record of endpoints.json ({ id, shares, rows }), or null: this conversation has no session
@@ -170,19 +117,12 @@ export function barModel({ ep = null, contacts = [], state = null, live = null, 
   if (!thing) {
     const things = [];
     const outgoing = (Array.isArray(state?.outgoing) ? state.outgoing : []).filter((o) => o && typeof o === "object" && mine(o));
-    // The newest message of this session (a task has its own thing).
-    const sent = outgoing.filter((o) => o.task !== true).at(-1);
+    // The newest message of this session.
+    const sent = outgoing.at(-1);
     const e = sent ? lastStep(sent) : null;
     if (e && Number.isFinite(e.at)) {
       const [word, kind] = sentWord(e, sent.own === true);
       things.push({ at: e.at, who: barName(sent.name ?? sent.to), word, kind, for: kind === "good" ? BAR_GOOD_MS : BAR_WAIT_MS });
-    }
-    for (const t of outgoing.filter((o) => o.task === true)) {
-      const s = lastStep(t);
-      if (!s || !Number.isFinite(s.at)) continue;
-      const r = t.result && typeof t.result === "object" && Number.isFinite(t.result.at) ? t.result : null;
-      const [word, kind, over] = taskWord(s, r);
-      things.push({ at: r ? r.at : s.at, who: barName(t.name ?? t.to), word, kind, for: over && kind === "good" ? BAR_GOOD_MS : BAR_WAIT_MS });
     }
     // The newest message that came into this session: the agent works on it.
     const inbox = ep?.id && state?.sessions && typeof state.sessions === "object" ? state.sessions[ep.id]?.inbox : null;

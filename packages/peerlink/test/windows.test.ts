@@ -9,7 +9,6 @@ import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, shareBoth, startPeer, type Peer } from "./fixtures/peer.ts";
 import { allEndpoints, openConversation, type Endpoint } from "../src/endpoints.ts";
 import { windowOf } from "../src/window.ts";
-import { endpointFor, windowPids } from "../src/opencode-tui.ts";
 import { hereIn, namesFrom } from "../../../plugin-anywhere/hooks/complete.mjs";
 
 let relay: LocalRelay;
@@ -256,14 +255,6 @@ describe("the session of a window (no helper)", () => {
       const y = await openConversation(d, "opencode", windowOf(b.pid), "oc-b");
       expect([x.name, y.name]).toEqual(["oc-opencode", "oc-opencode-2"]);
       expect((await allEndpoints()).find((e) => e.id === y.id)!.agent).toBe("opencode");
-      const ends = JSON.parse(await fs.readFile(path.join(me, "endpoints.json"), "utf8"));
-      expect(endpointFor(ends, d, (p) => p, [b.pid])).toBe(y.id);
-      expect(endpointFor(ends, d, (p) => p, [a.pid])).toBe(x.id);
-      // The window's private server started the helper: the window is above it.
-      await fs.mkdir(path.join(me, "run"), { recursive: true });
-      await fs.writeFile(path.join(me, "run", "h-999999.json"), JSON.stringify({ pid: 999999, ancestors: [b.pid, 999998, 5] }));
-      expect(endpointFor(ends, d, (p) => p, windowPids(me, 999998))).toBe(y.id);
-      await fs.rm(path.join(me, "run", "h-999999.json"));
       const { thisWindow } = await import("../src/window.ts");
       expect(thisWindow("codex")).toBeNull();
     });

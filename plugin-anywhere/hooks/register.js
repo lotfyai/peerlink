@@ -46,7 +46,7 @@ let everything = false;
 let states = new Map();
 let statesAt = 0;
 /** What the list asks, by the command. */
-const ASKS = { message: "Who gets the message?", tell: "Who gets the message?", reply: "Answer whom?", task: "Who gets the task?", share: "Share this session with whom?", unshare: "Stop sharing this session with whom?", ask: "Ask whom for access?", allow: "Allow whom?", deny: "Deny whom?", send: "Who gets the file?", block: "Block whom?", unblock: "Unblock whom?", remove: "Remove whom?" };
+const ASKS = { message: "Who gets the message?", tell: "Who gets the message?", reply: "Answer whom?", share: "Share this session with whom?", unshare: "Stop sharing this session with whom?", ask: "Ask whom for access?", allow: "Allow whom?", deny: "Deny whom?", send: "Who gets the file?", block: "Block whom?", unblock: "Unblock whom?", remove: "Remove whom?" };
 
 /** The list for the text in the box now (or none), drawn again when it changed. */
 async function refresh($) {
@@ -399,7 +399,7 @@ export const register = (on) => {
     }
     const line = text.trim();
     // A command with no name yet: the list opens, nothing runs.
-    if (new RegExp(`^peerlink$|^${R}\\s+(?:message|msg|tell|reply|task|share(?:\\s+with)?|unshare|ask|allow|deny|send|block|unblock|remove|webhook\\s+start)$`, "i").test(line)) {
+    if (new RegExp(`^peerlink$|^${R}\\s+(?:message|msg|tell|reply|share(?:\\s+with)?|unshare|ask|allow|deny|send|block|unblock|remove|webhook\\s+start)$`, "i").test(line)) {
       const open = `${line.replace(/^(\S+\s+share)$/i, "$1 with")} `;
       if (complete(open, await load($))) {
         closed = null;
@@ -420,7 +420,7 @@ export const register = (on) => {
     // (A plain "yes" is no line of peerlink: a question of peerlink names its answer, "/peer yes".)
     const words = mine ? (mine[1] ?? "") : null;
     // (A pasted picture in a message: peerlink itself says that it is only a changed copy. Nothing of it goes to the model to send.)
-    const picture = /\[Image #\d/.test(text) && !/^(?:message|tell|reply|task|send|file)\b/i.test(words ?? "");
+    const picture = /\[Image #\d/.test(text) && !/^(?:message|tell|reply|send|file)\b/i.test(words ?? "");
     if (words === null || !answers(words) || /\[Pasted text #\d/.test(text) || picture) return next(e);
     // (No name of peerlink in the list here: the long word goes on as a prompt, and peerlink's normal hook takes it.)
     if (!root) return next(e);
@@ -434,11 +434,11 @@ export const register = (on) => {
     const row = direct.get(e.command)?.words ?? e.command.slice(root.length + 1);
     const words = `${row.trim()} ${e.args.trim()}`.trim();
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
-    if (!words || /^(?:message|reply|task|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
+    if (!words || /^(?:message|reply|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
       void ask($, !words ? "" : `${words === "share" ? "share with" : words} `);
       return { text: direct.has(e.command) ? "Type your text, then press Enter" : "Choose a row, then press Enter", context: [DONE], isTextDisplayOnly: true };
     }
-    if (/^(?:message|reply|task|send|tell)\b/i.test(words)) void start($, "out");
+    if (/^(?:message|reply|send|tell)\b/i.test(words)) void start($, "out");
     let text = null;
     try {
       text = await answer($, words);
@@ -537,8 +537,8 @@ export const register = (on) => {
 
   on("prompt.submit", async ($, e, next) => {
     // (A prompt never waits for, or fails because of, a picture.)
-    if (new RegExp(`^\\s*${R}\\s+(message|msg|reply|task|send|tell)\\b`, "i").test(e.text)) void start($, "out");
-    else if (/peerlink: (new message|question|new webhook event|task) /.test(e.text)) void start($, "in");
+    if (new RegExp(`^\\s*${R}\\s+(message|msg|reply|send|tell)\\b`, "i").test(e.text)) void start($, "out");
+    else if (/peerlink: (new message|question|new webhook event) /.test(e.text)) void start($, "in");
     return next(e);
   });
 

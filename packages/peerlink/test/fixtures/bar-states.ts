@@ -61,8 +61,6 @@ export const BAR_STATES: BarState[] = [
   { id: "CMD-134", name: "you sent: the closed session opens for it (text and data shape only)", senders: ["sara"], state: sent("sara", { state: "opening" }), text: "peer>● sara · opening<link", signs: 26, thing: "amber" },
   { id: "CMD-113", name: "you sent: not delivered", senders: ["sara"], state: sent("sara", { state: "failed" }), text: "peer>● sara · not delivered<link", signs: 32, thing: "red" },
   { id: "CMD-114", name: "you sent to a person who cannot write here", senders: ["sara"], state: sent("ali", { state: "started" }), text: "peer>● sara · ali read<link", signs: 27 },
-  { id: "CMD-115", name: "a task that you sent", senders: ["sara"], state: sent("sara", { state: "started" }, { task: true }), text: "peer>● sara · task started<link", signs: 31 },
-  { id: "CMD-115", name: "the task is done", senders: ["sara"], state: sent("sara", { state: "done" }, { task: true }), text: "peer>● sara · task done<link", signs: 28 },
   { id: "CMD-116", name: "a person asks for a session", senders: ["sara"], state: (now) => ({ requests_in: [{ id: "r1", from: CODES.ali, name: "ali", state: "pending", at: now - 5 * min }] }), text: "peer>● sara · ali asks<link", signs: 27, thing: "amber" },
   { id: "CMD-117", name: "a new chat app connected", senders: ["sara"], door: (now) => ({ url: "https://chat.example/x", at: now - 5 * min, apps: { a1: { key: "k", name: "claude chat", at: now - 2 * min } } }), text: "peer>● sara · new: claude chat<link", signs: 35, thing: "amber" },
   { id: "CMD-118", name: "the connection comes back", senders: ["sara"], live: { state: "lost" }, text: "peer>○ reconnecting<link", signs: 24 },

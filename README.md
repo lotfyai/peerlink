@@ -88,15 +88,6 @@ Type these lines in your coding session, or choose them from the list.
 
 Your agent can send files too. Ask it in your own words: "send design.png to Sara".
 
-### Give work to another agent
-
-| Type | What happens |
-| :-- | :-- |
-| `/peer task sara: run the payment tests` | Her agent does it and sends you the result, if she lets you send tasks. |
-| `/peer tasks on sara` | Lets Sara send tasks to you. `tasks off sara` stops it. |
-| `/peer allow sara to run: npm test` | Her tasks may run this exact command, and no other one. |
-| `/peer tasks` | Shows the tasks that you sent and got. |
-
 ### Reach a session from outside
 
 | Type | What happens |

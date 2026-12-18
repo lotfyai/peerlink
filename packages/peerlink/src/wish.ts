@@ -9,8 +9,8 @@ import { normalizeName } from "./names.ts";
 import { unwrapPastes } from "./paste.ts";
 import { rowWords } from "./access.ts";
 
-export type Act = "open" | "accept" | "tasks" | "run" | "files" | "unblock" | "webhook" | "mcp";
-/** `who`: the names, links or commands that must be in the prompt, each one exactly. */
+export type Act = "open" | "accept" | "files" | "unblock" | "webhook" | "mcp";
+/** `who`: the names or links that must be in the prompt, each one exactly. */
 export interface Wish {
   act: Act;
   who: string[];
@@ -44,8 +44,6 @@ const ACTS: Record<Act, Words> = (() => {
       "access",
     ),
     accept: act("accept join connect اقبل اقبله قبول acepta aceptar accepte accepter akzeptiere annehmen aceite aceitar accetta accettare kabul прими", "", "link invite invitation الرابط الدعوه الدعوة رابط enlace invitación invitacion lien einladung convite invito"),
-    tasks: act("task tasks مهمه مهام المهام tarea tareas tâche tâches aufgabe aufgaben tarefa tarefas compito compiti", TURN_ON, "send from يبعت"),
-    run: act("run execute تشغيل يشغل ejecutar exécuter ausführen", "allow let اسمح خلي permite permita autorise erlaube permetti", "tasks command"),
     files: act("file files ملف ملفات الملفات archivo archivos fichier fichiers datei dateien arquivo arquivos", TURN_ON, "send from again"),
     unblock: act("unblock desbloquea desbloquear débloque débloquer entsperre entsperren sblocca sbloccare", "", "again"),
     webhook: act("webhook webhooks ويبهوك", MAKE, "named called name"),
@@ -80,10 +78,10 @@ export function wishes(said: string, wish: Wish, people: readonly string[] = [])
   if (/[?؟？]/.test(line) && !ASKS.test(line)) return false;
   const { words, must, verbs } = ACTS[act];
   const common = (n: string): boolean => n.split(" ").every((x) => SMALL.has(x) || words.has(x) || NO.has(x) || DOUBT.has(x));
-  // A link or a command counts letter by letter; a name as people write it.
+  // A link counts letter by letter; a name as people write it.
   const marks = new Map<string, number>();
   for (const [i, w] of who.entries()) {
-    const exact = act === "accept" || (act === "run" && i === 1);
+    const exact = act === "accept";
     if (!w.trim()) return false;
     if (exact) {
       const at = line.indexOf(w);

@@ -86,13 +86,7 @@ import { homeFile, isLocalProblem, peerlinkHome, readJson, withLock } from "./fs
 import { findSecretFileContent, shownPath } from "./secret-files.ts";
 import {
   CHAT_CODE,
-  TASK_COMMANDS_MAX,
-  TASK_COMMAND_CHARS,
-  cleanTaskCommand,
-  readApproval,
   readContactList,
-  tasksOn,
-  updateApproval,
   type Source,
 } from "../../../plugin/hooks/approval.mjs";
 import { LOCAL_QUEUE_MAX, addToLocalQueue, askHelper, dropLocalQueue, findHelperFor, readLocalQueue, type LocalMessage } from "./bridge.ts";
@@ -276,13 +270,13 @@ const contactName = (s: string): string => oneLine(s.replace(/[:/]/g, " ").repla
 /** The server of a link or a contact gave no answer. */
 const UNREACHABLE = /fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN/i;
 
-/** The first line of a task from a contact whose tasks are off: it came as a normal message. */
-export function tasksOffLine(c: { name: string }): string {
-  return `${c.name} sent a task. Tasks are off for ${c.name}, so it came as a message. To let ${c.name} send tasks: peerlink tasks on ${shortName(c)}`;
-}
-
-/** What a send is: a chat message, or a task that the receiver's session may run. */
-export type SendKind = "message" | "task";
+/**
+ * Tasks are gone from peerlink. An older peerlink can still send one: it comes as a normal message, under the row of
+ * its sender, and that sender reads this one line (a reply to the task, so it arrives in the session that sent it).
+ */
+export const TASKS_GONE_LINE = "peerlink has no tasks any more, so your task came here as a normal message. Next time, send it as a message.";
+/** At most this many of those lines to one sender in an hour (each one is a message). */
+const TASKS_GONE_MAX = 6;
 
 /** What the outgoing record of a sent message needs to know besides the envelope. */
 const LIST_KEEP_MS = process.env.VITEST ? 0 : 30_000;
@@ -290,10 +284,6 @@ const LIST_KEEP_MS = process.env.VITEST ? 0 : 30_000;
 export interface SentInfo {
   /** Several recipients from one send share this id. */
   group?: string;
-  /** The message was a task. */
-  task?: boolean;
-  /** The message is the result of the task with this id (a task we received). */
-  result_for?: string;
   /** The message answers the message with this id. */
   reply_to?: string;
   /** The owner started it in their own turn, and it is no reply (OutgoingRecord.own). */
@@ -319,8 +309,6 @@ export function notePlace(o: OutgoingRecord, state: TimelineState, r: { pos?: un
 
 /** Sends that need the user's yes stay pending this long. */
 export const CONFIRM_TTL_MS = 10 * 60_000;
-/** The result of a contact's task waits a day for the owner's yes: an agent wrote it, so nobody can type it again. */
-const RESULT_TTL_MS = 24 * 3_600_000;
 
 /**
  * One open question of peerlink: what the person sees, and what must be in the agent's last answer, so that a plain
@@ -343,7 +331,7 @@ interface Question {
 }
 
 /** Is this open question too old to answer? */
-const questionOver = (v: { created_at: number; extra?: { result_for?: string } }, now = Date.now()): boolean => now - v.created_at > (v.extra?.result_for ? RESULT_TTL_MS : CONFIRM_TTL_MS);
+const questionOver = (v: { created_at: number }, now = Date.now()): boolean => now - v.created_at > CONFIRM_TTL_MS;
 /** The first lines of a message, for a confirmation. */
 export function previewOf(text: string): string {
   const lines = text.split("\n").slice(0, 3).map((l) => (l.length > 120 ? `${l.slice(0, 120)}…` : l));
@@ -377,9 +365,8 @@ interface PendingSend {
   codes?: string[];
   text: string;
   session: string | null;
-  /** relayed_from: a send to my other session, asked in a turn that handled this contact's or hook's message.
-   * task: the message is a task. result_for: it is the result of the task with that id (a reply to a task). */
-  extra: { reply_to?: string; thread?: string; hop?: number; about?: string; group?: string; session_name?: string; relayed_from?: string; task?: boolean; result_for?: string};
+  /** relayed_from: a send to my other session, asked in a turn that handled this contact's or hook's message. */
+  extra: { reply_to?: string; thread?: string; hop?: number; about?: string; group?: string; session_name?: string; relayed_from?: string };
   created_at: number;
 }
 
@@ -434,7 +421,8 @@ export const REPEAT_MS = 30_000;
 /** The sender's words for a "dropped" receipt (fixed sentences: the other side sends only the reason's name). */
 export function dropWords(why: unknown): string {
   if (why === "full") return "too many unread messages waited there, so it was dropped; send it again later";
-  if (why === "time_limit") return "the task ran longer than the time limit there, so it was stopped";
+  // (Only an older peerlink sends this one, for a task that ran too long there.)
+  if (why === "time_limit") return "it ran longer than the time limit there, so it was stopped";
   return "their peerlink could not open it (keys or a clock that do not match); check both clocks, then send it again";
 }
 
@@ -569,8 +557,8 @@ export function askNote(ask: NonNullable<ReceiptPlain["ask"]>, name: string): { 
 export interface Out {
   content: string;
   meta: Meta;
-  /** task: the message was a task, and tasks were on or off for its sender when it came. */
-  inbox?: { plain: PeerMsgPlain; contact: Contact; task?: "on" | "off" };
+  /** oldTask: an older peerlink sent it as a task (PeerMsgPlain.task). It is a normal message here. */
+  inbox?: { plain: PeerMsgPlain; contact: Contact; oldTask?: true };
   /**
    * A message that asks the owner first (access "wait"), with files: nothing of them is on this computer before the
    * owner's yes, and no list names them. `text`: the sender's own text; `after`: the lines that follow it after the yes.
@@ -906,7 +894,6 @@ export class PeerApp {
     if (out?.inbox) {
       const p = out.inbox.plain;
       const relay = out.inbox.contact.relay;
-      const task = out.inbox.task;
       await updateState((s) => {
         sessionState(s, this.session).inbox[env.id] = {
           from: env.from,
@@ -915,14 +902,12 @@ export class PeerApp {
           thread: p.thread ?? p.id,
           hop: p.hop,
           received_at: Date.now(),
-          ...(task ? { task: true } : {}),
-          ...(task === "off" ? { task_off: true } : {}),
         };
       });
     }
-    // A task from a contact whose tasks are on goes its own way; everything else is delivered as before.
-    if (out && env.kind === "peer" && out.inbox?.task === "on") await this.onTaskArrived(env, out);
-    else if (out) await this.deliverToClaude(env, out);
+    if (out) await this.deliverToClaude(env, out);
+    // An older peerlink sent it as a task: it came as a normal message, and its sender reads one line that says so.
+    if (out?.inbox?.oldTask && env.kind === "peer") void this.sayTasksAreGone(out.inbox.contact, out.inbox.plain).catch((e) => this.log(`the line about tasks was not sent: ${(e as Error).message}`));
     await updateState((s) => {
       const ss = sessionState(s, this.connectedAs || this.session);
       ss.seen[env.id] = Date.now();
@@ -986,12 +971,31 @@ export class PeerApp {
     return [];
   }
 
+  /** Sender code -> when the last lines about tasks went there (TASKS_GONE_MAX in an hour). */
+  private tasksGoneSaid = new Map<string, number[]>();
+
   /**
-   * Extension point: a task from a contact whose tasks are on (its meta has task="true"). By default it
-   * is delivered like a normal message.
+   * One line back to a contact whose older peerlink sent a task: tasks are gone, and the text came as a message. It is
+   * a reply to that task, so it goes to the session that sent it and ends the wait there. A fixed text, with no word of
+   * this session. It is no message of the person: it has no record here, and no question.
    */
-  protected async onTaskArrived(env: Envelope, out: Out): Promise<void> {
-    await this.deliverToClaude(env, out);
+  private async sayTasksAreGone(c: Contact, plain: PeerMsgPlain): Promise<void> {
+    if (c.blocked || c.key_mismatch || c.key_confirm) return;
+    const now = Date.now();
+    const said = (this.tasksGoneSaid.get(c.code) ?? []).filter((t) => now - t < 3_600_000);
+    if (said.length >= TASKS_GONE_MAX) return;
+    const hop = (Number.isInteger(plain.hop) ? plain.hop : 0) + 1;
+    if (hop > MAX_HOP) return;
+    // A terminal takes no message: then the one session that this person shares with me, if there is exactly one.
+    let session = typeof plain.from_session === "string" && isSessionTarget(plain.from_session) && plain.from_session !== "terminal" ? plain.from_session : null;
+    if (!session) {
+      const open = ((await loadState()).reachable ?? []).filter((r) => isPerson(r, c.code));
+      if (open.length !== 1) return;
+      session = open[0]!.endpoint;
+    }
+    this.tasksGoneSaid.set(c.code, [...said, now]);
+    await this.reloadKeys();
+    await this.sendEnvelope(this.buildPeer(c, { text: TASKS_GONE_LINE, hop, reply_to: plain.id, thread: plain.thread ?? plain.id }, session), c.relay);
   }
 
   /** Push into Claude. Content and meta are neutralized here, whatever Claude Code escapes itself. */
@@ -1157,13 +1161,10 @@ export class PeerApp {
         if (o) addToTimeline(o, "replied", Date.now());
       });
     }
-    // A task runs only when the owner turned tasks on for this contact (off by default): otherwise it
-    // comes as a normal message, with one line first that says so and how to turn tasks on.
-    const task = plain.task === true ? (tasksOn(c.code) ? "on" : "off") : null;
     // What this message may start here, by the row that the owner chose for its sender (access.ts): it waits for the
-    // owner's yes, or it is done at once. A task that is on keeps its own rules (tasks.ts). Under "Ask first", a reply to
-    // a message that the owner started here is what they asked for: it comes as data, as before.
-    let kind: ReturnType<typeof accessOfMessage> = task === "on" ? { access: null } : (this.openAccess ? accessOfMessage({ shares: [c.code], ...(this.openRow === "always" ? { rows: { [c.code]: { row: "always", since: 0, key: keyMark(c) } } } : {}) }, { ...c, verified: "invite" }, plain) : accessOfMessage(await endpointById(this.session), c, plain, process.pid));
+    // owner's yes, or it is done at once. Under "Ask first", a reply to a message that the owner started here is what
+    // they asked for: it comes as data, as before. (A task of an older peerlink is a normal message: the same rules.)
+    let kind: ReturnType<typeof accessOfMessage> = this.openAccess ? accessOfMessage({ shares: [c.code], ...(this.openRow === "always" ? { rows: { [c.code]: { row: "always", since: 0, key: keyMark(c) } } } : {}) }, { ...c, verified: "invite" }, plain) : accessOfMessage(await endpointById(this.session), c, plain, process.pid);
     if (kind.access === "wait" && !kind.late && (await this.answersOwnMessage(c, plain))) kind = { access: null };
     // Files never enter the session: one line each; the receiver asks to get or read them. Under "Ask first" not even
     // that: their descriptions stay in memory with the message, nothing is downloaded, and no list names them.
@@ -1171,11 +1172,9 @@ export class PeerApp {
     const waits = kind.access === "wait";
     const fileLines = Array.isArray(plain.files) && plain.files.length ? await this.receiveFiles(c, env, plain.files, plain.long_text === true, waits ? held : null) : [];
     const body = [plain.text, ...fileLines].filter((x) => x).join("\n");
-    // The result of a task we sent them: kept on that task's record (the first result only).
-    if (typeof plain.result_for === "string" && ULID_RE.test(plain.result_for)) await this.noteTaskResult(c, plain.result_for, env.id, waits ? "" : body);
     return {
       ...(waits && held.length ? { ask: { text: plain.text, files: held, long: held.length === 1 && held[0]!.long_text === true } } : {}),
-      content: task === "off" ? `${tasksOffLine(c)}\n${body}` : body,
+      content: body,
       meta: cleanMeta({
         kind: "peer",
         from_name: c.name,
@@ -1187,33 +1186,16 @@ export class PeerApp {
         reply_to: plain.reply_to,
         hop: plain.hop,
         ...(c.verified === "unverified" ? { unverified: "true" } : {}),
-        ...(task === "on" ? { task: "true" } : {}),
         ...(kind.access ? { access: kind.access } : {}),
         ...(kind.row ? { row: kind.row } : {}),
         ...(kind.late ? { late: "true", sent_at: String(plain.created_at) } : {}),
       }),
-      inbox: { plain, contact: c, ...(task ? { task } : {}) },
+      inbox: { plain, contact: c, ...(plain.task === true ? { oldTask: true as const } : {}) },
     };
   }
 
   /** Extension point: a message from a contact was dropped because it could not be opened or checked (receipt "dropped"). */
   protected onUnreadable(_env: Envelope, _fromSession: string | null): void {}
-
-  /** A task's one result: the first message from that contact with result_for = the task's id. A later one stays a plain message. */
-  private async noteTaskResult(c: Contact, taskId: string, msgId: string, text: string): Promise<void> {
-    const at = Date.now();
-    await updateState((s) => {
-      const o = (s.outgoing ?? []).find((x) => x.id === taskId && x.to === c.code && x.task === true);
-      if (!o || o.result) return;
-      o.result = { msg_id: msgId, at, preview: oneLine(text, 200) };
-      addToTimeline(o, "replied", at);
-    });
-  }
-
-  /** Was the message `msgId` that this session received a task? (A reply to it is the task's result.) */
-  async isTaskMessage(msgId: string): Promise<boolean> {
-    return (await loadState()).sessions[this.session]?.inbox[msgId]?.task === true;
-  }
 
   /** Compare pinned keys with the relay's. On a difference: flag the contact and refuse sends. */
   async checkContactKeys(c: Contact): Promise<boolean> {
@@ -1274,12 +1256,10 @@ export class PeerApp {
     if (bad) throw new Error(`receipt rejected: ${bad}`);
     if (r.t !== "receipt" || r.to !== this.identity.code || typeof r.for !== "string" || !ULID_RE.test(r.for) || !RECEIPT_STATES.includes(r.state)) throw new Error("bad receipt");
     let found = false;
-    let task: { id: string; name: string } | null = null;
     await updateState((s) => {
       const o = (s.outgoing ?? []).find((x) => x.id === r.for && x.to === c.code);
       if (!o) return;
       found = true;
-      if ((o as { task?: boolean }).task === true) task = { id: o.id, name: (o as { name?: string }).name ?? c.name };
       // The recipient's clock: kept between our send time and now.
       const at = Math.min(Math.max(Number(r.at) || Date.now(), o.sent_at), Date.now());
       // "not_shared": the session it went to is not shared with us (any more): nothing entered it.
@@ -1300,17 +1280,12 @@ export class PeerApp {
       }
     });
     if (!found) this.receiptBeforeRecord(c.code, r.for, r.state, Math.min(Number(r.at) || Date.now(), Date.now()), r.why, r.ask ? askNote(r.ask, c.name) : undefined);
-    const t = task as { id: string; name: string } | null;
-    if (t) this.onTaskReceipt(t.id, t.name, r.state, { ...(typeof r.pos === "number" ? { pos: r.pos } : {}), ...(typeof r.eta_s === "number" ? { eta_s: r.eta_s } : {}) });
   }
 
   /** A session that refused my message leaves my list (its "unshare" notice was lost), unless it was shared again since. */
   protected forgetReachable(s: StateFile, o: OutgoingRecord): void {
     s.reachable = (s.reachable ?? []).filter((x) => !(x.code === o.to && x.endpoint === o.session && x.at <= o.sent_at));
   }
-
-  /** Extension point: a receipt about a task this person sent (its state, place in line, estimate). */
-  protected onTaskReceipt(_id: string, _name: string, _state: ReceiptState, _place: { pos?: number; eta_s?: number }): void {}
 
   /** Extension point: a receipt arrived before the message's own record was saved. */
   protected receiptBeforeRecord(_code: string, _forId: string, _state: ReceiptState, _at: number, _why?: DropReason, _ask?: { state: "queued" | "started" | "refused"; note: string }): void {}
@@ -1624,7 +1599,7 @@ export class PeerApp {
 
   /**
    * The prompt filter's one-shot app, in a project where peerlink is on but not loaded yet: act as that
-   * project's session. Invites, accepts, messages and tasks then belong to it, and their answers wait for
+   * project's session. Invites, accepts and messages then belong to it, and their answers wait for
    * it at the relay. The relay connection stays the terminal's (it takes nothing that waits for the project).
    */
   async actAs(dir: string, agent: string | null, pid: number | null = null, conv: string | null = null): Promise<void> {
@@ -2069,7 +2044,7 @@ export class PeerApp {
     c: Contact,
     t: { endpoint: string; name: string },
     text: string,
-    extra: { reply_to?: string; thread?: string; task?: boolean; result_for?: string } = {},
+    extra: { reply_to?: string; thread?: string } = {},
   ): Promise<Record<string, unknown>> {
     const max = fileMaxBytes();
     if (Buffer.byteLength(text, "utf8") > max) throw new UserError(`This text is ${textSize(text)}. The most is ${sizeText(max)}. Nothing was sent.`);
@@ -2086,8 +2061,6 @@ export class PeerApp {
       long_text: true,
       ...(extra.reply_to ? { reply_to: extra.reply_to } : {}),
       ...(extra.thread ? { thread: extra.thread } : {}),
-      ...(extra.task ? { task: true } : {}),
-      ...(extra.result_for ? { result_for: extra.result_for } : {}),
     });
   }
 
@@ -2097,7 +2070,7 @@ export class PeerApp {
     files: CheckedFile[],
     refused: string[],
     text: string,
-    extra: { long_text?: boolean; reply_to?: string; thread?: string; task?: boolean; result_for?: string } = {},
+    extra: { long_text?: boolean; reply_to?: string; thread?: string } = {},
   ): Promise<Record<string, unknown>> {
     const conn = this.requireConn();
     const msgId = ulid();
@@ -2141,7 +2114,7 @@ export class PeerApp {
     await updateState((s) => {
       s.files_sent = [...(s.files_sent ?? []), ...manifests.map((m) => ({ id: m.id, msg_id: msgId, name: m.name, size: m.size, to: c.code, to_name: c.name, state: "uploaded" as const, at: Date.now() }))].slice(-500);
     });
-    const info: SentInfo = { ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}), ...(extra.reply_to ? { reply_to: extra.reply_to } : {}) };
+    const info: SentInfo = { ...(extra.reply_to ? { reply_to: extra.reply_to } : {}) };
     let r: SendResult;
     try {
       r = await this.sendEnvelope(env, c.relay, null);
@@ -2163,11 +2136,8 @@ export class PeerApp {
     if (extra.long_text) {
       return {
         status: r.status,
-        say: extra.task
-          ? answer(done(`Task sent to ${c.name}, ${sizeText(total)}`), { notes: ["It is long, so it went as one file. The result shows here."] })
-          : answer(done(`Sent to ${c.name}, ${sizeText(total)}`), { notes: ["It is long, so it went as one file."] }),
+        say: answer(done(`Sent to ${c.name}, ${sizeText(total)}`), { notes: ["It is long, so it went as one file."] }),
         msg_id: env.id,
-        ...(extra.task ? { task: true } : {}),
       };
     }
     return {
@@ -3303,7 +3273,7 @@ export class PeerApp {
 
   buildPeer(
     to: { code: string; box_pk: string; relay: string },
-    body: { text: string; hop: number; reply_to?: string; thread?: string; files?: FileManifest[]; id?: string; long_text?: boolean; task?: boolean; result_for?: string },
+    body: { text: string; hop: number; reply_to?: string; thread?: string; files?: FileManifest[]; id?: string; long_text?: boolean },
     toSession: string | null,
   ): Envelope {
     const id = body.id ?? ulid();
@@ -3325,8 +3295,6 @@ export class PeerApp {
       ...(body.thread ? { thread: body.thread } : {}),
       ...(body.files?.length ? { files: body.files } : {}),
       ...(body.long_text && body.files?.length === 1 ? { long_text: true } : {}),
-      ...(body.task ? { task: true } : {}),
-      ...(body.result_for ? { result_for: body.result_for } : {}),
     };
     const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), this.sharedKey(to));
     return { v: 1, id, kind: "peer", from: this.identity.code, to: to.code, session: toSession, hop: body.hop, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
@@ -3491,7 +3459,7 @@ export class PeerApp {
     this.pending.set(p.id, p);
     const saved = readContactList(peerlinkHome()).find((c) => isPerson(c as { code: string }, code)) as { name?: unknown } | undefined;
     const name = code === this.identity.code || CHAT_CODE.test(code) ? (extra.session_name ?? "your other session") : typeof saved?.name === "string" ? saved.name : code;
-    this.ask(p.id, { group, what: `${extra.result_for ? "The result of a task" : extra.task ? "A task" : "A message"} to ${name}${extra.session_name && extra.session_name !== name && code !== this.identity.code ? ` (${extra.session_name})` : ""} waits:\n${previewOf(text).split("\n").map((l) => `> ${l}`).join("\n")}`, shows: [previewOf(text), name], names: [name, code, ...(session ? [session] : [])] });
+    this.ask(p.id, { group, what: `A message to ${name}${extra.session_name && extra.session_name !== name && code !== this.identity.code ? ` (${extra.session_name})` : ""} waits:\n${previewOf(text).split("\n").map((l) => `> ${l}`).join("\n")}`, shows: [previewOf(text), name], names: [name, code, ...(session ? [session] : [])] });
     return p;
   }
 
@@ -3738,8 +3706,7 @@ export class PeerApp {
    * Send a message. The recipient is a contact ID (a code), never free text, and `userWords` are the
    * words the user used for the recipient. Nothing is sent when those words match more than one
    * contact or none exactly. In the user's own turn it goes out at once; in a turn that somebody else's
-   * message started it waits for the user's yes (confirm_send). `kind` "task" sends the same way, with the task flag
-   * (see sendTask).
+   * message started it waits for the user's yes (confirm_send).
    */
   async sendMessage(
     contactId: string,
@@ -3747,7 +3714,6 @@ export class PeerApp {
     text: string,
     session?: string | null,
     extra: { reply_to?: string; thread?: string; hop?: number; about?: string; session_name?: string } = {},
-    kind: SendKind = "message",
   ): Promise<Record<string, unknown>> {
     if (!text.trim()) throw new UserError("text is empty");
     await this.freshLabel();
@@ -3760,11 +3726,9 @@ export class PeerApp {
     if (contactId.startsWith("local:")) {
       const link = await this.localLink(contactId.slice("local:".length));
       if (!link) throw new UserError(`"${oneLine(contactId, 60)}" is not one of your linked sessions. Nothing was sent.`);
-      // Tasks are between contacts (the receiver turns them on per contact); my own sessions get messages.
-      if (kind === "task") throw new UserError(`${link.name} is your own session, and tasks go to contacts. Nothing was sent. To send it a message: peerlink message ${link.name}: <text>`);
       return this.sendLocal(link, text, extra);
     }
-    const sendExtra: PendingSend["extra"] = kind === "task" ? { ...extra, task: true } : extra;
+    const sendExtra: PendingSend["extra"] = extra;
     const list = (await loadContacts()).filter((c) => !c.blocked);
     const addr = parseAddress(contactId);
     const c = addr && !addr.host ? list.find((x) => isPerson(x, addr.code)) : undefined;
@@ -3809,13 +3773,13 @@ export class PeerApp {
     }
     let target = sendExtra;
     if (!this.openAccess || big) {
-      const t = await this.reachableTarget(c, session ?? null, (where) => `${kind} ${where}: ${big ? "<paste the text again>" : text}`);
+      const t = await this.reachableTarget(c, session ?? null, (where) => `message ${where}: ${big ? "<paste the text again>" : text}`);
       if ("result" in t) return t.result;
       session = t.endpoint;
       target = { ...sendExtra, session_name: t.name };
     }
     const held = this.heldReason();
-    if (held) return this.hold({ code: c.code, to: label(c), name: c.name, what: kind, text, session: session ?? null, extra: target }, held);
+    if (held) return this.hold({ code: c.code, to: label(c), name: c.name, what: "message", text, session: session ?? null, extra: target }, held);
     return this.sendNow(c, text, session ?? null, target);
   }
 
@@ -3823,21 +3787,6 @@ export class PeerApp {
   private sendNow(c: Contact, text: string, session: string | null, extra: PendingSend["extra"]): Promise<Record<string, unknown>> {
     if (bigText(text) && session) return this.longTextAsFile(c, { endpoint: session, name: extra.session_name ?? `${c.name}'s session` }, text, extra);
     return this.deliver(c, text, session, extra);
-  }
-
-  /**
-   * Send a task ("task <name>: <text>"): the same recipient checks and size steps as
-   * sendMessage, with the task flag on the message and on its outgoing record. The receiver's session
-   * may run it only when its owner turned tasks on for us; otherwise it arrives as a normal message.
-   */
-  async sendTask(
-    contactId: string,
-    userWords: string,
-    text: string,
-    session?: string | null,
-    extra: { reply_to?: string; thread?: string; hop?: number; about?: string; session_name?: string } = {},
-  ): Promise<Record<string, unknown>> {
-    return this.sendMessage(contactId, userWords, text, session, extra, "task");
   }
 
   /** A message to another of my own sessions (a local link). It goes on this computer, never through
@@ -4297,68 +4246,6 @@ export class PeerApp {
     return { say, sent_to: went.length, of: codes.length, results };
   }
 
-  /**
-   * "tasks on <name>" / "tasks off <name>": may this contact send tasks to the sessions shared with them
-   * (off by default)? It changes access, so it runs only in a turn the user typed (rule 14).
-   */
-  async setTasks(c: Contact, on: boolean): Promise<Record<string, unknown>> {
-    this.assertUserTurn(on ? "tasks on" : "tasks off");
-    let allow: string[] = [];
-    updateApproval((a) => {
-      allow = a.tasks.contacts[c.code]?.allow ?? [];
-      if (on || allow.length) a.tasks.contacts[c.code] = { on, allow };
-      else delete a.tasks.contacts[c.code];
-    });
-    const n = shortName(c);
-    if (!on) return { tasks: "off", contact: label(c), say: answer(done(`Tasks from ${c.name} are off`), { notes: ["They come as normal messages now."], next: step("turn them on again", `peerlink tasks on ${n}`) }) };
-    return {
-      tasks: "on",
-      contact: label(c),
-      allowed_commands: allow,
-      say: answer(done(`Tasks from ${c.name} are on`), {
-        notes: [`They can read this project, and run ${allow.length ? "only the commands above" : "no command"}.`],
-        groups: [{ title: "Allowed", rows: allow.map((x) => [x] as const) }],
-        next: step("allow one exact command", `peerlink allow ${n} to run: <command>`),
-      }),
-    };
-  }
-
-  /**
-   * "allow <name> to run: <command>" / "disallow <name> to run: <command>": one exact shell command that
-   * this contact's tasks may run with no question (like a webhook's allowed_commands).
-   * The same command with other arguments stays blocked. Only in a turn the user typed (rule 14).
-   */
-  async allowTaskCommand(c: Contact, command: string, allow: boolean): Promise<Record<string, unknown>> {
-    this.assertUserTurn(allow ? "allowing a command for tasks" : "removing a command for tasks");
-    const n = shortName(c);
-    const cmd = cleanTaskCommand(command);
-    if (!cmd) {
-      throw new UserError(
-        `"${oneLine(command, 60)}" cannot be an allowed command: write one command of 1 to ${TASK_COMMAND_CHARS} characters, exactly as it runs, with no line breaks, wildcards (* ? [ ] { }) or variables ($ or \`). Nothing was changed. For example, type: peerlink allow ${n} to run: npm test`,
-      );
-    }
-    const a = readApproval();
-    const cur = a.tasks.contacts[c.code] ?? { on: false, allow: [] };
-    if (allow) {
-      if (cur.allow.includes(cmd)) return { contact: label(c), say: answer(`${c.name}'s tasks may run this already`, { notes: [cmd] }) };
-      if (cur.allow.length >= TASK_COMMANDS_MAX)
-        throw new UserError(`${c.name}'s tasks already have ${TASK_COMMANDS_MAX} allowed commands, the most. Nothing was changed. To remove one, type: disallow ${n} to run: <command>`);
-      updateApproval((x) => void (x.tasks.contacts[c.code] = { on: cur.on, allow: [...cur.allow, cmd] }));
-      return {
-        allowed: cmd,
-        contact: label(c),
-        say: answer(done(`${c.name}'s tasks may run this with no question`), { notes: [cmd, "Only exactly this: with other arguments it stays blocked.", cur.on ? null : "Tasks from this person are off, so it changes nothing yet."], next: cur.on ? null : step("turn them on", `peerlink tasks on ${n}`) }),
-      };
-    }
-    if (!cur.allow.includes(cmd)) return { contact: label(c), say: answer(`${c.name}'s tasks could not run this anyway`, { notes: [cmd] }) };
-    const rest = cur.allow.filter((x) => x !== cmd);
-    updateApproval((x) => {
-      if (cur.on || rest.length) x.tasks.contacts[c.code] = { on: cur.on, allow: rest };
-      else delete x.tasks.contacts[c.code];
-    });
-    return { removed: cmd, contact: label(c), say: answer(done(`${c.name}'s tasks cannot run this any more`), { notes: [cmd] }) };
-  }
-
   /** The new safety number matches what the user compared with the contact: sending is allowed again. */
   async confirmSafetyNumber(contactId: string, safetyNumber: string, asked = false): Promise<Record<string, unknown>> {
     this.assertUserTurn("confirm_safety_number");
@@ -4393,15 +4280,13 @@ export class PeerApp {
       text,
       ...(extra.reply_to ? { reply_to: extra.reply_to } : {}),
       ...(extra.thread ? { thread: extra.thread } : {}),
-      ...(extra.task ? { task: true } : {}),
-      ...(extra.result_for ? { result_for: extra.result_for } : {}),
     };
-    // For the outgoing record: the group of a send to several people, and whether it is a task or a task's result.
-    const info: SentInfo = { ...(extra.group ? { group: extra.group } : {}), ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}), ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(!this.turn.tainted && !extra.reply_to ? { own: true as const } : {}) };
+    // For the outgoing record: the group of a send to several people, and what it answers.
+    const info: SentInfo = { ...(extra.group ? { group: extra.group } : {}), ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(!this.turn.tainted && !extra.reply_to ? { own: true as const } : {}) };
     const prefer = session ? null : (this.lastSession.get(t.code) ?? null);
     await this.reloadKeys();
     // The same text twice in a few seconds: a double Enter, or an agent that tries again while the first send still runs.
-    const key = sha256hex(JSON.stringify([c.code, session, extra.reply_to ?? null, extra.task === true, text]));
+    const key = sha256hex(JSON.stringify([c.code, session, extra.reply_to ?? null, text]));
     const started = Date.now();
     for (const [k, at] of this.recentSends) if (started - at >= REPEAT_MS) this.recentSends.delete(k);
     if (this.recentSends.has(key))
@@ -4414,7 +4299,7 @@ export class PeerApp {
         status: "waiting_connection",
         to: label(c),
         msg_id: x.id,
-        say: answer(waits(`Your ${extra.task ? "task" : "message"} to ${c.name} waits on this computer`), {
+        say: answer(waits(`Your message to ${c.name} waits on this computer`), {
           notes: ["There is no connection now. When it is back, it goes out by itself.", "That works for 24 hours, while a session is open. Do not send it again."],
         }),
       };
@@ -4466,13 +4351,13 @@ export class PeerApp {
     const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id) : null;
     if (r.hidden && first && first !== "waiting_open" && first !== "refused") r = { status: "delivered", id: r.id, session: r.session };
     if (first === "waiting_open")
-      return { ...this.describeSend(t, r, auto, extra.task ? "task" : "message"), say: answer(waits(`Sent to ${t.name}, not shown yet`), { notes: ["Its agent shows it after the first prompt in that window."] }) };
+      return { ...this.describeSend(t, r, auto), say: answer(waits(`Sent to ${t.name}, not shown yet`), { notes: ["Its agent shows it after the first prompt in that window."] }) };
     // (Refused because too many messages wait there, for a yes or unread: that is not a share that ended.)
     if (first === "refused" && /^too many /.test(((await loadState()).outgoing ?? []).find((x) => x.id === r.id)?.timeline?.at(-1)?.note ?? ""))
       return { status: "refused", to: label(t), msg_id: r.id, say: answer(failed("Not delivered"), { notes: [`Too many messages wait in that session of ${t.name}.`, "Send it again later."] }) };
     if (first === "refused")
       return { status: "not_shared", to: label(t), msg_id: r.id, say: answer(failed("Not delivered"), { notes: [`${t.name} does not share that session with you any more.`], next: step("ask for it", `peerlink ask ${shortName(t)} for access`) }) };
-    return this.describeSend(t, r, auto, extra.task ? "task" : "message", extra.task ? null : await this.myRowAt(t, r.session));
+    return this.describeSend(t, r, auto, await this.myRowAt(t, r.session));
   }
 
   /** What the owner of that session chose for me there, as one sentence for the answer after a send (access.ts). */
@@ -4502,12 +4387,11 @@ export class PeerApp {
   /** Where this window wrote already: the line "The answer shows here." comes one time for each. */
   private toldWhere = new Set<string>();
 
-  protected describeSend(t: { name: string; code: string; contact: Contact | null }, r: SendResult, auto: string | null, kind: SendKind = "message", row: string | null = null): Record<string, unknown> {
+  protected describeSend(t: { name: string; code: string; contact: Contact | null }, r: SendResult, auto: string | null, row: string | null = null): Record<string, unknown> {
     const who = label(t);
     const at = this.targetNames.get(r.id);
     const where = at && at !== t.name ? `${shortName(t)}/${at}` : t.name;
     const warn = !t.contact || t.contact.verified === "unverified" ? { warning: `${who} is not verified (added by code). Suggest an invite link to verify.` } : {};
-    const task = kind === "task" ? { task: true } : {};
     switch (r.status) {
       case "delivered": {
         // The first time in this window, the person hears where the answer shows.
@@ -4515,12 +4399,11 @@ export class PeerApp {
         this.toldWhere.add(where);
         return {
           status: "delivered",
-          say: answer(done(`${kind === "task" ? "Task sent" : "Sent"} to ${where}`), { notes: [row, first || this.session === "terminal" ? (kind === "task" && this.session !== "terminal" ? "The result shows here." : this.answersHere()) : null] }),
+          say: answer(done(`Sent to ${where}`), { notes: [row, first || this.session === "terminal" ? this.answersHere() : null] }),
           to: who,
           session: r.session,
           msg_id: r.id,
           ...(auto ? { note: `sent to ${auto}` } : {}),
-          ...task,
           ...warn,
         };
       }
@@ -4528,16 +4411,15 @@ export class PeerApp {
         return {
           status: "queued",
           say: (r as SendResult).hidden
-            ? answer(waits(`${kind === "task" ? "Task sent" : "Sent"} to ${where}, not delivered yet`), { notes: [`It is not shared with you now, so peerlink cannot see if it is open. The ${kind} arrives when it is.`] })
-            : answer(waits(`${kind === "task" ? "Task sent" : "Sent"} to ${where}, not delivered yet`), { notes: ["That session is closed, or peerlink is off in it.", `Your ${kind} arrives when it is online.`] }),
+            ? answer(waits(`Sent to ${where}, not delivered yet`), { notes: ["It is not shared with you now, so peerlink cannot see if it is open. The message arrives when it is."] })
+            : answer(waits(`Sent to ${where}, not delivered yet`), { notes: ["That session is closed, or peerlink is off in it.", "Your message arrives when it is online."] }),
           to: who,
           session: r.session,
           msg_id: r.id,
-          ...task,
           ...warn,
         };
       case "request_sent":
-        return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet; they see a contact request.`, say: answer(waits(`${t.name} must accept you first`), { notes: [`Your ${kind} waits there as a contact request.`], next: step("connect again with a link", "peerlink invite") }), ...warn };
+        return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet; they see a contact request.`, say: answer(waits(`${t.name} must accept you first`), { notes: ["Your message waits there as a contact request."], next: step("connect again with a link", "peerlink invite") }), ...warn };
       default:
         return relaySafe({ ...r }) as Record<string, unknown>;
     }
@@ -4642,8 +4524,8 @@ export class PeerApp {
     if (!c) throw new UserError(`The sender ${entry.from} is not a saved contact. Ask the user whether to accept them first (list_requests). Nothing was sent.`);
     await this.assertKeysConfirmed(c);
     // Written in a terminal: nothing can arrive there. The answer goes to the one session that this person shares
-    // with me. (A task's result is different: their status shows it.)
-    if (entry.from_session === "terminal" && entry.task !== true) {
+    // with me.
+    if (entry.from_session === "terminal") {
       const open = (st.reachable ?? []).filter((r) => isPerson(r, c.code));
       if (open.length !== 1)
         throw new UserError(
@@ -4651,8 +4533,7 @@ export class PeerApp {
         );
       entry.from_session = open[0]!.endpoint;
     }
-    // A reply to a task is that task's result: the sender's record keeps the first one.
-    const extra = { reply_to: msgId, thread: entry.thread, hop, ...(entry.task === true ? { result_for: msgId } : {}) };
+    const extra = { reply_to: msgId, thread: entry.thread, hop };
     // A file goes to a session: a message from the terminal has none to go back to.
     if (bigText(text) && !entry.from_session)
       throw new UserError(`This text is ${bigSize(text)}, so it goes as one file, and ${c.name} wrote from the terminal, where no file can go. Send it to one of ${c.name}'s sessions: message ${c.name.toLowerCase()}: <the text>. Nothing was sent.`);
@@ -4688,8 +4569,6 @@ export class PeerApp {
     });
     await this.atServer(code, "block");
     await this.forgetAccess(code, true);
-    // Their tasks end with the block, also after an unblock.
-    updateApproval((a) => void delete a.tasks.contacts[code]);
     const n = c?.name ?? code;
     return { blocked: c ? label(c) : code, say: answer(done(`${n} is blocked`), { notes: ["No message comes from there, and no session of yours is shared there any more."], next: c ? step("undo it", `peerlink unblock ${shortName(c)}`) : null }) };
   }
@@ -4714,7 +4593,6 @@ export class PeerApp {
     await updateContacts((l) => l.filter((x) => x.code !== c.code));
     await this.forgetAccess(c.code);
     await this.atServer(c.code, "forget");
-    updateApproval((a) => void delete a.tasks.contacts[c.code]);
     this.shared.delete(c.code);
     return { removed: label(c), say: answer(done(`${c.name} is not a contact any more`), { notes: ["No session of yours is shared there any more."], next: step("connect again", "peerlink invite") }) };
   }

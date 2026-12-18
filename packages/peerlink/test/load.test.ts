@@ -64,14 +64,16 @@ describe("the guard's first step is plain shell", () => {
     expect(await sh(path.join(HOOKS, "guard.sh"), [], { PATH: bare, PEERLINK_HOME: home, CLAUDE_PID: "424299" }, read)).toMatchObject({ code: 0, out: "" });
   });
 
-  it("a peer task waits or runs (its marker file): the full guard decides; a peer-task agent with no helper is blocked; other calls pass", async () => {
+  it("a marker file of a version that still had tasks: the full guard decides; a task agent of that time is refused; other calls pass", async () => {
     const home = path.join(tmp, "gt", ".peerlink");
     await fs.mkdir(path.join(home, "run"), { recursive: true });
     await fs.writeFile(path.join(home, "run", `task-424243-AB12CD34EF.json`), JSON.stringify({ msg_id: "AB12CD34EF", at: Date.now() }));
     const env = { PEERLINK_HOME: home, CLAUDE_PID: "424243" };
     const call = (extra: Record<string, unknown>) => JSON.stringify({ session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" }, cwd: tmp, ...extra });
-    const blocked = await sh(path.join(HOOKS, "guard.sh"), [], env, call({ agent_id: "a1b2c3d4", agent_type: "peerlink:peer-task" }), 10_000);
-    expect(JSON.parse(blocked.out).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("helper did not answer") });
+    for (const agent_type of ["peerlink:peer-task", "peerlink:task-watch"]) {
+      const blocked = await sh(path.join(HOOKS, "guard.sh"), [], env, call({ agent_id: "a1b2c3d4", agent_type }), 10_000);
+      expect(JSON.parse(blocked.out).hookSpecificOutput, agent_type).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("peerlink has no tasks any more, so this agent cannot go on") });
+    }
     // Another subagent, or the main thread: the normal guard (no peer turn here): allowed.
     expect((await sh(path.join(HOOKS, "guard.sh"), [], env, call({ agent_id: "a1b2c3d4", agent_type: "general-purpose" }), 10_000)).out).toBe("");
     expect((await sh(path.join(HOOKS, "guard.sh"), [], env, call({}), 10_000)).out).toBe("");
@@ -160,11 +162,11 @@ describe("the status line is a small script", () => {
     expect([await at("100"), await at("30"), await at("20")]).toEqual(["peer>● Sara, Ali +1 · answered<link", "peer>● Sara, Ali +1<link", "peer>● 3 people<link"]);
     // No name stands two times, in any state: the person of the thing stands last in the list.
     const codes: Record<string, string> = { Ali: "pl-AAAA-AAAA", Sara: "pl-AAAA-AAAB", Omar: "pl-AAAA-AAAC" };
-    const bar = async (people: string[], name: string, state: string, more: { task?: boolean; result?: boolean; notice?: string; asks?: string } = {}) => {
+    const bar = async (people: string[], name: string, state: string, more: { notice?: string; asks?: string } = {}) => {
       const t = Date.now() - 5 * 60_000;
       await shares(people.map((x) => codes[x]!));
       await fs.writeFile(path.join(home, "run", "state-e1.json"), JSON.stringify({ state: "online", pid: process.pid, at: Date.now(), ...(more.notice ? { notice: { text: more.notice, at: Date.now(), who: "Ali", short: "accepted" } } : {}) }));
-      await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ outgoing: [{ id: "1", from: "e1", name, own: true, task: more.task, sent_at: t, timeline: [{ state, at: t }], ...(more.result ? { result: { at: t } } : {}) }], requests_in: more.asks ? [{ from: codes[more.asks], name: more.asks, state: "pending" }] : [] }));
+      await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ outgoing: [{ id: "1", from: "e1", name, own: true, sent_at: t, timeline: [{ state, at: t }] }], requests_in: more.asks ? [{ from: codes[more.asks], name: more.asks, state: "pending" }] : [] }));
       return (await at("200")).replace("peer>● ", "").replace("<link", "");
     };
     expect([await bar(["Ali"], "Ali", "done"), await bar(["Ali"], "Ali", "replied"), await bar(["Ali"], "Ali", "waiting_open"), await bar(["Ali"], "Ali", "refused"), await bar(["Ali"], "Sara", "done")]).toEqual(["Ali · read", "Ali · answered", "Ali · waits", "Ali · not delivered", "Ali · Sara read"]);
@@ -175,7 +177,7 @@ describe("the status line is a small script", () => {
     await fs.rm(path.join(home, "mcp.json"));
     for (const people of [[], ["Ali"], ["Ali", "Sara"], ["Ali", "Sara", "Omar"]])
       for (const state of ["sent", "delivered", "queued", "started", "done", "replied", "waiting_open", "refused"])
-        for (const more of [{}, { task: true }, { task: true, result: true }, { notice: "Ali accepted your invite" }, { asks: "Ali" }]) {
+        for (const more of [{}, { notice: "Ali accepted your invite" }, { asks: "Ali" }]) {
           const b = await bar(people, "Ali", state, more);
           for (const n of Object.keys(codes)) expect(b.split(new RegExp(n, "i")).length - 1, b).toBeLessThanOrEqual(1);
           // No time and no command, in any of them.

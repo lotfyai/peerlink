@@ -23,6 +23,8 @@ export function namesFrom(files: { contacts?: unknown; state?: unknown; endpoint
 export function complete(before: string, names: Names, opts?: { terminal?: boolean }): { start: number; rows: Row[]; exact: boolean } | null;
 export function commonStart(rows: Row[]): string;
 
+/** Words that peerlink had and has no more (the task words), after the root. */
+export const GONE: RegExp;
 /** Is this line (after the word peerlink) one that peerlink answers by itself, with no model? */
 export function answers(words: string): boolean;
 

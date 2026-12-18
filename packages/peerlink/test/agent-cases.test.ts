@@ -42,8 +42,8 @@ describe("a subagent that a guarded turn started", () => {
     await sara.p.signal({ event: "SubagentStart", agent_id: "agentSub01", agent_type: "general-purpose" });
     const marker = path.join(sara.home, "run", `sub-${process.pid}-agentSub01.json`);
     expect(existsSync(marker)).toBe(true);
-    const ask = () => sara.p.signal({ event: "TaskTurn", agent_id: "agentSub01", agent_type: "general-purpose", tool: "Bash", tool_input: { command: "npm test" } });
-    expect(await ask()).toMatchObject({ task: false, guarded: true, from: "Ali" });
+    const ask = () => sara.p.signal({ event: "SubagentTurn", agent_id: "agentSub01", agent_type: "general-purpose" });
+    expect(await ask()).toEqual({ guarded: true, from: "Ali" });
     await sara.p.signal({ event: "Stop" });
     await sara.p.userSays();
     expect(await sara.p.signal({ event: "TurnState" })).toMatchObject({ tainted: false });
@@ -55,7 +55,7 @@ describe("a subagent that a guarded turn started", () => {
     await sara.p.userSays();
     // A subagent of the user's own turn is not guarded.
     await sara.p.signal({ event: "SubagentStart", agent_id: "agentSub02", agent_type: "general-purpose" });
-    expect(await sara.p.signal({ event: "TaskTurn", agent_id: "agentSub02", agent_type: "general-purpose", tool: "Bash", tool_input: {} })).toEqual({ task: false });
+    expect(await sara.p.signal({ event: "SubagentTurn", agent_id: "agentSub02", agent_type: "general-purpose" })).toEqual({ guarded: false });
     await sara.p.signal({ event: "Stop" });
   }, 30_000);
 });

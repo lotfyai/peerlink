@@ -466,8 +466,8 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
         expect(decide("Bash", { command }, "sara", cwd, access ? { access } : {})?.permissionDecision, `${access} ${command}`).toBe("deny");
         expect(decide("PowerShell", { command }, "sara", cwd, access ? { access } : {})?.permissionDecision, `${access} PowerShell ${command}`).toBe("deny");
         // OpenCode and Antigravity.
-        expect(guardDecision("shell", [command], "sara", cwd, [], false, (access ?? null) as never)?.effect, `${access} OpenCode ${command}`).toBe("deny");
-        expect(antigravityGuard("run_command", { CommandLine: command }, "sara", cwd, [], false, access ?? null), `${access} Antigravity ${command}`).not.toBeNull();
+        expect(guardDecision("shell", [command], "sara", cwd, [], (access ?? null) as never)?.effect, `${access} OpenCode ${command}`).toBe("deny");
+        expect(antigravityGuard("run_command", { CommandLine: command }, "sara", cwd, [], access ?? null), `${access} Antigravity ${command}`).not.toBeNull();
       }
       // The reason is the one for peerlink itself, word for word, for both names.
       const why = (command: string) => decide("Bash", { command }, "sara", cwd, access ? { access } : {})?.permissionDecisionReason;

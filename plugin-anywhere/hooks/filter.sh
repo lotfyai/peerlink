@@ -2,7 +2,7 @@
 # peerlink "commands anywhere": a tiny prompt filter for Claude Code and Codex sessions where peerlink is
 # not on yet. On every prompt it reads the hook input once and checks the first word.
 # Node.js starts only when the prompt starts with the word peerlink (any upper/lower case) and is one
-# line (a message, a reply or a task may carry line breaks). The runner (anywhere.ts) then runs the
+# line (a message or a reply may carry line breaks). The runner (anywhere.ts) then runs the
 # command, or says what to type; a sentence about peerlink still goes to the model.
 # Anything else: no output, exit 0, and the prompt goes to the model as usual.
 # "peerlink setup" copies this file to <peerlink home>/bin/peerlink-filter (a path that never changes,
@@ -71,7 +71,8 @@ case $rest in
 esac
 # The prompt starts with the word peerlink.
 p='"[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk] '
-# A message, reply or task may carry line breaks (a paste); every other command is one line.
+# A message or reply may carry line breaks (a paste); every other command is one line. (A task line of an earlier
+# version too: tasks are gone, and the runner answers it with one fixed text.)
 case $rest in
   $p[Mm][Ee][Ss][Ss][Aa][Gg][Ee]' '* | $p[Rr][Ee][Pp][Ll][Yy]' '* | $p[Rr][Ee][Pp][Ll][Yy]:* | $p[Tt][Aa][Ss][Kk]' '* | $p[0-9]:* | $p[0-9][0-9]:*) ;;
   *'\n'* | *'\r'*) exit 0 ;;

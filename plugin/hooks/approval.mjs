@@ -1,65 +1,21 @@
-// What the owner allowed for other people's work: which contacts may send tasks, and the exact commands that
-// their tasks may run (~/.peerlink/approval.json). Also: where the messages of a turn came from.
+// peerlink's settings file of earlier versions (~/.peerlink/approval.json), and where the messages of a turn came from.
+// The file held approval levels (0.3.0-rc.12 and earlier) and what a contact's tasks could do (0.3.0-rc.18 and
+// earlier). Both are gone: the file is written one time without them, and nothing reads a setting from it.
 // No dependencies, no network.
 //
-// There are no levels: what a turn with another person's message may do is one fixed rule (guard.mjs).
+// What a turn with another person's message may do is one fixed rule (guard.mjs) and the row of its sender (access.ts).
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { home } from "./lib.mjs";
 
 export function emptyApproval() {
-  // Per contact code: may that contact send tasks (off by default), and the exact shell commands its
-  // tasks may run (like a webhook's allowed_commands).
-  return { v: 2, tasks: { contacts: {} } };
+  return { v: 2 };
 }
 
-const CODE_RE = /^pl-[0-9A-Z]{4}-[0-9A-Z]{4}$/;
-
-/** At most this many allowed commands per contact, each at most this many characters. */
-export const TASK_COMMANDS_MAX = 50;
-export const TASK_COMMAND_CHARS = 300;
-
-/**
- * One allowed command for a contact's tasks, trimmed, or null when it is not allowed: empty, longer
- * than 300 characters, a line break or another control character, a wildcard (* ? [ ] { }) or a
- * variable ($ or a backquote). The owner writes each one exactly as it runs, as for a webhook.
- */
-export function cleanTaskCommand(raw) {
-  if (typeof raw !== "string") return null;
-  const c = raw.trim();
-  if (!c || c.length > TASK_COMMAND_CHARS) return null;
-  if (/[\u0000-\u001f\u007f\u0085\u2028\u2029*?[\]{}$`]/.test(c)) return null;
-  return c;
-}
-
-/** One contact's task settings from the file, checked: { on, allow } or null when it is not valid. */
-function cleanTaskEntry(v) {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  const allow = [];
-  for (const raw of Array.isArray(v.allow) ? v.allow : []) {
-    const c = cleanTaskCommand(raw);
-    if (c && !allow.includes(c) && allow.length < TASK_COMMANDS_MAX) allow.push(c);
-  }
-  return { on: v.on === true, allow };
-}
-
-/** The settings, or none when the file is missing or broken. */
-export function readApproval(dir = home()) {
-  try {
-    const f = JSON.parse(readFileSync(path.join(dir, "approval.json"), "utf8"));
-    const out = emptyApproval();
-    const tasks = f?.tasks?.contacts;
-    if (tasks && typeof tasks === "object" && !Array.isArray(tasks)) {
-      for (const [k, v] of Object.entries(tasks)) {
-        const e = CODE_RE.test(k) ? cleanTaskEntry(v) : null;
-        if (e) out.tasks.contacts[k] = e;
-      }
-    }
-    return out;
-  } catch {
-    return emptyApproval();
-  }
+/** The settings. Nothing is in them now: what an earlier version kept there is left out. */
+export function readApproval(_dir = home()) {
+  return emptyApproval();
 }
 
 export function writeApproval(a, dir = home()) {
@@ -109,24 +65,26 @@ export function updateApproval(change, dir = home()) {
 }
 
 /**
- * peerlink 0.3.0-rc.12 and earlier kept approval levels in this file. They are gone: the file is written again without them,
- * one time. True when the person had chosen some, so a session can say it.
+ * peerlink 0.3.0-rc.12 and earlier kept approval levels in this file, and 0.3.0-rc.18 and earlier what a contact's tasks
+ * could do. Both are gone: the file is written again without them, one time. True when the person had chosen levels, so
+ * a session can say it.
  */
 export function dropOldLevels(dir = home()) {
-  const old = () => {
+  const read = () => {
     try {
       const f = JSON.parse(readFileSync(path.join(dir, "approval.json"), "utf8"));
-      return f && typeof f === "object" && f.v === 1 ? f : null;
+      return f && typeof f === "object" && !Array.isArray(f) ? f : null;
     } catch {
       return null;
     }
   };
-  if (!old()) return false;
+  const old = (f) => Boolean(f) && (f.v === 1 || f.tasks !== undefined);
+  if (!old(read())) return false;
   let chosen = false;
   updateApproval(() => {
-    const f = old(); // under the lock: one session says it, not each one
+    const f = read(); // under the lock: one session says it, not each one
     const some = (x) => Boolean(x) && typeof x === "object" && Object.keys(x).length > 0;
-    chosen = Boolean(f) && ((f.level !== undefined && f.level !== "ask") || some(f.contacts) || some(f.hooks) || some(f.ci?.contacts) || some(f.ci?.hooks));
+    chosen = Boolean(f) && f.v === 1 && ((f.level !== undefined && f.level !== "ask") || some(f.contacts) || some(f.hooks) || some(f.ci?.contacts) || some(f.ci?.hooks));
   }, dir);
   return chosen;
 }
@@ -143,20 +101,6 @@ export function readContactList(dir = home()) {
 
 /** A chat app that the owner let into one session with "peerlink mcp" (mcp.ts), as the sender of a message. */
 export const CHAT_CODE = /^mcp:[A-Za-z0-9_-]{16,64}$/;
-
-/** May this contact send tasks? Only when its owner typed "tasks on <name>" (off by default). */
-export function tasksOn(code, approval = readApproval()) {
-  return typeof code === "string" && approval?.tasks?.contacts?.[code]?.on === true;
-}
-
-/**
- * The exact shell commands that this contact's tasks may run ("allow <name> to run:
- * <command>"), only while tasks are on for that contact; otherwise none. A message can never add one.
- */
-export function taskCommands(code, approval = readApproval()) {
-  if (!tasksOn(code, approval)) return [];
-  return [...(approval.tasks.contacts[code].allow ?? [])];
-}
 
 /** The sources of a turn from peerlink <channel> tags (attributes from_code, hook_name, kind). */
 export function sourcesOfTags(tags) {

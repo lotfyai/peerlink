@@ -30,18 +30,14 @@ describe("Codex: the hook finds the Codex process above the shell that runs it",
   });
 });
 
-describe("a peer's task in its own subagent", () => {
-  it("only read_held and reply of peerlink's tools; no other agents; no publishing; allowed commands", () => {
-    const d = (tool: string, input: Record<string, unknown>) => decide(tool, input, "Ali", cwd, { task: true, allowed: ["npm test", "git push"], exposed: false })?.permissionDecision;
-    expect(d("mcp__plugin_peerlink_peerlink__read_held", { id: "#AB12CD34" })).toBeUndefined();
+describe("the task mark of an older peerlink", () => {
+  it("gives a turn nothing: no command of its own, no agent of peerlink, no tool to follow a task", () => {
+    const d = (tool: string, input: Record<string, unknown>) => decide(tool, input, "Ali", cwd, { task: true, exposed: false } as never)?.permissionDecision;
     expect(d("mcp__plugin_peerlink_peerlink__reply", { msg_id: "m1", text: "done" })).toBeUndefined();
-    for (const own of ["command", "send_message", "create_invite", "confirm_send", "list_contacts"]) expect(d(`mcp__plugin_peerlink_peerlink__${own}`, {}), own).toBe("deny");
-    expect(d("Agent", { prompt: "x", subagent_type: "general-purpose" })).toBe("deny");
-    // Publishing: also when somebody put it in the allowed commands.
-    for (const cmd of ["git push", "git -C x push origin main", "npm publish", "pnpm publish --access public", "gh release create v1", "gh pr create", "wrangler deploy", "docker push img", "ls && git push"]) expect(d("Bash", { command: cmd }), cmd).toBe("deny");
     expect(d("Bash", { command: "git status" })).toBeUndefined();
-    expect(d("Bash", { command: "npm test" })).toBeUndefined();
-    expect(d("Bash", { command: "npm run build" })).toBe("deny");
+    for (const cmd of ["npm test", "git push", "npm publish"]) expect(d("Bash", { command: cmd }), cmd).toBe("deny");
+    for (const a of ["peerlink:peer-task", "peerlink:task-watch", "general-purpose"]) expect(d("Agent", { subagent_type: a, prompt: "#QEYBW3DY" }), a).toBe("deny");
+    expect(d("mcp__plugin_peerlink_peerlink__wait_task", { id: "#AB12CD34" })).toBe("deny");
   });
 });
 

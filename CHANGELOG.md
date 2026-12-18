@@ -19,6 +19,9 @@
 - **A question of peerlink names its answer**: `To answer: /peer yes   or   /peer no` (before: "Type yes or no").
 - `msg` is a short word for `message`: `/peer msg sara: hi`.
 - `/share` alone is not peerlink: in Claude Code it is Claude Code's own command, and it sends your conversation as a report.
+- **Tasks are gone. "Always allow" does that work.** `task <name>: <text>`, `tasks`, `tasks on|off <name>` and `allow|disallow <name> to run: <command>` are removed, with the tool `wait_task`, the two task agents in Claude Code, the "peerlink tasks" list in OpenCode's sidebar and the words `task started` and `task done` in the bar. To let a person give work to your agent, choose the row for them: `/peer share with sara always allow`.
+- A typed task word gets one answer in every agent and in a terminal: `✗ peerlink does not know "task"`, that tasks are gone, and the line that sends the same text as a message (`To send it as a message: /peer message sara: run the tests`). Nothing is done.
+- A task from an older peerlink still arrives: as a normal message, under the row that you chose for its sender (under "Ask first" it waits for your yes). Its sender gets one line back that tasks are gone. The settings of the old versions (who could send tasks, and the commands for them) leave `approval.json`.
 
 ## 0.3.0-rc.18
 

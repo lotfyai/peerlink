@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { barLine, barModel } from "../../../plugin/hooks/colors.mjs";
 import { nextBarNotice, CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { notePlace } from "../src/app.ts";
+import type { OutgoingRecord } from "../src/store.ts";
 
 const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
 let relay: LocalRelay;
@@ -255,5 +257,39 @@ describe("message timeline", () => {
     expect(states(await timeline(me.p, toDan.msg_id))).toEqual(["sent", "delivered"]);
     const byContact = (await me.p.call("message_status", { contact: "Dan" })).data.messages;
     expect(byContact.map((m: { message_id: string }) => m.message_id)).toEqual([toDan.msg_id]);
+  });
+});
+
+describe("receipts: the place in the queue", () => {
+  const rec = (): OutgoingRecord => ({
+    id: "01AAAAAAAAAAAAAAAAAAAAAAAA",
+    to: "pl-AAAA-AAAA",
+    name: "Sara",
+    relay: "http://127.0.0.1:1",
+    session: null,
+    sent_at: 1000,
+    timeline: [
+      { state: "sent", at: 1000 },
+      { state: "delivered", at: 1100 },
+      { state: "queued", at: 1200 },
+    ],
+  });
+
+  it("kept on the newest timeline item when it is the receipt's state; old numbers are dropped", () => {
+    const o = rec();
+    notePlace(o, "queued", { pos: 2, eta_s: 299.6 });
+    expect(o.timeline!.at(-1)).toEqual({ state: "queued", at: 1200, pos: 2, eta_s: 300 });
+    // A newer receipt with only the place: the old wait is no longer known.
+    notePlace(o, "queued", { pos: 1 });
+    expect(o.timeline!.at(-1)).toEqual({ state: "queued", at: 1200, pos: 1 });
+    // Not numbers, or out of range: nothing changes.
+    notePlace(o, "queued", { pos: -1, eta_s: "soon" });
+    notePlace(o, "queued", { pos: 1.5, eta_s: 9e9 });
+    expect(o.timeline!.at(-1)).toEqual({ state: "queued", at: 1200, pos: 1 });
+    // A later state is known already: a late "queued" receipt's numbers are old news.
+    o.timeline!.push({ state: "started", at: 1300 });
+    notePlace(o, "queued", { pos: 5, eta_s: 60 });
+    expect(o.timeline!.at(-1)).toEqual({ state: "started", at: 1300 });
+    expect(o.timeline![2]).toEqual({ state: "queued", at: 1200, pos: 1 });
   });
 });

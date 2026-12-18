@@ -16,7 +16,9 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
+import { GONE } from "../../../plugin/hooks/root.mjs";
 import { INVITE_BASE } from "./app.ts";
+import { goneAnswer } from "./gone.ts";
 import { unwrapPastes } from "./paste.ts";
 import { ensureHome, peerlinkHome, withLock, writeFileAtomic, oneSpelling, renameOver } from "./fsutil.ts";
 import { toolsFile, wakeCodex, writeToolsFile } from "./codex-sleeper.ts";
@@ -107,10 +109,10 @@ const firstLine = (e: unknown): string => {
 
 // ------------------------------------------------------------------ the runner (peerlink anywhere-hook)
 
-export type AnywhereKind = "invite" | "username" | "email" | "accept" | "message" | "reply" | "task" | "status" | "help" | "load" | "hint";
+export type AnywhereKind = "invite" | "username" | "email" | "accept" | "message" | "reply" | "status" | "help" | "load" | "hint" | "gone";
 
 /** Commands that need peerlink loaded in the session: the answer says how to load it. */
-const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|tasks|allow|disallow|deny|ask|requests|doctor|files?|get|read|save(?=\s.*\sas\s)|webhooks?|mcp|send|stop +files)\b/i;
+const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|allow|deny|ask|requests|doctor|files?|get|read|save(?=\s.*\sas\s)|webhooks?|mcp|send|stop +files)\b/i;
 /** A command word with a wrong form: the answer is the line to type. */
 const HINTS: Record<string, string> = {
   invite: "To make an invite link: peerlink invite",
@@ -121,7 +123,6 @@ const HINTS: Record<string, string> = {
   message: "Type a name, then a colon, then the text: peerlink message <name>: <text>",
   tell: "Type a name, then a colon, then the text: peerlink message <name>: <text>",
   reply: "Type a name, then a colon, then the text: peerlink reply <name>: <text>",
-  task: "Type a name, then a colon, then the task: peerlink task <name>: <text>",
 };
 /** The answer to a command word with a wrong form, or null. */
 function hintFor(words: string): string | null {
@@ -161,9 +162,11 @@ export function anywhereForm(input: unknown): { kind: AnywhereKind; words: strin
   // The help writes <link>: a link that was typed with the < > around it.
   const bareLink = (s: string): string => s.trim().replace(/^(peerlink +accept +)<(https:\/\/\S+?)>/i, "$1$2");
   const p = bareLink(u.text);
-  // "peerlink message sara: <text>" (or reply, or task): after the word peerlink, line breaks are the
+  // "peerlink message sara: <text>" (or reply): after the word peerlink, line breaks are the
   // text's (Codex gives a paste as raw text, with no wrapper): then only the first line is what was typed.
-  const messageForm = /^peerlink +(?:(?:message|reply|task)\b|\d{1,2}\s*:)/i.test(p);
+  // (A task line of an earlier version is read the same way: it gets its one answer, gone.ts.)
+  const gone = /^peerlink +/i.test(p) && GONE.test(p.replace(/^peerlink +/i, ""));
+  const messageForm = gone || /^peerlink +(?:(?:message|reply)\b|\d{1,2}\s*:)/i.test(p);
   const typed = (messageForm && !u.pastes ? (u.typed.trim().split(LINE_BREAK)[0] ?? "") : bareLink(u.typed)).trim();
   if (!typed || typed.length > 4000) return null;
   if (LINE_BREAK.test(typed) || /<[A-Za-z/!?]/.test(typed)) return null;
@@ -172,8 +175,10 @@ export function anywhereForm(input: unknown): { kind: AnywhereKind; words: strin
   const m = /^peerlink +(\S[\s\S]*)$/i.exec(p);
   if (!m) return null;
   const w = m[1]!.trim();
-  // Everything but a message, a reply or a task is one line.
+  // Everything but a message or a reply is one line.
   if (LINE_BREAK.test(w) && !messageForm) return null;
+  // A word that peerlink has no more (the task words): peerlink answers it itself.
+  if (gone) return { kind: "gone", words: w };
   // A name or a link in quotes or < >, "please" at the end, "with" before the name.
   const one = plainWords(w).replace(/<(\S+)>/, "$1").replace(/^(invite|add|connect) +(?:with|to) +/i, "$1 ").replace(/^((?:invite|add|connect) +\S.*?) +please[.!]?$/i, "$1").trim();
   const bare = w.toLowerCase().replace(/(?: +please)?[.!?]*$/, "");
@@ -185,9 +190,8 @@ export function anywhereForm(input: unknown): { kind: AnywhereKind; words: strin
   if (new RegExp(`^accept +${escapeRe(INVITE_BASE)}/i/\\S+(?: +as +${NAME}| +yes)?$`, "iu").test(one)) return { kind: "accept", words: one };
   if (/^(?:message|tell) +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
   // "peerlink message" shows the list; "peerlink 2: hello" takes a row of it.
-  if (/^(?:message|tell|task|sessions|uninvite(?: +all| +[0-9a-f]{8,64})?)$/i.test(w) || NUMBER.test(w)) return { kind: "message", words: w };
+  if (/^(?:message|tell|sessions|uninvite(?: +all| +[0-9a-f]{8,64})?)$/i.test(w) || NUMBER.test(w)) return { kind: "message", words: w };
   if (/^send +(?!.*\bfiles?\b[^:]*:)[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "message", words: w };
-  if (/^task +[^:\n]{1,80}?\s*:\s*\S/i.test(w)) return { kind: "task", words: w };
   if (/^reply(?: +[^:\n]{1,40}?)?\s*:\s*\S/i.test(w)) return { kind: "reply", words: w };
   if (LINE_BREAK.test(w) || w.split(/\s+/).length > MAX_COMMAND_WORDS) return null;
   if (LOAD_WORDS.test(w) || /^accept +<?pl-/i.test(w)) return { kind: "load", words: w };
@@ -427,6 +431,8 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   if (process.env.PEERLINK_REPAIR === "1") return block(REPAIR_LINE);
   if (!form || cannot) return block(cannot!);
   if (form.kind === "hint") return block(hintFor(form.words)!);
+  // A task word of an earlier version: the one answer. Nothing is turned on for it.
+  if (form.kind === "gone") return block(goneAnswer(form.words)!);
   // Codex: peerlink is in this session, asleep. This typed line wakes it, and the helper runs the command.
   if (codex && typeof input.session_id === "string" && typeof input.cwd === "string" && (await hooksTrusted()) && (await wakeCodex(input.session_id, input.cwd)))
     return throughHelper(raw);
@@ -434,7 +440,7 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   const at = typeof input.cwd === "string" ? input.cwd : null;
   const here = process.env.CLAUDE_PROJECT_DIR || at;
   const cwd = codex ? at && (await fs.realpath(at).catch(() => at)) : here && oneSpelling(here);
-  if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && form.kind !== "email" && !/^(?:message|tell|task|sessions)$/i.test(form.words) && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
+  if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && form.kind !== "email" && !/^(?:message|tell|sessions)$/i.test(form.words) && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
     return block("Already done a moment ago, so nothing was done again. The answer above still applies. To do it again, wait 30 seconds.");
   // The first peerlink command in this project: peerlink turns itself on here, in this agent. Then the
   // command acts as this project's session, so answers wait for it until peerlink loads.

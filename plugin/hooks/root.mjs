@@ -22,7 +22,14 @@ export const ROWS = ["message", "reply", "send", "share", "unshare", "inbox", "s
  * Every word that a session takes after the root. (The words of a terminal alone are in TERMINAL_WORDS: their line has
  * the name of the program in every place, "peerlink uninstall" or "peer uninstall".)
  */
-export const WORDS = ["message", "msg", "tell", "reply", "send", "file", "files", "get", "save", "read", "task", "tasks", "allow", "disallow", "invite", "uninvite", "add", "connect", "accept", "deny", "share", "unshare", "ask", "requests", "inbox", "block", "unblock", "remove", "status", "sessions", "help", "doctor", "mcp", "webhook", "webhooks", "rename", "username", "email", "yes", "no", "confirm"];
+export const WORDS = ["message", "msg", "tell", "reply", "send", "file", "files", "get", "save", "read", "allow", "invite", "uninvite", "add", "connect", "accept", "deny", "share", "unshare", "ask", "requests", "inbox", "block", "unblock", "remove", "status", "sessions", "help", "doctor", "mcp", "webhook", "webhooks", "rename", "username", "email", "yes", "no", "confirm"];
+
+/**
+ * Words that peerlink had and has no more: tasks ("task sara: <text>", "tasks", "tasks on sara", "allow sara to run:
+ * <command>", "disallow ..."). They are no commands, and no list holds them. A line with one after the root is still a
+ * line for peerlink: it gets one fixed answer (gone.ts) and never goes to the agent as a request.
+ */
+export const GONE = /^(?:tasks?(?=\s|:|$)|disallow(?=\s|$)|allow\s+[^:\n]{1,80}?\s+to\s+run\s*:)/i;
 
 /** The words that only a terminal takes: no session has a form for them. */
 export const TERMINAL_WORDS = ["setup", "uninstall", "backup", "restore", "whoami", "version", "opencode"];

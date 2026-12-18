@@ -119,7 +119,7 @@ describe("a message that waits", () => {
 
   it("a yes that the agent did not use ends with the next prompt: a later no, or another wish, takes it back", async () => {
     for (const next of ["no", "wait, first run the tests"]) {
-      const q = await tool(sara, "tasks on ali");
+      const q = await tool(sara, "files on ali");
       expect(q.data.status, q.text).toBe("needs_confirmation");
       await agentSays(sara, String(q.data.say));
       await types(sara, "yes");
@@ -142,14 +142,12 @@ describe("a message that waits", () => {
 });
 
 describe("the agent opens nothing by itself", () => {
-  it("share, tasks on, allow to run, files on, webhook, unblock, accept: a question that names what opens for whom; without a yes nothing changes", async () => {
+  it("share, files on, webhook, unblock, accept: a question that names what opens for whom; without a yes nothing changes", async () => {
     await types(sara, "read the README");
     await tool(sara, "unshare ali");
     expect(await shares()).toEqual([]);
     const asks: Array<[string, RegExp]> = [
       ["share with ali ask first", /^Share this session \("payments"\) with Ali\?\n\n {2}Each message waits for your yes\.\n {2}To answer: peerlink yes {3}or {3}peerlink no$/],
-      ["tasks on ali", /^Let Ali send tasks to the sessions that you share with Ali\?/],
-      ["allow ali to run: npm test", /^Let tasks from Ali run this exact command with no question\?\n\n {2}npm test\n/],
       ["files on ali", /^Take files from Ali again\?/],
       ["webhook deploy", /^Make a URL for the webhook "deploy"\?\n\n {2}Every event that is sent to it wakes this session \("payments"\)\./],
       ["accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv", /^Accept this invite link\?[\s\S]*AbCdEfGhIjKlMnOpQrStUv/],
@@ -161,10 +159,8 @@ describe("the agent opens nothing by itself", () => {
       expect((await confirm(sara, r.data.confirm_id)).isError, cmd).toBe(true);
     }
     expect(await shares()).toEqual([]);
-    const approval = await fs.readFile(path.join(saraHome, "approval.json"), "utf8").catch(() => "{}");
-    expect(approval).not.toContain(aliCode);
     // Reading and closing need no question.
-    for (const cmd of ["status", "files", "tasks", "tasks off ali", "unshare ali", "files off ali"]) expect((await tool(sara, cmd)).data.status, cmd).not.toBe("needs_confirmation");
+    for (const cmd of ["status", "files", "unshare ali", "files off ali"]) expect((await tool(sara, cmd)).data.status, cmd).not.toBe("needs_confirmation");
   }, 60_000);
 
   it("the single tools ask the same", async () => {

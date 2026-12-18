@@ -372,8 +372,6 @@ export const CODEX_PROFILE_HEADER = '# peerlink for Codex (written by "peerlink 
 export const SAFE_TOOLS = [
   "command", "my_code", "list_contacts", "find_contact", "list_sessions", "create_invite", "accept_invite", "send_message",
   "reply", "confirm_send", "get_status", "message_status", "list_hooks", "list_requests", "read_held", "doctor", "check_github",
-  // The task-watch subagent's only tool (it reads a sent task's state; a background subagent cannot ask).
-  "wait_task",
 ];
 export const allowRules = (prefix = "mcp__plugin_peerlink_peerlink__") => SAFE_TOOLS.map((t) => `${prefix}${t}`);
 
@@ -767,7 +765,7 @@ export async function checkLauncherSlot(file: string): Promise<void> {
  * The settings of one `peerlink opencode` run: peerlink's plugin (this app copy) and the /peer command.
  * OpenCode reads them from OPENCODE_CONFIG_CONTENT. The plugin then adds the peerlink helper to that run.
  * The plugin is the app folder: OpenCode finds its parts through that folder's package.json (a copy of this
- * package's), "exports"["./server"] for the server part and "exports"["./tui"] for the sidebar's task list.
+ * package's), "exports"["./server"] for the server part.
  * Not built yet: a command "peer" of the person's own (a file in OpenCode's commands folder, or in their config) is not
  * looked for. For this one run peerlink's "/peer" takes its place (OpenCode: "Later sources replace earlier commands with
  * the same name"); their own command is not changed and works again in a plain `opencode` session.

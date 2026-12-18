@@ -73,7 +73,7 @@ describe("the guard in a turn that another person's message started", () => {
     await fs.writeFile(path.join(proj, "app.ts"), "x");
     await fs.writeFile(path.join(proj, ".env"), "KEY=1");
   });
-  const g = (tool: string, input: Record<string, unknown>, allowed: string[] = [], task = false) => antigravityGuard(tool, input, "Eve", proj, allowed, task)?.decision ?? "runs";
+  const g = (tool: string, input: Record<string, unknown>, allowed: string[] = []) => antigravityGuard(tool, input, "Eve", proj, allowed)?.decision ?? "runs";
 
   it("reads the project and nothing else; commands, the web, agents, timers and unknown tools wait for the person", () => {
     expect(g("read_file", { Path: path.join(proj, "app.ts") })).toBe("runs");
@@ -113,13 +113,14 @@ describe("the guard in a turn that another person's message started", () => {
       expect(g(tool, input), `${tool} ${JSON.stringify(input)}`).toBe("deny");
   });
 
-  it("the answer goes by itself; a webhook's and a task's own commands run; a task sends only its result", () => {
+  it("the answer goes by itself; a webhook's own commands run; a new message is the helper's to decide", () => {
     expect(g("mcp_peerlink_peerlink_reply", { msg_id: "x", text: "y" })).toBe("runs");
     expect(g("call_mcp_tool", { ServerName: "peerlink_peerlink", ToolName: "reply", Arguments: { msg_id: "x", text: "y" } })).toBe("runs");
     expect(g("run_command", { CommandLine: "npm test" })).toBe("deny");
     expect(g("run_command", { CommandLine: "npm test" }, ["npm test"])).toBe("runs");
-    expect(g("run_command", { CommandLine: "npm publish" }, [], true)).toBe("deny");
-    expect(g("mcp_peerlink_peerlink_send_message", { text: "x" }, [], true)).toBe("deny");
+    expect(g("run_command", { CommandLine: "npm publish" })).toBe("deny");
+    // (The helper holds a new message for the person's yes: app.ts.)
+    expect(g("mcp_peerlink_peerlink_send_message", { text: "x" })).toBe("runs");
     expect(ownAgyTool("mcp_peerlink_peerlink_reply", {})).toBe(true);
     expect(ownAgyTool("call_mcp_tool", { ServerName: "peerlink", ToolName: "reply" })).toBe(false);
   });

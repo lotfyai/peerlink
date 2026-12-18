@@ -8,7 +8,6 @@ const GROUPS = (session: string | null): Group[] => [
       ["message sara: <text>", "write to a session of Sara, or to your own"],
       ["message <text>", "write again to the one you wrote to last"],
       ["reply sara: <text>", "answer the last message"],
-      ["task sara: <text>", "a task that Sara's session may run"],
       ["send sara the file a.png", "text, code, pictures, PDF, 10 MB each"],
     ],
   },
@@ -32,8 +31,6 @@ const GROUPS = (session: string | null): Group[] => [
     rows: [
       ["status", "this session, now (status all: everything)"],
       ["sessions", "all sessions, yours and shared ones"],
-      ["tasks", "tasks that you sent and got"],
-      ["tasks on sara", "Sara may send tasks (allow sara to run: <cmd>)"],
       ["files", "files that you sent and got (get, read a.png)"],
       ["save a.png as img/a.png", "put a received file into the project"],
     ],

@@ -19,8 +19,7 @@
 //   - prompts or commands for later, and other coding agents.
 // Blocked until the user asks for it in their own turn:
 //   - every shell command except plain reading of normal project files (pwd, ls, cat, rg,
-//     git status, ...), and except the exact commands that the owner allowed for a webhook
-//     or for a contact's tasks;
+//     git status, ...), and except the exact commands that the owner allowed for a webhook;
 //   - reading or changing files outside the project, and edits of files that act later (agent instructions, editor
 //     settings, CI files, .git);
 //   - web access, other MCP servers' tools, subagents, unknown tools, and peerlink's own tools
@@ -33,7 +32,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { drivePath, windowsDanger, WINDOWS_AUTOSTART, WINDOWS_SECRET_DIRS } from "./guard-windows.mjs";
 import { WINDOWS } from "./windows.mjs";
-import { findHelpers, guardedSubagent, home, isCodexHook, out, readInput, readTaint, request, taskMarkers, turnStateOf, writeTaint } from "./lib.mjs";
+import { findHelpers, guardedSubagent, home, isCodexHook, out, readInput, readTaint, request, subagentMarkers, turnStateOf, writeTaint } from "./lib.mjs";
 
 const HOME = os.homedir();
 /** File systems that ignore case by default. */
@@ -698,7 +697,7 @@ function plainFile(p, cwd) {
 
 const OWN = /^mcp__(?:plugin_peerlink_peerlink|peerlink)__(.+)$/;
 /** peerlink tools that read nothing local and change nothing. */
-const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held", "wait_task", "status_bar"]);
+const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held", "status_bar"]);
 /** peerlink tools that send text to a peer. */
 const OWN_SEND = new Set(["reply", "send_message"]);
 /** peerlink tools that only the user's own turn may use. */
@@ -707,10 +706,6 @@ const OWN_USER_ONLY = new Set(["confirm_send", "confirm_safety_number"]);
 const PLAIN = new Set(["TodoWrite", "TodoRead", "AskUserQuestion", "ToolSearch", "EnterPlanMode", "ExitPlanMode"]);
 /** Tools that make a prompt or a task for later: a later prompt could look typed by the user. */
 const SCHEDULES = new Set(["CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger"]);
-/** The Agent tool with one of peerlink's two agents and nothing but a task's id as its prompt. */
-function startsPeerlinkAgent(i) {
-  return (i.subagent_type === "peerlink:peer-task" || i.subagent_type === "peerlink:task-watch") && typeof i.prompt === "string" && /^#?[0-9A-Za-z]{6,26}$/.test(i.prompt.trim());
-}
 /** Programs that start a coding agent or run peerlink: their prompts and commands could look typed by the user. */
 // (On Windows a program is also started with its file ending, and after a backslash: claude.cmd, C:\tools\codex.exe.)
 // ("peer" is the second name of peerlink's program in a terminal. Other tools have a program with that name too: in a
@@ -747,11 +742,6 @@ export function hookCommands(name, homeDir = home()) {
     return [];
   }
 }
-
-/** Shell commands that publish (push, release, deploy): never from a peer's task. */
-const PUBLISH =
-  /(^|[;&|(`\s])(git\s+(?:(?:-[Cc]\s+\S+|--?[A-Za-z][\w-]*(?:=\S*)?)\s+)*push|(?:npm|pnpm|bun)\s+publish|yarn\s+(?:npm\s+)?publish|gh\s+(?:release|pr\s+create|pr\s+merge|repo\s+create)|wrangler\s+(?:deploy|publish|pages\s+deploy)|docker\s+push|cargo\s+publish|twine\s+upload|vercel\s+(?:deploy|--prod)|fly(?:ctl)?\s+deploy|firebase\s+deploy|netlify\s+deploy)\b/;
-export const publishes = (cmd) => typeof cmd === "string" && PUBLISH.test(cmd);
 
 /** The peerlink tool name ("reply"), or null for other tools. */
 export function ownTool(tool) {
@@ -822,25 +812,13 @@ export function decide(tool, input, from, cwd, turn = {}) {
   const shell = tool === "Bash" || tool === "PowerShell";
   // A command given as a list of words (["bash", "-lc", "cat .env"]) is checked as one text.
   if (shell && Array.isArray(i.command)) i = { ...i, command: i.command.map(String).join(" ") };
-  // The agent that runs a contact's task, or that follows a task of the user: the line "task from X (#id)" starts
-  // it, so this turn is guarded. It gets only the id; what it may do is checked again at each of its own steps.
-  if ((tool === "Agent" || tool === "Task") && !turn.task && startsPeerlinkAgent(i)) return null;
-  // A peer's task in its own subagent: it reads its task, sends its one result, and does the work;
-  // nothing else of peerlink's, no other agents, and no publishing.
-  if (turn.task) {
-    const t = ownTool(tool);
-    if (t && t !== "read_held" && t !== "reply") return reason(`peerlink guard: a task from ${from} can only read its task (read_held) and send its one result (reply).`);
-    if (tool === "Agent" || tool === "Task") return reason(`peerlink guard: a task from ${from} cannot start other agents.`);
-    if (shell && publishes(i.command))
-      return reason(`peerlink guard: a task from ${from} cannot publish (git push, npm publish, releases, deploys). Say so in the result; the user can do it.`);
-  }
   const own = ownTool(tool);
   if (own) {
     if (OWN_PLAIN.has(own)) return null;
     // The command tool with a form that only reads (status, help, doctor, waiting requests, the files list).
     if (own === "command") {
       const words = String(i.args ?? i.command ?? "").trim().replace(/^peerlink\s+/i, "").toLowerCase();
-      if (/^(status|help|doctor|requests|files|tasks)$/.test(words)) return null;
+      if (/^(status|help|doctor|requests|files)$/.test(words)) return null;
       // "reply sara: ...": the same as the reply tool (peerlink looks who gets it).
       if (/^reply(?:\s[^:\n]*)?:/.test(words)) return null;
       // "save photo.png as public/me.png": peerlink itself checks whose file it is and where it may go (app.ts saveFile).
@@ -1027,11 +1005,11 @@ async function main() {
   if (process.env.VITEST && process.env.PEERLINK_TEST_GUARD_SLOW_MS) await new Promise((r) => setTimeout(r, Number(process.env.PEERLINK_TEST_GUARD_SLOW_MS)));
   if (process.env.VITEST && process.env.PEERLINK_TEST_GUARD_THROW === "1") throw new Error("test failure");
   let input;
-  // A peer's task runs in its own subagent with its own guard state (the helper keeps it). Only while
-  // a task waits for its subagent or runs in one; other subagents and the main thread go on below.
-  if (taskMarkers()) {
+  // A subagent that a guarded turn started has its own guard state (the helper keeps it). Only while one
+  // runs; other subagents and the main thread go on below.
+  if (subagentMarkers()) {
     input = await readInput();
-    if (input && typeof input.agent_id === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(input.agent_id) && (await taskSubagentCall(input))) return;
+    if (input && typeof input.agent_id === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(input.agent_id) && (await guardedSubagentCall(input))) return;
   }
   // Codex: the guard file is named by the conversation, which only the input tells.
   if (isCodexHook()) {
@@ -1053,14 +1031,13 @@ async function main() {
     else if (!r || typeof r !== "object" || r.tainted !== true) {
       // Not a guarded turn, but the agent opens a received file: from now on this turn is guarded. This
       // call itself is the user's own request: it runs (their permission settings decide).
-      const result = !isCodexHook() && ownTool(input?.tool_name) === "wait_task" && input?.agent_type !== "peerlink:task-watch"; // the main thread reads another person's task result
-      if (!result && !opensInbox(input?.tool_input, typeof input?.cwd === "string" ? input.cwd : process.cwd())) return;
-      const from = result ? "a task result" : "a received file";
+      if (!opensInbox(input?.tool_input, typeof input?.cwd === "string" ? input.cwd : process.cwd())) return;
+      const from = "a received file";
       writeTaint({ tainted: true, from, exposed: true, hook: null, since: Date.now() });
       await Promise.all(helpers.map((h) => request(h, { event: "UntrustedRead", from }, 500)));
       return;
     } else {
-      taint = { tainted: true, from: typeof r.from === "string" && r.from ? r.from : "a peer", exposed: r.exposed === true, hook: typeof r.hook === "string" ? r.hook : null, ...(ACCESS.has(r.access) ? { access: r.access } : {}), ...(r.task === true ? { task: true, allow: Array.isArray(r.allow) ? r.allow : [] } : {}) };
+      taint = { tainted: true, from: typeof r.from === "string" && r.from ? r.from : "a peer", exposed: r.exposed === true, hook: typeof r.hook === "string" ? r.hook : null, ...(ACCESS.has(r.access) ? { access: r.access } : {}) };
       writeTaint({ ...taint, since: Date.now() });
     }
   }
@@ -1096,11 +1073,8 @@ async function main() {
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     // A webhook's allowed commands stop after any file edit in its turn: the edit could change what
     // the command runs (a test file, a package.json script).
-    // A task the main thread does itself: its sender's allowed commands (until a file edit), no publishing.
-    const task = taint.task === true;
-    const allowed =
-      taint.wrote === true ? [] : typeof taint.hook === "string" ? hookCommands(taint.hook) : task && Array.isArray(taint.allow) ? taint.allow.filter((c) => typeof c === "string" && c.trim()).map((c) => c.trim()) : [];
-    const turn = { exposed: taint.exposed === true, allowed, task, ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
+    const allowed = taint.wrote === true ? [] : typeof taint.hook === "string" ? hookCommands(taint.hook) : [];
+    const turn = { exposed: taint.exposed === true, allowed, ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
     if (d?.permissionDecision !== "deny" && exposes(tool === "apply_patch" ? "Write" : tool) && taint.exposed !== true) {
@@ -1108,7 +1082,7 @@ async function main() {
       writeTaint(taint);
       await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "Exposed" }, 500)));
     }
-    if (d?.permissionDecision !== "deny" && (WRITES.has(tool) || tool === "apply_patch") && (typeof taint.hook === "string" || task) && taint.wrote !== true) writeTaint({ ...taint, wrote: true });
+    if (d?.permissionDecision !== "deny" && (WRITES.has(tool) || tool === "apply_patch") && typeof taint.hook === "string" && taint.wrote !== true) writeTaint({ ...taint, wrote: true });
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
   } catch {
     out({
@@ -1122,39 +1096,30 @@ async function main() {
 }
 
 /**
- * One tool call of a subagent while peer tasks exist. The helper answers whether this subagent runs a
- * task (binding it on its first call: read_held with the task's id, only for the peer-task agent),
- * with that task's sender, allowed commands and limits. true: answered here; false: not a task
- * subagent, the normal guard decides. A peer-task agent never runs without a task (fail closed).
+ * One tool call of a subagent while a subagent that a guarded turn started runs. The helper answers whether this
+ * subagent is one of them. true: answered here; false: the normal guard decides.
  */
-async function taskSubagentCall(input) {
-  const peerTask = input.agent_type === "peerlink:peer-task";
+async function guardedSubagentCall(input) {
   const deny = (r) => {
     out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: r } });
     return true;
   };
+  // peerlink's own two agents for tasks are gone with the tasks. One that still runs (it started before an update)
+  // does nothing more: it never runs with no guard.
+  if (input.agent_type === "peerlink:peer-task" || input.agent_type === "peerlink:task-watch") return deny("peerlink guard: peerlink has no tasks any more, so this agent cannot go on. Stop now, and say that in one short sentence.");
   const tool = typeof input.tool_name === "string" ? input.tool_name : "";
   const helper = findHelpers(input.session_id)[0];
-  const r = helper ? await request(helper, { event: "TaskTurn", agent_id: input.agent_id, agent_type: input.agent_type ?? null, tool, tool_input: input.tool_input ?? {} }, 1500, "timeout") : null;
+  const r = helper ? await request(helper, { event: "SubagentTurn", agent_id: input.agent_id, agent_type: input.agent_type ?? null }, 1500, "timeout") : null;
   if ((r === "timeout" || !r || typeof r !== "object") && guardedSubagent(input.agent_id)) return deny("peerlink guard: a turn that handles another person's message started this agent, and peerlink did not answer, so the tool call is blocked.");
-  if (r === "timeout" || !r || typeof r !== "object") return peerTask ? deny("peerlink guard: this task's helper did not answer, so the tool call is blocked.") : false;
-  // Another subagent of a guarded turn: it stays guarded until it ends, also after the user's next prompt.
+  if (r === "timeout" || !r || typeof r !== "object") return false;
+  // A subagent of a guarded turn: it stays guarded until it ends, also after the user's next prompt.
   if (r.guarded === true) {
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
     const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [] });
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
     return true;
   }
-  if (r.task !== true) return peerTask ? deny(typeof r.reason === "string" ? r.reason : "peerlink guard: this peer-task agent has no task. Start it only with the id from a \"peerlink: task from\" line.") : false;
-  if (typeof r.deny === "string") return deny(r.deny);
-  const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
-  const from = typeof r.from === "string" && r.from ? r.from : "a peer";
-  const turn = { exposed: r.exposed === true, allowed: Array.isArray(r.allow) ? r.allow.filter((c) => typeof c === "string") : [], task: true };
-  const d = decide(tool, input.tool_input, from, cwd, turn);
-  if (d?.permissionDecision !== "deny" && (exposes(tool) || WRITES.has(tool)))
-    await request(helper, { event: "TaskUsed", agent_id: input.agent_id, exposed: exposes(tool), wrote: WRITES.has(tool) }, 500);
-  if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
-  return true;
+  return false;
 }
 
 /** True when this file is the script node was started with (any OS, spaces in the path, symlinks). */

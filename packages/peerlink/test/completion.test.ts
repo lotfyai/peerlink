@@ -68,7 +68,7 @@ describe("the candidates for the current shell word", () => {
   });
 
   it("nothing after the colon: that is the person's own text", () => {
-    for (const l of ["peerlink message sara:", "peerlink message sara: ", "peerlink message sara: sa", "peerlink task sara/payments: peerlink message s"]) expect(words(l), l).toEqual([]);
+    for (const l of ["peerlink message sara:", "peerlink message sara: ", "peerlink message sara: sa", "peerlink reply sara: peerlink message s"]) expect(words(l), l).toEqual([]);
   });
 
   it("blocked people only in unblock and remove; share, unshare and allow offer who fits", () => {

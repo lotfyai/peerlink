@@ -1,9 +1,8 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  // The OpenCode plugin is loaded by OpenCode itself; it finds cli.js next to it. opencode-tui is its part
-  // of OpenCode's screen (package.json "exports"["./tui"]).
-  entry: { cli: "src/cli.ts", "codex-sleep": "src/codex-sleep.ts", "opencode-plugin": "src/opencode-plugin.ts", "opencode-tui": "src/opencode-tui.ts", "antigravity-hook": "src/antigravity-hook.ts", "antigravity-sleep": "src/antigravity-sleep.ts" },
+  // The OpenCode plugin is loaded by OpenCode itself; it finds cli.js next to it.
+  entry: { cli: "src/cli.ts", "codex-sleep": "src/codex-sleep.ts", "opencode-plugin": "src/opencode-plugin.ts", "antigravity-hook": "src/antigravity-hook.ts", "antigravity-sleep": "src/antigravity-sleep.ts" },
   format: ["esm"],
   platform: "node",
   target: "node20",
@@ -12,10 +11,9 @@ export default defineConfig({
   // users run exactly the code we tested (a published version range could pull a newer release).
   // scripts/third-party-licenses.mjs writes their licenses into dist.
   // (noExternal wins over external in tsup, so the external ones are left out here too.)
-  noExternal: [/^(?!@napi-rs\/keyring$|bufferutil$|utf-8-validate$|@opentui\/|solid-js(\/|$))/],
+  noExternal: [/^(?!@napi-rs\/keyring$|bufferutil$|utf-8-validate$)/],
   // Native and optional: loaded at run time when present. ws works without its two native helpers.
-  // @opentui/solid and solid-js: OpenCode's TUI maps these bare imports to its own copies (opencode-tui).
-  external: ["@napi-rs/keyring", "bufferutil", "utf-8-validate", /^@opentui\//, /^solid-js(\/|$)/],
+  external: ["@napi-rs/keyring", "bufferutil", "utf-8-validate"],
   // The tests build with PEERLINK_TEST_BUILD=1 (test/fixtures/global-setup.ts). Every other build, so every published
   // one, has "false" here: then no environment variable can give a strong row to a contact (app.ts openRow).
   define: { __PEERLINK_TEST_BUILD__: process.env.PEERLINK_TEST_BUILD === "1" ? "true" : "false" },

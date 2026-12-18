@@ -58,8 +58,8 @@ const YES: BarThing = { who: "sara", word: "waits for your yes", short: "your ye
 
 describe("the bar: every state of the table", () => {
   it("each state: the exact text and its length, in the terminal bar, with colour, and under an answer in Codex and Antigravity", async () => {
-    // The table has every row of the design (28 states), and no row is there two times.
-    expect(BAR_STATES.length).toBe(28);
+    // The table has every row of the design (26 states: the two of a task went with the tasks), and no row is there two times.
+    expect(BAR_STATES.length).toBe(26);
     expect(new Set(BAR_STATES.map((s) => s.name)).size).toBe(BAR_STATES.length);
     const dark = STATUS_COLORS.dark;
     const rgb = (hex: string) => `\x1b[38;2;${Number.parseInt(hex.slice(1, 3), 16)};${Number.parseInt(hex.slice(3, 5), 16)};${Number.parseInt(hex.slice(5, 7), 16)}m`;
@@ -260,12 +260,19 @@ describe("the bar: the rules", () => {
     expect(model({ outgoing: [read] }, { state: "online" }, door)).toBe("peer>● sara · new: claude chat<link");
     // A request of a blocked person, or a quiet one, is nothing to answer.
     expect(model({ outgoing: [read], requests_in: [{ from: CODES.ali, name: "ali", state: "pending", quiet: true }] })).toBe("peer>● sara · read<link");
-    // What went wrong (a task that failed 30 minutes ago) comes before the newest good thing.
-    expect(model({ outgoing: [out("t1", "ali", "failed", 30, { task: true }), read] })).toBe("peer>● sara · ali task failed<link");
-    // The newest of the good things: a message that came after the read one.
     const inbox = (minutes: number) => ({ sessions: { [SESSION]: { inbox: { i1: { from: CODES.sara, received_at: now - minutes * 60_000 } } } } });
+    // What went wrong (a message that was not delivered 30 minutes ago) comes before the newest good thing.
+    expect(model({ outgoing: [out("m1", "ali", "failed", 30)], ...inbox(1) })).toBe("peer>● sara · ali not delivered<link");
+    // A record of an earlier version with the mark of a task is a message like every other one: no word of a task is left.
+    expect(model({ outgoing: [out("t1", "sara", "started", 2, { task: true })] })).toBe("peer>● sara · read<link");
+    expect(model({ outgoing: [read, out("t2", "sara", "done", 1, { task: true, result: { at: now - 60_000 } })] })).toBe("peer>● sara · read<link");
+    // The newest of the good things: a message that came after the read one.
     expect(model({ outgoing: [read], ...inbox(1) })).toBe("peer>● sara · wrote<link");
     expect(model({ outgoing: [out("m2", "sara", "done", 1)], ...inbox(5) })).toBe("peer>● sara · read<link");
+    // One thing only, the newest: a notice that is newer than the last message wins (its short form); an older one gives way.
+    const notice = (minutes: number) => ({ state: "online", notice: { text: "ali accepted your invite", at: now - minutes * 60_000, who: "ali", short: "accepted" } });
+    expect(model({ outgoing: [out("m2", "sara", "done", 5)] }, notice(2))).toBe("peer>● sara · ali accepted<link");
+    expect(model({ outgoing: [out("m2", "sara", "done", 1)] }, notice(2))).toBe("peer>● sara · read<link");
     // Only this session's own messages: another session of the same person has its own bar.
     expect(model({ outgoing: [{ ...read, from: "e-other" }] })).toBe("peer>● sara<link");
     // An update is said only when nothing else is to say.

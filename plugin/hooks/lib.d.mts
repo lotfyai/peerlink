@@ -62,3 +62,5 @@ export function clearTaint(): void;
 export const FAST: RegExp;
 export const AFTER_PEERLINK: RegExp;
 export function fastCommand(line: string): { args: string; prefixed: boolean } | null;
+/** A line with a word that peerlink has no more (the task words), after the root: its words. Else null. */
+export function goneLine(line: unknown): string | null;

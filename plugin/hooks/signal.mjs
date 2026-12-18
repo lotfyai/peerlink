@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, goneLine, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -112,7 +112,7 @@ async function main() {
       const forms =
         'peerlink is on. Short requests like "invite" (no name), "accept <link>", "message <name>: <text>", "reply <name>: <text>", "send <name> the file <file>", "stop files from <name>", "share with <name>", "peerlink status" are peerlink requests about people, not about project files (a line that a peerlink hook stopped was done already: never do it again): call the peerlink command tool directly with that form, in one step (no skill and no tool search first). If the person or message is unclear, ask and send nothing.';
       const ctx = isCodexHook()
-        ? `${forms} A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (the line shows the message; call read_held with the id after # only when the text ends with "…", or for files or a task).`
+        ? `${forms} A prompt made only of lines that start with "peerlink: " comes from peerlink: follow the peerlink instructions (the line shows the message; call read_held with the id after # only when the text ends with "…", or for files).`
         : forms;
       const first = input.source === "startup" || input.source === undefined;
       // What is new: "This new session is shared with nobody", or a name that another session has now.
@@ -135,22 +135,24 @@ async function main() {
       // Only a line with the root is a command ("/peer share sara", "$peerlink share sara", "peerlink share sara", and the
       // pasted line of an invite). A plain line, also "yes" and "share with sara", goes on to the agent as the person's words.
       const isCommand = rooted(said);
-      const typedPeerlink = AFTER_PEERLINK.test(said);
+      // A word that peerlink has no more ("peerlink task sara: ..."): the helper answers it with one fixed text.
+      const gone = goneLine(said);
+      const typedPeerlink = Boolean(gone) || AFTER_PEERLINK.test(said);
       // ("msg" is the short word of "message"; only after the root.)
-      const fastArgs = typedPeerlink ? said.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite").replace(/^msg(?=\s|$)/i, "message") : said;
-      // A pasted message or task (Claude Code wraps a paste; after "peerlink message" line breaks are the
+      const fastArgs = gone ?? (typedPeerlink ? said.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite").replace(/^msg(?=\s|$)/i, "message") : said);
+      // A pasted message (Claude Code wraps a paste; after "peerlink message" line breaks are the
       // text's) never goes on to the model: the model would have to copy all of it.
       // A short prompt can be the yes to a question that a "!" command of the person printed.
       const printed = !isCodexHook() && said.length <= 80 && userTyped(input.prompt) ? shellScreen(input.transcript_path, input.prompt) : "";
       const screen = printed ? { screen: printed } : {};
-      const pastedMessage = isCommand && /^(?:(?:message|reply|task)\b|\d{1,2}\s*:)/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
+      const pastedMessage = isCommand && /^(?:(?:message|reply)\b|\d{1,2}\s*:)/i.test(fastArgs) && (/<pasted_content id="/.test(fastArgs) || (typedPeerlink && fastArgs.includes("\n")));
       // Codex: never without a screen (codex exec).
       const codexOk = !isCodexHook() || !codexWithoutScreen(helper);
       if (codexOk && helper && form.say && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
         block(form.say, true);
         return;
       }
-      if (codexOk && helper && isCommand && fastArgs && (FAST.test(fastArgs) || (typedPeerlink && PREFIXED_COMMAND.test(fastArgs))) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
+      if (codexOk && helper && isCommand && fastArgs && (gone || FAST.test(fastArgs) || (typedPeerlink && PREFIXED_COMMAND.test(fastArgs))) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;
         try {
@@ -164,19 +166,6 @@ async function main() {
           return;
         }
         if (r && typeof r === "object" && r.handled === true && typeof r.say === "string") {
-          // Claude Code: a task was sent; the prompt goes on to the model for ONE step, to start the
-          // task-watch subagent (the task's row with its status panel, like a local subagent).
-          if (!isCodexHook() && typeof r.watch === "string" && /^[0-9A-Za-z]{6,40}$/.test(r.watch)) {
-            const ref = r.watch.slice(-8);
-            show({
-              systemMessage: r.say,
-              hookSpecificOutput: {
-                hookEventName: "UserPromptSubmit",
-                additionalContext: `peerlink already sent this task (#${ref}); never send it again. Call the Agent tool once: subagent_type "peerlink:task-watch", description "peerlink: task #${ref}", prompt "#${ref}", in the background. Then say in one short line that the task was sent and is followed.`,
-              },
-            });
-            return;
-          }
           // Done: the input box must be empty. A long text (it would stay in the model's history), and a text that
           // was not sent, take the other way: Claude Code puts the prompt back in the input box.
           // Other people's messages (a window without the monitor) never go in a stopped prompt's text: the model can
@@ -210,7 +199,7 @@ async function main() {
       const before = readTaint();
       // The helper keeps the turn state (it also knows about pushes the prompt does not show).
       const sources = sourcesOfTags(fromPeer);
-      // Background agents that finished (their result is in this prompt): the helper knows which ran a peer's task.
+      // Background agents that finished (their result is in this prompt): the helper knows which a guarded turn started.
       const agentIds = finishedAgentIds(input.prompt);
       const facts = { ...base, prompt_hash: promptHash(input.prompt), msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, ...(typed ? { said: input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true, ...screen } : {}), tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
       const [r, more] = await Promise.all([request(helper, facts, 1500), tell(facts, 1500)]);
@@ -263,12 +252,11 @@ async function main() {
       return;
     }
     case "SubagentStart":
-      // A task-watch subagent starts: the helper marks its result (another person's text) as guarded. Any
-      // subagent that a guarded turn starts stays guarded until it ends.
+      // A subagent that a guarded turn starts stays guarded until it ends: the helper marks it.
       if (typeof input.agent_id === "string") await request(helper, { ...base, agent_id: input.agent_id, agent_type: typeof input.agent_type === "string" ? input.agent_type : null }, 1500);
       return;
     case "SubagentStop":
-      // A subagent ended: if it ran a peer's task, the helper closes that task (receipt, next task).
+      // A subagent ended: the helper takes its mark away.
       if (typeof input.agent_id === "string") await request(helper, { ...base, agent_id: input.agent_id, agent_type: typeof input.agent_type === "string" ? input.agent_type : null }, 1500);
       return;
     case "Notification":

@@ -130,7 +130,7 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
     if (r === "timeout") return end("peerlink is still working on this. In a moment, type: peerlink status");
     const a = rec(r);
     if (a.handled === true && typeof a.say === "string") return end(a.say, PRIVATE_LINE.test(run.args));
-    if (a.handled !== false && /^(?:message|reply|task|send|file)\b/i.test(run.args)) return end("peerlink did not answer, so it is not sure that anything was sent.\nTo check: peerlink status");
+    if (a.handled !== false && /^(?:message|reply|send|file)\b/i.test(run.args)) return end("peerlink did not answer, so it is not sure that anything was sent.\nTo check: peerlink status");
   }
   const facts = { event: "UserPromptSubmit", ...base, user_typed: true, tainted: false, said: text.trim().length <= 200 ? text.trim() : "", tells_last: true, last: lastAnswer(steps?.filter((s) => s.type !== "USER_INPUT") ?? null) };
   const [r] = await Promise.all([request(helper, facts, 1500), ...others.map((h) => request(h, facts, 1500))]);
@@ -204,17 +204,17 @@ function asKnown(tool: string, i: Rec): [string, Rec] {
 const deny = (reason: string): Rec => ({ decision: "deny", reason });
 
 /** The guard's answer for one tool call in a turn that handles a message from `from`; null: it may run. */
-export function antigravityGuard(tool: string, input: Rec, from: string, cwd: string, allowed: string[] = [], task = false, access: string | null = null): Rec | null {
+export function antigravityGuard(tool: string, input: Rec, from: string, cwd: string, allowed: string[] = [], access: string | null = null): Rec | null {
   if (!tool) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this tool call, so it is blocked.`);
   const [name, i] = asKnown(tool, input ?? {});
   // A message that waits for the owner's yes: every tool is refused, also the answer.
   if (access === "wait") return deny(decide(name, i, from, cwd, { access })!.permissionDecisionReason);
   // A file or a command that the guard cannot read is never harmless.
   if (("file_path" in i && typeof i.file_path !== "string") || (name === "Bash" && typeof i.command !== "string")) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this tool call, so it is blocked.`);
-  // reply and send_message: the helper decides itself (an answer goes only to the one who wrote). A task sends only its result.
+  // reply and send_message: the helper decides itself (an answer goes only to the one who wrote).
   const own = ownTool(name);
-  if (own === "reply" || (own === "send_message" && !task)) return null;
-  const d = decide(name, i, from, cwd, { allowed, task, ...(access ? { access } : {}) });
+  if (own === "reply" || own === "send_message") return null;
+  const d = decide(name, i, from, cwd, { allowed, ...(access ? { access } : {}) });
   return d ? deny(d.permissionDecisionReason) : null;
 }
 
@@ -243,11 +243,10 @@ async function toolRuns(input: Rec): Promise<void> {
       return say(ownAgyTool(tool, args) ? { decision: "auto_approve" } : {});
     }
     const hook = typeof t.hook === "string" && (file === null || file.hook === t.hook) ? t.hook : null;
-    const task = state.task === true;
-    const allow = hook ? hookCommands(hook) : task && Array.isArray(state.allow) ? (state.allow as unknown[]).filter((c): c is string => typeof c === "string") : [];
+    const allow = hook ? hookCommands(hook) : [];
     // The state of the turn is the helper's word (access.ts); the file alone never gives a strong row.
     const access = state.tainted === true && ["wait", "allowed", "yes"].includes(str(state.access)) ? str(state.access) : str((file as Rec | null)?.access) === "wait" ? "wait" : null;
-    const d = antigravityGuard(tool, args, str(t.from) || "a peer", cwd, allow, task, access);
+    const d = antigravityGuard(tool, args, str(t.from) || "a peer", cwd, allow, access);
     if (!d && helper && exposes(asKnown(tool, args)[0])) await request(helper, { event: "Exposed" }, 500);
     say(d ?? (ownAgyTool(tool, args) ? { decision: "auto_approve" } : {}));
   } catch {

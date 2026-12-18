@@ -24,8 +24,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
-import { inProject, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, publishes, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent } from "../../../plugin/hooks/guard.mjs";
-import { readApproval, type Source } from "../../../plugin/hooks/approval.mjs";
+import { inProject, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent } from "../../../plugin/hooks/guard.mjs";
+import type { Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
 
@@ -61,7 +61,7 @@ interface McpEditor {
 /** OpenCode tools with no effect outside the conversation. */
 const PLAIN = new Set(["question", "todowrite", "todoread", "todo"]);
 /** peerlink tools (OpenCode names them peerlink_<tool>) that read nothing local and change nothing. */
-const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held", "wait_task", "status_bar"]);
+const OWN_PLAIN = new Set(["my_code", "find_contact", "list_contacts", "list_sessions", "get_status", "message_status", "list_requests", "doctor", "read_held", "status_bar"]);
 /** peerlink tools that send text: the helper holds the text for the user's check when the turn read files or ran commands. */
 const OWN_SEND = new Set(["reply", "send_message"]);
 /** peerlink tools that only the user's own turn may use. */
@@ -77,17 +77,10 @@ export function exposesAction(action: string): boolean {
   return true;
 }
 
-/** The exact commands a contact's tasks may run (approval.json; tasks must be on). */
-function taskCommandsOf(approval: unknown, code: string): string[] {
-  const c = (approval as { tasks?: { contacts?: Record<string, { on?: unknown; allow?: unknown }> } })?.tasks?.contacts?.[code];
-  if (!c || c.on !== true || !Array.isArray(c.allow)) return [];
-  return c.allow.filter((x): x is string => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim());
-}
-
 /**
  * Guard rule for one OpenCode permission check in a turn that handles a message from `from`.
  * Deny only (approvals happen inside peerlink, in the user's next prompt). `allowed`: in a turn with
- * only one webhook's events or one contact's task, the exact commands its owner allowed.
+ * only one webhook's events, the exact commands its owner allowed.
  */
 export function guardDecision(
   action: string,
@@ -95,19 +88,10 @@ export function guardDecision(
   from: string,
   cwd: string,
   allowed: readonly string[] = [],
-  task = false,
   access: TurnAccess = null,
 ): { effect: "deny"; message: string } | null {
   // A message that waits for the owner's yes: the model has only a fixed line, and every tool is refused.
   if (access === "wait") return { effect: "deny", message: `peerlink guard: a message from ${from} waits for the user's yes, so every tool is refused in this turn. Say that in one short sentence, and stop.` };
-  // A task the session does for another person: its one result only, no other agents, no publishing.
-  if (task) {
-    if (action === "shell" && resources.some((r) => publishes(r)))
-      return { effect: "deny", message: `peerlink guard: a task from ${from} cannot publish (git push, npm publish, releases, deploys). Say so in the result; the user can do it.` };
-    if (action === "task" || action === "subagent") return { effect: "deny", message: `peerlink guard: a task from ${from} cannot start other agents.` };
-    if (action.startsWith("peerlink_") && !["read_held", "reply"].includes(action.slice("peerlink_".length)))
-      return { effect: "deny", message: `peerlink guard: a task from ${from} can only read its task (read_held) and send its one result (reply).` };
-  }
   const always = {
     effect: "deny" as const,
     message: `peerlink guard: this turn handles a message from ${from}, so changes to coding-agent settings, hooks, commands and agents (.claude/, .codex/, .opencode/, .gemini/, .agents/, opencode.json), .mcp.json, git hooks and shell startup files are blocked. If the user really wants this, they must ask for it in their own turn.`,
@@ -297,10 +281,8 @@ export async function setup(ctx: OcContext): Promise<() => void> {
   const exposed = new Set<string>();
   /** Session -> the one webhook its guarded turn handles (null: a peer message or several hooks). */
   const hookOf = new Map<string, string | null>();
-  /** Session -> who the messages of its guarded turn came from (for a task's allowed commands). */
+  /** Session -> who the messages of its guarded turn came from. */
   const sourcesOf = new Map<string, Source[]>();
-  /** Sessions doing a task: the sender's code (its allowed commands apply while it is the turn's only sender). */
-  const taskOf = new Map<string, string>();
   /** OpenCode inbox item -> peer msg_id (for the "started" receipt). */
   const injected = new Map<string, { msg_id: string | null; session: string }>();
 
@@ -344,7 +326,6 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     if (!taint.has(sid)) {
       exposed.delete(sid);
       wrote.delete(sid);
-      taskOf.delete(sid);
       hookOf.set(sid, hook);
       sourcesOf.set(sid, [src]);
     } else {
@@ -377,7 +358,6 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       if (kind === "peer" || kind === "hook") {
         // Again if a prompt ended the guard in the meantime.
         if (!taint.has(sid)) guardTurn(sid, from, hook, src);
-        if (m.meta.task === "true" && m.meta.from_code) taskOf.set(sid, m.meta.from_code);
         send({ event: "Turn", tainted: true, from, hook, sources: sourcesOf.get(sid) ?? [src] });
       }
       if (kind === "peer") injected.set(r.id, { msg_id: m.meta.msg_id ?? null, session: sid });
@@ -533,7 +513,6 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       exposed.delete(e.sessionID);
       hookOf.delete(e.sessionID);
       sourcesOf.delete(e.sessionID);
-      taskOf.delete(e.sessionID);
     }
     const still = taint.get(e.sessionID);
     send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, said: (e.prompt?.text ?? "").trim().length <= 200 ? (e.prompt?.text ?? "").trim() : "", tainted: Boolean(still), ...(still ? { from: still } : {}) });
@@ -560,12 +539,8 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     if (!taint.has(e.sessionID) && taint.size) inherited.set(e.sessionID, from);
     const owner = taint.has(e.sessionID) ? e.sessionID : [...taint.keys()][0];
     const hook = owner ? hookOf.get(owner) : null;
-    // A task: its sender's allowed commands, while that sender is the turn's only source and until a file edit.
-    const tcode = owner ? taskOf.get(owner) : undefined;
-    const onlyTask = Boolean(tcode) && (sourcesOf.get(owner!) ?? []).every((s) => s.kind === "peer" && (s as { code?: string }).code === tcode);
-    const taskCmds = tcode && onlyTask && !(owner && wrote.has(owner)) ? taskCommandsOf(readApproval(home), tcode) : [];
-    const allowed = hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : taskCmds;
-    const d = guardDecision(e.action, e.resources, from, dir, allowed, Boolean(tcode), owner ? (accessOf.get(owner)?.access ?? null) : null);
+    const allowed = hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : [];
+    const d = guardDecision(e.action, e.resources, from, dir, allowed, owner ? (accessOf.get(owner)?.access ?? null) : null);
     // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn.
     if (d?.effect !== "deny" && e.action === "edit" && owner) wrote.add(owner);
     if (d?.effect !== "deny" && exposesAction(e.action) && !exposed.has(e.sessionID)) {

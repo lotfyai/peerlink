@@ -19,8 +19,6 @@ const COMMANDS = [
   ["send ", "send a file"],
   ["get ", "save a file that you got"],
   ["files", "files that you sent and got"],
-  ["task ", "give a contact's agent a task"],
-  ["tasks", "tasks that you sent and got"],
   ["rename ", "name this session"],
   ["username ", "show your username, or choose it (one time)"],
   ["email ", "check a mail address for your username"],
@@ -161,12 +159,11 @@ export function complete(before, names, { terminal = false } = {}) {
     case "message":
     case "msg":
     case "tell":
-    case "reply":
-    case "task": {
+    case "reply": {
       // After the colon comes the person's own text.
       if (rest.includes(":") || rest.includes("\n")) return null;
       // In a list each session of mine has one row; in a shell "codex" is one more word for it.
-      const own = word === "task" ? [] : names.own.filter((x) => terminal || !(x in names.agents) || names.agents[x]).map((x) => ({ text: `${x}: `, about: names.agents[x] && !terminal ? `your ${names.agents[x]} session` : "your session" }));
+      const own = names.own.filter((x) => terminal || !(x in names.agents) || names.agents[x]).map((x) => ({ text: `${x}: `, about: names.agents[x] && !terminal ? `your ${names.agents[x]} session` : "your session" }));
       // The Tab key of a shell adds to the line step by step: the person, then one of their sessions.
       if (terminal) {
         const slash = rest.indexOf("/");
@@ -205,7 +202,6 @@ export function complete(before, names, { terminal = false } = {}) {
       return rows(rest, plain(word === "block" ? people : names.contacts));
     case "unblock":
       return rows(rest, plain(names.contacts.filter((c) => c.blocked)));
-    case "tasks":
     case "files": {
       const on = /^(on|off) +/i.exec(rest);
       return on ? rows(rest.slice(on[0].length), plain(people)) : rows(rest, [{ text: "on ", about: "allow them" }, { text: "off ", about: "stop them" }]);
@@ -228,19 +224,24 @@ export function complete(before, names, { terminal = false } = {}) {
  */
 export const secret = (words) => /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu.test(String(words ?? "").trim());
 
+/** Words that peerlink had and has no more: the task words. (The same rule as GONE in root.mjs; this module has no imports.) */
+export const GONE = /^(?:tasks?(?=\s|:|$)|disallow(?=\s|$)|allow\s+[^:\n]{1,80}?\s+to\s+run\s*:)/i;
+
 /**
- * Is this line (after the word peerlink) one that peerlink answers by itself? Not "read" and "task": the agent has a
- * part in them. Not a sentence about peerlink ("peerlink share is broken, find out why").
+ * Is this line (after the word peerlink) one that peerlink answers by itself? Not "read": the agent has a part in it.
+ * Not a sentence about peerlink ("peerlink share is broken, find out why").
  */
 export function answers(words) {
   const w = String(words ?? "").trim();
   if (!w) return true;
+  // A word that peerlink has no more: peerlink says so itself, with every text behind it.
+  if (GONE.test(w)) return true;
   // ("2: hello": a row of the list that peerlink showed.)
   if (/^(?:(?:message|msg|reply|tell)\b[^:\n]*|\d{1,2}\s*):\s*\S/i.test(w) || /^\d{1,2}$/.test(w)) return true;
   // ("message <text>" with no name goes to the one this conversation wrote to last; "reply <text>" answers the newest message.)
   if (/^(?:message|msg|tell|reply)\s+\S/i.test(w)) return true;
   if (w.includes("\n") || w.split(/\s+/).length > 8 || /^remove\s+(?:the|this|it|from)\b/i.test(w)) return false;
-  return /^(?:message|msg|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|inbox|send|get|save|files|tasks|rename|username|email|webhooks?|mcp|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
+  return /^(?:message|msg|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|inbox|send|get|save|files|rename|username|email|webhooks?|mcp|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
 }
 
 /** The longest text that all rows start with (what Tab can write when several rows fit). */

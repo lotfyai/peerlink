@@ -1,20 +1,18 @@
-// Sending, questions, receipts, files and tasks with a relay connection that this test plays: timeouts,
-// refusals, lists, old questions, dropped messages, gone files, and tasks after a restart or turned off.
+// Sending, questions, receipts and files with a relay connection that this test plays: timeouts, refusals, lists,
+// old questions, dropped messages, gone files, and what an older peerlink still sends or left behind as a task.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MAX_TEXT_BYTES, ulid, type Envelope } from "@peerlink/protocol";
-import { sodiumReady } from "@peerlink/protocol/sodium";
-import { PeerApp, bigText, sendProblem, type AppOptions, cleanTurn } from "../src/app.ts";
+import { MAX_TEXT_BYTES, fromB64, fromUtf8, toB64, ulid, utf8, type Envelope } from "@peerlink/protocol";
+import { boxBeforeNm, boxDecryptAfterNm, boxEncryptAfterNm, sodiumReady } from "@peerlink/protocol/sodium";
+import { PeerApp, TASKS_GONE_LINE, bigText, sendProblem, type AppOptions, cleanTurn } from "../src/app.ts";
 import { runCommand, stateOf } from "../src/command.ts";
 import { endpointForDir } from "../src/endpoints.ts";
 import { loadOrCreateIdentity, type Identity } from "../src/identity.ts";
 import { RelayCallError } from "../src/relay-client.ts";
 import { SessionApp } from "../src/session-app.ts";
 import { addToTimeline, loadState, updateContacts, updateState, type Contact, type FileIn, type OutgoingRecord } from "../src/store.ts";
-import { taskView, waitTask } from "../src/task-wait.ts";
-import { emptyApproval, writeApproval } from "../../../plugin/hooks/approval.mjs";
 
 const RELAY = "https://relay.test";
 const END = (c: string) => `e${c.repeat(19)}`;
@@ -497,96 +495,115 @@ describe("command words", () => {
   });
 });
 
-describe("tasks: turned off, a restart, a watcher that ends", () => {
-  const tasks = (on: boolean) => {
-    const a = emptyApproval();
-    if (on) a.tasks.contacts[ids.Sara!.code] = { on: true, allow: [] };
-    writeApproval(a);
+describe("what an older peerlink still sends as a task, or left behind (tasks are gone, CMD-072)", () => {
+  /** An envelope from Sara's older peerlink: its plain part has the old fields (task, result_for). */
+  const fromOldSara = (text: string, old: Record<string, unknown>, more: Record<string, unknown> = {}): Env => {
+    const id = ulid();
+    const ts = Date.now();
+    const plain = { t: "msg", id, from: ids.Sara!.code, to: me.code, to_session: "main", created_at: ts, hop: 0, relay_origin: RELAY, text, name: "Sara", from_session: END("a"), from_session_name: "api", ...old, ...more };
+    const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), boxBeforeNm(me.boxPk, ids.Sara!.boxSk));
+    return { v: 1, id, kind: "peer", from: ids.Sara!.code, to: me.code, session: "main", hop: 0, ts, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
   };
-  const heldTask = (id: string) => ({ id, key: ids.Sara!.code, name: "Sara", content: "run the tests", meta: { kind: "peer", task: "true", from_code: ids.Sara!.code, from_name: "Sara", session: END("a"), msg_id: id }, at: 1, why: "not_pushed" as const, session: "main" });
-  const marker = (id: string) => path.join(home, "run", `task-${process.pid}-${id}.json`);
+  /** What this session sent to Sara, opened with Sara's keys. */
+  const toSara = () =>
+    sends().map((e) => ({ session: e.session, hop: e.hop, ...(JSON.parse(fromUtf8(boxDecryptAfterNm(fromB64(e.ciphertext), fromB64(e.nonce!), boxBeforeNm(me.boxPk, ids.Sara!.boxSk))!)) as { text: string; reply_to?: string; thread?: string; task?: unknown; result_for?: unknown }) }));
+  const shown: Array<{ content: string; meta: Record<string, string> }> = [];
   async function until(ok: () => Promise<boolean> | boolean): Promise<void> {
     for (const end = Date.now() + 5000; !(await ok()); await tick(20)) if (Date.now() > end) throw new Error("condition not met");
   }
+  beforeEach(() => {
+    shown.length = 0;
+    inner.opts.notify = async (content: string, meta: Record<string, string>) => void shown.push({ content, meta });
+    inner.channelOn = true;
+  });
+  afterEach(() => {
+    delete process.env.PEERLINK_TEST_OPEN_ACCESS;
+  });
 
-  it("a task that waited while the session was closed is on the board again after the start; an earlier helper's marker goes", async () => {
-    tasks(true);
+  it("a task: it comes as a normal message under the row of its sender (Always allow), and the sender reads one line; nothing throws", async () => {
+    process.env.PEERLINK_TEST_OPEN_ACCESS = "1";
+    const env = fromOldSara("run the tests", { task: true });
+    await expect(app.handleEnvelope(1, env)).resolves.toBe(1);
+    await until(() => sends().length === 1);
+    // The message: the text as it is, with no line before it, and with the row of its sender. No mark of a task.
+    expect(shown.map((x) => [x.content, x.meta.kind, x.meta.access, x.meta.task])).toEqual([["run the tests", "peer", "allowed", undefined]]);
+    expect((await loadState()).sessions.main!.inbox[env.id]).not.toHaveProperty("task");
+    // The line for the sender: a reply to the task, to the session that sent it. None of the old fields is sent.
+    expect(toSara()).toHaveLength(1);
+    expect(toSara()[0]).toMatchObject({ session: END("a"), hop: 1, t: "msg", from: me.code, to: ids.Sara!.code, to_session: END("a"), text: TASKS_GONE_LINE, from_session: "main", reply_to: env.id, thread: env.id });
+    for (const field of ["task", "result_for", "files"]) expect(toSara()[0]).not.toHaveProperty(field);
+    expect(TASKS_GONE_LINE).toBe("peerlink has no tasks any more, so your task came here as a normal message. Next time, send it as a message.");
+    // It is no message of the person: no record of it here, so the bar and the status never name it.
+    expect(await outgoing()).toEqual([]);
+    // The agent's answer is a normal reply: no result of a task.
+    await app.reply(env.id, "12 tests passed");
+    expect(toSara().at(-1)).toMatchObject({ text: "12 tests passed", reply_to: env.id });
+    expect(toSara().at(-1)).not.toHaveProperty("result_for");
+    expect((await outgoing())[0]).not.toHaveProperty("result_for");
+  });
+
+  it("under \"Ask first\" the task waits for the owner's yes like every message, and the line goes back all the same", async () => {
+    process.env.PEERLINK_TEST_OPEN_ACCESS = "ask";
+    const env = fromOldSara("run the tests", { task: true });
+    await app.handleEnvelope(1, env);
+    await until(() => toSara().some((x) => x.text === TASKS_GONE_LINE));
+    // The model gets a fixed line, and none of the text: the owner reads it and decides.
+    expect(shown.map((x) => x.meta.access)).toEqual(["wait"]);
+    expect(JSON.stringify(shown)).not.toContain("run the tests");
+    expect(app.asks.all().map((m) => [m.name, m.text])).toEqual([["Sara", "run the tests"]]);
+  });
+
+  it("the result of a task (result_for): a normal reply, with no line back; a session that is not shared takes nothing and sends no line", async () => {
+    process.env.PEERLINK_TEST_OPEN_ACCESS = "1";
+    const task = ulid();
+    const env = fromOldSara("the build is green", { result_for: task }, { reply_to: task });
+    await expect(app.handleEnvelope(1, env)).resolves.toBe(1);
+    await tick(100);
+    expect(shown.map((x) => [x.content, x.meta.kind, x.meta.reply_to])).toEqual([["the build is green", "peer", task]]);
+    expect(sends()).toEqual([]);
+    // No access to this session: the task is refused as every message is ("not shared"), and no line names tasks.
+    delete process.env.PEERLINK_TEST_OPEN_ACCESS;
+    shown.length = 0;
+    await app.handleEnvelope(2, fromOldSara("run the tests", { task: true }));
+    await tick(100);
+    expect(shown).toEqual([]);
+    expect(toSara().filter((x) => x.text === TASKS_GONE_LINE)).toEqual([]);
+  });
+
+  it("many tasks from one sender: each one arrives, and at most 6 lines in an hour go back; a failed send of the line stops nothing", async () => {
+    process.env.PEERLINK_TEST_OPEN_ACCESS = "1";
+    for (let i = 1; i <= 8; i++) await app.handleEnvelope(i, fromOldSara(`task ${i}`, { task: true }));
+    await until(() => sends().length === 6);
+    await tick(100);
+    expect(shown.map((x) => x.content)).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map((i) => `task ${i}`));
+    expect(toSara().map((x) => x.text)).toEqual(Array(6).fill(TASKS_GONE_LINE));
+    // The server refuses the line: the message is there all the same, and nothing throws.
+    inner.tasksGoneSaid.clear();
+    answer = async () => {
+      throw new RelayCallError(429, "rate_limited", "too many");
+    };
+    await expect(app.handleEnvelope(9, fromOldSara("task 9", { task: true }))).resolves.toBe(9);
+    await tick(100);
+    expect(shown.at(-1)!.content).toBe("task 9");
+  });
+
+  it("a task that an earlier version kept for its own agent: its line and its text are the ones of a normal message", async () => {
     const id = ulid();
-    await updateState((s) => void (s.held = [heldTask(id)]));
-    await fs.mkdir(path.join(home, "run"), { recursive: true });
-    await fs.writeFile(marker("01OLDOLDOLD"), "{}");
-    app.onHookSignal({ event: "SessionStart", source: "startup", claude_pid: process.pid } as never);
-    await until(() => existsSync(marker(id)));
-    expect(existsSync(marker("01OLDOLDOLD"))).toBe(false);
-    // Tasks off: the waiting task becomes a normal message that says why; the marker goes.
-    const off = await app.setTasks(contact("Sara"), false);
-    expect(off.say).toMatch(/^✓ Tasks from Sara are off\n/);
-    await until(async () => (await loadState()).held![0]!.meta.task === undefined);
-    expect((await loadState()).held![0]!.content).toBe("Tasks are off for Sara now, so this task came as a message.\nrun the tests");
-    expect(existsSync(marker(id))).toBe(false);
-  });
-
-  it("tasks were turned off while the session was closed: the task comes as a message", async () => {
-    tasks(false);
-    const id = ulid();
-    await updateState((s) => void (s.held = [heldTask(id)]));
-    app.onHookSignal({ event: "SessionStart", source: "startup", claude_pid: process.pid } as never);
-    await until(async () => (await loadState()).held![0]!.meta.task === undefined);
-    expect(existsSync(marker(id))).toBe(false);
-  });
-
-  it("a task that ran too long: its sender gets 'done' and the reason", async () => {
-    tasks(true);
-    const id = ulid();
-    await updateState((s) => void (s.held = [heldTask(id)]));
-    app.onHookSignal({ event: "SessionStart", source: "startup", claude_pid: process.pid } as never);
-    await until(() => existsSync(marker(id)));
-    app.onHookSignal({ event: "TaskTurn", agent_id: "agent1", agent_type: "peerlink:peer-task", tool: "mcp__plugin_peerlink_peerlink__read_held", tool_input: { id } });
-    inner.board.get(id).deadline = Date.now() - 2 * 60_000;
-    await inner.receiptChain; // "started" went out
-    const built = vi.spyOn(inner, "buildReceipt");
-    await inner.expireTasks();
-    await inner.receiptChain;
-    expect(built.mock.calls.map((c) => [c[2], (c[4] as { why?: string }).why])).toEqual([
-      ["done", undefined],
-      ["dropped", "time_limit"],
-    ]);
-  });
-
-  const sent = (state: string, minutes: number, over: Partial<OutgoingRecord> = {}): OutgoingRecord =>
-    ({ id: ulid(), to: ids.Sara!.code, name: "Sara", relay: RELAY, session: null, sent_at: Date.now() - minutes * 60_000, task: true, timeline: [{ state, at: Date.now() - minutes * 60_000 }], ...over }) as OutgoingRecord;
-
-  it("the watcher ends when nothing changes for long, and then the result comes as a normal line", async () => {
-    const [quiet, fresh, refused] = [sent("done", 11), sent("started", 11), sent("refused", 1)];
-    refused.timeline![0]!.note = "the task ran longer than the time limit there, so it was stopped";
-    await updateState((s) => void (s.outgoing = [quiet, fresh, refused]));
-    expect(await taskView(quiet.id)).toMatchObject({ done: true, quiet: true });
-    expect(await taskView(fresh.id)).toMatchObject({ done: false });
-    expect((await waitTask(quiet.id, "anything", 60_000))!.quiet).toBe(true);
-    expect((await app.waitTaskTool(quiet.id)).say).toContain("this watch ends. A result that comes later is shown in this session");
-    expect(inner.isWatched(quiet.id)).toBe(false);
-    await app.waitTaskTool(fresh.id);
-    expect(inner.isWatched(fresh.id)).toBe(true);
-    expect(await app.waitTaskTool(refused.id)).toMatchObject({ done: true, say: "Sara's session: refused: the task ran longer than the time limit there, so it was stopped" });
-  });
-
-  it("a long result: the watcher gets all of it (up to 4,000 characters), then it no longer waits as unread", async () => {
-    const msg = ulid();
-    const text = "all green. ".repeat(100).trim();
-    const o = sent("replied", 1, { result: { msg_id: msg, at: Date.now(), preview: text.slice(0, 200) } });
-    const held = (content: string) => ({ ...heldTask(msg), content, meta: { kind: "peer" } });
-    await updateState((s) => void ((s.outgoing = [o]), (s.held = [held(text)])));
-    expect((await app.waitTaskTool(`#${o.id.slice(-8)}`)).result).toBe(text);
+    const held = { id, key: ids.Sara!.code, name: "Sara", content: "run the tests", meta: { kind: "peer", task: "true", from_code: ids.Sara!.code, from_name: "Sara", session: END("a"), msg_id: id }, at: 1, why: "not_pushed" as const, session: "main" };
+    await updateState((s) => void (s.held = [held]));
+    // The line of the monitor has the text (before: "task from Sara", with no text, for an agent of its own).
+    expect(inner.monitorLine(id, held.meta, held.content)).toBe(`peerlink: new message from Sara (#${id.slice(-8)}): "run the tests"`);
+    // The session reads it as every message: no "This is your task", and the turn is guarded.
+    const read = await app.readHeld(undefined, `#${id.slice(-8)}`);
+    expect(read).toEqual([expect.objectContaining({ from: "Sara", kind: "peer", text: "run the tests", next: "Show the text. To answer, the user types: reply sara: <text>" })]);
+    expect(inner.turn).toMatchObject({ tainted: true, from: "Sara" });
     expect((await loadState()).held).toEqual([]);
-    await updateState((s) => void (s.held = [held("y".repeat(5000))]));
-    expect((await app.waitTaskTool(o.id)).result).toMatch(new RegExp(`^y{4000}… \\(cut; all of it: read_held with the id #${msg.slice(-8)}\\)$`));
-    expect((await loadState()).held).toHaveLength(1);
   });
 
-  it("their session closes while the task runs: the sender is told to send it again, not that it waits in a mailbox", async () => {
-    const o = sent("started", 1, { session_name: "api" });
+  it("a record that an earlier version marked as a task: their session closes while it runs, and the sender reads the words of a message", async () => {
+    const o = { id: ulid(), to: ids.Sara!.code, name: "Sara", relay: RELAY, session: null, sent_at: Date.now() - 60_000, task: true, timeline: [{ state: "started", at: Date.now() - 60_000 }], session_name: "api" } as unknown as OutgoingRecord;
     await updateState((s) => void (s.outgoing = [o]));
     const r = (await inner.onSystemEvent({ t: "system", id: ulid(), to: me.code, ts: Date.now(), event: "peer_closed", text: "", data: { code: ids.Sara!.code, session: END("a"), ids: o.id } })) as { text: string };
-    expect(r.text).toBe("Your task to Sara was not finished: Sara closed session api while it ran. If no result comes, send the task again.");
+    expect(r.text).toBe("Your message to Sara was not finished: Sara closed session api while it ran. If no answer comes, send the message again.");
   });
 });

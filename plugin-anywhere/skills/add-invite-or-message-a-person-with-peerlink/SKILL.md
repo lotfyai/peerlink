@@ -1,6 +1,6 @@
 ---
 name: add-invite-or-message-a-person-with-peerlink
-description: Use when the user asks to invite, add or connect with a person, or to message, answer, share with or give a task to a person or session by name, or says peerlink, and no peerlink tool is loaded here. Gives the exact peerlink line to type.
+description: Use when the user asks to invite, add or connect with a person, or to message, answer or share with a person or session by name, or says peerlink, and no peerlink tool is loaded here. Gives the exact peerlink line to type.
 user-invocable: false
 ---
 
@@ -12,12 +12,11 @@ peerlink is installed on this computer, but it is not loaded in this session, so
 - Choose the user's own username: `/peer username <name>`
 - Send Sara a message: `/peer message sara: <the text>`
 - Answer Sara: `/peer reply sara: <the text>`
-- Give Sara a task: `/peer task sara: <the text>`
 - Use an invite link: `/peer accept <the link>`
 - Let Claude, ChatGPT or another chat app ask this session: `/peer mcp start`
 - Make a webhook: `/peer webhook start` (peerlink then says how to load it in this session)
 - See contacts and last messages: `/peer status`
-- Share this session, rename it, or allow tasks: `/peer share with ali`, `/peer rename <name>`, `/peer tasks on ali`. peerlink then says how to load it in this session.
+- Share this session or rename it: `/peer share with ali`, `/peer rename <name>`. peerlink then says how to load it in this session.
 
 Example of a full answer: To connect with Ali, type: /peer invite
 

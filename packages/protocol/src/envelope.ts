@@ -125,11 +125,11 @@ export interface PeerMsgPlain extends BoundFields {
   /** The one file is the message itself: a text over 64 KB sent as a .txt file (no file questions). */
   long_text?: boolean;
   /**
-   * This message is a task: the receiver's session may run it, but only when its owner turned tasks on
-   * for this sender (off by default; then it arrives as a normal message). Older helpers ignore it.
+   * Read only, never sent: peerlink 0.3.0-rc.18 and earlier marked a message as a task with this field. Tasks are gone.
+   * A message that still has it is a normal message, and its sender gets one line that says so.
    */
   task?: boolean;
-  /** This message is the one result of the task with this message id (a ULID). */
+  /** Read only, never sent: an earlier peerlink marked the result of a task with the id of that task. A normal message now. */
   result_for?: string;
 }
 
@@ -181,14 +181,17 @@ export interface KeyChangePlain extends BoundFields {
  *  - delivered: the recipient's helper got and decrypted the message;
  *  - queued: it waits because that session is in another turn;
  *  - started: the session began the turn that holds the message;
- *  - done: that turn ended (not: the task worked);
+ *  - done: that turn ended (not: the work is done);
  *  - waiting_approval: that turn waits for the recipient's permission answer;
  *  - dropped: the session will not read it (`why` says the reason). Older helpers ignore this receipt.
  */
 export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waiting_approval" | "not_shared" | "waiting_open" | "dropped";
 export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared", "waiting_open", "dropped"];
 
-/** Why a message was dropped: it could not be opened or checked there, too many unread ones waited, or a task ran too long. */
+/**
+ * Why a message was dropped: it could not be opened or checked there, or too many unread ones waited. ("time_limit": read
+ * only, never sent. An earlier peerlink sent it for a task that ran too long.)
+ */
 export type DropReason = "unreadable" | "full" | "time_limit";
 
 export interface ReceiptPlain extends BoundFields {

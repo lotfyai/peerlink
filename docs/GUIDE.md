@@ -99,56 +99,6 @@ This works in every agent, also when you ask the model to send a long text (the 
 
 Claude Code shows a long paste as "[Pasted text #1 +1027 lines]", but gives its hooks the full text wrapped in `<pasted_content id="N">` … `</pasted_content id="N">` (seen in Claude Code 2.1.350; even a 5-line paste is wrapped, while a few words stay plain). peerlink removes that wrapper. Codex expands its "[Pasted Content N chars]" to the raw text, with no wrapper. How a pasted message runs without the model: [Fast commands](#fast-commands-no-model-turn).
 
-## Tasks
-
-A message is chat. A task is work that you ask another person's session to do:
-
-```
-task sara: run the payment tests and tell me what fails
-task sara/payments: update the README badge
-```
-
-`/peer task sara: <text>` works the same. A task goes like a message: the same recipient checks, and over 64 KB one file. When Sara's session answers it (`reply ali: <text>`), that answer is the task's result.
-
-### Sending a task
-
-- **Claude Code:** the task goes out at once, without a model turn: "Task sent to sara/payments". The model then does one step: it starts the `peerlink:task-watch` subagent in the background with the task's id. That subagent is a row in Claude Code's agent list, like a local subagent, and its panel shows the task's progress: delivered, queued (the place in line and an estimate), started, finished, and then the result ("Sara's result: …"). It uses only the `wait_task` tool. The result comes once, in that row: peerlink does not announce it a second time. When nothing changes for a long time (30 minutes; 10 minutes when their session is closed), the row ends, and a later result comes as a normal line in your session. The sharing bar shows the newest task: `task to Sara: started 2m ago`, then `Sara finished your task 1m ago` ([The sharing bar](#the-sharing-bar)).
-- **Codex and Antigravity CLI:** no task row. The task's changes come to you as lines at the next hook, for example "peerlink: task to Sara: started". The model does not see them.
-- **OpenCode:** the "peerlink tasks" list in the sidebar ([details](#opencode-the-peerlink-tasks-list-in-the-sidebar)).
-
-### Receiving tasks
-
-Tasks are off for every contact by default. Then a task arrives as a normal message, with one line first: "Ali sent a task. Tasks are off for Ali, so it came as a message. To let Ali send tasks, type: tasks on ali".
-
-| You type | What happens |
-| --- | --- |
-| `tasks` | The tasks this session sent (to whom, state, age, result yes or no) and the tasks it got. |
-| `tasks on ali` | Ali can send tasks to the sessions you shared with Ali. They can read the project, and they run only the commands that you allow. |
-| `tasks off ali` | Ali's tasks come as normal messages again. |
-| `allow ali to run: npm test` | Ali's tasks may run exactly `npm test` with no question. The same command with other arguments, and every other command, stays blocked. After the task edits a file, the command is blocked again for the rest of that task, as for a webhook's allowed commands. One line, at most 300 characters, no wildcards or variables, at most 50 commands per contact. |
-| `disallow ali to run: npm test` | Remove that command. |
-
-The last four change what another person's message may do here, so they work only in a turn that you typed, never in a turn that a message or a webhook started. They are saved in `~/.peerlink/approval.json`. A task never changes access: it cannot share a session, turn tasks on or add a command.
-
-**In Claude Code**, each task runs in its own background `peerlink:peer-task` subagent, like a local subagent: a row in the agent list, with its panel. Your main session gets one line without the task text ("peerlink: task from Ali (#AB12CD34)") and only starts the subagent; it cannot read the task itself. The subagent reads the task once, does the work in this project, and sends one result with `reply`. The result goes to Ali at once. When the subagent ends, Ali sees "done", and the next waiting task starts. A task subagent:
-
-- uses only `read_held` and `reply` of peerlink's tools;
-- cannot start other agents;
-- cannot publish: `git push`, `npm publish`, `pnpm publish`, `gh release`, `gh pr create`, `wrangler deploy`, `docker push`, `cargo publish`, and Vercel, Fly, Firebase and Netlify deploys are blocked (the result can say what you must publish yourself);
-- cannot read secret files or change files that act later, as in every turn that handles a peer message.
-
-When the subagent's result reaches your main session, that turn is guarded like a turn with a message from Ali.
-
-**In Codex, Antigravity CLI and OpenCode**, the session's main thread does the task, one task at a time. While the session is busy, a new task waits, and Ali sees "queued". Codex gets the same line without the text and reads the task with `read_held`. Antigravity CLI and OpenCode get it as a peerlink event that says it is a task and how to send the one result. The guard applies the task's rules in that turn: Ali's allowed commands (only while Ali is the only sender in the turn, and until a file edit), one result only, no other agents, no publishing.
-
-### Task limits
-
-- Claude Code runs at most 2 tasks at once in one session, and 3 on one computer. Other tasks wait. The sender sees "queued", with the place in line and an estimate from the length of recent tasks.
-- Claude Code takes at most 6 tasks per hour from one contact. More tasks arrive as normal messages.
-- A task in Claude Code gets at most 20 minutes and 150 tool calls. After that, its subagent can only send the result.
-- Codex shows no task row: it has no place for one ([The sharing bar](#the-sharing-bar)). Antigravity CLI shows a line only in a turn, so its sender sees the changes at the next prompt.
-- Claude Code asks no permission questions in a background subagent: your permission settings decide. With the default permissions, a command that a task needs can be denied. `allow ali to run: <command>` changes only peerlink's guard, not Claude Code's permission rules.
-
 ## Chat apps (`peerlink mcp`)
 
 A chat app on your phone or in a browser can ask one coding session: "ask my coding session if the tests are green". It works with every chat app that takes a remote MCP server with a sign-in, for example Claude (Settings > Connectors > Add custom connector).
@@ -247,7 +197,6 @@ Good to know:
 | :- | :- |
 | `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--username NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--username` chooses your username; without it, setup asks for it in a terminal, and asks nothing in a script. (On a server with no usernames, `--name` is the name your contacts see.) Writes no project files: the first peerlink command in a project does that, for that project only. Safe to run again: it repairs. |
 | `peerlink invite` / `peerlink status` | An invite link, or your status, from the terminal. |
-| `peerlink tasks` / `peerlink tasks on <name>` / `peerlink tasks off <name>` / `peerlink allow <name> to run: <command>` / `peerlink disallow <name> to run: <command>` | The tasks list and the task settings, from the terminal, with the same words as in a session ([Tasks](#tasks)). `peerlink tasks` also works from a script; the settings need a person at the terminal. |
 | `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` or `peer` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. `--agent codex` (or claude, antigravity, opencode): only from that agent; your account and the others stay. |
 | `peerlink` | Show the help. It starts no agent: open Claude Code, Codex or Antigravity as usual, and the first peerlink command you type turns peerlink on there (Claude Code: in that project; Codex, Antigravity: in that session). (`peerlink claude` and `peerlink codex` start nothing and print how it works now. For now, `peerlink opencode` starts OpenCode with peerlink, for that run.) |
 | `peerlink doctor` | Check everything; print one fix per problem. |
@@ -263,15 +212,15 @@ Each device has its own code and keys. To use the same identity on a new device,
 
 ## Fast commands (no model turn)
 
-**A line is for peerlink only when it starts with its root**: `/peer` in Claude Code, OpenCode and Antigravity, `$peerlink` in Codex, or the word `peerlink` anywhere. Then peerlink answers it at once, without a model turn (under a second). A plain line with no root (`share with sara`, `reply: ok`, `tasks`, `yes`) is text for your agent, in every agent: peerlink never takes it, so a sentence can never be taken as a command by mistake. The one line with no root that peerlink takes is the line of an invite, pasted as it is: `peer accept https://peerlink-cli.com/i/#...`.
+**A line is for peerlink only when it starts with its root**: `/peer` in Claude Code, OpenCode and Antigravity, `$peerlink` in Codex, or the word `peerlink` anywhere. Then peerlink answers it at once, without a model turn (under a second). A plain line with no root (`share with sara`, `reply: ok`, `status`, `yes`) is text for your agent, in every agent: peerlink never takes it, so a sentence can never be taken as a command by mistake. The one line with no root that peerlink takes is the line of an invite, pasted as it is: `peer accept https://peerlink-cli.com/i/#...`.
 
 You can still ask your agent in your own words ("share this session with sara"): it calls peerlink's tool, and peerlink asks you first where something opens.
 
-After the root, these run at once: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `status`, `doctor`, `help`, `inbox`, `yes` and `no`. `/peer add <name>` is an invite with no question.
+After the root, these run at once: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `status`, `doctor`, `help`, `inbox`, `yes` and `no`. `/peer add <name>` is an invite with no question.
 
 **A question of peerlink names its answer**: its last line is `To answer: /peer yes   or   /peer no` (in Codex `$peerlink yes`). A plain "yes" in the chat is for your agent: it counts only for a question that your agent itself showed you.
 
-After a text of more than 2,000 characters the label is "UserPromptSubmit operation blocked by hook", and Claude Code puts the text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, its state is never changed by a line that you type. A line that takes access away runs at once (`/peer unshare`, `/peer block`, `/peer remove`, `/peer share with <contact> ask first`, `/peer mcp stop`). `/peer inbox`, `/peer yes` and `/peer no` are answered at once, for you alone; after a yes the message comes to the agent when the turn has ended. A message, a reply or a task waits, and goes out by itself when the turn ends. The other commands go to the model while a turn runs, and none of them runs in `claude -p`.
+After a text of more than 2,000 characters the label is "UserPromptSubmit operation blocked by hook", and Claude Code puts the text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, its state is never changed by a line that you type. A line that takes access away runs at once (`/peer unshare`, `/peer block`, `/peer remove`, `/peer share with <contact> ask first`, `/peer mcp stop`). `/peer inbox`, `/peer yes` and `/peer no` are answered at once, for you alone; after a yes the message comes to the agent when the turn has ended. A message or a reply waits, and goes out by itself when the turn ends. The other commands go to the model while a turn runs, and none of them runs in `claude -p`.
 
 The "commands anywhere" filter steps aside in a session where peerlink is on, because it sees a peerlink helper of this Claude Code process.
 
@@ -293,7 +242,7 @@ peer>– off<link
 
 - **The names after the dot are the people who can write to this session.** At most two names, then how many more (`+2`). A name alone is a person whom you are asked about first. A person with a strong row has its word: `sara always`, `laptop is you`; then a person who is asked first has `ask first` too. A chat app that is connected is a name in this list (`claude chat is you`).
 - **The sign is the state of this session.** A green `●` is online, with no word. Every other state has its own sign and its word, so nothing depends on the color: `○ reconnecting` (the connection is gone and comes back by itself), `✗ not connected` (`/peer doctor` says why), `– off` (peerlink does not run in this conversation: not on yet, or its helper stopped).
-- **One thing that happens now, in at most three words, with no time.** Your last message: `sent`, `delivered`, `read`, `answered`, `waits for a yes` (the other person is asked first), `said no`, `waits` (their session is closed), `not delivered`. A message for you: `wrote` (your agent works on it), `answer sent`. A task: `task started`, `task done`. The person it is about is the last name of the list, so no name stands two times; somebody who cannot write here has the name there (`sara · ali read`).
+- **One thing that happens now, in at most three words, with no time.** Your last message: `sent`, `delivered`, `read`, `answered`, `waits for a yes` (the other person is asked first), `said no`, `waits` (their session is closed), `not delivered`. A message for you: `wrote` (your agent works on it), `answer sent`. The person it is about is the last name of the list, so no name stands two times; somebody who cannot write here has the name there (`sara · ali read`).
 - **What needs you** is amber and stays until you answer: `waits for your yes` (`/peer inbox` shows the message), `ali asks` (a person asks for a session), `new: claude chat` (a chat app connected in the last 10 minutes; `/peer status` shows it and the line that stops it). What went wrong is red and stays an hour at most. A good thing (`read`) stays 10 minutes.
 - **No time and no command stand in the bar.** `/peer status` has the time and the session of your last message (`Last message: sara/payments, 5 min ago: delivered`), who waits for your yes, and what to type next.
 - **It stays short.** peerlink's part aims at 40 signs. A name has at most 12 signs. When the line is longer, a good thing goes first, then the names become a number (`5 people (2 always)`: a strong row is always named or counted), then a thing that needs you takes its short form (`your yes?`). The worst case of five people, two strong rows and a message that waits for your yes has 43 signs: `peer>● 5 people (2 always) · your yes?<link`.
@@ -306,13 +255,9 @@ When a shared session starts or resumes, it also says so in one line: "peerlink:
 
 Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") is one line for you at your next prompt ("peerlink: Sara accepted your invite"), never for the model; the Claude Code bar holds its short form for 10 minutes (`sara · accepted`). A long notice is never in the bar. Codex and Antigravity CLI show the line at their next hook. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
 
-### OpenCode: the peerlink tasks list in the sidebar
-
-In `peerlink opencode`, the session sidebar has a "peerlink tasks" section with the tasks that this session sent, newest first (at most 8), one line each, for example `● started · Sara · run the payment tests · 2m`. The dot has a status color and the word says the last state (never color alone): green for sent, delivered or queued; blue for started or waiting for approval; gray for done or replied; amber when the task waits (their session is not open, is offline, or closed before the end); red for refused, failed or expired. When a task gets its result, or will not run, OpenCode shows a short toast ("Sara replied to your task"). The list reads only `~/.peerlink/state.json` on this computer (every 2 seconds) and never starts a model turn. With no task, the section is not shown.
-
 ## Commands in any session ("Commands anywhere")
 
-Setup adds this by itself (`--no-anywhere` leaves it out). A session where peerlink is not loaded yet runs these exact commands as a script, in about a second, with no model: `peerlink invite`, `peerlink username <name>`, `peerlink accept <link>`, `peerlink message <name>: <text>`, `peerlink reply <name>: <text>`, `peerlink task <name>: <text>`, `peerlink status`, `peerlink help`. They need the word `peerlink` first, so a coding prompt never matches. Another peerlink command (for example `peerlink share with sara`) gets an answer with the steps to load peerlink; a long sentence that starts with peerlink goes to the model. For plain words ("please add Ali") a small skill, `add-invite-or-message-a-person-with-peerlink`, lets the model answer with the exact line to type. A task's result comes back as a message, so that session gets it only after peerlink is on there (the answer says how). Only the text of a message, reply or task may have line breaks (a paste, also a big one: the filter passes the whole prompt on); every other command is one line. Any other prompt costs one short shell check (a few milliseconds). The filter is a tiny shell script in each prompt hook: in Claude Code the `peerlink-anywhere` plugin, in Codex one entry in `$CODEX_HOME/hooks.json`. The first such command also turns peerlink on ([On in one project at a time](CODING-AGENTS.md#on-in-one-project-at-a-time)). Until then the session cannot receive messages. After it, Codex can; in Claude Code, type `/reload-plugins` if peerlink says so (in VS Code open a new conversation). A name can have up to 4 words, in any script, and a link can have `< >` or quotes around it. In a Claude Code session where peerlink is on, the filter steps aside and the plugin runs the command. `peerlink uninstall` removes this filter and puts Codex's `hooks.json` back as it was.
+Setup adds this by itself (`--no-anywhere` leaves it out). A session where peerlink is not loaded yet runs these exact commands as a script, in about a second, with no model: `peerlink invite`, `peerlink username <name>`, `peerlink accept <link>`, `peerlink message <name>: <text>`, `peerlink reply <name>: <text>`, `peerlink status`, `peerlink help`. They need the word `peerlink` first, so a coding prompt never matches. Another peerlink command (for example `peerlink share with sara`) gets an answer with the steps to load peerlink; a long sentence that starts with peerlink goes to the model. For plain words ("please add Ali") a small skill, `add-invite-or-message-a-person-with-peerlink`, lets the model answer with the exact line to type. A task's result comes back as a message, so that session gets it only after peerlink is on there (the answer says how). Only the text of a message, reply or task may have line breaks (a paste, also a big one: the filter passes the whole prompt on); every other command is one line. Any other prompt costs one short shell check (a few milliseconds). The filter is a tiny shell script in each prompt hook: in Claude Code the `peerlink-anywhere` plugin, in Codex one entry in `$CODEX_HOME/hooks.json`. The first such command also turns peerlink on ([On in one project at a time](CODING-AGENTS.md#on-in-one-project-at-a-time)). Until then the session cannot receive messages. After it, Codex can; in Claude Code, type `/reload-plugins` if peerlink says so (in VS Code open a new conversation). A name can have up to 4 words, in any script, and a link can have `< >` or quotes around it. In a Claude Code session where peerlink is on, the filter steps aside and the plugin runs the command. `peerlink uninstall` removes this filter and puts Codex's `hooks.json` back as it was.
 
 ## Windows
 
