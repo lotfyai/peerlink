@@ -120,6 +120,10 @@ describe("two windows of Claude Code in one folder", () => {
   }, 90_000);
 
   it("a reload (a new helper in the same window, also before the old one ends) keeps the session", async () => {
+    // (Sara's message above started a turn in the first window. The reload is in an idle window: the turn has ended. A new
+    // helper keeps a guarded turn that has no end yet (fail closed), and its status then names no contacts.)
+    await one.signal({ event: "Stop" });
+    await two.signal({ event: "Stop" });
     const again = await peer(me, dir(), w2.pid, "claude", two);
     expect(await statusOf(again)).toMatch(/^shop-2 {3}/);
     await two.close();
