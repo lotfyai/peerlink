@@ -59,8 +59,16 @@ const states = async (id: string): Promise<string[]> => {
   return (o?.timeline ?? []).map((e) => (e.note ? `${e.state}: ${e.note}` : e.state));
 };
 const filesWith = (dir: string, text: string): string[] => {
-  const all = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? (f.name === "app" ? [] : all(path.join(d, f.name))) : statSync(path.join(d, f.name)).isFile() ? [path.join(d, f.name)] : []));
-  return all(dir).filter((f) => readFileSync(f, "utf8").includes(text));
+  // (A file can go away between the list and the read: an atomic write's temporary file. Such a file is not counted.)
+  const safe = <T>(f: () => T, or: T): T => {
+    try {
+      return f();
+    } catch {
+      return or;
+    }
+  };
+  const all = (d: string): string[] => safe(() => readdirSync(d, { withFileTypes: true }), []).flatMap((f) => (f.isDirectory() ? (f.name === "app" ? [] : all(path.join(d, f.name))) : safe(() => statSync(path.join(d, f.name)).isFile(), false) ? [path.join(d, f.name)] : []));
+  return all(dir).filter((f) => safe(() => readFileSync(f, "utf8").includes(text), false));
 };
 
 /** A hook of Claude Code in Bob's window, as Claude Code runs it; gives back what it printed. */
@@ -158,6 +166,9 @@ afterAll(async () => {
   for (const d of [homeA, homeB, dirB, mgr]) await fs.rm(d, { recursive: true, force: true }).catch(() => {});
 });
 
+/** The service holds Bob's closed session and is connected at its second address (a moment after the window closed). */
+const heldOnline = (): Promise<boolean> => until(() => ((svc?.state() as { sessions?: Array<{ online: boolean }> } | undefined)?.sessions ?? []).some((x) => x.online), 15_000);
+
 /** Alice gets "Always allow" in Bob's session: the row as the three rows write it, given by the window's own helper. */
 async function giveStrongRow(p: Peer): Promise<void> {
   const a = (JSON.parse(readFileSync(path.join(homeB, "contacts.json"), "utf8")) as { contacts: Array<{ code: string; name: string; sign_pk: string; box_pk: string }> }).contacts.find((c) => c.name === "Alice")!;
@@ -208,6 +219,7 @@ describe("wake: the whole way with real helpers", () => {
       const id = /msg_id="([0-9A-Z]{26})"/.exec(context)?.[1] ?? /#([0-9A-Z]{8})\b/.exec(context)?.[1];
       await peer.call("reply", id ? { msg_id: id, text: "done: the tests pass" } : { name: "Alice", text: "done: the tests pass" });
     };
+    expect(await heldOnline()).toBe(true);
     const r = await alice.send("Bob", "ONE-RUN-4471 please run the tests");
     const said = String(r.data?.say ?? r.text);
     expect(said).toMatch(/^\S+ Sent to bob\//i);
@@ -243,6 +255,7 @@ describe("wake: the whole way with real helpers", () => {
       during = filesWith(homeB, "NO-FILE-9913");
     };
     const before = { runs: runs.length, lines: (await runLines()).length };
+    expect(await heldOnline()).toBe(true);
     await alice.send("Bob", "NO-FILE-9913 a text that stays in memory");
     await until(() => runs.length === before.runs + 1);
     await until(async () => (await runLines()).length === before.lines + 1);
@@ -255,6 +268,7 @@ describe("wake: the whole way with real helpers", () => {
   it("two writers: a window that opens the conversation while a run works says so, its helper starts after the run, and the hook holds the person's prompt until then", async () => {
     let release = (): void => {};
     script = () => new Promise<void>((r) => (release = r));
+    expect(await heldOnline()).toBe(true);
     await alice.send("Bob", "a long job");
     await until(() => runs.length === 3);
     expect(runIn(conv)).toMatchObject({ for: "Alice" });
@@ -288,6 +302,7 @@ describe("wake: the whole way with real helpers", () => {
 
   it("stop work: the person ends the run with one line in the window beside it, and the sender reads that it was stopped", async () => {
     script = () => new Promise<void>(() => {});
+    expect(await heldOnline()).toBe(true);
     const r = await alice.send("Bob", "a job that is stopped");
     const id = String(r.data.msg_id);
     await until(() => runs.length === 4);

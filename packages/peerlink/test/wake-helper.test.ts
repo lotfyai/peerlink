@@ -169,12 +169,17 @@ describe("wake: a strong row holds after the window closed, by a hand-over", () 
     const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"], DEAD - 3);
     await noteGrants(e.id, null, DEAD - 3);
     expect(await markEnded({ conv: "another conversation" })).toBe(0);
-    expect(await markEnded({ conv: "c1" })).toBe(1);
+    // The end hook names the helpers that live in that moment: a word that does not name the holder hands nothing over
+    // (that helper had been killed before the window closed).
+    expect(await markEnded({ conv: "c1", helpers: [] })).toBe(0);
+    expect(await markEnded({ conv: "c1", helpers: [DEAD - 9] })).toBe(0);
+    expect(isHeld((await loadWake()).sessions[e.id])).toBe(false);
+    expect(await markEnded({ conv: "c1", helpers: [DEAD - 3] })).toBe(1);
     expect(isHeld((await loadWake()).sessions[e.id])).toBe(true);
     // The same word for a session whose helper still lives holds nothing before that helper is gone.
     const f = await session("lab", "c2", ["pl-sara"], ["pl-sara"]);
     await noteGrants(f.id);
-    expect(await markEnded({ dir: f.dir, agent: "claude-code" })).toBe(1);
+    expect(await markEnded({ dir: f.dir, agent: "claude-code", helpers: [process.pid] })).toBe(1);
     const r = (await loadWake()).sessions[f.id]!;
     expect(isHeld(r)).toBe(false);
     expect(soonHeld(r)).toBe(true);

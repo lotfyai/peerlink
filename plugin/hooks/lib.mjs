@@ -325,6 +325,9 @@ export function findHelpers(sessionId) {
       continue;
     }
     if (!r || typeof r !== "object" || (r.space !== undefined && r.space !== pidSpace()) || !alive(r.pid)) continue;
+    // The helper of a run with no window serves the hooks of that run only: a window that the person opened beside the run
+    // has no helper until the run ended (its prompt waits), so its commands and its end never reach the run's helper.
+    if (typeof r.wake_run === "string" && r.wake_run !== process.env.PEERLINK_WAKE_RUN) continue;
     const depth = pid && Array.isArray(r.ancestors) ? r.ancestors.indexOf(pid) : -1;
     const other = Number.isInteger(r.agent_pid) && r.agent_pid !== pid;
     // Codex: the hooks in the user's own settings belong to the helpers from there, a project's hooks to the others.
@@ -566,14 +569,18 @@ export function clearStale(conversation) {
 
 /**
  * This window ended in the normal way (the agent's end hook says so). Written as a small file, so that the word is not lost
- * when no background service runs in this moment (wake-store.ts takeEnded reads it).
+ * when no background service runs in this moment (wake-store.ts takeEnded reads it). `helpers`: the helper processes of
+ * this window that live in this moment. Only the rows of such a helper are handed over: a helper that was killed before
+ * (and that nobody started again) is not in the list, so its rows end with it.
  */
-export function noteEnded(conversation) {
+export function noteEnded(conversation, helpers = []) {
+  const living = helpers.filter((p) => Number.isInteger(p) && p > 0 && alive(p));
   try {
-    writeFileSync(path.join(runDir(), `wake-ended-${createHash("sha256").update(conversation).digest("hex").slice(0, 24)}.json`), JSON.stringify({ conv: conversation, at: Date.now() }), { mode: 0o600 });
+    writeFileSync(path.join(runDir(), `wake-ended-${createHash("sha256").update(conversation).digest("hex").slice(0, 24)}.json`), JSON.stringify({ conv: conversation, at: Date.now(), helpers: living }), { mode: 0o600 });
   } catch {
     /* no run folder: peerlink is not set up here */
   }
+  return living;
 }
 
 /** One question to peerlink's background service (packages/peerlink/src/service-core.ts). null: no service, no answer. */

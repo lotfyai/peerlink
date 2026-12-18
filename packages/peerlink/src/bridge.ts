@@ -116,6 +116,8 @@ export interface Registry {
   screen?: boolean;
   /** Codex: started by the entry in the user's own settings (codex-sleeper.ts). Only the hooks there use it. */
   own?: true;
+  /** The helper of a run with no window (wake.ts): only the hooks of that run use it, never a window's. */
+  wake_run?: string;
   last_push_at: number | null;
   last_push_kind: string | null;
   last_push_from: string | null;
@@ -370,6 +372,7 @@ export class HookBridge {
       ancestors: all,
       ...(WINDOWS ? { app: APP } : {}),
       ...(codex && codexOwnWindow() ? { own: true as const } : {}),
+      ...(process.env.PEERLINK_WAKE_RUN ? { wake_run: process.env.PEERLINK_WAKE_RUN } : {}),
       space: pidSpace(),
       sock,
       session: info.session,

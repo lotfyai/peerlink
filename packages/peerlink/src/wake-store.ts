@@ -104,14 +104,17 @@ export const soonHeld = (r: WakeRecord | undefined | null): boolean => Boolean(r
 /**
  * The agent said that a session ended in the normal way (its end hook, or peerlink's launcher after the agent's own exit):
  * the records of that conversation, or of that agent in that folder, whose helper holds grants are marked. Returns how many.
+ * `helpers`: the helper processes that lived when the end hook looked. When the word names them, only a record that one of
+ * them holds is marked: a helper that had been killed before (and the keeper did not start again) hands nothing over.
  */
-export async function markEnded(by: { conv?: string; dir?: string; agent?: string }): Promise<number> {
+export async function markEnded(by: { conv?: string; dir?: string; agent?: string; helpers?: number[] }): Promise<number> {
   let n = 0;
   const same = (a: string, b: string): boolean => path.resolve(a) === path.resolve(b);
   await updateWake((f) => {
     for (const r of Object.values(f.sessions)) {
       const hit = by.conv ? r.conv === by.conv : Boolean(by.dir && by.agent && r.agent === by.agent && same(r.dir, by.dir));
       if (!hit || typeof r.holder !== "number" || !Object.keys(r.grants ?? {}).length || r.held) continue;
+      if (Array.isArray(by.helpers) && !by.helpers.includes(r.holder)) continue;
       r.held = Date.now();
       n++;
     }
@@ -134,9 +137,10 @@ export async function takeEnded(): Promise<number> {
   for (const f of names) {
     const file = path.join(runDir(), f);
     try {
-      const e = JSON.parse(readFileSync(file, "utf8")) as { conv?: unknown; at?: unknown };
+      const e = JSON.parse(readFileSync(file, "utf8")) as { conv?: unknown; at?: unknown; helpers?: unknown };
+      const helpers = Array.isArray(e.helpers) ? e.helpers.filter((p): p is number => Number.isInteger(p)) : [];
       // (Not older than a day: a word about a window that closed long ago says nothing about the helper of today.)
-      if (typeof e.conv === "string" && typeof e.at === "number" && Date.now() - e.at < 86_400_000) n += await markEnded({ conv: e.conv });
+      if (typeof e.conv === "string" && typeof e.at === "number" && Date.now() - e.at < 86_400_000) n += await markEnded({ conv: e.conv, helpers });
     } catch {
       /* half written, or not ours */
     }

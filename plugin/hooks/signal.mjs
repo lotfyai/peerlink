@@ -277,9 +277,11 @@ async function main() {
       // The window ends in the normal way. Claude Code ends peerlink's helper in this same moment, so the hook itself
       // tells the background service (when one runs): a session with a strong row is then held for its sender. (/clear and
       // /resume end a conversation, not the window.)
-      if (!isCodexHook() && input.reason !== "clear" && input.reason !== "resume" && typeof input.session_id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(input.session_id)) {
-        noteEnded(input.session_id);
-        await askService({ event: "Ended", conv: input.session_id }, 400);
+      // The word names the helpers that live now: only their rows are handed over. (Not in a run: its helper holds nothing
+      // of its own.)
+      if (!isCodexHook() && !process.env.PEERLINK_WAKE_RUN && input.reason !== "clear" && input.reason !== "resume" && typeof input.session_id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(input.session_id)) {
+        const helpers = [helper, ...others].filter(Boolean).map((h) => Number(h.helper ?? h.pid)).filter((p) => Number.isInteger(p) && p > 0);
+        await askService({ event: "Ended", conv: input.session_id, helpers: noteEnded(input.session_id, helpers) }, 400);
       }
       await Promise.all([signal(helper, { ...base, reason: input.reason }, 300), tell({ ...base, reason: input.reason }, 300)]);
       return;

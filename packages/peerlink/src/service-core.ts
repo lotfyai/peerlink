@@ -539,7 +539,8 @@ export class WakeService {
         // The agent's own word that a session ended in the normal way (its end hook, peerlink's launcher). The grants are
         // the helper's: this only marks that its window closed, and the session is held when that helper is gone.
         await takeEnded();
-        const n = await markEnded({ ...(typeof m.conv === "string" ? { conv: m.conv } : {}), ...(typeof m.dir === "string" ? { dir: m.dir } : {}), ...(typeof m.agent === "string" ? { agent: m.agent } : {}) });
+        const helpers = Array.isArray(m.helpers) ? m.helpers.filter((p): p is number => Number.isInteger(p)) : undefined;
+        const n = await markEnded({ ...(typeof m.conv === "string" ? { conv: m.conv } : {}), ...(typeof m.dir === "string" ? { dir: m.dir } : {}), ...(typeof m.agent === "string" ? { agent: m.agent } : {}), ...(helpers ? { helpers } : {}) });
         if (n) await this.sync();
         return { ok: true, marked: n };
       }
