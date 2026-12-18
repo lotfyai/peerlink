@@ -280,6 +280,22 @@ describe("the sender's and the owner's view", () => {
     await until(eveStatus, (s) => /that session ended before a yes/.test(s));
     expect(await bar(eve, "eve-app", eveApp)).not.toContain("not delivered");
   }, 60_000);
+
+  it("MAJOR-6: in OpenCode every text about a waiting message names the person's own terminal", async () => {
+    const dir = projectOf(omar, "oc");
+    await fs.mkdir(dir, { recursive: true });
+    const oc = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, PEERLINK_AGENT: "opencode" });
+    peers.push(oc);
+    oc.userTurns = true;
+    const shared = String((await oc.call("command", { args: "share with eve ask first" })).data.say);
+    expect(shared).toContain("In OpenCode you read and answer it in your own terminal: peerlink inbox, then peerlink yes or peerlink no.");
+    for (const [args, line] of [["inbox", "peerlink inbox"], ["yes #AB12CD34", "peerlink yes"], ["no #AB12CD34", "peerlink no"]]) {
+      const r = String((await oc.call("command", { args })).data.say);
+      expect(r, args).toContain("In OpenCode you read and answer it in your own terminal");
+      expect(r, args).toContain(`To do it, the user types in their own terminal (not in OpenCode): ${line}`);
+    }
+    await oc.close().catch(() => {});
+  }, 60_000);
 });
 
 describe("the third pass of the review", () => {

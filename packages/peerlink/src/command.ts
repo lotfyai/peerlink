@@ -269,7 +269,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     };
   }
   if (askRow || bare || first === "inbox") {
-    if (!byPerson) return { status: "not_done", say: answer(failed(first === "inbox" ? "Not shown" : "Not answered"), { notes: ["Only the user reads and answers a message that waits for their yes.", "peerlink shows it to the user, never to the agent."], next: step("do it, the user types", first === "inbox" ? "peerlink inbox" : "peerlink yes") }) };
+    // (OpenCode: the line that the person typed reached the agent, so it can only be the person's own terminal: MAJOR-6.)
+    const there = app.terminalOnly();
+    if (!byPerson) return { status: "not_done", say: answer(failed(first === "inbox" ? "Not shown" : "Not answered"), { notes: ["Only the user reads and answers a message that waits for their yes.", "peerlink shows it to the user, never to the agent.", there], next: there ? step("do it, the user types in their own terminal (not in OpenCode)", first === "inbox" ? "peerlink inbox" : `peerlink ${(askRow ?? bare)?.[1]?.toLowerCase() ?? "yes"}`) : step("do it, the user types", first === "inbox" ? "peerlink inbox" : "peerlink yes") }) };
     app.assertUserTurn(first === "inbox" ? "reading a message that waits" : "yes or no to a message");
     if (first === "inbox") return { say: (await app.askScreen(true)) ?? "No message waits for your yes" };
     return app.answerAsk((askRow ?? bare)![1]!.toLowerCase() === "yes", askRow ? askRow[2]! : null);
@@ -773,7 +775,9 @@ async function share(app: SessionApp, names: string, typed = false): Promise<Rec
   const shared = await app.shareWith(picked, row);
   // Somebody asked for access before: this is the yes.
   for (const c of picked) await closeRequest(app, c, true);
-  return { say: sharedSay(shared, row, one, later(app, and(shared)) || null) };
+  // (OpenCode: where the person reads and answers a message that asks first: MAJOR-6.)
+  const where = row === "ask" ? app.terminalOnly() : null;
+  return { say: sharedSay(shared, row, one, [later(app, and(shared)), where].filter(Boolean).join(" ") || null) };
 }
 
 /** Codes that are not contacts and wrote to me: their messages wait at the server (never shown here). */

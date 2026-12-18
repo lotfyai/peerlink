@@ -350,6 +350,13 @@ export class SessionApp extends PeerApp {
   private isScheduled(s: HookSignal): boolean {
     return typeof s.prompt_hash === "string" && this.scheduled.has(s.prompt_hash);
   }
+  /**
+   * OpenCode gives peerlink no place that only the person reads (no hook answers a typed line there): a message that
+   * waits for a yes is read and answered in the person's own terminal. The words for that, or null in another agent.
+   */
+  terminalOnly(): string | null {
+    return this.agentNow === "opencode" ? "In OpenCode you read and answer it in your own terminal: peerlink inbox, then peerlink yes or peerlink no." : null;
+  }
   /** A question of peerlink itself is open on the fast path ("Send it?"): a bare yes is for it. */
   hasOwnQuestion(): boolean {
     return this.hookQuestion !== null && Date.now() - this.hookQuestion.at < 10 * 60_000;
@@ -3244,7 +3251,8 @@ export class SessionApp extends PeerApp {
     this.asks.add({ id: env.id, code: env.from, name, text: out.content, meta: { ...out.meta }, ...(out.byThread ? { byThread: true } : {}), ...(f ? { body: f.text, files: f.files, ...(f.long ? { long: true } : {}), ...(f.outside ? { outside: f.outside } : {}) } : {}), at: Date.now(), session: out.meta.session ?? null, to: (env.session ?? this.session).split("~")[0], ...(out.meta.late === "true" && out.meta.sent_at ? { sentAt: Number(out.meta.sent_at) } : {}) });
     // Its sender hears at once that the owner is asked; the owner sees in the bar that a message waits.
     this.sendReceipt(env.id, { from: env.from, session: out.meta.session ?? null }, CHAT_CODE.test(env.from) ? "waiting_approval" : "queued", { ask: "waits" });
-    this.userNotice(`${name} wrote, and waits for your yes. To read it: peerlink inbox`);
+    // (OpenCode has no place that only the person reads: there it is their own terminal.)
+    this.userNotice(`${name} wrote, and waits for your yes. To read it${this.agentNow === "opencode" ? ", type in your own terminal (not in OpenCode)" : ""}: peerlink inbox`);
     return { ...out, content: WAIT_FOR_MODEL };
   }
 
