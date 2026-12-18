@@ -11,7 +11,7 @@ git clone https://github.com/lotfyai/peerlink && cd peerlink
 corepack enable && pnpm install
 cd packages/relay
 npx wrangler login
-npx wrangler r2 bucket create peerlink-files   # encrypted files; R2 must be on in your Cloudflare account
+npx wrangler r2 bucket create peerlink-files   # encrypted files of webhook events only; R2 must be on in your Cloudflare account
 npx wrangler r2 bucket lifecycle add peerlink-files expire-1-day --expire-days 1 --abort-multipart-days 1
 npx wrangler deploy
 openssl rand -base64 33 | npx wrangler secret put IP_HASH_KEY   # required: key of the daily IP hash
@@ -20,7 +20,7 @@ openssl rand -base64 33 | npx wrangler secret put IP_HASH_KEY   # required: key 
 
 `wrangler.jsonc` turns off the `*.workers.dev` address (`"workers_dev": false`), because the public relay uses only its custom domain. For your own relay, attach a custom domain (see below), or set `"workers_dev": true` to get `https://peerlink-relay.<you>.workers.dev`. Then each person runs `npx -y peerlink-cli setup --relay https://<your relay>`.
 
-Every request is signed for the address of the relay. So give everyone the same address, and put no proxy in front that changes the host name: the relay then answers "bad signature" and names the address it was reached at. To run a relay without files, remove `r2_buckets` from `wrangler.jsonc`.
+Every request is signed for the address of the relay. So give everyone the same address, and put no proxy in front that changes the host name: the relay then answers "bad signature" and names the address it was reached at. Files between sessions never use the bucket: they go straight between two open sessions. To run a relay without webhook files, remove `r2_buckets` from `wrangler.jsonc`.
 
 Optional settings in `packages/relay/wrangler.jsonc` (`vars`):
 
@@ -33,6 +33,28 @@ Optional settings in `packages/relay/wrangler.jsonc` (`vars`):
 How many people a relay can carry, and what it costs: [CAPACITY.md](CAPACITY.md).
 
 On the Free plan, requests above a daily limit fail and cost nothing. (One code that uses all its daily limits writes about 98,000 rows, 6% of a day of the Paid plan but a whole day of the Free plan. On the Free plan, set lower ones, for example `LIMITS` `{"messagesPerDay": 300, "receiptsPerDay": 1500, "opsPerDay": 300, "loginsPerDay": 300}`.) On the Paid plan they go on and cost money: the soft stop ends that, and you should also set a spending limit in the Cloudflare dashboard. Stored files never pass `bucketBytes` (5 GB; R2 has 10 GB free) and are gone after a day.
+
+## Check what your relay stores
+
+One command reads everything that your deployed relay holds and says if any value is content. It reads through
+Cloudflare's API, not through the relay's code: every table of every Durable Object, and every bucket, KV namespace or
+other place of the Worker. It shows only tables, columns, kinds and counts, never a value, so you can share its output.
+
+```bash
+cd packages/relay
+CLOUDFLARE_API_TOKEN=<token> CLOUDFLARE_ACCOUNT_ID=<account id> pnpm check-storage   # --worker <name> if yours has another name
+```
+
+- The token: Account, Workers Scripts Write (Cloudflare's API asks for it to run SQL in an object; the check sends only
+  `SELECT`), and Workers R2 Storage Read if the Worker has a bucket.
+- The result: exit 0 "No content found"; exit 1 "Content found" with each table and column; exit 2 "Not proved" when a
+  place could not be read.
+- The cost: about 2 requests for each object (each person has one), and the rows that it reads. It needs Node.js 22.7 or
+  newer.
+- The rules are the list of [WHAT-THE-SERVER-SEES.md](WHAT-THE-SERVER-SEES.md). The day test
+  (`test/day-storage.test.ts`) plays a day of use and runs the same check.
+- What it cannot prove: that the relay does not send data somewhere else, and what Cloudflare keeps in its own backups
+  (30 days, see [WHAT-THE-SERVER-SEES.md](WHAT-THE-SERVER-SEES.md)).
 
 ## Custom domain (recommended for webhooks)
 

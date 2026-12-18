@@ -18,7 +18,7 @@ async function count(code: string, table: string): Promise<number> {
 
 describe("registration", () => {
   it("serves a banner", async () => {
-    expect(await (await call("/")).text()).toContain("peerlink relay");
+    expect(await (await call("/")).text()).toMatch(/^peerlink relay \d+\.\d+\.\d+\S* \(protocol \d+[^)]*\)\n/);
   });
 
   it("registers with challenge + signature and serves public keys", async () => {

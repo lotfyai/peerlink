@@ -20,6 +20,8 @@
   // MAIL_FROM below, and the secret EMAIL_KEY (`npx wrangler secret put EMAIL_KEY`). Without the secret the relay sends no
   // mail and says so ("this server sends no mail"): the state between the deploy and the secret (docs/RELEASING.md).
   "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["login@peerlink-cli.com"] }],
+  // Which version runs: GET / prints its tag (the commit, from the deploy workflow) and the time of its upload.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "durable_objects": {
     "bindings": [
       { "name": "MAILBOX", "class_name": "Mailbox" },

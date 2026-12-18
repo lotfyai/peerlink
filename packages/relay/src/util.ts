@@ -3,6 +3,8 @@ import { DEFAULT_LIMITS, ab, equalBytes, fromB64, toHex, utf8, type Limits } fro
 export interface Env {
   MAILBOX: DurableObjectNamespace<import("./presence.ts").Mailbox>;
   DIRECTORY: DurableObjectNamespace<import("./directory.ts").Directory>;
+  /** Which version of the Worker runs (Cloudflare fills it): its id, the deploy's tag (the commit) and the time of the upload. */
+  CF_VERSION_METADATA?: { id?: string; tag?: string; timestamp?: string };
   OPERATOR_CODE?: string;
   /** The address of the chat Worker (packages/chat). Empty: this relay has no MCP for chat apps. */
   CHAT_URL?: string;
