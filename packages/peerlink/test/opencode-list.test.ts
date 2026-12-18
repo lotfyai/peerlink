@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { opencodeTuiPart } from "../src/install.ts";
 import { ownRows, savePicks } from "../src/pick.ts";
+import { IN_WINDOW_NOTE, inWindow } from "../src/opencode-list.ts";
 
 type Dialog = { title: string; options: Array<{ title: string; value: string }>; current?: string };
 type Tui = {
@@ -154,5 +155,57 @@ describe("OpenCode: the person's own share list is OpenCode's own list", () => {
     expect(await files()).toHaveLength(1);
     close();
     expect(await files()).toHaveLength(0);
+  });
+});
+
+describe("OpenCode: a list that the window opens is not printed a second time", () => {
+  const app = { agentOfNow: "opencode", session: SESSION } as unknown as Parameters<typeof inWindow>[0];
+  /** The command tool's answer of a share with no row, as command.ts gives it. */
+  const answer = (rows: string[]) => ({ say: "How can sara use \"shop\"?", choose: { question: "How can sara use \"shop\"?", options: rows.map((then, i) => ({ label: `row ${i}`, then })) } });
+  // (The order of the rows is the list's own: the row that changes nothing first.)
+  const ROWS = ["not now share", ...THREE];
+  let cfg = "";
+  beforeEach(async () => {
+    cfg = await fs.mkdtemp(path.join(os.tmpdir(), "pl-oclist-cfg-"));
+    process.env.OPENCODE_CONFIG_DIR = cfg;
+    await fs.mkdir(path.join(cfg, "plugins", "peerlink"), { recursive: true });
+    await fs.writeFile(path.join(cfg, "plugins", "peerlink", "tui.js"), opencodeTuiPart(home));
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
+    await fs.writeFile(path.join(home, "run", `ocw-${process.pid}.json`), JSON.stringify({ pid: process.pid, dir, at: Date.now() }));
+  });
+  afterEach(async () => {
+    delete process.env.OPENCODE_CONFIG_DIR;
+    await fs.rm(cfg, { recursive: true, force: true });
+  });
+
+  it("the list opens: the answer is the question and one note, with no rows", async () => {
+    await savePicks(SESSION, ROWS, false);
+    const r = (await inWindow(app, answer(ROWS))) as Record<string, unknown>;
+    expect(r).toEqual({ say: `How can sara use this session?\n${IN_WINDOW_NOTE}` });
+    // The dialog has the same rows in their order; the first one, which changes nothing, is marked.
+    const w = fakeWindow();
+    const stop = tui.peerlinkLists(w.ctx, dir, Date.now() - 1000);
+    await savePicks(SESSION, ROWS, false);
+    await until(() => w.dialogs.length === 1);
+    const d = w.dialogs[0]!.d;
+    expect(d.options.map((o) => o.title)).toEqual(["1  Not now: share nothing.", "2  Ask first", "3  Always allow", "4  It's me"]);
+    expect(d.current).toBe(d.options[0]!.value);
+    w.dialogs[0]!.answer(undefined);
+    stop();
+  });
+
+  it("the list cannot open: the answer stays whole (no window, an older window part, the agent's own list)", async () => {
+    await savePicks(SESSION, ROWS, false);
+    await fs.rm(path.join(home, "run", `ocw-${process.pid}.json`));
+    expect(await inWindow(app, answer(ROWS))).toEqual(answer(ROWS));
+    await fs.writeFile(path.join(home, "run", `ocw-${process.pid}.json`), JSON.stringify({ pid: process.pid, dir, at: Date.now() }));
+    await fs.writeFile(path.join(cfg, "plugins", "peerlink", "tui.js"), "// an older window part\n");
+    expect(await inWindow(app, answer(ROWS))).toEqual(answer(ROWS));
+    await fs.writeFile(path.join(cfg, "plugins", "peerlink", "tui.js"), opencodeTuiPart(home));
+    await savePicks(SESSION, ROWS, true);
+    expect(await inWindow(app, answer(ROWS))).toEqual(answer(ROWS));
+    // (Another agent: never.)
+    await savePicks(SESSION, ROWS, false);
+    expect(await inWindow({ agentOfNow: "codex", session: SESSION } as never, answer(ROWS))).toEqual(answer(ROWS));
   });
 });

@@ -7,8 +7,10 @@
 // this one always has one. With approval "never" Codex declines every form at once, and `codex exec` cancels it: then
 // nothing changes, and the typed number works as before.
 //
-// What the person sees: the question, the rows with the same numbers as in the text, and a last row "Not now" that is
-// marked from the start, so Enter by habit changes nothing. Esc (cancel) and F6 (decline) change nothing either.
+// What the person sees: the question, and the rows in their order with their numbers. The row that changes nothing is
+// marked from the start (the list's own "not now" row, else a last row "Not now"), so Enter by habit changes nothing.
+// Esc (cancel) and F6 (decline) change nothing either. Where the form opens, the text answer is the question alone (the
+// form holds the rows); where Codex declines it by itself, the text keeps its numbered rows, as before.
 // The chosen row runs as its own words, exactly as if the person typed "$peerlink share sara always allow" (every
 // check of a typed line: the fence, the person's words for a strong row), and only while that list is still the newest
 // open question of this session (its id). A new list in its answer opens as the next form. A row that needs a text
@@ -22,8 +24,6 @@ import { agentPpid } from "./parent.ts";
 import type { SessionApp } from "./session-app.ts";
 import { loadState, type PickList } from "./store.ts";
 
-/** The hint under a question where its list opens (the same words as in Claude Code: register.js CHOOSE_LINE). */
-export const CHOOSE_LINE = "Choose a row with the arrow keys and Enter, or type its number.";
 /** A list is good for 10 minutes (pick.ts). */
 const OPEN_MS = 10 * 60_000;
 /** A form that comes back sooner was answered by Codex itself (approval "never", codex exec), not by a person. */
@@ -33,8 +33,6 @@ const BY_ITSELF_MS = 250;
 const NOTHING = /^not (?:now|yet)\b/i;
 /** The value of the row that changes nothing. */
 const NOT_NOW = "0";
-/** The hook's answer goes to Codex first; then the form opens over it. */
-const AFTER_ANSWER_MS = 300;
 
 /** What the form needs of the MCP server (server.ts: mcp.server). */
 export interface FormHost {
@@ -100,11 +98,9 @@ export function chosenRow(r: ElicitResult | null, list: PickList): number | null
   return i >= 0 && i < list.then.length ? i : null;
 }
 
-/** The hint under the question says that the list opens (only where it really does). */
-export function withChooseLine(say: string): string {
-  return say
-    .replace(/^( *)Type the number: peerlink 1(?:: <text>)?$/m, `$1${CHOOSE_LINE}`)
-    .replace(/^( *)To answer: (peerlink yes {3}or {3}peerlink no)$/m, "$1Choose a row with the arrow keys and Enter, or type: $2");
+/** The text of a question whose form opens: the question alone (the form holds the rows). */
+export function shortSay(list: PickList, say: string): string {
+  return clean(list.question) || clean(say.split("\n")[0]) || "Choose one:";
 }
 
 /**
@@ -143,9 +139,8 @@ export function codexForms(app: SessionApp, host: FormHost, neverAsks: () => boo
   const run: Run = app.runFromHook.bind(app);
   /** The form that is open now: a newer question, or a line that the person typed, closes it. */
   let open: AbortController | null = null;
-  /** Codex answered the last form by itself: forms do not open here (null: not known yet, the settings say). */
-  let declines: boolean | null = null;
-  const formsOpen = (): boolean => host.canForm() && !(declines ?? neverAsks());
+  /** The last form came back sooner than any person answers: Codex declined or cancelled it by itself. */
+  let byCodex = false;
   const close = () => {
     open?.abort();
     open = null;
@@ -160,10 +155,10 @@ export function codexForms(app: SessionApp, host: FormHost, neverAsks: () => boo
     try {
       const r = await host.elicit(params, ac.signal);
       if (ac.signal.aborted) return null;
-      // (Learn: an answer faster than any person came from Codex itself.)
-      declines = r.action !== "accept" && Date.now() - t < BY_ITSELF_MS;
+      byCodex = r.action !== "accept" && Date.now() - t < BY_ITSELF_MS;
       return r;
     } catch {
+      byCodex = Date.now() - t < BY_ITSELF_MS;
       return null;
     } finally {
       clearTimeout(timer);
@@ -180,10 +175,11 @@ export function codexForms(app: SessionApp, host: FormHost, neverAsks: () => boo
   };
 
   /** Open the form of a list; its row runs while that list is still the newest open question here. */
-  const offer = async (list: PickList & { id: string; labels: string[] }): Promise<void> => {
+  const offer = async (list: PickList & { id: string; labels: string[] }, first: (shown: boolean) => void = () => {}): Promise<void> => {
     // (Only the newest question: a line typed meanwhile made another one, or ended it.)
-    if (!host.canForm() || (await personList(app.session))?.id !== list.id) return;
+    if (!host.canForm() || (await personList(app.session))?.id !== list.id) return first(false);
     const r = await ask(listForm(list, app.rootHere()), list.at + OPEN_MS);
+    first(!byCodex);
     const i = chosenRow(r, list);
     // (A row that needs a text runs nothing here: its line in the form says what to type.)
     if (i === null || needsText(list, i)) return;
@@ -201,10 +197,18 @@ export function codexForms(app: SessionApp, host: FormHost, neverAsks: () => boo
     const r = await run(raw, opts);
     if (!r.handled || !r.say) return r;
     const list = await personList(app.session, t0).catch(() => null);
-    if (!list || !host.canForm()) return r;
-    const say = formsOpen() ? withChooseLine(r.say) : r.say;
-    setTimeout(() => void offer(list).catch(() => {}), AFTER_ANSWER_MS).unref();
-    return { ...r, say };
+    // (No form here: the whole text with the numbers, as before.)
+    if (!list || !host.canForm() || neverAsks()) return r;
+    // The form goes out before this answer, so that the answer can be true: Codex declines or cancels a form by itself at
+    // once (approval "never", a window that draws none), and then the text keeps its rows. A form that is still open
+    // after that moment is on the screen: the text is the question alone, and the form holds the rows.
+    let settle: (shown: boolean) => void = () => {};
+    const shown = new Promise<boolean>((resolve) => (settle = resolve));
+    const timer = setTimeout(() => settle(true), BY_ITSELF_MS + 50);
+    void offer(list, (s) => settle(s)).catch(() => settle(false));
+    const open = await shown;
+    clearTimeout(timer);
+    return open ? { ...r, say: shortSay(list, r.say) } : r;
   };
   return () => {
     close();

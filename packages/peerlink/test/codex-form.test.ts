@@ -6,8 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
-import { CHOOSE_LINE, chosenRow, codexNeverAsks, listForm, withChooseLine } from "../src/codex-form.ts";
-import { OPEN_QUESTION } from "../src/pick.ts";
+import { chosenRow, codexNeverAsks, listForm, shortSay } from "../src/codex-form.ts";
+import { ROW_TEXT } from "../src/access.ts";
 import type { PickList } from "../src/store.ts";
 
 type Form = { params: Record<string, any>; answer: (r: Record<string, unknown>) => void; at: number };
@@ -33,6 +33,7 @@ let codexHome = "";
 const peers: Peer[] = [];
 let app: Peer;
 let plain: Peer;
+let declining: Peer;
 let saraSide: Peer;
 const forms = new Forms();
 
@@ -49,6 +50,13 @@ const endpoint = async (home: string, project: string): Promise<{ shares: string
 const picks = async (): Promise<Record<string, PickList>> => JSON.parse(await fs.readFile(path.join(ali, "state.json"), "utf8")).picks ?? {};
 const rowsOf = (f: Form): Array<{ const: string; title: string }> => f.params.requestedSchema.properties.row.oneOf;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The value of a row of the form, by its words (the order of the rows is the list's own). */
+const rowOf = (f: Form, title: string): string => rowsOf(f).find((r) => r.title === title)!.const;
+/** A text answer that holds no row of a list and no hint to choose one: the form holds them. */
+const noRows = (say: string) => {
+  expect(say).not.toMatch(/^ {4}\d{1,2} {2}\S/m);
+  expect(say).not.toMatch(/Choose a row|Type the number/);
+};
 /** Nothing of Sara's rights changed: no share, and no row. */
 const noShare = async () => expect((await endpoint(ali, "app")).shares).toEqual([]);
 
@@ -61,15 +69,18 @@ beforeAll(async () => {
   initIdentity(sara, relay.url, "Sara");
   const dir = path.join(ali, "projects", "app");
   const other = path.join(ali, "projects", "plain");
-  for (const d of [dir, other]) await fs.mkdir(d, { recursive: true });
+  const third = path.join(ali, "projects", "never");
+  for (const d of [dir, other, third]) await fs.mkdir(d, { recursive: true });
   const env = { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", PEERLINK_AGENT: "codex", CODEX_HOME: codexHome };
   app = await startPeer(ali, "", { ...env, CLAUDE_PROJECT_DIR: dir }, { cwd: dir, elicit: forms.elicit });
   // A Codex that draws no forms (no capability): the text stays as it was.
   plain = await startPeer(ali, "", { ...env, CLAUDE_PROJECT_DIR: other }, { cwd: other });
+  // A Codex that declines every form by itself at once (approval "never" chosen in its window, an editor that draws none).
+  declining = await startPeer(ali, "", { ...env, CLAUDE_PROJECT_DIR: third }, { cwd: third, elicit: async () => ({ action: "decline" }) });
   const sdir = path.join(sara, "projects", "web");
   await fs.mkdir(sdir, { recursive: true });
   saraSide = await startPeer(sara, "", { PEERLINK_NAME: "", CLAUDE_PROJECT_DIR: sdir, PEERLINK_AGENT: "claude-code" }, { cwd: sdir });
-  peers.push(app, plain, saraSide);
+  peers.push(app, plain, declining, saraSide);
   await saraSide.call("command", { args: `accept ${String((await app.call("command", { args: "invite" })).data.link)}` });
 }, 120_000);
 afterAll(async () => {
@@ -79,24 +90,31 @@ afterAll(async () => {
 });
 
 describe("Codex: the rows of a typed line open as Codex's own form", () => {
-  it("the form has the question, the rows with the numbers of the text, and 'Not now' marked; the hint says that the list opens", async () => {
+  it("the form opens: the text is the question alone; the form has the rows in their order, the row that changes nothing marked", async () => {
     const n = forms.list.length;
     const say = await type(app, "share with sara");
-    // (The share list's own fourth row "Not now: share nothing." (ux-owner) is the marked row of the form, in its place.)
-    expect(say).toMatch(/^How can Sara use "app[^"]*"\?\n\n {4}1 {2}Ask first[^\n]*\n {4}2 {2}Always allow[^\n]*\n {4}3 {2}It's me[^\n]*\n {4}4 {2}Not now[^\n]*\n\n {2}Choose a row with the arrow keys and Enter, or type its number\.$/);
-    expect(OPEN_QUESTION.test(say)).toBe(true);
     const f = await forms.next(n);
+    expect(say.split("\n")[0]).toMatch(/^How can Sara use "app[^"]*"\?$/);
+    noRows(say);
     expect(f.params.message).toMatch(/^How can Sara use "app[^"]*"\?$/);
-    expect(rowsOf(f).map((r) => r.const)).toEqual(["1", "2", "3", "4"]);
-    expect(rowsOf(f)[1]!.title).toMatch(/^Always allow: /);
-    expect(rowsOf(f)[3]!.title).toBe("Not now: share nothing.");
-    expect(f.params.requestedSchema.properties.row.default).toBe("4");
+    const titles = rowsOf(f).map((r) => r.title);
+    for (const t of [ROW_TEXT.ask, ROW_TEXT.always, ROW_TEXT.me]) expect(titles).toContain(t);
+    const nothing = rowsOf(f).filter((r) => /^Not now/.test(r.title));
+    expect(nothing).toHaveLength(1);
+    expect(f.params.requestedSchema.properties.row.default).toBe(nothing[0]!.const);
     // Enter by habit: the marked row. Nothing changes, and the typed number still works.
-    f.answer({ action: "accept", content: { row: "4" } });
+    f.answer({ action: "accept", content: { row: nothing[0]!.const } });
     await sleep(300);
     await noShare();
     expect(forms.list.length).toBe(n + 1);
     expect(Object.values(await picks()).some((p) => p.then.includes("share sara always allow"))).toBe(true);
+  });
+
+  it("a form that Codex declines by itself: the whole text with the numbered rows, as before", async () => {
+    const say = await type(declining, "share with sara");
+    expect(say).toMatch(/^How can Sara use "never[^"]*"\?\n\n {4}1 {2}/);
+    expect(say).toContain(ROW_TEXT.always);
+    expect(say).toMatch(/\n {2}Type the number: peerlink 1$/);
   });
 
   it("a declined or cancelled form changes nothing", async () => {
@@ -117,7 +135,7 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
     await type(app, "share with sara");
     const f = await forms.next(n);
     await sleep(300);
-    f.answer({ action: "accept", content: { row: "2" } });
+    f.answer({ action: "accept", content: { row: rowOf(f, ROW_TEXT.always) } });
     let ep = await endpoint(ali, "app");
     for (const end = Date.now() + 5000; !ep.shares.length && Date.now() < end; await sleep(50)) ep = await endpoint(ali, "app");
     expect(ep.shares).toHaveLength(1);
@@ -136,7 +154,7 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
     await type(app, "share with sara");
     const old = await forms.next(n);
     await type(app, "unshare sara");
-    old.answer({ action: "accept", content: { row: "2" } });
+    old.answer({ action: "accept", content: { row: rowOf(old, ROW_TEXT.always) } });
     await sleep(500);
     await noShare();
     // The agent's own call makes the newest list: the person's form answers nothing then, and says so.
@@ -145,7 +163,7 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
     const f = await forms.next(n);
     await app.callInTurn("share sara");
     await app.signal({ event: "Stop" });
-    f.answer({ action: "accept", content: { row: "3" } });
+    f.answer({ action: "accept", content: { row: rowOf(f, ROW_TEXT.me) } });
     await sleep(500);
     await noShare();
   });
@@ -170,33 +188,36 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
 
   it("a row that needs a text runs nothing from the form: its line says what to type", async () => {
     await saraSide.call("command", { args: "share with ali always allow" });
-    let f: Form;
-    for (const end = Date.now() + 10_000; ; ) {
+    let f: Form | null = null;
+    for (const end = Date.now() + 10_000; !f; await sleep(200)) {
+      if (Date.now() > end) throw new Error("no list with sara/web");
       const n = forms.list.length;
       const say = await type(app, "message");
-      if (say.includes("sara/web")) {
-        expect(say).toContain(CHOOSE_LINE);
-        f = await forms.next(n);
-        break;
-      }
-      if (Date.now() > end) throw new Error(say);
-      await sleep(200);
+      if (forms.list.length <= n) continue;
+      const g = await forms.next(n);
+      if (!rowsOf(g).some((r) => r.title.startsWith("sara/web"))) continue;
+      expect(say.split("\n")[0]).toBe("Who gets the message?");
+      noRows(say);
+      f = g;
     }
-    expect(f.params.message).toBe("Who gets the message?");
-    const rows = rowsOf(f);
-    expect(rows.at(-1)!.title).toBe("Not now: change nothing");
+    expect(f!.params.message).toBe("Who gets the message?");
+    const rows = rowsOf(f!);
+    const nothing = rows.filter((r) => /^(?:Not now|None of them)/.test(r.title));
+    expect(nothing).toHaveLength(1);
+    expect(f!.params.requestedSchema.properties.row.default).toBe(nothing[0]!.const);
     const web = rows.find((r) => r.title.startsWith("sara/web"))!;
     expect(web.title).toBe(`sara/web (type it: $peerlink ${web.const}: <text>)`);
     await sleep(300);
     const n = forms.list.length;
-    f.answer({ action: "accept", content: { row: web.const } });
+    f!.answer({ action: "accept", content: { row: web.const } });
     await sleep(500);
     expect(forms.list.length).toBe(n);
     expect(saraSide.events.filter((x) => x.meta.kind === "peer")).toEqual([]);
   });
 
-  it("a Codex that draws no forms: the text says 'Type the number', and no form is sent", async () => {
+  it("a Codex that draws no forms: the whole text with the numbered rows, and no form is sent", async () => {
     const say = await type(plain, "share with sara");
+    expect(say).toMatch(/^How can Sara use "plain[^"]*"\?\n\n {4}1 {2}/);
     expect(say).toMatch(/\n {2}Type the number: peerlink 1$/);
   });
 });
@@ -223,9 +244,9 @@ describe("the form's parts", () => {
     const p = (listForm({ ...base, then: ["message eve/x:"], labels: ["eve/\u001b[31mx\u0007\nnew line"] }).requestedSchema.properties as Record<string, any>).row;
     expect(p.oneOf[0].title).toBe("eve/x new line (type it: peerlink 1: <text>)");
   });
-  it("the hint where the list opens; the yes or no line too", () => {
-    expect(withChooseLine("Q?\n\n    1  a\n\n  Type the number: peerlink 1")).toBe(`Q?\n\n    1  a\n\n  ${CHOOSE_LINE}`);
-    expect(withChooseLine("Q?\n\n  To answer: peerlink yes   or   peerlink no")).toBe("Q?\n\n  Choose a row with the arrow keys and Enter, or type: peerlink yes   or   peerlink no");
+  it("the text where the form opens: the question alone, in one line", () => {
+    expect(shortSay({ ...base, then: ["x"] }, "Send it?\n\n    1  a\n\n  Type the number: peerlink 1")).toBe("Send it?");
+    expect(shortSay({ at: 1, then: ["x"] }, "Who gets it?\n\n    1  a")).toBe("Who gets it?");
   });
   it("a Codex that never asks (approval never) is known from its command line or its config", () => {
     expect(codexNeverAsks("codex --yolo", "")).toBe(true);
