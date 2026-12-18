@@ -847,8 +847,10 @@ export class WakeService {
         return { ok: true, run: run.id };
       }
       case "Later": {
-        // A message that came to the run's own session after the run took its messages: it waits here for the next run.
-        if (!h || !h.run || !m.env || typeof m.env !== "object") return { mine: false };
+        // A message that came to a run's helper through the session's own address: it waits here for the next run (also
+        // when no run works now: then a run starts for it). The service checks it as any message: a sender with no
+        // strong row is the helper's (as in a window).
+        if (!h || !m.env || typeof m.env !== "object") return { mine: false };
         return { mine: await this.onEnvelope(h, null, m.env as Envelope, true) };
       }
       case "ChatAnswer":

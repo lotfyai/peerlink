@@ -145,7 +145,7 @@ export class WakeSession {
 
   /** A message that came to the run's own session after the run took its messages: the service keeps it for the next run. */
   async later(env: Envelope): Promise<boolean> {
-    if (!this.side?.took || env.kind !== "peer") return false;
+    if (!this.side || env.kind !== "peer") return false;
     return this.side.later(env).catch(() => false);
   }
 

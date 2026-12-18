@@ -105,6 +105,8 @@ async function startService(limits: Deps["limits"] = {}): Promise<void> {
         o.onOut("out", '{"type":"system","subtype":"init"}\n');
         // As the agent does it: peerlink's helper is its child, with the variables that the service gave to the agent.
         peer = await startPeer(homeB, "", env({ CLAUDE_CODE_SESSION_ID: String(o.env.PEERLINK_WAKE_CONV), PEERLINK_WAKE_RUN: String(o.env.PEERLINK_WAKE_RUN), PEERLINK_WAKE_CONV: String(o.env.PEERLINK_WAKE_CONV), PEERLINK_TEST_CLAUDE_ARGS: "claude -p --resume x" }));
+        // (The run was ended while its agent still started: as the real process group, its helper ends too.)
+        if (over) return void (await peer.close().catch(() => {}));
         // The prompt hook of the agent, with the one prompt of the run.
         const hook = await peer.signal({ event: "UserPromptSubmit", session_id: o.env.PEERLINK_WAKE_CONV, user_typed: true, said: cmd.args.find((a) => a === WAKE_PROMPT), wake: true, tainted: false, msg_ids: [] });
         if (process.env.WAKE_DEBUG) console.log("HOOK", JSON.stringify(hook), "\nSTDERR", peer.stderr.slice(-1800));
@@ -393,6 +395,40 @@ describe("wake: the whole way with real helpers", () => {
     await svc!.handle({ event: "StopWork", all: true });
     await until(() => runsNow().length === 0);
   }, 60_000);
+
+  it("the capture of rc.20 (WAKE-006 red under load): the run's Take finds nothing, and the strong sender's next message reaches the run's helper through the session's own address: it never asks first, and it goes back to the service for the next run", async () => {
+    script = () => new Promise<void>(() => {});
+    await afterStoppedRun();
+    expect(await heldOnline()).toBe(true);
+    // The service answers the run's Take with no run: as when the run was stopped before its helper asked, or the answer
+    // was lost under load.
+    const real = svc!.handle.bind(svc!);
+    let noRun = true;
+    svc!.handle = async (m) => (noRun && m.event === "Take" ? { run: null } : real(m));
+    try {
+      const before = runs.length;
+      await alice.send("Bob", "ORDER-1 the first message of the run");
+      await until(() => runs.length === before + 1);
+      expect(runs.at(-1)!.context).toBe("");
+      // The next message: the session's own address is the run's helper now.
+      const r2 = await alice.send("Bob", "ORDER-2 the next message");
+      const id2 = String(r2.data.msg_id);
+      await until(async () => (await states(id2)).length > 2);
+      await sleep(1500);
+      expect((await states(id2)).join(" | ")).not.toMatch(/yes/);
+      // It waits at the service, with its grant, for the next run.
+      await until(() => ((svc!.state() as { sessions: Array<{ waiting: number }> }).sessions[0]?.waiting ?? 0) === 1);
+      noRun = false;
+      await svc!.handle({ event: "StopWork", all: true });
+      await until(() => runs.length === before + 2, 30_000);
+      expect(runs.at(-1)!.context).toContain("ORDER-2 the next message");
+    } finally {
+      svc!.handle = real;
+      noRun = false;
+      await svc!.handle({ event: "StopWork", all: true });
+      await until(() => runsNow().length === 0);
+    }
+  }, 90_000);
 
   it("unshare while the window is closed: the session is dropped at once, the address is new, and the next message is 'closed'", async () => {
     const before = (await loadWake()).sessions[session]!.wake;

@@ -387,7 +387,13 @@ export async function begin(endpoint: string, conv: string | null): Promise<Begi
   // (The service writes the mark as it starts the run: a moment for it.)
   for (let i = 0; mine && i < 30 && runIn(rec.conv)?.run !== mine; i++) await new Promise((r) => setTimeout(r, 100));
   const mark = runIn(rec.conv);
-  if (mark && mine && mark.run === mine) return { run: mine, busy: null, adopted: [] };
+  if (mark && mine && mark.run === mine) {
+    // The run's helper holds the record's grants from its first moment, before it connects: a message that reaches it
+    // through the session's own address (a sender tries that first) is never "ask first" for a sender whose strong row
+    // the service holds, also when the run's Take later finds nothing (the run was stopped, the answer was lost).
+    const adopted = await adopt(endpoint, rec.grants);
+    return { run: mine, busy: null, adopted };
+  }
   // A helper that was started for a run that is over (its keeper started it again after the run ended) is no window: it
   // takes nothing, and the background service keeps the session.
   if (mine) return { ...none, over: true };
@@ -497,7 +503,9 @@ export class RunSide {
 
   /** A message that came to this session after the run took its own: does it wait at the service for the next run? */
   async later(env: Envelope): Promise<boolean> {
-    if (!this.took || env.kind !== "peer") return false;
+    // (Every message of a strong sender that reaches the run's helper through its own connection goes back to the
+    // service, also before or without a Take: a run has one turn, and that turn took what the service gave it.)
+    if (env.kind !== "peer") return false;
     const r = await askService({ event: "Later", endpoint: this.endpoint, env }, 4000);
     return r?.mine === true;
   }
