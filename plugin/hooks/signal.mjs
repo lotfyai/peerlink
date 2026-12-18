@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { waitForHelpers, AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -62,7 +62,7 @@ async function main() {
   const input = (await readInput(1000)) ?? {};
   // Normally one helper. When peerlink is loaded twice in this session, the first one answers and the
   // others get the same facts about the turn, so a message through any of them is guarded.
-  const [helper = null, ...others] = findHelpers(input.session_id);
+  let [helper = null, ...others] = findHelpers(input.session_id);
   const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}) };
   const tell = (msg, waitMs) => Promise.all(others.map((h) => request(h, msg, waitMs)));
   switch (event) {
@@ -103,6 +103,9 @@ async function main() {
       return;
     }
     case "UserPromptSubmit": {
+      // A run with no window (wake.ts): Claude Code runs this hook some milliseconds after it started peerlink's helper, before
+      // that helper is ready. The hook of the run's one fixed prompt waits for the run's own helper (at most 12 seconds).
+      if (!helper && process.env.PEERLINK_WAKE_RUN && typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT) [helper = null, ...others] = await waitForHelpers(input.session_id, 12000);
       // Fast path (Claude Code): an exact peerlink command that the user typed runs in the helper, with
       // no model turn; its answer is shown to the user and the prompt goes no further. The helper
       // checks the form first and answers handled:false when it is not exact (then the model handles it).
@@ -212,7 +215,7 @@ async function main() {
       // A run with no window: its one prompt is peerlink's own fixed line, and the helper answers with the messages that the
       // run was started for (it takes them from the background service first, so it gets more time).
       const wake = typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT;
-      const [r, more] = await Promise.all([request(helper, wake ? { ...facts, wake: true } : facts, wake ? 15000 : 1500), tell(facts, 1500)]);
+      const [r, more] = await Promise.all([request(helper, wake ? { ...facts, wake: true } : facts, wake ? 11000 : 1500), tell(facts, 1500)]);
       const also = more.find((x) => x && typeof x === "object" && x.tainted === true);
       const state =
         r && typeof r === "object" && typeof r.tainted === "boolean"
@@ -277,11 +280,13 @@ async function main() {
       // The window ends in the normal way. Claude Code ends peerlink's helper in this same moment, so the hook itself
       // tells the background service (when one runs): a session with a strong row is then held for its sender. (/clear and
       // /resume end a conversation, not the window.)
-      // The word names the helpers that live now: only their rows are handed over. (Not in a run: its helper holds nothing
-      // of its own.)
+      // Claude Code 2.1.352 runs this hook 2 seconds after it ended the helper (SIGINT, then SIGTERM): the word names the
+      // agent's own process, which still lives here, and only the record of this window is marked by it. (Not in a run:
+      // its helper holds nothing of its own.)
       if (!isCodexHook() && !process.env.PEERLINK_WAKE_RUN && input.reason !== "clear" && input.reason !== "resume" && typeof input.session_id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(input.session_id)) {
-        const helpers = [helper, ...others].filter(Boolean).map((h) => Number(h.helper ?? h.pid)).filter((p) => Number.isInteger(p) && p > 0);
-        await askService({ event: "Ended", conv: input.session_id, helpers: noteEnded(input.session_id, helpers) }, 400);
+        const agentPid = claudePid();
+        noteEnded(input.session_id, agentPid);
+        await askService({ event: "Ended", conv: input.session_id, ...(Number.isInteger(agentPid) && agentPid > 1 ? { agent_pid: agentPid } : {}) }, 400);
       }
       await Promise.all([signal(helper, { ...base, reason: input.reason }, 300), tell({ ...base, reason: input.reason }, 300)]);
       return;

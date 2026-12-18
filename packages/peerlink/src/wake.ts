@@ -14,7 +14,8 @@
 //                         names it.
 //   Antigravity CLI       peerlink's helper does not start in print mode, and peerlink's own tools are refused there. So
 //                         the guard would be off: NO wake. Its senders hear "closed".
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { processesSoon } from "../../../plugin/hooks/windows.mjs";
 import type { WakeAgent } from "./wake-store.ts";
 
 /** The one prompt of a run. The same line that an open Antigravity window gets when something waits (antigravity.ts). */
@@ -220,4 +221,26 @@ export function startRun(
       }, 5000).unref();
     },
   };
+}
+
+/**
+ * The processes below `root` now: the agent of a run and everything that it started. A command of the agent that still runs
+ * (a long build or test) is one of them, so a quiet run that waits for its own command is not "stuck" (service-core.ts).
+ */
+export async function processesBelow(root: number): Promise<Set<number>> {
+  const table = new Map<number, number>();
+  if (process.platform === "win32") {
+    for (const [pid, p] of (await processesSoon()) as Map<number, { ppid: number }>) table.set(pid, p.ppid);
+  } else {
+    const out = await new Promise<string>((resolve, reject) => execFile("ps", ["-A", "-o", "pid=,ppid="], { timeout: 4000, maxBuffer: 8 << 20 }, (e, o) => (e ? reject(e) : resolve(o))));
+    for (const l of out.split("\n")) {
+      const [pid, ppid] = l.trim().split(/\s+/).map(Number);
+      if (Number.isInteger(pid) && Number.isInteger(ppid)) table.set(pid!, ppid!);
+    }
+  }
+  const kids = new Map<number, number[]>();
+  for (const [pid, ppid] of table) kids.set(ppid, [...(kids.get(ppid) ?? []), pid]);
+  const below = new Set<number>();
+  for (const todo = [root]; todo.length && below.size < 2000; ) for (const k of kids.get(todo.pop()!) ?? []) if (!below.has(k)) below.add(k), todo.push(k);
+  return below;
 }

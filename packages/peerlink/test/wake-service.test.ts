@@ -9,7 +9,7 @@ import { boxBeforeNm, boxDecryptAfterNm, boxEncryptAfterNm, genBoxKeyPair, genSi
 import { Identity } from "../src/identity.ts";
 import { WakeService, grantHolds, keyMark, type WakeConn } from "../src/service-core.ts";
 import type { Contact } from "../src/store.ts";
-import { STRONGER_SWITCH, WAKE_PROMPT, wakeCommand, type WakeCommand } from "../src/wake.ts";
+import { STRONGER_SWITCH, WAKE_PROMPT, processesBelow, wakeCommand, type WakeCommand } from "../src/wake.ts";
 import { WAKE_LINE } from "../src/antigravity.ts";
 import { askService, loadWake, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, updateWake, type WakeRecord } from "../src/wake-store.ts";
 
@@ -107,8 +107,12 @@ async function hold(...recs: WakeRecord[]): Promise<void> {
   });
 }
 
+/** The processes below a run's agent, as the test plays them (wake.ts processesBelow). */
+let below: Set<number> = new Set();
+
 async function service(limits: Record<string, number> = {}): Promise<WakeService> {
   svc = new WakeService({
+    below: async () => new Set(below),
     identity: bob.id,
     contacts: async () => contacts,
     connect: (address) => {
@@ -145,6 +149,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  below = new Set();
   home = mkdtempSync(path.join(os.tmpdir(), "pl-wake-"));
   process.env.PEERLINK_HOME = home;
   bob = person("Bob");
@@ -372,6 +377,33 @@ describe("wake: how a run ends", () => {
     await until(() => runs[0]!.killed, 9000);
     expect(receipts(sara)[0]).toMatchObject({ state: "dropped", why: "no_progress" });
     expect((await until(async () => (await runLines())[0]))?.end).toBe("no_progress");
+  }, 20_000);
+
+  it.skipIf(process.platform === "win32")("the processes below a run's agent: a command that it started is there while it runs", async () => {
+    const { spawn } = await import("node:child_process");
+    const sh = spawn("/bin/sh", ["-c", "sleep 3 & wait"], { stdio: "ignore" });
+    await sleep(300);
+    const now = await processesBelow(process.pid);
+    expect(now.has(sh.pid!)).toBe(true);
+    expect([...now].length).toBeGreaterThanOrEqual(2);
+    sh.kill("SIGKILL");
+  });
+
+  it("a long command is progress: a quiet run whose agent still runs a command it started goes on; when the command ended, the quiet limit ends it", async () => {
+    const shop = record("shop", { s: sara.contact });
+    await hold(shop);
+    below = new Set([501, 502]); // its MCP servers: there from the start
+    await service({ noProgressMs: 150, tickMs: 40 });
+    connOf(shop).give(1, message(sara, bob, shop.wake, "run the whole test suite"));
+    await until(() => runs.length === 1);
+    await take(shop, runs[0]!.env.PEERLINK_WAKE_RUN);
+    await sleep(100);
+    below = new Set([501, 502, 777]); // the build that the agent started: quiet for a long time
+    await sleep(900);
+    expect(runs[0]!.killed).toBe(false);
+    below = new Set([501, 502]); // the build ended, and the run is quiet
+    await until(() => runs[0]!.killed, 9000);
+    expect(receipts(sara)[0]).toMatchObject({ state: "dropped", why: "no_progress" });
   }, 20_000);
 
   it("far limit: a run that makes progress all the time goes on, and only the far limit ends it", async () => {

@@ -1231,7 +1231,9 @@ export class PeerApp {
         if (r.why === "time_limit" || ofRun || !(o.timeline ?? []).some((e) => e.state === "started" || e.state === "done" || e.state === "replied")) addToTimeline(o, "refused", at, (r.wake === true ? wakeDropWords(r.why, r.note, c.name) : null) ?? dropWords(r.why));
       } else {
         // A step of a run with no window needed the person's yes there: which one, when the agent named it.
-        addToTimeline(o, r.state, at, r.wake === true && r.state === "waiting_approval" ? needsYesWords(c.name, r.note) : undefined);
+        // (Nothing waits there: the agent refused the step and went on or ended. So it is "done", with the step.)
+        const refusedStep = r.wake === true && r.state === "waiting_approval";
+        addToTimeline(o, refusedStep ? "done" : r.state, at, refusedStep ? needsYesWords(c.name, r.note) : undefined);
         // Its place in the recipient's queue and the wait, when the receipt carries them.
         notePlace(o, r.state, r);
       }

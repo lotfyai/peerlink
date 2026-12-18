@@ -68,6 +68,8 @@ export interface Deps {
   /** Send an envelope to a contact at another server than this account's own. */
   post(relay: string, env: Envelope): Promise<void>;
   startRun: typeof startRun;
+  /** The processes below a run's agent now (wake.ts processesBelow). Without it, only output and hooks count as progress. */
+  below?: (pid: number) => Promise<Set<number>>;
   log(msg: string): void;
   now(): number;
   version: string;
@@ -103,6 +105,10 @@ interface Run {
   replied?: true;
   timer: NodeJS.Timeout;
   failed?: string;
+  /** The processes below the agent when its helper took the message (its MCP servers and such): not a running command. */
+  standing?: Set<number>;
+  /** A look at the processes is under way. */
+  looking?: true;
 }
 
 interface Held {
@@ -423,12 +429,31 @@ export class WakeService {
     if (!run || run.ended) return;
     const now = this.d.now();
     if (now - run.since > this.lim.farMs) return this.endRun(h, "far_limit");
-    if (now - Math.max(run.lastProgress, run.signs.lastOutput) > this.lim.noProgressMs) return this.endRun(h, "no_progress");
+    if (now - Math.max(run.lastProgress, run.signs.lastOutput) > this.lim.noProgressMs) {
+      // Quiet. But a command of the agent that still runs (a 25-minute build) is progress: only the far limit ends that.
+      if (run.looking) return;
+      run.looking = true;
+      void this.commandRuns(run).then((busy) => {
+        delete run.looking;
+        if (run.ended) return;
+        if (busy) run.lastProgress = this.d.now();
+        else this.endRun(h, "no_progress");
+      });
+      return;
+    }
     // The agent runs, and no helper of peerlink asked for the message: peerlink is not loaded in that run.
     if (!run.took && now - run.since > this.lim.takeMs) {
       run.failed = "peerlink did not load in that run";
       this.endRun(h, "not_started");
     }
+  }
+
+  /** Does a command of the run's agent run now? A process below the agent that was not there when its helper took the message. */
+  private async commandRuns(run: Run): Promise<boolean> {
+    const pid = run.handle?.pid;
+    if (!pid || !this.d.below || !run.standing) return false;
+    const now = await this.d.below(pid).catch(() => null);
+    return Boolean(now && [...now].some((p) => !run.standing!.has(p)));
   }
 
   /** The end of a run: the program ends, the senders hear how it ended, one line goes to the history, the next run starts. */
@@ -539,8 +564,7 @@ export class WakeService {
         // The agent's own word that a session ended in the normal way (its end hook, peerlink's launcher). The grants are
         // the helper's: this only marks that its window closed, and the session is held when that helper is gone.
         await takeEnded();
-        const helpers = Array.isArray(m.helpers) ? m.helpers.filter((p): p is number => Number.isInteger(p)) : undefined;
-        const n = await markEnded({ ...(typeof m.conv === "string" ? { conv: m.conv } : {}), ...(typeof m.dir === "string" ? { dir: m.dir } : {}), ...(typeof m.agent === "string" ? { agent: m.agent } : {}), ...(helpers ? { helpers } : {}) });
+        const n = await markEnded({ ...(typeof m.conv === "string" ? { conv: m.conv } : {}), ...(typeof m.dir === "string" ? { dir: m.dir } : {}), ...(typeof m.agent === "string" ? { agent: m.agent } : {}), ...(Number.isInteger(m.agent_pid) ? { agentPid: m.agent_pid as number } : {}) });
         if (n) await this.sync();
         return { ok: true, marked: n };
       }
@@ -552,6 +576,8 @@ export class WakeService {
         const first = !run.took;
         run.took = true;
         run.lastProgress = this.d.now();
+        // (What runs below the agent now is its standing part: a later process is a command of the work.)
+        if (first && run.handle?.pid && this.d.below) void this.d.below(run.handle.pid).then((s) => void (run.standing = s), () => void (run.standing = new Set()));
         const give = run.batch.filter((w) => !w.taken);
         for (const w of give) w.taken = true;
         return { run: run.id, for: run.batch[0]?.who ?? "", since: run.since, first, address: h.rec.wake, grants: h.rec.grants, envelopes: give.map((w) => w.env) };

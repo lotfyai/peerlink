@@ -195,9 +195,28 @@ describe("wake: the whole way with real helpers", () => {
     expect(await fs.readdir(mgr).catch(() => [])).toEqual([]);
   });
 
-  it("installed with the first strong row, and the row is handed over when the window closes in the normal way", async () => {
+  it("installed with the first strong row, kept at a keeper restart, and handed over when the window closes in the normal way", async () => {
     bob = await openBob();
+    // (Claude Code's SessionStart hook names its own process: here the test is the agent.)
+    await bob.signal({ event: "SessionStart", source: "startup", session_id: conv, claude_pid: process.pid });
     await giveStrongRow(bob);
+    process.env.PEERLINK_HOME = homeB;
+    expect((await loadWake()).sessions[session]).toMatchObject({ holder: helperOf(bob), keeper: bob.pid, agent_pid: process.pid });
+    // The keeper starts the helper again inside the open window: the strong row does not end.
+    const old = helperOf(bob);
+    process.kill(old, "SIGKILL");
+    await until(() => {
+      try {
+        return helperOf(bob!) !== old;
+      } catch {
+        return false;
+      }
+    });
+    const now = helperOf(bob);
+    const rows = async () => Object.values((JSON.parse(readFileSync(path.join(homeB, "endpoints.json"), "utf8")) as { byDir: Record<string, { id: string; rows?: Record<string, { by?: number }> }> }).byDir).find((e) => e.id === session)?.rows ?? {};
+    expect(await until(async () => Object.values(await rows())[0]?.by === now)).toBe(true);
+    expect((await loadWake()).sessions[session]).toMatchObject({ holder: now, keeper: bob.pid, agent_pid: process.pid });
+    expect(Object.keys((await loadWake()).sessions[session]!.grants).length).toBe(1);
     // The address is Alice's only: it is in no answer for a person.
     const address = Object.values((JSON.parse(readFileSync(path.join(homeA, "state.json"), "utf8")) as { wake_to: Record<string, string> }).wake_to)[0]!;
     expect(await say(alice, "status all")).not.toContain(address);

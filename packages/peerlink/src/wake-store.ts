@@ -50,6 +50,16 @@ export interface WakeRecord {
   /** The helper that holds these grants now: its window is open. */
   holder?: number;
   /**
+   * The window's keeper process (parent.ts windowPid): a helper that the same keeper starts again takes the grants over
+   * (a keeper restart does not end a strong row). A helper behind another keeper (a new window, a reload) does not.
+   */
+  keeper?: number;
+  /**
+   * The agent's own process (from its SessionStart hook). Its end hook names it: only that word says that THIS window ended
+   * in the normal way (Claude Code ends peerlink's helper before its end hook runs).
+   */
+  agent_pid?: number;
+  /**
    * The window ended in the normal way, and when: the helper said so itself, or the agent's own end hook did (Claude Code
    * ends its helper in the same moment, so the helper cannot). Without it a helper that is gone took its rows with it.
    */
@@ -104,17 +114,18 @@ export const soonHeld = (r: WakeRecord | undefined | null): boolean => Boolean(r
 /**
  * The agent said that a session ended in the normal way (its end hook, or peerlink's launcher after the agent's own exit):
  * the records of that conversation, or of that agent in that folder, whose helper holds grants are marked. Returns how many.
- * `helpers`: the helper processes that lived when the end hook looked. When the word names them, only a record that one of
- * them holds is marked: a helper that had been killed before (and the keeper did not start again) hands nothing over.
+ * `agentPid`: the agent's process that the end hook ran under. A record that knows its window's agent process is marked only
+ * by a word of that process (Claude Code 2.1.352 runs its SessionEnd hook 2 seconds after it ended peerlink's helper, so
+ * the word cannot name the helper).
  */
-export async function markEnded(by: { conv?: string; dir?: string; agent?: string; helpers?: number[] }): Promise<number> {
+export async function markEnded(by: { conv?: string; dir?: string; agent?: string; agentPid?: number }): Promise<number> {
   let n = 0;
   const same = (a: string, b: string): boolean => path.resolve(a) === path.resolve(b);
   await updateWake((f) => {
     for (const r of Object.values(f.sessions)) {
       const hit = by.conv ? r.conv === by.conv : Boolean(by.dir && by.agent && r.agent === by.agent && same(r.dir, by.dir));
       if (!hit || typeof r.holder !== "number" || !Object.keys(r.grants ?? {}).length || r.held) continue;
-      if (Array.isArray(by.helpers) && !by.helpers.includes(r.holder)) continue;
+      if (typeof r.agent_pid === "number" && r.agent_pid !== by.agentPid) continue;
       r.held = Date.now();
       n++;
     }
@@ -137,10 +148,9 @@ export async function takeEnded(): Promise<number> {
   for (const f of names) {
     const file = path.join(runDir(), f);
     try {
-      const e = JSON.parse(readFileSync(file, "utf8")) as { conv?: unknown; at?: unknown; helpers?: unknown };
-      const helpers = Array.isArray(e.helpers) ? e.helpers.filter((p): p is number => Number.isInteger(p)) : [];
+      const e = JSON.parse(readFileSync(file, "utf8")) as { conv?: unknown; at?: unknown; agent_pid?: unknown };
       // (Not older than a day: a word about a window that closed long ago says nothing about the helper of today.)
-      if (typeof e.conv === "string" && typeof e.at === "number" && Date.now() - e.at < 86_400_000) n += await markEnded({ conv: e.conv, helpers });
+      if (typeof e.conv === "string" && typeof e.at === "number" && Date.now() - e.at < 86_400_000) n += await markEnded({ conv: e.conv, ...(Number.isInteger(e.agent_pid) ? { agentPid: e.agent_pid as number } : {}) });
     } catch {
       /* half written, or not ours */
     }
@@ -330,7 +340,7 @@ const spanWords = (ms: number): string => (ms < 60_000 ? `${Math.max(1, Math.rou
 const END_WORDS: Record<RunEnd, string> = {
   replied: "replied",
   done: "done, no reply",
-  needs_yes: "stopped at a step that needs your yes",
+  needs_yes: "a step needed your yes and was not done",
   no_progress: "stopped: no progress for 15 minutes",
   far_limit: "stopped after 6 hours",
   stopped: "you stopped it",

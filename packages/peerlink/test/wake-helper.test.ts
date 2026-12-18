@@ -165,24 +165,34 @@ describe("wake: a strong row holds after the window closed, by a hand-over", () 
     expect(ownGrants(await sessionById(e.id))).toEqual({});
   });
 
-  it("the agent's own end hook says that the window ended in the normal way (Claude Code ends its helper in that moment): then the session is held", async () => {
+  it("the agent's own end hook says that the window ended in the normal way (Claude Code ends its helper before that hook): then the session is held", async () => {
     const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"], DEAD - 3);
     await noteGrants(e.id, null, DEAD - 3);
-    expect(await markEnded({ conv: "another conversation" })).toBe(0);
-    // The end hook names the helpers that live in that moment: a word that does not name the holder hands nothing over
-    // (that helper had been killed before the window closed).
-    expect(await markEnded({ conv: "c1", helpers: [] })).toBe(0);
-    expect(await markEnded({ conv: "c1", helpers: [DEAD - 9] })).toBe(0);
+    // (The window's agent process, as its SessionStart hook named it.)
+    await updateWake((f) => void (f.sessions[e.id]!.agent_pid = 4242));
+    expect(await markEnded({ conv: "another conversation", agentPid: 4242 })).toBe(0);
+    // The end hook of another agent process (another window of that conversation), or one that names no process: nothing.
+    expect(await markEnded({ conv: "c1", agentPid: 999 })).toBe(0);
+    expect(await markEnded({ conv: "c1" })).toBe(0);
     expect(isHeld((await loadWake()).sessions[e.id])).toBe(false);
-    expect(await markEnded({ conv: "c1", helpers: [DEAD - 3] })).toBe(1);
+    expect(await markEnded({ conv: "c1", agentPid: 4242 })).toBe(1);
     expect(isHeld((await loadWake()).sessions[e.id])).toBe(true);
     // The same word for a session whose helper still lives holds nothing before that helper is gone.
     const f = await session("lab", "c2", ["pl-sara"], ["pl-sara"]);
     await noteGrants(f.id);
-    expect(await markEnded({ dir: f.dir, agent: "claude-code", helpers: [process.pid] })).toBe(1);
+    expect((await loadWake()).sessions[f.id]!.keeper).toBe(process.pid);
+    expect(await markEnded({ dir: f.dir, agent: "claude-code" })).toBe(1);
     const r = (await loadWake()).sessions[f.id]!;
     expect(isHeld(r)).toBe(false);
     expect(soonHeld(r)).toBe(true);
+  });
+
+  it("a helper behind another keeper (a new window of that conversation) does not take the rows of a helper that is gone", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"], DEAD - 4);
+    await noteGrants(e.id, null, DEAD - 4);
+    await updateWake((f) => void (f.sessions[e.id]!.keeper = DEAD - 5));
+    expect(await begin(e.id, "c1")).toEqual({ run: null, busy: null, adopted: [] });
+    expect((await loadWake()).sessions[e.id]!.grants).toEqual({});
   });
 
   it("a window that opens the same conversation again takes the rows back as its own, and the service lets the session go", async () => {
@@ -287,7 +297,7 @@ describe("wake: two writers, and the words", () => {
     await addRunLine({ who: "Sara", session: "shop", at: Date.now() - 3_600_000, ms: 120_000, end: "replied" });
     await addRunLine({ who: "Omar", session: "lab", at: Date.now() - 60_000, ms: 4000, end: "needs_yes" });
     const row = (await statusRows()).find((r) => r[0] === "Work while the window was closed")!;
-    expect((row[1] as string[])[0]).toMatch(/^Omar \d\d:\d\d, 4 s, stopped at a step that needs your yes$/);
+    expect((row[1] as string[])[0]).toMatch(/^Omar \d\d:\d\d, 4 s, a step needed your yes and was not done$/);
     expect((row[1] as string[])[1]).toMatch(/^Sara \d\d:\d\d, 2 min, replied$/);
     void at;
   });
@@ -303,8 +313,8 @@ describe("wake: two writers, and the words", () => {
     expect(wakeDropWords("far_limit", undefined, "Bob")).toBe("Bob's session worked for 6 hours and was stopped. Ask Bob to look");
     expect(wakeDropWords("stopped", undefined, "Bob")).toBe("Bob stopped the work");
     expect(wakeDropWords("full", undefined, "Bob")).toBeNull();
-    expect(needsYesWords("Bob", "curl https://example.com")).toBe("the work waits for Bob: `curl https://example.com` needs their yes");
-    expect(needsYesWords("Bob", "a `b`\u0007\nc")).toBe("the work waits for Bob: `a  b   c` needs their yes");
-    expect(needsYesWords("Bob", undefined)).toBe("a step needed Bob's yes, so the work stopped there");
+    expect(needsYesWords("Bob", "curl https://example.com")).toBe("`curl https://example.com` needed Bob's yes, so it was not done");
+    expect(needsYesWords("Bob", "a `b`\u0007\nc")).toBe("`a  b   c` needed Bob's yes, so it was not done");
+    expect(needsYesWords("Bob", undefined)).toBe("a step needed Bob's yes, so it was not done");
   });
 });

@@ -14,16 +14,17 @@
 //   5. It ends by: unshare, block, remove, "ask first" (the record loses the grant, and the session gets a new second
 //      address, so a former strong sender cannot open it any more), a new conversation in that folder, or
 //      `peerlink service stop`.
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { Envelope } from "@peerlink/protocol";
 import { allEndpoints, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { pidAlive } from "./fsutil.ts";
+import { windowPid } from "./parent.ts";
 import { claudeBin, codexBin, opencodeBin, packageRoot, readRecord, whichBin } from "./install.ts";
 import { answer, done, failed, step, type Row } from "./say.ts";
 import { installService, removeService, serviceHost, serviceState, waitService, type ServiceHost } from "./service-install.ts";
 import { CAN_WAKE, WAKE_PROMPT, canWake } from "./wake.ts";
-import { RUN_ENV, askService, clock, isHeld, loadWake, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, takeEnded, updateWake, type HeldGrant, type RunMark, type WakeAgent, type WakeRecord } from "./wake-store.ts";
+import { RUN_ENV, askService, clock, isHeld, loadWake, newWakeId, runDir, runIn, runLineText, runLines, runsNow, serviceInfo, takeEnded, updateWake, type HeldGrant, type RunMark, type WakeAgent, type WakeRecord } from "./wake-store.ts";
 
 /** The commands of this part, in one place (their final form comes from the command names of the release). */
 export const CMD = {
@@ -230,6 +231,16 @@ async function runFacts(agent: WakeAgent): Promise<{ bin?: string; app?: string;
   return { ...(bin ? { bin } : {}), ...(app ? { app } : {}), env };
 }
 
+/** The agent's own process, as this window's registration has it (bridge.ts setAgentPid, from the SessionStart hook). */
+function ownAgentPid(): number | null {
+  try {
+    const r = JSON.parse(readFileSync(`${runDir()}/h-${windowPid()}.json`, "utf8")) as { agent_pid?: unknown };
+    return Number.isInteger(r.agent_pid) && (r.agent_pid as number) > 1 ? (r.agent_pid as number) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The strong rows of people that THIS helper holds in this session, written into the session's record (it is the only
  * writer of grants there). Called whenever they can have changed, so that the record is true while the window is open.
@@ -253,6 +264,15 @@ export async function noteGrants(endpoint: string, agentHint?: string | null, he
     }
     const rr = (f.sessions[e.id] ??= { endpoint: e.id, name: e.name, conv: e.convs![0]!, dir: e.dir, agent, wake: newWakeId(), grants: {} });
     Object.assign(rr, { name: e.name, conv: e.convs![0]!, dir: e.dir, agent, grants, holder: helper, ...facts });
+    // (The window: its keeper, and the agent's own process. Only for this helper's own record.)
+    if (helper === process.pid) {
+      // (A helper that its keeper started again gets no SessionStart: the agent of the same window is still the one before.)
+      const sameWindow = rr.keeper === windowPid();
+      rr.keeper = windowPid();
+      const a = ownAgentPid();
+      if (a) rr.agent_pid = a;
+      else if (!sameWindow) delete rr.agent_pid;
+    }
     delete rr.held;
   });
   return Object.keys(grants);
@@ -330,9 +350,17 @@ export async function begin(endpoint: string, conv: string | null): Promise<Begi
   const mine = process.env.PEERLINK_WAKE_RUN;
   if (mark && mine && mark.run === mine) return { run: mine, busy: null, adopted: [] };
   if (mark && (!conv || conv === rec.conv)) return { run: null, busy: { for: mark.for, since: mark.since }, adopted: [] };
+  // A keeper restart inside an open window: this helper's keeper is the keeper of the helper that held the grants, and that
+  // helper is gone. The rows do not end: this helper takes them over (the same `since` and key), by the same record.
+  const k = windowPid();
+  if (!rec.held && conv && conv === rec.conv && typeof rec.holder === "number" && rec.holder !== process.pid && !pidAlive(rec.holder) && rec.keeper === k && k !== process.pid && Object.keys(rec.grants ?? {}).length) {
+    const adopted = await adopt(endpoint, rec.grants);
+    await noteGrants(endpoint, rec.agent);
+    return { run: null, busy: null, adopted };
+  }
   if (!isHeld(rec) || !conv || conv !== rec.conv) {
-    // A helper that held grants here is gone, and nobody said that its window ended in the normal way (it was killed, or
-    // the keeper started it again): its rows ended with it.
+    // A helper that held grants here is gone, and nobody said that its window ended in the normal way (it was killed with
+    // its window, or another window opens the conversation now): its rows ended with it.
     if (typeof rec.holder === "number" && rec.holder !== process.pid && !pidAlive(rec.holder) && !rec.held)
       await updateWake((f) => {
         const r = f.sessions[endpoint];
@@ -578,7 +606,8 @@ export function wakeDropWords(why: unknown, note: unknown, name: string): string
 /** A step of the run needed the person's yes. With the agent's own name of the step, or without one. */
 export const needsYesWords = (name: string, note: unknown): string => {
   const n = typeof note === "string" ? note.replace(/[\u0000-\u001f\u007f-\u009f`]/g, " ").trim().slice(0, 120) : "";
-  return n ? `the work waits for ${name}: \`${n}\` needs their yes` : `a step needed ${name}'s yes, so the work stopped there`;
+  // (Nothing waits anywhere: the agent refused the step and went on or ended. Its reply, if any, says what was done.)
+  return n ? `\`${n}\` needed ${name}'s yes, so it was not done` : `a step needed ${name}'s yes, so it was not done`;
 };
 
 /** The answer to a send that went to a closed session's second address. */

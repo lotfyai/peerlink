@@ -347,6 +347,15 @@ export function findHelpers(sessionId) {
   return mine.map((x) => x.r).filter((r) => r === best || (typeof r.session === "string" && r.session === best.session)).slice(0, 3);
 }
 
+/** Wait until a helper of this session is there (a run's helper that is still starting), at most `ms`. */
+export async function waitForHelpers(sessionId, ms) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) {
+    const found = findHelpers(sessionId);
+    if (found.length) return found;
+  }
+  return [];
+}
+
 /** The one helper that answers for this session. */
 export const findHelper = (sessionId) => findHelpers(sessionId)[0] ?? null;
 
@@ -569,18 +578,15 @@ export function clearStale(conversation) {
 
 /**
  * This window ended in the normal way (the agent's end hook says so). Written as a small file, so that the word is not lost
- * when no background service runs in this moment (wake-store.ts takeEnded reads it). `helpers`: the helper processes of
- * this window that live in this moment. Only the rows of such a helper are handed over: a helper that was killed before
- * (and that nobody started again) is not in the list, so its rows end with it.
+ * when no background service runs in this moment (wake-store.ts takeEnded reads it). `agentPid`: the agent's process that
+ * this hook runs under; only the record of that window is marked by it.
  */
-export function noteEnded(conversation, helpers = []) {
-  const living = helpers.filter((p) => Number.isInteger(p) && p > 0 && alive(p));
+export function noteEnded(conversation, agentPid) {
   try {
-    writeFileSync(path.join(runDir(), `wake-ended-${createHash("sha256").update(conversation).digest("hex").slice(0, 24)}.json`), JSON.stringify({ conv: conversation, at: Date.now(), helpers: living }), { mode: 0o600 });
+    writeFileSync(path.join(runDir(), `wake-ended-${createHash("sha256").update(conversation).digest("hex").slice(0, 24)}.json`), JSON.stringify({ conv: conversation, at: Date.now(), ...(Number.isInteger(agentPid) && agentPid > 1 ? { agent_pid: agentPid } : {}) }), { mode: 0o600 });
   } catch {
     /* no run folder: peerlink is not set up here */
   }
-  return living;
 }
 
 /** One question to peerlink's background service (packages/peerlink/src/service-core.ts). null: no service, no answer. */
