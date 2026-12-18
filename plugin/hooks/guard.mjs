@@ -1093,6 +1093,10 @@ export function decide(tool, input, from, cwd, turn = {}) {
     return needsUser; // invites, contacts, hooks, keys, status sharing
   }
   if (PLAIN.has(tool)) return null;
+  // A file, a folder or a link named peer or peerlink: a later call could run it as peerlink's program. In every row.
+  const named = shell ? makesProgramName(i.command) : WRITES.has(tool) && PROGRAM_NAME.test(lastPart(String(i.file_path ?? i.notebook_path ?? i.path ?? "").replace(/[\\/]+$/, "")));
+  if (named) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot make a file, folder or link named peer or peerlink: such a name could stand in for peerlink's program. If the user wants this, they make it themselves.`);
+  if (shell && programByPattern(i.command)) return reason(`peerlink guard: this turn handles a message from ${from}, so the guard must see which program a command starts: a pattern or a substitution in the place of a program (p*, ./p???, $(...)) is refused. Name the program in full.`);
   // A strong row, and a message after the owner's yes: the work is done as the owner's own, inside the same fences
   // (strongRow): no secret files, no settings of coding agents, nothing of peerlink's own files, no prompt or command
   // for later, no other agent, and never peerlink itself. A yes is for the work that the message asks, not for these.
@@ -1254,18 +1258,20 @@ const PEERLINK_FILE = /peerlink[^\s;&|<>]*[\\/](?:cli|codex-sleep|agy-sleep)\.(?
  * Windows or JavaScript ending. `file`: its program file by a path. `names`: for a glob of the name.
  */
 const NAME_END = "(?:\\.(?:cmd|ps1|exe|js|mjs|cjs|bat|com))?(?=$|[\\s;|&(){}<>])";
-const NAME_START = "(?<=^|[\\s;|&(){}<>=!/:,])";
+// (Also right after a short option at the start of a word: -Opeerlink, -iOpeerlink, -S'peer share'.)
+const NAME_START = "(?<=^|[\\s;|&(){}<>=!/:,]|(?:^|[\\s;|&(){}<>])-{1,2}[a-z]{1,3})";
 const PEERLINK = {
   token: new RegExp(`${NAME_START}(?:peerlink-cli(?:@[^\\s;|&(){}<>]*)?|peerlink-hook|peerlink|peer)${NAME_END}`, "g"),
   file: PEERLINK_FILE,
   names: ["peer", "peerlink", "peerlink-cli", "peerlink-hook"],
-  folder: true,
+  // The long name in a copy with every sign that is not a letter or a digit taken out (rule B: pee"r"l\ink, a`b`peerlink).
+  skeleton: "peerlink",
 };
 const AGENT = {
   token: new RegExp(`${NAME_START}(?:claude-code|claude|codex|opencode-ai|opencode|gemini-cli|gemini|agy)(?:@[^\\s;|&(){}<>]*)?${NAME_END}`, "g"),
   file: null,
   names: ["claude", "claude-code", "codex", "opencode", "gemini", "agy"],
-  folder: false,
+  skeleton: null,
 };
 
 /**
@@ -1300,6 +1306,8 @@ function withoutGroups(text) {
   return out;
 }
 function plainCopies(text) {
+  // (Rule A, first: a backslash at the end of a line joins it to the next one, as the shell does.)
+  text = text.replace(/\\\r?\n/g, "");
   const base = text
     .replace(/\$(?=['"])/g, "")
     .replace(/['"`^]/g, "")
@@ -1313,8 +1321,12 @@ function plainCopies(text) {
   const encoded = [...text.matchAll(/(?:^|\s)[-/](?:e|ec|en|enc|enco\w*)(?:\s+|:)['"]?([A-Za-z0-9+/=]{8,})/gi)].map((m) => Buffer.from(m[1], "base64").toString("utf16le").toLowerCase());
   const without = /[$`]/.test(text) && text.length < 100_000 ? withoutGroups(text) : text;
   const groups = without !== text ? plainCopies(without) : [];
-  return [plain, base.replace(/\\/g, "/"), escapes, bare, expandBraces(plain), joined, ...encoded, ...groups];
+  // (Every sign of a group, a quote, a separator, = and : as a space: the text inside a group is words of its own.)
+  const spaced = text.toLowerCase().replace(/[`'"$(){};|&<>=:^]/g, " ").replace(/\\/g, "");
+  return [plain, base.replace(/\\/g, "/"), escapes, bare, expandBraces(plain), joined, spaced, ...encoded, ...groups];
 }
+/** Rule B: the text with only its letters and digits, lower case (the long name, whatever stands between its letters). */
+const skeletonOf = (text) => text.replace(/\\\r?\n/g, "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const SEPARATORS = /[\s;|&(){}<>]/;
 /** The word of a copy around a place: from the separator before it to the separator after it. */
 function wordAt(t, at, end) {
@@ -1324,36 +1336,35 @@ function wordAt(t, at, end) {
   while (b < t.length && !SEPARATORS.test(t[b])) b++;
   return t.slice(a, b);
 }
-/** A folder that is there, by the command's folder: `cd packages/peerlink` names a folder, not the program. */
-function folderThere(word, cwd) {
+/**
+ * A word with a "/" that ends in the name and is a real folder there (not a link), by the command's folder:
+ * pnpm --filter ./packages/peerlink. Only for a word that is no program (step 2).
+ */
+function folderWord(word, cwd) {
+  const w = word.slice(word.lastIndexOf("=") + 1).replace(/\/+$/, "");
+  if (!w.includes("/") || !/^(?:peer|peerlink)$/i.test(lastPart(w))) return false;
   try {
-    const p = word.replace(/^~(?=\/|$)/, HOME).replace(/^\$\{?home\}?(?=\/|$)/, HOME);
-    return statSync(path.resolve(cwd, p)).isDirectory();
+    return lstatSync(path.resolve(cwd, w.replace(/^~(?=\/|$)/, HOME))).isDirectory();
   } catch {
     return false;
   }
+}
+/** A web address as one word whose name is only its host: https://peerlink-cli.com (step 2, on a plain line). */
+function webHost(word, kind) {
+  const m = /^https?:\/\/[^/?#\s]+/i.exec(word);
+  return m !== null && !namesIn(word.slice(m[0].length), kind);
 }
 /**
  * Step 1 (the coordinator's design after the seventh review: a guard cannot read every shell): does the text name the
  * program at all? A whole word only: peerlink, peer, its package, a path that ends in it, its program file, a glob of it.
  * A longer name is none (peerlink-avatar-400.png, peerlink.md, peerlink-notes), nor a folder that is there (cd peerlink).
  */
-function namesIn(text, kind, cwd) {
+function namesIn(text, kind) {
+  if (kind.skeleton !== null && skeletonOf(text).includes(kind.skeleton)) return true;
   for (const t of plainCopies(text)) {
-    for (const m of t.matchAll(kind.token)) {
-      // (A web address names a host: https://peerlink-cli.com.)
-      if (t.slice(Math.max(0, m.index - 3), m.index) === "://") continue;
-      const word = wordAt(t, m.index, m.index + m[0].length);
-      // (A folder only by the name alone, with no ending: "packages/peerlink" or "peerlink/".)
-      if (/^(?:peer|peerlink)$/.test(m[0]) && word.endsWith(m[0]) && folderThere(word.slice(word.lastIndexOf("=") + 1), cwd)) continue;
-      return true;
-    }
+    kind.token.lastIndex = 0;
+    if (kind.token.test(t)) return true;
     if (kind.file !== null && kind.file.test(t)) return true;
-    // A glob that can be the name (/usr/local/bin/pe?r, ~/.local/bin/pee*, [p]eer): two of its letters or more in it.
-    for (const w of t.split(/[\s;|&(){}<>]+/)) {
-      const last = lastPart(w);
-      if (/[*?[]/.test(last) && kind.names.some((n) => globName(last).test(n) && [...new Set(last.replace(/\[[^\]]*\]|[*?]/g, ""))].filter((c) => n.includes(c)).length >= 2)) return true;
-    }
   }
   return false;
 }
@@ -1361,7 +1372,6 @@ function namesIn(text, kind, cwd) {
 /** Programs that never run their words and never write: for them a name is a file, a folder or a pattern. */
 const READING = new Set(["ls", "cat", "head", "tail", "wc", "nl", "stat", "file", "grep", "egrep", "fgrep", "rg", "find", "cd", "pwd", "echo", "printf", "basename", "dirname", "realpath", "test", "[", "git"]);
 const PS_READING = new Set(["get-childitem", "gci", "ls", "dir", "get-content", "gc", "cat", "type", "select-string", "sls", "findstr", "test-path", "get-item"]);
-const GIT_READS = new Set(["log", "show", "diff", "status", "grep", "blame", "rev-parse", "ls-files", "ls-tree", "describe", "shortlog", "cat-file", "rev-list", "whatchanged"]);
 /**
  * Step 2: a PLAIN line, read with a tiny strict reader that gives up on the first thing outside it: simple commands joined
  * by |, &&, || and ; only; words of plain text, or '...' and "..." with no $, ` or \ in them; no substitution, here-text,
@@ -1419,24 +1429,93 @@ function plainLine(text, ps) {
   }
   return cmds;
 }
-/** A command of a plain line that only reads: on the reading list (find with its tests only, git with a reading command). */
+/**
+ * The options that a reading command may carry on a line that has the name: an exact short list for each (programs take any
+ * unique start of a long option, so only exact words count, and an option that is not on the list is refused). `letters`:
+ * short flags with no value, also bundled (-la); `short`: exact short words (a value may follow as the next word, or be
+ * joined: -n5); `long`: exact long words, also with "=value"; `num`: -5 is a count.
+ */
+const opts = (letters, short = "", long = "", num = false, exact = "") => ({ letters: new Set(letters), short: new Set(short.split(" ").filter(Boolean)), long: new Set(long.split(" ").filter(Boolean)), num, exact: new Set(exact.split(" ").filter(Boolean)) });
+const READ_OPTIONS = {
+  ls: opts("aAlhF1dtrSRGpicusno", "", "--all --almost-all --human-readable --classify --color"),
+  cat: opts("nbsvetAu", "", "--number"),
+  head: opts("qv", "-n -c", "", true),
+  tail: opts("qvr", "-n -c", "", true),
+  wc: opts("lwcmL"),
+  nl: opts("", "", "", false, "-ba -bt -bn"),
+  stat: opts("Lx", "-f -c", "--format"),
+  file: opts("bLiz", "", "--brief --mime --mime-type"),
+  grep: opts("inrRlLcvwxoqsHhEFGzZaIU", "-e -m -A -B -C -d", "--include --exclude --exclude-dir --color --line-number --ignore-case --recursive --files-with-matches --count --invert-match --word-regexp --only-matching --quiet --no-messages --with-filename --no-filename --extended-regexp --fixed-strings --null"),
+  rg: opts("inlcvwoFsSuHNL", "-e -g -t -m -A -B -C", "--glob --type --hidden --no-ignore --files --files-with-matches --count --fixed-strings --ignore-case --smart-case --line-number --no-heading --color"),
+  cd: opts("PL"),
+  pwd: opts("PL"),
+  echo: opts("neE"),
+  printf: opts(""),
+  basename: opts("a", "-s"),
+  dirname: opts(""),
+  realpath: opts("emsq"),
+};
+READ_OPTIONS.egrep = READ_OPTIONS.grep;
+READ_OPTIONS.fgrep = READ_OPTIONS.grep;
+/** find: its tests and the ways to join them, nothing that runs, deletes or writes. */
+const FIND_TESTS = new Set("-name -iname -path -ipath -wholename -type -maxdepth -mindepth -newer -size -mtime -mmin -atime -ctime -print -print0 -not ! -o -a -and -or -empty -regex -iregex -prune -depth -perm -user -group -L -H -P -follow -links -readable -writable -executable".split(" "));
+/** git: the reading commands and their exact options (no -c, -O, --output, --ext-diff, --textconv, a pager or a program). */
+const GIT_OPTIONS = {
+  log: opts("pi", "-n -S -G", "--oneline --stat --graph --decorate --all --format --pretty --grep --author --since --until --after --before --patch --name-only --name-status --follow --reverse --no-merges --merges --max-count --date --abbrev-commit --first-parent", true),
+  show: opts("ps", "", "--stat --oneline --name-only --name-status --format --pretty --no-patch --abbrev-commit"),
+  diff: opts("pwb", "-U", "--stat --name-only --name-status --cached --staged --word-diff --no-color --unified --check --numstat --shortstat --ignore-all-space"),
+  status: opts("sbu", "", "--short --branch --porcelain --untracked-files", false, "-uno -unormal -uall"),
+  grep: opts("nilcwvEFPIhH", "-e -A -B -C", "--no-index --cached --untracked --line-number --ignore-case --files-with-matches --count --word-regexp --invert-match --heading --break --and --or --not"),
+  blame: opts("w", "-L", "--date"),
+  "rev-parse": opts("", "", "--abbrev-ref --short --show-toplevel --git-dir --is-inside-work-tree --verify"),
+  "ls-files": opts("mocdsz", "", "--others --exclude-standard --cached --deleted --modified"),
+  "ls-tree": opts("rltd", "", "--name-only"),
+  describe: opts("", "", "--tags --always --abbrev --dirty --long"),
+  shortlog: opts("sne", "", "--summary --numbered --email"),
+  "cat-file": opts("ptse"),
+  "rev-list": opts("", "-n", "--count --all --max-count"),
+};
+/** Are the options of a command (its words after the program) all on its list? */
+function optionsOk(words, spec, values = new Set()) {
+  for (let j = 0; j < words.length; j++) {
+    const w = words[j];
+    if (w === "--") return true;
+    if (!w.startsWith("-") || w === "-") continue;
+    if ((spec.num && /^-\d+$/.test(w)) || spec.exact.has(w)) continue;
+    if (w.startsWith("--")) {
+      if (!spec.long.has(w.split("=")[0])) return false;
+      continue;
+    }
+    if (spec.short.has(w)) {
+      j++;
+      continue;
+    }
+    // A short word with its value joined (-n5, -A3, -epattern) or a bundle of flags (-la, -rnI).
+    if ([...spec.short].some((x) => x.length === 2 && w.startsWith(x) && w.length > 2)) continue;
+    if (![...w.slice(1)].every((c) => spec.letters.has(c))) return false;
+  }
+  return true;
+}
+
+/** A command of a plain line that only reads: on the reading list, with only its own exact options. */
 function readsOnly(words, ps) {
   const name = programName(words[0]);
   if (ps) return PS_READING.has(name);
   if (!READING.has(name)) return false;
   const rest = words.slice(1);
-  if (name === "find") return !rest.some((w) => /^-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/.test(w));
-  // (rg --pre and --hostname-bin run a program.)
-  if (name === "rg") return !rest.some((w) => /^--(?:pre|pre-glob|hostname-bin)(?:=|$)/.test(w));
+  if (name === "find") return rest.every((w) => !/^-/.test(w) || FIND_TESTS.has(w));
+  if (name === "test" || name === "[") return rest.every((w) => !/^-/.test(w) || /^-(?:[a-zA-Z]|eq|ne|lt|gt|le|ge|nt|ot|ef)$/.test(w));
   if (name === "git") {
     let j = 0;
     for (; j < rest.length && rest[j].startsWith("-"); j++) {
-      if (rest[j] === "-c" || /^--(?:exec-path|config-env|output)/.test(rest[j])) return false;
       if (rest[j] === "-C") j++;
+      else if (rest[j] !== "--no-pager" && rest[j] !== "-P") return false;
     }
-    return GIT_READS.has(rest[j] ?? "") && !rest.some((w) => /^(?:--(?:output|ext-diff|textconv|open-files-in-pager)|-O)/.test(w));
+    const spec = GIT_OPTIONS[rest[j] ?? ""];
+    return spec !== undefined && optionsOk(rest.slice(j + 1), spec);
   }
-  return true;
+  const spec = READ_OPTIONS[name];
+  return spec !== undefined && optionsOk(rest, spec);
 }
 /**
  * Does a shell command start what `kind` names? Refused when it names it (step 1), unless the line is plain and every
@@ -1444,7 +1523,8 @@ function readsOnly(words, ps) {
  */
 function startsIn(command, kind, cwd, ps) {
   if (typeof command !== "string") return false;
-  if (!namesIn(command, kind, cwd)) return false;
+  // (Step 1 has no exception: whatever stands around the name or is on the disk, it counts.)
+  if (!namesIn(command, kind)) return false;
   const cmds = plainLine(command, ps);
   if (cmds === null) return true;
   // Codex and others run a command as bash -lc '<command>': the plain command inside is the line.
@@ -1452,11 +1532,39 @@ function startsIn(command, kind, cwd, ps) {
   if (!ps && cmds.length === 1 && only.words.length === 3 && /^(?:sh|bash|zsh|dash)$/.test(programName(only.words[0])) && /^-[a-z]*c[a-z]*$/.test(only.words[1]) && only.words[2] !== command)
     return startsIn(only.words[2], kind, cwd, ps);
   for (let i = 0; i < cmds.length; i++) {
-    if (!namesIn(cmds[i].words.join(" "), kind, cwd)) continue;
-    if (!readsOnly(cmds[i].words, ps)) return true;
+    const { words } = cmds[i];
+    const naming = words.map((w) => namesIn(w, kind));
+    if (!naming.some(Boolean)) {
+      // (A name that no one word holds, as in an encoded command: it counts.)
+      if (namesIn(words.join(" "), kind)) return true;
+      continue;
+    }
+    // The program place: always the program, whatever is on the disk.
+    if (naming[0]) return true;
+    // A word of a reading command is a file, a folder or a pattern. Else only a real folder with a "/" in it, or a web
+    // address whose host has the name, is no reason.
+    if (!readsOnly(words, ps) && words.some((w, k) => k > 0 && naming[k] && !folderWord(w, cwd) && !webHost(w, kind))) return true;
     for (let j = i; cmds[j]?.pipeOut; j++) if (!readsOnly(cmds[j + 1].words, ps)) return true;
   }
   return false;
+}
+
+/** Exactly a name of peerlink's program, as the last part of a path (with the program's endings). */
+const PROGRAM_NAME = /^(?:peer|peerlink)(?:\.(?:cmd|ps1|exe|js|mjs|cjs|bat|com))?$/i;
+/**
+ * Does a command make a file, a folder or a link with that name (cp, mv, ln, mkdir, touch, install, tee, a redirection)?
+ * Such a name could stand in for peerlink's program in a later call.
+ */
+export function makesProgramName(command) {
+  if (typeof command !== "string") return false;
+  return plainCopies(command).some((t) => {
+    if ([...t.matchAll(/>{1,2}\|?\s*([^\s;|&()<>]+)/g)].some((m) => PROGRAM_NAME.test(lastPart(m[1].replace(/\/+$/, ""))))) return true;
+    return t.split(/[;|&()\n]+/).some((piece) => {
+      const words = piece.trim().split(/\s+/).filter(Boolean);
+      while (words.length && /^(?:sudo|env|nohup|time|command|exec)$/.test(words[0])) words.shift();
+      return words.length > 1 && /^(?:cp|mv|ln|mkdir|touch|install|tee|copy-item|move-item|new-item|ni|md)$/.test(programName(words[0])) && words.slice(1).some((w) => !w.startsWith("-") && PROGRAM_NAME.test(lastPart(w.replace(/\/+$/, ""))));
+    });
+  });
 }
 
 export function runsPeerlink(command, cwd = process.cwd(), ps = false) {
@@ -1479,23 +1587,9 @@ export function meTurnRefuses(tool, input, cwd = process.cwd()) {
   if (tool === "Bash" || tool === "PowerShell") {
     if (typeof i.command !== "string") return "the guard could not read this command.";
     if (runsPeerlink(i.command, cwd, tool === "PowerShell")) return "a message never runs peerlink or changes who has access: the user types such a line themselves.";
-    // peerlink's folder: named in any form (.peerlink anywhere, its real path, $PEERLINK_HOME, the helpers' Windows pipes),
-    // reached by a glob, a class or braces in the first hidden part of a home path (~/.peer*, ~/.[p]eerlink), or from a
-    // command folder inside it.
-    const at = roots.map((r) => r.toLowerCase().replace(/\\/g, "/"));
-    const homeGlob = new RegExp(`(?:~|\\$\\{?home\\}?|/users/[^/\\s]+|/home/[^/\\s]+|${escapeRe(HOME.toLowerCase().replace(/\\/g, "/"))})/([^/\\s;|&()<>]*)`, "g");
-    const reached = (t) => [...t.matchAll(homeGlob)].some((m) => (m[1].startsWith(".") && /[*?[{]/.test(m[1])) || /[[{]/.test(m[1]));
-    // (Also its socket folder in the temporary folder, peerlink-<uid>-<hash>; a helper's pipe by any server name, by
-    // GLOBALROOT or by .NET; the list of all pipes, which holds their names; peerlink's item in the key store.)
-    const places = (t) =>
-      t.includes(".peerlink") ||
-      t.includes("peerlink_home") ||
-      /peerlink-\d+-[0-9a-f]+/.test(t) ||
-      /\/\/[^/\s]+\/pipe\/(?:peerlink|$|[\s;|&)'"])|namedpipe\/peerlink|globalroot|namedpipeclientstream/.test(t) ||
-      (/(?:^|[\s;|&(/])(?:security|secret-tool|cmdkey|get-storedcredential|keyring)(?=$|[\s;|&)])/.test(t) && /peerlink/.test(t)) ||
-      at.some((r) => t.includes(r)) ||
-      reached(t);
-    if (plainCopies(i.command).some(places) || globReaches(i.command, cwd, roots)) return closed;
+    if (programByPattern(i.command)) return "the guard must see which program a command starts: name the program in full (no pattern or substitution in its place).";
+    if (makesProgramName(i.command)) return "a file, folder or link named peer or peerlink could stand in for peerlink's program, so it is not made.";
+    if (reachesPeerlinkPlace(i.command, cwd)) return closed;
     if (inside(cwd)) return closed;
     // A search or a copy through all of the home folder (or a folder above peerlink's) goes through peerlink's folder too.
     if (wholeHome(i.command, cwd, above)) return "peerlink's own folder is inside that folder, so a search or a copy of all of it stays closed. Name a folder inside it, for example ~/Downloads.";
@@ -1508,45 +1602,190 @@ export function meTurnRefuses(tool, input, cwd = process.cwd()) {
   return null;
 }
 
-/** The words of a command text, roughly (split at spaces and separators), with ~ and $HOME written out. */
-const roughWords = (t) => t.split(/[\s;|&()<>]+/).filter(Boolean).map((w) => w.replace(/^~(?=\/|$)/, HOME).replace(/^\$\{?home\}?(?=\/|$)/i, HOME));
-/** A glob, a class or braces whose folder is the one that holds peerlink's folder, and that can be its name (.peer*). */
-function globReaches(command, cwd, roots) {
-  const parents = roots.map((r) => path.dirname(r).toLowerCase());
-  const names = roots.map((r) => path.basename(r).toLowerCase());
-  for (const w of roughWords(command.replace(/['"]/g, "").replace(/\\/g, "/"))) {
-    if (!/[*?[{]/.test(w)) continue;
-    const parts = path.resolve(cwd, w).split("/");
-    const k = parts.findIndex((x) => /[*?[{]/.test(x));
-    if (k < 1) continue;
-    const dir = parts.slice(0, k).join("/").toLowerCase() || "/";
-    const seg = parts[k].toLowerCase();
-    if (parents.includes(dir) && names.some((n) => globName(seg).test(n) || expandBraces(seg).split(" ").includes(n))) return true;
-  }
-  return false;
-}
 /** Programs that go through all of a folder: always, or with their option for it (grep -r, ls -R, cp -r). */
 const WHOLE = /^(?:rg|ag|ack|find|fd|tree|du|tar|zip|7z|rsync|ditto|cpio|rclone|robocopy|xcopy|compress-archive)$/;
 const WHOLE_WITH = { grep: /^-[a-z]*[rR]|^--recursive|^--directories=recurse/, egrep: /^-[a-z]*[rR]/, fgrep: /^-[a-z]*[rR]/, ls: /^-[a-z]*R/, "get-childitem": /^-r(?:ecurse)?$/i, gci: /^-r(?:ecurse)?$/i, dir: /^(?:-r(?:ecurse)?|\/s)$/i, cp: /^-[a-z]*[rRa]|^--recursive|^--archive/, scp: /^-[a-z]*r/, "copy-item": /^-r(?:ecurse)?$/i };
-/** Does a command go through all of a folder that holds peerlink's folder (find ~, grep -r x ~, cd ~; tar c .)? */
-function wholeHome(command, cwd, above) {
-  let dir = cwd;
-  for (const piece of command.replace(/['"]/g, "").split(/[;|&\n()]+/)) {
-    const words = roughWords(piece);
-    while (words.length && /^(?:sudo|env|nohup|time|nice|command|exec)$/.test(words[0])) words.shift();
-    if (!words.length) continue;
-    const prog = programName(words[0]);
-    const args = words.slice(1);
-    if (prog === "cd") {
-      dir = path.resolve(dir, args[0] ?? HOME);
+/**
+ * The simple commands of a text, roughly, for the rules that look at folders and at the program place: the text is cut at
+ * ; & | ( ) a line break, a backtick and $( outside single quotes (and a backtick and $( inside double quotes too: they
+ * run). Each one: its words with the quote signs taken out (and whether a word has a glob sign that no quote holds), and
+ * whether a substitution stands in its program place. Not a shell reader: only what these rules need.
+ */
+function roughCommands(text) {
+  const out = [];
+  let words = [];
+  let word = null;
+  let glob = false;
+  let q = null;
+  let subHere = false;
+  const end = () => {
+    if (word !== null) words.push({ t: word, glob });
+    word = null;
+    glob = false;
+  };
+  const cut = () => {
+    end();
+    if (words.length || subHere) out.push({ words, sub: subHere });
+    words = [];
+    subHere = false;
+  };
+  const t = text.replace(/\\\r?\n/g, "");
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q === "'") {
+      if (c === "'") q = null;
+      else word = (word ?? "") + c;
       continue;
     }
-    const whole = WHOLE.test(prog) || (WHOLE_WITH[prog] && args.some((a) => WHOLE_WITH[prog].test(a)));
-    if (!whole) continue;
-    const paths = args.filter((a) => !a.startsWith("-"));
-    if ((paths.length ? paths : ["."]).some((p) => above(path.resolve(dir, p)))) return true;
+    if ((c === "`" || (c === "$" && t[i + 1] === "(")) && (q === null || q === '"')) {
+      // A substitution: its own commands; in the place of a program (nothing but assignments before it), it is the program.
+      if (q === null && word === null && words.every((w) => /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w.t))) subHere = true;
+      cut();
+      if (c === "$") i++;
+      continue;
+    }
+    if (q === '"') {
+      if (c === '"') q = null;
+      else if (c === "\\" && i + 1 < t.length) word = (word ?? "") + t[++i];
+      else word = (word ?? "") + c;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      q = c;
+      word ??= "";
+      continue;
+    }
+    if (c === "\\" && i + 1 < t.length) {
+      word = (word ?? "") + t[++i];
+      continue;
+    }
+    if (/[;&|()\n\r]/.test(c)) {
+      cut();
+      continue;
+    }
+    if (/\s/.test(c)) {
+      end();
+      continue;
+    }
+    if (/[*?[{]/.test(c)) glob = true;
+    word = (word ?? "") + c;
+  }
+  cut();
+  return out;
+}
+/** The program word of a rough command, after its assignments, keywords and wrappers (sudo, env, nohup, time, xargs ...). */
+function roughProgram(words) {
+  let i = 0;
+  const skip = (w) => /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w) || /^(?:if|then|else|elif|do|while|until|!|\{|\}|time|coproc|function)$/.test(w);
+  while (i < words.length && skip(words[i].t)) i++;
+  while (i < words.length && /^(?:sudo|doas|env|nohup|exec|command|builtin|nice|timeout|stdbuf|xargs|caffeinate|setsid)$/.test(programName(words[i].t))) {
+    i++;
+    while (i < words.length && (words[i].t.startsWith("-") || /^\d+[smhd]?$/.test(words[i].t) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].t))) i++;
+  }
+  return i;
+}
+/**
+ * Rule C: in a turn that a text from outside started, a program is named in full: a glob sign or a substitution in the place
+ * of a program (~/.local/bin/p*, ./p???????, $(echo peer)) is refused.
+ */
+export function programByPattern(command) {
+  if (typeof command !== "string") return false;
+  // (PowerShell's call of an expression: & (gcm peer*), .('peer'+'link').)
+  if (/(?:^|[\s;|{(])[&.]\s*\(/.test(command)) return true;
+  return roughCommands(command).some((c) => {
+    if (c.sub) return true;
+    const p = c.words[roughProgram(c.words)];
+    return p !== undefined && p.glob && !/^(?:\[|\[\[|\{|\})$/.test(p.t);
+  });
+}
+/** ~, $HOME and $TMPDIR written out at the start of a word. */
+const outFolders = (w) =>
+  w
+    .replace(/^~(?=\/|$)/, HOME)
+    .replace(/^\$\{?HOME\}?(?=\/|$)/i, HOME)
+    .replace(/^\$\{?TMPDIR\}?(?=\/|$)/i, os.tmpdir());
+/** The folder of each rough command, as cd changes it (a cd to a glob: the folder before the glob). */
+function withFolders(command, cwd) {
+  let dir = cwd;
+  return roughCommands(command).map((c) => {
+    const at = dir;
+    const k = roughProgram(c.words);
+    if (c.words[k] && programName(c.words[k].t) === "cd") {
+      const target = c.words.slice(k + 1).find((w) => !w.t.startsWith("-") || w.t === "-");
+      const t = target ? outFolders(target.t) : HOME;
+      const parts = t.split("/");
+      const g = parts.findIndex((x) => /[*?[{]/.test(x));
+      dir = path.resolve(dir, g < 0 ? t : parts.slice(0, g).join("/") || "/");
+    }
+    return { ...c, dir: at, k };
+  });
+}
+/** peerlink's socket folder in the temporary folder (bridge.ts: when the run path is too long). */
+const tempSocketName = () => `peerlink-${typeof process.getuid === "function" ? process.getuid() : 0}-${createHash("sha256").update(home()).digest("hex").slice(0, 8)}`;
+/**
+ * A glob, a class or braces that can name peerlink's folder from the folder that holds it (.peer*, ~/.[p]eerlink), or its
+ * socket folder in the temporary folder ($TMPDIR/p*-501-*), from the folder that cd gives each command.
+ */
+function globReaches(command, cwd, roots) {
+  const places = [
+    ...roots.map((r) => [path.dirname(r).toLowerCase(), path.basename(r).toLowerCase()]),
+    ...[os.tmpdir(), realPath(os.tmpdir(), "/")].map((d) => [d.replace(/\/+$/, "").toLowerCase(), tempSocketName()]),
+  ];
+  for (const c of withFolders(command, cwd))
+    for (const w of c.words) {
+      if (!w.glob) continue;
+      const parts = path.resolve(c.dir, outFolders(w.t)).split("/");
+      const k = parts.findIndex((x) => /[*?[{]/.test(x));
+      if (k < 1) continue;
+      const dir = (parts.slice(0, k).join("/") || "/").toLowerCase();
+      const seg = parts[k].toLowerCase();
+      if (places.some(([d, n]) => d === dir && (globName(seg).test(n) || expandBraces(seg).split(" ").includes(n)))) return true;
+    }
+  return false;
+}
+/** Programs that may name the home folder itself (or a folder above peerlink's): they read no folder through. */
+const HOME_OK = /^(?:ls|cd|pwd|stat|test|\[|echo|printf|file|basename|dirname|realpath|du)$/;
+/**
+ * Rule D: a path that is the home folder, or a folder above peerlink's, as a word of a program that can go through it
+ * (find ~, rsync -a ~/ x, diff -r e ~, restic backup ~, cd ~; grep -r x .). ls -R and du without -s or -d0 go through.
+ */
+function wholeHome(command, cwd, above) {
+  for (const c of withFolders(command, cwd)) {
+    const p = c.words[c.k];
+    if (!p) continue;
+    const prog = programName(p.t);
+    if (prog === "cd") continue;
+    const args = c.words.slice(c.k + 1).map((w) => w.t);
+    const ok = HOME_OK.test(prog) && !(prog === "ls" && args.some((a) => /^-[a-zA-Z]*R|^--recursive/.test(a))) && !(prog === "du" && !args.some((a) => /^-[a-zA-Z]*s|^-d ?0$|^--summarize|^--max-depth=0/.test(a)));
+    if (ok) continue;
+    const paths = args.filter((a) => !a.startsWith("-")).map(outFolders);
+    // (With no folder named, a program that goes through a folder takes this one.)
+    const own = paths.length ? paths : WHOLE.test(prog) || (WHOLE_WITH[prog] && args.some((a) => WHOLE_WITH[prog].test(a))) ? ["."] : [];
+    if (own.some((x) => above(path.resolve(c.dir, x)))) return true;
   }
   return false;
+}
+
+/**
+ * Does a shell command name or reach one of peerlink's own places: its folder named in any form (.peerlink anywhere, its real
+ * path, $PEERLINK_HOME), reached by a glob, a class or braces from the folder that holds it (also after a cd), its socket
+ * folder in the temporary folder, a helper's pipe by any server name, by GLOBALROOT or by .NET, the list of all pipes, or its
+ * item in the key store?
+ */
+export function reachesPeerlinkPlace(command, cwd = process.cwd()) {
+  const roots = [plainPath(home(), "/"), realPath(home(), "/")];
+  const at = roots.map((r) => r.toLowerCase().replace(/\\/g, "/"));
+  const homeGlob = new RegExp(`(?:~|\\$\\{?home\\}?|/users/[^/\\s]+|/home/[^/\\s]+|${escapeRe(HOME.toLowerCase().replace(/\\/g, "/"))})/([^/\\s;|&()<>]*)`, "g");
+  const reached = (t) => [...t.matchAll(homeGlob)].some((m) => (m[1].startsWith(".") && /[*?[{]/.test(m[1])) || /[[{]/.test(m[1]));
+  const places = (t) =>
+    t.includes(".peerlink") ||
+    t.includes("peerlink_home") ||
+    /peerlink-\d+-[0-9a-f]+/.test(t) ||
+    /\/\/[^/\s]+\/pipe\/(?:peerlink|$|[\s;|&)'"])|namedpipe\/peerlink|globalroot|namedpipeclientstream/.test(t) ||
+    (/(?:^|[\s;|&(/])(?:security|secret-tool|cmdkey|get-storedcredential|keyring)(?=$|[\s;|&)])/.test(t) && /peerlink/.test(t)) ||
+    at.some((r) => t.includes(r)) ||
+    reached(t);
+  return plainCopies(command).some(places) || globReaches(command, cwd, roots);
 }
 
 /**
@@ -1586,6 +1825,9 @@ function strongRow(tool, i, from, cwd, shell) {
     if (mentionsSecret(i.command) || shellTouchesSecret(i.command, cwd) || (WINDOWS && shellTouchesSecret(i.command.replaceAll("\\", "/"), cwd))) return secret;
     if (schedulesLater(i.command)) return reason("a message cannot schedule commands for later.");
     if (startsAgent(i.command, cwd, tool === "PowerShell")) return reason("a message cannot start a coding agent or peerlink.");
+    if (reachesPeerlinkPlace(i.command, cwd)) return always;
+    const peerRoots = [plainPath(home(), "/"), realPath(home(), "/")];
+    if (wholeHome(i.command, cwd, (p) => [plainPath(p, cwd), realPath(p, cwd)].some((a) => peerRoots.some((r) => under(r, a))))) return reason("peerlink's own folder is inside that folder, so a search or a copy of all of it stays closed. Name a folder inside it, for example ~/Downloads.");
     if (startsDetached(i.command)) return reason("a message cannot start a program that goes on after this turn (tmux, screen, nohup, setsid, at, launchctl, schtasks).");
     // git: only a plain read (status, diff --stat, branch --show-current) in a normal repository, proven (the sixth review).
     if (runsGit(i.command)) {

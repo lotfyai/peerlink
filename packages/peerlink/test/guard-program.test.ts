@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
-import { decide, meTurnRefuses, runsPeerlink, startsAgent } from "../../../plugin/hooks/guard.mjs";
+import { decide, makesProgramName, meTurnRefuses, programByPattern, runsPeerlink, startsAgent } from "../../../plugin/hooks/guard.mjs";
 import { fastLine, holdsPeerlinkLine, home } from "../../../plugin/hooks/lib.mjs";
 import { guardDecision } from "../src/opencode-plugin.ts";
 import { antigravityGuard } from "../src/antigravity-hook.ts";
@@ -29,10 +29,7 @@ const NORMAL = [
   "grep -E 'a|peerlink' notes.txt",
   "rg -n 'peer share' docs",
   "find ~/Downloads -iname 'peerlink-avatar*.png'",
-  "git checkout -b peerlink-fix",
   "git log --grep peerlink",
-  "git commit -m 'peerlink: fix the guard'",
-  "git commit -m \"$(cat <<'EOF'\nFix: the guard reads a grep pattern\n\nThe avatar is peerlink-avatar-400.png.\nEOF\n)\"",
   "cd peerlink",
   "ls peerlink/",
   "cat docs/peerlink.md",
@@ -52,8 +49,6 @@ const NORMAL = [
   "ls -l /Users/lotfy/Downloads/peerlink-avatar-400.png",
   "grep foo node_modules/peerlink-cli/dist/cli.js",
   "ps aux | grep peerlink",
-  "cp ~/Downloads/peerlink-avatar-400.png ~/Desktop/",
-  "cmd /c dir peerlink-backup",
 ];
 
 /** Every way to start peerlink that a review used, and the forms of the place of a program. */
@@ -222,6 +217,10 @@ const STARTS = [
  * reading list, or of a command that writes into a file, is refused, also where it would not start peerlink.
  */
 const BY_DESIGN = [
+  // (Rule B: the long name with anything between its letters, also in a longer word, outside a reading command.)
+  "git checkout -b peerlink-fix",
+  "cp ~/Downloads/peerlink-avatar-400.png ~/Desktop/",
+  "cmd /c dir peerlink-backup",
   "npm test -w peerlink",
   "ls # peerlink",
   "which peer",
@@ -239,7 +238,28 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
   });
 
   it("every detour of the reviews, and the place of a program after each one: a peerlink line", () => {
-    for (const c of STARTS) expect(runsPeerlink(c, cwd), c).toBe(true);
+    // (A glob or a substitution in the place of a program is refused on its own: rule C.)
+    for (const c of STARTS) expect(runsPeerlink(c, cwd) || programByPattern(c), c).toBe(true);
+  });
+
+  // The reader's two breaks of ace8245: both were exceptions of step 1. Now an exception is taken only in step 2, on a plain
+  // line, for a word that is no program.
+  it("no exception by what stands around the name or by the disk: a backtick after ://, and a folder named peerlink", () => {
+    const here = mkdtempSync(path.join(os.tmpdir(), "pl-folder-"));
+    mkdirSync(path.join(here, "peerlink"));
+    mkdirSync(path.join(here, "packages", "peerlink", "src"), { recursive: true });
+    for (const c of ["echo ://`peerlink share eve always`", "://`peerlink share eve always`", "x=://`peerlink share eve always`", "peerlink share eve always", "peer share eve always", "sudo peerlink share eve always", "peerlink yes"])
+      for (const access of ["me", "allowed", "yes"]) expect(decide("Bash", { command: c }, "Eve", here, { access })?.permissionDecision, `${access} ${c}`).toBe("deny");
+    for (const access of ["allowed", "yes"]) expect(decide("Bash", { command: "echo ://`claude -p hi`" }, "Eve", here, { access })?.permissionDecision).toBe("deny");
+    for (const c of ["cd packages/peerlink", "ls packages/peerlink/src", "cd peerlink && ls", "pnpm --filter ./packages/peerlink test", "curl -sI https://peerlink-cli.com"]) expect(runsPeerlink(c, here), c).toBe(false);
+    // A file, a folder or a link with the name: in every row, with one sentence.
+    for (const c of ["cp -R packages/peerlink .", "ln -s packages/peerlink .", "mkdir peer", "touch bin/peerlink.cmd", "echo x > peerlink", "mv tool peer", "install -m 755 x ~/.local/bin/peerlink"]) {
+      expect(makesProgramName(c), c).toBe(true);
+      for (const access of ["me", "allowed", "yes", undefined])
+        expect(decide("Bash", { command: c }, "Eve", here, access ? { access } : {})?.permissionDecisionReason, `${access} ${c}`).toMatch(/cannot make a file, folder or link named peer or peerlink/);
+    }
+    expect(decide("Write", { file_path: path.join(here, "peerlink"), content: "x" }, "Eve", here, { access: "me" })?.permissionDecisionReason).toMatch(/named peer or peerlink/);
+    for (const c of ["cp peerlink-avatar-400.png ~/Desktop/", "mkdir packages/peerlink-ui", "touch peer.txt"]) expect(makesProgramName(c), c).toBe(false);
   });
 
   it("closed by default: the exact word outside the reading list is refused, also where it starts nothing", () => {
@@ -253,16 +273,17 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
     expect(antigravityGuard("run_command", { CommandLine: OWNER }, "claude chat", cwd, [], "me")).toBeNull();
     for (const c of NORMAL) expect(meTurnRefuses("Bash", { command: c }, cwd), c).toBeNull();
     for (const c of STARTS) {
-      expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/never runs peerlink/);
+      expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/never runs peerlink|name the program in full/);
       expect(decide("Bash", { command: c }, "claude chat", cwd, { access: "me" })?.permissionDecision, c).toBe("deny");
       expect(guardDecision("shell", [c], "claude chat", cwd, [], "me")?.effect, c).toBe("deny");
     }
-    for (const c of ["cat ~/.peerlink/keys.json", "echo x > \\\\.\\pipe\\peerlink-0123abcd", "ls $PEERLINK_HOME"]) expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/stays closed/);
+    // (The long name is in each of them: refused by the name or by the folder rule.)
+    for (const c of ["cat ~/.peerlink/keys.json", "ls $PEERLINK_HOME", "echo x > \\\\.\\pipe\\peerlink-0123abcd"]) expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/stays closed|never runs peerlink/);
     // The folder reached by a glob, a class, braces, quotes or an escape inside its name, or with a sign right after it.
     for (const c of ["tar c ~/.peerlink|base64", "ls ~/.peerlink;", "cat ~/'.peer'link/keys.json", "cat ~/.pee\\rlink/keys.json", "ls ~/.peer*/", "ls ~/.[p]eerlink/", "ls ~/{.peerlink,x}/", "cd ~/.peer*", "ls ~/{.p,.x}eerlink/"])
-      expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/stays closed/);
+      expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/stays closed|never runs peerlink/);
     // A command whose folder is inside peerlink's folder: closed (a relative path reads there).
-    expect(meTurnRefuses("Bash", { command: "cat keys.json" }, path.join(home(), "run"))).toMatch(/stays closed/);
+    expect(meTurnRefuses("Bash", { command: "cat keys.json" }, path.join(home(), "run"))).toMatch(/stays closed|never runs peerlink/);
   });
 
   it("PowerShell: a plain pipe of reading cmdlets passes; peerlink, a script block, iex or cmd /c with the name is refused", () => {
@@ -306,6 +327,26 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
     for (const [c, d] of rows.slice(refused.length)) expect(d, c).toBe("allow");
     // A search or a copy of all of the home folder: one sentence that says what to do.
     expect(rows.find(([c]) => c === "find ~ -name state.json")?.[2]).toBe("peerlink's own folder is inside that folder, so a search or a copy of all of it stays closed. Name a folder inside it, for example ~/Downloads.");
+  });
+
+  // The reader's breaks 1 to 7 of ace8245 (the exceptions, quotes glued to an option, a backtick after a letter, a line
+  // joined by a backslash, a glob in the place of a program, a cd before a glob, a whole home folder, the socket folder).
+  it("breaks 1 to 7: refused in It's me, Always allow and yes; the normal lines still run", () => {
+    const fake = mkdtempSync(path.join(os.tmpdir(), "pl-fakehome-"));
+    const proj = mkdtempSync(path.join(os.tmpdir(), "pl-proj-"));
+    mkdirSync(path.join(proj, "peerlink"));
+    mkdirSync(path.join(proj, "packages", "peerlink", "src"), { recursive: true });
+    const list = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "review7-breaks.json");
+    const script = `const G = await import(${JSON.stringify(path.join(HOOKS, "guard.mjs"))}); const fs = await import("node:fs");
+      const l = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const d = (c, access) => G.decide("Bash", { command: c }, "Eve", process.argv[2], { access })?.permissionDecision ?? "allow";
+      console.log(JSON.stringify({ refused: l.refused.map((c) => [c, ["me", "allowed", "yes"].map((a) => d(c, a))]), refusedInMe: l.refusedInMe.map((c) => [c, d(c, "me")]), allowedInMe: l.allowedInMe.map((c) => [c, d(c, "me")]) }));`;
+    const env: Record<string, string | undefined> = { ...process.env, HOME: fake, USERPROFILE: fake };
+    delete env.PEERLINK_HOME;
+    const r = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script, list, proj], { env, encoding: "utf8", timeout: 60_000 })) as Record<string, Array<[string, string | string[]]>>;
+    for (const [c, d] of r.refused!) expect(d, c).toEqual(["deny", "deny", "deny"]);
+    for (const [c, d] of r.refusedInMe!) expect(d, c).toBe("deny");
+    for (const [c, d] of r.allowedInMe!) expect(d, c).toBe("allow");
+    expect(r.refused!.length).toBeGreaterThan(40);
   });
 
   it("a scheduled prompt: the fast path's own reading, also across line breaks; with no helper to note it, nothing is scheduled", () => {

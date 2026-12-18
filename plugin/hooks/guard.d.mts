@@ -59,6 +59,9 @@ export function inboxPathOf(input: unknown, cwd?: string): string | null;
 /** A shell command that schedules something for later (crontab, at, launchctl load, ...). */
 export function schedulesLater(command: unknown): boolean;
 export function runsPeerlink(command: unknown, cwd?: string, ps?: boolean): boolean;
+export function makesProgramName(command: unknown): boolean;
+export function programByPattern(command: unknown): boolean;
+export function reachesPeerlinkPlace(command: unknown, cwd?: string): boolean;
 export function shellTouchesSecret(cmd: string, cwd?: string): boolean;
 export function isInboxPath(p: string, cwd?: string): boolean;
 export function startsAgent(command: unknown, cwd?: string, ps?: boolean): boolean;

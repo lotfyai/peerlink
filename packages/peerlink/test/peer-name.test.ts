@@ -479,7 +479,7 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
       }
     // The same answer for the two names, form by form.
     for (const ext of ["", ".cmd", ".exe", ".ps1", ".bat", ".com"]) for (let i = 0; i < lines("x").length; i++) expect(runsPeerlink(lines(`peer${ext}`)[i]), lines(`peer${ext}`)[i]).toBe(runsPeerlink(lines(`peerlink${ext}`)[i]));
-    for (const command of ["cat src/peer.ts", "ls peer/", "cat peers.txt", "echo peering", "git log --grep=peer", "cat my-peer", "peer-review x", "npm run peer:test", "cat peer.cmd.txt", "ls peerlinks"]) {
+    for (const command of ["cat src/peer.ts", "ls peer/", "cat peers.txt", "echo peering", "git log --grep=peer", "cat my-peer", "peer-review x", "cat peer.cmd.txt", "ls peerlinks"]) {
       expect(runsPeerlink(command), command).toBe(false);
       expect(startsAgent(command), command).toBe(false);
     }
@@ -509,7 +509,8 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
     }
     // The whole word as a word of a program that is not on the reading list: refused (the coordinator's decision after the
     // seventh review, closed by default: guard-program.test.ts).
-    for (const command of ['git commit -m "fix the peer reconnect"', "which peer", "node peer.js"]) expect(runsPeerlink(command), command).toBe(true);
+    // (":" is a space in one of the guard's copies: rule A of the coordinator after the seventh review.)
+    for (const command of ['git commit -m "fix the peer reconnect"', "which peer", "node peer.js", "npm run peer:test"]) expect(runsPeerlink(command), command).toBe(true);
   });
 
   it("the second name: in every state of a turn and in every agent, a message cannot run peer", () => {
