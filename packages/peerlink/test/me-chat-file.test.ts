@@ -55,12 +55,19 @@ async function connect(): Promise<{ app: ChatApp; name: string }> {
   const name = await until(async () => Object.values((await chatFile()).apps).filter((a) => a.key).at(before)?.name);
   return { app, name };
 }
-/** The next question of a chat app, and the turn that it starts (as the hook starts it). */
-async function question(): Promise<{ msg_id: string; code: string }> {
+/**
+ * The next question of a chat app, and the turn that it starts, as the prompt hook starts it: the helper's answer is the
+ * state of the turn, and the hook writes it into the guard file that the guard hook reads.
+ */
+async function question(): Promise<{ msg_id: string; code: string; turn: Record<string, unknown> }> {
   const e = await session.waitEvent((x) => x.meta.chat_app === "true");
-  await session.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, exact: true, from: e.meta.from_name, msg_ids: [e.meta.msg_id], sources: [{ kind: "peer", code: e.meta.from_code }] });
-  return { msg_id: e.meta.msg_id!, code: e.meta.from_code! };
+  const turn = (await session.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, exact: true, from: e.meta.from_name, msg_ids: [e.meta.msg_id], sources: [{ kind: "peer", code: e.meta.from_code }] })) as Record<string, unknown>;
+  await fs.mkdir(path.join(home, "run"), { recursive: true });
+  await fs.writeFile(path.join(home, "run", `taint-${process.pid}.json`), JSON.stringify({ tainted: true, since: Date.now(), from: turn.from, exposed: turn.exposed === true, hook: null, ...(turn.access ? { access: turn.access } : {}) }), { mode: 0o600 });
+  return { msg_id: e.meta.msg_id!, code: e.meta.from_code!, turn };
 }
+/** The state of the turn now, as the guard asks for it. */
+const turnNow = async () => (await session.signal({ event: "TurnState" })) as { tainted: boolean; from: string; access: string | null };
 /** The real guard hook, as Claude Code runs it in this session (this test process plays Claude Code). */
 function guard(tool: string, input: Record<string, unknown>): { permissionDecision?: string; permissionDecisionReason?: string } | null {
   const out = execFileSync(process.execPath, [path.join(HOOKS, "guard.mjs")], {
@@ -117,11 +124,47 @@ describe("an answer to the owner's own chat app", () => {
     await asked;
   }, 70_000);
 
+  // The owner's whole case, from start to end: his chat app asks for the picture; the agent searches with a grep pattern
+  // that has the word peerlink (the real guard hook), answers with the path in the text and the file from Downloads; the
+  // chat app gets the answer with a link, and the page gives the exact file. Then his chat app asks a second time, after
+  // the first turn ended, with nothing typed at the computer between: the same again.
+  it("the owner's case: the search, the answer with the path, the file from Downloads; and his second ask", async () => {
+    const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: ASK });
+    const q = await question();
+    expect(q.turn).toMatchObject({ tainted: true, access: "me" });
+    const search = `ls -la ${path.join(me, "Downloads")}/ | grep -i -E "avatar|peerlink"`;
+    expect(guard("Bash", { command: search })?.permissionDecision ?? "allow", search).toBe("allow");
+    // (The guard file was there: a peerlink command in the same turn is refused.)
+    expect(guard("Bash", { command: "peerlink share with eve always allow" })?.permissionDecision).toBe("deny");
+    // (His exact text; the file itself is the test's copy in its own Downloads folder.)
+    const text = "Here is the picture: /Users/lotfy/Downloads/peerlink-avatar-400.png (15,374 bytes, about 15 KB).";
+    const r = await session.call("reply", { msg_id: q.msg_id, text, files: [avatar] });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.data?.say).toBe(`✓ Answered ${appName}\n\n  With a link to peerlink-avatar-400.png.`);
+    await ends();
+    const got = await asked;
+    expect(got.state, got.text).toBe("answered");
+    // What the chat app receives: the answer's text, then one line with a link; the page gives the exact bytes.
+    expect(got.answer!.startsWith(`${text}\n\nFile peerlink-avatar-400.png (`)).toBe(true);
+    expect(got.answer).toMatch(/The user opens this link to save it .*: https?:\/\/\S+\/f\/[A-Za-z0-9_-]{22}#[A-Za-z0-9_-]{43}$/);
+    const f = await saved(got.answer!);
+    expect([f.name, f.bytes.equals(PNG)]).toEqual(["peerlink-avatar-400.png", true]);
+
+    const again = claude.tool("peerlink_ask_session", { session: "lotfy", message: "Send it once more, please, as an attachment." });
+    const q2 = await question();
+    expect(q2.turn).toMatchObject({ tainted: true, access: "me", from: appName });
+    const r2 = await session.call("reply", { msg_id: q2.msg_id, text: "Here is the picture, as an attachment.", files: [avatar] });
+    expect(r2.isError, r2.text).toBe(false);
+    await ends();
+    const got2 = await again;
+    expect((await saved(got2.answer!)).bytes.equals(PNG)).toBe(true);
+  }, 90_000);
+
   // The owner's rule for "It's me": the message is his own. A file that goes back to that same chat app may come from any
   // place that his own turn could read; peerlink's own folder stays closed, and so do secret files and the size and type
   // limits. "Always allow" and any other receiver keep the project rule.
   it("It's me, a session in the home folder: a file from Downloads goes back to the same chat app", async () => {
-    const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: ASK });
+    const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: "The avatar from Downloads, please, as a file." });
     const q = await question();
     const r = await session.call("reply", { msg_id: q.msg_id, text: "Here is the picture, as an attachment.", files: [avatar] });
     expect(r.isError, r.text).toBe(false);
@@ -142,26 +185,24 @@ describe("an answer to the owner's own chat app", () => {
     expect((await session.call("reply", { msg_id: o.msg_id, text: "Yes." })).isError).toBe(false);
     await ends();
     expect((await theirs).state).toBe("answered");
-    // The owner types a prompt of his own at the computer. (Without it, the next text of another sender joins the turn
-    // that ended: session-app.ts taintTurn, reported, not changed here.)
-    await session.signal({ event: "UserPromptSubmit", user_typed: true, said: "thanks", tainted: false });
-    await ends();
-    // (Another text: the same question again gets its first answer.)
-    const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: `${ASK} Also the key file.` });
+    // (Nothing typed at the computer between: the turn of the other app ended by its proof, so this is a turn of its own.)
+    const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: "The avatar and the key file, please." });
     const q = await question();
+    expect(q.turn).toMatchObject({ tainted: true, access: "me", from: appName });
     const keys = await session.call("reply", { msg_id: q.msg_id, text: "x", files: [path.join(home, "chat.json")] });
     expect([keys.isError, keys.text], keys.text).toEqual([true, expect.stringContaining("is a secret file")]);
     // (The answer to the other chat app is in a turn that it did not start: no file goes there.)
     const elsewhere = await session.call("reply", { msg_id: o.msg_id, text: "x", files: [avatar] });
     expect([elsewhere.isError, elsewhere.text], elsewhere.text).toEqual([true, `Nothing was sent: this turn also has text from somebody else, so no file goes to ${otherName} now. Send the answer without the file.`]);
-    await session.call("reply", { msg_id: q.msg_id, text: "Not now." });
+    // The file to this app works: the turn of the other app is not in this one.
+    expect((await session.call("reply", { msg_id: q.msg_id, text: "The avatar; the key file stays here.", files: [avatar] })).isError).toBe(false);
     await ends();
     await asked;
   }, 90_000);
 
   it("Always allow: the project rule stays, and a session in the home folder sends no file", async () => {
     expect(await typed(`share with ${appName} always allow`)).toMatch(/^✓ /);
-    const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: `${ASK} Once more, please.` });
+    const asked = claude.tool("peerlink_ask_session", { session: "lotfy", message: "The avatar, please, under Always allow." });
     const q = await question();
     const r = await session.call("reply", { msg_id: q.msg_id, text: "Here is the picture, as an attachment.", files: [avatar] });
     expect([r.isError, r.text], r.text).toEqual([true, expect.stringContaining("is not in a project folder of this session")]);
@@ -171,4 +212,33 @@ describe("an answer to the owner's own chat app", () => {
     await asked;
     expect(await typed(`share with ${appName} it's me`)).toContain(`${appName} is you in this session`);
   }, 70_000);
+
+  it("two Always allow senders one after the other: each turn has its own sender and row; a text before the end joins and lowers", async () => {
+    expect(await typed(`share with ${appName} always allow`)).toMatch(/^✓ /);
+    expect(await typed(`share with ${otherName} always allow`)).toMatch(/^✓ /);
+    const first = other.tool("peerlink_ask_session", { session: "lotfy", message: "First question, please." });
+    const a = await question();
+    expect(a.turn).toMatchObject({ tainted: true, access: "allowed", from: otherName });
+    await session.call("reply", { msg_id: a.msg_id, text: "First answer." });
+    await ends();
+    await first;
+    // B after A's proven end: B's turn, B's row ("allowed"), not the data guard of two senders.
+    const second = claude.tool("peerlink_ask_session", { session: "lotfy", message: "Second question, please." });
+    const b = await question();
+    expect(b.turn).toMatchObject({ tainted: true, access: "allowed", from: appName });
+    // A text of the other app while this turn runs: it joins and lowers the turn (two senders: the data guard).
+    // (The turn still runs: the test's peer must not end it while it waits for the line.)
+    session.keepTurn = true;
+    const third = other.tool("peerlink_ask_session", { session: "lotfy", message: "A third question, while you work." });
+    await session.waitEvent((x) => x.meta.chat_app === "true");
+    session.keepTurn = false;
+    expect(await turnNow()).toMatchObject({ tainted: true, access: null });
+    expect((await session.call("reply", { msg_id: b.msg_id, text: "x", files: [avatar] })).text).toContain("this turn also has text from somebody else");
+    await session.call("reply", { msg_id: b.msg_id, text: "Second answer." });
+    await ends();
+    await second;
+    void third.catch(() => {});
+    expect(await typed(`share with ${appName} it's me`)).toContain(`${appName} is you in this session`);
+    expect(await typed(`share with ${otherName} it's me`)).toContain(`${otherName} is you in this session`);
+  }, 90_000);
 });

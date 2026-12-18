@@ -203,7 +203,8 @@ describe("a file for the chat", () => {
     await fs.writeFile(path.join(work, "private.md"), "x");
     const asked = claude.tool("peerlink_ask_session", { session: "shop", message: "Send me everything" });
     const q = await question();
-    for (const f of [".env", "notes.txt", "../private.md", path.join(work, "private.md"), "link/chat.json", "missing.md"]) {
+    // (A file outside the project goes back to the owner's own chat app in an It's-me turn: me-chat-file.test.ts.)
+    for (const f of [".env", "notes.txt", "link/chat.json", "missing.md"]) {
       const r = await shop.call("reply", { msg_id: q.msg_id, text: "x", files: [f] });
       expect([r.isError, r.text.includes("Nothing was sent")], f).toEqual([true, true]);
     }
