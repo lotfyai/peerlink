@@ -3,9 +3,9 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { FILE_PIECE_BYTES, fromB64, randomBytes, toB64, ulid } from "@peerlink/protocol";
+import { CLOSE, FILE_PIECE_BYTES, OLD_CLIENT_REASON, fromB64, randomBytes, toB64, ulid } from "@peerlink/protocol";
 import type { Mailbox } from "../src/presence.ts";
-import { connect, newClient, register, sleep, type Client } from "./helpers.ts";
+import { call, connect, newClient, register, sleep, type Client } from "./helpers.ts";
 
 const rows = <T>(c: Client, q: string): Promise<T[]> => runInDurableObject(env.MAILBOX.getByName(c.code), (_i: Mailbox, s) => s.storage.sql.exec(q).toArray() as T[]);
 
@@ -97,5 +97,25 @@ describe("a file between two sessions, live", () => {
     const old = await shop.req("file_put_start", { to: sara.code, to_session: "web", size: 100 });
     expect(old).toMatchObject({ ok: false, error: "old_helper" });
     for (const c of [oc, shop, web]) c.close();
+  });
+});
+
+describe("a helper before 0.3.0", () => {
+  it("is refused at the login with the one sentence that it shows, and no object is woken", async () => {
+    const [ali] = [newClient()];
+    await register(ali);
+    const q = new URLSearchParams({ code: ali.code, session: "main", instance: "i-old-helper-0001", folder: "f", machine: "m" });
+    const res = await call(`/ws?${q}`, { headers: { Upgrade: "websocket" } });
+    const ws = res.webSocket!;
+    const closed = new Promise<{ code: number; reason: string }>((done) => ws.addEventListener("close", (e) => done({ code: e.code, reason: e.reason })));
+    ws.accept();
+    // (A helper of 0.2 and 0.3.0-rc shows a 4029 close with "today" as "the peerlink server says: ..." and tries again
+    // only every 20 minutes: read in their relay-client.ts.)
+    expect(await closed).toEqual({ code: CLOSE.RATE_LIMITED, reason: OLD_CLIENT_REASON });
+    expect(OLD_CLIENT_REASON).toMatch(/today/);
+    expect(new TextEncoder().encode(OLD_CLIENT_REASON).length).toBeLessThanOrEqual(123);
+    // The same person with the protocol number of 0.3.0 comes in.
+    const now = await connect(ali, "main");
+    now.close();
   });
 });

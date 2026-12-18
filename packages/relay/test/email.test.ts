@@ -501,7 +501,7 @@ async function call_ready(c: Client): Promise<{ email?: boolean }> {
   const { call, newInstance } = await import("./helpers.ts");
   const { wsAuthMessage } = await import("@peerlink/protocol");
   const instance = newInstance();
-  const res = await call(`/ws?${new URLSearchParams({ code: c.code, session: "ready", instance, folder: "f", machine: "m" })}`, { headers: { Upgrade: "websocket" } });
+  const res = await call(`/ws?${new URLSearchParams({ code: c.code, session: "ready", instance, folder: "f", machine: "m", p: "3" })}`, { headers: { Upgrade: "websocket" } });
   const ws = res.webSocket!;
   ws.accept();
   return new Promise((resolve) =>

@@ -64,7 +64,7 @@ describe("H2: a code that nobody registered costs nothing", () => {
     const ac = await connect(a, "main");
     const [k, w, s, m, r] = [newClient(), newClient(), newClient(), newClient(), newClient()];
     expect((await call(`/keys/${k.code}`)).status).toBe(404);
-    expect((await call(`/ws?code=${w.code}&session=x&instance=${newInstance()}`, { headers: { Upgrade: "websocket" } })).status).toBe(404);
+    expect((await call(`/ws?code=${w.code}&session=x&instance=${newInstance()}&p=3`, { headers: { Upgrade: "websocket" } })).status).toBe(404);
     expect((await signedPost(s, "/op", { op: "whoami" })).status).toBe(404);
     expect(statusOf(await ac.req("send", { env: peerEnvelope(a, m, "hi") }))).toBe("unknown_code");
     expect(await challengeFor(r, randomIp())).toMatchObject({ challenge: expect.any(String), pow: 8 });

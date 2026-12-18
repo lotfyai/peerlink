@@ -30,7 +30,7 @@ afterAll(() => sleep(500));
 
 /** A WebSocket to /ws that never logs in. */
 async function silentSocket(code: string, ip: string): Promise<WebSocket | null> {
-  const q = new URLSearchParams({ code, session: "x", instance: newInstance() });
+  const q = new URLSearchParams({ code, session: "x", instance: newInstance(), p: "3" });
   const res = await call(`/ws?${q}`, { headers: { Upgrade: "websocket", "cf-connecting-ip": ip } });
   const ws = res.webSocket;
   if (!ws) return null;
@@ -82,7 +82,7 @@ describe("strangers cannot lock the owner out", () => {
     // The limit counts per clock minute: go on until it answers 429 (two windows at most).
     let limited = 0;
     for (let i = 0; i < 700 && !limited; i++) {
-      const r = await call(`/ws?code=${spelled}&session=x&instance=${newInstance()}`, { headers: { Upgrade: "websocket", "cf-connecting-ip": "203.0.113.77" } });
+      const r = await call(`/ws?code=${spelled}&session=x&instance=${newInstance()}&p=3`, { headers: { Upgrade: "websocket", "cf-connecting-ip": "203.0.113.77" } });
       if (r.status === 429) limited++;
       else r.webSocket?.accept();
     }
