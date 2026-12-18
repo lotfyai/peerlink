@@ -259,8 +259,20 @@ export class SessionApp extends PeerApp {
   }
   /** What this message may start (the helper's own record of it, else what its event says). */
   private accessOf(id: string, meta: Record<string, string>): { access: TurnAccess; code: string | null } {
+    // (An answer to a message that the owner started here: its sender may get the next message of this turn with no yes.)
+    if (meta.answers_own === "true" && typeof meta.from_code === "string") this.ownAnswerCodes.set(meta.from_code, Date.now());
     const a = this.accessById.get(id) ?? accessOfMeta(meta);
     return { access: a.access, code: a.code };
+  }
+  /** Senders whose texts in this session were answers to the owner's own messages, and when (ownAnswersOnly). */
+  private ownAnswerCodes = new Map<string, number>();
+  /**
+   * The turn holds only answers of this one contact to the owner's own messages (the owner's task with that contact, as
+   * an agent and its helper): the next message to that same contact goes with no yes. Any other text in the turn: no.
+   */
+  protected override ownAnswersOnly(code: string): boolean {
+    const at = this.ownAnswerCodes.get(code);
+    return at !== undefined && Date.now() - at < 24 * 3_600_000 && this.turn.sources.length > 0 && this.turn.sources.every((s) => s.kind === "peer" && s.code === code);
   }
   /**
    * A message that asks the owner first does not enter a turn that runs: the owner must see it, and their own work goes

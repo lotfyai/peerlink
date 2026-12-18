@@ -2386,7 +2386,7 @@ export class PeerApp {
     // project (a turn of "It's me": from any place that the owner's own turn could read). peerlink's own folder, secret
     // files and the size and kind limits stay for every turn (prepareFile).
     if (this.turnView.tainted) {
-      const held = this.heldReason(extra.reply_to ? c.code : undefined);
+      const held = this.heldReason(extra.reply_to ? c.code : undefined, c.code);
       if (held) throw new UserError(heldFile(c.name, held));
       const own = this.turnView.access === "me";
       for (const p of paths) if (!own && (noProject(cwd) || !inProject(path.resolve(cwd, p), cwd))) throw new UserError(outsideFile(p, cwd));
@@ -2489,7 +2489,7 @@ export class PeerApp {
     });
     // (A message with files that the owner started in their own turn is theirs, as a text is: its answer comes back as the
     // answer to their message, with no question: sendNow's rule.)
-    const info: SentInfo = { ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(!this.turnView.tainted && !extra.reply_to ? { own: true as const } : {}) };
+    const info: SentInfo = { ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...((!this.turnView.tainted || this.ownAnswersOnly(c.code)) && !extra.reply_to ? { own: true as const } : {}) };
     let r: SendResult;
     try {
       r = await this.sendEnvelope(env, c.relay, null);
@@ -4166,11 +4166,19 @@ export class PeerApp {
    * the message that is answered). It waits too when the turn also holds another sender's text, because that text can
    * steer the answer or be in it.
    */
-  protected heldReason(answerTo?: string): string | null {
+  protected heldReason(answerTo?: string, sendTo?: string): string | null {
     if (!this.turnView.tainted) return null;
+    // The owner's task with one contact, back and forth, as an agent with its helper: a turn that holds only that
+    // contact's answers to the owner's own messages sends the next message to that same contact with no yes.
+    if (sendTo !== undefined && this.ownAnswersOnly(sendTo)) return null;
     if (answerTo === undefined) return `this turn handles a message from ${this.turnView.from || "a peer"}`;
     if (this.turnView.sources.length && this.turnView.sources.every((s) => s.kind === "peer" && s.code === answerTo)) return null;
     return "this turn also has text from somebody else";
+  }
+
+  /** Does the turn hold only this contact's answers to the owner's own messages? (SessionApp knows the turn.) */
+  protected ownAnswersOnly(_code: string): boolean {
+    return false;
   }
 
   /** Hold a text until the person's yes, and the exact words to show for it: where it goes, why it waits, and all of it. */
@@ -4653,7 +4661,7 @@ export class PeerApp {
       session = t.endpoint;
       target = { ...sendExtra, session_name: t.name };
     }
-    const held = this.heldReason();
+    const held = this.heldReason(undefined, c.code);
     if (held) return this.hold({ code: c.code, to: label(c), name: c.name, what: "message", text, session: session ?? null, extra: target }, held);
     return this.sendNow(c, text, session ?? null, target);
   }
@@ -5196,7 +5204,7 @@ export class PeerApp {
       ...(extra.thread ? { thread: extra.thread } : {}),
     };
     // For the outgoing record: the group of a send to several people, and what it answers.
-    const info: SentInfo = { ...(extra.group ? { group: extra.group } : {}), ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(!this.turnView.tainted && !extra.reply_to ? { own: true as const } : {}) };
+    const info: SentInfo = { ...(extra.group ? { group: extra.group } : {}), ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...((!this.turnView.tainted || this.ownAnswersOnly(t.code)) && !extra.reply_to ? { own: true as const } : {}) };
     const prefer = session ? null : (this.lastSession.get(t.code) ?? null);
     await this.reloadKeys();
     // The same text twice in a few seconds: a double Enter, or an agent that tries again while the first send still runs.
