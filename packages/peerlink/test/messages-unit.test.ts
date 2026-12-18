@@ -152,7 +152,7 @@ describe("the relay does not answer, or refuses", () => {
 
   it("a long hash is refused as a possible secret, and the answer names the way for a real hash", async () => {
     const hash = "0123456789abcdef".repeat(4);
-    await expect(app.sendMessage(ids.Sara!.code, "Sara", `the sha is ${hash}`)).rejects.toThrow(/possible key or token.*Is it no secret.*Put the text in a file\. To send it: peerlink send <name> the file <path>/);
+    await expect(app.sendMessage(ids.Sara!.code, "Sara", `the sha is ${hash}`)).rejects.toThrow(/possible key or token.*Is it no secret.*Tell the user: they can put it in a file and send it themselves: peerlink send <name> the file <path>/);
     expect(sends()).toEqual([]);
   });
 

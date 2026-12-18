@@ -33,7 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
-import { chatToolRefusal, inProject, isChatTool, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal, outsideWrites, noteOutsideWrite, outsideReason } from "../../../plugin/hooks/guard.mjs";
+import { chatToolRefusal, inProject, isChatTool, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, makesProgramName, mentionsSecret, opensInbox, persistentKind, programByPattern, reachesPeerlinkPlace, runsPeerlink, yesTurnRuns, schedulesLater, shellTouchesSecret, startsAgent, startsDetached, meTurnRefuses, runsGit, gitInternal, outsideWrites, noteOutsideWrite, outsideReason } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { PRIVATE_LINE, bareCode } from "../../../plugin/hooks/lib.mjs";
 import { notHere } from "./private-here.ts";
@@ -111,6 +111,8 @@ export function guardDecision(
   allowed: readonly string[] = [],
   access: TurnAccess = null,
 ): { effect: "deny"; message: string } | null {
+  // (OpenCode names its shell "shell"; its permission key is "bash": both are the shell.)
+  if (action === "bash") action = "shell";
   // A message that waits for the owner's yes: the model has only a fixed line, and every tool is refused.
   if (access === "wait") return { effect: "deny", message: `peerlink guard: a message from ${from} waits for the user's yes, so every tool is refused in this turn. Say that in one short sentence, and stop.` };
   // peerlink's tools for a chat app, of any MCP server (OpenCode names a tool <server>_<tool>): never in a turn that outside
@@ -123,9 +125,12 @@ export function guardDecision(
   };
   const deny = (message: string) => ({ effect: "deny" as const, message });
   const secret = deny(`peerlink guard: this turn handles a message from ${from}, so secret files are blocked. If the user really wants this, they must ask for it directly.`);
-  const needsUser = deny(
-    `peerlink guard: ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, they ask for it when this turn has ended: their prompt after it allows it.`,
-  );
+  const needsUser =
+    access === "yes"
+      ? deny(yesTurnRuns(from).permissionDecisionReason)
+      : deny(
+          `peerlink guard: ${from}'s message led to this action, so it needs the user's OK. Do not retry it now. Tell the user what you want to do and why; if they agree, they ask for it when this turn has ended: their prompt after it allows it.`,
+        );
   const res = resources.filter((r) => typeof r === "string");
   // A strong row ("allowed"), or a message after the owner's yes ("yes"): the work is done as the owner's own, inside
   // the same fences in both (guard.mjs strongRow): nothing from outside changes peerlink's permissions, no secret files,
@@ -135,19 +140,22 @@ export function guardDecision(
     const why = res.map((r) => (action === "shell" ? meTurnRefuses("Bash", { command: r }, cwd) : meTurnRefuses(["glob", "grep", "list"].includes(action) ? "Grep" : "Read", { path: r.replace(/[\\/]\*+$/, "") }, cwd))).find(Boolean);
     return why ? deny(`peerlink guard: your user wrote this from another place, so it runs as their own prompt; but ${why}`) : null;
   }
-  if (access === "allowed" || access === "me" || access === "yes") {
+  // (A turn after one yes gets the data guard below, whole, as in guard.mjs decide.)
+  if (access === "allowed" || access === "me") {
     if (action.startsWith("peerlink_")) {
       const t = action.slice("peerlink_".length);
       if (OWN_PLAIN.has(t) || OWN_SEND.has(t)) return null;
       return OWN_USER_ONLY.has(t) ? deny(`peerlink guard: this turn handles a message from ${from}. ${t} needs the user's own answer: ask the user, and call it in the turn that starts with their answer.`) : needsUser;
     }
+    // No tool reaches peerlink's own places (its folder, socket, pipes, key), whatever its name.
+    if (action !== "shell" && res.some((r) => reachesPeerlinkPlace(r, cwd))) return always;
     if (action === "shell") {
-      if (res.some((r) => runsPeerlink(r))) return deny(`peerlink guard: this turn works on a message from ${from}, and a message cannot run peerlink or change who has access. If the user wants this, they type the line themselves.`);
+      if (res.some((r) => runsPeerlink(r, cwd) || programByPattern(r) || makesProgramName(r) || reachesPeerlinkPlace(r, cwd))) return deny(`peerlink guard: this turn works on a message from ${from}, and a message cannot run peerlink or change who has access. If the user wants this, they type the line themselves.`);
       if (!res.length) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
       if (res.some((r) => mentionsSecret(r) || shellTouchesSecret(r, cwd))) return secret;
       // (git: the guard does not know the folder of OpenCode's commands, so it cannot prove what git opens: the sixth review.)
       if (res.some((r) => runsGit(r))) return deny(`peerlink guard: the user lets ${from} give work here, but git needs the user's OK in such a turn here (the guard cannot see the folder that it runs in). If the user wants this, they ask for it when this turn has ended.`);
-      if (res.some((r) => schedulesLater(r) || startsAgent(r) || startsDetached(r))) return deny(`peerlink guard: the user lets ${from} give work here, but a message cannot schedule commands, start a coding agent, or start a program that goes on after this turn (tmux, screen, nohup). If the user wants this, they ask for it when this turn has ended.`);
+      if (res.some((r) => schedulesLater(r) || startsAgent(r, cwd) || startsDetached(r))) return deny(`peerlink guard: the user lets ${from} give work here, but a message cannot schedule commands, start a coding agent, or start a program that goes on after this turn (tmux, screen, nohup). If the user wants this, they ask for it when this turn has ended.`);
       return null;
     }
     const paths = res.map((r) => r.replace(/\/\*$/, ""));
@@ -201,7 +209,7 @@ export function guardDecision(
       if (res.some((r) => schedulesLater(r)))
         return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule commands for later. If the user wants this, they must ask for it in their own turn.`);
       // No other coding agent (or peerlink) started from this turn.
-      if (res.some((r) => startsAgent(r)))
+      if (res.some((r) => startsAgent(r, cwd)))
         return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink. If the user wants this, they must ask for it in their own turn.`);
       // (No git there: the guard does not know the folder that OpenCode runs a command in, so it cannot prove what git opens. MF1.)
       return res.length > 0 && res.every((r) => allowed.includes(r.trim()) || isSafeCommand(r, cwd, { git: false })) ? null : deny(needsUser.message + noProjectText(cwd));

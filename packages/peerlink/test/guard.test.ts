@@ -411,7 +411,8 @@ describe("fifth review, S1, S2, S4", () => {
       expect(say("Agent", { prompt: "watch", subagent_type: "general-purpose", run_in_background: true }, access)).toBe("deny");
       expect(say("Skill", { skill: "loop" }, access)).toBe("deny");
       expect(say("Skill", { skill: "schedule" }, access)).toBe("deny");
-      expect(say("Bash", { command: "npm test" }, access)).toBe("runs");
+      // (A turn after one yes runs no program at all: the data guard, the coordinator's rule after the seventh review.)
+      expect(say("Bash", { command: "npm test" }, access)).toBe(access === "yes" ? "deny" : "runs");
     }
     // (The owner's own turn of "It's me": no such block.)
     expect(say("Monitor", { command: "tail -f log" }, "me")).toBe("runs");
@@ -467,7 +468,8 @@ describe("the sixth review: git's commondir trick in a subfolder of a real repos
       for (const at of [repo, src])
         for (const c of ["git status", "git log --oneline -n 5"]) {
           expect(say("Bash", { command: c }, at, "allowed"), `${c} in ${at}`).toBe("runs");
-          expect(say("Bash", { command: c }, at, "yes"), `${c} in ${at}`).toBe("runs");
+          // (Not after one yes: the data guard, with no git, as in a webhook's turn: the reader on 015e25a.)
+          expect(say("Bash", { command: c }, at, "yes"), `${c} in ${at}`).toBe("deny");
           expect(say("Bash", { command: c }, at), `${c} in ${at}, data`).toBe("deny");
         }
     } finally {

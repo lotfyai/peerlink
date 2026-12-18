@@ -87,7 +87,7 @@ import { OPENING_NOTE, hasWake, needsYesWords, newWakeAddress, strongIn, syncSer
 import { askService, isWakeId } from "./wake-store.ts";
 import { isPerson } from "./store.ts";
 import { ChatDesk, MAX_ANSWER_BYTES, type ChatQuestion } from "./chat-desk.ts";
-import { chatAccess, chatSharesOf, chatSharesSaid } from "./chat-share.ts";
+import { chatAccess, chatGrant, chatSharesOf, chatSharesSaid } from "./chat-share.ts";
 import { chatApp, chatApps, usedChat } from "./chat-store.ts";
 import { forgetChatAtNewKeys, onConnected, syncChat } from "./mcp.ts";
 import { allEndpoints, cleanSessionName, endpointById, endpointForDir, folderGone, openConversation, isEndpointId, nameEndpoint, unshareEverywhere, updateEndpoint, type Endpoint } from "./endpoints.ts";
@@ -4243,7 +4243,7 @@ export class PeerApp {
   }
 
   /** Refuse outgoing text that looks like it carries a secret, or the contents of a secret file. Always, for everyone. */
-  protected checkOutgoing(text: string): void {
+  protected checkOutgoing(text: string, chat = false): void {
     const file = findSecretFileContent(text);
     if (file) {
       throw new UserError(
@@ -4254,7 +4254,7 @@ export class PeerApp {
     const hit = Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS ? findSecretPattern(text) : findSecret(text);
     if (hit) {
       throw new UserError(
-        `Nothing was sent: the text looks like it contains a secret (${hit.kind}). Take it out, then send the text again. Ask the user before you send another version.${/possible/.test(hit.kind) ? " Is it no secret, for example the hash of a file? Put the text in a file. To send it: peerlink send <name> the file <path>" : ""}`,
+        `Nothing was sent: the text looks like it contains a secret (${hit.kind}). Take it out, then send the text again. Ask the user before you send another version.${!/possible/.test(hit.kind) ? "" : chat ? " Is it no secret, for example the hash of a file? Put the text in a file, and send that file with this reply (files)." : " Is it no secret, for example the hash of a file? Tell the user: they can put it in a file and send it themselves: peerlink send <name> the file <path>"}`,
       );
     }
   }
@@ -5554,16 +5554,20 @@ export class PeerApp {
   /** The answer to a chat app: the same rule as for a person. */
   private async replyToChat(code: string, msgId: string, text: string, files: string[] = []): Promise<Record<string, unknown>> {
     if (!text.trim()) throw new UserError("text is empty");
-    this.checkOutgoing(text);
+    this.checkOutgoing(text, true);
     const app = await chatApp(code);
     if (!app || !(await chatSharesOf(this.session)).some((x) => x.app === app.id)) throw new UserError(NOT_SHARED_CHAT);
     const held = this.heldReason(code);
     if (files.length) {
       if (held) throw new UserError(`Nothing was sent: ${held}, so no file goes to ${app.name} now. Send the answer without the file.`);
       const ready: CheckedFile[] = [];
+      // The owner's own turn from this same chat app (the row "It's me", for every text of the turn): the file goes back
+      // to the owner, from any place that their own turn could read. peerlink's own folder (prepareFile: a secret path),
+      // secret files and the size and type limits stay. Another receiver, "Always allow" and "yes": project files only.
+      const own = this.turnView.access === "me" && this.turnView.sources.some((s) => s.kind === "peer" && s.code === code) && (await chatGrant(this.session, code, process.pid))?.row === "me";
       for (const p of files) {
         // A contact's or a chat's own words must not take a file from anywhere on this computer.
-        if (this.turnView.tainted && (noProject(projectDir()) || !inProject(path.resolve(projectDir(), p), projectDir()))) throw new UserError(`Nothing was sent: ${p} is not in a project folder of this session, so it needs the user's own words.${noProjectText(projectDir())}`);
+        if (this.turnView.tainted && !own && (noProject(projectDir()) || !inProject(path.resolve(projectDir(), p), projectDir()))) throw new UserError(`Nothing was sent: ${p} is not in a project folder of this session, so it needs the user's own words.${noProjectText(projectDir())}`);
         try {
           ready.push(await prepareFile(p, fileMaxBytes(), projectDir()));
         } catch (e) {

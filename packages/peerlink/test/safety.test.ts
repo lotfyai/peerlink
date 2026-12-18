@@ -87,4 +87,47 @@ describe("outgoing secret scanner", () => {
       expect(findSecret(c), c).toBeNull();
     }
   });
+
+  // The owner's real test of rc.20: a path with a normal file name was taken for a key, and the answer did not go.
+  it("a path, a file name, a version, a short hash, a UUID, a size or a date is no secret", () => {
+    for (const c of [
+      "Here is the picture: /Users/lotfy/Downloads/peerlink-avatar-400.png (15,374 bytes, about 15 KB).",
+      "Saved to /Users/lotfy/Downloads/Screenshot 2026-12-18 at 15.30.45.png",
+      "The file is ~/Documents/Projects/ClientWebsiteRedesign2026/assets/HeroBannerFinal-v3.jpg",
+      "C:\\Users\\Lotfy\\Downloads\\peerlink-avatar-400.png",
+      "Version 0.3.0-rc.20 is out; update with npm i -g peerlink-cli@0.3.0-rc.20",
+      "Commit a1b2c3d fixed it; see also 3f9a1c2e8b7d.",
+      // A UUID is an id (of a run, a message, a session), no secret. A UUID after a key word is: the .env line rule.
+      "The run id is 550e8400-e29b-41d4-a716-446655440000 (and 550E8400-E29B-41D4-A716-446655440000).",
+      "It is 15,374 bytes (about 15 KB), made on 2026-12-18 at 15:30.",
+      "packages/peerlink/test/ReplyWithFilesToChatAppFlow2026.test.ts",
+      "https://github.com/LotfyAbdelhakim/peerwire/blob/main/packages/peerlink/src/SafetyChecks2026.ts",
+      "IMG_20261218_153045_HDR_Portrait_Mode_Final2.jpg",
+      "/private/var/folders/2k/q9w1n57bd3x7hgk0000gn/T/TemporaryItems/Report2026.pdf",
+      "node_modules/@anthropic-ai/claude-code/dist/CommandLineInterface2.js",
+      "The build took 1m 32s; 1,049 tests passed, 5 skipped.",
+      "Branch feature/ReplyFilesToChatApp-2026-12-18 is pushed.",
+      "My-Very-Long-Document-Name-For-The-Quarterly-Report-Q4-2026.docx",
+      "Open http://localhost:8787/api/v2/sessions/ReplyTest42/state",
+      "The token count is 12,345,678 and the price is $1,234.56",
+      "~/Library/Application Support/Code/User/workspaceStorage/MyWorkspace2026Backup/state.vscdb",
+      "/Users/lotfy/Work/peerwire/packages/peerlink/src/ChatDeskFileLinks2026.ts",
+      "The short hashes 1a2b3c4d5e6f, 9f86d0818 and ab12cd3 are in the log.",
+    ]) {
+      expect(findSecret(c), c).toBeNull();
+    }
+  });
+
+  it("a key with / and + in it, a base64 key, and a key inside a path still count", () => {
+    for (const c of [
+      // (Split, so that secret scanners skip the source.)
+      "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY",
+      "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY", // gitleaks:allow (fake test value)
+      "q8Zr2Lm9Xa7Pk3Vt+W5yB1nC4" + "dE6fG0hJ2kL3mN4oP8=",
+      "/Users/lotfy/x/Zx9Qw2Er7Ty1Ui8Op3As6" + "Df5Gh4Jk0LzXcVbNm",
+      "https://example.com/hook/Zx9Qw2Er7Ty1Ui8Op3As6" + "Df5Gh4Jk0LzXcVbNm/run",
+    ]) {
+      expect(findSecret(c), c).not.toBeNull();
+    }
+  });
 });

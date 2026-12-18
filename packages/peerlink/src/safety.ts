@@ -98,6 +98,40 @@ function entropy(s: string): number {
   return h;
 }
 
+/**
+ * A part of a path or a name that is a word, not random signs: "Users", "Downloads", "peerlink", "avatar", "400", "rc20",
+ * "README", "GitHub", "workspaceStorage" (4 signs or more, or only digits). A key or a token is random: its parts are not.
+ */
+const WORD_PART = /^(?:(?:[A-Z]+|[A-Z]?[a-z]+(?:[A-Z][a-z]+)*)\d*|\d+)$/;
+const isWordPart = (p: string): boolean => WORD_PART.test(p) && (p.length >= 4 || /^\d+$/.test(p));
+
+/**
+ * The part of a run of signs to check as a key: the run is cut at / + = _ - into parts. When at least half of its signs
+ * are words, it is a path or a name ("/Users/lotfy/Downloads/peerlink-avatar-400"): only its longest stretch that is not
+ * made of words counts (a key inside a path still counts). Else the whole run counts: a key or a base64 text, also with /
+ * and + in it, has few parts that look like words, and they are short.
+ */
+function randomRun(tok: string): string {
+  const parts = [...tok.matchAll(/[^/+=_-]+/g)];
+  const words = parts.filter((m) => isWordPart(m[0])).reduce((n, m) => n + m[0].length, 0);
+  if (words * 2 < parts.reduce((n, m) => n + m[0].length, 0)) return tok;
+  let best = "";
+  let start = -1;
+  let end = -1;
+  for (const m of parts) {
+    if (isWordPart(m[0])) {
+      start = -1;
+      continue;
+    }
+    if (start < 0) start = m.index;
+    end = m.index + m[0].length;
+    // (The signs after the stretch, "=" of base64, belong to it.)
+    const stretch = tok.slice(start, /^[=]*$/.test(tok.slice(end)) ? tok.length : end);
+    if (stretch.length > best.length) best = stretch;
+  }
+  return best;
+}
+
 /** Known secret formats only (no entropy guess): for whole files, where long random strings are normal. */
 export function findSecretPattern(text: string): SecretHit | null {
   for (const [kind, re] of SECRET_PATTERNS) if (re.test(text)) return { kind };
@@ -119,8 +153,9 @@ export function findSecret(text: string): SecretHit | null {
     }
     // Mixed case with digits (base64 and most API tokens). One-case strings are left out: file
     // paths and URLs reach the same entropy.
-    if (!/[A-Z]/.test(tok) || !/[a-z]/.test(tok) || !/[0-9]/.test(tok)) continue;
-    if (entropy(tok) >= 4.2) return { kind: "high-entropy string (possible key or token)" };
+    const run = randomRun(tok);
+    if (run.length < 33 || !/[A-Z]/.test(run) || !/[a-z]/.test(run) || !/[0-9]/.test(run)) continue;
+    if (entropy(run) >= 4.2) return { kind: "high-entropy string (possible key or token)" };
   }
   // Hex split into groups ("a1b2 c3d4 ..." or "a1:b2:c3..."), 32 digits or more.
   for (const m of text.matchAll(/(?:[0-9a-f]{2,8}[\s:-]){8,}[0-9a-f]{2,8}/gi)) {

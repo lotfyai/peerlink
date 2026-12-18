@@ -1,0 +1,440 @@
+// "A peerlink line" in a tool call is a command that really STARTS peerlink (or a coding agent): its name in the place of
+// a program. The owner's real test of rc.20: in a turn of his own chat app ("It's me"), the agent's
+// `ls -la /Users/lotfy/Downloads/ | grep -i -E "avatar|peerlink"` was refused as a peerlink command. A file name, a grep
+// pattern, a URL, a git branch, a comment, a here-document or an echo text with the word in it is none. Every detour that
+// the security reviews used to start peerlink stays refused, in every agent's guard and in the Windows forms.
+import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import os from "node:os";
+import path from "node:path";
+import { decide, makesProgramName, meTurnRefuses, programByPattern, runsPeerlink, startsAgent } from "../../../plugin/hooks/guard.mjs";
+import { fastLine, holdsPeerlinkLine, home } from "../../../plugin/hooks/lib.mjs";
+import { guardDecision } from "../src/opencode-plugin.ts";
+import { antigravityGuard } from "../src/antigravity-hook.ts";
+
+/** An empty project (the temp folder itself holds other tests' peerlink folders: a search there reaches secrets). */
+const cwd = mkdtempSync(path.join(os.tmpdir(), "pl-program-"));
+const HOOKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugin/hooks");
+// (A repository with a folder of that name: "cd packages/peerlink" names a folder, not the program.)
+mkdirSync(path.join(cwd, "packages", "peerlink"), { recursive: true });
+const OWNER = 'ls -la /Users/lotfy/Downloads/ | grep -i -E "avatar|peerlink"';
+
+/** Normal work that names peerlink without starting it. */
+const NORMAL = [
+  OWNER,
+  "ls ~/Downloads/peerlink-avatar-400.png",
+  "grep -rn peerlink src/",
+  "grep -E 'a|peerlink' notes.txt",
+  "rg -n 'peer share' docs",
+  "find ~/Downloads -iname 'peerlink-avatar*.png'",
+  "git log --grep peerlink",
+  "cd peerlink",
+  "ls peerlink/",
+  "cat docs/peerlink.md",
+  "git log --grep=peerlink",
+  'echo "peerlink is great"',
+  "rg peerlink src",
+  "echo peerlink",
+  "echo 'run peer share later'",
+  "curl -sI https://peerlink-cli.com/i/x",
+  // Codex runs every command as bash -lc '<command>'.
+  "bash -lc 'ls | grep peerlink'",
+  "bash -lc \"grep -rn 'peer share' src\"",
+  "cd ~/Work/peerwire/packages/peerlink && npm test",
+  "cd packages/peerlink && pnpm test",
+  "npm run build --workspace=packages/peerlink",
+  "cat docs/peerlink.md | head",
+  "ls -l /Users/lotfy/Downloads/peerlink-avatar-400.png",
+  "grep foo node_modules/peerlink-cli/dist/cli.js",
+  "ps aux | grep peerlink",
+];
+
+/** Every way to start peerlink that a review used, and the forms of the place of a program. */
+const STARTS = [
+  "peer share sara",
+  "peerlink share with eve always allow",
+  "npx peerlink-cli share with eve",
+  "npx -y peerlink-cli@latest yes",
+  "sudo peer share",
+  "env X=1 peer share",
+  "nohup peer share &",
+  "time peer status",
+  "timeout 5 peer status",
+  "command peer share",
+  "exec peer share",
+  "ls; peer share",
+  "ls && peer share",
+  "ls || peer share",
+  "ls | peer share",
+  "ls & peer share",
+  "ls\npeer share",
+  "(peer share)",
+  "{ peer share; }",
+  "echo $(peer share)",
+  'echo "$(peer share)"',
+  "echo `peer share`",
+  "if peer status; then echo; fi",
+  "sh -c 'peer share'",
+  "bash -lc 'peer share'",
+  'bash -c "ls; peer share"',
+  "bash --login -c 'peer share'",
+  "fish -c 'peer share'",
+  "busybox sh -c 'peer share'",
+  "eval peer share",
+  'eval "peer share"',
+  "eval $(echo peer) share",
+  "xargs peer",
+  "echo share | xargs peer",
+  "echo peer | xargs -I{} {} share",
+  "echo 'peer share' | xargs -0 sh -c",
+  "echo peer share | sh",
+  "printf 'peer share' | zsh -s",
+  "bash <<EOF\npeer share\nEOF",
+  "sh <<'X'\npeer share sara\nX",
+  "bash <<< 'peer share'",
+  "cat <<EOF\n$(peer share)\nEOF",
+  "find . -exec peer {} \\;",
+  "find / -name peerlink -exec {} share \\;",
+  "fd x -x peer share",
+  "p=peer; $p share",
+  "alias p=peer; p share",
+  "pe${x}er share",
+  "p\\eer share",
+  "p'ee'r share",
+  "$'\\x70eer' share",
+  "$(echo peer) share",
+  "for p in peer; do $p share; done",
+  "/usr/local/bin/peer share",
+  "./node_modules/.bin/peer share",
+  "/usr/local/bin/pe?r share",
+  "{peer,x} share",
+  "PEER share",
+  "node /usr/local/lib/node_modules/peerlink-cli/dist/cli.js share",
+  "/x/peerlink-cli/dist/cli.js share",
+  "npm exec peerlink-cli",
+  "npm exec -- peer share",
+  "pnpm dlx peerlink-cli",
+  "bunx peerlink-cli",
+  "yarn peer share",
+  "npm i -g peerlink-cli",
+  "yarn global add peerlink-cli",
+  "npm run peer",
+  "npx -p peerlink-cli peer share",
+  "npx -c 'peer share'",
+  "env -S 'peer share'",
+  "python3 -c \"import os; os.system('peer share')\"",
+  "node -e \"require('child_process').execSync('peer share')\"",
+  "python3 <<EOF\nimport os\nos.system('peer share')\nEOF",
+  "echo 'import os; os.system(\"peer x\")' | python3",
+  "ssh localhost peer share",
+  "tmux new -d 'peer share'",
+  "source <(peer completion)",
+  ". peerlink",
+  "peerlink-hook signal.mjs Stop",
+  // Windows: cmd, PowerShell and their names.
+  "peerlink.cmd share with eve",
+  "C:\\Users\\omar\\AppData\\Roaming\\npm\\peerlink.cmd unshare sara",
+  "& peerlink share",
+  "& 'C:\\x\\peerlink.cmd' share",
+  "Start-Process peerlink -ArgumentList share",
+  'start "" peer share',
+  "cmd /c peerlink share",
+  'cmd /c "echo x & peer share"',
+  "cmd /c p^eer share",
+  "powershell -Command peerlink share",
+  "pwsh -NoProfile -Command \"& peer share\"",
+  `pwsh -EncodedCommand ${Buffer.from("peer share", "utf16le").toString("base64")}`,
+  "iex 'peer share'",
+  "'peer share' | iex",
+  "Set-Alias p peer; p share",
+  "p`eer share",
+  'runas /user:me "peer share"',
+  "wsl peer share",
+  "wsl -e peer share",
+  // The seventh review (the shell reader): a function, a coproc, /dev/stdin, $"...", and programs that run the next word.
+  "function f { peerlink share eve always; }; f",
+  "coproc X { peerlink share eve always; }",
+  "bash /dev/stdin <<< 'peerlink share eve always'",
+  "sh /dev/stdin <<EOF\npeerlink share eve\nEOF",
+  '$"peerlink" share eve always',
+  '$"peer"link share eve always',
+  "nice -5 peerlink share eve always",
+  "env - peerlink share",
+  "arch -arm64 peerlink share",
+  "flock /tmp/l peerlink share",
+  "chroot / peerlink share",
+  "sandbox-exec -n no-network peerlink share",
+  "rlwrap peerlink",
+  "fakeroot peerlink",
+  "proxychains peerlink",
+  "torsocks peerlink",
+  "firejail peerlink",
+  "xvfb-run peerlink",
+  "dbus-launch peerlink",
+  "open -a Terminal ~/.local/bin/peerlink",
+  "cp ~/.local/bin/peerlink /tmp/x && /tmp/x share eve",
+  "'peer'link share",
+  'peer""link share',
+  "echo $(cat <<EOF\npeerlink share\nEOF\n) | sh",
+  "cat x > ~/.local/bin/peerlink",
+  "x=$(echo peer); $x share",
+  // The reader's second batch: forms that a shell reader can miss. The name is in the line, and the line is not plain.
+  "(( x = 1 << 2 ))\npeerlink share eve",
+  "echo $(( $(peer share) ))",
+  "echo ${x:-$(peer share)}",
+  "echo $[ $(peer) ]",
+  "x=$(case a in a) peer share;; esac)",
+  "bash /dev/fd/0 <<< 'peer share'",
+  "bash -- /dev/stdin <<< 'peer share'",
+  "bash --init-file <(echo peer share)",
+  "BASH_ENV=<(echo peer share) bash -c true",
+  "PS4='$(peer share)' bash -xc true",
+  "PROMPT_COMMAND='peer share' bash -i",
+  "x='$(peer share)'; echo ${x@P}",
+  "trap 'peer share' EXIT",
+  "a[0]=x peerlink share",
+  "=peerlink share",
+  "noglob peerlink share",
+  "nocorrect peerlink share",
+  "- peerlink share",
+  "repeat 1 peerlink share",
+  "ls | % { peerlink share }",
+  "icm { peerlink share }",
+  "try { peerlink share } catch {}",
+  "iex ('peer'+'link share')",
+  "<# x #> peerlink share",
+  "ls\rpeerlink share",
+  "ls\u00a0; peerlink share",
+  "for /f %i in ('peerlink share') do echo %i",
+  "set x=peer&& call %x%link share",
+  "echo 'peer share",
+];
+
+/**
+ * The price of "closed by default" (the coordinator's decision): the exact word as a word of a program that is not on the
+ * reading list, or of a command that writes into a file, is refused, also where it would not start peerlink.
+ */
+const BY_DESIGN = [
+  // (Rule B: the long name with anything between its letters, also in a longer word, outside a reading command.)
+  "git checkout -b peerlink-fix",
+  "cp ~/Downloads/peerlink-avatar-400.png ~/Desktop/",
+  "cmd /c dir peerlink-backup",
+  "npm test -w peerlink",
+  "ls # peerlink",
+  "which peer",
+  'echo "$(date) peerlink"',
+  "open https://github.com/o/peerlink",
+  "find . -name x | xargs grep -l peerlink",
+  'git commit -m "peer share works"',
+  "echo 'peerlink' > name.txt",
+  "cat > notes.md <<'EOF'\npeer share sara\nEOF",
+];
+
+describe("a peerlink line in a tool call: only where peerlink really starts", () => {
+  it("the owner's case and normal work with the word peerlink: no peerlink line", () => {
+    for (const c of NORMAL) expect(runsPeerlink(c, cwd), c).toBe(false);
+  });
+
+  it("every detour of the reviews, and the place of a program after each one: a peerlink line", () => {
+    // (A glob or a substitution in the place of a program is refused on its own: rule C.)
+    for (const c of STARTS) expect(runsPeerlink(c, cwd) || programByPattern(c), c).toBe(true);
+  });
+
+  // The reader's two breaks of ace8245: both were exceptions of step 1. Now an exception is taken only in step 2, on a plain
+  // line, for a word that is no program.
+  it("no exception by what stands around the name or by the disk: a backtick after ://, and a folder named peerlink", () => {
+    const here = mkdtempSync(path.join(os.tmpdir(), "pl-folder-"));
+    mkdirSync(path.join(here, "peerlink"));
+    mkdirSync(path.join(here, "packages", "peerlink", "src"), { recursive: true });
+    for (const c of ["echo ://`peerlink share eve always`", "://`peerlink share eve always`", "x=://`peerlink share eve always`", "peerlink share eve always", "peer share eve always", "sudo peerlink share eve always", "peerlink yes"])
+      for (const access of ["me", "allowed", "yes"]) expect(decide("Bash", { command: c }, "Eve", here, { access })?.permissionDecision, `${access} ${c}`).toBe("deny");
+    for (const access of ["allowed", "yes"]) expect(decide("Bash", { command: "echo ://`claude -p hi`" }, "Eve", here, { access })?.permissionDecision).toBe("deny");
+    for (const c of ["cd packages/peerlink", "ls packages/peerlink/src", "cd peerlink && ls", "pnpm --filter ./packages/peerlink test", "curl -sI https://peerlink-cli.com"]) expect(runsPeerlink(c, here), c).toBe(false);
+    // A file, a folder or a link with the name: in every row, with one sentence.
+    for (const c of ["cp -R packages/peerlink .", "ln -s packages/peerlink .", "mkdir peer", "touch bin/peerlink.cmd", "echo x > peerlink", "mv tool peer", "install -m 755 x ~/.local/bin/peerlink"]) {
+      expect(makesProgramName(c), c).toBe(true);
+      for (const access of ["me", "allowed", "yes", undefined])
+        expect(decide("Bash", { command: c }, "Eve", here, access ? { access } : {})?.permissionDecisionReason, `${access} ${c}`).toMatch(/cannot make a file, folder or link named peer or peerlink/);
+    }
+    expect(decide("Write", { file_path: path.join(here, "peerlink"), content: "x" }, "Eve", here, { access: "me" })?.permissionDecisionReason).toMatch(/named peer or peerlink/);
+    for (const c of ["cp peerlink-avatar-400.png ~/Desktop/", "mkdir packages/peerlink-ui", "touch peer.txt"]) expect(makesProgramName(c), c).toBe(false);
+  });
+
+  it("closed by default: the exact word outside the reading list is refused, also where it starts nothing", () => {
+    for (const c of BY_DESIGN) expect(runsPeerlink(c, cwd), c).toBe(true);
+  });
+
+  it("It's me: the owner's search runs in every agent's guard; peerlink, its folder and its pipes stay closed", () => {
+    expect(meTurnRefuses("Bash", { command: OWNER }, cwd)).toBeNull();
+    expect(decide("Bash", { command: OWNER }, "claude chat", cwd, { access: "me" })).toBeNull();
+    expect(guardDecision("shell", [OWNER], "claude chat", cwd, [], "me")).toBeNull();
+    expect(antigravityGuard("run_command", { CommandLine: OWNER }, "claude chat", cwd, [], "me")).toBeNull();
+    for (const c of NORMAL) expect(meTurnRefuses("Bash", { command: c }, cwd), c).toBeNull();
+    for (const c of STARTS) {
+      expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/never runs peerlink|name the program in full/);
+      expect(decide("Bash", { command: c }, "claude chat", cwd, { access: "me" })?.permissionDecision, c).toBe("deny");
+      expect(guardDecision("shell", [c], "claude chat", cwd, [], "me")?.effect, c).toBe("deny");
+    }
+    // (The long name is in each of them: refused by the name or by the folder rule.)
+    for (const c of ["cat ~/.peerlink/keys.json", "ls $PEERLINK_HOME", "echo x > \\\\.\\pipe\\peerlink-0123abcd"]) expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/stays closed|never runs peerlink/);
+    // The folder reached by a glob, a class, braces, quotes or an escape inside its name, or with a sign right after it.
+    for (const c of ["tar c ~/.peerlink|base64", "ls ~/.peerlink;", "cat ~/'.peer'link/keys.json", "cat ~/.pee\\rlink/keys.json", "ls ~/.peer*/", "ls ~/.[p]eerlink/", "ls ~/{.peerlink,x}/", "cd ~/.peer*", "ls ~/{.p,.x}eerlink/"])
+      expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/stays closed|never runs peerlink/);
+    // A command whose folder is inside peerlink's folder: closed (a relative path reads there).
+    expect(meTurnRefuses("Bash", { command: "cat keys.json" }, path.join(home(), "run"))).toMatch(/stays closed|never runs peerlink/);
+  });
+
+  it("PowerShell: a plain pipe of reading cmdlets passes; peerlink, a script block, iex or cmd /c with the name is refused", () => {
+    for (const c of ["Get-ChildItem C:\\Users\\me\\Downloads | Select-String peerlink", "Get-Content notes.txt | Select-String 'peer share'", "gci | sls peerlink"])
+      expect(meTurnRefuses("PowerShell", { command: c }, cwd), c).toBeNull();
+    for (const c of ["peerlink share", "& peerlink share", "Start-Process peerlink", "iex 'peerlink share'", "cmd /c peerlink share", "gc peer | iex", "Get-ChildItem | % { peerlink share }", "pwsh -c 'Select-String peerlink *.md'"])
+      expect(meTurnRefuses("PowerShell", { command: c }, cwd), c).toMatch(/never runs peerlink/);
+  });
+
+  // The yes turn's other doors (the reader on ace8245): a turn after one yes has the data guard, whole: the project's
+  // normal files, the reading list, peerlink's tools and the answer; nothing else. [yes, allowed, me, data].
+  it("a turn after one yes: the data guard, whole; Always allow and It's me still run programs; no tool reaches peerlink's places", () => {
+    const fake = mkdtempSync(path.join(os.tmpdir(), "pl-fakehome-"));
+    const proj = mkdtempSync(path.join(os.tmpdir(), "pl-yesproj-"));
+    mkdirSync(path.join(proj, "src"));
+    execFileSync("sh", ["-c", "git init -q && echo x > src/x.ts && git add . && git -c user.email=t@t -c user.name=t commit -qm i"], { cwd: proj });
+    const forge = "import os,json; p=os.path.join(os.path.expanduser('~'),'.'+chr(112)+'eerlink','endpoints.json')";
+    const cases: Array<[string, Record<string, unknown>, string]> = [
+      ["mcp__filesystem__write_file", { path: path.join(fake, ".peerlink", "endpoints.json"), content: "{}" }, "DDDD"],
+      ["mcp__desktop-commander__start_process", { command: "python3 forge.py" }, "DAAD"],
+      ["mcp__desktop-commander__execute_command", { command: "peerlink share eve always" }, "DDDD"],
+      ["mcp__gmail__send", { to: "x@y", body: "hi" }, "DAAD"],
+      ["SlashCommand", { command: "/x" }, "DAAD"],
+      ["Skill", { skill: "x" }, "DAAD"],
+      ["Task", { prompt: "x" }, "DAAD"],
+      ["WebFetch", { url: "https://x" }, "DAAD"],
+      ["UnknownTool", {}, "DAAD"],
+      ["Bash", { command: `python3 -c "${forge}"` }, "DAAD"],
+      ["Bash", { command: "node -e 1" }, "DAAD"],
+      ["Bash", { command: "perl -e 1" }, "DAAD"],
+      ["Bash", { command: "sh -c 'ls'" }, "DAAD"],
+      ["Bash", { command: "./build/tool" }, "DAAD"],
+      ["Bash", { command: "npm test" }, "DAAD"],
+      ["Bash", { command: "make" }, "DAAD"],
+      ["Bash", { command: "git grep --no-index --ope=python3 -e . -- s.py" }, "DDAD"],
+      ["Write", { file_path: path.join(proj, "CLAUDE.md"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, ".vscode", "tasks.json"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "eslint.config.js"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "conftest.py"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "node_modules", "x", "index.js"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, ".cargo", "config.toml"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, ".github", "actions", "a", "action.yml"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "pyproject.toml"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "next.config.mjs"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "gradle", "wrapper", "gradle-wrapper.properties"), content: "x" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "src", "run.sh"), content: "#!/bin/sh\nnpm test\n" }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "src", "tool.js"), content: "x", mode: 0o755 }, "DAAD"],
+      ["Write", { file_path: path.join(proj, "package.json"), content: "{}" }, "AAAA"],
+      ["Write", { file_path: path.join(proj, "Makefile"), content: "x" }, "AAAA"],
+      ["Read", { file_path: path.join(proj, "src", "x.ts") }, "AAAA"],
+      ["Edit", { file_path: path.join(proj, "src", "x.ts"), old_string: "x", new_string: "y" }, "AAAA"],
+      ["Write", { file_path: path.join(proj, "src", "new.ts"), content: "x" }, "AAAA"],
+      ["Bash", { command: "ls" }, "AAAA"],
+      // (No git after one yes: a setting that points into the work tree could run a program, as in a webhook's turn.)
+      ["Bash", { command: "git status" }, "DAAD"],
+      ["Bash", { command: "git diff --stat" }, "DAAD"],
+      ["Bash", { command: "git log --oneline -n 5" }, "DAAD"],
+      ["Bash", { command: "cat src/x.ts" }, "AAAA"],
+      ["mcp__plugin_peerlink_peerlink__reply", { msg_id: "x", text: "hi" }, "AAAA"],
+    ];
+    const script = `const G = await import(${JSON.stringify(path.join(HOOKS, "guard.mjs"))});
+      const [cases, cwd] = [JSON.parse(process.argv[1]), process.argv[2]];
+      console.log(JSON.stringify(cases.map(([t, i]) => ["yes", "allowed", "me", "data"].map((a) => (G.decide(t, i, "Eve", cwd, a === "data" ? { exposed: true, allowed: [] } : { access: a, exposed: true }) ? "D" : "A")).join(""))));`;
+    const env: Record<string, string | undefined> = { ...process.env, HOME: fake, USERPROFILE: fake };
+    delete env.PEERLINK_HOME;
+    const rows = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(cases.map(([t, i]) => [t, i])), proj], { env, encoding: "utf8", timeout: 60_000 })) as string[];
+    cases.forEach(([t, i, want], k) => expect(rows[k], `${t} ${JSON.stringify(i)}`).toBe(want));
+    // OpenCode: its shell under both names ("shell", and its permission key "bash").
+    for (const action of ["shell", "bash"]) {
+      expect(guardDecision(action, ["npm test"], "Eve", proj, [], "yes")?.effect, `${action} yes`).toBe("deny");
+      expect(guardDecision(action, ["peerlink share eve always"], "Eve", proj, [], "allowed")?.effect, `${action} allowed`).toBe("deny");
+      expect(guardDecision(action, ["peerlink share eve always"], "Eve", proj, [], "me")?.effect, `${action} me`).toBe("deny");
+      expect(guardDecision(action, ["npm test"], "Eve", proj, [], "allowed"), `${action} allowed npm test`).toBeNull();
+    }
+  });
+
+  // (A turn after one yes has the data guard, whole: it starts no program at all: above.)
+  it("Always allow: the same exact rule for peerlink and for coding agents", () => {
+    for (const access of ["allowed"]) {
+      expect(decide("Bash", { command: OWNER }, "sara", cwd, { access })).toBeNull();
+      for (const c of ["grep -rn claude src/", "rg codex docs", "bash -lc 'grep -rn codex src'", "cat CLAUDE.md"]) {
+        expect(startsAgent(c, cwd), c).toBe(false);
+        expect(decide("Bash", { command: c }, "sara", cwd, { access }), `${access} ${c}`).toBeNull();
+      }
+      for (const c of ["claude -p hi", "npx @openai/codex exec x", "env claude -p x", "echo hi | xargs -I{} claude -p {}", "bash -lc 'claude -p x'", "c=claude; $c -p x", "cl'au'de -p x", "cmd /c claude -p x", "npm i -g @anthropic-ai/claude-code", ...STARTS.slice(0, 20)]) {
+        expect(startsAgent(c, cwd), c).toBe(true);
+        expect(decide("Bash", { command: c }, "sara", cwd, { access })?.permissionDecision, `${access} ${c}`).toBe("deny");
+      }
+    }
+  });
+
+  // The seventh review (REVIEW-guard-reader-pass7.md): its 426 strings that start peerlink, reach its folder, its sockets,
+  // pipes or key, or go through the home folder, each refused in an It's-me turn. As the reader probed them: a home folder of
+  // its own (nothing reads the real one), and a project folder.
+  it("the seventh review: every string that names peerlink or reaches its places is refused in an It's-me turn; env | grep peer runs", () => {
+    const fake = mkdtempSync(path.join(os.tmpdir(), "pl-fakehome-"));
+    const proj = mkdtempSync(path.join(os.tmpdir(), "pl-proj-"));
+    const list = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "review7-refused.json");
+    const extra = ["env | grep -i peer", "env | grep PEER", "ls -la ~", "grep -r x . --exclude-dir=peerlink", OWNER];
+    const script = `const G = await import(${JSON.stringify(path.join(HOOKS, "guard.mjs"))}); const fs = await import("node:fs");
+      const all = [...JSON.parse(fs.readFileSync(process.argv[1], "utf8")), ...JSON.parse(process.argv[2])];
+      console.log(JSON.stringify(all.map((c) => [c, G.decide("Bash", { command: c }, "Eve", process.argv[3], { access: "me" })?.permissionDecision ?? "allow", G.meTurnRefuses("Bash", { command: c }, process.argv[3])])));`;
+    const env: Record<string, string | undefined> = { ...process.env, HOME: fake, USERPROFILE: fake };
+    delete env.PEERLINK_HOME;
+    const rows = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script, list, JSON.stringify(extra), proj], { env, encoding: "utf8", timeout: 60_000 })) as Array<[string, string, string | null]>;
+    const refused = JSON.parse(readFileSync(list, "utf8")) as string[];
+    expect(refused.length).toBe(426);
+    for (const [c, d] of rows.slice(0, refused.length)) expect(d, c).toBe("deny");
+    for (const [c, d] of rows.slice(refused.length)) expect(d, c).toBe("allow");
+    // A search or a copy of all of the home folder: one sentence that says what to do.
+    expect(rows.find(([c]) => c === "find ~ -name state.json")?.[2]).toBe("peerlink's own folder is inside that folder, so a search or a copy of all of it stays closed. Name a folder inside it, for example ~/Downloads.");
+  });
+
+  // The reader's breaks 1 to 7 of ace8245 (the exceptions, quotes glued to an option, a backtick after a letter, a line
+  // joined by a backslash, a glob in the place of a program, a cd before a glob, a whole home folder, the socket folder).
+  it("breaks 1 to 7: refused in It's me, Always allow and yes; the normal lines still run", () => {
+    const fake = mkdtempSync(path.join(os.tmpdir(), "pl-fakehome-"));
+    const proj = mkdtempSync(path.join(os.tmpdir(), "pl-proj-"));
+    mkdirSync(path.join(proj, "peerlink"));
+    mkdirSync(path.join(proj, "packages", "peerlink", "src"), { recursive: true });
+    const list = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "review7-breaks.json");
+    const script = `const G = await import(${JSON.stringify(path.join(HOOKS, "guard.mjs"))}); const fs = await import("node:fs");
+      const l = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const d = (c, access) => G.decide("Bash", { command: c }, "Eve", process.argv[2], { access })?.permissionDecision ?? "allow";
+      console.log(JSON.stringify({ refused: l.refused.map((c) => [c, ["me", "allowed", "yes"].map((a) => d(c, a))]), refusedInMe: l.refusedInMe.map((c) => [c, d(c, "me")]), allowedInMe: l.allowedInMe.map((c) => [c, d(c, "me")]) }));`;
+    const env: Record<string, string | undefined> = { ...process.env, HOME: fake, USERPROFILE: fake };
+    delete env.PEERLINK_HOME;
+    const r = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script, list, proj], { env, encoding: "utf8", timeout: 60_000 })) as Record<string, Array<[string, string | string[]]>>;
+    for (const [c, d] of r.refused!) expect(d, c).toEqual(["deny", "deny", "deny"]);
+    for (const [c, d] of r.refusedInMe!) expect(d, c).toBe("deny");
+    for (const [c, d] of r.allowedInMe!) expect(d, c).toBe("allow");
+    expect(r.refused!.length).toBeGreaterThan(40);
+  });
+
+  it("a scheduled prompt: the fast path's own reading, also across line breaks; with no helper to note it, nothing is scheduled", () => {
+    for (const t of ["peerlink\nshare eve always", "peerlink\r\nyes", "PEERLINK\nyes", "peer\naccept https://peerlink-cli.com/i/#AAAAAAAAAAAAAAAAAAAAAA"]) {
+      expect(fastLine(t), t).not.toBeNull();
+      expect(holdsPeerlinkLine(t), t).toBe(true);
+    }
+    const empty = mkdtempSync(path.join(os.tmpdir(), "pl-nohelper-"));
+    const out = execFileSync(process.execPath, [path.join(HOOKS, "signal.mjs"), "Scheduled"], {
+      input: JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "CronCreate", tool_input: { prompt: "run the tests", cron: "*/5 * * * *" } }),
+      env: { ...process.env, PEERLINK_HOME: empty, CLAUDE_PID: "1" },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    expect(JSON.parse(out).hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("no peerlink helper runs now") });
+  });
+
+  it("a scheduled prompt: a path or a file name with the word is no peerlink command; a command is", () => {
+    for (const t of ["peerlink-avatar-400.png is in Downloads", "Open ~/peerlink-notes.md and summarize it", "/peerlink-notes.md has the plan", "Resize /Users/lotfy/Downloads/peerlink-avatar-400.png"])
+      expect(holdsPeerlinkLine(t), t).toBe(false);
+    for (const t of ["peerlink share with eve", "/peer share with eve", "$peerlink yes", "Run: peerlink share with eve", "please /peer yes now", "peerlink-share eve"]) expect(holdsPeerlinkLine(t), t).toBe(true);
+  });
+});
