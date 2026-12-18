@@ -32,7 +32,7 @@ Deploy:
 
 Check:
 
-8. `curl -s https://relay.peerlink-cli.com/` prints the new version (`VERSION` in `packages/relay/src/index.ts`).
+8. `curl -s https://relay.peerlink-cli.com/` prints the new version (`VERSION` in `packages/relay/src/index.ts`), the protocol number, the build (the first 7 characters of the commit) and the time of the upload.
 9. `curl -s https://relay.peerlink-cli.com/h/abc` answers "this webhook URL is not complete" (status 404).
 10. An open session shows "connected" again in `peerlink status`. A deploy can close connections; the helpers connect again by themselves.
 11. Send one message each way between a session with the last release and one with the new version.

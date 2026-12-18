@@ -5,6 +5,8 @@ export interface Env {
   DIRECTORY: DurableObjectNamespace<import("./directory.ts").Directory>;
   /** R2 bucket for encrypted files (store and forward). Absent: files are off on this relay. */
   FILES?: R2Bucket;
+  /** Which version of the Worker runs (Cloudflare fills it): its id, the deploy's tag (the commit) and the time of the upload. */
+  CF_VERSION_METADATA?: { id?: string; tag?: string; timestamp?: string };
   OPERATOR_CODE?: string;
   /** The address of the chat Worker (packages/chat). Empty: this relay has no MCP for chat apps. */
   CHAT_URL?: string;

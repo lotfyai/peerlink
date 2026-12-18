@@ -21,6 +21,8 @@
   // secret EMAIL_KEY. Cloudflare sends to everybody only on the Workers Paid plan and from a domain that was added to
   // Email Sending, so this line is a comment until then (docs/RELEASING.md, "Turn on mail").
   // "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["login@peerlink-cli.com"] }],
+  // Which version runs: GET / prints its tag (the commit, from the deploy workflow) and the time of its upload.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "durable_objects": {
     "bindings": [
       { "name": "MAILBOX", "class_name": "Mailbox" },

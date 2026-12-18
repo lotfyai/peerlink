@@ -54,6 +54,17 @@ export { ChatDoor } from "./chat-entry.ts";
 
 const VERSION = "0.3.0";
 
+/**
+ * Which build runs: the protocol number that a helper needs, the commit (the deploy's tag: `wrangler deploy --tag <commit>`,
+ * see .github/workflows/deploy-relay.yml) or else the first part of Cloudflare's version id, and the day of the upload.
+ */
+function buildOf(env: Env): string {
+  const v = env.CF_VERSION_METADATA;
+  const id = v?.tag || v?.id?.slice(0, 8);
+  const day = v?.timestamp ? new Date(v.timestamp).toISOString().slice(0, 16).replace("T", " ") : "";
+  return [`protocol ${CLIENT_PROTOCOL}`, id ? `build ${id}` : "", day ? `uploaded ${day} UTC` : ""].filter(Boolean).join(", ");
+}
+
 async function readJsonBody(req: Request, max = 128 * 1024): Promise<{ raw: Uint8Array; data: Record<string, unknown> }> {
   const raw = await readBodyLimited(req, max);
   try {
@@ -153,7 +164,7 @@ export default {
       }
 
       if (req.method === "GET" && p === "/") {
-        return new Response(`peerlink relay ${VERSION}\nhttps://github.com/lotfyai/peerlink\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
+        return new Response(`peerlink relay ${VERSION} (${buildOf(env)})\nhttps://github.com/lotfyai/peerlink\n`, { headers: { "content-type": "text/plain; charset=utf-8" } });
       }
 
       // Near the end of the month (month.ts) the Worker answers alone, so a refused request costs no object. What closes or ends

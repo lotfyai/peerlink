@@ -38,4 +38,5 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-        run: pnpm exec wrangler deploy
+        # The tag is the commit: GET / of the relay prints it, so everybody can see which build runs.
+        run: pnpm exec wrangler deploy --tag "${GITHUB_SHA::7}"
