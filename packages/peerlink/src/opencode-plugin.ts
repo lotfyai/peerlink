@@ -565,6 +565,16 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     const onlyTask = Boolean(tcode) && (sourcesOf.get(owner!) ?? []).every((s) => s.kind === "peer" && (s as { code?: string }).code === tcode);
     const taskCmds = tcode && onlyTask && !(owner && wrote.has(owner)) ? taskCommandsOf(readApproval(home), tcode) : [];
     const allowed = hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : taskCmds;
+    // A received file in a turn with the rights of a strong row or of a yes: from now on the data guard, until the helper
+    // says by the file's sender that the turn keeps them (it tells the plugin its word: M-B).
+    const acc = owner ? (accessOf.get(owner)?.access ?? null) : null;
+    if (owner && (acc === "allowed" || acc === "yes")) {
+      const file = ["read", "external_directory", "glob", "grep"].includes(e.action) ? e.resources.find((r) => typeof r === "string" && inInbox(r)) : undefined;
+      if (file || (e.action === "shell" && e.resources.some((r) => opensInbox({ command: r }, dir)))) {
+        accessOf.set(owner, { access: null, code: accessOf.get(owner)?.code ?? null });
+        send({ event: "UntrustedRead", from: "a received file", ...(file ? { path: real(path.resolve(dir, file)) } : {}) });
+      }
+    }
     const d = guardDecision(e.action, e.resources, from, dir, allowed, Boolean(tcode), owner ? (accessOf.get(owner)?.access ?? null) : null);
     // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn.
     if (d?.effect !== "deny" && e.action === "edit" && owner) wrote.add(owner);

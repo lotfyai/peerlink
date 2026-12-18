@@ -926,6 +926,13 @@ export function opensInbox(input, cwd = process.cwd()) {
   return shellForms(cmd).some((t) => inbox.some((d) => t.includes(d)) || /\.peerlink\/inbox\b/.test(t)) || (/\bcd\b/.test(cmd) && /\.peerlink\b/.test(cmd));
 }
 
+/** The real path of a received file that this tool input names (the helper decides by its sender: M-B), or null. */
+export function inboxPathOf(input, cwd = process.cwd()) {
+  const i = input ?? {};
+  for (const p of [i.file_path, i.absolute_path, i.path, i.notebook_path]) if (typeof p === "string" && p && isInboxPath(p, cwd)) return realPath(p, cwd);
+  return null;
+}
+
 const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/;
 const PATCH_OTHER = /^\*\*\* (?:Begin Patch|End Patch|End of File)$/;
 
@@ -1077,6 +1084,20 @@ async function main() {
     input ??= await readInput();
     const r = await turnStateOf(findHelpers(input?.session_id));
     if (!r || r === "timeout" || typeof r !== "object" || r.tainted !== true || r.access !== taint.access) taint = { ...taint, access: r && typeof r === "object" && r.tainted === true && ACCESS.has(r.access) ? r.access : null };
+  }
+  // A received file that the agent opens with its own tools, in a turn with the rights of a strong row or of a yes: the
+  // helper decides by the file's sender and message whether the turn keeps them (only the same sender's file in that
+  // sender's strong-row turn, or the long text that the owner saw before the yes). This call itself only reads. (M-B)
+  if (taint.access === "allowed" || taint.access === "yes") {
+    input ??= await readInput();
+    const at = typeof input?.cwd === "string" ? input.cwd : process.cwd();
+    if (opensInbox(input?.tool_input, at)) {
+      const file = inboxPathOf(input?.tool_input, at);
+      const rs = await Promise.all(findHelpers(input?.session_id).map((h) => request(h, { event: "UntrustedRead", from: "a received file", ...(file ? { path: file } : {}) }, 1500, "timeout")));
+      const keep = rs.length > 0 && rs.every((r) => r && typeof r === "object" && r.tainted === true && r.access === taint.access);
+      taint = { ...taint, exposed: true, access: keep ? taint.access : undefined };
+      writeTaint({ ...taint, since: Date.now() });
+    }
   }
   const from = taint.from || "a peer";
   try {

@@ -34,6 +34,7 @@ export function folderHoldsSecret(dir: string, cwd?: string): boolean;
 export function folderProblem(dir: string, cwd?: string): "secret" | "big" | null;
 /** The agent opens a file in peerlink's inbox of received files (a read tool, or a shell command that names it). */
 export function opensInbox(input: unknown, cwd?: string): boolean;
+export function inboxPathOf(input: unknown, cwd?: string): string | null;
 /** A shell command that schedules something for later (crontab, at, launchctl load, ...). */
 export function schedulesLater(command: unknown): boolean;
 export function runsPeerlink(command: unknown): boolean;

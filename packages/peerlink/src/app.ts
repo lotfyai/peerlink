@@ -66,7 +66,7 @@ import { accessOfMessage, keyMark, type StrongRow, type TurnAccess } from "./acc
 import { FileCheckError, checkManifest, cleanInbox, downloadFile, downloadFileBytes, downloadOutsideFile, saveInInbox, signManifest, uploadFile } from "./file-transfer.ts";
 import { inProject, isSecretPath, noProject, noProjectText, outsideProject, persistentKind } from "../../../plugin/hooks/guard.mjs";
 import type { FileIn, LocalLink } from "./store.ts";
-import { existsSync, promises as fs } from "node:fs";
+import { existsSync, promises as fs, realpathSync } from "node:fs";
 import { DEFAULT_LIMITS, openOutsideFile, usernameOf, type FileManifest } from "@peerlink/protocol";
 
 /** Largest file (plaintext): the relay's setting; PEERLINK_MAX_FILE_BYTES for tests. */
@@ -535,6 +535,21 @@ export async function inClosingLine<T>(fn: () => Promise<T>): Promise<T> {
  * is in that context, as with inClosingLine: a tool call of the agent at the same moment is not.
  */
 const personRead = new AsyncLocalStorage<{ live: boolean }>();
+
+/**
+ * The person's own line that waited for the end of a turn (a message, reply or task typed while the agent worked): it
+ * runs as theirs, in a clean turn of its own, and the state of the turn is not touched (the turn may go on, after a
+ * Stop that another hook blocked: M-A). Only this call is in that context, as with inClosingLine.
+ */
+const ownLine = new AsyncLocalStorage<{ live: boolean }>();
+export async function inOwnLine<T>(fn: () => Promise<T>): Promise<T> {
+  const mark = { live: true };
+  try {
+    return await ownLine.run(mark, fn);
+  } finally {
+    mark.live = false;
+  }
+}
 export async function inPersonRead<T>(fn: () => Promise<T>): Promise<T> {
   const mark = { live: true };
   try {
@@ -638,6 +653,10 @@ export class PeerApp {
    * outgoing texts the user already saw in the guard's question (asked, SHA-256 hex).
    */
   turn: TurnState = cleanTurn();
+  /** The turn as the code that runs now sees it: the person's line that waited for the end of a turn sees a clean one. */
+  protected get turnView(): TurnState {
+    return ownLine.getStore()?.live ? cleanTurn() : this.turn;
+  }
   protected log: (m: string) => void;
 
   constructor(protected opts: AppOptions) {
@@ -2053,6 +2072,21 @@ export class PeerApp {
   /** Extension point: a received file was read in this turn (the session marks the turn as guarded). */
   protected onUntrustedRead(_from: { code: string; name: string }, _msgId?: string): void {}
 
+  /** The received file (of this session) at this path on this computer, or null. */
+  protected async receivedAt(file: string): Promise<{ from: string; from_name: string; msg_id: string } | null> {
+    // (Compared as real paths: the guard sends the real one, and the record can hold another form, /var for /private/var.)
+    const real = (p: string): string => {
+      try {
+        return realpathSync.native(p);
+      } catch {
+        return path.resolve(p);
+      }
+    };
+    const want = real(file);
+    const f = ((await loadState()).files_in ?? []).find((x) => typeof x.path === "string" && (real(x.path) === want || want.startsWith(`${real(path.dirname(x.path))}${path.sep}`)));
+    return f ? { from: f.from, from_name: f.from_name, msg_id: f.msg_id } : null;
+  }
+
   /** "send sara the file a.png": check the files, then send. */
   async sendFiles(c: Contact, session: string | null, paths: string[], text = "", cwd = projectDir()): Promise<Record<string, unknown>> {
     this.assertUserTurn("sending a file");
@@ -2254,7 +2288,7 @@ export class PeerApp {
   async saveFile(query: string, to: string, cwd = projectDir()): Promise<Record<string, unknown>> {
     const f = await this.findFileIn(query);
     if (!f) throw await this.noFile(query);
-    if (this.turn.tainted && !(/^(?:mcp|hook):/.test(f.from) && this.turn.sources.length && this.turn.sources.every((s) => (s.kind === "peer" && s.code === f.from) || (s.kind === "hook" && `hook:${s.name}` === f.from)))) this.assertUserTurn("save");
+    if (this.turnView.tainted && !(/^(?:mcp|hook):/.test(f.from) && this.turnView.sources.length && this.turnView.sources.every((s) => (s.kind === "peer" && s.code === f.from) || (s.kind === "hook" && `hook:${s.name}` === f.from)))) this.assertUserTurn("save");
     const gone = await this.copyGone(f);
     if (gone) return gone;
     if (f.state !== "downloaded" || !f.path) return { say: `${f.name} is not downloaded yet. To get it: peerlink get ${f.name}` };
@@ -2264,7 +2298,7 @@ export class PeerApp {
     const no = (why: string) => new UserError(`${f.name} was not saved: ${why}`);
     const out = outsideProject(abs, cwd);
     if (isSecretPath(abs, cwd) || persistentKind(abs, cwd) || out === "runs") throw no("peerlink saves no received file in a place for secrets, settings or programs.");
-    if (out && this.turn.tainted) throw no(`that place is outside this project, so it needs the user's own words.${noProjectText(cwd)}`);
+    if (out && this.turnView.tainted) throw no(`that place is outside this project, so it needs the user's own words.${noProjectText(cwd)}`);
     const bytes = new Uint8Array(await fs.readFile(f.path));
     try {
       // The new name must still say what the file is: a note must not become a script.
@@ -2278,7 +2312,7 @@ export class PeerApp {
       if ((e as NodeJS.ErrnoException).code === "EEXIST") throw no(`there is a file ${wanted} already. Use another name.`);
       throw no(`${(e as Error).message}.`);
     }
-    if (!this.turn.tainted) this.onUntrustedRead({ code: f.from, name: f.from_name }, f.msg_id);
+    if (!this.turnView.tainted) this.onUntrustedRead({ code: f.from, name: f.from_name }, f.msg_id);
     return { say: answer(done(`${f.name} is saved, ${sizeText(f.size)}`), { notes: [abs] }), path: abs };
   }
 
@@ -2447,7 +2481,11 @@ export class PeerApp {
     if (!f) throw await this.noFile(query);
     const gone = await this.copyGone(f);
     if (gone) return gone;
-    if (f.state === "downloaded" && f.path) return { say: `${f.name} is already saved: ${f.path}. To read it: peerlink read ${f.name}` };
+    if (f.state === "downloaded" && f.path) {
+      // The agent opens it next with its own tools: the same as a new download, the turn is guarded (M-B).
+      this.onUntrustedRead({ code: f.from, name: f.from_name }, f.msg_id);
+      return { say: `${f.name} is already saved: ${f.path}. To read it: peerlink read ${f.name}` };
+    }
     if (f.long_text && f.state === "waiting") {
       await this.longDownload(f);
       return { say: `${f.name} is a long message from ${f.from_name}. To read it: peerlink read ${f.name}` };
@@ -2536,7 +2574,10 @@ export class PeerApp {
       const why = e instanceof FileCheckError || e instanceof FileRefused ? e.message : relayWords((e as Error).message);
       // Another window of this project was faster: the file is here.
       const here = ((await loadState()).files_in ?? []).find((y) => y.id === f.id && y.session === f.session);
-      if (here?.state === "downloaded" && here.path && existsSync(here.path)) return { say: `${f.name} is already saved: ${here.path}. To read it: peerlink read ${f.name}`, path: here.path };
+      if (here?.state === "downloaded" && here.path && existsSync(here.path)) {
+        if (!opts.quiet) this.onUntrustedRead({ code: f.from, name: f.from_name }, f.msg_id);
+        return { say: `${f.name} is already saved: ${here.path}. To read it: peerlink read ${f.name}`, path: here.path };
+      }
       // Also when the server lost the stored bytes: its record goes, and the sender learns it.
       if (e instanceof FileCheckError || e instanceof FileRefused || /no longer on the peerlink server/.test(why)) await conn.request("file_reject", { id: f.id, reason: why }).catch(() => {});
       await updateState((s) => {
@@ -3393,9 +3434,9 @@ export class PeerApp {
    * steer the answer or be in it.
    */
   protected heldReason(answerTo?: string): string | null {
-    if (!this.turn.tainted) return null;
-    if (answerTo === undefined) return `this turn handles a message from ${this.turn.from || "a peer"}`;
-    if (this.turn.sources.length && this.turn.sources.every((s) => s.kind === "peer" && s.code === answerTo)) return null;
+    if (!this.turnView.tainted) return null;
+    if (answerTo === undefined) return `this turn handles a message from ${this.turnView.from || "a peer"}`;
+    if (this.turnView.sources.length && this.turnView.sources.every((s) => s.kind === "peer" && s.code === answerTo)) return null;
     return "this turn also has text from somebody else";
   }
 
@@ -3418,7 +3459,7 @@ export class PeerApp {
 
   /** A tool that shows local secrets (hook URLs, invite links) ran: in a guarded turn, later outgoing text needs the user's check. */
   markExposed(): void {
-    if (this.turn.tainted) this.turn.exposed = true;
+    if (this.turnView.tainted) this.turn.exposed = true;
   }
 
   /**
@@ -3427,8 +3468,8 @@ export class PeerApp {
    * such a turn.
    */
   refusesTools(): string | null {
-    if (!this.turn.tainted || this.turn.access !== "wait") return null;
-    return `A message from ${this.turn.from || "a person"} waits for the user's yes, so peerlink does nothing in this turn. Say that in one short sentence, and stop. Nothing was done.`;
+    if (!this.turnView.tainted || this.turnView.access !== "wait") return null;
+    return `A message from ${this.turnView.from || "a person"} waits for the user's yes, so peerlink does nothing in this turn. Say that in one short sentence, and stop. Nothing was done.`;
   }
 
   /**
@@ -3468,9 +3509,9 @@ export class PeerApp {
   assertUserTurn(what: string): void {
     // The person's own typed line that takes access away (inClosingLine): it is theirs in every turn.
     if (closingLine.getStore()?.live) return;
-    if (this.turn.tainted) {
+    if (this.turnView.tainted) {
       throw new UserError(
-        `This turn handles a message from ${this.turn.from || "a peer"}. ${what} works only in a turn the user started: ask the user in the chat, and call it after they answer. Nothing was changed.`,
+        `This turn handles a message from ${this.turnView.from || "a peer"}. ${what} works only in a turn the user started: ask the user in the chat, and call it after they answer. Nothing was changed.`,
       );
     }
   }
@@ -3493,8 +3534,8 @@ export class PeerApp {
    * two agents that answer each other with new messages instead of replies also stop.
    */
   private async nextHop(): Promise<number> {
-    if (!this.turn.tainted) return 0;
-    const from = new Set(this.turn.sources.map((s) => (s.kind === "peer" ? s.code : "")));
+    if (!this.turnView.tainted) return 0;
+    const from = new Set(this.turnView.sources.map((s) => (s.kind === "peer" ? s.code : "")));
     const since = this.lastUserPromptAt ?? 0;
     const hops = Object.values((await loadState()).sessions[this.session]?.inbox ?? {})
       .filter((e) => from.has(e.from) && e.received_at > since)
@@ -3638,7 +3679,7 @@ export class PeerApp {
 
   /** The person asked for exactly this in the prompt that started this turn (wish.ts). One time only. */
   private async askedFor(wish: Wish | undefined): Promise<boolean> {
-    if (!wish || !this.reportsPrompts() || this.turn.tainted || !this.lastSaid) return false;
+    if (!wish || !this.reportsPrompts() || this.turnView.tainted || !this.lastSaid) return false;
     const key = JSON.stringify(wish);
     if (this.followed.has(key) || !wishes(this.lastSaid, wish, (await loadContacts()).map((c) => c.name))) return false;
     this.followed.add(key);
@@ -3647,7 +3688,7 @@ export class PeerApp {
 
   /** Did the person's own prompt of this turn ask for this (wish.ts)? It uses nothing up: a list of rows changes nothing. */
   async asked(wish: Wish): Promise<boolean> {
-    if (!this.reportsPrompts() || this.turn.tainted || !this.lastSaid) return false;
+    if (!this.reportsPrompts() || this.turnView.tainted || !this.lastSaid) return false;
     return wishes(this.lastSaid, wish, (await loadContacts()).map((c) => c.name));
   }
 
@@ -3802,13 +3843,13 @@ export class PeerApp {
     if (big && (m.exact.length !== 1 || m.exact[0]!.code !== c.code || candidates.length > 1))
       throw new UserError(`This text is ${bigSize(text)}, so it goes as one file, and "${words}" does not name exactly one contact. Use the contact's exact name. Nothing was sent.`);
     if (m.exact.length !== 1 || m.exact[0]!.code !== c.code || candidates.length > 1) {
-      if (this.turn.tainted) {
+      if (this.turnView.tainted) {
         // A peer or webhook turn has no human to choose: send nothing, and leave nothing to confirm.
         return {
           status: "not_sent",
           user_words: words,
           candidates: candidates.map((x) => label(x)),
-          note: `Nothing was sent. "${words}" does not name exactly one contact, and this turn handles a message from ${this.turn.from || "a peer"}, so peerlink does not choose. Tell the user; they can send it in their own turn.`,
+          note: `Nothing was sent. "${words}" does not name exactly one contact, and this turn handles a message from ${this.turnView.from || "a peer"}, so peerlink does not choose. Tell the user; they can send it in their own turn.`,
         };
       }
       const group = randomToken(48);
@@ -3886,7 +3927,7 @@ export class PeerApp {
   /** This turn handles a message from somebody else: what I have (contacts, other sessions) is not for this turn. */
   get outsideTurn(): boolean {
     if (personRead.getStore()?.live) return false;
-    return this.turn.tainted && (!this.turn.sources.length || this.turn.sources.some((s) => !(s.kind === "peer" && s.code === this.identity.code)));
+    return this.turnView.tainted && (!this.turnView.sources.length || this.turnView.sources.some((s) => !(s.kind === "peer" && s.code === this.identity.code)));
   }
 
   /**
@@ -3895,14 +3936,14 @@ export class PeerApp {
    * messages from my own sessions relays nobody: undefined.
    */
   private async relayedFrom(): Promise<string | undefined> {
-    if (!this.turn.tainted) return undefined;
+    if (!this.turnView.tainted) return undefined;
     const me = this.identity.code;
-    const other = this.turn.sources.find((s) => !(s.kind === "peer" && s.code === me));
-    if (!other && this.turn.sources.length) return undefined;
+    const other = this.turnView.sources.find((s) => !(s.kind === "peer" && s.code === me));
+    if (!other && this.turnView.sources.length) return undefined;
     if (other?.kind === "peer" && CHAT_CODE.test(other.code)) return (await chatApp(this.session, other.code))?.name ?? "a chat app";
     if (other?.kind === "peer") return (await loadContacts()).find((c) => isPerson(c, other.code))?.name ?? "a contact";
     if (other?.kind === "hook") return `webhook ${other.name}`;
-    return this.turn.from || "a peer";
+    return this.turnView.from || "a peer";
   }
 
   /** The link from this session to my other session `to` (an endpoint id, maybe with "~instance"). */
@@ -4419,7 +4460,7 @@ export class PeerApp {
       ...(extra.result_for ? { result_for: extra.result_for } : {}),
     };
     // For the outgoing record: the group of a send to several people, and whether it is a task or a task's result.
-    const info: SentInfo = { ...(extra.group ? { group: extra.group } : {}), ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}), ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(!this.turn.tainted && !extra.reply_to ? { own: true as const } : {}) };
+    const info: SentInfo = { ...(extra.group ? { group: extra.group } : {}), ...(extra.task ? { task: true } : {}), ...(extra.result_for ? { result_for: extra.result_for } : {}), ...(extra.reply_to ? { reply_to: extra.reply_to } : {}), ...(!this.turnView.tainted && !extra.reply_to ? { own: true as const } : {}) };
     const prefer = session ? null : (this.lastSession.get(t.code) ?? null);
     await this.reloadKeys();
     // The same text twice in a few seconds: a double Enter, or an agent that tries again while the first send still runs.
@@ -4600,7 +4641,7 @@ export class PeerApp {
       const ready: CheckedFile[] = [];
       for (const p of files) {
         // A contact's or a chat's own words must not take a file from anywhere on this computer.
-        if (this.turn.tainted && (noProject(projectDir()) || !inProject(path.resolve(projectDir(), p), projectDir()))) throw new UserError(`Nothing was sent: ${p} is not in a project folder of this session, so it needs the user's own words.${noProjectText(projectDir())}`);
+        if (this.turnView.tainted && (noProject(projectDir()) || !inProject(path.resolve(projectDir(), p), projectDir()))) throw new UserError(`Nothing was sent: ${p} is not in a project folder of this session, so it needs the user's own words.${noProjectText(projectDir())}`);
         try {
           ready.push(await prepareFile(p, fileMaxBytes(), projectDir()));
         } catch (e) {

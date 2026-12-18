@@ -1,11 +1,11 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
-import { PREFIXED_COMMAND, PRIVATE_LINE, clearLines, lastTurnStopped, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PREFIXED_COMMAND, PRIVATE_LINE, clearLines, lastTurnStopped, modelAfter, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { WAIT_FOR_MODEL, accessOfMeta, barred, joinAccess, rowOf, shownText, type TurnAccess } from "./access.ts";
 import { Asks, type Asked } from "./ask.ts";
-import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, sendProblem, type AppOptions, type Meta, type Out, type SentInfo, inClosingLine, inOwnClosingLine, inPersonRead } from "./app.ts";
+import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, sendProblem, type AppOptions, type Meta, type Out, type SentInfo, inClosingLine, inOwnClosingLine, inOwnLine, inPersonRead } from "./app.ts";
 import { CHAT_CODE, dropOldLevels, readApproval, readContactList, taskCommands, tasksOn, type Source } from "../../../plugin/hooks/approval.mjs";
 import { taskView, viewKey, waitTask } from "./task-wait.ts";
 import { TaskBoard, type PeerTask } from "./tasks.ts";
@@ -485,7 +485,7 @@ export class SessionApp extends PeerApp {
     const known = msgId ? this.accessById.get(msgId) : undefined;
     const t = this.turn;
     const strong = known?.access === "allowed" && t.tainted && t.access === "allowed" && t.by === known.code;
-    const seen = msgId !== undefined && known?.access === "yes" && this.seenLong.has(msgId) && t.tainted && t.access === "yes";
+    const seen = msgId !== undefined && known?.access === "yes" && this.seenLong.has(msgId) && t.tainted && t.access === "yes" && t.by === known.code;
     this.taintTurn(from.name, null, sourceOfMeta({ kind: "peer", from_code: from.code, from_name: from.name }), strong || seen ? { access: known!.access, code: known!.code } : undefined);
     this.turn.exposed = true;
   }
@@ -1183,8 +1183,9 @@ export class SessionApp extends PeerApp {
             this.monitorSeen = true;
             this.monitorNoticeShown = false;
           }
-          // A plugin that attaches is a new start of its agent (OpenCode): no turn of an earlier one runs any more.
-          if (agent !== "claude-monitor" && this.status === "busy") this.setStatus("idle");
+          // A plugin that attaches is a new start of its agent (OpenCode): no turn of an earlier one runs any more. (A guarded
+          // turn keeps its state until its agent says that it ended: M-A.)
+          if (agent !== "claude-monitor" && this.status === "busy" && !this.turn.tainted) this.setStatus("idle");
           void (agent === "claude-monitor" ? this.announceHeld() : this.flushHeld());
           // OpenCode has no bar (yet): when its plugin connects, the user sees who can reach this session,
           // as a line that starts no turn.
@@ -2086,7 +2087,7 @@ export class SessionApp extends PeerApp {
   }
 
   /** A new prompt: a peer or webhook message guards the turn; the user's own prompt ends the guard. */
-  private updateTurn(s: HookSignal, midTurn: boolean, named: Array<{ access: TurnAccess; code: string | null }> = [], keep = false): ReturnType<SessionApp["turnInfo"]> {
+  private updateTurn(s: HookSignal, midTurn: boolean, named: Array<{ access: TurnAccess; code: string | null }> = [], keep = false, over = !midTurn): ReturnType<SessionApp["turnInfo"]> {
     // A prompt that goes to the model (typed, or started by a message): a later "yes" must not answer an
     // old fast-path question without the model, because it may answer the model's own question.
     this.hookQuestion = null;
@@ -2106,7 +2107,7 @@ export class SessionApp extends PeerApp {
       // The line of a message that asks first, in the person's own turn that runs: it brought no text, so the turn stays
       // theirs. Such a message never changes or stops the person's own work.
       if (midTurn && !this.turn.tainted && named.length > 0 && named.every((n) => n.access === "wait")) return this.turnInfo();
-      if (!this.turn.tainted || !midTurn) {
+      if (!this.turn.tainted || (!midTurn && over)) {
         // A new turn: exposure and the texts the user saw start fresh. Pushes this helper made count.
         const known = this.turn.tainted ? this.turn.hook : null;
         const before = this.turn.tainted ? this.turn.sources : [];
@@ -2135,7 +2136,9 @@ export class SessionApp extends PeerApp {
     // The person's own prompt starts a clean turn. A prompt that they type while a guarded turn runs joins that turn: the
     // other person's text is still in it, so its guard holds until that turn has ended. (The short turn of a waiting
     // line has no text of anybody: there the person's prompt is their own work at once.)
-    else if (s.user_typed && !(midTurn && this.turn.tainted && this.turn.access !== "wait")) this.turn = cleanTurn();
+    // (A guarded turn ends only when it is over for sure: its Stop came and nothing of it followed, turnOver. A status that
+    // another event set to idle, a compaction or a Stop that another hook blocked, is not enough: M-A.)
+    else if (s.user_typed && (!this.turn.tainted || this.turn.access === "wait" || (!midTurn && over))) this.turn = cleanTurn();
     // A prompt with nothing from outside after the line of a waiting message (a background job of the owner ended): that
     // line gave the model no text and could start nothing, so its guard ends here and the owner's own work goes on.
     else if (this.turn.tainted && this.turn.access === "wait") this.turn = cleanTurn();
@@ -2190,7 +2193,7 @@ export class SessionApp extends PeerApp {
    * and yes/no to a question the user saw. "add <name>" asks first ("add stripe" may be a coding task); "invite" runs.
    * Checks first, then runs: { handled: false } means nothing was done.
    */
-  async runFromHook(raw: string, opts: { prefixed?: boolean } = {}): Promise<{ handled: boolean; say?: string; watch?: string; status?: string }> {
+  async runFromHook(raw: string, opts: { prefixed?: boolean; queued?: boolean } = {}): Promise<{ handled: boolean; say?: string; watch?: string; status?: string }> {
     const key = raw.trim();
     // Enter again while the same words still run: never a second send.
     if (this.hookRuns.has(key)) return { handled: true, say: "peerlink still works on this\n\n  To see the result in a moment: peerlink status" };
@@ -2269,7 +2272,7 @@ export class SessionApp extends PeerApp {
           continue;
         }
       }
-      const r: { handled: boolean; say?: string; status?: string } = await this.runFromHook(raw, { prefixed }).catch((e) => ({ handled: true, say: (e as Error).message }));
+      const r: { handled: boolean; say?: string; status?: string } = await this.runFromHook(raw, { prefixed, queued: true }).catch((e) => ({ handled: true, say: (e as Error).message }));
       // It went out (or waits at the server for a closed session that keeps it): one line in the bar. Anything else (not
       // shared any more, the session closed, a list to choose from) is said to the person at their next prompt, with
       // their whole text: it is never lost with no word.
@@ -2328,7 +2331,7 @@ export class SessionApp extends PeerApp {
   /** Fast commands that run now (the typed words). */
   private hookRuns = new Set<string>();
 
-  private async runFastCommand(raw: string, opts: { prefixed?: boolean }): Promise<{ handled: boolean; say?: string; watch?: string; status?: string }> {
+  private async runFastCommand(raw: string, opts: { prefixed?: boolean; queued?: boolean }): Promise<{ handled: boolean; say?: string; watch?: string; status?: string }> {
     // Pasted text: Claude Code wraps it (<pasted_content id="N">); the words the person typed stay outside.
     const u = unwrapPastes(raw.trim());
     const a = u.text.trim();
@@ -2355,7 +2358,10 @@ export class SessionApp extends PeerApp {
     //  - A message, reply or task waits and goes out by itself when the turn ends.
     //  - Everything else goes to the model, as a prompt inside that turn.
     const closing = PeerApp.CLOSING.test(a);
-    const midTurn = this.turnRuns();
+    // A guarded turn that is not over for sure still runs, whatever the status says (a compaction, a Stop that another
+    // hook blocked): M-A. A line that waited for the end of a turn (queued) is the person's own, and runs as such below.
+    const guarded = this.turn.tainted && this.turn.access !== "wait";
+    const midTurn = !opts.queued && (this.turnRuns() || (guarded && !this.turnOver()));
     if (midTurn && !closing) {
       if (opts.prefixed && /^inbox$/i.test(a)) return { handled: true, say: (await this.askScreen(true)) ?? "No message waits for your yes" };
       // (With its id the line names the message. A bare yes or no beside an open question of peerlink is for neither.)
@@ -2471,7 +2477,7 @@ export class SessionApp extends PeerApp {
     // The user typed it, and no turn runs: a new user turn, as UserPromptSubmit would make (no model turn follows). The
     // guard of the last turn is over. (Looked at again here, in one step with the change: a turn that started while the
     // checks above ran keeps its state, and the command then runs under that turn's rules.)
-    if (!this.turnRuns()) {
+    if (!opts.queued && !this.turnRuns() && (!guarded || this.turnOver())) {
       this.turn = cleanTurn();
       this.lastUserPromptAt = Date.now();
       this.noticeIsNewer = false;
@@ -2486,7 +2492,9 @@ export class SessionApp extends PeerApp {
       // A line that takes access away: it is the person's own also inside a turn that another person's text started.
       // Only this call has that right (app.ts inClosingLine): the turn keeps its state, and a tool call of the agent
       // at the same moment is judged by the turn as before.
-      r = closing ? await inClosingLine(() => runCommand(this, args!, true)) : await runCommand(this, args, true);
+      // A line that waited for the end of a turn: the person's own, in a clean view of its own (app.ts inOwnLine), and the
+      // turn's state stays as it is: the turn may go on (a Stop that another hook blocked).
+      r = closing ? await inClosingLine(() => runCommand(this, args!, true)) : opts.queued ? await inOwnLine(() => runCommand(this, args!, true)) : await runCommand(this, args, true);
     } catch (e) {
       if (!(e instanceof UserError)) this.log(`fast path: ${(e as Error).stack ?? String(e)}`);
       return { handled: true, say: (e as Error).message };
@@ -2525,8 +2533,9 @@ export class SessionApp extends PeerApp {
     const raw = words.trim().replace(/^peerlink\s+/i, "");
     await this.processKnown;
     // No turn runs: the guard of the last one is over (the next prompt would end it), and what opens something asks.
+    // (Only a turn that is over for sure: a guarded turn after a compaction or a blocked Stop still runs: M-A.)
     const saved = { turn: this.turn, notice: this.noticeIsNewer };
-    const idle = this.status !== "busy" && this.status !== "waiting_permission" ? cleanTurn() : null;
+    const idle = !this.turnRuns() && (!this.turn.tainted || this.turn.access === "wait" || this.turnOver()) ? cleanTurn() : null;
     if (idle) (this.turn = idle), (this.noticeIsNewer = false);
     try {
       if (this.turn.tainted) {
@@ -2650,7 +2659,9 @@ export class SessionApp extends PeerApp {
         // OpenCode's plugin: the person looks at a conversation (followConversation did the work).
         return { ok: true };
       case "SessionStart": {
-        this.setStatus("idle");
+        // A compaction (also in the middle of a turn) and a resume of this conversation end no turn: a guarded turn
+        // keeps its guard, and the status stays what the turn's own signals say (M-A).
+        if (s.source !== "compact" && !(s.source === "resume" && this.turn.tainted)) this.setStatus("idle");
         const cp = Number((s as { claude_pid?: unknown }).claude_pid);
         if (Number.isInteger(cp) && cp > 1) {
           this.claudePid = cp;
@@ -2681,6 +2692,8 @@ export class SessionApp extends PeerApp {
         const closing = s.user_typed && typeof s.said === "string" ? s.said.trim().replace(/^[/$]?peerlink\s+/i, "") : "";
         this.typedClosing = closing && PeerApp.CLOSING.test(closing) ? { words: closing.toLowerCase().replace(/\s+/g, " "), at: Date.now() } : null;
         const midTurn = this.turnRuns();
+        // (Looked at before this prompt makes the status busy: only a turn that is over for sure gives up its guard.)
+        const over = this.turnOver();
         this.setStatus("busy");
         // Is it the answer to an open question? Before this turn's own messages count, and in the order of events.
         let unanswered: string | null = null;
@@ -2731,7 +2744,7 @@ export class SessionApp extends PeerApp {
         }
         // The result of a subagent or a task is text from outside too: no strong row holds beside it.
         if ((s.agent_ids ?? []).some((id) => this.board.byAgent(id) || this.watchers.has(id) || this.guardedAgents.has(id))) named.push({ access: null, code: null });
-        const turn = this.updateTurn(s, midTurn, named);
+        const turn = this.updateTurn(s, midTurn, named, false, over);
         // Once per stop: tell the user, at their next prompt, that messages cannot wake this session.
         const problem = this.monitorNoticeShown ? null : this.monitorProblem();
         if (problem) {
@@ -2761,7 +2774,8 @@ export class SessionApp extends PeerApp {
         this.toolSignal();
         return this.turnInfoNow();
       case "TaskTurn": {
-        this.toolSignal();
+        // (A subagent's step: it says nothing about the main thread's turn.)
+        this.toolSignal(false);
         // The guard asks about one tool call of a subagent (a peer's task binds on its first read_held).
         const agentId = typeof s.agent_id === "string" ? s.agent_id : "";
         if (!agentId) return { task: false };
@@ -2830,11 +2844,19 @@ export class SessionApp extends PeerApp {
       case "ShellCommand":
         if (this.away) return { ok: false, say: ASLEEP };
         return this.runFromShell(hookArgs(s));
-      case "UntrustedRead":
+      case "UntrustedRead": {
         this.toolSignal();
-        // The agent's guard saw a read of a received file: the rest of the turn is guarded.
-        this.taintTurn(typeof s.from === "string" && s.from ? s.from : "a received file", null, { kind: "unknown" });
-        return this.turnInfo();
+        // The agent's guard saw a read of a received file: the rest of the turn is guarded. When the guard names the file,
+        // its sender and message decide (onUntrustedRead): only a file of the same sender in that sender's strong-row
+        // turn, or the long text that the owner saw before the yes, keeps the rights of the turn (M-B).
+        const file = typeof (s as { path?: unknown }).path === "string" ? String((s as { path?: unknown }).path) : null;
+        const known = file ? this.receivedAt(file) : Promise.resolve(null);
+        return known.then((f) => {
+          if (f) this.onUntrustedRead({ code: f.from, name: f.from_name }, f.msg_id);
+          else this.taintTurn(typeof s.from === "string" && s.from ? s.from : "a received file", null, { kind: "unknown" });
+          return this.turnInfo();
+        });
+      }
       case "Exposed":
         this.toolSignal();
         if (this.turn.tainted) this.turn.exposed = true;
@@ -2847,6 +2869,9 @@ export class SessionApp extends PeerApp {
         }
         break;
       case "Stop":
+        // Antigravity's prompt hook sends a Stop before each typed prompt (it has no hook after Esc). A guarded turn ends
+        // by it only when agy's own record shows that the turn stopped: else the prompt joins the turn that runs (M-A, s3).
+        if (s.user_typed === true && this.agy && this.turn.tainted && this.turn.access !== "wait" && this.status !== "idle" && !(this.agy.dataDir && this.agy.conversation && stoppedTurn(this.agy.dataDir, this.agy.conversation))) break;
         if (typeof s.last === "string") this.noteAgentAnswer(s.last);
         this.endTurn();
         // (user_typed: a typed prompt ended the turn before it, and runs now.)
@@ -2870,13 +2895,33 @@ export class SessionApp extends PeerApp {
     }
   }
 
-  /** A tool call of the turn that runs: after a permission prompt the agent works again. (The turn never ended meanwhile.) */
-  private toolSignal(): void {
+  /**
+   * A tool call of the turn that runs: after a permission prompt the agent works again. (The turn never ended meanwhile.)
+   * After a Stop, a tool call of the main thread means that the turn goes on (another Stop hook kept the agent working):
+   * it is the same turn, with its guard (M-A).
+   */
+  private toolSignal(main = true): void {
     if (this.status === "waiting_permission") this.setStatus("busy");
+    if (!main) return;
+    this.toolAt = Date.now();
+    if (this.status === "idle" && this.stopAt > 0 && this.turn.tainted) this.setStatus("busy");
+  }
+  /** When the agent's last Stop came, and when the last tool call of the main thread came (toolSignal). */
+  private stopAt = 0;
+  private toolAt = 0;
+  /**
+   * Is the turn that ran over for sure? Only the helper's own knowledge counts, never a status that another event set:
+   * the agent's Stop came, no tool call of that turn came after it, and the agent's own record shows no answer of the
+   * model after it (another Stop hook can keep the agent working). When not sure: it is not over, and a guard stays.
+   */
+  private turnOver(): boolean {
+    if (this.status !== "idle" || !this.stopAt || this.toolAt > this.stopAt) return false;
+    return !this.transcript || !modelAfter(this.transcript, this.stopAt);
   }
 
   /** "done": the turn that held the message ended (not: the task worked). */
   private endTurn(): void {
+    this.stopAt = Date.now();
     this.setStatus("idle");
     this.forgetPrompt();
     for (const [id, m] of this.startedThisTurn) this.sendReceipt(id, m, "done");

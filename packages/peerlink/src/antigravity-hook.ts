@@ -14,7 +14,7 @@
 // Outside a guarded turn an error ends in silence. No network.
 import net from "node:net";
 import { PRIVATE_LINE, clearLines, clearTaint, fastCommand, findHelpers, hookJson, processInfo, readInput, readTaint, request, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
-import { decide, exposes, hookCommands, opensInbox, ownTool } from "../../../plugin/hooks/guard.mjs";
+import { decide, exposes, hookCommands, inboxPathOf, opensInbox, ownTool } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { agyAbove, agyWithoutScreen, callFile, cliDataDir, fileThere, lastAnswer, lastSteps, openedBefore, plainSlash, sleeperOf, typedTurn, type WakeCall } from "./antigravity.ts";
 import { homeFile } from "./fsutil.ts";
@@ -237,7 +237,14 @@ async function toolRuns(input: Rec): Promise<void> {
     const task = state.task === true;
     const allow = hook ? hookCommands(hook) : task && Array.isArray(state.allow) ? (state.allow as unknown[]).filter((c): c is string => typeof c === "string") : [];
     // The state of the turn is the helper's word (access.ts); the file alone never gives a strong row.
-    const access = state.tainted === true && ["wait", "allowed", "yes"].includes(str(state.access)) ? str(state.access) : str((file as Rec | null)?.access) === "wait" ? "wait" : null;
+    let access = state.tainted === true && ["wait", "allowed", "yes"].includes(str(state.access)) ? str(state.access) : str((file as Rec | null)?.access) === "wait" ? "wait" : null;
+    // A received file in a turn with the rights of a strong row or of a yes: the helper decides by its sender (M-B).
+    const [, opened] = asKnown(tool, args);
+    if ((access === "allowed" || access === "yes") && helper && opensInbox(opened, cwd)) {
+      const p = inboxPathOf(opened, cwd);
+      const r = rec(await request(helper, { event: "UntrustedRead", from: "a received file", ...(p ? { path: p } : {}) }, 1500, { tainted: true }));
+      if (!(r.tainted === true && r.access === access)) access = null;
+    }
     const d = antigravityGuard(tool, args, str(t.from) || "a peer", cwd, allow, task, access);
     if (!d && helper && exposes(asKnown(tool, args)[0])) await request(helper, { event: "Exposed" }, 500);
     say(d ?? (ownAgyTool(tool, args) ? { decision: "auto_approve" } : {}));
