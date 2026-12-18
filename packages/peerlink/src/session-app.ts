@@ -3046,7 +3046,10 @@ export class SessionApp extends PeerApp {
         this.textOutAt = 0;
         // A turn that a monitor line started: the hook knows only names, this helper knows the senders.
         if (s.monitor === true && s.tainted === true) {
-          const known = (s.msg_ids ?? []).map((id) => this.announced.get(id)).filter((x): x is Source => Boolean(x));
+          // (By the line's own "#ref", the end of the id, also for a line that came while the turn ran: such a message is not
+          // in pendingStart, and its sender would count as "unknown" (TURN-002).)
+          const ofRef = (x: string) => [...this.announced.keys()].filter((id) => id === x || (x.length >= 6 && id.toUpperCase().endsWith(x.toUpperCase())));
+          const known = [...new Set([...(s.msg_ids ?? []), ...refs].flatMap(ofRef))].map((id) => this.announced.get(id)).filter((x): x is Source => Boolean(x));
           if (known.length) s = { ...s, sources: known };
         }
         for (const id of ids) {
