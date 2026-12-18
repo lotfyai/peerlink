@@ -251,7 +251,10 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (mailCodeOf(input.replace(/^\s*peerlink\s+/i, ""))) return app.emailWords(input.replace(/^\s*peerlink\s+/i, ""), typed);
   // The person's own line: the hook handed it over, or the agent passed on exactly what the person typed.
   const ownLine = typed || app.typedCommand(input);
+  // (`picked`: a row of a list, not the words that the person typed.)
+  const before0 = input;
   if (ownLine) input = await fromNumber(app, input);
+  const picked = input !== before0;
   // "reply: yes" (the newest message, no name): the colon is no part of the word.
   const args = input.trim().replace(/^reply:/i, "reply :");
   const words = args.split(/\s+/).filter(Boolean);
@@ -399,13 +402,17 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const paths = splitPaths(pathsPart!, projectDir());
     return app.sendFiles(c, slashed ? slashed[2]! : null, paths, textParts.join(" -- ").trim());
   }
+  // "get" is a row of "files" now: typed, it still works, and names the new word.
   if (first === "get") {
-    if (!rest1) return { say: "Type the file's name: get <file name>" };
-    return app.getFile(rest1.replace(/^the\s+file\s+/i, ""));
+    if (!rest1) return newName(await app.listFiles(), "peerlink files", typed);
+    return newName(await app.getFile(rest1.replace(/^the\s+file\s+/i, "")), "peerlink files", typed && !picked);
   }
   if (first === "save") {
+    // "save a.png over a.png": the row "Replace a.png" of "save a.png" (only a line of the person).
+    const over = /^(?:the\s+file\s+)?(.+)\s+over\s+(.+)$/i.exec(rawOne);
+    if (over && typed) return app.saveFile(over[1]!, over[2]!, undefined, true);
     const m = /^(?:the\s+file\s+)?(.+)\s+as\s+(.+)$/i.exec(rawOne) ?? /^(?:the\s+file\s+)?(.+?)\s+(?:to|in|into)\s+(.+)$/i.exec(rawOne);
-    if (!m) return { say: "Type the file's name and the new place: save <file name> as <path>" };
+    if (!m) return rest1 ? app.saveHere(rest1.replace(/^the\s+file\s+/i, "")) : app.savePick();
     return app.saveFile(m[1]!, m[2]!);
   }
   if (first === "read") {

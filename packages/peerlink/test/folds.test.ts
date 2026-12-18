@@ -182,3 +182,32 @@ describe("send: a file, never a text and never on a guess (DESIGN-commands 5.1)"
     for (const line of ["/peer send sara a.md", "/peer send a.md to sara", "/peer send sara the file a.md"]) expect(await typed(ali, line), line).toMatch(/^✓ a\.md sent to Sara, /);
   });
 });
+
+describe("files: a number for each file that waits; get is a row of it; save into the project (DESIGN-commands 5.2)", () => {
+  it("CMD-069, 064: the list, the number gets the file, save copies it into the project, a name that is there gives two rows", async () => {
+    await fs.writeFile(path.join(dirs.get(sara)!, "b.md"), "# notes from sara\n");
+    expect(await typed(sara, "/peer send ali b.md")).toMatch(/^✓ b\.md sent to Ali, /);
+    const list = String(await until(() => typed(ali, "/peer files"), (s) => /b\.md/.test(String(s))));
+    expect(list).toMatch(/^Files\n\n[\s\S]*Not downloaded yet: 1 file\.\n\n {4}1 {2}b\.md {3}\S+ \S+, from Sara\n\n {2}Type the number: peerlink 1$/);
+    const got1 = String(await typed(ali, "/peer 1"));
+    expect(got1).toMatch(/^✓ b\.md is saved, /);
+    expect(got1).not.toContain(dirs.get(ali)!);
+    expect(got1).not.toMatch(/New name/);
+    // save: into the project, under the same name.
+    const saved = String(await typed(ali, "/peer save b.md"));
+    expect(saved).toMatch(/^✓ b\.md is saved, /);
+    expect(saved).toContain(path.join(dirs.get(ali)!, "b.md"));
+    expect(await fs.readFile(path.join(dirs.get(ali)!, "b.md"), "utf8")).toBe("# notes from sara\n");
+    // A name that is there already: two rows. (The same line again within 30 seconds is a second Enter: other spellings.)
+    const two = await typed(ali, "/peer save the file b.md");
+    expect(two).toBe("b.md is in this project already\n\n    1  Replace b.md\n    2  Save it as b-2.md\n\n  Type the number: peerlink 1");
+    expect(String(await typed(ali, "/peer 2"))).toContain(path.join(dirs.get(ali)!, "b-2.md"));
+    await fs.writeFile(path.join(dirs.get(ali)!, "b.md"), "changed\n");
+    expect(await typed(ali, "/peer save B.md")).toMatch(/^b\.md is in this project already\n/);
+    expect(String(await typed(ali, "/peer 1"))).toMatch(/^✓ b\.md is saved, /);
+    expect(await fs.readFile(path.join(dirs.get(ali)!, "b.md"), "utf8")).toBe("# notes from sara\n");
+    // "save" alone: the rows; "get" typed: it works, and names the new word.
+    expect(await typed(ali, "/peer save")).toMatch(/^Save which file\?\n\n {4}1 {2}b\.md {3}from Sara\n/);
+    expect(await typed(ali, "/peer get b.md")).toMatch(/^b\.md is already saved: [\s\S]*\n\n {2}New name: peerlink files$/);
+  });
+});

@@ -2269,7 +2269,7 @@ export class PeerApp {
    * "save photo.png as public/me.png": a copy of a received file in the project. Never over a file that is there. In a
    * turn that another text started: only for a file of that same chat or webhook, and only where the guard lets the agent write.
    */
-  async saveFile(query: string, to: string, cwd = projectDir()): Promise<Record<string, unknown>> {
+  async saveFile(query: string, to: string, cwd = projectDir(), replace = false): Promise<Record<string, unknown>> {
     const f = await this.findFileIn(query);
     if (!f) throw await this.noFile(query);
     if (this.turn.tainted && !(/^(?:mcp|hook):/.test(f.from) && this.turn.sources.length && this.turn.sources.every((s) => (s.kind === "peer" && s.code === f.from) || (s.kind === "hook" && `hook:${s.name}` === f.from)))) this.assertUserTurn("save");
@@ -2290,7 +2290,8 @@ export class PeerApp {
       if (kind(abs) !== kind(f.name)) throw new FileRefused(`the new name must end with ${path.extname(f.name)}, like the file`);
       classify(path.basename(abs), bytes, Number.MAX_SAFE_INTEGER);
       await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, bytes, { flag: "wx", mode: 0o644 });
+      // (Over a file that is there only when the person chose that row: "save a.png", then "Replace a.png".)
+      await fs.writeFile(abs, bytes, { flag: replace ? "w" : "wx", mode: 0o644 });
     } catch (e) {
       if (e instanceof FileRefused) throw no(`${e.message.replace(/; nothing was sent$/, "")}.`);
       if ((e as NodeJS.ErrnoException).code === "EEXIST") throw no(`there is a file ${wanted} already. Use another name.`);
@@ -2644,16 +2645,46 @@ export class PeerApp {
     const handle = (f: FileIn) => (got.find((x) => x.name === f.name) === f ? f.name : `#${f.id.slice(-8)}`);
     const sent = (st.files_sent ?? []).slice(-10).reverse();
     if (!got.length && !sent.length) return { say: "No files in this session" };
-    const open = got.find((f) => f.state === "waiting");
+    // A number for each file that waits: the number gets it (into peerlink's own folder, never into the project).
+    const open = got.filter((f) => f.state === "waiting");
     return {
       say: answer("Files", {
         groups: [
-          { title: "Sent to this session", rows: got.map((f) => [f.name, `${f.state === "waiting" ? off("not downloaded") : on(f.state)}, ${sizeText(f.size)}, from ${f.from_name}${handle(f) === f.name ? "" : `, get ${handle(f)}`}`]) },
+          { title: "Sent to this session", rows: got.filter((f) => f.state !== "waiting").map((f) => [f.name, `${on(f.state)}, ${sizeText(f.size)}, from ${f.from_name}`]) },
           { title: "You sent", rows: sent.map((f) => [f.name, `${f.state === "uploaded" ? off("not downloaded yet") : f.state === "downloaded" ? on("downloaded") : off(f.state)}, to ${f.to_name}${f.note ? `, ${f.note}` : ""}`]) },
         ],
-        next: open ? step("download it", `peerlink get ${handle(open)}`) : null,
+        notes: open.length ? [`Not downloaded yet: ${open.length === 1 ? "1 file" : `${open.length} files`}.`] : [],
       }),
+      ...(open.length ? { choose: { question: "Files", options: open.map((f) => ({ label: `${f.name}   ${sizeText(f.size)}, from ${f.from_name}`, then: `get ${handle(f)}` })) } } : {}),
     };
+  }
+
+  /** "save" with no file: the files of this session, a row each. */
+  async savePick(): Promise<Record<string, unknown>> {
+    const got = ((await loadState()).files_in ?? []).filter((f) => f.session === this.session && (f.state === "waiting" || f.state === "downloaded")).slice(-10).reverse();
+    if (!got.length) return { say: "No files in this session" };
+    const handle = (f: FileIn) => (got.find((x) => x.name === f.name) === f ? f.name : `#${f.id.slice(-8)}`);
+    return { say: "Save which file?", choose: { question: "Save which file?", options: got.map((f) => ({ label: `${f.name}   from ${f.from_name}`, then: `save ${handle(f)}` })) } };
+  }
+
+  /**
+   * "save a.png": into the project folder, under the same name (a file that waits is downloaded first). A name that is
+   * there already: two rows, replace it or a second name.
+   */
+  async saveHere(query: string, cwd = projectDir()): Promise<Record<string, unknown>> {
+    let f = await this.findFileIn(query);
+    if (!f) throw await this.noFile(query);
+    if (f.state === "waiting") {
+      await this.getFile(query);
+      f = (await this.findFileIn(query)) ?? f;
+    }
+    if (!existsSync(path.join(cwd, f.name))) return this.saveFile(query, f.name, cwd);
+    const ext = path.extname(f.name);
+    const base = f.name.slice(0, f.name.length - ext.length);
+    let n = 2;
+    while (n < 100 && existsSync(path.join(cwd, `${base}-${n}${ext}`))) n++;
+    const question = `${f.name} is in this project already`;
+    return { say: question, choose: { question, options: [{ label: `Replace ${f.name}`, then: `save ${query} over ${f.name}` }, { label: `Save it as ${base}-${n}${ext}`, then: `save ${query} as ${base}-${n}${ext}` }] } };
   }
 
   // ---------------------------------------------------------------- session access (contacts vs sessions)
