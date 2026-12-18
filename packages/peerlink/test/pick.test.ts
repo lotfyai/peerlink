@@ -70,12 +70,9 @@ describe("a numbered list instead of names", () => {
     expect(payments.events.filter((x) => x.meta.kind === "peer")).toEqual([]);
   }, 60_000);
 
-  it("two sessions of one person: the choice keeps the whole text; a number alone sends it", async () => {
-    const list = await type(app, "message sara: which one\nof you?");
-    expect(list).toMatch(/sara\/payments[\s\S]*Type the number: peerlink 1$/);
-    const n = /(\d) {2}sara\/payments/.exec(list)![1]!;
-    expect(await type(app, n)).toMatch(/^✓ Sent to /);
-    expect((await payments.waitEvent((x) => x.meta.kind === "peer")).content).toBe("which one\nof you?");
+  it("two sessions of one person: the text goes whole to the session that this conversation wrote to last (item 7)", async () => {
+    expect(await type(app, "message sara: which one\nof you?")).toMatch(/^✓ Sent to sara\/web/);
+    expect((await web.waitEvent((x) => x.content.includes("which one"))).content).toBe("which one\nof you?");
   }, 60_000);
 
   it("peerlink sessions: every session that is shared with me, with its state, and who can write to mine", async () => {

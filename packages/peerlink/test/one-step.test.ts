@@ -110,14 +110,13 @@ describe("more actions as scripts", () => {
     expect((await cmd(web, "reply ali: hi")).text).toContain("This session has no message from ali to answer");
   }, 60_000);
 
-  it("a contact with two shared sessions: each choice carries the whole message, and the fast path numbers them", async () => {
+  it("a contact with two shared sessions: peerlink finds the one that answered here, and the answer names it (item 7)", async () => {
     expect((await cmd(web, "share with ali always allow")).isError).toBe(false);
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/web"));
     const r = await cmd(aliApp, "message sara: lunch at 1?");
-    expect(r.data.status).toBe("needs_session_choice");
-    expect(r.data.choose.options.map((o: { then: string }) => o.then).sort()).toEqual(["message sara/payments: lunch at 1?", "message sara/web: lunch at 1?"]);
-    const f = await fast(aliApp, "message sara: lunch at 1?");
-    expect(f.say).toMatch(/\n {4}1 {2}sara\/\w+\n {4}2 {2}sara\/\w+\n\n {2}Type the number: peerlink 1$/);
+    expect(String(r.data.say), r.text).toMatch(/^✓ Sent to sara\/payments/);
+    const f = await fast(aliApp, "message sara: lunch at 2?");
+    expect(f.say).toMatch(/^✓ Sent to sara\/payments/);
   }, 60_000);
 
   it("send sara the file <file>: the plain form works, and runs with no model only when the file exists", async () => {
