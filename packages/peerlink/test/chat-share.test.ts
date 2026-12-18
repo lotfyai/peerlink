@@ -204,7 +204,8 @@ describe("share a session with the chat app", () => {
 
   it("share: it's me", async () => {
     const say = await typed(shop, "3");
-    expect(say).toBe("✓ claude chat is you in this session\n\n  Your agent takes what comes from claude chat as written by you. Commands too.\n  It holds until you take it away or start a new conversation here.\n  It ends when this window closes.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
+    // (A strong row of a chat app: the background service holds the session for it while its window is closed (wake).)
+    expect(say).toBe("✓ claude chat is you in this session\n\n  Your agent takes what comes from claude chat as written by you. Commands too.\n  It holds until you take it away or start a new conversation here.\n  While the window is closed, this session opens for claude chat.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
     const [a] = await connected();
     const e = await endpoint("shop");
     // It stands beside the people of the session, and its row is in the same map, under the code that it has as a sender.
@@ -218,7 +219,7 @@ describe("share a session with the chat app", () => {
   });
 
   it("share: the other rows", async () => {
-    expect(await typed(shop, "share with claude chat always allow")).toBe("✓ claude chat is always allowed in this session\n\n  Your agent does at once what comes from claude chat. Commands too.\n  It holds until you take it away or start a new conversation here.\n  It ends when this window closes.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
+    expect(await typed(shop, "share with claude chat always allow")).toBe("✓ claude chat is always allowed in this session\n\n  Your agent does at once what comes from claude chat. Commands too.\n  It holds until you take it away or start a new conversation here.\n  While the window is closed, this session opens for claude chat.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");
     expect(await bar(shop, "shop")).toMatch(mark("claude chat always"));
     // "change the row": to "Ask first" at once, with no question.
     expect(await typed(shop, "share with claude chat ask first")).toBe("✓ claude chat can write to this session\n\n  Ask first: each message waits for your yes.\n  The chat app reaches this session only while this computer is on, awake and online.\n  To stop it: peerlink unshare claude chat");

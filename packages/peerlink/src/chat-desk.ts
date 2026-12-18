@@ -96,6 +96,11 @@ export interface DeskHost {
   chatMessageReady: (q: ChatQuestion, file: HashedFile) => Promise<void>;
   /** The relay let a message through for a chat app that this session is not shared with: its list is old. The helper says this session's list again. */
   stale?: () => void;
+  /**
+   * WAKE: in a run with no window, every new state and answer of a message is copied at once to the background service,
+   * which keeps it in memory for the chat app (the answers locked for that app, as here).
+   */
+  copied?: (m: { id: string; app: string; state?: string; answers?: string[] }) => void;
 }
 
 const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
@@ -215,6 +220,7 @@ export class ChatDesk {
     if (!m || m.state === "done" || m.state === "full") return;
     m.state = s;
     if (s === "done") this.wake(id);
+    this.h.copied?.({ id, app: m.app, state: s });
   }
 
   /** Does this helper know the message (it came in this helper's life)? */
@@ -238,6 +244,7 @@ export class ChatDesk {
     if (m.read || !m.at) m.at = Date.now();
     m.read = false;
     this.wake(msgId);
+    this.h.copied?.({ id: msgId, app: a.id, state: m.state, answers: [...m.answers] });
     return a;
   }
 

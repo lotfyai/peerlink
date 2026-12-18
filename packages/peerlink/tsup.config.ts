@@ -5,7 +5,7 @@ import { keeperSh } from "./src/keeper-sh";
 
 export default defineConfig((options) => ({
   // The OpenCode plugin is loaded by OpenCode itself; it finds cli.js next to it.
-  entry: { cli: "src/entry.ts", main: "src/cli.ts", keeper: "src/keeper.ts", "codex-sleep": "src/codex-sleep.ts", "opencode-plugin": "src/opencode-plugin.ts", "antigravity-hook": "src/antigravity-hook.ts", "antigravity-sleep": "src/antigravity-sleep.ts" },
+  entry: { cli: "src/entry.ts", main: "src/cli.ts", keeper: "src/keeper.ts", "codex-sleep": "src/codex-sleep.ts", "opencode-plugin": "src/opencode-plugin.ts", "antigravity-hook": "src/antigravity-hook.ts", "antigravity-sleep": "src/antigravity-sleep.ts", service: "src/service.ts" },
   format: ["esm"],
   platform: "node",
   target: "node20",

@@ -150,6 +150,30 @@ export async function reachOf(a: Connected, here?: { session: string; helper: nu
 }
 
 /**
+ * WAKE (the background service of a closed session, wake-helper.ts): a strong row of a chat app is noted for the service
+ * at once, as a person's is when its share notice goes out (wakeFor), and the service is installed with the first one. A
+ * strong row that was taken away (now "Ask first") moves the session to a new second address, as for a person.
+ */
+async function wakeAfterShare(app: SessionApp, endpoint: string, code: string, row: ChatRow, was: unknown): Promise<void> {
+  try {
+    const w = await import("./wake-helper.ts");
+    if (row === "always" || row === "me") {
+      await w.noteGrants(endpoint, app.agentOfNow);
+      await w.syncService(null);
+    } else if (was === "always" || was === "me") await app.strongRowLost(endpoint, [code]);
+  } catch {
+    /* the background service reads the rows again at its next sync */
+  }
+}
+
+/** Will the background service hold this session for a strong row while its window is closed (wake.ts)? */
+export async function serviceHolds(app: SessionApp): Promise<boolean> {
+  const { canWake } = await import("./wake.ts");
+  const { loadWake } = await import("./wake-store.ts");
+  return canWake(app.agentOfNow) && !(await loadWake().catch(() => ({ off: true }))).off;
+}
+
+/**
  * Share this session with a chat app, with a row. "ask": a strong row of before ends. Returns what the server said:
  * `told` false: it hears it when this computer is online.
  */
@@ -182,6 +206,7 @@ export async function shareChat(app: SessionApp, a: Connected, row: ChatRow, ses
       if (!e.chats.length) delete e.chats;
       if (e.rows) delete e.rows[code];
     });
+  else await wakeAfterShare(app, ep.id, code, row, before?.rows?.[code]?.row);
   return { told, full, gone };
 }
 
@@ -198,6 +223,8 @@ export async function unshareChat(app: SessionApp, a: Connected, session = app.s
   if (!ep) return false;
   if (had) {
     app.chat.dropApp(a.id, session);
+    // (WAKE: a strong row of it ends here too, and the session gets a new second address.)
+    await app.strongRowLost(ep.id, [chatCode(a.id)]).catch(() => {});
     const start = Date.now();
     await app.chatSharesChanged(ep.id).catch(() => {});
     if ((said.get(ep.id)?.at ?? 0) < start) await sayLater(ep.id);
@@ -219,6 +246,13 @@ export async function forgetChatApp(app: SessionApp | null, id: string): Promise
     });
   }
   app?.chat.dropApp(id);
+  // (WAKE: no record of the background service keeps a strong row of it; each such session gets a new second address.)
+  try {
+    const w = await import("./wake-helper.ts");
+    if ((await w.forgetPerson(chatCode(id))).length) await w.syncService();
+  } catch {
+    /* no background service */
+  }
   return names;
 }
 
@@ -444,7 +478,7 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
       const r = await shareChat(app, a, row);
       if (r.full) lines.push(answer(failed(`${a.name} reaches 50 sessions, the most`), { notes: ["Nothing was shared."], next: step("end one, type in it", cmd(`unshare ${a.name}`)) }));
       else if (r.gone) lines.push(answer(failed(`${a.name} is not connected any more`), { notes: ["Nothing was shared."], next: step("connect a chat app", cmd("mcp start")) }));
-      else lines.push(sharedSay(a.name, row, !r.told));
+      else lines.push(sharedSay(a.name, row, !r.told, (await serviceHolds(app)) ? "opens" : "ends"));
     }
     return { say: lines.join("\n\n") };
   };

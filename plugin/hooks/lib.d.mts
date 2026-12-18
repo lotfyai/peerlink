@@ -5,6 +5,14 @@ export function readInput(timeoutMs?: number): Promise<Record<string, unknown> |
 export function out(obj: unknown): void;
 /** The summary Claude Code writes for peerlink's monitor events. */
 export const MONITOR_SUMMARY: string;
+export const WAKE_PROMPT: string;
+export function runBeside(conversation: unknown): { for: string; since: number; run: string } | null;
+export function staleFor(conversation: string): string | null;
+export function markStale(conversation: string, who: string): void;
+export function clearStale(conversation: string): void;
+export const besideLine: (b: { for: string; since: number }) => string;
+export const besideWait: (b: { for: string; since: number }) => string;
+export const besideOld: (who: string) => string;
 /** Lines from peerlink's monitor in a task-notification prompt, shaped like channelTags. */
 export function monitorTags(prompt: unknown): Array<{ kind: string; kinds: string[]; from_name?: string; hook_name?: string; msg_id?: string; monitor: true }>;
 /** The prompt has text besides channel tags and task notifications: the user typed something. */
@@ -17,6 +25,7 @@ export function isCodexHook(): boolean;
 export function codexAmongParents(ps: string, pid: number): number | null;
 /** The helpers of this session (normally one), found by the agent's process id. */
 export function findHelpers(sessionId?: string): Array<{ pid: number; sock: string; session?: string }>;
+export function waitForHelpers(sessionId: string | undefined, ms: number): Promise<Array<{ pid: number; sock: string; session?: string }>>;
 /** One process: its parent and its command line (Linux: from /proc, without ps). Throws when it cannot be read. */
 export function processInfo(pid: number): { ppid: number; args: string };
 /** Claude Code: what the person's newest "!" commands printed, since their last prompt. */

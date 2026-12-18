@@ -125,6 +125,8 @@ export async function writeFileAtomic(file: string, data: string, opts: { mode?:
 export const HOME_ENTRIES = [
   "identity.json", "contacts.json", "state.json", "endpoints.json", "approval.json", "hooks.json", "mcp.json", "chat.json", "guard.json", "install.json",
   "secrets.enc", "current.env", "app", "run", "inbox", "bin",
+  // A closed session opens by itself (wake-store.ts).
+  "wake.json", "wake-history.json",
   // Commands anywhere (anywhere.ts).
   "anywhere.env", "anywhere.json", "anywhere-codex-hooks.backup", "anywhere-marketplace", "anywhere-last.json",
   "codex-skills.json",

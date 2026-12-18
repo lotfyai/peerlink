@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, bareCode, codeWaits, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, bareCode, codeWaits, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint, waitForHelpers, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -14,7 +14,7 @@ import { WINDOWS, parentsIn, processes } from "./windows.mjs";
  * Codex: the box is empty both ways, and the model sees neither. A stopped prompt has the plain label "Hook stopped", a
  * blocked one the red "Blocked by hook": that is for what went wrong.
  */
-const block = (say, done = false, reason = clearLines(isCodexHook() ? say.replace("Your text is still in the input box: press Enter to try again", "To try again, press the up arrow, then Enter").replace("press Enter again (your text is still in the input box)", "press the up arrow, then Enter") : say)) =>
+const block = (say, done = false, reason = clearLines(isCodexHook() ? say.replace("Your text is still in the input box: press Enter to try again", "To try again, press the up arrow, then Enter").replace("press Enter again (your text is still in the input box)", "press the up arrow, then Enter").replace("Your text is still in the input box: press Enter when the work ended.", "When the work ended: press the up arrow, then Enter.") : say)) =>
   show(isCodexHook() && !done ? { decision: "block", reason } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
 
 /**
@@ -70,7 +70,7 @@ async function main() {
   root = rootHere(input);
   // Normally one helper. When peerlink is loaded twice in this session, the first one answers and the
   // others get the same facts about the turn, so a message through any of them is guarded.
-  const [helper = null, ...others] = findHelpers(input.session_id);
+  let [helper = null, ...others] = findHelpers(input.session_id);
   const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}) };
   const tell = (msg, waitMs) => Promise.all(others.map((h) => request(h, msg, waitMs)));
   switch (event) {
@@ -118,6 +118,17 @@ async function main() {
       return;
     }
     case "SessionStart": {
+      // A run with no window works in this conversation (the person opened its window meanwhile): the window says so. The
+      // helper of this window starts after the run. (Codex locks such a window itself.)
+      // (Codex: its helper needs this start; the hold of the prompt says it there.)
+      const beside = isCodexHook() ? null : runBeside(input.session_id);
+      if (beside) {
+        markStale(input.session_id, beside.for);
+        show({ systemMessage: besideLine(beside), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "" } });
+        return;
+      }
+      // The window read the conversation again, after the run: it shows all of it now.
+      if (!isCodexHook()) clearStale(input.session_id);
       // The helper writes the guard's taint file under Claude Code's process id: tell it the id. It answers
       // with who can reach this session, so a shared session is never forgotten.
       const start = { ...base, source: input.source, claude_pid: claudePid() };
@@ -144,6 +155,9 @@ async function main() {
       return;
     }
     case "UserPromptSubmit": {
+      // A run with no window (wake.ts): Claude Code runs this hook some milliseconds after it started peerlink's helper, before
+      // that helper is ready. The hook of the run's one fixed prompt waits for the run's own helper (at most 12 seconds).
+      if (!helper && process.env.PEERLINK_WAKE_RUN && typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT) [helper = null, ...others] = await waitForHelpers(input.session_id, 12000);
       // Fast path (Claude Code): an exact peerlink command that the user typed runs in the helper, with
       // no model turn; its answer is shown to the user and the prompt goes no further. The helper
       // checks the form first and answers handled:false when it is not exact (then the model handles it).
@@ -230,6 +244,29 @@ async function main() {
           return;
         }
       }
+      // Two writers: while a run with no window works in this conversation, no prompt of this window starts (it stays in
+      // the input box). After the run a window that opened before its end must read the conversation again first: Claude
+      // Code keeps the conversation in the window's memory, and the end of the run is not in it.
+      // Codex: a run goes through Codex's own background program, which also serves the window, so the window shows the run's
+      // end by itself (no /resume), but its prompt would join the run's turn: it is held the same way. (The run's own prompt is
+      // peerlink's fixed line: never held.)
+      {
+        const codexHook = isCodexHook();
+        const runPrompt = typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT;
+        const beside = runPrompt ? null : runBeside(input.session_id);
+        const old = beside || codexHook ? null : staleFor(input.session_id);
+        if (beside || old) {
+          if (/^[/$]?peerlink\s+stop\s+work$/i.test(said.trim())) {
+            const r = beside ? await stopRunBeside(input.session_id) : null;
+            block(r && r.stopped === true ? `Stopped the work for ${beside.for}\n\n  ${beside.for} will read that you stopped it.${codexHook ? "" : "\n  To go on here: type /resume and choose this conversation again."}` : "No work runs in this conversation now.", true);
+            if (beside && !codexHook) markStale(input.session_id, beside.for);
+            return;
+          }
+          if (beside && !codexHook) markStale(input.session_id, beside.for);
+          block(beside ? besideWait(beside) : besideOld(old));
+          return;
+        }
+      }
       // Channel tags (advanced mode) and lines from peerlink's monitor (the default) carry the same facts.
       const mon = monitorTags(input.prompt);
       const tags = [...channelTags(input.prompt), ...mon];
@@ -253,7 +290,10 @@ async function main() {
       // Background agents that finished (their result is in this prompt): the helper knows which a guarded turn started.
       const agentIds = finishedAgentIds(input.prompt);
       const facts = { ...base, prompt_hash: promptHash(input.prompt), msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, ...(typed ? { said: input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true, ...screen } : {}), tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
-      const [r, more] = await Promise.all([request(helper, facts, 1500), tell(facts, 1500)]);
+      // A run with no window: its one prompt is peerlink's own fixed line, and the helper answers with the messages that the
+      // run was started for (it takes them from the background service first, so it gets more time).
+      const wake = typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT;
+      const [r, more] = await Promise.all([request(helper, wake ? { ...facts, wake: true } : facts, wake ? 11000 : 1500), tell(facts, 1500)]);
       const also = more.find((x) => x && typeof x === "object" && x.tainted === true);
       const state =
         r && typeof r === "object" && typeof r.tainted === "boolean"
@@ -317,6 +357,17 @@ async function main() {
       return;
     case "SessionEnd":
       clearTaint();
+      // The window ends in the normal way. Claude Code ends peerlink's helper in this same moment, so the hook itself
+      // tells the background service (when one runs): a session with a strong row is then held for its sender. (/clear and
+      // /resume end a conversation, not the window.)
+      // Claude Code 2.1.352 runs this hook 2 seconds after it ended the helper (SIGINT, then SIGTERM): the word names the
+      // agent's own process, which still lives here, and only the record of this window is marked by it. (Not in a run:
+      // its helper holds nothing of its own.)
+      if (!isCodexHook() && !process.env.PEERLINK_WAKE_RUN && input.reason !== "clear" && input.reason !== "resume" && typeof input.session_id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(input.session_id)) {
+        const agentPid = claudePid();
+        noteEnded(input.session_id, agentPid);
+        await askService({ event: "Ended", conv: input.session_id, ...(Number.isInteger(agentPid) && agentPid > 1 ? { agent_pid: agentPid } : {}) }, 400);
+      }
       await Promise.all([signal(helper, { ...base, reason: input.reason }, 300), tell({ ...base, reason: input.reason }, 300)]);
       return;
     default:

@@ -410,13 +410,16 @@ export async function sameConversation(id: string, conv: string): Promise<void> 
  * This session ends, or a helper starts for it again: its strong rows end (access.ts). Its senders stay, and are asked
  * first. Returns their codes; the next start says it once.
  */
-export async function endRows(id: string): Promise<string[]> {
+export async function endRows(id: string, keep: ReadonlySet<string> = new Set()): Promise<string[]> {
   let ended: string[] = [];
   if (!Object.keys((await endpointById(id))?.rows ?? {}).length) return ended;
   await updateEndpoint(id, (e) => {
-    // (A chat app of this session is a sender too: its code is "mcp:<app id>".)
-    ended = Object.keys(e.rows ?? {}).filter((c) => e.shares.includes(c) || (c.startsWith("mcp:") && (e.chats ?? []).includes(c.slice(4))));
-    delete e.rows;
+    // (A chat app of this session is a sender too: its code is "mcp:<app id>". `keep`: rows that do not end here: WAKE hands
+    // them over, or a helper of the same window took them over.)
+    ended = Object.keys(e.rows ?? {}).filter((c) => (e.shares.includes(c) || (c.startsWith("mcp:") && (e.chats ?? []).includes(c.slice(4)))) && !keep.has(c));
+    const left = Object.fromEntries(Object.entries(e.rows ?? {}).filter(([c]) => keep.has(c)));
+    if (Object.keys(left).length) e.rows = left;
+    else delete e.rows;
     if (ended.length) e.news = { ...e.news, ended: [...new Set([...(e.news?.ended ?? []), ...ended])] };
   });
   return ended;

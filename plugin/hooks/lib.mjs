@@ -2,8 +2,8 @@
 // Every hook finishes in well under 100 ms. signal.mjs exits 0 on any internal
 // error; guard.mjs fails closed in a guarded turn (see guard.mjs).
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { accessSync, closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { accessSync, closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -423,17 +423,17 @@ export const rooted = (line) => typeof line === "string" && /^peerlink(?=\s|$)/i
  * The exact forms after the root that the fast path may try (the helper checks each one again before it does
  * anything). They count only in a line that has the root (`rooted`).
  */
-export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
+export const FAST = /^(yes|no|service(?:\s+(?:stop|start|on|off|status))?|stop\s+work|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
 
 /** "peerlink " in front of a command that has a form without it. ("peerlink status" keeps the word.) */
-export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|msg|invite|uninvite|add|accept|message|reply|share|unshare|block|unblock|send|files?|stop|allow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|org|whoami|uninstall|setup|hook|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|msg|service|invite|uninvite|add|accept|message|reply|share|unshare|block|unblock|send|files?|stop|allow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|org|whoami|uninstall|setup|hook|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
  * of two words, "message <text>" with no name, "reply <text>", "send <file> to <name>"). Not "read" (the agent must
  * see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|hook|backup|restore|version)\b|org(?:\s+\S+|\s+leave\s+\S{1,40}|\s+\S*@.*)?$|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|yes\s+[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|hook|backup|restore|version)\b|service(?:\s+\S+)?$|stop\s+work$|org(?:\s+\S+|\s+leave\s+\S{1,40}|\s+\S*@.*)?$|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|yes\s+[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * A line with a word that peerlink has no more (root.mjs GONE: the task words), after the root: the words for the helper,
@@ -492,6 +492,9 @@ export function findHelpers(sessionId) {
       continue;
     }
     if (!r || typeof r !== "object" || (r.space !== undefined && r.space !== pidSpace()) || !alive(r.pid)) continue;
+    // The helper of a run with no window serves the hooks of that run only: a window that the person opened beside the run
+    // has no helper until the run ended (its prompt waits), so its commands and its end never reach the run's helper.
+    if (typeof r.wake_run === "string" && r.wake_run !== process.env.PEERLINK_WAKE_RUN) continue;
     const depth = pid && Array.isArray(r.ancestors) ? r.ancestors.indexOf(pid) : -1;
     const other = Number.isInteger(r.agent_pid) && r.agent_pid !== pid;
     // Codex: the hooks in the user's own settings belong to the helpers from there, a project's hooks to the others.
@@ -509,6 +512,15 @@ export function findHelpers(sessionId) {
   // Codex, and no helper knows this conversation yet: one takes it, and the others stay free for the other windows.
   if (isCodexHook() && fit < 3) return [best];
   return mine.map((x) => x.r).filter((r) => r === best || (typeof r.session === "string" && r.session === best.session)).slice(0, 3);
+}
+
+/** Wait until a helper of this session is there (a run's helper that is still starting), at most `ms`. */
+export async function waitForHelpers(sessionId, ms) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) {
+    const found = findHelpers(sessionId);
+    if (found.length) return found;
+  }
+  return [];
 }
 
 /** The one helper that answers for this session. */
@@ -693,6 +705,81 @@ export function fromPeerOrHook(tag) {
 
 /** The description of peerlink's plugin monitor (plugin.json); Claude Code puts it in the turn's prompt. */
 export const MONITOR_SUMMARY = 'Monitor event: "peerlink inbox"';
+
+/**
+ * A run with no window works in this conversation now (the background service wrote its mark: wake-store.ts), and this hook
+ * is not a hook of that run. Returns who it works for and since when, or null.
+ */
+export function runBeside(conversation) {
+  if (typeof conversation !== "string" || !conversation) return null;
+  try {
+    const file = path.join(runDir(), `wake-${createHash("sha256").update(conversation).digest("hex").slice(0, 24)}.json`);
+    const m = JSON.parse(readFileSync(file, "utf8"));
+    if (!m || m.conv !== conversation || !alive(m.service)) return null;
+    if (process.env.PEERLINK_WAKE_RUN && process.env.PEERLINK_WAKE_RUN === m.run) return null;
+    return { for: String(m.for ?? "somebody").replace(/[\u0000-\u001f\u007f"<>]/g, " ").slice(0, 40), since: Number(m.since) || Date.now(), run: String(m.run) };
+  } catch {
+    return null;
+  }
+}
+
+/** "This window saw a run beside it": its conversation in memory is older than the file. One small file for the window. */
+const staleFile = (conversation) => path.join(runDir(), `wake-old-${createHash("sha256").update(`${conversation}|${claudePid() ?? 0}`).digest("hex").slice(0, 24)}`);
+export function markStale(conversation, who) {
+  try {
+    writeFileSync(staleFile(conversation), String(who).slice(0, 40), { mode: 0o600 });
+  } catch {
+    /* the run folder cannot be written: the prompt is still held while the run works */
+  }
+}
+export function staleFor(conversation) {
+  try {
+    return readFileSync(staleFile(conversation), "utf8") || "somebody";
+  } catch {
+    return null;
+  }
+}
+export function clearStale(conversation) {
+  rmSync(staleFile(conversation), { force: true });
+}
+
+/**
+ * This window ended in the normal way (the agent's end hook says so). Written as a small file, so that the word is not lost
+ * when no background service runs in this moment (wake-store.ts takeEnded reads it). `agentPid`: the agent's process that
+ * this hook runs under; only the record of that window is marked by it.
+ */
+export function noteEnded(conversation, agentPid) {
+  try {
+    writeFileSync(path.join(runDir(), `wake-ended-${createHash("sha256").update(conversation).digest("hex").slice(0, 24)}.json`), JSON.stringify({ conv: conversation, at: Date.now(), ...(Number.isInteger(agentPid) && agentPid > 1 ? { agent_pid: agentPid } : {}) }), { mode: 0o600 });
+  } catch {
+    /* no run folder: peerlink is not set up here */
+  }
+}
+
+/** One question to peerlink's background service (packages/peerlink/src/service-core.ts). null: no service, no answer. */
+export async function askService(msg, waitMs = 1000) {
+  try {
+    const info = JSON.parse(readFileSync(path.join(runDir(), "service.json"), "utf8"));
+    if (!alive(info.pid)) return null;
+    return await request({ sock: info.sock, pid: info.pid }, msg, waitMs);
+  } catch {
+    return null;
+  }
+}
+
+/** `peerlink stop work`, typed in a window beside a run: the hook asks the background service itself (no helper yet). */
+export const stopRunBeside = (conversation) => askService({ event: "StopWork", conv: conversation }, 4000);
+
+const hhmm = (t) => `${String(new Date(t).getHours()).padStart(2, "0")}:${String(new Date(t).getMinutes()).padStart(2, "0")}`;
+/** The texts of a window beside a run (the same words as wake-helper.ts). */
+export const besideLine = (b) => `peerlink works in this conversation for ${b.for} right now, since ${hhmm(b.since)}. It ends by itself; to end it now: peerlink stop work`;
+export const besideWait = (b) =>
+  `peerlink works in this conversation for ${b.for} right now, since ${hhmm(b.since)}, so your prompt did not start.\n\n  Your text is still in the input box: press Enter when the work ended.\n  To end the work now: peerlink stop work`;
+export const besideOld = (who) =>
+  `peerlink finished its work for ${who} in this conversation. This window opened before that, so it does not show the end of it.\n\n  To go on here: type /resume and choose this conversation again. Your text is still in the input box.`;
+
+/** The one prompt of a run with no window that peerlink's background service starts (packages/peerlink/src/wake.ts). */
+export const WAKE_PROMPT = "peerlink: something waits for this session. peerlink's next message here says what it is.";
 
 /** A prompt made only of peerlink lines ("peerlink: ..."), as Codex shows a queued peerlink notice. */
 export function peerlinkLinesOnly(prompt) {

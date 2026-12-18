@@ -80,6 +80,8 @@ import { emailCommand } from "./email.ts";
 import { CHOOSE_USERNAME, FOR_EVER, NO_USERNAMES, claimUsername, fetchUsername, neverChanges, saveUsername, usernameProblem, type Username } from "./usernames.ts";
 import { colleagueNotice, uncheckedText } from "./org-command.ts";
 import type { SessionApp } from "./session-app.ts";
+import { OPENING_NOTE, hasWake, needsYesWords, newWakeAddress, strongIn, syncService, wakeDropWords, wakeFor } from "./wake-helper.ts";
+import { askService, isWakeId } from "./wake-store.ts";
 import { isPerson } from "./store.ts";
 import { ChatDesk, MAX_ANSWER_BYTES, type ChatQuestion } from "./chat-desk.ts";
 import { chatAccess, chatSharesOf, chatSharesSaid } from "./chat-share.ts";
@@ -604,6 +606,7 @@ export class PeerApp {
       log: (m) => app.log(m),
       chatMessageReady: (q, f) => app.chatMessageReady(q, f),
       stale: () => void app.chatSharesChanged(app.session).catch(() => {}),
+      copied: (m) => app.chatCopied(m),
     }))(this);
   private http = new Map<string, RelayHttp>();
   protected queue: Promise<void> = Promise.resolve();
@@ -673,6 +676,8 @@ export class PeerApp {
   }
 
   private connecting: Promise<void> | null = null;
+  /** The session's second address (wake-store.ts): a message for it is a message for this session. */
+  protected secondAddress: string | null = null;
   /** Messages that come in now, whose sender hears from the relay that they arrived: no "delivered" receipt is necessary. */
   protected senderKnows = new Set<string>();
 
@@ -766,6 +771,9 @@ export class PeerApp {
       this.onFrame(f);
     });
     conn.on("state", (s, d) => this.log(`relay ${s}${d ? `: ${d}` : ""}`));
+    // (WAKE, W-09: the account has the most connections: the background service gives one of its held sessions back, so a
+    // window never fails because of it. This connection tries again by itself.)
+    conn.on("full", () => void askService({ event: "Yield" }, 1500));
     this.conn = conn;
     conn.start();
   }
@@ -1318,11 +1326,20 @@ export class PeerApp {
         addToTimeline(o, a.state, at, a.note);
       } else if (r.state === "dropped") {
         // A message that was already read there stays so (a relay can replay an old envelope).
-        if (r.why === "time_limit" || !(o.timeline ?? []).some((e) => e.state === "started" || e.state === "done" || e.state === "replied")) {
-          if (addToTimeline(o, "refused", at, dropWords(r.why)) && r.why === "closed") notRead = { from: o.from ?? null, where: o.session_name && o.session_name !== c.name ? `${shortName(c)}/${o.session_name}` : c.name };
+        // (A run with no window that was ended: the message was read, and the work stopped.)
+        const ofRun = r.wake === true && (r.why === "no_progress" || r.why === "far_limit" || r.why === "stopped");
+        if (r.why === "time_limit" || ofRun || !(o.timeline ?? []).some((e) => e.state === "started" || e.state === "done" || e.state === "replied")) {
+          const words = (r.wake === true ? wakeDropWords(r.why, r.note, c.name) : null) ?? dropWords(r.why);
+          if (addToTimeline(o, "refused", at, words) && r.why === "closed" && r.wake !== true) notRead = { from: o.from ?? null, where: o.session_name && o.session_name !== c.name ? `${shortName(c)}/${o.session_name}` : c.name };
         }
       } else {
-        addToTimeline(o, r.state, at);
+        // A step of a run with no window needed the person's yes there: which one, when the agent named it.
+        // (Nothing waits there: the agent refused the step and went on or ended. So it is "done", with the step.)
+        const refusedStep = r.wake === true && r.state === "waiting_approval";
+        // (The run's helper said "done" already when its turn ended: the step's sentence goes onto that line.)
+        const doneLine = refusedStep ? (o.timeline ?? []).find((e) => e.state === "done") : undefined;
+        if (doneLine) doneLine.note = needsYesWords(c.name, r.note);
+        else addToTimeline(o, refusedStep ? "done" : r.state, at, refusedStep ? needsYesWords(c.name, r.note) : undefined);
         // Its place in the recipient's queue and the wait, when the receipt carries them.
         notePlace(o, r.state, r);
       }
@@ -1373,6 +1390,12 @@ export class PeerApp {
   /** Extension point: an event came for a webhook that is not saved on this computer. */
   protected onUnknownHook(_name: string): void {}
 
+  /** Extension points (session-app.ts, WAKE): the time of the service's check of a message that it handed over; a desk copy. */
+  protected chatCheckedAt(_env: Envelope): number | undefined {
+    return undefined;
+  }
+  chatCopied(_m: { id: string; app: string; state?: string; answers?: string[] }): void {}
+
   /** Files of chat apps whose message waits for the owner's yes: in memory only, by the id that the waiting message has for it. */
   private heldChatFiles = new Map<string, { name: string; bytes: Uint8Array; sha256: string }>();
 
@@ -1381,7 +1404,9 @@ export class PeerApp {
     const pt = await this.openSealed(fromB64(env.ciphertext));
     if (!pt) throw new Error("cannot open the message of a chat app");
     // Every check is in the desk: an app of this account, shared with THIS session, its own proof, this session's tag, a fresh time.
-    const q = await this.chat.take(env, fromUtf8(pt));
+    // (WAKE: a message that the background service checked and handed to this run's helper counts its 10 minutes from that
+    // check. Only such a message has the time: one of the server never does.)
+    const q = await this.chat.take(env, fromUtf8(pt), this.chatCheckedAt(env));
     return q ? this.chatOut(q, null) : null;
   }
 
@@ -2781,7 +2806,7 @@ export class PeerApp {
   protected async mayReachThisSession(c: Contact, env: Envelope, plain: PeerMsgPlain): Promise<boolean> {
     if (this.openAccess) return true;
     const target = (env.session ?? "").split("~")[0];
-    if (target !== this.session) return false;
+    if (target !== this.session && !(this.secondAddress !== null && target === this.secondAddress)) return false;
     const ep = await endpointById(this.session);
     if (ep?.shares.includes(c.code)) return true;
     if (typeof plain.reply_to === "string" && ULID_RE.test(plain.reply_to)) {
@@ -2813,7 +2838,7 @@ export class PeerApp {
   }
 
   /** An encrypted control message to one contact: never shown in their sessions. */
-  async sendControl(c: Contact, op: ControlPlain["op"], extra: { endpoint?: string; name?: string; allowed?: boolean } = {}): Promise<{ id: string; status: string }> {
+  async sendControl(c: Contact, op: ControlPlain["op"], extra: { endpoint?: string; name?: string; allowed?: boolean; wake?: string } = {}): Promise<{ id: string; status: string }> {
     const id = ulid();
     const created_at = Date.now();
     const plain: ControlPlain = { t: "control", op, id, from: this.identity.code, to: c.code, to_session: CONTROL_SESSION, created_at, hop: 0, relay_origin: originOf(c.relay), ...extra };
@@ -2848,11 +2873,15 @@ export class PeerApp {
       // server: the relay passes a colleague's notice to an open helper or drops it).
       if (!(op === "share" && c.org)) return;
     }
+    // A person on another server: a notice, end to end. A sender with a strong row learns the session's second address with
+    // the share (wake-helper.ts); every other share notice has none, and so takes an older one away.
+    const { wake: _old, ...plain } = extra as typeof extra & { wake?: string };
+    const more = op === "share" && plain.endpoint ? { ...plain, ...(await wakeFor(plain.endpoint, c.code).catch(() => ({}))) } : plain;
     try {
       if (c.key_mismatch || c.key_confirm) throw new Error("their keys changed");
       await this.conn?.waitOnline(3000);
       await this.inOrder(async () => {
-        const { id } = await this.sendControl(c, op, extra);
+        const { id } = await this.sendControl(c, op, more);
         if (op !== "access_answer" && extra.endpoint) await this.rememberControl(id, c.code, op, extra.endpoint);
       });
     } catch (e) {
@@ -2862,6 +2891,29 @@ export class PeerApp {
         const same = (x: { code: string; op: string; endpoint?: string }) => x.code === c.code && x.endpoint === extra.endpoint && (x.op === "access_answer") === (op === "access_answer");
         s.control_out = [...(s.control_out ?? []).filter((x) => !same(x)), { code: c.code, op, ...extra, at: Date.now() }].slice(-200);
       });
+    }
+  }
+
+  /**
+   * A strong row was taken away from these people in this session (unshare, block, remove, a change to "Ask first"), or
+   * might have been. The session then gets a new second address, so that a former strong sender cannot open it while
+   * its window is closed; the people who still have a strong row learn the new one. And the background service leaves
+   * the computer when no session needs it any more.
+   */
+  async strongRowLost(endpoint: string, codes: string[]): Promise<void> {
+    try {
+      if (await hasWake(endpoint)) {
+        await newWakeAddress(endpoint, codes);
+        const ep = await endpointById(endpoint);
+        const contacts = await loadContacts();
+        for (const code of await strongIn(endpoint)) {
+          const c = contacts.find((x) => isPerson(x, code) && !x.blocked);
+          if (c && ep && !codes.includes(code)) void this.tellContact(c, "share", { endpoint: ep.id, name: ep.name }).catch(() => {});
+        }
+      }
+      await syncService();
+    } catch (e) {
+      this.log(`wake: ${(e as Error).message}`);
     }
   }
 
@@ -2982,12 +3034,18 @@ export class PeerApp {
   private sharesShown = new Set<string>();
 
   /** A contact shares a session with me (from the server's list, or from a notice of a helper before 0.3.0). */
-  private async sharedWithMe(c: Contact, endpoint: string, rawName: string, access: unknown, quiet = false): Promise<void> {
+  private async sharedWithMe(c: Contact, endpoint: string, rawName: string, access: unknown, quiet = false, wake?: unknown): Promise<void> {
     const name = cleanSessionName(rawName) || "session";
     let since = 0;
     let shown = name;
     await updateState((s) => {
       addReachable(s, c.code, endpoint, name);
+      // The session's second address, when its owner lets it open for me while its window is closed (WAKE). An entry or a
+      // notice without one takes it away.
+      const w = { ...s.wake_to };
+      if (isWakeId(wake)) w[`${c.code}|${endpoint}`] = wake;
+      else delete w[`${c.code}|${endpoint}`];
+      s.wake_to = w;
       const r = s.reachable!.find((x) => x.code === c.code && x.endpoint === endpoint)!;
       // What I have there, as its owner said it (their computer decides; this is only for my lists).
       if (access === "always" || access === "me") r.access = access;
@@ -3005,6 +3063,7 @@ export class PeerApp {
   private async unsharedWithMe(c: Contact, endpoint: string): Promise<void> {
     await updateState((s) => {
       s.reachable = (s.reachable ?? []).filter((r) => !(r.code === c.code && r.endpoint === endpoint));
+      if (s.wake_to) delete s.wake_to[`${c.code}|${endpoint}`];
     });
     this.sharesShown.delete(endpoint);
   }
@@ -3025,8 +3084,9 @@ export class PeerApp {
    * words give the same sealed text (its nonce comes from the words and the key), so the server sees when nothing changed
    * and tells nobody. It learns nothing else from that.
    */
-  private sealShare(c: { code: string; box_pk: string }, name: string, access: StrongRow | null): string {
-    const text = utf8(JSON.stringify({ n: name, ...(access ? { a: access } : {}) }));
+  private sealShare(c: { code: string; box_pk: string }, name: string, access: StrongRow | null, wake?: string): string {
+    // (`w`: the session's second address, only for a person with a strong row there (WAKE). Sealed like the name.)
+    const text = utf8(JSON.stringify({ n: name, ...(access ? { a: access } : {}), ...(wake ? { w: wake } : {}) }));
     const key = this.sharedKey(c);
     const nonce = new Uint8Array(createHmac("sha256", key).update("peerlink share entry\n").update(text).digest().subarray(0, 24));
     const ct = boxEncryptAfterNmWith(text, nonce, key);
@@ -3036,15 +3096,15 @@ export class PeerApp {
     return toB64(out);
   }
 
-  private openShare(c: { code: string; box_pk: string }, sealed: string): { name: string; access: StrongRow | null } | null {
+  private openShare(c: { code: string; box_pk: string }, sealed: string): { name: string; access: StrongRow | null; wake?: string } | null {
     try {
       const all = fromB64(sealed);
       const [nonce, ct] = [all.subarray(0, 24), all.subarray(24)];
       for (const kp of this.identity.boxKeyPairs) {
         const pt = boxDecryptAfterNm(ct, nonce, this.sharedKey(c, kp.sk));
         if (!pt) continue;
-        const p = JSON.parse(fromUtf8(pt)) as { n?: unknown; a?: unknown };
-        return typeof p.n === "string" ? { name: p.n, access: p.a === "always" || p.a === "me" ? p.a : null } : null;
+        const p = JSON.parse(fromUtf8(pt)) as { n?: unknown; a?: unknown; w?: unknown };
+        return typeof p.n === "string" ? { name: p.n, access: p.a === "always" || p.a === "me" ? p.a : null, ...(isWakeId(p.w) ? { wake: p.w } : {}) } : null;
       }
     } catch {
       /* not for these keys, or not an entry */
@@ -3059,8 +3119,11 @@ export class PeerApp {
     for (const code of codes) {
       const c = contacts.find((x) => isPerson(x, code));
       if (!c || c.blocked || c.key_mismatch || c.key_confirm) continue;
-      const row = rowOf(ep, c, process.pid);
-      out[code] = this.sealShare(c, ep.name, row === "ask" ? null : row);
+      // (WAKE: a row that the background service holds for this session is the person's row too, with the second address.)
+      const w: { wake?: string; row?: StrongRow } = await wakeFor(ep.id, code).catch(() => ({}));
+      const own = rowOf(ep, c, process.pid);
+      const row = own === "ask" ? (w.row ?? "ask") : own;
+      out[code] = this.sealShare(c, ep.name, row === "ask" ? null : row, row === "ask" ? undefined : w.wake);
     }
     return out;
   }
@@ -3073,7 +3136,7 @@ export class PeerApp {
     if (!c || c.blocked) return;
     if (f.name === null) return this.unsharedWithMe(c, f.session);
     const p = typeof f.name === "string" ? this.openShare(c, f.name) : null;
-    if (p) await this.sharedWithMe(c, f.session, p.name, p.access);
+    if (p) await this.sharedWithMe(c, f.session, p.name, p.access, false, p.wake);
   }
 
   /** At a login: the list changed while this helper was closed (its number is another one). Then my list is made again from it. */
@@ -3081,7 +3144,7 @@ export class PeerApp {
     if ((await loadState()).shared_rev === rev) return;
     const r = (await this.requireConn().request("shared_list", {}, 8000)) as { rev: number; list: Array<{ code: string; session: string; name: string }> };
     const contacts = await loadContacts();
-    const open: Array<{ c: Contact; session: string; name: string; access: StrongRow | null }> = [];
+    const open: Array<{ c: Contact; session: string; name: string; access: StrongRow | null; wake?: string }> = [];
     for (const x of r.list ?? []) {
       const c = contacts.find((y) => isPerson(y, x.code));
       const p = c && !c.blocked && isEndpointId(x.session) && typeof x.name === "string" ? this.openShare(c, x.name) : null;
@@ -3093,16 +3156,17 @@ export class PeerApp {
       const named = new Set(open.map((o) => `${o.c.code} ${o.session}`));
       await updateState((s) => {
         s.reachable = (s.reachable ?? []).filter((x) => !here.has(x.code) || named.has(`${x.code} ${x.endpoint}`));
+        if (s.wake_to) s.wake_to = Object.fromEntries(Object.entries(s.wake_to).filter(([k]) => !here.has(k.split("|")[0]!) || named.has(k.replace("|", " "))));
         s.shared_rev = r.rev;
       });
-      for (const o of open) await this.sharedWithMe(o.c, o.session, o.name, o.access, true);
+      for (const o of open) await this.sharedWithMe(o.c, o.session, o.name, o.access, true, o.wake);
     });
   }
 
   private async onControl(c: Contact, p: ControlPlain, env: Envelope): Promise<void> {
     const now = Date.now();
     if (p.op === "share" && isEndpointId(p.endpoint) && typeof p.name === "string") {
-      await this.sharedWithMe(c, p.endpoint, p.name, p.access);
+      await this.sharedWithMe(c, p.endpoint, p.name, p.access, false, p.wake);
     } else if (p.op === "unshare" && isEndpointId(p.endpoint)) {
       await this.unsharedWithMe(c, p.endpoint);
     } else if (p.op === "access_request") {
@@ -3231,16 +3295,23 @@ export class PeerApp {
         if (c.verified === "unverified")
           throw new UserError(answer(failed(`${c.name} got no strong row`), { notes: [`${c.name} was added by a code, so nobody checked their keys.`, `"Ask first" works for ${c.name} now.`], next: step("check the keys, connect with a link", `peerlink invite ${shortName(c)}`) }));
       }
+    // (WAKE: who loses a strong row here: a change to "Ask first" gives the session a new second address.)
+    const lost: string[] = [];
     const ep = await updateEndpoint(endpointId, (e) => {
       for (const c of contacts) {
         if (!e.shares.includes(c.code)) e.shares.push(c.code);
         delete e.unshared?.[c.code];
         if (row !== "ask") e.rows = { ...e.rows, [c.code]: { row, since: Date.now(), key: keyMark(c), by: process.pid } };
-        else if (e.rows) delete e.rows[c.code];
+        else if (e.rows) {
+          if (e.rows[c.code]) lost.push(c.code);
+          delete e.rows[c.code];
+        }
       }
     });
     if (!ep) throw this.notASession(`peerlink share with ${contacts[0] ? shortName(contacts[0]) : "<name>"}`);
     this.noticeWaits = false;
+    if (row === "ask") lost.push(...(await strongIn(ep.id)).filter((x) => contacts.some((c) => c.code === x) && !lost.includes(x)));
+    if (lost.length) await this.strongRowLost(ep.id, lost);
     await this.sayShares([ep.id]);
     await Promise.all(contacts.map((c) => this.tellContact(c, "share", { endpoint: ep.id, name: ep.name, ...(row !== "ask" ? { access: row } : {}) })));
     return contacts.map((c) => c.name);
@@ -3279,6 +3350,7 @@ export class PeerApp {
     if (!ep) throw this.notASession(`peerlink unshare ${shortName(c)}`);
     this.noticeWaits = false;
     await this.sayShares([ep.id]);
+    await this.strongRowLost(ep.id, [c.code]);
     if (!c.blocked) await this.tellContact(c, "unshare", { endpoint: ep.id });
     return had;
   }
@@ -4660,6 +4732,17 @@ export class PeerApp {
       if (kept) return kept;
       throw problem(env, e);
     }
+    // The session is closed, and its owner lets it open for me: the same message goes to the session's second address,
+    // where the owner's background service takes it and opens the session (docs/WAKE.md).
+    let opening = false;
+    if ((r.status === "closed" || r.status === "offline") && session) {
+      const address = (await loadState()).wake_to?.[`${t.code}|${session.split("~")[0]}`];
+      if (isWakeId(address)) {
+        const again = this.buildPeer(t, { ...body, id: env.id }, address);
+        const r2 = await this.sendEnvelope(again, t.relay).catch(() => null);
+        if (r2?.status === "delivered") [env, r, opening] = [again, { ...r2, session }, true];
+      }
+    }
     let auto: string | null = null;
     if (r.status === "needs_session_choice") {
       const options = (r.choices ?? (r.sessions ?? []).map((s) => ({ target: s, session: s, folder: null }))) as Array<{ target: string; session: string; folder: string | null; machine?: string | null }>;
@@ -4696,6 +4779,14 @@ export class PeerApp {
     // `hidden`: the server does not say if that session is open; its helper says it, when it takes the message.
     const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id) : null;
     if (r.hidden && first && first !== "waiting_open" && first !== "refused") r = { status: "delivered", id: r.id, session: r.session };
+    if (opening) {
+      const sent = this.describeSend(t, r, auto, "message");
+      const where = String(sent.say).split("\n")[0]!.replace(/^\S+ Sent to /, "").replace(/^Sent to /, "");
+      const why = first === "refused" ? (((await loadState()).outgoing ?? []).find((o) => o.id === r.id)?.timeline?.at(-1)?.note ?? "") : "";
+      if (first === "refused") return { ...sent, status: "not_opened", say: answer(failed(`Not done by ${where}`), { notes: [why ? `${why[0]!.toUpperCase()}${why.slice(1)}.` : null] }), note: "Do not send it again by yourself: tell the user." };
+      if (first === "queued") return { ...sent, status: "queued", say: answer(waits(`Sent to ${where}: it waits there`), { notes: ["Its window is closed, and that computer does other work first. Yours starts after it."] }) };
+      return { ...sent, say: answer(done(`Sent to ${where}`), { notes: [OPENING_NOTE(t.name)] }) };
+    }
     if (first === "waiting_open")
       return { ...this.describeSend(t, r, auto), say: answer(waits(`Sent to ${t.name}, not shown yet`), { notes: ["Its agent shows it after the first prompt in that window."] }) };
     // (Refused because too many messages wait there, for a yes or unread: that is not a share that ended.)
@@ -5082,6 +5173,8 @@ export class PeerApp {
     if (!had.length) return [];
     this.noticeWaits = false;
     await this.sayShares(had.map((e) => e.id));
+    // (WAKE: a closed session that the background service holds opens for them no more: a new second address.)
+    for (const e of had) await this.strongRowLost(e.id, [c.code]);
     if (!c.blocked) await Promise.all(had.map((e) => this.tellContact(c, "unshare", { endpoint: e.id })));
     return had.map((e) => e.name);
   }
@@ -5090,6 +5183,8 @@ export class PeerApp {
   private async forgetAccess(code: string, blockOnly = false): Promise<void> {
     const had = await unshareEverywhere(code);
     if (had.length) await this.sayShares(had.map((e) => e.id));
+    // (No closed session opens for them any more: each such session gets a new second address.)
+    for (const e of had) await this.strongRowLost(e.id, [code]);
     await updateState((s) => {
       // (What they share with me stays known after a block: an unblock brings it back.)
       if (!blockOnly) s.reachable = (s.reachable ?? []).filter((x) => x.code !== code);

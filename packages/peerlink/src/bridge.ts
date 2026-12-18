@@ -55,6 +55,8 @@ export interface HookSignal {
   msg_ids?: string[];
   /** The prompt had text besides channel tags: the user typed it. */
   user_typed?: boolean;
+  /** UserPromptSubmit: the prompt is peerlink's own fixed line of a run with no window (wake.ts WAKE_PROMPT). */
+  wake?: boolean;
   /** The typed words of a short prompt ("" for a long one): only a clear yes answers an open question (answer.ts). */
   said?: string;
   /** The hooks of this agent send "last": a question that is not in it was not shown to the person. */
@@ -118,6 +120,8 @@ export interface Registry {
   screen?: boolean;
   /** Codex: started by the entry in the user's own settings (codex-sleeper.ts). Only the hooks there use it. */
   own?: true;
+  /** The helper of a run with no window (wake.ts): only the hooks of that run use it, never a window's. */
+  wake_run?: string;
   last_push_at: number | null;
   last_push_kind: string | null;
   last_push_from: string | null;
@@ -372,6 +376,7 @@ export class HookBridge {
       ancestors: all,
       ...(WINDOWS ? { app: APP } : {}),
       ...(codex && codexOwnWindow() ? { own: true as const } : {}),
+      ...(process.env.PEERLINK_WAKE_RUN ? { wake_run: process.env.PEERLINK_WAKE_RUN } : {}),
       space: pidSpace(),
       sock,
       session: info.session,

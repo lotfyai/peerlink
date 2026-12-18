@@ -26,7 +26,7 @@ import { unwrapPastes } from "./paste.ts";
 import { NUMBER, OPEN_QUESTION, savePicks, withNumbers } from "./pick.ts";
 import { envNumber, homeFile, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
-import { helperWindow, projectDir } from "./session-name.ts";
+import { helperWindow, projectDir, startConversation } from "./session-name.ts";
 import { promisify } from "node:util";
 import os from "node:os";
 import { MIN_CLAUDE, compareVersions, managedSettingsPaths, orgBlocksChannels } from "./setup.ts";
@@ -50,6 +50,7 @@ import { chatGrant, chatLine, chatNewsLine, chatTagHere } from "./chat-share.ts"
 import { chatApp } from "./chat-store.ts";
 
 import type { AgentWindow } from "./window.ts";
+import { WakeSession } from "./wake-session.ts";
 
 /** Messages that wait for a connection: how many, how long, and from when another session may send those of a closed one. */
 const MAX_WAITING_OUT = 50;
@@ -301,9 +302,12 @@ export class SessionApp extends PeerApp {
     if (m.files?.length || m.outside) this.rejectFiles(m.files ?? [], m.outside?.id ?? null, reason);
   }
   /** The session ends, or starts again: its strong rows end, and their senders hear that the owner is asked first again. */
-  private async endStrongRows(session = this.session): Promise<void> {
+  private async endStrongRows(session = this.session, keep: ReadonlySet<string> = new Set()): Promise<void> {
     if (!isEndpointId(session)) return;
-    const codes = await endRows(session).catch(() => [] as string[]);
+    // (`keep`, WAKE: the rows that the background service holds from now on, or that this helper took over from a helper of
+    // the same window. They do not end, and their senders are not told "asked first again". A chat app's row is one of
+    // the rows of the endpoint: "mcp:<app id>".)
+    const codes = await endRows(session, keep).catch(() => [] as string[]);
     if (!codes.length) return;
     const ep = await endpointById(session);
     const contacts = await loadContacts();
@@ -952,6 +956,38 @@ export class SessionApp extends PeerApp {
   agentKind: Promise<AgentKind> = Promise.resolve("claude-code");
   private ancestors: number[] = [agentPpid()];
 
+  /**
+   * A closed session opens by itself (wake-session.ts): the helper of a run with no window, a window beside such a run, and
+   * the hand-over of this window's strong rows when it closes. Everything of it is in that file.
+   */
+  /** The ids of the envelopes that the background service handed to this run's helper (its local socket), while they are handled. */
+  private fedByRun = new Set<string>();
+  protected override chatCheckedAt(env: Envelope): number | undefined {
+    return this.fedByRun.has(env.id) ? (this.wake.chatChecked(env.id) ?? undefined) : undefined;
+  }
+  override chatCopied(m: { id: string; app: string; state?: string; answers?: string[] }): void {
+    this.wake.chatAnswer(m);
+  }
+
+  readonly wake = new WakeSession({
+    session: () => this.session,
+    agent: () => this.agentKind,
+    log: (m) => this.log(m),
+    // (A message that the service handed over: only it may carry the service's check time of a chat app's message.)
+    feed: (env) => {
+      this.fedByRun.add(env.id);
+      return (this.queue = this.queue.then(() => this.handleEnvelope(0, env, true)).finally(() => void this.fedByRun.delete(env.id)).then(() => {}));
+    },
+    pull: (s) => this.pull(s),
+    turnInfo: () => this.turnInfo(),
+    setAddress: (a) => void (this.secondAddress = a),
+  });
+
+  /** Before the connection: is this the helper of a run with no window, or a window that takes its rows back? */
+  protected override async beforeConnect(): Promise<void> {
+    if (this.bridge) await this.wake.begin();
+  }
+
   constructor(opts: AppOptions & { bridge?: boolean }) {
     super(opts);
     if (opts.bridge !== false)
@@ -1020,6 +1056,9 @@ export class SessionApp extends PeerApp {
 
   private async pushNow(content: string, meta: Meta): Promise<boolean> {
     const agent = await this.agentKind;
+    // A run with no window has no channel and no monitor: a message waits (in memory) for the prompt hook. OpenCode's
+    // plugin brings it in by itself there too.
+    if (this.wake.inRun && agent !== "opencode" && (meta.kind === "peer" || meta.kind === "hook")) return false;
     if (agent === "claude-code") {
       if (this.channelOn) {
         // No hook of this session has answered yet (or hooks are off): no guard, so no message from another person.
@@ -1057,6 +1096,8 @@ export class SessionApp extends PeerApp {
 
   /** Keep an event that could not be pushed; read_held returns it, and a plugin that attaches later gets it. */
   private async keep(id: string, key: string, name: string, out: Out): Promise<void> {
+    // A run with no window: what waits for the hook waits in this process's memory, never in a file.
+    if (this.wake.keep({ id, key, name, content: out.content, meta: out.meta, at: Date.now(), why: "not_pushed", session: this.session, by: windowPid() })) return;
     const gone: Held[] = [];
     await updateState((s) => {
       s.held ??= [];
@@ -1110,6 +1151,7 @@ export class SessionApp extends PeerApp {
       }
       st.held = keep;
     });
+    taken.push(...this.wake.takeHeld());
     if (taken.length) this.agyTries = 0;
     for (const h of gone) this.askEnded(h.id, { from: h.key, session: h.meta.session ?? null });
     let context: string | undefined;
@@ -1425,7 +1467,11 @@ export class SessionApp extends PeerApp {
       const ep = await openConversation(projectDir(), otherAgent(), this.window, conv, { leave: this.session, ...(how === "new" ? { fresh: true } : {}) });
       if (ep.id === this.session) {
         this.sessionLabel = ep.name;
-        if (this.convPending) await this.endStrongRows();
+        if (this.convPending) {
+          // (WAKE: now this helper knows its conversation: a held one or a keeper restart gives the rows back first.)
+          await this.wake.begin();
+          await this.endStrongRows(this.session, await this.wake.mine());
+        }
         // No new connection here: the people of the conversation that was closed hear it now. (Else a connection says it.)
         void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
       } else await this.changeSession(ep);
@@ -1516,6 +1562,8 @@ export class SessionApp extends PeerApp {
     this.log("another conversation is in front: closed");
     const here = this.moving.then(async () => {
       const further = (await endpointById(this.session))?.window === true;
+      // (Codex's window closed and Codex keeps this process: the session is held by the background service from now on.)
+      await this.wake.close().catch(() => {});
       await endWindow(this.session, this.window);
       await this.bridge?.setSession(`${AWAY}${this.session}`);
       return further;
@@ -1545,6 +1593,8 @@ export class SessionApp extends PeerApp {
           this.watchConn();
           void this.drainLocalQueue();
           void this.announceHeld().catch((e) => this.log(`waiting messages: ${(e as Error).message}`));
+          // (The window has its conversation again: its helper holds its rows again.)
+          await this.wake.moved(this.session).catch(() => {});
         }
         await this.readConversation();
         const line = (await this.reach()).shared_with.length ? await this.reachLine() : null;
@@ -1562,7 +1612,8 @@ export class SessionApp extends PeerApp {
     // the window takes has no strong row left from an earlier holder.
     if (!this.convPending) await this.endStrongRows(old);
     for (const m of this.asks.keepFor(ep.id)) this.askEnded(m.id, { from: m.code, session: m.session }, m);
-    await this.endStrongRows(ep.id);
+    // (WAKE: a conversation that the background service holds, opened again here: its rows come back to this window.)
+    await this.endStrongRows(ep.id, await this.wake.heldFor(ep.id));
     await this.moveTo(ep.id, ep.name, async () => {
       this.dropQuestions();
       this.pendingStart.clear();
@@ -1577,6 +1628,7 @@ export class SessionApp extends PeerApp {
     this.watchConn();
     void this.drainLocalQueue();
     void (this.channelOn ? this.flushHeld() : this.announceHeld()).catch((e) => this.log(`waiting messages: ${(e as Error).message}`));
+    void this.wake.moved(old).catch((e) => this.log(`wake: ${(e as Error).message}`));
   }
 
   /** What the person must know once about this session: plain lines, or short ones for a bar. */
@@ -1610,6 +1662,10 @@ export class SessionApp extends PeerApp {
   }
 
   override async start(): Promise<void> {
+    // A run with no window works in this conversation (the person opened its window meanwhile): the run's helper is the
+    // session's helper until the run ended. This one starts after it, so a session never has two helpers. (The hook holds
+    // the person's prompt in that time: signal.mjs.)
+    if (this.bridge) await this.wake.afterRun(startConversation());
     void this.agentKind.then((a) => (this.agentNow = a));
     // Known before the first message can arrive (it may come while super.start() connects).
     if (process.env.PEERLINK_DELIVERY === "channel") this.channelOn = true;
@@ -1623,7 +1679,8 @@ export class SessionApp extends PeerApp {
     }
     // A strong row ends with the session: a helper that starts for it again finds none. (A helper that does not know its
     // conversation yet has no session of its own: toConversation does it then.)
-    if (!this.convPending) await this.endStrongRows();
+    // (WAKE: not the rows that this helper took over: a keeper restart in this window, or a held conversation opened again.)
+    if (!this.convPending) await this.endStrongRows(this.session, await this.wake.mine());
     for (const x of (await loadState()).scheduled ?? []) if (Date.now() - x.at < 30 * 24 * 3_600_000) this.scheduled.add(x.h);
     // Lines about messages wait until the process of Claude Code is known (the guard's file has its id).
     let known = (): void => {};
@@ -1679,7 +1736,7 @@ export class SessionApp extends PeerApp {
     if (this.bridge && dropOldLevels(peerlinkHome()))
       void this.agentKind.then(() => this.userNotice("no approval levels now: the agent answers messages, commands wait for you"));
     if (this.bridge) void this.agentKind.then(() => this.takeSavedNotices()).catch((e) => this.log(`notices not read: ${(e as Error).message}`));
-    this.selfIssues = [...(await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine)), ...brokenSettings()];
+    this.selfIssues = [...(await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine)).filter((x) => !(this.wake.inRun && /non-interactive/.test(x))), ...brokenSettings()];
     for (const i of this.selfIssues) this.log(`self-check: ${i}`);
     // Also as a system notice. "Cannot receive" means the channel is not registered, so Claude Code
     // would drop that notice: the SessionStart hook and the next tool result tell the user instead.
@@ -1731,7 +1788,7 @@ export class SessionApp extends PeerApp {
   async doctorTool(): Promise<Record<string, unknown>> {
     const agent = await this.agentKind;
     const info = ADAPTERS[agent];
-    const issues = [...(await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine)), ...brokenSettings()];
+    const issues = [...(await selfCheck(this.ancestors, this.clientVersion(), this.claudeCommandLine)).filter((x) => !(this.wake.inRun && /non-interactive/.test(x))), ...brokenSettings()];
     if (agent === "opencode" && !this.bridge?.isAttached) issues.push("The peerlink OpenCode plugin is not connected, so messages wait. Run: peerlink setup --agent opencode, then restart OpenCode.");
     if (await this.twoCopies()) issues.push("Two copies of peerlink run in this session, so commands and messages can come twice. If you added peerlink as an MCP server yourself, remove that entry (Claude Code: claude mcp remove peerlink), then start this session again.");
     const info2 = this.connectionInfo();
@@ -2356,9 +2413,13 @@ export class SessionApp extends PeerApp {
     if (OWN_HELPERS.has(s.event as string)) return this.onSessionSignal(s);
     const firstHook = !this.hookSeen;
     this.hookSeen = true;
+    this.wake.progress();
     // Codex: the person types here, so this conversation is in front, and the others of this window are not.
-    if (this.front && ((s.event === "UserPromptSubmit" && s.user_typed === true) || s.event === "RunCommand")) {
-      const back = this.toFront();
+    // (WAKE: the one prompt of a run through Codex's own background program brings this conversation to the front too, but
+    // as no person's typing: the other windows of Codex stay where they are. With no window, it goes away again by itself.)
+    const woken = s.event === "UserPromptSubmit" && (s as { wake?: unknown }).wake === true;
+    if (this.front && ((s.event === "UserPromptSubmit" && (s.user_typed === true || woken)) || s.event === "RunCommand")) {
+      const back = this.toFront(!woken);
       return back.then(() => this.onSessionSignal(s));
     }
     const change = this.agentNow === "codex" ? this.noteCodexThread(s.session_id, false, s.source) : this.followConversation(s);
@@ -2428,6 +2489,9 @@ export class SessionApp extends PeerApp {
         this.setStatus("busy");
         break;
       case "UserPromptSubmit": {
+        // The one prompt of a run with no window (wake-session.ts).
+        const woken = this.wake.prompt(s, () => this.onSessionSignal({ ...s, wake: false, said: "" }));
+        if (woken) return woken;
         // A prompt that an agent scheduled is not typed by the person: it gives no words for a share, and no yes.
         if (s.user_typed && this.isScheduled(s)) s = { ...s, user_typed: false, said: undefined };
         // The person's own typed line that takes access away, in a turn that a text from outside started (an agent
@@ -2587,6 +2651,9 @@ export class SessionApp extends PeerApp {
         this.endTurn();
         // (user_typed: a typed prompt ended the turn before it, and runs now.)
         if (this.agy && s.user_typed !== true) void this.wakeAgy().catch((e) => this.log(`not woken: ${(e as Error).message}`));
+        // (WAKE, Codex: the turn of a run through Codex's own background program ended. With no Codex window open, this helper
+        // goes away now, so that the next message goes to peerlink's background service and opens a run again.)
+        if (this.wake.inRun && this.front && !this.away) void codexWindows().then((w) => (w?.length === 0 ? this.leaveFront() : undefined), () => undefined);
         break;
       case "Notification":
         if (s.notification_type === "permission_prompt") {
@@ -2847,6 +2914,8 @@ export class SessionApp extends PeerApp {
       await this.keep(id, kind === "system" ? "system" : from, out.meta.from_name ?? from, out);
       // A turn runs, and this message waits for its end (endTurn shows its line then).
       if (this.waitsForTurn(out.meta)) return void this.holdForTurn();
+      // (A run with no window has no monitor: the prompt hook takes it.)
+      if (this.wake.inRun) return;
       // Claude Code without the channel flag: peerlink's monitor announces it in one line.
       if (((await this.agentKind) === "claude-code" && !this.channelOn) || (await this.agentKind) === "codex" || this.agy) {
         if (kind !== "system") await this.announce(id, out.meta, who, out.content);
@@ -3082,7 +3151,10 @@ export class SessionApp extends PeerApp {
       await this.moving;
       if (!isEndpointId(this.session)) return;
       const further = (await endpointById(this.session))?.window === true;
-      await this.endStrongRows();
+      // This helper's own strong rows go to the background service, which holds the session from now on: their senders
+      // are not told "asked first again" (with no service the set is empty, and the rows end here).
+      const kept = await this.wake.close();
+      await this.endStrongRows(this.session, kept);
       for (const m of this.asks.clear()) this.askEnded(m.id, { from: m.code, session: m.session }, m);
       // (Their senders hear it before the connection ends, when there is time.)
       await Promise.race([this.receiptChain, new Promise((r) => setTimeout(r, 1200))]);
@@ -3147,6 +3219,9 @@ export class SessionApp extends PeerApp {
     this.goodbyeDone ??= (async () => {
       if (this.ended) return;
       this.ended = true;
+      // The helper ends in order (the window closed, also with no word of the agent): what it holds of strong rows goes to
+      // the background service. A helper that is killed never comes here, so it hands nothing over.
+      if (this.bridge) await this.wake.close().catch(() => {});
       // A terminal command: finish what arrived while it ran (an accepted invite is saved and shared).
       if (!this.bridge) await Promise.race([this.queue.catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
       else await this.dropUnread().catch((e) => this.log(`unread messages not dropped: ${(e as Error).message}`));
@@ -3286,6 +3361,8 @@ export class SessionApp extends PeerApp {
   }
 
   protected override afterSent(t: { code: string; name: string; relay: string }, env: Envelope, r: SendResult, info: SentInfo = {}): void {
+    // (A run with no window: its agent answered. The line of the run then says "replied".)
+    if (r.status === "delivered" || r.status === "queued") this.wake.progress(true);
     if (r.status === "needs_session_choice") return;
     if (info.reply_to) this.nowAnswered(info.reply_to);
     const note = r.status === "request_sent" ? REQUEST_NOTE : undefined;
@@ -3309,6 +3386,8 @@ export class SessionApp extends PeerApp {
       session: r.session,
       from: this.session,
       ...(this.targetNames.get(env.id) ? { session_name: this.targetNames.get(env.id) } : {}),
+      // (WAKE: the message went to the session's second address: app.ts send.)
+      ...(env.session && r.session && env.session !== r.session ? { via_wake: true as const } : {}),
       sent_at: env.ts,
       ...sentFields(info),
       timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : r.status === "unconfirmed" ? { note: "it is not known if it arrived" } : {}) }, ...waiting],
@@ -3454,6 +3533,11 @@ export class SessionApp extends PeerApp {
   }
 
   override async handleEnvelope(seq: number, env: Envelope, last = false): Promise<number | null> {
+    // A run with no window took its messages already: one more of a strong sender waits at the service for the next run.
+    if (seq !== 0 && (await this.wake.later(env))) {
+      this.conn?.ack([seq]);
+      return seq;
+    }
     if (env.kind === "receipt") await this.outgoingWrites;
     return super.handleEnvelope(seq, env, last);
   }

@@ -243,7 +243,7 @@ export function answers(words) {
   // ("message <text>" with no name goes to the one this conversation wrote to last; "reply <text>" answers the newest message.)
   if (/^(?:message|msg|tell|reply)\s+\S/i.test(w)) return true;
   if (w.includes("\n") || w.split(/\s+/).length > 8 || /^remove\s+(?:the|this|it|from)\b/i.test(w)) return false;
-  return /^(?:message|msg|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|inbox|send|get|save|files|rename|username|email|org|webhooks?|mcp|block|unblock|remove|help|doctor|setup|hook|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
+  return /^(?:message|msg|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|inbox|send|get|save|files|rename|username|email|org|webhooks?|mcp|block|unblock|remove|help|doctor|setup|hook|service|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
 }
 
 /** The longest text that all rows start with (what Tab can write when several rows fit). */

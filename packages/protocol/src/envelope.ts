@@ -192,8 +192,11 @@ export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "
  * Why a message was dropped: it could not be opened or checked there, too many unread ones waited, or the window of that
  * session closed before its agent read it ("closed": nothing of it is kept on that computer). ("time_limit": read only,
  * never sent. An earlier peerlink sent it for a task that ran too long.)
+ * From the background service of a closed session (WAKE): "closed" (the sender has no strong row there, so nothing opens),
+ * "not_opened" (the agent could not start: `note` says why), "no_progress" and "far_limit" (the run was ended),
+ * "stopped" (the person there ended the run).
  */
-export type DropReason = "unreadable" | "full" | "time_limit" | "closed";
+export type DropReason = "unreadable" | "full" | "time_limit" | "closed" | "not_opened" | "no_progress" | "far_limit" | "stopped";
 
 export interface ReceiptPlain extends BoundFields {
   t: "receipt";
@@ -208,6 +211,13 @@ export interface ReceiptPlain extends BoundFields {
   eta_s?: number;
   /** Only with state "dropped". */
   why?: DropReason;
+  /**
+   * WAKE, from the background service of a closed session, in fixed words of that peerlink or the agent's own name of a
+   * step (with "waiting_approval": the step that needs the person's yes). At most 160 characters; shown as data, cleaned.
+   */
+  note?: string;
+  /** This receipt is from the background service of a closed session, not from a window's helper. */
+  wake?: true;
   /**
    * The message asks the owner first: "waits" for their yes (with state "queued"), they said "yes" (with "started") or
    * "no" (with "dropped"), or the session "ended" before they answered (with "dropped"). Older helpers ignore it.
@@ -230,6 +240,12 @@ export interface ControlPlain extends BoundFields {
   name?: string;
   /** access_answer: allowed or denied. */
   allowed?: boolean;
+  /**
+   * share, only to a sender with a strong row: the second address of that session (a session name). A message that the
+   * session's own address refuses as "closed" goes there, and the owner's background service opens the session for it.
+   * A share notice without it takes it away. Never shown to a person or a model.
+   */
+  wake?: string;
   /** share: the row that the owner chose for me there ("always": always allow, "me": it is the owner themselves). None: the owner is asked first. */
   access?: "always" | "me";
 }

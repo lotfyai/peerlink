@@ -217,6 +217,11 @@ export interface StateFile {
   /** My org (org.ts): its mail domain and the masked form of the address that I checked. `open`: a code waits until then, and I am an individual until it is used. */
   org?: { domain: string; hint: string; since: number; open?: number };
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
+  /**
+   * Second addresses of sessions that their owners let open for me while their window is closed (a strong row there):
+   * "<code>|<endpoint>" -> address. Never shown.
+   */
+  wake_to?: Record<string, string>;
   /** The number of the server's list "what other people share with me" that `reachable` was made from (app.ts, syncShared). */
   shared_rev?: number;
   reachable?: Array<{ code: string; endpoint: string; name: string; at: number; since?: number; /** The row that its owner chose for me there; none: the owner is asked first. */ access?: "always" | "me" }>;
@@ -270,6 +275,8 @@ export interface OutgoingRecord {
   session_name?: string;
   /** The sending session (endpoint id): a reply to this message may reach that session. */
   from?: string;
+  /** WAKE: it went to the second address of a closed session (the owner's background service took it). */
+  via_wake?: true;
   sent_at: number;
   /** Several recipients from one send share this id; each has its own record and timeline. */
   group?: string;

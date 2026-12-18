@@ -405,10 +405,11 @@ describe("every slash command", () => {
     }
   }, 240_000);
 
-  it("the commands of the parts that joined (org, webhook, hook send, chat apps) work after the root in every place, and name their lines in the form of the place", async () => {
+  it("the commands of the parts that joined (org, webhook, hook send, chat apps, the background service) work after the root in every place, and name their lines in the form of the place", async () => {
     // The words are in the table that `shown` reads: org after the root, hook only in a terminal.
     expect(WORDS).toContain("org");
     expect(WORDS).toContain("webhook");
+    for (const w of ["service", "stop"]) expect(WORDS).toContain(w);
     expect(TERMINAL_WORDS).toContain("hook");
     const places: Array<[Where, string]> = [[{ root: "/peer" }, "/peer"], [{ codex: true }, "$peerlink"], [{}, "peerlink"], [{ root: "/peerlink" }, "/peerlink"]];
     for (const [where, root] of places) {
@@ -430,6 +431,11 @@ describe("every slash command", () => {
       expect(chat, root).toContain(`${root} mcp start`);
       expect(chat, root).not.toMatch(other);
       expect(await typed(ali, `${first} share claude chat`, where), root).not.toBeNull();
+      // The background service of a closed session (wake): its state, and "stop work" (no run works here now).
+      const service = (await typed(ali, `${first} service`, where))!;
+      expect(service.trim().length, root).toBeGreaterThan(10);
+      expect(service, root).not.toMatch(/does not know|is not a contact/);
+      expect(await typed(ali, `${first} stop work`, where), root).not.toBeNull();
       // "hook send" is a line for a script or a step of GitHub Actions: a session names the line that gives its lines.
       expect(await typed(ali, `${first} hook send`, where), root).toBe(`✗ Not done\n\n  "hook send" runs where the event happens: in a script, or in a step of GitHub Actions.\n  To get its lines: ${root} webhook start other`);
     }
@@ -438,7 +444,7 @@ describe("every slash command", () => {
     expect(fastCommand(typedCommand("/peer webhook list", "antigravity").text)).toEqual({ args: "webhook list", prefixed: true });
     expect(fastCommand(typedCommand("/peer mcp stop claude chat", "antigravity").text)).toEqual({ args: "mcp stop claude chat", prefixed: true });
     // With no root, none of them is a command (plain lines are removed).
-    for (const line of ["org", "org leave", "webhook list", "hook send", "mcp start", "mcp stop claude chat"]) {
+    for (const line of ["org", "org leave", "webhook list", "hook send", "mcp start", "mcp stop claude chat", "service", "stop work"]) {
       for (const where of [{}, { root: "/peer" }, { codex: true }] as Where[]) expect(await typed(ali, line, where), `${JSON.stringify(where)} ${line}`).toBeNull();
       expect(rooted(typedCommand(line).text), line).toBe(false);
     }

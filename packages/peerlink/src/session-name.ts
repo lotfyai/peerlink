@@ -44,6 +44,8 @@ export function startConversation(): string | null {
   const past = before?.note as { conv?: unknown; agy?: { conversation?: unknown } | null } | null | undefined;
   if (isConversationId(past?.conv)) return past.conv;
   if (isConversationId(past?.agy?.conversation)) return past.agy.conversation;
+  // A run with no window that peerlink's background service started (wake.ts): it is always in one known conversation.
+  if (process.env.PEERLINK_WAKE_RUN && isConversationId(process.env.PEERLINK_WAKE_CONV)) return process.env.PEERLINK_WAKE_CONV;
   if (otherAgent() === "codex" && wokenConversation()) return wokenConversation();
   if (otherAgent() === "antigravity") return isConversationId(agyWake()?.conversation) ? agyWake()!.conversation : null;
   const id = process.env.CLAUDE_CODE_SESSION_ID;

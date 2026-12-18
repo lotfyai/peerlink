@@ -793,7 +793,8 @@ export function launcherScript(app: string): string {
   // peerlink to it.
   const ocConfig = q(JSON.stringify(opencodeRunConfig(app)));
   const opencode = `if [ -n "\${OPENCODE_CONFIG_CONTENT:-}" ]; then OPENCODE_CONFIG_CONTENT=$(${node} "$APP/agent-config.mjs" opencode ${ocConfig}) || exit 1; else OPENCODE_CONFIG_CONTENT=${ocConfig}; fi; export OPENCODE_CONFIG_CONTENT; exec ${q(whichBin(opencodeBin()))} --standalone "$@"`;
-  // Claude Code and Codex start as usual (peerlink turns itself on per project); OpenCode, for now, here.
+  // Claude Code and Codex start as usual (peerlink turns itself on per project); OpenCode, for now, here. (OpenCode has no
+  // wake (wake.ts CAN_WAKE, decision W-04): no run waits here, and the service is not told of its end.)
   const start = {
     opencode: `tty_or_stop "$@"; ${opencode}`,
   };
