@@ -57,6 +57,8 @@
 - **Honest tools.** The two tools that write say that they reach a coding agent that can run commands, and that the chat may call them only for your own request. The share question says it too: keep "Needs approval" for peerlink in the chat app.
 - **Ready for the background service.** While a window is closed, the service can hold the session for a chat app with Always allow or It's me (frame `chat_hold`, in memory only): the relay passes that app's messages to it, and the chat reads "closed, opens when you write". A file goes only to an open session.
 - **You must connect again one time.** The old addresses (one for each session) do not work any more. Remove the old peerlink connectors in your chat app, type `/peer mcp start`, and share each session again. If your chat app keeps an old list of tools, press "refresh" there: the four tools have new names (`peerlink_list_sessions`, `peerlink_ask_session`, `peerlink_send_file`, `peerlink_get_answer`).
+- **A talk or a company behind one address is never locked out of usernames.** The first 20 new names of a network in a day need nothing; after that peerlink does a short proof of work for each name on your computer (a few seconds, a little more for each further 20 names). The last guard is 500 new names on one network in a day. Its sentence says when it works again (00:00 UTC, in hours) and that another network works, for example a phone hotspot. (server)
+- **Setup: Enter at "Take X for ever?" means No**, as in `peerlink username`. A username needs a typed yes, because it never changes.
 
 ## 0.3.0-rc.18
 

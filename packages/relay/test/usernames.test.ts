@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { SKELETON_RULE, fromB64, fromUtf8, openSealBox, usernameLike, usernameOf, usernameSkeleton, type SystemPlain } from "@peerlink/protocol";
+import { SKELETON_RULE, fromB64, fromUtf8, nameWork, openSealBox, usernameLike, usernameOf, usernameSkeleton, type SystemPlain } from "@peerlink/protocol";
 import { codeShard } from "../src/shards.ts";
 import { reservedUsername } from "../src/usernames.ts";
 import { HDR_CODE, HDR_SIG, HDR_TIME, requestMessage, toHex, utf8, wsAuthMessage } from "@peerlink/protocol";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { ORIGIN, call, connect, newClient, newInstance, postJson, randomIp, register, sig, signedPost, type Client, type Frame } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, newInstance, postJson, randomIp, register, sig, signedPost, solvePow, type Client, type Frame } from "./helpers.ts";
 
 let tick = 0;
 async function op(c: Client, name: string, args: Record<string, unknown> = {}, ip = randomIp()): Promise<{ status: number; error?: string; message?: string; data?: { username: string | null } }> {
@@ -128,7 +128,31 @@ describe("claiming a username", () => {
     for (let i = 0; i < 4; i++) people.push(await person());
     const r = [];
     for (const [i, p] of people.entries()) r.push((await claim(p, `office-${"abcd"[i]}`, ip)).status);
-    expect(r).toEqual([200, 200, 200, 429]);
+    // (The fourth of one network needs work now, audit F-05: the next test.)
+    expect(r).toEqual([200, 200, 200, 400]);
+  });
+
+  it("F-05: a busy network is never locked out: after its free names each claim brings work that grows, and a high last guard stays", async () => {
+    // The test limits: 3 names of a network with no work, then powBits (8) and one bit more for each further name, at most
+    // 4 more; the last guard at 6 names.
+    const ip = randomIp();
+    const got: string[] = [];
+    for (let i = 0; i < 7; i++) {
+      const p = await person();
+      const name = `busy-${"abcdefg"[i]}-${Date.now().toString(36).slice(-6)}`;
+      let r = await claim(p, name, ip);
+      if (r.error !== "work_needed") {
+        got.push(String(r.status));
+        continue;
+      }
+      const bits = Number(r.message);
+      // Too little work, or work for another name: the same answer, and nothing is counted.
+      const ts = Date.now();
+      expect((await op(p, "username_claim", { name, ts, nonce: solvePow(nameWork(p.code, `${name}x`, ts), bits) }, ip)).error).toBe("work_needed");
+      r = await op(p, "username_claim", { name, ts, nonce: solvePow(nameWork(p.code, name, ts), bits) }, ip);
+      got.push(`work ${bits}: ${r.status}`);
+    }
+    expect(got).toEqual(["200", "200", "200", "work 8: 200", "work 9: 200", "work 10: 200", "429"]);
   });
 
   it("only over signed HTTP; an unknown operation is refused as before", async () => {

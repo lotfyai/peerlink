@@ -412,10 +412,28 @@ export class Directory extends DurableObject<Env> {
     return true;
   }
 
-  /** A network tries a name: false at a limit. The place for a new name is taken at once, and given back when the name is not free. */
-  nameTry(nets: string): boolean {
+  /**
+   * A network tries a name. Its first names and tries of a day need no work; then each claim needs proof of work that grows
+   * with the names (and tries) of that network today, so that a talk or a company behind one address is never locked out
+   * (audit F-05). "limit": the last guard (`maxUsernamesPerIpDay`). `{ bits }`: this claim needs that work first (nothing
+   * is counted). The place for a new name is taken at once, and given back when the name is not free.
+   */
+  nameTry(nets: string, work = -1): "ok" | "limit" | { bits: number } {
     const l = limitsFromEnv(this.env);
-    return this.countNets("name-ip:", nets, l.usernameTriesPerIpDay) && this.countNets("name-new:", nets, l.newUsernamesPerIpDay);
+    const hs = nets.split(",");
+    const over = (prefix: string, free: number, per: number): number => Math.max(0, ...hs.map((h, i) => Math.floor((this.countOf(prefix + h) - free * netFactor(i)) / (per * netFactor(i)))));
+    if (hs.some((h, i) => this.countOf(`name-new:${h}`) >= l.maxUsernamesPerIpDay * netFactor(i) || this.countOf(`name-ip:${h}`) >= 3 * l.maxUsernamesPerIpDay * netFactor(i))) return "limit";
+    const busy = hs.some((h, i) => this.countOf(`name-new:${h}`) >= l.newUsernamesPerIpDay * netFactor(i) || this.countOf(`name-ip:${h}`) >= l.usernameTriesPerIpDay * netFactor(i));
+    if (busy) {
+      const steps = Math.max(over("name-new:", l.newUsernamesPerIpDay, l.usernamesPerExtraPowBit), over("name-ip:", l.usernameTriesPerIpDay, 3 * l.usernamesPerExtraPowBit));
+      const bits = l.powBits + Math.min(l.maxUsernamePowBits, steps);
+      if (work < bits) return { bits };
+    }
+    for (const h of hs) {
+      this.countToday(`name-ip:${h}`, Infinity);
+      this.countToday(`name-new:${h}`, Infinity);
+    }
+    return "ok";
   }
   nameNotTaken(nets: string): void {
     for (const h of nets.split(",")) this.sql.exec("UPDATE ip_codes SET n = MAX(0, n - 1) WHERE k = ?", `${utcDay()}:name-new:${h}`);

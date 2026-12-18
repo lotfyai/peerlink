@@ -107,6 +107,14 @@ export interface Limits {
   usernameTriesPerIpDay: number;
   newUsernamesPerIpDay: number;
   /**
+   * After the names and tries above, a network is not locked out (a talk, a company, a school behind one address): each
+   * further claim needs proof of work, from `powBits`, one bit more for each `usernamesPerExtraPowBit` names (and three
+   * times as many tries), at most `maxUsernamePowBits` more. `maxUsernamesPerIpDay`: the last guard for one network.
+   */
+  usernamesPerExtraPowBit: number;
+  maxUsernamePowBits: number;
+  maxUsernamesPerIpDay: number;
+  /**
    * Mails of the verified email and of orgs. `mailsPerDay`: the whole relay, in three parts (mailPartOf), so that an attack
    * on one part leaves the others open. 0: this relay sends no mail. Then per code and per network (IP), and the
    * proof-of-work bits for each mail.
@@ -218,6 +226,9 @@ export const DEFAULT_LIMITS: Limits = {
   usernameTriesPerCodeDay: 10,
   usernameTriesPerIpDay: 60,
   newUsernamesPerIpDay: 20,
+  usernamesPerExtraPowBit: 20,
+  maxUsernamePowBits: 4,
+  maxUsernamesPerIpDay: 500,
   // (Workers Paid includes 3,000 mails a month: 31 days of 90 stay under it.)
   mailsPerDay: 90,
   mailsPerCodeDay: 5,

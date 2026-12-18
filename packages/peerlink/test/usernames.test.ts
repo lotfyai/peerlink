@@ -335,6 +335,32 @@ describe("the terminal", () => {
     expect(un.out.replace(/\s+/g, " ")).toContain("Nobody can use the name zeina again, also not you.");
   }, 90_000);
 
+  it("setup: Enter at \"Take X for ever?\" is No: the name is not taken, and the question for a name comes again (audit B-B2)", async () => {
+    const env = await envFor("enter-no");
+    const r = await cli(["setup"], env, { tty: true, answers: ["omar-zz", "", "omar-yy", "yes"] });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Take "omar-zz" for ever? (yes or no) (Enter: no)');
+    expect(r.out).not.toContain("Ready, omar-zz");
+    expect(r.out).toContain("✓ Ready, omar-yy");
+  }, 90_000);
+
+  it("F-05: a busy network: the claim does its proof of work and gets the name; at the last guard the sentence says when and names another network", async () => {
+    // 1 name with no work, then work that grows by one bit for each name, the last guard at 3 names (one network: 127.0.0.1).
+    const busy = await startRelay({ usernames: true, limits: { newUsernamesPerIpDay: 1, usernamesPerExtraPowBit: 1, maxUsernamesPerIpDay: 3 } });
+    try {
+      const outs: string[] = [];
+      for (const n of ["busy-anna", "busy-bilal", "busy-carla", "busy-dina"]) {
+        const env = { ...(await envFor(n)), PEERLINK_DEFAULT_RELAY: busy.url };
+        const r = await cli(["setup", "--username", n], env);
+        outs.push(`${r.code}: ${r.out.replace(/\s+/g, " ")}`);
+      }
+      for (const o of outs.slice(0, 3)) expect(o).toMatch(/^0: /);
+      expect(outs[3]).toMatch(/^1: .*Too many usernames came from this network today\. Nothing was changed\. It works again at 00:00 UTC \(in \d+ hours?\)\. Or try from another network, for example a phone hotspot\./);
+    } finally {
+      await busy.dispose().catch(() => {});
+    }
+  }, 120_000);
+
   it("a script: --username chooses it, a wrong or taken one is said, and with no flag nothing is asked", async () => {
     const env = await envFor("script");
     const bad = await cli(["setup", "--username", "No Good"], env);

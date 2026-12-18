@@ -221,6 +221,12 @@ export function limitEnd(text: string, now = Date.now()): number | null {
   // (A server cannot send a helper away for longer than a month.)
   return Number.isFinite(t) && t > now && t - now <= 32 * 86_400_000 ? t : null;
 }
+/** "It works again at 00:00 UTC (in 5 hours)." The end of a limit of the day: the relay's days are UTC days. */
+export function untilUtcMidnight(now = Date.now()): string {
+  const h = Math.max(1, Math.ceil((86_400_000 - (now % 86_400_000)) / 3_600_000));
+  return `It works again at 00:00 UTC (in ${h} ${h === 1 ? "hour" : "hours"}).`;
+}
+
 /** One sentence for the person, always ours. */
 export const limitSentence = (end: number): string =>
   `The peerlink server reached its limit. It works again on ${new Date(end).toLocaleString("en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. Your own sessions on this computer still reach each other.`;

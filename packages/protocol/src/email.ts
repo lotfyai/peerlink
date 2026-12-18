@@ -87,6 +87,10 @@ export function emailHashInput(kind: "exact" | "base" | "code" | "check", value:
 export function orgWork(code: string, exact: string, ts: number): string {
   return `peerlink-org-v1\n${code}\n${exact}\n${ts}`;
 }
+/** The challenge of the work for one username claim from a busy network (usernames.ts on the relay, `work_needed`). */
+export function nameWork(code: string, name: string, ts: number): string {
+  return `peerlink-name-v1\n${code}\n${name}\n${ts}`;
+}
 export function orgHashInput(kind: "domain" | "exact" | "base" | "proof", value: string): Uint8Array {
   return utf8(`peerlink-org-v1\n${kind}\n${value}`);
 }

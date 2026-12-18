@@ -17,8 +17,12 @@ import {
   fromB64,
   isCode,
   isSessionName,
+  ab,
   isSessionTarget,
   keysFromB64,
+  leadingZeroBits,
+  nameWork,
+  powInput,
   originOf,
   randomToken,
   rotateMessage,
@@ -2027,8 +2031,13 @@ export class MailboxBase extends DurableObject<Env> {
       const today = `names:${utcDay()}`;
       const tries = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", today).toArray()[0]?.n ?? 0;
       if (tries >= this.limits.usernameTriesPerCodeDay) throw await no(429, "rate_limited", `you tried ${this.limits.usernameTriesPerCodeDay} names today, the most for one day`);
+      // A busy network: the claim brings proof of work (nameWork: this code, this name, a time of the last 10 minutes).
+      const ts = Number(args.ts);
+      const work = Number.isFinite(ts) && Math.abs(Date.now() - ts) <= 10 * 60_000 && typeof args.nonce === "string" && args.nonce.length <= 64 ? leadingZeroBits(new Uint8Array(await crypto.subtle.digest("SHA-256", ab(powInput(nameWork(me, name, ts), args.nonce))))) : -1;
+      const net_ = await networks(this.env, net).nameTry(net, work);
+      if (typeof net_ === "object") throw await no(400, "work_needed", String(net_.bits));
       this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", today, Date.now() + 2 * DAY_MS);
-      if (!(await networks(this.env, net).nameTry(net))) throw await no(429, "rate_limited", "too many usernames came from this network today");
+      if (net_ === "limit") throw await no(429, "rate_limited", "too many usernames came from this network today");
       if (!(await (await names(this.env, name)).takeName(name, me))) {
         await networks(this.env, net).nameNotTaken(net);
         throw await no(409, "name_unavailable", `@${name} is not available`);

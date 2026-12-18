@@ -271,7 +271,8 @@ async function chooseUsername(wanted: string | undefined, tty: boolean): Promise
     if (!typed) return later;
     // A typing mistake would stay for ever: the person looks at the name one time.
     const name = usernameOf(typed);
-    if (name && !/^(?:y|yes)$/i.test((await askLine(`Take "${name}" for ever? (yes or no)`, "yes")) ?? "no")) {
+    // (Enter is No, as in `peerlink username`: a choice for ever needs a typed yes. Audit B-B2.)
+    if (name && !/^(?:y|yes)$/i.test((await askLine(`Take "${name}" for ever? (yes or no)`, "no")) ?? "no")) {
       suggestion = "";
       continue;
     }
