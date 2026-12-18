@@ -3050,8 +3050,14 @@ export class SessionApp extends PeerApp {
         // The result of a subagent that a guarded turn started.
         const subs = (s.agent_ids ?? []).map((id) => this.guardedAgents.get(id)).filter((g): g is { from: string; sources: Source[] } => g !== undefined);
         if (subs.length) s = { ...s, tainted: true, from: subs[0]!.from, sources: subs.flatMap((g) => g.sources), hook: null };
-        // The result of a subagent is text from outside too: no strong row holds beside it.
-        if ((s.agent_ids ?? []).some((id) => this.guardedAgents.has(id))) named.push({ access: null, code: null });
+        // The result of a subagent is text from outside too: no strong row holds beside it. Except a helper agent of a turn
+        // of "It's me" or "Always allow" that worked only for that same sender: its result is that sender's work (the
+        // owner's case: the agent tested the page with a helper, and its answer to lotfy then waited for a yes).
+        const sameSender =
+          subs.length > 0 &&
+          (this.turn.access === "me" || this.turn.access === "allowed") &&
+          subs.every((g) => g.sources.length > 0 && g.sources.every((src) => src.kind === "peer" && (this.turn.access === "me" || src.code === this.turn.by)));
+        if ((s.agent_ids ?? []).some((id) => this.guardedAgents.has(id)) && !sameSender) named.push({ access: null, code: null });
         const before = this.turn;
         const turn = this.updateTurn(s, midTurn, named, false, over);
         if (this.turn !== before) this.turnNo++;
