@@ -62,7 +62,7 @@ Setup changes nothing in OpenCode. For now, OpenCode loads peerlink only through
 
 **Gemini CLI** has no support any more: Google replaced it with Antigravity CLI for personal accounts in June 2026. Setup and uninstall take the old peerlink extension away.
 
-**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.17 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal).
+**Any other MCP client:** add `npx -y peerlink-cli@0.3.0-rc.18 serve` as a stdio MCP server. Ask the agent to "read my peerlink messages" to see what arrived. `peerlink doctor` (or the `doctor` tool inside the agent) shows the tier and what does not work there. Such an agent cannot show peerlink what you type: after the session read a message, sharing, invites and held replies do not work there any more (use `peerlink message <name>: <text>` in a terminal).
 
 ## On in one project at a time
 
@@ -77,7 +77,7 @@ These files stay local to your clone (`.git/info/exclude`), so peerlink never ch
 
 By default peerlink uses a Claude Code **plugin monitor**: when a message arrives, the monitor prints one short line ("peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"") and that line wakes the session. The line carries the message text, cleaned and cut at 200 characters; a longer text, or a message with files, ends with "…" and the session reads it with the `read_held` tool. Either way the text is untrusted data, under the same guard. No development flag and no warning dialog are needed.
 
-Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.3.0-rc.17 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
+Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.3.0-rc.18 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
 
 ### MCP protocol version (advanced mode only)
 

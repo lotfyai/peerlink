@@ -10,8 +10,10 @@ Each session is private until its owner shares it:
 
 | You type | What happens |
 | --- | --- |
-| `peerlink share with ali` | Ali can send to this session. No link, no keys. |
-| `peerlink unshare ali` | Ali loses access at once. |
+| `peerlink share with ali` | Ali can send to this session. No link, no keys. You choose one of three rows (below). |
+| `peerlink share with ali always allow` | The same with the row in the line. Also `ask first` and `it's me`. |
+| `peerlink inbox` | Shows the message that waits for your yes. `peerlink yes` says yes, `peerlink no` says no (with its id when something else waits too: `peerlink yes #AB12CD34`). It has no number: a number is always a row of a list. In your own terminal, `peerlink inbox` shows what waits in every open session. |
+| `peerlink unshare ali` | Ali loses access at once, also while a turn runs. |
 | `peerlink rename payments` | Give this session a new name. `peerlink rename` alone shows its name now (at first: the name of the project folder). |
 | `peerlink username sara` | Choose your username, one time: it never changes. `peerlink username` alone shows it. |
 | `peerlink email` | Check one mail address for your username (optional). In a terminal it asks for the address and then for the code from the mail; in a session type `peerlink email <address>`, then `peerlink <the 8 digits>`. `peerlink email off` removes it. |
@@ -22,6 +24,14 @@ Each session is private until its owner shares it:
 | `peerlink uninvite` | Take an invite link back that nobody used yet (a list when there are several). |
 | `peerlink sessions` | All sessions that are shared with you (online, working or closed), and your own sessions that you share. |
 | `peerlink ask sara for access` | Ask Sara for access. Her peerlink bar shows it beside the sharing status until she answers with `peerlink allow <name>` or `peerlink deny <name>`. |
+
+**The three rows.** You choose one for each sender:
+
+- **Ask first** (another person). Each message waits. You see all of it in the session, and your agent gets none of it before your yes. After your yes it is your own prompt. A reply to a message that you started comes with no question.
+- **Always allow** (another person who may give work). Everything from that sender is done at once, commands too. Your agent replies to the sender.
+- **It's me** (your other computer, your other account, your own chat app). As "Always allow", and your agent knows that you write: it talks to you.
+
+"Always allow" and "It's me" end when the session ends. The share stays, and you are asked first again; one line at the next start says so. Nothing from outside can choose or change a row: only you, with a line that you type in that session, or your own agent on your own words ("share this session with ali, always allow"). What a strong row gives: [docs/SECURITY.md](SECURITY.md).
 
 There is no mute for one person. To stop a person's messages to one session, use `peerlink unshare <name>` there. To stop them everywhere, use `peerlink block <name>`; in an open session it works at once, also while the server cannot be reached.
 
@@ -259,7 +269,7 @@ Each device has its own code and keys. To use the same identity on a new device,
 
 ## Fast commands and the status line (Claude Code)
 
-In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second), also with the word `peerlink` first: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <word>` first asks if you want an invite link, because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. After a text of more than 2,000 characters the label is "UserPromptSubmit operation blocked by hook", and Claude Code puts the text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, these commands go to the model (except a pasted message, see below), and they never run in `claude -p`. Anything else goes to the model as usual.
+In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second), also with the word `peerlink` first: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <word>` first asks if you want an invite link, because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. After a text of more than 2,000 characters the label is "UserPromptSubmit operation blocked by hook", and Claude Code puts the text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, its state is never changed by a line that you type. A line that takes access away runs at once (`unshare`, `block`, `remove`, `share with <contact> ask first`, `mcp stop`). `peerlink inbox`, `peerlink yes` and `peerlink no` are answered at once, for you alone; after a yes the message comes to the agent when the turn has ended. A message, a reply or a task after the word `peerlink` (or pasted, see below) waits, and goes out by itself when the turn ends. The other commands go to the model while a turn runs, and none of them runs in `claude -p`. Anything else goes to the model as usual.
 
 The same forms with the word `peerlink` first (`peerlink invite`, `peerlink accept <link>`, `peerlink message <contact>: <text>`, ...) run in the same fast path. The "commands anywhere" filter steps aside there, because it sees a peerlink helper of this Claude Code process. `peerlink add` is an invite with no question: the word peerlink makes it clear.
 

@@ -91,7 +91,7 @@ describe("the prompt filter (/bin/sh)", () => {
   });
 
   it("every other one-line prompt that starts with the word peerlink starts the runner too (it decides)", () => {
-    for (const p of ["peerlink", "PeerLink", "peerlink share with ali", "peerlink invite", "peerlink tasks on sara"]) expect(JSON.parse(sh(hookInput(p)).stdout).args, p).toEqual(["anywhere-hook"]);
+    for (const p of ["peerlink", "PeerLink", "peerlink share with ali always allow", "peerlink invite", "peerlink tasks on sara"]) expect(JSON.parse(sh(hookInput(p)).stdout).args, p).toEqual(["anywhere-hook"]);
   });
 
   it("the slash form, and the rows of Codex's \"$\" list, start the runner; the Windows filter takes the same ones", () => {
@@ -684,7 +684,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
       "peerlink must load in this session first.\n1. Open a new Claude Code conversation in this project.\n2. Type again: peerlink get notes.md",
     );
     // A command about this session is done at once, as this session: no second try.
-    expect(await say("peerlink share with nobodyhere")).toMatch(/^nobodyhere is not a contact yet\n/);
+    expect(await say("peerlink share with nobodyhere always allow")).toMatch(/^nobodyhere is not a contact yet\n/);
     expect(await say("peerlink rename shop")).toMatch(/shop/);
     expect(await say("peerlink status")).toMatch(/^shop {3}/);
     expect(await say("peerlink invite sara, omar")).toBe("One invite link is for one person\n\n  For each person: peerlink invite");
@@ -784,7 +784,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     // Ali's project loads peerlink, and Ali opens it for Sara.
     const a = await load(ali);
     const end = Date.now() + 10_000;
-    while (!/can write to/.test((await a.call("command", { args: "share with sara" })).text)) if (Date.now() > end) throw new Error("not shared");
+    while (!/(can write to|always allowed in)/.test((await a.call("command", { args: "share with sara always allow" })).text)) if (Date.now() > end) throw new Error("not shared");
     // Sara writes from the session where peerlink is not loaded yet; the answer reaches that project's session.
     const sent = answer((await hook(sara, hookInput("peerlink message ali: hi from sara", { session_id: "plain-2" }))).out);
     expect(sent.reason).not.toContain("has not shared");

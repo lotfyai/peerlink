@@ -270,17 +270,28 @@ export function typedCommand(prompt, list = "codex-skills.json") {
   return said ? { text: `peerlink ${words}${said}` } : { text, say: `Type your text in the same line: ${list === "codex-skills.json" ? `$peerlink-${name}` : `/peerlink:${name}`} <text>` };
 }
 
+/**
+ * Does this text hold a line that peerlink would take as a command of the person: one that starts with the word
+ * peerlink, or with a slash or dollar form of it (/peerlink-share, /peer..., $peerlink)? (A sentence about peerlink,
+ * as in "peerlink build is red", is none.)
+ */
+export function holdsPeerlinkLine(text) {
+  if (typeof text !== "string") return false;
+  return text.split(/\r?\n/).some((l) => /^[\s"'`>*-]*(?:[/$]peer|peerlink(?:\s+\S|-[a-z]))/i.test(l) && !/^[\s"'`>*-]*peerlink\s+(?:is|was|has|had|repo|project|build|tests?|code|docs?|issue|pr|ci)\b/i.test(l));
+}
+
 /** Forms the fast path may try (the helper checks each one again before it does anything). */
-export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status|help|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
+export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
 
 /** "peerlink " in front of a command that has a form without it. ("peerlink status" keeps the word.) */
-export const AFTER_PEERLINK = /^peerlink\s+(?=(?:invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
- * of two words). Not "read" (the agent must see the text), and not a sentence such as "remove the plugin".
+ * of two words, "message <text>" with no name, "reply <text>", "send <file> to <name>"). Not "read" (the agent must
+ * see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|(?:message|tell|task)$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const PREFIXED_COMMAND = /^(?:(?:inbox|message|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|task$|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /** A typed line that may run with no model: the words for the helper (which checks them again), and whether "peerlink" was typed. */
 export function fastCommand(line) {
@@ -536,6 +547,8 @@ const MONITOR_LINE = {
   // The line may end with the message itself: ...(#id): "text" (the helper cleans it; one line).
   // A question of a chat app ("peerlink mcp") has the same form with its own words.
   peer: /^peerlink: (?:new message|question) from (.{1,200}?) \(#([0-9A-Za-z]{6,40})\)(?:: ".*")?$/,
+  // A message that asks the owner first: the line has no text of its sender.
+  wait: /^peerlink: a message from (.{1,200}?) waits for the user's yes \(#([0-9A-Za-z]{6,40})\)$/,
   hook: /^peerlink: new webhook event "([A-Za-z0-9_.-]{1,40})"(?: with the file [^()"#]{1,90})? \(#([0-9A-Za-z]{6,40})\)$/,
   // A task (tasks are on for that person): no text in the line; a peer-task subagent reads it.
   task: /^peerlink: task from (.{1,200}?) \(#([0-9A-Za-z]{6,40})\)$/,
@@ -558,7 +571,7 @@ export function monitorTags(prompt) {
       const line = raw.trim();
       if (!line) continue;
       let x;
-      if ((x = MONITOR_LINE.peer.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
+      if ((x = MONITOR_LINE.peer.exec(line) ?? MONITOR_LINE.wait.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
       else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
       else if ((x = MONITOR_LINE.task.exec(line))) out.push(taskTag(x));
       else out.push({ kind: "system", kinds: ["system"], monitor: true });
@@ -573,7 +586,7 @@ export function monitorTags(prompt) {
         const line = raw.trim();
         if (!line) continue;
         let x;
-        if ((x = MONITOR_LINE.peer.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
+        if ((x = MONITOR_LINE.peer.exec(line) ?? MONITOR_LINE.wait.exec(line))) out.push({ kind: "peer", kinds: ["peer"], from_name: x[1], msg_id: x[2], monitor: true });
         else if ((x = MONITOR_LINE.hook.exec(line))) out.push({ kind: "hook", kinds: ["hook"], hook_name: x[1], msg_id: x[2], monitor: true });
         else if ((x = MONITOR_LINE.task.exec(line))) out.push(taskTag(x));
         else if (line.startsWith("peerlink: ")) out.push({ kind: "system", kinds: ["system"], monitor: true });

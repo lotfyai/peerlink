@@ -219,10 +219,11 @@ describe("names", () => {
     const e = await project("one");
     const a = appFor(e.id);
     const choose = (await runCommand(a, "share")) as { choose: { options: Array<{ then: string }> } };
-    expect(choose.choose.options.map((o) => o.then)).toEqual(["share ali and sons", "share omar"]);
-    expect(await say(a, "share with ali and sons, omar")).toContain("✓ Ali and Sons, Omar can write to this session");
+    // The contacts, then a chat app and a service: one list for everybody who can get the session.
+    expect(choose.choose.options.map((o) => o.then)).toEqual(["share ali and sons", "share omar", "mcp start", "webhook start"]);
+    expect(await say(a, "share with ali and sons, omar always allow")).toContain("✓ Ali and Sons, Omar are always allowed in this session");
     expect((await allEndpoints()).find((z) => z.id === e.id)!.shares.sort()).toEqual([x.code, y.code].sort());
-    expect(await say(appFor("terminal"), "share with omar")).toContain("A terminal is not a session");
+    expect(await say(appFor("terminal"), "share with omar always allow")).toContain("A terminal is not a session");
   });
 
   it("two sessions of one contact with the same name get two names, and keep them", async () => {
@@ -575,7 +576,7 @@ describe("sharing", () => {
     const e = await project("one");
     const a = appFor(e.id);
     online = false;
-    expect(await say(a, "share with sara")).toContain("The other side hears it when the connection is back.");
+    expect(await say(a, "share with sara always allow")).toContain("The other side hears it when the connection is back.");
     expect((await allEndpoints()).find((x) => x.id === e.id)!.shares).toEqual([sara.code]);
     expect(await say(a, "unshare sara")).toContain("when the connection is back");
     expect((await loadState()).control_out).toHaveLength(1);
@@ -590,7 +591,8 @@ describe("sharing", () => {
   it("their keys changed: the share notice waits until the new safety number is confirmed", async () => {
     await contact("Sara", { key_confirm: { since: 1, kind: "rotated" } });
     const a = appFor((await project("one")).id);
-    await runCommand(a, "share with sara", true);
+    // (A strong row is not given while the keys wait for a check; "Ask first" is.)
+    await runCommand(a, "share with sara ask first", true);
     expect(sends()).toBe(0);
     await a.sendWaitingControls();
     expect(sends()).toBe(0);
@@ -602,7 +604,7 @@ describe("sharing", () => {
   it("after unshare, an answer to an older message does not enter the session; an answer to a newer one does", async () => {
     const sara = await contact("Sara");
     const a = appFor((await project("one")).id);
-    await runCommand(a, "share with sara", true);
+    await runCommand(a, "share with sara always allow", true);
     const sent = async () => {
       const id = ulid();
       await updateState((s) => void (s.outgoing = [...(s.outgoing ?? []), { id, to: sara.code, name: "Sara", relay: RELAY, session: "etheirs", from: a.session, sent_at: Date.now() }]));

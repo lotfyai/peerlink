@@ -106,7 +106,7 @@ describe("two windows of Claude Code in one folder", () => {
     await one.waitEvent((x) => x.content === "for the first window");
     expect(two.events.filter((e) => e.content === "for the first window")).toEqual([]);
     // Each bar shows its own sharing; a window that has no session yet shows nobody's.
-    expect(await bar(w1.pid)).toContain("shared with Sara");
+    expect(await bar(w1.pid)).toContain("Sara always allowed");
     expect(await bar(w2.pid)).not.toContain("shared with");
     const w3 = await openWindow();
     expect(await bar(w3.pid)).toContain("not shared");
@@ -153,7 +153,7 @@ describe("two windows of Claude Code in one folder", () => {
   }, 60_000);
 
   it("the second window closes: nobody reaches it, the contact is told; a new second window is private", async () => {
-    await cmd(two, "share with sara");
+    await cmd(two, "share with sara always allow");
     await until(() => statusOf(sara), (s) => s.includes("lotfy/shop-2"));
     const id = (await mine()).find((e) => e.window)!.id;
     await two.signal({ event: "SessionEnd", reason: "prompt_input_exit" });
@@ -166,7 +166,7 @@ describe("two windows of Claude Code in one folder", () => {
     const now = (await mine()).find((e) => e.window)!;
     expect([now.name, now.shares, now.id === id]).toEqual(["shop-2", [], false]);
     // Closed hard (no SessionEnd): the next start of any window cleans up and tells the contact.
-    await cmd(two, "share with sara");
+    await cmd(two, "share with sara always allow");
     await until(() => statusOf(sara), (s) => s.includes("lotfy/shop-2"));
     await two.close();
     await closeWindow(w2);

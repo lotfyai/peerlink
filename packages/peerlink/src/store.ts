@@ -102,6 +102,8 @@ export interface PickList {
   at: number;
   /** The command of each row ("message sara/payments:"). */
   then: string[];
+  /** The agent's own command made the list (not a line of the person). */
+  agent?: true;
 }
 
 /** A file someone sent to one of this person's sessions. */
@@ -166,12 +168,19 @@ export interface StateFile {
    * session may close first), "tool" until the turn that read it ends (Esc can stop the answer).
    */
   shown?: Array<NonNullable<StateFile["held"]>[number] & { via: "line" | "tool"; shown_at: number }>;
+  /** Prompts (SHA-256 of their text) that an agent scheduled for later: such a prompt is never the person's typed line. */
+  scheduled?: Array<{ h: string; at: number }>;
   /** Steps at the server that wait for a connection. */
   server_todo?: Array<{ code: string; op: "block" | "allow" | "forget" }>;
   /** "My keys changed" notices (made with the old keys) that did not go out yet. */
   key_notices?: Array<{ code: string; env: Envelope; at: number }>;
   /** Messages that were typed while there was no connection: sealed already, they go out at the next connection (session-app.ts). */
   waiting_out?: Array<{ env: Envelope; code: string; from: string; at: number }>;
+  /**
+   * Contact requests: the newest message of each person who is no contact yet, as it came (sealed). The server keeps none:
+   * a request reaches a helper that is open, and waits here for the person's answer, at most 7 days.
+   */
+  contact_requests?: Array<{ env: Envelope; from: string; at: number }>;
   /** Messages this identity sent (newest last; see updateState for how many), each with its timeline, for message_status. */
   outgoing?: OutgoingRecord[];
   /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */
@@ -203,7 +212,7 @@ export interface StateFile {
   /** The verified email (email.ts), in its masked form only ("s···@gmail.com"). `open`: the one that waits for its code. */
   email?: { hint?: string; open?: string };
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
-  reachable?: Array<{ code: string; endpoint: string; name: string; at: number; since?: number }>;
+  reachable?: Array<{ code: string; endpoint: string; name: string; at: number; since?: number; /** The row that its owner chose for me there; none: the owner is asked first. */ access?: "always" | "me" }>;
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */
   requests_in?: Array<{ id: string; from: string; name: string; at: number; state: "pending" | "allowed" | "denied"; session_name?: string; /** Asked again within a day after a deny: only status and "requests" list it. */ quiet?: boolean }>;
   /** Access requests this identity sent, and the answer. */
@@ -257,8 +266,10 @@ export interface OutgoingRecord {
   sent_at: number;
   /** Several recipients from one send share this id; each has its own record and timeline. */
   group?: string;
-  /** How many answers to this message came into a session that is not shared with that person. */
+  /** How many answers to this message came into a session that is not shared with that person, or as data (access.ts). */
   answers?: number;
+  /** The owner started this message in their own turn (it is no reply): a reply to it is what they asked for. */
+  own?: true;
   timeline?: TimelineEntry[];
   /** Files sent with this message, each with its own state. */
   files?: Array<{ id: string; name: string; size: number; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string }>;
@@ -336,6 +347,7 @@ export async function updateState(fn: (s: StateFile) => void): Promise<StateFile
     for (const [h, inv] of Object.entries(s.invites)) if (inv.expires < now - WEEK) delete s.invites[h];
     // Nobody answered in 7 days: an access request ends on both sides, and the server deleted a contact request.
     if (s.requests_in) s.requests_in = s.requests_in.filter((r) => r.state !== "pending" || now - r.at < WEEK);
+    if (s.contact_requests) s.contact_requests = s.contact_requests.filter((r) => now - r.at < WEEK);
     for (const r of s.requests_out ?? []) if (r.state === "sent" && now - r.at > WEEK) r.state = "expired";
     for (const o of s.outgoing ?? []) if (o.timeline?.length === 1 && o.timeline[0]!.note === REQUEST_NOTE && now - o.sent_at > WEEK) addToTimeline(o, "expired", now, "they did not accept your contact request in 7 days");
     if (s.outgoing) {

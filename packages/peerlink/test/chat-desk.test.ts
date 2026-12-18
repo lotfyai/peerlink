@@ -328,7 +328,7 @@ describe("pure parts", () => {
 
   it("a row is for one key", async () => {
     const a = (await chatApps()).find((x) => x.id === APP)!;
-    const grant = { row: "me", since: 1000, key: chatKeyMark(a), by: 42 };
+    const grant = { row: "me" as const, since: 1000, key: chatKeyMark(a), by: 42 };
     const e = ep(SHOP, "shop", { chats: [APP], rows: { [`mcp:${APP}`]: grant } });
     expect(chatGrantOf(e, a)).toEqual(grant);
     expect(chatGrantOf(e, a, 42)).toEqual(grant);
@@ -340,7 +340,7 @@ describe("pure parts", () => {
     // Not shared any more, a parked conversation, a value that this version does not know: asked first.
     expect(chatGrantOf({ ...e, chats: [] }, a)).toBeNull();
     expect(chatGrantOf({ ...e, parked: 1 }, a)).toBeNull();
-    for (const bad of [{ ...grant, row: "admin" }, { ...grant, since: "now" }, null, "me", { row: "me" }]) expect(chatGrantOf({ ...e, rows: { [`mcp:${APP}`]: bad } }, a)).toBeNull();
+    for (const bad of [{ ...grant, row: "admin" }, { ...grant, since: "now" }, null, "me", { row: "me" }]) expect(chatGrantOf({ ...e, rows: { [`mcp:${APP}`]: bad } as never }, a)).toBeNull();
     // The form that the code of the three rows reads (access.ts keyMark): a hash of the app's key.
     expect(chatKeys(a)).toEqual({ code: `mcp:${APP}`, sign_pk: chatKeyHash(key), box_pk: "chat" });
     expect(chatKeyMark(a)).toBe(createHash("sha256").update(`${chatKeyHash(key)}|chat`).digest("hex").slice(0, 16));
@@ -374,7 +374,8 @@ describe("pure parts", () => {
     });
     expect(names.chats).toEqual([{ name: "claude chat", shared: true }, { name: "chatgpt chat", shared: false }]);
     const rows = (line: string) => complete(line, names)?.rows.map((r) => [r.text, r.about]);
-    expect(rows("peerlink share with ")).toEqual([["sara", "contact"], ["chatgpt chat", "chat app"]]);
+    // (One list for everybody who can get a session: the contacts, the connected chat apps, then the row that connects a new chat app and the one for a service.)
+    expect(rows("peerlink share with ")).toEqual([["sara", "contact"], ["chatgpt chat", "chat app"], ["mcp", "a chat app: Claude, ChatGPT"], ["webhook", "a service: GitHub, Stripe, a script"]]);
     expect(rows("peerlink share with c")).toEqual([["chatgpt chat", "chat app"]]);
     expect(rows("peerlink unshare ")).toEqual([["claude chat", "chat app"]]);
     expect(rows("peerlink mcp stop ")).toEqual([["claude chat", "chat app"], ["chatgpt chat", "chat app"]]);

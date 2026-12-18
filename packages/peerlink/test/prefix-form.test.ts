@@ -67,7 +67,7 @@ describe("the peerlink form in a session where peerlink is on", () => {
     expect(await say("peerlink webhook list")).toContain("You have no webhooks");
     expect(await say("peerlink requests")).not.toBeNull();
     expect(await say("peerlink whoami")).toContain("works only in a terminal");
-    expect(await say("peerlink reply: yes, all green")).toContain("no message to answer");
+    expect(await say("peerlink reply: yes, all green")).toContain("no message that waits for an answer");
     expect(await say("peerlink remove the plugin from this project")).toBeNull();
     expect(await say("peerlink share is broken, please find out why it does not work")).toBeNull();
   });

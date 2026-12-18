@@ -18,6 +18,9 @@ export default defineConfig({
   // Native and optional: loaded at run time when present. ws works without its two native helpers.
   // @opentui/solid and solid-js: OpenCode's TUI maps these bare imports to its own copies (opencode-tui).
   external: ["@napi-rs/keyring", "bufferutil", "utf-8-validate", /^@opentui\//, /^solid-js(\/|$)/],
+  // The tests build with PEERLINK_TEST_BUILD=1 (test/fixtures/global-setup.ts). Every other build, so every published
+  // one, has "false" here: then no environment variable can give a strong row to a contact (app.ts openRow).
+  define: { __PEERLINK_TEST_BUILD__: process.env.PEERLINK_TEST_BUILD === "1" ? "true" : "false" },
   clean: true,
   // The keeper as a shell script (src/keeper-sh.ts has its text): setup and the agents start this file.
   onSuccess: async () => writeFileSync("dist/keeper.sh", KEEPER_SH, { mode: 0o755 }),

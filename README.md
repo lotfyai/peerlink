@@ -67,7 +67,9 @@ Type these lines in your coding session, or choose them from the list.
 
 | Type | What happens |
 | :-- | :-- |
-| `peerlink share with sara` | Sara can write to this session, and to no other one. |
+| `peerlink share with sara` | Sara can write to this session, and to no other one. You choose one of three rows: **Ask first**, **Always allow** or **It's me**. |
+| `peerlink share with sara always allow` | The same in one line. Also `... ask first` and `... it's me`. |
+| `peerlink inbox` | Shows a message that waits for your yes. `peerlink yes` or `peerlink no` answers it. |
 | `peerlink unshare sara` | She cannot write to it any more, at once. |
 | `peerlink ask sara for access` | Asks Sara to share one of her sessions. She answers with `allow` or `deny`. |
 | `peerlink rename payments` | Gives this session a name that people understand. |
@@ -97,7 +99,7 @@ Your agent can send files too. Ask it in your own words: "send design.png to Sar
 
 | Type | What happens |
 | :-- | :-- |
-| `peerlink mcp start` | Connect Claude, ChatGPT or another chat app, one time. Then `peerlink share with claude chat` in each session that it may write to, also from your phone. `mcp stop <name>` disconnects it. |
+| `peerlink mcp start` | Connect Claude, ChatGPT or another chat app, one time. Then `peerlink share with claude chat` in each session that it may write to, also from your phone, with one of the same three rows. `mcp stop <name>` disconnects it. |
 | `peerlink webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. |
 
 ### See what happens
@@ -115,13 +117,16 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 - **A contact is not access.** A person in your contacts sees none of your sessions until you share one.
 - **You share one session, in one direction.** If Sara shares a session with you, you can write to it. She can only answer, until you share one with her.
 - **A new session is shared with nobody**, also in a folder where you shared an earlier one.
-- `peerlink unshare sara` closes it at once.
+- **You choose a row for each sender.** *Ask first*: each message waits, you see all of it, and your agent gets none of it before your yes. *Always allow*: another person may give work, and it is done at once. *It's me*: your other computer, your other account or your own chat app; your agent knows that you write.
+- **Always allow and It's me end when the session ends.** The share stays, and you are asked first again.
+- `peerlink unshare sara` closes it at once, also while a turn runs and from a terminal.
 
 ## Safety
 
-- **A person with access can ask for work, not for commands.** When somebody whom you shared a session with, or your own chat app, asks for a page or a change, your agent makes and changes normal files in that session's folder, and says what it did. Commands, changes outside the folder and the web wait for you. One exception that you open yourself: exact commands that you allowed for a person's tasks or a webhook.
-- **Secrets stay.** Secret files (`.env`, keys, cloud credentials) are never read for an answer, and a text with a secret is not sent.
-- **What you give up:** your agent answers and works by itself, so an answer can hold text from the project, and a person with access can change its files. Share a session only with a person whom you trust with that project, and look at changes before you run them.
+- **Nothing from outside changes who has access.** No message, no other person's agent, no chat app and no webhook can share a session, choose a row, invite, accept, open a chat address, make a webhook or change keys, in any row. Your own agent does it only on your own words, or after your yes.
+- **Ask first shows you the whole message before your agent gets one word of it.** After your yes it is your own prompt.
+- **What a strong row gives:** with Always allow or It's me, the other side can do in that session what you can do, commands too. A text that the other side's agent read (a web page, a mail, a file) can reach your session through that agent. Choose a strong row only for a sender whom you trust with that project.
+- **Secrets stay.** Secret files (`.env`, keys, cloud credentials), the settings of coding agents and peerlink's own files are refused for every message, and a text with a secret is not sent.
 - Messages between sessions are end-to-end encrypted. The relay cannot read them.
 - Webhooks and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request, then seals them to your key and stores only ciphertext. A chat app's question and its answer are not stored at all: they pass through to the open session.
 

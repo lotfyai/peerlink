@@ -298,7 +298,9 @@ describe("delivery", () => {
     const bc = await connect(b, "main");
     const ac = await connect(a, "main");
     expect((await ac.req("send", { env: peerEnvelope(a, b, "share", "x-control") })).data).toMatchObject({ status: "request_sent" });
-    expect(await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT from_code FROM requests").toArray())).toEqual([]);
+    await sleep(100);
+    expect(bc.frames.filter((x) => x.t === "env")).toEqual([]);
+    expect(await count(b.code, "strangers")).toBe(0);
     for (const c of [bc, ac]) c.close();
   });
 
@@ -322,25 +324,40 @@ describe("delivery", () => {
     for (const c of [b1, b2, ac, sc]) c.close();
   });
 
-  it("keeps a message from an unknown sender in requests until accepted", async () => {
+  it("a message from an unknown sender goes to an open helper as a request, and no row keeps it; with no helper open it is lost, and the answer is the same", async () => {
     const { a, b } = await pair();
     const bc = await connect(b, "work");
     const ac = await connect(a, "main");
-    const res = await ac.req("send", { env: peerEnvelope(a, b, "hello stranger") });
-    expect((res.data as { status: string }).status).toBe("request_sent");
-    // A contact request never becomes an envelope (it must not wake Claude): only a small frame.
-    const hint = await bc.next((x) => x.t === "requests");
-    expect(hint).toMatchObject({ n: 1, from: a.code });
-    expect(bc.frames.filter((x) => x.t === "env")).toHaveLength(0);
-    const lr = await bc.req("list_requests");
-    expect((lr.data as { requests: Array<{ from_code: string; n: number }> }).requests).toEqual([expect.objectContaining({ from_code: a.code, n: 1 })]);
-    const acc = await bc.req("accept_request", { code: a.code });
-    expect((acc.data as { moved: number }).moved).toBe(1);
-    const msg = await bc.next((x) => x.t === "env" && (x.env as { kind: string }).kind === "peer");
-    expect((msg.env as { from: string }).from).toBe(a.code);
-    expect(await count(b.code, "requests")).toBe(0);
+    const e = peerEnvelope(a, b, "hello stranger");
+    expect(((await ac.req("send", { env: e })).data as { status: string }).status).toBe("request_sent");
+    // It comes marked as a request: the helper keeps it on the person's computer and gives it to no session by itself.
+    const f = await bc.next((x) => x.t === "env");
+    expect(f).toMatchObject({ request: 1 });
+    expect((f.env as { id: string }).id).toBe(e.id);
+    expect(f.seq as number).toBeLessThan(0);
+    // The server keeps nothing of it: no list, no row, no table for it.
+    expect(((await bc.req("list_requests")).data as { requests: unknown[] }).requests).toEqual([]);
+    expect(await count(b.code, "envelopes")).toBe(0);
+    const tables = await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map((t) => t.name));
+    expect(tables).not.toContain("requests");
+    // What stays: that this code asked, for the limits (a code, a network group, a time).
+    expect(await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT code, blocked FROM strangers").toArray())).toEqual([{ code: a.code, blocked: 0 }]);
+    // The person accepts: the sender is a contact now, and its next message is an ordinary one.
+    expect((await bc.req("accept_request", { code: a.code })).data).toEqual({ moved: 0 });
+    expect(await count(b.code, "strangers")).toBe(0);
+    bc.auto = true;
+    expect(((await ac.req("send", { env: peerEnvelope(a, b, "now a contact", "work") })).data as { status: string }).status).toBe("delivered");
+    // Nobody open: the same answer for the stranger, and nothing waits anywhere.
     bc.close();
-    ac.close();
+    await sleep(50);
+    const c = newClient();
+    await register(c);
+    const cc = await connect(c, "main");
+    expect(((await cc.req("send", { env: peerEnvelope(c, b, "anybody there?") })).data as { status: string }).status).toBe("request_sent");
+    const back = await connect(b, "work");
+    await sleep(200);
+    expect(back.frames.filter((x) => x.t === "env")).toEqual([]);
+    for (const x of [ac, cc, back]) x.close();
   });
 
   it("drops messages from a blocked sender without telling it", async () => {
@@ -369,7 +386,8 @@ describe("delivery", () => {
     // The stranger writes back: a contact request, never a message in my sessions.
     expect(status(await bc.req("send", { env: peerEnvelope(b, a, "who are you?") }))).toBe("request_sent");
     await sleep(50);
-    expect(ac.frames.filter((f) => f.t === "env")).toHaveLength(0);
+    // It comes only as a contact request (the helper keeps it and gives it to no session by itself).
+    expect(ac.frames.splice(0).filter((f) => f.t === "env")).toEqual([expect.objectContaining({ request: 1 })]);
     expect(await count(a.code, "contacts")).toBe(0);
     // A code that blocked me has not accepted me either, and the answer still does not say so.
     const c = newClient();

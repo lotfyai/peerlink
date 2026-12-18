@@ -48,6 +48,7 @@ export const SLASH = {
   unshare: "Stop that",
   ask: "Ask a contact for access to a session",
   requests: "Who asks for access",
+  inbox: "A message that waits for your yes or no",
   reply: "Answer the last message",
   task: "Give a contact's agent a task",
   send: "Send a file",
@@ -58,6 +59,12 @@ export const SLASH = {
   webhook: "Let a service wake this session (GitHub, Stripe, a script)",
   help: "All commands",
 };
+
+/** Who else a session can open to, in the list of "share with": the row writes the line that does it. */
+const OTHERS = [
+  { text: "mcp", line: "mcp start", about: "a chat app: Claude, ChatGPT" },
+  { text: "webhook", line: "webhook start", about: "a service: GitHub, Stripe, a script" },
+];
 
 /** What "webhook start" can make (SERVICES in webhook-command.ts). */
 const SERVICES = [["github", "events of a repository"], ["github-actions", "a step in a workflow, no secret"], ["stripe", "payments"], ["gitlab", "pipelines, pushes"], ["slack", "events of your Slack app"], ["linear", "issues"], ["other", "any script that signs with curl"]];
@@ -199,7 +206,11 @@ export function complete(before, names, { terminal = false } = {}) {
     case "send":
       return /\sthe\s+files?\s/i.test(rest) ? null : rows(rest, plain(people, " the file "));
     case "share":
-      return /^with +/i.test(rest) ? rows(rest.replace(/^with +/i, ""), [...plain(people.filter((c) => !c.shared)), ...chats(false)]) : rows(rest, [{ text: "with ", about: "a contact or a chat app" }]);
+      // A session opens to a contact, to a chat app or to a service: all three are in this one list. (A connected chat
+      // app stands with its name; the row "mcp" connects a new one.)
+      return /^with +/i.test(rest)
+        ? rows(rest.replace(/^with +/i, ""), [...plain(people.filter((c) => !c.shared)), ...chats(false), ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.text))])
+        : rows(rest, [{ text: "with ", about: "a contact, a chat app or a service" }]);
     case "unshare":
       return rows(rest, [...plain(people.filter((c) => c.shared)), ...chats(true)]);
     case "ask":
@@ -245,8 +256,10 @@ export function answers(words) {
   if (!w) return true;
   // ("2: hello": a row of the list that peerlink showed.)
   if (/^(?:(?:message|reply|tell)\b[^:\n]*|\d{1,2}\s*):\s*\S/i.test(w) || /^\d{1,2}$/.test(w)) return true;
+  // ("message <text>" with no name goes to the one this conversation wrote to last; "reply <text>" answers the newest message.)
+  if (/^(?:message|tell|reply)\s+\S/i.test(w)) return true;
   if (w.includes("\n") || w.split(/\s+/).length > 8 || /^remove\s+(?:the|this|it|from)\b/i.test(w)) return false;
-  return /^(?:message|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|send|get|save|files|tasks|rename|username|email|webhooks?|mcp|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
+  return /^(?:message|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|inbox|send|get|save|files|tasks|rename|username|email|webhooks?|mcp|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
 }
 
 /** The longest text that all rows start with (what Tab can write when several rows fit). */

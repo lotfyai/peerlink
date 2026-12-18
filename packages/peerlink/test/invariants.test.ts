@@ -100,7 +100,7 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
     // The yes for the share is typed in an earlier window of this project: the tested one has no prompt yet.
     const earlier = await session(sara, "codex-proj", env);
     await earlier.signal({ event: "SessionStart", source: "startup", session_id: "thread-123" });
-    await yes(earlier, "share with ali");
+    await yes(earlier, "share with ali always allow");
     await earlier.close();
     // The message comes while Codex is closed: it is not sent, and nothing waits anywhere.
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/codex-proj-codex"));
@@ -114,9 +114,13 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
     expect(await fs.readFile(fakeCodexLog, "utf8").catch(() => "")).toBe("");
     // The user's first prompt in that Codex session: its hooks name the thread. Now the session is open, and a message is queued there.
     await codexSession.signal({ event: "UserPromptSubmit", session_id: "thread-123", user_typed: true, msg_ids: [] });
-    await until(() => yes(aliApp, "message sara/codex-proj-codex: hello codex"), (x) => x.data.status === "delivered", 15_000);
+    await until(() => yes(aliApp, "message sara/codex-proj-codex: hello codex"), (x) => x.data.status !== "closed" && x.data.status !== "not_reachable", 15_000);
+    // (The strong row ended with the earlier window, so the message asks the person first: its line has no text, and it
+    // comes when the turn of that first prompt ends.)
+    await codexSession.signal({ event: "Stop", session_id: "thread-123" });
     const log = await until(() => fs.readFile(fakeCodexLog, "utf8").catch(() => ""), (s) => s.includes("queue"));
-    expect(log.trim()).toMatch(/^queue --thread thread-123 --message peerlink: new message from Ali · ali-app \(#[0-9A-Z]{8}\): "hello codex"$/);
+    expect(log.trim()).toMatch(/^queue --thread thread-123 --message peerlink: a message from Ali waits for the user's yes \(#[0-9A-Z]{8}\)$/);
+    expect(log).not.toContain("hello codex");
     expect(log).not.toContain("--resume");
   }, 60_000);
 });
@@ -422,7 +426,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     // Exact: runs at once and returns peerlink's own text.
     const st = await run("peerlink status");
     expect(st.handled).toBe(true);
-    expect(st.say).toContain("shared with");
+    expect(st.say).toMatch(/shared with|always allowed/);
     const sent = await run("message sara/payments: fast path hello");
     expect(sent.handled, JSON.stringify(sent)).toBe(true);
     expect(sent.say).toMatch(/Sent|Send it\?/);

@@ -147,7 +147,7 @@ describe("the agent opens nothing by itself", () => {
     await tool(sara, "unshare ali");
     expect(await shares()).toEqual([]);
     const asks: Array<[string, RegExp]> = [
-      ["share with ali", /^Share this session \("payments"\) with Ali\?\n\n {2}They can then write to it\.\n {2}Type yes or no$/],
+      ["share with ali ask first", /^Share this session \("payments"\) with Ali\?\n\n {2}Each message waits for your yes\.\n {2}Type yes or no$/],
       ["tasks on ali", /^Let Ali send tasks to the sessions that you share with Ali\?/],
       ["allow ali to run: npm test", /^Let tasks from Ali run this exact command with no question\?\n\n {2}npm test\n/],
       ["files on ali", /^Take files from Ali again\?/],
@@ -177,19 +177,19 @@ describe("the agent opens nothing by itself", () => {
 
   it("with the person's yes it happens; what the person typed exactly needs no second question", async () => {
     await types(sara, "ali needs the payments session");
-    const q = await tool(sara, "share with ali");
+    const q = await tool(sara, "share with ali ask first");
     await agentSays(sara, String(q.data.say));
     await types(sara, "نعم");
     expect((await confirm(sara, q.data.confirm_id)).data.say).toContain("✓ Ali can write to this session");
     expect(await shares()).toEqual([aliCode]);
     await tool(sara, "unshare ali");
     // OpenCode has no fast path: the agent passes the typed command on.
-    await types(sara, "peerlink share with ali");
-    expect((await tool(sara, "share ali")).data.say).toContain("✓ Ali can write to this session");
+    await types(sara, "peerlink share ali ask first");
+    expect((await tool(sara, "share ali ask first")).data.say).toContain("✓ Ali can write to this session");
     // The fast path: one step.
     await tool(sara, "unshare ali");
     await agentSays(sara, "Done.");
-    const fast = await sara.signal({ event: "RunCommand", args: "share with ali", prefixed: true });
+    const fast = await sara.signal({ event: "RunCommand", args: "share with ali ask first", prefixed: true });
     expect(String(fast!.say)).toContain("✓ Ali can write to this session");
     expect(saraCode).toMatch(/^pl-/);
   }, 60_000);
@@ -199,7 +199,7 @@ describe("the agent opens nothing by itself", () => {
     oc.userTurns = false;
     const prompt = (said: string) => oc.signal({ event: "UserPromptSubmit", user_typed: true, said, exact: true, msg_ids: [] });
     await prompt("open this for ali");
-    const a = await tool(oc, "share with ali");
+    const a = await tool(oc, "share with ali ask first");
     expect(a.data.status).toBe("needs_confirmation");
     await prompt("what time is it?");
     await prompt("yes");

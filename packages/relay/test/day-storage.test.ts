@@ -218,6 +218,10 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   expect((await op(ali, "username_claim", { name: `ali-${Date.now().toString(36)}` })).status).toBe(200);
   // A message to an open session: Sara's helper confirms it at once.
   sent.open = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-OPEN", "main") })).data as { status: string }).status;
+  // A message from a stranger while Sara is open: her helper gets it as a request (and keeps it on her computer).
+  const oc = await connect(omar, "main", { auto: true });
+  await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
+  expect((await sc.next((f) => f.t === "env" && f.request === 1)).env).toMatchObject({ from: omar.code });
   // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)
   await ok(ac, "create_invite", { payload: toB64(randomBytes(120)), expires_in_hours: 24 });
   // A webhook of Sara.
@@ -229,9 +233,8 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   await new Promise((r) => setTimeout(r, 300));
   // A message to the closed session: Ali hears at once that it is closed.
   sent.closed = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-CLOSED", "main") })).data as { status: string }).status;
-  // A message from a stranger.
-  const oc = await connect(omar, "main", { auto: true });
-  await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
+  // The stranger again, now that nobody is there: lost, with the same answer.
+  expect((await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) })).data).toMatchObject({ status: "request_sent" });
   // A file for the closed session (the helper encrypts it; here its bytes stand for that).
   const data = randomBytes(3000);
   const put = await ac.req("file_put_start", { to: sara.code, to_session: "main", size: data.length });
@@ -283,8 +286,7 @@ async function chatDay(): Promise<void> {
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
-  "mailbox.envelopes": "step 3: a message of a person is not kept any more (see the test below); a webhook event, a chat question and a notice of the server still are",
-  "mailbox.requests": "step 3: a request of a stranger goes only to an open session",
+  "mailbox.envelopes": "a message of a person, a contact request and the notice 'that session closed' are not kept any more. Still kept: a receipt and a hidden notice between two helpers for a person who is closed (step 3b), 'accepted your invite' (step 8), a webhook event (nd-hooks), a chat question (nd-chat)",
   "mailbox.files_out": "step 4: a file goes in pieces through the open connection",
   "mailbox.files_in": "step 4",
   "bucket.object": "step 4: the bucket and its code go away",

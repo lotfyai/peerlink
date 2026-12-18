@@ -11,6 +11,7 @@ import { promises as fs, statSync } from "node:fs";
 import path from "node:path";
 import { sessionNameFromFolder } from "@peerlink/protocol";
 import { homeFile, peerlinkHome, readJson, updateJson } from "./fsutil.ts";
+import type { Grant } from "./access.ts";
 import { normalizeName } from "./names.ts";
 import { loadState, updateState } from "./store.ts";
 import { sameWindow, windowOpen, type AgentWindow, type Holder } from "./window.ts";
@@ -28,8 +29,12 @@ export interface Endpoint {
    * each is in `rows`, under the code that a chat app has as a sender ("mcp:<app id>").
    */
   chats?: string[];
-  /** The strong rows that the owner gave in this session, by the sender's code. No entry: asked first. (The form of a grant: chat-share.ts.) */
-  rows?: Record<string, unknown>;
+  /**
+   * The strong row of a code in `shares`, or of a chat app in `chats` (access.ts). No entry, or a value that this version
+   * does not know: "Ask first". So an older file, a lost field and every share from before ask first. A strong row ends
+   * when the session ends.
+   */
+  rows?: Record<string, Grant>;
   created_at: number;
   /** Named by the person from the terminal (`peerlink invite my-codex`, accepted here): their terminal and
    * their other sessions can send it messages by that name. */
@@ -72,6 +77,8 @@ export interface StartNews {
   was?: string;
   /** Shared in the moment before the start (see Endpoint.carry). */
   carried?: true;
+  /** A strong row ended with the last end of this session: these people are asked-first senders again (their codes). */
+  ended?: string[];
 }
 
 interface EndpointsFile {
@@ -337,7 +344,10 @@ export async function openConversation(dir: string, agent: string | null, win: A
       delete base.carry;
       for (const code of base.shares.filter((c) => !carry.codes.includes(c))) dropped.push({ id: base.id, code });
       base.shares = base.shares.filter((c) => carry.codes.includes(c));
-      if (base.shares.length) base.news = { carried: true };
+      // A strong row is never carried to another start: the person chooses it again there.
+      const ended = Object.keys(base.rows ?? {}).filter((c) => base.shares.includes(c));
+      delete base.rows;
+      if (base.shares.length) base.news = { carried: true, ...(ended.length ? { ended } : {}) };
       return take(base);
     }
     // claude -p: a session for this one run. A conversation that a person has in this folder keeps its place.
@@ -389,6 +399,22 @@ export async function openConversation(dir: string, agent: string | null, win: A
 export async function sameConversation(id: string, conv: string): Promise<void> {
   if ((await endpointById(id))?.convs?.[0] === conv) return;
   await updateEndpoint(id, (e) => void (e.convs = [conv, ...(e.convs ?? []).filter((x) => x !== conv)].slice(0, 20)));
+}
+
+/**
+ * This session ends, or a helper starts for it again: its strong rows end (access.ts). Its senders stay, and are asked
+ * first. Returns their codes; the next start says it once.
+ */
+export async function endRows(id: string): Promise<string[]> {
+  let ended: string[] = [];
+  if (!Object.keys((await endpointById(id))?.rows ?? {}).length) return ended;
+  await updateEndpoint(id, (e) => {
+    // (A chat app of this session is a sender too: its code is "mcp:<app id>".)
+    ended = Object.keys(e.rows ?? {}).filter((c) => e.shares.includes(c) || (c.startsWith("mcp:") && (e.chats ?? []).includes(c.slice(4))));
+    delete e.rows;
+    if (ended.length) e.news = { ...e.news, ended: [...new Set([...(e.news?.ended ?? []), ...ended])] };
+  });
+  return ended;
 }
 
 /** What the person must hear once at the start of this session, or null. */
@@ -535,6 +561,7 @@ export async function unshareEverywhere(code: string): Promise<Endpoint[]> {
     for (const e of Object.values(f.byDir)) {
       if (e.shares.includes(code)) had.push(e);
       e.shares = e.shares.filter((x) => x !== code);
+      if (e.rows) delete e.rows[code];
       e.unshared = { ...e.unshared, [code]: Date.now() };
     }
   });

@@ -46,13 +46,14 @@ const curl = (to: string, body: Uint8Array | string) => fetch(to, { method: "PUT
 const savedIn = (content: string): string => /runs: (.+)$/m.exec(content)![1]!;
 
 const chatFile = async (): Promise<{ apps: Record<string, { key: string; name: string }> }> => JSON.parse(await fs.readFile(path.join(home, "chat.json"), "utf8").catch(() => '{"apps":{}}'));
-/** "peerlink mcp start" in the session, then Connect on the page, then the session is shared with the chat app. */
+/** "peerlink mcp start" in the session, then Connect on the page, then the session is shared with the chat app, as "It's me". */
 async function connect(): Promise<void> {
   const before = Object.values((await chatFile()).apps).filter((a) => a.key).length;
   claude = new ChatApp(/https?:\/\/\S+\/m\/[A-Za-z0-9_-]{22}/.exec(await typed("mcp start"))![0]);
   expect(await claude.connect()).toBe(true);
   const name = await until(async () => Object.values((await chatFile()).apps).filter((a) => a.key).at(before)?.name);
-  expect(await typed(`share with ${name} ask first`)).toContain(`${name} can write to this session`);
+  // (It's me: a message enters the session at once. A message that asks first is in the test of one conversation below.)
+  expect(await typed(`share with ${name} it's me`)).toContain(`${name} is you in this session`);
 }
 
 beforeAll(async () => {
@@ -245,6 +246,27 @@ describe("a file for the chat", () => {
     // The link of before stays dead: the helper that had its message is gone.
     expect((await curl(`${open.link}/later.txt`, "2")).status).toBe(410);
     expect(shop.events.filter((e) => e.meta.chat_app === "true")).toEqual([]);
+    // The strong row ended with the session: a message with a file asks the person first. The file waits in the memory of
+    // the session's helper: nothing of it is on this computer's disk before the yes, and no list names it.
+    const asks = await link("sent after the restart");
+    expect((await curl(`${asks.link}/asked.txt`, "3")).status).toBe(200);
+    const waited = await shop.waitEvent((x) => x.meta.chat_app === "true");
+    expect(waited.meta.access).toBe("wait");
+    expect(JSON.stringify(waited)).not.toMatch(/asked\.txt|sent after the restart/);
+    expect(await typed("inbox")).toContain("  │ With one file. It is fetched after your yes.");
+    expect(await typed("files")).not.toContain("asked.txt");
+    // (Everything under peerlink's folder and the project: the file's name is nowhere.)
+    const onDisk = async (): Promise<string> => JSON.stringify([...(await fs.readdir(home, { recursive: true })), ...(await fs.readdir(dir, { recursive: true }))]);
+    expect(await onDisk()).not.toContain("asked.txt");
+    // After the yes it is saved where nothing opens or runs, and the agent gets the message with the file's line.
+    shop.events.length = 0;
+    expect(await typed("yes")).toMatch(/^✓ You said yes to claude chat/);
+    const afterYes = await shop.waitEvent((e) => e.meta.access === "yes", 20_000);
+    expect(afterYes.content).toMatch(/^sent after the restart\n\nFile: asked\.txt \(/);
+    expect(await typed("files")).toContain("asked.txt");
+    expect(await onDisk()).toContain("asked.txt");
+    await shop.signal({ event: "Stop", last: "ok" });
+    await typed("share with claude chat it's me");
   }, 60_000);
 
   it("the limit of one day for one app, and after 'mcp stop' no link works", async () => {

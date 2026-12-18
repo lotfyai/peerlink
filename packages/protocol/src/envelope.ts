@@ -188,8 +188,11 @@ export interface KeyChangePlain extends BoundFields {
 export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waiting_approval" | "not_shared" | "waiting_open" | "dropped";
 export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared", "waiting_open", "dropped"];
 
-/** Why a message was dropped: it could not be opened or checked there, too many unread ones waited, or a task ran too long. */
-export type DropReason = "unreadable" | "full" | "time_limit";
+/**
+ * Why a message was dropped: it could not be opened or checked there, too many unread ones waited, a task ran too long, or
+ * the window of that session closed before its agent read it ("closed": nothing of it is kept on that computer).
+ */
+export type DropReason = "unreadable" | "full" | "time_limit" | "closed";
 
 export interface ReceiptPlain extends BoundFields {
   t: "receipt";
@@ -204,6 +207,11 @@ export interface ReceiptPlain extends BoundFields {
   eta_s?: number;
   /** Only with state "dropped". */
   why?: DropReason;
+  /**
+   * The message asks the owner first: "waits" for their yes (with state "queued"), they said "yes" (with "started") or
+   * "no" (with "dropped"), or the session "ended" before they answered (with "dropped"). Older helpers ignore it.
+   */
+  ask?: "waits" | "yes" | "no" | "ended";
 }
 
 /**
@@ -220,6 +228,8 @@ export interface ControlPlain extends BoundFields {
   name?: string;
   /** access_answer: allowed or denied. */
   allowed?: boolean;
+  /** share: the row that the owner chose for me there ("always": always allow, "me": it is the owner themselves). None: the owner is asked first. */
+  access?: "always" | "me";
 }
 
 export type PeerPlain = PeerMsgPlain | KeyChangePlain | ControlPlain;

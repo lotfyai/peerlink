@@ -6,13 +6,14 @@
 //   It's me        the person's own chat app: as "Always allow", and the agent knows that its user writes
 //
 // In endpoints.json a session's chat apps stand beside its people (`chats`: app ids), and the row of each is in the same
-// `rows` map as for a person, under the code that a chat app has as a sender ("mcp:<app id>"). The grant has the form of
-// access.ts (branch access-rows): { row, since, key, by }. `key` is a mark of the app's key, so a new connection (a new
-// key) gets no row; `by` is the helper that the person gave it in, so a strong row ends with the session.
+// `rows` map as for a person, under the code that a chat app has as a sender ("mcp:<app id>"). A chat app is a sender of
+// the code of the three rows (access.ts): its grant is made and read by the same functions as a person's (grantOf,
+// accessOfMessage), with the hash of the app's key in the place of a person's keys. So a new connection (a new key) gets
+// no row, and a strong row ends with the helper that the person gave it in.
 //
 // One hard rule: nothing from a chat app changes who has access. Only the person does, by a line that they type.
-import { createHash } from "node:crypto";
 import { chatKeyHash, chatNameTag, fromB64, lockChatName, type ChatRow } from "@peerlink/protocol";
+import { accessOfMessage, grantOf, keyMark, rowLabel, rowWords, type Grant, type StrongRow } from "./access.ts";
 import { UserError, nameMatches } from "./app.ts";
 import { chatApps, chatCode, usedChat, type Connected } from "./chat-store.ts";
 import { allEndpoints, endpointById, folderGone, isEndpointId, updateEndpoint, type Endpoint } from "./endpoints.ts";
@@ -24,70 +25,42 @@ import { isPerson, loadContacts, updateState } from "./store.ts";
 /** A line that the person types. (One place for its form: the command names change.) */
 export const cmd = (words: string): string => `peerlink ${words}`;
 
-/** A grant of a strong row, in the form of access.ts. */
-export interface ChatGrant {
-  row: "always" | "me";
-  /** When it was given: a message from before it asks first. */
-  since: number;
-  /** A mark of the app's key then: another key ends the grant. */
-  key: string;
-  /** The helper process that the person gave it in: a helper that starts later for the session does not have it. */
-  by?: number;
-}
+export { rowLabel, rowWords };
+/** A grant of a strong row (access.ts). */
+export type ChatGrant = Grant;
 
-/**
- * A chat app in the form of a sender with keys, for the code of the three rows: `grantOf(endpoint, chatKeys(app))` of
- * access.ts gives the same answer as chatGrantOf() here, when the endpoint's `shares` hold the codes of its `chats`.
- */
+/** A chat app in the form of a sender with keys, for access.ts: its code, and the hash of its key in the place of a person's keys. */
 export const chatKeys = (a: { id: string; key: string }): { code: string; sign_pk: string; box_pk: string } => ({ code: chatCode(a.id), sign_pk: chatKeyHash(fromB64(a.key)), box_pk: "chat" });
-/** (The formula of access.ts keyMark.) */
-export const chatKeyMark = (a: { id: string; key: string }): string => {
-  const k = chatKeys(a);
-  return createHash("sha256").update(`${k.sign_pk}|${k.box_pk}`).digest("hex").slice(0, 16);
-};
+export const chatKeyMark = (a: { id: string; key: string }): string => keyMark(chatKeys(a));
 
 type Shared = Pick<Endpoint, "chats" | "rows" | "parked">;
+/** A session's chat apps as access.ts reads a share list: the codes of the senders. (A parked session is shared with nobody.) */
+const asSenders = (e: Shared): { shares: string[]; rows?: Record<string, unknown> } => ({ shares: e.parked ? [] : (e.chats ?? []).map(chatCode), rows: e.rows });
 
 /**
- * The grant that holds for this chat app in this session now, or null (Ask first). Fail closed: a session that is not
- * shared with it, a value this version does not know, a grant for another key, a grant of another helper.
+ * The grant that holds for this chat app in this session now, or null (Ask first): grantOf of access.ts. Fail closed: a
+ * session that is not shared with it, a value this version does not know, a grant for another key, a grant of another helper.
  */
-export function chatGrantOf(e: Shared | null | undefined, a: Connected, helper?: number): ChatGrant | null {
-  const code = chatCode(a.id);
-  const raw = e?.rows && Object.hasOwn(e.rows, code) ? (e.rows[code] as Partial<ChatGrant> | null) : null;
-  if (!e || e.parked || !raw || typeof raw !== "object" || !e.chats?.includes(a.id)) return null;
-  if ((raw.row !== "always" && raw.row !== "me") || typeof raw.since !== "number" || raw.key !== chatKeyMark(a)) return null;
-  if (helper !== undefined && raw.by !== helper) return null;
-  return { row: raw.row, since: raw.since, key: raw.key, ...(typeof raw.by === "number" ? { by: raw.by } : {}) };
+export function chatGrantOf(e: Shared | null | undefined, a: Connected, helper?: number): Grant | null {
+  return e ? grantOf(asSenders(e), chatKeys(a), helper) : null;
 }
 export const chatRowOf = (e: Shared | null | undefined, a: Connected, helper?: number): ChatRow => chatGrantOf(e, a, helper)?.row ?? "ask";
 
 /**
- * THE JOIN with the code of the three rows: the grant of the sender "mcp:<app>" in this session now, or null (asked
- * first). `helper`: the session's helper that asks (process.pid).
+ * The grant of the sender "mcp:<app>" in this session now, or null (asked first). `helper`: the session's helper that
+ * asks (process.pid).
  */
-export async function chatGrant(session: string, code: string, helper?: number): Promise<ChatGrant | null> {
+export async function chatGrant(session: string, code: string, helper?: number): Promise<Grant | null> {
   const a = (await chatApps()).find((x) => chatCode(x.id) === code);
   return a ? chatGrantOf(await endpointById(session), a, helper) : null;
 }
 
-/** What one message of a chat app may start: "allowed" under a strong row that was chosen before it, else "wait" (access.ts accessOfMessage). */
-export async function chatAccess(session: string, code: string, at: number, helper?: number): Promise<{ access: "wait" | "allowed"; row?: "always" | "me" }> {
-  const g = await chatGrant(session, code, helper);
-  return g && at > g.since ? { access: "allowed", row: g.row } : { access: "wait" };
-}
-
-export const rowLabel = (r: ChatRow): string => (r === "always" ? "Always allow" : r === "me" ? "It's me" : "Ask first");
-
-const ROW_TAIL = /(?:[\s,]+|^)(?:(?:with|as|for|and)\s+)?(ask(?:\s+(?:me\s+)?first)?|always(?:\s+allow(?:ed)?)?|(?:it'?s|it\s+is|that'?s|this\s+is)\s+me)(?:[\s,]+please)?[.!]*$/i;
-
-/** "claude chat it's me", "sara and claude chat always allow": the names, and the row that the last words say (the words of access.ts rowWords). */
-export function rowWords(rest: string): { names: string; row: ChatRow | null } {
-  const m = ROW_TAIL.exec(rest.trim());
-  if (!m) return { names: rest.trim(), row: null };
-  if (/(?:^|\s)(?:not|never|no|without|don'?t|مش|بدون)$/i.test(rest.trim().slice(0, m.index).trim())) return { names: rest.trim(), row: null };
-  const w = m[1]!.toLowerCase();
-  return { names: rest.trim().slice(0, m.index).trim(), row: w.startsWith("ask") ? "ask" : w.startsWith("always") ? "always" : "me" };
+/** What one message of a chat app may start (access.ts accessOfMessage): "allowed" under a strong row that was chosen before it, else "wait". */
+export async function chatAccess(session: string, code: string, at: number, helper?: number): Promise<{ access: "wait" | "allowed"; row?: StrongRow }> {
+  const a = (await chatApps()).find((x) => chatCode(x.id) === code);
+  const e = a ? await endpointById(session) : null;
+  const r = a && e ? accessOfMessage(asSenders(e), chatKeys(a), { created_at: at }, helper) : null;
+  return r?.access === "allowed" && r.row ? { access: "allowed", row: r.row } : { access: "wait" };
 }
 
 // ---------------------------------------------------------------- the name that a chat app has for a session
@@ -176,7 +149,7 @@ export async function shareChat(app: SessionApp, a: Connected, row: ChatRow, ses
     e.chats = [...new Set([...(e.chats ?? []), a.id])];
     const rows = { ...(e.rows ?? {}) };
     if (row === "ask") delete rows[code];
-    else rows[code] = { row, since: Date.now(), key: chatKeyMark(a), by: process.pid } satisfies ChatGrant;
+    else rows[code] = { row, since: Date.now(), key: chatKeyMark(a), by: process.pid };
     if (Object.keys(rows).length) e.rows = rows;
     else delete e.rows;
   });
@@ -246,16 +219,6 @@ export async function dropUnknownChats(): Promise<void> {
       if (x.rows && !Object.keys(x.rows).length) delete x.rows;
     });
   }
-}
-
-/** A helper starts for a session: the strong rows of its chat apps ended with the helper of before. Their senders stay, and are asked first. */
-export async function endChatRows(session: string): Promise<void> {
-  const e = await endpointById(session);
-  if (!e?.rows || !Object.entries(e.rows).some(([k, v]) => k.startsWith("mcp:") && (v as ChatGrant | null)?.by !== process.pid)) return;
-  await updateEndpoint(session, (x) => {
-    for (const [k, v] of Object.entries(x.rows ?? {})) if (k.startsWith("mcp:") && (v as ChatGrant | null)?.by !== process.pid) delete x.rows![k];
-    if (x.rows && !Object.keys(x.rows).length) delete x.rows;
-  });
 }
 
 // ---------------------------------------------------------------- the words
@@ -419,8 +382,13 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
   // share
   const names = n.apps.map((a) => a.name);
   if (!ep) return { rest: back, result: { say: `Type this in the session that ${and(names)} must reach.` } };
-  // No row said: the person chooses one of the three. The list changes nothing.
-  if (!said.row) return { rest: back, result: rowChoice(ep.name, names) };
+  // No row said: the person chooses one of the three. The list changes nothing. A list that the agent's call made cannot
+  // give a strong row by its number (pick.ts), unless the person's own prompt asked for this share.
+  if (!said.row) {
+    const r = rowChoice(ep.name, names);
+    if (!typed) await app.listFromAgent(r, !(await app.asked({ act: "open", who: names })));
+    return { rest: back, result: r };
+  }
   const row = said.row;
   const run = async (): Promise<Record<string, unknown>> => {
     const lines: string[] = [];

@@ -118,12 +118,15 @@ export async function main() {
   ep = ofThisWindow(byDir, ep, info.session_id);
   const contacts = readJson(path.join(home(), "contacts.json"))?.contacts ?? [];
   const state = readJson(path.join(home(), "state.json"));
+  // The row of each sender (a strong row is said by its own words; no row: the owner is asked first).
+  const rowOf = (code) => (["always", "me"].includes(ep?.rows?.[code]?.row) ? ep.rows[code].row : null);
+  const open = (ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked);
+  const nameOf = (code) => clean(contacts.find((c) => c.code === code)?.name ?? code);
   // The chat apps that this session is shared with stand beside its people (their names, with no keys, are in state.json).
-  // A strong row is said by its own words; no row: the owner is asked first.
   const chatApps = (Array.isArray(state?.chat_apps) ? state.chat_apps : []).filter((a) => a && typeof a.id === "string" && typeof a.name === "string");
-  const chats = (Array.isArray(ep?.chats) ? ep.chats : []).flatMap((id) => chatApps.filter((a) => a.id === id).map((a) => ({ name: clean(a.name), row: ["always", "me"].includes(ep?.rows?.[`mcp:${id}`]?.row) ? ep.rows[`mcp:${id}`].row : null })));
-  const strong = chats.filter((c) => c.row).map((c) => (c.row === "me" ? `${c.name} is you` : `${c.name} always allowed`));
-  const shared = [...(ep?.shares ?? []).filter((code) => !contacts.find((c) => c.code === code)?.blocked).map((code) => clean(contacts.find((c) => c.code === code)?.name ?? code)), ...chats.filter((c) => !c.row).map((c) => c.name)];
+  const chats = (Array.isArray(ep?.chats) ? ep.chats : []).flatMap((id) => chatApps.filter((a) => a.id === id).map((a) => ({ name: clean(a.name), row: rowOf(`mcp:${id}`) })));
+  const shared = [...open.filter((code) => !rowOf(code)).map(nameOf), ...chats.filter((c) => !c.row).map((c) => c.name)];
+  const strong = [...open.filter(rowOf).map((code) => (rowOf(code) === "me" ? `${nameOf(code)} is you` : `${nameOf(code)} always allowed`)), ...chats.filter((c) => c.row).map((c) => (c.row === "me" ? `${c.name} is you` : `${c.name} always allowed`))];
   // The helper writes run/state-<session>.json (online, working, lost, failed); a helper that is gone: closed.
   let status = null;
   const st = ep?.id ? readJson(path.join(home(), "run", `state-${ep.id}.json`)) : null;

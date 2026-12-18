@@ -12,7 +12,7 @@ import { pidSpace, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS, parentsIn, processesSoon } from "../../../plugin/hooks/windows.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, promises as fs, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, promises as fs, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -32,10 +32,18 @@ export interface HookSignal {
   fresh?: boolean;
   /** RunCommand: the exact words the user typed (the hook fast path). */
   args?: string;
+  /** Scheduled: the prompts (SHA-256) that the agent scheduled for later just now. */
+  hashes?: string[];
+  /** RunCommand, UserPromptSubmit: the whole prompt (SHA-256): a prompt that an agent scheduled is not the person's typed line. */
+  prompt_hash?: string;
   /** RunCommand: the words are in this private file in peerlink's run folder (a big paste); read once, then deleted. */
   args_file?: string;
   /** RunCommand: the user typed "peerlink" before the command (then line breaks in a message are the message's). */
   prefixed?: boolean;
+  /** The helper read the saved marks of scheduled prompts for this signal (session-app.ts onHookSignal). */
+  marks_read?: boolean;
+  /** RunCommand from the person's own terminal (cli.ts): only "inbox", "yes" and "no" for a message that waits. */
+  terminal?: boolean;
   /** TaskTurn / TaskUsed / SubagentStop: the subagent (Claude Code's agent_id and agent_type). */
   agent_id?: string;
   agent_type?: string | null;
@@ -225,9 +233,9 @@ export class HookBridge {
   }
 
   /** Tell the attached plugin (OpenCode) that the helper guarded the current turn (read_held, read <file>). */
-  tellTaint(from: string, hook: string | null): void {
+  tellTaint(from: string, hook: string | null, access: "wait" | "allowed" | "yes" | null = null): void {
     const c = this.attached;
-    if (c && !c.destroyed) c.write(`${JSON.stringify({ type: "taint", from, hook })}\n`);
+    if (c && !c.destroyed) c.write(`${JSON.stringify({ type: "taint", from, hook, ...(access ? { access } : {}) })}\n`);
   }
 
   /** Give one event to the attached plugin. Not attached, or no answer in 5 s: ok=false. */
@@ -380,6 +388,8 @@ export class HookBridge {
       last_push_from: null,
     };
     this.file = path.join(runDir(), `h-${windowPid()}.json`);
+    // A helper that ends in the middle of a write of this file leaves the half-written copy: taken away at its end.
+    process.once("exit", () => this.removeOwnTemps());
     if (info.thread) this.reg.thread = info.thread;
     markAwake(info.thread ?? null);
     await writeFileAtomic(this.file, JSON.stringify(this.reg));
@@ -486,6 +496,17 @@ export class HookBridge {
     this.attached?.destroy();
     this.server?.close();
   }
+
+  /** The copies that this process was writing when it ended (fsutil.ts, writeFileAtomic: "<file>.<process>.<random>.tmp"). */
+  private removeOwnTemps(): void {
+    if (!this.file) return;
+    const mine = `${path.basename(this.file)}.${process.pid}.`;
+    try {
+      for (const f of readdirSync(path.dirname(this.file))) if (f.startsWith(mine) && f.endsWith(".tmp")) unlinkSync(path.join(path.dirname(this.file), f));
+    } catch {
+      /* the folder is gone */
+    }
+  }
 }
 
 // ---------------------------------------------------------------- links between my own sessions
@@ -543,6 +564,24 @@ export async function findHelperFor(session: string, fits: (r: Registry) => bool
     if (!best || (r.started_at ?? 0) > (best.started_at ?? 0)) best = r;
   }
   return best;
+}
+
+/** Every live helper on this computer (not this process): one for each open session. */
+export async function allHelpers(): Promise<Registry[]> {
+  const out: Registry[] = [];
+  for (const f of await fs.readdir(runDir()).catch(() => [] as string[])) {
+    const m = /^h-(\d+)\.json$/.exec(f);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === process.pid || !alive(pid)) continue;
+    try {
+      const r = JSON.parse(await fs.readFile(path.join(runDir(), f), "utf8")) as Registry;
+      if ((r.space === undefined || r.space === pidSpace()) && r.pid === pid && typeof r.sock === "string") out.push(r);
+    } catch {
+      /* a helper that starts or ends now */
+    }
+  }
+  return out;
 }
 
 /** The other live helpers of `session` that fit. */
