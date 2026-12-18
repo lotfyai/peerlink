@@ -129,8 +129,14 @@ describe("two windows of Claude Code in one folder", () => {
     await two.close();
     two = again;
     const first = await peer(me, dir(), w1.pid, "claude", one);
+    // (The window had a turn of Sara's message: a new helper keeps that turn's guard until the agent program proves an end,
+    // also when the old helper saw its Stop: "the guard never gets weaker by a restart". The person's own next prompt and
+    // its end make the window idle.)
+    expect(await statusOf(first)).toMatch(/^shop {3}● /);
+    await first.signal({ event: "UserPromptSubmit", user_typed: true, said: "what changed?", exact: true, msg_ids: [] });
+    await first.signal({ event: "Stop" });
     // (The share stays, and so does its row: fix-row-kept, a new helper in the same window takes the strong rows over.)
-    expect(await statusOf(first)).toMatch(/^shop {3}.*(?:shared with Sara|Sara always allowed)/);
+    expect(await until(() => statusOf(first), (st) => /shared with Sara|Sara always allowed/.test(st), 15_000)).toMatch(/^shop {3}.*(?:shared with Sara|Sara always allowed)/);
     await one.close();
     one = first;
     expect(await mine()).toHaveLength(2);
