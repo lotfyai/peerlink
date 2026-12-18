@@ -43,7 +43,7 @@ async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 15_000
 // (A row of an open session ends with "● open" (ux-busy's session choice): the row's name is the part before it.)
 const rows = (screen: string): string[] => screen.split("\n").filter((l) => /^ +\d{1,2} {2}/.test(l)).map((l) => l.replace(/^ +\d+ {2}/, "").replace(/ {2,}● open$/, ""));
 const NONE = "Nothing was done\n\n  You chose to change nothing.";
-const HINT = /\n\n {2}(?:Type the number: (?:peerlink|\/peer) 1|[^\n]*\b(?:arrow|list)\b[^\n]*)$/;
+const HINT = /\n\n {2}(?:Type its number: (?:peerlink|\/peer) \d{1,2}(?:: <text>)?|[^\n]*\b(?:arrow|list)\b[^\n]*)$/;
 
 let anna: Peer, web: Peer, api: Peer, desk: Peer;
 let annaHome: string, saraHome: string, sarahHome: string;
@@ -91,9 +91,10 @@ afterAll(async () => {
 describe("SEL-006: the share list", () => {
   it("one choice; the chat app row says that it connects one first; a service", async () => {
     const screen = await typed(anna, "/peer share");
-    expect(screen.replace(HINT, "")).toBe('Share "shop" with whom?\n\n    1  sara\n    2  sarah\n    3  A chat app (Claude, ChatGPT): connect one first\n    4  A service (GitHub, Stripe, a script)');
+    // (Its rows all do something: "Not now" first, the marked one.)
+    expect(screen.replace(HINT, "")).toBe('Share "shop" with whom?\n\n    1  Not now\n    2  sara\n    3  sarah\n    4  A chat app (Claude, ChatGPT): connect one first\n    5  A service (GitHub, Stripe, a script)');
     // The contact's row is the share with that person: the three rows next.
-    expect(await typed(anna, "/peer 1")).toMatch(/^How can sara use "shop"\?\n/);
+    expect(await typed(anna, "/peer 2")).toMatch(/^How can sara use "shop"\?\n/);
   }, 60_000);
 
   it("more people than fit: the chat app and service rows stay inside the 20, and a row 'More people' shows the rest", async () => {
@@ -106,10 +107,12 @@ describe("SEL-006: the share list", () => {
     await fs.writeFile(file, JSON.stringify(f));
     try {
       const all = rows(await typed(anna, "/peer share"));
-      expect(all).toHaveLength(20);
+      // (20 rows, and "Not now" before them.)
+      expect(all).toHaveLength(21);
+      expect(all[0]).toBe("Not now");
       expect(all.slice(-3)).toEqual(["More people (7 more)", "A chat app (Claude, ChatGPT): connect one first", "A service (GitHub, Stripe, a script)"]);
-      const next = rows(await typed(anna, "/peer 18"));
-      expect(next).toEqual(["friend15", "friend16", "friend17", "friend18", "friend19", "friend20", "friend21", "A chat app (Claude, ChatGPT): connect one first", "A service (GitHub, Stripe, a script)"]);
+      const next = rows(await typed(anna, "/peer 19"));
+      expect(next).toEqual(["Not now", "friend15", "friend16", "friend17", "friend18", "friend19", "friend20", "friend21", "A chat app (Claude, ChatGPT): connect one first", "A service (GitHub, Stripe, a script)"]);
     } finally {
       await fs.writeFile(file, before);
     }
@@ -121,9 +124,10 @@ describe("SEL-024: a text too big for one message, to a person with two sessions
     const big = `${"x".repeat(70)}\n`.repeat(1000);
     const screen = await typed(anna, `/peer message sara: ${big}`);
     expect(screen).not.toContain("paste");
-    expect(rows(screen).sort()).toEqual(["sara/api", "sara/web"]);
-    expect(screen).toMatch(/Type the number: (?:peerlink|\/peer) 1$|list/);
-    const sent = await typed(anna, "/peer 1");
+    expect(rows(screen)[0]).toBe("Not now");
+    expect(rows(screen).slice(1).sort()).toEqual(["sara/api", "sara/web"]);
+    expect(screen).toMatch(/Type its number: (?:peerlink|\/peer) 2$/);
+    const sent = await typed(anna, "/peer 2");
     expect(sent).toMatch(/^✓ /);
     expect(sent).not.toMatch(/paste|Write your text/);
   }, 60_000);

@@ -84,7 +84,7 @@ const THREE: Array<[string, string]> = [
   ["Always allow: another person may give work. Done at once, commands too.", "share lotfy always allow"],
   ["It's me: your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.", "share lotfy it's me"],
 ];
-const THREE_SAY = `How can lotfy use "nogli"?\n\n${THREE.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type the number: /peer 1`;
+const THREE_SAY = `How can lotfy use "nogli"?\n\n${THREE.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type its number: /peer 2`;
 
 beforeAll(async () => {
   home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-mail-mod-"));

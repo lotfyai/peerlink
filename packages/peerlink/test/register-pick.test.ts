@@ -79,7 +79,7 @@ const THREE: Array<[string, string]> = [
   ["Always allow: work and commands run at once.", "share lotfy always allow"],
   ["It's me: runs as your own prompt.", "share lotfy it's me"],
 ];
-const THREE_SAY = `How can lotfy use "nogli"?\n\n${THREE.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type the number: /peer 1`;
+const THREE_SAY = `How can lotfy use "nogli"?\n\n${THREE.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type its number: /peer 2`;
 
 beforeAll(async () => {
   home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-pick-"));
@@ -100,7 +100,6 @@ beforeEach(async () => {
   await writeState(null);
 });
 
-const HINT = "  Choose a row with the arrow keys and Enter, or type its number.";
 const FOOT = "↑ ↓ choose   Enter select   Esc close";
 
 describe("a question with rows waits: its list is over the input box at once", () => {
@@ -134,7 +133,9 @@ describe("a question with rows waits: its list is over the input box at once", (
     type("a draft");
     const r = (await hooks["command.run"]!($, { command: "peer", args: "share lotfy", origin: { kind: "composer" } }, same)) as { text: string };
     expect(r.text).toContain("    2  Ask first: you say yes or no to each message.");
-    expect(r.text).toContain(HINT);
+    // (The one true next step, and no word of arrow keys: no list is there.)
+    expect(r.text).toContain("  Type its number: /peer 2");
+    expect(r.text).not.toContain("arrow keys");
   });
 
   it("the shared drawing: the default row is marked and painted Azure at open, the others in the normal colour; Down moves both", async () => {
@@ -170,7 +171,7 @@ describe("a question with rows waits: its list is over the input box at once", (
       ["nogli/session-codex", "message nogli/session-codex: hello"],
       ["nogli/nogli", "message nogli/nogli: hello"],
     ];
-    helper = (line) => (line === "peerlink message nogli: hello" ? { say: `Which session should get it?\n\n${rows.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type the number: /peer 1`, list: list("Which session should get it?", rows) } : { say: "✓ Sent to nogli/nogli", list: null });
+    helper = (line) => (line === "peerlink message nogli: hello" ? { say: `Which session should get it?\n\n${rows.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type its number: /peer 1`, list: list("Which session should get it?", rows) } : { say: "✓ Sent to nogli/nogli", list: null });
     expect(await enter("message nogli: hello")).toBe("Which session should get it?");
     expect(await shown()).toEqual(["Which session should get it?", "❯ 1  nogli/session", "  2  nogli/session-codex", "  3  nogli/nogli", FOOT]);
     expect(await key("up")).toBe(false);
@@ -183,7 +184,7 @@ describe("a question with rows waits: its list is over the input box at once", (
       ["nogli/session", "message nogli/session:"],
       ["session-codex   yours, Codex", "message session-codex:"],
     ];
-    helper = () => ({ say: `Who gets the message?\n\n${rows.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type the number: /peer 1: <text>`, list: list("Who gets the message?", rows) });
+    helper = () => ({ say: `Who gets the message?\n\n${rows.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type its number: /peer 1: <text>`, list: list("Who gets the message?", rows) });
     expect(await enter("message hi there now")).toBe("Who gets the message?");
     await key("down");
     expect(await key("return")).toBe(false);
@@ -192,7 +193,7 @@ describe("a question with rows waits: its list is over the input box at once", (
   });
 
   it("a text that the question keeps goes with the row", async () => {
-    helper = () => ({ say: 'Who gets "hi"?\n\n    1  nogli/session\n\n  Type the number: /peer 1', list: list('Who gets "hi"?', [["nogli/session", "message nogli/session:"]], { text: "hi" }) });
+    helper = () => ({ say: 'Who gets "hi"?\n\n    1  nogli/session\n\n  Type its number: /peer 1', list: list('Who gets "hi"?', [["nogli/session", "message nogli/session:"]], { text: "hi" }) });
     await enter("message hi");
     await key("down");
     expect(await key("return")).toBe(true);
@@ -263,7 +264,7 @@ describe("a question with rows waits: its list is over the input box at once", (
   it("where no list opens, the hint stays the number line: an older helper's list with no words of the rows", async () => {
     helper = () => ({ say: THREE_SAY, list: { [ME]: { at: Date.now(), then: THREE.map((r) => r[1]) } } });
     const said = await enter("share lotfy");
-    expect(said).toContain("Type the number: /peer 1");
+    expect(said).toContain("Type its number: /peer 2");
     expect(said).not.toContain("arrow keys");
     expect(await shown()).toEqual([]);
   });
@@ -288,9 +289,21 @@ it("a /peer word with something missing says what the box needs: a row only wher
   expect(box.text).toBe("/peer share ");
 });
 
+describe("a list whose rows run at once has Not now first (Enter by accident runs nothing)", () => {
+  it("the services of a webhook: Enter at once keeps the box and runs nothing; a list narrowed by letters has no Not now", async () => {
+    expect((await typed("/peer webhook start ")).slice(0, 2)).toEqual(["Choose one:", "❯ Not now"]);
+    expect(await key("return")).toBe(false);
+    expect(box.text).toBe("/peer webhook start ");
+    expect(ran).toEqual([]);
+    expect((await typed("/peer webhook start git"))[1]).not.toBe("❯ Not now");
+  });
+});
+
 describe("a row whose line needs one more value (the owner's webhook finding)", () => {
   it("github-actions in the list of services: the box holds the line, nothing ran, and the line over the box says what to type", async () => {
-    expect((await typed("/peer webhook start "))[0]).toBe("Choose one:");
+    // (The services' rows run at once: "Not now" comes first and is marked.)
+    expect((await typed("/peer webhook start ")).slice(0, 2)).toEqual(["Choose one:", "❯ Not now"]);
+    expect(await key("down")).toBe(false);
     expect(await key("down")).toBe(false);
     expect(await key("return")).toBe(false);
     expect(box.text).toBe("/peer webhook start github-actions ");
@@ -322,9 +335,9 @@ describe("a row whose line needs one more value (the owner's webhook finding)", 
 
 it("the module and the helper know one form of the list: the hint line of pick.ts is the one that the module replaces", async () => {
   const pick = await fs.readFile(path.join(__dirname, "../src/pick.ts"), "utf8");
-  expect(pick).toContain("Type the number: peerlink 1${text}");
-  const { CHOOSE_LINE } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { CHOOSE_LINE: string };
-  expect(CHOOSE_LINE).toBe("Choose a row with the arrow keys and Enter, or type its number.");
-  expect(CHOOSE_LINE.length).toBeLessThanOrEqual(78);
+  expect(pick).toContain("Type its number: peerlink ${first + 1}${text}");
+  // (The arrow keys are said only by the list itself, in its key line: never in a text.)
+  const mod = await fs.readFile(path.join(__dirname, "../../../plugin-anywhere/hooks/register.js"), "utf8");
+  expect(mod).not.toMatch(/"Choose a row with the arrow keys/);
   void vi;
 });

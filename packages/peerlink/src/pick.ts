@@ -88,13 +88,31 @@ function questionOf(r: Record<string, unknown>, say: string): string {
   return (first.endsWith("?") || typeof q !== "string" || !q.trim() ? first : q.trim()).slice(0, 200);
 }
 
+/**
+ * Every list whose rows all do something (send, share, stop, remove, accept, get) gets a first row "Not now" that does
+ * nothing: it is the marked one, so Enter at once changes nothing. Its answer is the short one of the list's kind
+ * (notNowAnswer: "Not sent" for a list that sends). A list with its own such row keeps it; a list whose rows only write
+ * into the box (a row that ends with ":" and no kept text: the person still types the text) needs none.
+ */
+function withNotNow(rows: Option[], keep: boolean): Option[] {
+  if (!rows.length || rows.some((x) => /^not (?:now|yet)\b/i.test(x.then.trim()))) return rows;
+  if (!keep && rows.every((x) => x.then.endsWith(":"))) return rows;
+  // ("files on sara" sends nothing: only a row that sends a text or a file says "Not sent".)
+  const sends = rows.some((x) => /^(?:message|msg|tell|reply|send|file)\b/i.test(x.then.trim()));
+  return [{ label: "Not now", then: sends ? "not now send" : "not now" }, ...rows];
+}
+
 /** The text of an answer. A choice becomes a numbered list, and this session remembers it for 10 minutes. */
 export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false, show: string | null = null): Promise<{ say: string; listed: boolean }> {
   // (One order for every list: the row that changes nothing first. access.ts safeFirst)
-  const all = safeFirst(((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string"));
-  const options = all.slice(0, MAX);
+  const listed = safeFirst(((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string"));
+  // (An agent's list is never chosen by number nor offered as a list: it keeps its own rows.)
+  const all = byAgent ? listed : withNotNow(listed, typeof r.keep === "string" && r.keep.trim() !== "");
+  // (The row "Not now" takes no place of a row: a list keeps its 20.)
+  const max = MAX + (all.length > listed.length ? 1 : 0);
+  const options = all.slice(0, max);
   // (A longer list is cut, and says so: SEL-025.)
-  const cut = all.length > MAX ? `\n  ${all.length - MAX} more ${all.length - MAX === 1 ? "is" : "are"} not shown. For one of them, type its name in the line.` : "";
+  const cut = all.length > max ? `\n  ${all.length - max} more ${all.length - max === 1 ? "is" : "are"} not shown. For one of them, type its name in the line.` : "";
   if (!options.length) {
     // A question with yes or no: its rows are the list now (yesno.ts), and the list before it closes.
     const asked = await withAnswers(app, r, say, byAgent);
@@ -111,9 +129,12 @@ export async function withNumbers(app: SessionApp, r: Record<string, unknown>, s
     // (The question and the words of each row: Claude Code's module shows them as a list over the input box, register.js.)
     s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), id: listId(), then: options.map((o) => o.then), labels: options.map((o) => o.label), question: questionOf(r, say), ...(byAgent ? { agent: true as const } : {}), ...(keep ? { text: keep } : {}), ...(again ? { show: again } : {}) } };
   });
-  const text = options[0]!.then.endsWith(":") && !keep ? ": <text>" : "";
+  // The one true next step of a text with numbers: the number of the first row that does something (after "Not now").
+  // The arrow keys are said only by a list that is really there (its own key line): this text is for every place.
+  const first = Math.max(0, options.findIndex((o) => !/^not (?:now|yet)\b/i.test(o.then.trim())));
+  const text = options[first]!.then.endsWith(":") && !keep ? ": <text>" : "";
   // (The agent's list: a number does not choose its rows, the words of a row do.)
-  const how = byAgent ? `To choose one, type its words, for example: peerlink ${oneLine(options[0]!.then)}` : `Type the number: peerlink 1${text}`;
+  const how = byAgent ? `To choose one, type its words, for example: peerlink ${oneLine(options[0]!.then)}` : `Type its number: peerlink ${first + 1}${text}`;
   return { say: `${say}\n\n${options.map((o, i) => `    ${String(i + 1).padStart(options.length > 9 ? 2 : 1)}  ${o.label}`).join("\n")}${cut}\n\n  ${how}`, listed: true };
 }
 
@@ -138,7 +159,9 @@ export async function askMissing(
     const t = (await ask("Message:"))?.trim();
     return t ? `${head.replace(/\s*:?\s*$/, "")}: ${t}` : "";
   };
-  const options = safeFirst(((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string")).slice(0, MAX);
+  const rows = safeFirst(((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string"));
+  const withNone = withNotNow(rows, kept !== null);
+  const options = withNone.slice(0, MAX + (withNone.length > rows.length ? 1 : 0));
   if (options.length && choose) {
     show(String(r.say ?? ""));
     const i = await choose(options.map((o) => o.label));
@@ -165,7 +188,7 @@ export async function askMissing(
 }
 
 /** An answer that waits for one more line of the person: that line stays the last one. (Where a list opens, its hint: codex-form.ts.) */
-export const OPEN_QUESTION = /\bTo answer: peerlink yes {3}or {3}peerlink no\b|\n *Type the number: peerlink 1|\n *Choose a row with the arrow keys and Enter, or type\b|\n *To do it: peerlink [^\n]+$/;
+export const OPEN_QUESTION = /\bTo answer: peerlink yes {3}or {3}peerlink no\b|\n *Type its number: peerlink \d{1,2}|\n *Choose a row with the arrow keys and Enter, or type\b|\n *To do it: peerlink [^\n]+$/;
 
 /** One line of a row's words, short enough for a hint. */
 const oneLine = (t: string): string => {

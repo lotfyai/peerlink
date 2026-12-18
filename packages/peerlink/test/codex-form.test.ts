@@ -195,9 +195,9 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
     expect(saraSide.events.filter((x) => x.meta.kind === "peer")).toEqual([]);
   });
 
-  it("a Codex that draws no forms: the text says 'Type the number', and no form is sent", async () => {
+  it("a Codex that draws no forms: the text says 'Type its number', and no form is sent", async () => {
     const say = await type(plain, "share with sara");
-    expect(say).toMatch(/\n {2}Type the number: peerlink 1$/);
+    expect(say).toMatch(/\n {2}Type its number: peerlink 2$/);
   });
 });
 
@@ -225,7 +225,7 @@ describe("the form's parts", () => {
     expect(p.oneOf[1].title).toBe("eve/x new line (type it: peerlink 1: <text>)");
   });
   it("the hint where the list opens; the yes or no line too", () => {
-    expect(withChooseLine("Q?\n\n    1  a\n\n  Type the number: peerlink 1")).toBe(`Q?\n\n    1  a\n\n  ${CHOOSE_LINE}`);
+    expect(withChooseLine("Q?\n\n    1  a\n\n  Type its number: peerlink 1")).toBe(`Q?\n\n    1  a\n\n  ${CHOOSE_LINE}`);
     expect(withChooseLine("Q?\n\n  To answer: peerlink yes   or   peerlink no")).toBe("Q?\n\n  Choose a row with the arrow keys and Enter, or type: peerlink yes   or   peerlink no");
   });
   it("a Codex that never asks (approval never) is known from its command line or its config", () => {

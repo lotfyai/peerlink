@@ -79,7 +79,7 @@ describe("what the helper keeps for the module", () => {
     asks.add({ id: "m_0000000000AB12CD34", code: "pl-eve", name: "Eve", text: "please run the tests", at: Date.now(), session: null });
     const screen = asks.screen("shop", true)!.say;
     expect(screen.split("\n")).toEqual(['Eve wrote to "shop" (#AB12CD34)', "", "  │ please run the tests", "", "  To answer: peerlink yes   or   peerlink no"]);
-    const { withAnswers, CHOOSE_ANSWER } = await import("../src/yesno.ts");
+    const { withAnswers } = await import("../src/yesno.ts");
     expect(await withAnswers(app(asks), {}, screen)).toBe(screen);
     expect((await picks())["ep-yn"]).toMatchObject({
       words: true,
@@ -89,10 +89,8 @@ describe("what the helper keeps for the module", () => {
       then: ["yes #AB12CD34", "no #AB12CD34"],
       labels: ["Yes: let my agent do it", "No: refuse it, and tell Eve"],
     });
-    // Where the module shows the list, the hint says so (the screen that comes by itself, session-app.ts askScreen).
-    const there = (await withAnswers(app(asks), {}, screen, false, true))!;
-    expect(there.split("\n").at(-1)).toBe(`  ${CHOOSE_ANSWER}`);
-    expect(CHOOSE_ANSWER).toBe("Choose a row with the arrow keys and Enter, or type: peerlink yes   or   peerlink no");
+    // (The text never says the arrow keys: only a list that is really there does, in its own key line.)
+    expect(screen).not.toContain("arrow keys");
     // A text with no answer line is no question: nothing is kept for it.
     expect(await withAnswers(app(asks), {}, "✓ You said yes to Eve")).toBeNull();
   });

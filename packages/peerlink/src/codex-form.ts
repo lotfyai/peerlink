@@ -104,7 +104,7 @@ export function chosenRow(r: ElicitResult | null, list: PickList): number | null
 /** The hint under the question says that the list opens (only where it really does). */
 export function withChooseLine(say: string): string {
   return say
-    .replace(/^( *)Type the number: peerlink 1(?:: <text>)?$/m, `$1${CHOOSE_LINE}`)
+    .replace(/^( *)Type its number: peerlink \d{1,2}(?:: <text>)?$/m, `$1${CHOOSE_LINE}`)
     .replace(/^( *)To answer: (peerlink yes {3}or {3}peerlink no)$/m, "$1Choose a row with the arrow keys and Enter, or type: $2");
 }
 

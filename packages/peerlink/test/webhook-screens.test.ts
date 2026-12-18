@@ -69,7 +69,7 @@ describe("GitHub Actions: the repository", () => {
   it("the repository typed as owner/name or as its address at GitHub", async () => {
     expect(await typed("/peer webhook start github-actions acme/shop")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of acme\/shop come in\./);
     // "webhook stop" with one webhook: the first row keeps it (SEL-037), the second one stops it.
-    expect(await typed("/peer webhook stop")).toBe('Stop the webhook "github-actions"? Its URL then never works again.\n\n    1  Not now: keep it\n    2  Stop github-actions\n\n  Type the number: /peer 1');
+    expect(await typed("/peer webhook stop")).toBe('Stop the webhook "github-actions"? Its URL then never works again.\n\n    1  Not now: keep it\n    2  Stop github-actions\n\n  Type its number: /peer 2');
     expect(await typed("/peer 2")).toMatch(/^✓ The webhook github-actions is off/);
     expect(await typed("/peer webhook start github-actions https://github.com/acme/shop.git")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of acme\/shop come in\./);
     await stop("github-actions");
@@ -84,9 +84,9 @@ describe("GitHub Actions: the repository", () => {
     git("remote", "add", "origin", "https://github.com/omar/shop");
     git("remote", "add", "gitlab", "https://gitlab.com/omar/shop.git");
     expect(await typed("/peer webhook start github-actions")).toBe(
-      "Which GitHub repository sends the events?\n\n    1  omar/shop   remote origin\n    2  acme/shop   remote upstream\n\n  Type the number: /peer 1",
+      "Which GitHub repository sends the events?\n\n    1  Not now\n    2  omar/shop   remote origin\n    3  acme/shop   remote upstream\n\n  Type its number: /peer 2",
     );
-    expect(await typed("/peer 2")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of acme\/shop come in\./);
+    expect(await typed("/peer 3")).toMatch(/^✓ Webhook github-actions is ready\n\n {2}Only runs of acme\/shop come in\./);
     await stop("github-actions");
     await fs.rm(path.join(dir, ".git"), { recursive: true, force: true });
   });
@@ -216,8 +216,8 @@ describe("the screens of each service", () => {
   it("rotate with no name: rows; rotate and stop say what to change at the service", async () => {
     await typed("/peer webhook start github");
     await typed("/peer webhook start stripe whsec_" + "abcdefghijklmnopqrstuvwxyz012345");
-    expect(await typed("/peer webhook rotate")).toBe("Give which webhook a new URL? The old URL works for 24 more hours.\n\n    1  github\n    2  stripe\n\n  Type the number: /peer 1");
-    expect(await typed("/peer 1")).toMatch(/^✓ New URL for github\n\n {2}URL: {3}http\S+\n\n {2}Put it at GitHub: in the repository, Settings > Webhooks, the webhook >\n {2}Payload URL\. Then Update webhook\.\n {2}The old URL works for 24 more hours\.$/);
+    expect(await typed("/peer webhook rotate")).toBe("Give which webhook a new URL? The old URL works for 24 more hours.\n\n    1  Not now\n    2  github\n    3  stripe\n\n  Type its number: /peer 2");
+    expect(await typed("/peer 2")).toMatch(/^✓ New URL for github\n\n {2}URL: {3}http\S+\n\n {2}Put it at GitHub: in the repository, Settings > Webhooks, the webhook >\n {2}Payload URL\. Then Update webhook\.\n {2}The old URL works for 24 more hours\.$/);
     expect(await typed("/peer webhook stop github")).toBe("✓ The webhook github is off\n\n  Its URL does not work any more.\n  Delete it at GitHub too: in the repository, Settings > Webhooks, then Delete.");
     expect(await typed("/peer webhook stop stripe")).toBe("✓ The webhook stripe is off\n\n  Its URL does not work any more.\n  Delete it at Stripe too: Workbench > Webhooks, the destination, then Delete.");
   });
