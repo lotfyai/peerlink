@@ -385,6 +385,74 @@ describe("leaving", () => {
   });
 });
 
+describe("more people: another org, the same org later, a block by a list name", () => {
+  const O = "other.example";
+  const hasMark = async (who: string, name: string) => (await contacts(who)).find((c) => c.name === name)?.org;
+
+  it("ORG-223, invited, another org: contacts with no mark on either side, and neither sees the other's org", async () => {
+    expect(await join(lina, `lina@${O}`)).toContain(`You are in the org ${O}`);
+    expect((await typed(lina, "org")).say).toBe(`${O}   only you yet\n\n  A colleague who joins sees your username, and you see theirs.\n  You stay in this org until you leave it or delete the account.\n  To leave the org: peerlink org leave`);
+    expect((await typed(omar, "org")).say).not.toMatch(/lina|other\.example/);
+    expect(await hasMark("lina", "omar")).toBeUndefined();
+    expect(await hasMark("omar", "lina")).toBeUndefined();
+    expect((await typed(lina, "peerlink status all")).say).not.toContain(D);
+    expect((await typed(omar, "peerlink status all")).say).not.toContain(O);
+    // A colleague of omar is still a stranger for lina.
+    expect((await typed(lina, "message sara: hi")).say).toBe("sara is not a contact yet. To connect with a person: peerlink invite");
+  });
+
+  it("ORG-224, invited, then a colleague: lina enters the list only by her own check; then both have the mark, and the keys stay checked by the link", async () => {
+    expect((await typed(lina, "org leave")).say).toContain(`You left the org ${O}`);
+    expect(await join(lina, `lina@${D}`)).toContain(`You are in the org ${D}`);
+    // Each side sets the mark at its own next look at its own list (by the code in it).
+    expect((await typed(lina, "org")).say).toMatch(/\n {4}omar +contact\n/);
+    expect((await typed(omar, "org")).say).toMatch(/\n {4}lina +contact\n/);
+    expect((await contacts("lina")).find((c) => c.name === "omar")).toMatchObject({ verified: "invite", org: D });
+    expect((await contacts("omar")).find((c) => c.name === "lina")).toMatchObject({ verified: "invite", org: D });
+    // The three rows are open: her keys were checked by the link.
+    expect((await typed(omar, "share with lina always allow")).say).toMatch(/^✓ lina is always allowed in this session/);
+    expect((await typed(omar, "unshare lina")).say).toMatch(/lina cannot write to this session any more/);
+  });
+
+  it("ORG-085, block by a list name, before the colleague ever wrote: a colleague who is no contact is blocked by its code", async () => {
+    // sara has lina in her list and not as a contact. She blocks the name.
+    expect((await contacts("sara")).some((c) => c.name === "lina")).toBe(false);
+    const blocked = (await typed(sara, "block lina")).say;
+    expect(blocked).not.toMatch(/No contact is named|not a contact/);
+  });
+
+  it("ORG-138, own words: the person asks the agent to share with a list name, and the share runs with Ask first", async () => {
+    // lina never named sara: sara is a name of her list, and no contact.
+    expect((await contacts("lina")).some((c) => c.name === "sara")).toBe(false);
+    await lina.userSays("share this session with sara");
+    expect(await agent(lina, "share with sara")).toBe("✓ sara can write to this session Ask first: each message waits for your yes. To stop it: peerlink unshare sara");
+    await lina.signal({ event: "Stop" });
+    expect((await contacts("lina")).find((c) => c.name === "sara")).toMatchObject({ verified: "unverified", org: D });
+    // sara blocked lina: she reads no notice line, and lina's answer above was the same as with no block.
+    await new Promise((r) => setTimeout(r, 800));
+    expect(await barNotice(homes.sara!, /lina \(/, 300).catch(() => null)).toBeNull();
+    expect(await contacts("sara").then((l) => l.filter((c) => c.name === "lina" && !("blocked" in c)))).toEqual([]);
+  });
+
+  it("ORG-086, remove: the contact goes on this side; the colleague stays in the list", async () => {
+    expect((await typed(lina, "remove sara")).say).toMatch(/sara is not a contact any more/);
+    expect((await typed(lina, "org")).say).toMatch(/\n {4}sara\n/);
+    expect((await contacts("lina")).some((c) => c.name === "sara")).toBe(false);
+  });
+
+  it("ORG-226, the inviter leaves: nothing changes between omar and lina but the mark", async () => {
+    expect((await typed(omar, "org leave")).say).toContain(`You left the org ${D}`);
+    const his = (await contacts("omar")).find((c) => c.name === "lina")!;
+    expect(his).toMatchObject({ verified: "invite" });
+    expect(his).not.toHaveProperty("org");
+    // lina's side at her next look: omar is off the list, the contact stays, the mark goes.
+    expect((await typed(lina, "org")).say).not.toMatch(/\n {4}omar\b/);
+    const hers = (await contacts("lina")).find((c) => c.name === "omar")!;
+    expect(hers).toMatchObject({ verified: "invite" });
+    expect(hers).not.toHaveProperty("org");
+  });
+});
+
 describe("the real program in a terminal", () => {
   const envFor = async (name: string): Promise<Record<string, string>> => {
     const d = await fs.mkdtemp(path.join(os.tmpdir(), `pl-term-${name}-`));

@@ -733,6 +733,29 @@ describe("a wrong org, and the operator", () => {
     ws.close();
   });
 
+  it("ORG-041, a newer list pauses an org: the domain of an org is on the bundled list now. Paused, not deleted, and nobody can join", async () => {
+    // An org at a domain that a newer list has (here: rows that were written before the list had it).
+    const d = "gmail.com";
+    const id = orgId(d);
+    const omar = await person();
+    // (The tables of that object come with its first question.)
+    await runInDurableObject(book(d), async (o) => void (await o.org({ op: "state", org: id, state: "open" })));
+    await bookRows(d, "INSERT INTO orgs (id, state, checked, list_rule) VALUES (?, 'open', ?, ?)", id, today(), LIST_RULE - 1);
+    await bookRows(d, "INSERT INTO org_members (org, code, name, exact, base, key_version, since) VALUES (?, ?, ?, 'e', 'b', 1, ?)", id, omar.code, omar.name, today());
+    await boxRows(omar, "INSERT OR REPLACE INTO meta (k, v) VALUES ('org', ?)", JSON.stringify({ id, state: "active" }));
+    await fill(d, 2);
+    expect((await op(omar, "org_get")).data).toEqual({ recheck: true });
+    expect((await op(omar, "org_get", { domain: d })).data).toMatchObject({ org: true, state: "paused", others: 2 });
+    expect((await op(omar, "org_list")).data).toMatchObject({ org: true, state: "paused", members: [] });
+    // The rows stay, and the look is done (it is not asked for again today).
+    expect(await bookRows(d, "SELECT state, list_rule, checked FROM orgs")).toEqual([{ state: "paused", list_rule: LIST_RULE, checked: today() }]);
+    expect((await bookRows<{ n: number }>(d, "SELECT COUNT(*) AS n FROM org_members"))[0]!.n).toBe(3);
+    // A member can still leave a paused org.
+    expect((await op(omar, "org_leave")).data).toEqual({ ok: true, was: true });
+    await bookRows(d, "DELETE FROM org_members");
+    await bookRows(d, "DELETE FROM orgs");
+  });
+
   it("ORG-182, sweep after a rollback: members whose account does not exist any more are removed", async () => {
     const d = company();
     const [omar, gone] = [await member(`omar@${d}`), await member(`gone@${d}`)];
