@@ -248,17 +248,10 @@ describe("the list, and a colleague as a contact", () => {
   });
 
   it("the bare share list: the colleagues of my org come after the contacts, marked, Ask first only; nothing is saved", async () => {
-    const r = (await typed(omar, "share")) as { choose?: { options: Array<{ label: string; then: string }> } };
-    expect(r.choose?.options).toEqual([
-      { label: "ali-k (colleague, Ask first)", then: "share ali-k" },
-      { label: "sara (colleague, Ask first)", then: "share sara" },
-      { label: "A chat app (Claude, ChatGPT)", then: "mcp start" },
-      { label: "A service (GitHub, Stripe, a script)", then: "webhook start" },
-    ]);
+    expect((await typed(omar, "share")).say).toBe('Share "shop" with whom?\n\n    1  ali-k (colleague, Ask first)\n    2  sara (colleague, Ask first)\n    3  A chat app (Claude, ChatGPT)\n    4  A service (GitHub, Stripe, a script)\n\n  Type the number: peerlink 1');
     expect(await contacts("omar")).toEqual([]);
     // An individual's list has no colleague.
-    const l = (await typed(lina, "share")) as { choose?: { options: Array<{ label: string }> } };
-    expect((l.choose?.options ?? []).map((o) => o.label).filter((x) => /colleague/.test(x))).toEqual([]);
+    expect((await typed(lina, "share")).say).not.toContain("colleague");
   });
 
   it("ORG-072, share with a colleague: my own line makes the colleague a contact on my side, with Ask first and no three-row question. ORG-071, nothing is written on the other side", async () => {
