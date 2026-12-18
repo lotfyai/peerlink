@@ -2387,6 +2387,11 @@ export class PeerApp {
     // files and the size and kind limits stay for every turn (prepareFile).
     if (this.turnView.tainted) {
       const held = this.heldReason(extra.reply_to ? c.code : undefined, c.code);
+      // A new message with files to a contact who wrote in this turn and shares no session: the step is reply (TURN-016).
+      if (held && !extra.reply_to && this.turnView.sources.some((x) => x.kind === "peer" && x.code === c.code)) {
+        const t0 = await this.reachableTarget(c, session);
+        if ("result" in t0 && t0.result.status === "not_shared") return t0.result;
+      }
       if (held) throw new UserError(heldFile(c.name, held));
       // (The owner's own task with this one contact, back and forth (ownAnswersOnly): the files that the owner's own turn
       // could send, to that contact only.)

@@ -1319,7 +1319,9 @@ function namesReceived(cmd, cwd) {
 }
 
 /** Programs that only read the files that they name. */
-const READS_ONLY = /^(?:cat|head|tail|less|more|wc|file|stat|ls|shasum|sha1sum|sha256sum|md5|md5sum|xxd|od|hexdump|strings|cmp|diff|grep|egrep|fgrep|rg|pdftotext|mdls)$/;
+// (Also PowerShell's and cmd's readers, as the guard names them: lower case, no .exe.)
+const READS_ONLY =
+  /^(?:cat|head|tail|less|more|wc|file|stat|ls|shasum|sha1sum|sha256sum|md5|md5sum|xxd|od|hexdump|strings|cmp|diff|grep|egrep|fgrep|rg|pdftotext|mdls|get-content|gc|type|select-string|sls|get-item|gi|get-childitem|gci|dir|get-filehash|format-hex|fhx|test-path|resolve-path|get-itemproperty|gp|findstr|fc|comp)$/;
 /**
  * A shell command that writes into the folder of received files (a copy, a move, a removal, a redirect into it): refused
  * in every row. Reading it, and copying a file out of it into the project, is no write there.
@@ -1338,7 +1340,7 @@ export function writesReceived(cmd, cwd = process.cwd()) {
     if (prog === "sed" && !words.slice(at + 1).some((w) => /^-[a-z]*i/.test(w) || w.startsWith("--in-place"))) continue;
     if (prog === "find" && !words.slice(at + 1).some((w) => /^-(?:delete|exec|execdir|ok|okdir|fprint|fprintf|fls)/.test(w))) continue;
     // A copy out of it: the folder is no target (not the last name, and no -t).
-    if ((prog === "cp" || prog === "ditto" || prog === "rsync") && !words.slice(at + 1).some((w) => /^-[a-z]*t$|^--target/.test(w)) && named.length >= 2 && !inside(named[named.length - 1])) continue;
+    if ((prog === "cp" || prog === "ditto" || prog === "rsync" || prog === "copy-item" || prog === "copy" || prog === "cpi") && !words.slice(at + 1).some((w) => /^-[a-z]*t$|^--target/.test(w)) && named.length >= 2 && !inside(named[named.length - 1])) continue;
     if (READS_ONLY.test(prog)) continue;
     return true;
   }
