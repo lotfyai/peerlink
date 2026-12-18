@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0-rc.21
+
+A test version of the client for the owner's findings. The server and the chat Worker are the same as in 0.3.0-rc.20. Update every computer: `npx -y peerlink-cli@next setup`.
+
+- **Rows everywhere:** each question of peerlink is a list of rows (yes and no too), in Claude Code's input box, as Codex's own form and as OpenCode's own list. A row says what it does; the row that changes nothing is first or marked. A text that you typed stays with the list: its number sends it. "Not now" changes nothing.
+- **A line typed while your agent works** is kept and goes out when the turn ends; a slow command says where its result shows. A private line (a mail address, a code) never reaches the model.
+- **A turn after a single yes runs no commands** (the data guard); "Always allow" and "It's me" keep the guard's fixed refusals, with a clearer rule for names that look like peerlink.
+- **One open question at a time:** a line of your own ends an older question, but a line that only reads (status, help) does not.
+- **Setup** leaves no command of an older peerlink; webhooks have their own screens (`/peer webhook <name>`); a closed Codex session opens through plain `codex exec`.
+
 ## 0.3.0-rc.20
 
 Everything of 0.3.0-rc.19 (below; it was not published on npm), and the repairs of the last security review. Update every computer: `npx -y peerlink-cli@next setup`, then connect your chat app again.
