@@ -107,6 +107,8 @@ export interface HookFrom {
   id: string;
   wide: string;
   svcs: string[];
+  /** A service's network with no id of the sender's webhook (hook-gate.ts Source.shared): never paused; only real events count. */
+  shared?: boolean;
 }
 const NO_SOURCE: HookFrom = { id: "", wide: "", svcs: [] };
 
@@ -1679,7 +1681,10 @@ export class MailboxBase extends DurableObject<Env> {
     const fk = `${name}|${from.id}`;
     if (this.hookFrom.size > 5000) this.hookFrom.clear();
     const f = this.hookFrom.get(fk)?.minute === minute ? this.hookFrom.get(fk)! : { minute, n: 0 };
-    f.n += 1;
+    // (A shared source of a service counts only its real events, after the helper's answer: a stranger's false ones must not
+    // use up the owner's number. S3.)
+    const shared = from.shared === true;
+    if (!shared) f.n += 1;
     this.hookFrom.set(fk, f);
     const r = this.hookRate.get(name) ?? { bucket: minute, real: 0, refused: false, overSince: null };
     if (minute !== r.bucket) {
@@ -1687,7 +1692,7 @@ export class MailboxBase extends DurableObject<Env> {
       [r.bucket, r.real, r.refused] = [minute, 0, false];
     }
     this.hookRate.set(name, r);
-    if (f.n > this.limits.hookPerMinute) {
+    if ((shared ? f.n + 1 : f.n) > this.limits.hookPerMinute) {
       r.refused = true;
       // Real events above the limit for 10 minutes turn the webhook off (somebody who has only the address makes no real event).
       if (r.real >= this.limits.hookPerMinute) {
@@ -1748,6 +1753,14 @@ export class MailboxBase extends DurableObject<Env> {
       return out(noAnswer(kind), "none");
     }
     const add = (k: string) => this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, now + 2 * DAY_MS);
+    if (got!.r === "false" && shared) {
+      // A shared source of a service (Stripe; GitHub or GitLab with no id): the owner's real events come from it too, so it
+      // is never paused (S3): a stranger who has the address can never stop the real events. Counted for the person's line.
+      if (ranged) this.setCounter(`hookstrict:${name}`, 1, midnight);
+      this.hookCount("false", name);
+      if (counts) for (const k of counts.slice(2)) add(k);
+      return out(answer, "false");
+    }
     if (got!.r === "false") {
       // Counted against its source, never against the person: that source is refused at this address for a growing time.
       const strikes = this.counterN(`hookbad:${name}:${from.id}`, now) + 1;
@@ -1767,6 +1780,7 @@ export class MailboxBase extends DurableObject<Env> {
     }
     if (got!.r === "duplicate") return out(answer, "duplicate");
     // A real sender (taken, ignored, a challenge, or a file that the session does not take): it counts for this person.
+    if (shared) f.n += 1;
     this.hookTotal.n += 1;
     r.real += 1;
     this.spend("hooks", 1, Infinity);
