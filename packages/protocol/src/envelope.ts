@@ -188,8 +188,11 @@ export interface KeyChangePlain extends BoundFields {
 export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waiting_approval" | "not_shared" | "waiting_open" | "dropped";
 export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared", "waiting_open", "dropped"];
 
-/** Why a message was dropped: it could not be opened or checked there, too many unread ones waited, or a task ran too long. */
-export type DropReason = "unreadable" | "full" | "time_limit";
+/**
+ * Why a message was dropped: it could not be opened or checked there, too many unread ones waited, a task ran too long, or
+ * the window of that session closed before its agent read it ("closed": nothing of it is kept on that computer).
+ */
+export type DropReason = "unreadable" | "full" | "time_limit" | "closed";
 
 export interface ReceiptPlain extends BoundFields {
   t: "receipt";

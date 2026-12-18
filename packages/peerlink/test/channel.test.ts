@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
+import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 import { cleanMeta } from "../src/app.ts";
@@ -182,6 +183,29 @@ describe("two people, two sessions", () => {
     const e = await bob.waitEvent((x) => x.content === "while you were away");
     expect(e.meta.from_name).toBe("alice");
   });
+
+  it("the window closes before the agent read a message: it is dropped on that computer, the sender reads 'not read', and nothing comes when it opens again", async () => {
+    // Bob's agent is in a turn: a message waits in Bob's helper for the end of that turn.
+    await bob.signal({ event: "UserPromptSubmit", user_typed: true, exact: true, msg_ids: [] });
+    const r = await alice.send("bob", "read me later", { session: "work" });
+    expect(["queued", "delivered"]).toContain(r.data.status);
+    await new Promise((x) => setTimeout(x, 500));
+    // The window closes (a real goodbye). Nothing of the message stays on Bob's computer.
+    await bob.close();
+    const state = async () => (await alice.call("message_status", { message_id: r.data.msg_id })).data.messages[0] as { state: string; timeline: Array<{ state: string; note?: string }> };
+    for (const end = Date.now() + 10_000; Date.now() < end && (await state()).state !== "refused"; ) await new Promise((x) => setTimeout(x, 150));
+    expect((await state()).timeline.at(-1)).toMatchObject({ state: "refused", note: "not read: the session was closed before it read your message" });
+    expect(String((await alice.call("command", { args: "status" })).data.say)).toContain("not read: the session was closed before it read your message");
+    const held = JSON.parse(await fs.readFile(path.join(bobHome, "state.json"), "utf8")) as { held?: unknown[]; shown?: unknown[] };
+    expect([...(held.held ?? []), ...(held.shown ?? [])]).toEqual([]);
+    bob = await peer(bobHome, "work");
+    await new Promise((x) => setTimeout(x, 1000));
+    expect(bob.events.filter((x) => x.content === "read me later")).toEqual([]);
+    expect((await bob.call("read_held", {})).data.messages ?? []).toEqual([]);
+    // The sender sends it again, and now it is read.
+    expect((await alice.send("bob", "read me later", { session: "work" })).data.status).toBe("delivered");
+    await bob.waitEvent((x) => x.content === "read me later");
+  }, 60_000);
 
   it("with several sessions open, a message without a session gets no list of sessions back", async () => {
     const bob2 = await peer(bobHome, "api");

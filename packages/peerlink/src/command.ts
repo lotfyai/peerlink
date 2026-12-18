@@ -72,7 +72,7 @@ const whereOf = (o: OutgoingRecord): string => (o.session_name && o.session_name
 /** The newest state of a sent message, in plain words ("being read", "Sara replied", "refused: ..."). */
 export function stateOf(o: OutgoingRecord): string {
   const last: { state: string; note?: string } = (o.timeline ?? [{ state: "sent" as const, at: o.sent_at }]).at(-1)!;
-  if (last.state === "refused" && last.note) return last.note.startsWith("not sent") ? last.note : `refused: ${last.note}`;
+  if (last.state === "refused" && last.note) return /^not (sent|read)/.test(last.note) ? last.note : `refused: ${last.note}`;
   // A note on "sent": why it is not sure (no answer), or what it waits for (they have not accepted yet).
   if (last.state === "sent" && last.note) return `sent (${last.note})`;
   // A task is worked on, not only read.

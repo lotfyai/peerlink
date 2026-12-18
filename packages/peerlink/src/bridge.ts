@@ -12,7 +12,7 @@ import { pidSpace, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS, parentsIn, processesSoon } from "../../../plugin/hooks/windows.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, promises as fs, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, promises as fs, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -380,6 +380,8 @@ export class HookBridge {
       last_push_from: null,
     };
     this.file = path.join(runDir(), `h-${windowPid()}.json`);
+    // A helper that ends in the middle of a write of this file leaves the half-written copy: taken away at its end.
+    process.once("exit", () => this.removeOwnTemps());
     if (info.thread) this.reg.thread = info.thread;
     markAwake(info.thread ?? null);
     await writeFileAtomic(this.file, JSON.stringify(this.reg));
@@ -485,6 +487,17 @@ export class HookBridge {
   close(): void {
     this.attached?.destroy();
     this.server?.close();
+  }
+
+  /** The copies that this process was writing when it ended (fsutil.ts, writeFileAtomic: "<file>.<process>.<random>.tmp"). */
+  private removeOwnTemps(): void {
+    if (!this.file) return;
+    const mine = `${path.basename(this.file)}.${process.pid}.`;
+    try {
+      for (const f of readdirSync(path.dirname(this.file))) if (f.startsWith(mine) && f.endsWith(".tmp")) unlinkSync(path.join(path.dirname(this.file), f));
+    } catch {
+      /* the folder is gone */
+    }
   }
 }
 

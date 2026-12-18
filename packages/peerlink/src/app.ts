@@ -427,8 +427,12 @@ const bigSize = (text: string): string => `${textSize(text)}${Buffer.byteLength(
 /** The same text to the same session again within this time is taken for an accident (or an agent that tries again). */
 export const REPEAT_MS = 30_000;
 
+/** The window of that session closed before its agent read the message: nothing of it is kept there (the owner's rule). */
+export const NOT_READ = "not read: the session was closed before it read your message";
+
 /** The sender's words for a "dropped" receipt (fixed sentences: the other side sends only the reason's name). */
 export function dropWords(why: unknown): string {
+  if (why === "closed") return NOT_READ;
   if (why === "full") return "too many unread messages waited there, so it was dropped; send it again later";
   if (why === "time_limit") return "the task ran longer than the time limit there, so it was stopped";
   return "their peerlink could not open it (keys or a clock that do not match); check both clocks, then send it again";
@@ -560,6 +564,8 @@ export class PeerApp {
   private clockTold = false;
   /** Texts sent in the last seconds (a hash of recipient, session and text -> when): see REPEAT_MS. */
   private recentSends = new Map<string, number>();
+  /** Message id -> its key in recentSends, for a message that the other side did not read. */
+  private sendKeyOf = new Map<string, string>();
   /** Time of the last user prompt in this session (from the plugin hooks), for loop protection. */
   lastUserPromptAt: number | null = null;
   /** Sends that wait for the user's yes (confirm_send). */
@@ -1130,6 +1136,9 @@ export class PeerApp {
     };
   }
 
+  /** Extension point: the session that I wrote to closed before its agent read my message (the person hears it; no turn starts). */
+  protected async onNotRead(_id: string, _from: string | null, _where: string): Promise<void> {}
+
   /** Extension point: a message from a contact was dropped because it could not be opened or checked (receipt "dropped"). */
   protected onUnreadable(_env: Envelope, _fromSession: string | null): void {}
 
@@ -1209,6 +1218,7 @@ export class PeerApp {
     if (r.t !== "receipt" || r.to !== this.identity.code || typeof r.for !== "string" || !ULID_RE.test(r.for) || !RECEIPT_STATES.includes(r.state)) throw new Error("bad receipt");
     let found = false;
     let task: { id: string; name: string } | null = null;
+    let notRead: { from: string | null; where: string } | null = null;
     await updateState((s) => {
       const o = (s.outgoing ?? []).find((x) => x.id === r.for && x.to === c.code);
       if (!o) return;
@@ -1222,7 +1232,9 @@ export class PeerApp {
         this.forgetReachable(s, o);
       } else if (r.state === "dropped") {
         // A message that was already read there stays so (a relay can replay an old envelope).
-        if (r.why === "time_limit" || !(o.timeline ?? []).some((e) => e.state === "started" || e.state === "done" || e.state === "replied")) addToTimeline(o, "refused", at, dropWords(r.why));
+        if (r.why === "time_limit" || !(o.timeline ?? []).some((e) => e.state === "started" || e.state === "done" || e.state === "replied")) {
+          if (addToTimeline(o, "refused", at, dropWords(r.why)) && r.why === "closed") notRead = { from: o.from ?? null, where: o.session_name && o.session_name !== c.name ? `${shortName(c)}/${o.session_name}` : c.name };
+        }
       } else {
         addToTimeline(o, r.state, at);
         // Its place in the recipient's queue and the wait, when the receipt carries them.
@@ -1230,6 +1242,13 @@ export class PeerApp {
       }
     });
     if (!found) this.receiptBeforeRecord(c.code, r.for, r.state, Math.min(Number(r.at) || Date.now(), Date.now()), r.why);
+    const nr = notRead as { from: string | null; where: string } | null;
+    if (nr) {
+      // The same text again is no repeat: the first one was never read.
+      const k = this.sendKeyOf.get(r.for);
+      if (k) this.recentSends.delete(k);
+      await this.onNotRead(r.for, nr.from, nr.where);
+    }
     const t = task as { id: string; name: string } | null;
     if (t) this.onTaskReceipt(t.id, t.name, r.state, { ...(typeof r.pos === "number" ? { pos: r.pos } : {}), ...(typeof r.eta_s === "number" ? { eta_s: r.eta_s } : {}) });
   }
@@ -2255,6 +2274,8 @@ export class PeerApp {
     const r = String(reason ?? "").toLowerCase();
     if (/turned off/.test(r)) return "files are turned off there";
     if (/not shared/.test(r)) return "that session is not shared with you any more";
+    // (The window closed before the person fetched it: nothing of it is kept there. Send it again when the session is open.)
+    if (/was closed before/.test(r)) return "that session was closed before it took the file; send it again when it is open";
     if (/no longer on/.test(r)) return "the peerlink server did not have it any more; send it again";
     if (/hash|changed|decrypt/.test(r)) return "the file was changed on the way";
     if (/signature|signed|manifest|does not match|not for this/.test(r)) return "its signature did not check";
@@ -4259,6 +4280,11 @@ export class PeerApp {
     if (r.session) this.lastSession.set(t.code, r.session);
     // Nothing was sent (the session is not open): the same text can go again at once, when it is open.
     if (r.status === "closed" || r.status === "offline") this.recentSends.delete(key);
+    // (And when the other side says later that it was not read: see onReceipt.)
+    else {
+      if (this.sendKeyOf.size > 200) this.sendKeyOf.clear();
+      this.sendKeyOf.set(env.id, key);
+    }
     this.afterSent(t, env, r, info);
     // `hidden`: the server does not say if that session is open; its helper says it, when it takes the message.
     const first = r.status === "delivered" || r.hidden ? await this.firstReceipt(r.id) : null;

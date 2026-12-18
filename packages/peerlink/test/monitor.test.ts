@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
+import { initIdentity, newHome, startPeer, type Peer, shareBoth, helperOf } from "./fixtures/peer.ts";
 import { MONITOR_SUMMARY, monitorTags, userTyped } from "../../../plugin/hooks/lib.mjs";
 
 let relay: LocalRelay;
@@ -165,7 +165,7 @@ describe("monitor delivery", () => {
     void aCode;
   }, 90_000);
 
-  it("a session that closes before the turn starts shows the line again at its next start; read text can be asked for again; a hook that gave up loses nothing", async () => {
+  it("a helper that dies before the turn starts shows the line again at its next start; a window that CLOSES drops it and the sender hears it; read text can be asked for again; a hook that gave up loses nothing", async () => {
     const ha = await newHome("mon-x");
     const hb = await newHome("mon-y");
     homes.push(ha, hb);
@@ -184,7 +184,10 @@ describe("monitor delivery", () => {
     await until(() => mon.lines.length > 0);
     expect(mon.lines[0]).toContain('"short one"');
     mon.close();
-    await sara.close();
+    // The helper and its keeper die (no goodbye: the window did not close, the process did). The line comes again.
+    process.kill(helperOf(sara), "SIGKILL");
+    process.kill(sara.pid!, "SIGKILL");
+    await sara.close().catch(() => {});
     sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor" });
     mon = await fakeMonitor(hb);
     await until(() => mon.lines.length > 0);
@@ -194,9 +197,22 @@ describe("monitor delivery", () => {
     await sara.signal({ event: "UserPromptSubmit", msg_ids: [id], user_typed: false, tainted: true, from: "Ali" });
     await sara.signal({ event: "Stop" });
 
-    await ali.send("Sara", `long ${"y".repeat(300)}`, { session: "payments" });
+    // The window closes for good before the turn of the next message starts: nothing of it is kept, and Ali hears it.
+    const lost = await ali.send("Sara", "never read", { session: "payments" });
     await until(() => mon.lines.length > 1);
-    const long = /\(#([0-9A-Z]{8})\)/.exec(mon.lines[1]!)![1]!;
+    mon.close();
+    await sara.close();
+    const state = async () => (await ali.call("message_status", { message_id: lost.data.msg_id })).data.messages[0] as { state: string; timeline: Array<{ note?: string }> };
+    for (let i = 0; i < 60 && (await state()).state !== "refused"; i++) await new Promise((x) => setTimeout(x, 150));
+    expect((await state()).timeline.at(-1)!.note).toBe("not read: the session was closed before it read your message");
+    sara = await startPeer(hb, "payments", { PEERLINK_DELIVERY: "monitor" });
+    mon = await fakeMonitor(hb);
+    await new Promise((x) => setTimeout(x, 800));
+    expect(mon.lines).toEqual([]);
+
+    await ali.send("Sara", `long ${"y".repeat(300)}`, { session: "payments" });
+    await until(() => mon.lines.length > 0);
+    const long = /\(#([0-9A-Z]{8})\)/.exec(mon.lines[0]!)![1]!;
     // Esc can stop the first answer: the same id gives the text again.
     for (let i = 0; i < 2; i++) expect((await sara.call("read_held", { id: long })).text).toContain("yyyy");
     mon.close();

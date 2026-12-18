@@ -168,6 +168,19 @@ describe("files between contacts", () => {
     expect(got.data.say).toContain("✓ notes.md is saved, ");
   }, 60_000);
 
+  it("the window closes before the person fetched an announced file: it is given back, and the sender is told", async () => {
+    const closing = await session(sara, "closing");
+    await cmd(closing, "share with ali");
+    await until(() => cmd(aliApp, "status all").then((r) => String(r.data.say)), (s) => s.includes("sara/closing"));
+    await until(() => yes(aliApp, "file sara/closing: notes.md"), (x) => !x.isError && !["closed", "not_reachable", "not_shared"].includes(String(x.data.status)), 15_000);
+    await until(async () => peerText(closing), (t) => t.includes("Ali sent notes.md"), 30_000);
+    // Sara closes the window and never typed "get".
+    await closing.close();
+    await until(async () => sysText(aliApp), (t) => t.includes("refused notes.md: that session was closed before it took the file; send it again when it is open."), 20_000);
+    const st = JSON.parse(await fs.readFile(path.join(sara.home, "state.json"), "utf8")) as { files_in?: Array<{ session: string; state: string; name: string }> };
+    expect((st.files_in ?? []).filter((f) => f.name === "notes.md" && f.state === "waiting")).toEqual([]);
+  }, 90_000);
+
   it("the daily limit per person: the next file is refused with the limit and the reset time", async () => {
     // The test relay allows 9 files a day: send until one is refused (each upload start counts).
     let r = await yes(aliApp, "file sara/payments: notes.md");

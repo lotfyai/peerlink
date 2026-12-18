@@ -6,7 +6,7 @@ repository, table by table. Where the server sees something, the page says so.
 
 **It describes the code of this branch: version 0.3.0-rc.17 plus the first parts of the change "nothing stored on the
 server".** Each part of that change turns one "stores" line below into "nothing", and this page changes with it. Done so
-far: a message between two sessions. A test plays a day and then reads every table of
+far: a message between two sessions, and what a closed session's helper keeps (nothing). A test plays a day and then reads every table of
 every object, the bucket and the KV store (`packages/relay/test/day-storage.test.ts`). It holds the list of what may stay,
 column by column, and the list of what is still stored today with the step that removes each entry; anything else fails
 it. A command that lets the operator of any peerlink server run the same check on the real storage comes with the last
@@ -76,6 +76,26 @@ must not need that trust, and where it still does, this page says it:
 - It can read webhook bodies and chat texts, because those arrive in plain text. It could invent a webhook event, because
   the server seals those itself; your helper takes such an event only for a webhook that you made, as untrusted data.
 - It can see who talks to whom, when, and how much.
+
+## What stays on your own computer
+
+Not on the server, but you must know it too. All of it is in your peerlink folder (`~/.peerlink`), which `peerlink
+uninstall` deletes.
+
+- **A message that your agent did not read yet**: its text is in your helper while the session's window is open. When the
+  window closes for good, it is dropped, and the sender reads "Not read: ... was closed before it read your message" and
+  can send it again. Nothing of a closed session's unread messages is kept. (A helper that only starts again in the same
+  window keeps them: the window did not close.)
+- **A file that somebody announced and you did not fetch**: given back when the window closes; the sender is told.
+- **A file that you got**: in `inbox/<message id>/`, for 24 hours, at most 500 MB together (the oldest goes first), until
+  you save it somewhere else.
+- **The timeline of what you sent**: for each message its id, to whom, when, and its states ("sent", "read", "not sent:
+  the session is closed"). Never its text. The newest 200, and all of the last day, at most 1,000.
+- **A message that you typed while your own connection was down**: sealed, for at most 24 hours, and it goes out when the
+  connection is back. If the other session is closed then, it is not sent, and you are told.
+- **Who wrote to this session** (for "reply"): ids and codes of the messages that came, no text.
+- What your agent read is in the agent's own conversation, like everything else that you or it typed there. That file is
+  the agent's, not peerlink's.
 
 ## Deleting your data
 
