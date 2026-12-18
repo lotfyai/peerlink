@@ -129,8 +129,8 @@ export async function askMissing(
   return null;
 }
 
-/** An answer that waits for one more line of the person: that line stays the last one. */
-export const OPEN_QUESTION = /\bTo answer: peerlink yes {3}or {3}peerlink no\b|\n *Type the number: peerlink 1|\n *To do it: peerlink [^\n]+$/;
+/** An answer that waits for one more line of the person: that line stays the last one. (Where a list opens, its hint: codex-form.ts.) */
+export const OPEN_QUESTION = /\bTo answer: peerlink yes {3}or {3}peerlink no\b|\n *Type the number: peerlink 1|\n *Choose a row with the arrow keys and Enter, or type\b|\n *To do it: peerlink [^\n]+$/;
 
 /** One line of a row's words, short enough for a hint. */
 const oneLine = (t: string): string => {
