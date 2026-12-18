@@ -400,14 +400,18 @@ const SHELL_STARTUP = [
 const AUTOSTART = /(^|\/)(library\/launch(agents|daemons)|\.config\/(autostart|systemd|fish)|\.local\/share\/systemd|etc\/(cron[^/]*|systemd|profile\.d))(\/|$)/;
 const CI_FILES = [".gitlab-ci.yml", "azure-pipelines.yml", "azure-pipelines.yaml", "jenkinsfile", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml"];
 const CI_DIRS = [".circleci", ".buildkite", ".woodpecker"];
-const LATER_DIRS = [".git", ".vscode", ".idea", ".devcontainer"];
+const LATER_DIRS = [".git", ".vscode", ".idea", ".devcontainer", ".cursor", ".windsurf", ".clinerules", ".aider"];
 /** Folders of coding agents (settings, hooks, MCP servers, skills): always blocked. */
 const AGENT_DIRS = [".claude", ".codex", ".gemini", ".opencode", ".agents"];
 const AGENT_FILES = [".mcp.json", "opencode.json", "opencode.jsonc"];
 const LATER_FILES = [
   "claude.md", "claude.local.md", "agents.md", "gemini.md", ".envrc", ".inputrc", ".gitconfig",
   ".gitattributes", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".tool-versions", ".nvmrc",
+  // Other agents' instructions and tool managers that act by themselves (S2 of the fifth review).
+  ".cursorrules", ".windsurfrules", ".clinerules", ".aider.conf.yml", "copilot-instructions.md", "mise.toml", ".mise.toml",
 ];
+/** Hook managers: their files run at the next git step, like .husky (S2 of the fifth review). */
+const HOOK_MANAGER_FILES = ["lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "lefthook-local.yml", ".pre-commit-config.yaml"];
 
 /**
  * Files whose edits act after this turn, by how strictly they are guarded in a peer or webhook turn:
@@ -435,7 +439,7 @@ export function persistentKind(p, cwd = process.cwd()) {
     const slashed = abs.toLowerCase().replace(/\\/g, "/");
     if (AUTOSTART.test(slashed) || WINDOWS_AUTOSTART.test(slashed)) take("always");
     if (dirs.includes(".husky") || dirs.includes(".githooks") || base === ".husky" || base === ".githooks") take("always");
-    if (SHELL_STARTUP.includes(base)) take("always");
+    if (SHELL_STARTUP.includes(base) || HOOK_MANAGER_FILES.includes(base)) take("always");
     // Hooks and config under any .git folder (also .git/modules/<submodule>/hooks and /config).
     const gi = dirs.indexOf(".git");
     if (gi >= 0 && (dirs.slice(gi + 1).includes("hooks") || base === "config")) take("always");
@@ -574,6 +578,50 @@ export function isSafeCommand(cmd, cwd = process.cwd(), opts = {}) {
  * of a bare repository (HEAD beside objects and refs, or beside config) is refused, because git takes it before it looks
  * further up and its config can run any program; no repository up to the root: refused.
  */
+/**
+ * The names that make git take a folder as a repository, or that steer it there (the sixth review): a turn must never
+ * write them, and git runs with no question only where none of them is on the way up.
+ */
+const GIT_TELLS = ["HEAD", "commondir", "gitdir", "config.worktree", "packed-refs"];
+/** A path that a write must not create or change in a guarded turn: a git tell, a .git file, anything in a .git folder. */
+export function gitInternal(p, cwd = process.cwd()) {
+  if (typeof p !== "string" || !p) return false;
+  const parts = path.resolve(cwd, expand(p)).split(/[\\/]+/);
+  const base = parts.at(-1) ?? "";
+  return parts.slice(0, -1).some((d) => d.toLowerCase() === ".git") || base.toLowerCase() === ".git" || GIT_TELLS.some((t) => t.toLowerCase() === base.toLowerCase());
+}
+
+/**
+ * The strict proof for git with no question (the sixth review; a turn of "Always allow" or after a yes only: in a turn
+ * with the data guard git is never in the list). From the command's own folder up: no folder is a link; no folder holds a
+ * git tell (GIT_TELLS, or objects beside refs), also the folder where the walk stops; the first folder with an entry
+ * named .git stops it, and that .git is a folder (or a .git file into a real .git folder: a worktree). Else: asked.
+ */
+export function gitRepoStrict(cwd) {
+  const kind = (p) => {
+    try {
+      const s = lstatSync(p);
+      return s.isSymbolicLink() ? "link" : s.isDirectory() ? "dir" : s.isFile() ? "file" : "other";
+    } catch {
+      return null;
+    }
+  };
+  let dir = path.resolve(cwd);
+  for (let i = 0; i < 200; i++) {
+    if (kind(dir) !== "dir") return false;
+    if (GIT_TELLS.some((t) => kind(path.join(dir, t)) !== null)) return false;
+    if (kind(path.join(dir, "objects")) !== null && kind(path.join(dir, "refs")) !== null) return false;
+    const k = kind(path.join(dir, ".git"));
+    if (k === "dir") return true;
+    if (k === "file") return gitRepoProven(dir);
+    if (k !== null) return false;
+    const up = path.dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+  return false;
+}
+
 export function gitRepoProven(cwd) {
   let dir = realPath(".", cwd);
   const kind = (p) => {
@@ -716,14 +764,18 @@ function safeWords(w, piped, cwd, opts = {}) {
   }
   if (name === "git") {
     // Only where the guard knows the real folder of the command, and git opens a real repository there (gitRepoProven).
-    if (opts.git === false || !gitRepoProven(cwd)) return false;
+    // Only in a turn of "Always allow" or after a yes (opts.git "strict"), and only where gitRepoStrict proves what git
+    // opens. A turn with the data guard never runs git with no question (the sixth review).
+    if (opts.git !== "strict" || !gitRepoStrict(cwd) || !gitRepoProven(cwd)) return false;
     // It names files of the whole repository, and the home folder can be one (dotfiles).
     if (!inProject(repoOf(cwd) ?? cwd, cwd)) return false;
     const r = rest.join(" ");
     return (
       /^status( (-s|--short|-b|--branch|-sb|--porcelain))*$/.test(r) ||
       /^diff (--stat|--name-only|--name-status|--shortstat)( (--cached|--staged))?$/.test(r) ||
-      /^branch --show-current$/.test(r)
+      /^branch --show-current$/.test(r) ||
+      // (No patch: a log with -p or --stat could run a diff program of the config.)
+      /^log( (--oneline|-n \d{1,4}|-\d{1,4}|--no-decorate))*$/.test(r)
     );
   }
   return false;
@@ -779,6 +831,11 @@ const LATER_COMMANDS = /(^|[;&|(`\n]|\b(?:sudo|nohup|env|exec)\s)\s*(?:\S*\/)?(?
  * Programs that go on after the turn, detached, with a terminal of their own or none (tmux, screen, nohup, setsid, at,
  * launchctl, schtasks): such a program could later type peerlink's commands as the person (N1 of the fourth review).
  */
+/** Does this shell command run git (also as git.exe, by a path, or through env, xargs, exec)? */
+export function runsGit(command) {
+  return typeof command === "string" && shellForms(command).some((t) => GIT_PROGRAM.test(t));
+}
+const GIT_PROGRAM = /(?:^|[\s;&|(`'"$=]|[\\/])git(?:-[a-z][a-z-]*)?(?:\.exe)?(?=$|[\s;&|)`'"<>])/i;
 const DETACHED = /(?:^|[;&|(`\n]|\b(?:sudo|env|exec|command)\s)\s*(?:\S*[\\/])?(?:tmux|screen|nohup|setsid|disown|at|batch|launchctl|schtasks|systemd-run|start-process|dtach|abduco|daemonize)(?:\.exe)?(?=$|[\s;&|)`'"<>])/i;
 export function startsDetached(command) {
   return typeof command === "string" && shellForms(command).some((t) => DETACHED.test(t));
@@ -940,6 +997,7 @@ export function decide(tool, input, from, cwd, turn = {}) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
     if (typeof p !== "string" || !p) return reason(`peerlink guard: this turn handles a message from ${from}, and the guard could not read which file this edit changes, so it is blocked.`);
     if (isSecretPath(p, cwd)) return secret;
+    if (gitInternal(p, cwd)) return persistent;
     const kind = persistentKind(p, cwd);
     if (kind === "always") return always;
     if (kind === "later") return persistent;
@@ -1231,6 +1289,10 @@ function strongRow(tool, i, from, cwd, shell) {
   const secret = reason("secret files stay closed.");
   const always = reason("the settings, hooks and commands of coding agents, peerlink's own files, git hooks, shell startup files and autostart folders stay closed.");
   if (SCHEDULES.has(tool)) return reason("a message cannot schedule prompts or tasks.");
+  // Something that goes on after the turn: a background command, a watcher, a background agent, the loop and schedule
+  // skills (S1 of the fifth review; N1 refuses the programs that do it).
+  if (tool === "Monitor" || i.run_in_background === true || (tool === "Skill" && /^(?:loop|schedule)$/i.test(String(i.skill ?? i.name ?? i.command ?? "").replace(/^\//, ""))))
+    return reason("a message cannot start something that goes on after this turn (a background command, a watcher, a background agent, a loop or a schedule).");
   if (READS.has(tool)) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
     if (isSecretPath(p, cwd) && !isInboxPath(p, cwd)) return secret;
@@ -1244,6 +1306,8 @@ function strongRow(tool, i, from, cwd, shell) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
     if (typeof p !== "string" || !p) return reason("the guard could not read which file this edit changes.");
     if (isSecretPath(p, cwd)) return secret;
+    // (git's own names: HEAD, commondir, config.worktree, a .git file or folder: the sixth review.)
+    if (gitInternal(p, cwd)) return reason("git's own files (HEAD, commondir, config.worktree, packed-refs, .git) stay closed.");
     if (persistentKind(p, cwd) === "always" || outsideProject(p, cwd) === "runs") return always;
     return null;
   }
@@ -1253,6 +1317,11 @@ function strongRow(tool, i, from, cwd, shell) {
     if (schedulesLater(i.command)) return reason("a message cannot schedule commands for later.");
     if (startsAgent(i.command) || runsPeerlink(i.command)) return reason("a message cannot start a coding agent or peerlink.");
     if (startsDetached(i.command)) return reason("a message cannot start a program that goes on after this turn (tmux, screen, nohup, setsid, at, launchctl, schtasks).");
+    // git: only a plain read (status, diff --stat, branch --show-current) in a normal repository, proven (the sixth review).
+    if (runsGit(i.command)) {
+      const at = typeof i.workdir === "string" && i.workdir ? path.resolve(cwd, i.workdir) : cwd;
+      if (!isSafeCommand(i.command, at, { git: "strict" })) return reason("git runs here only as a plain read (git status, git diff --stat, git branch --show-current) in a normal repository.");
+    }
     const danger = tool === "PowerShell" || WINDOWS ? windowsDanger(i.command) : null;
     if (danger === "secret") return secret;
     if (danger === "always" || shellTouchesAlways(i.command, cwd)) return always;

@@ -540,7 +540,8 @@ export class SessionApp extends PeerApp {
     // owner opened and read completely before the yes.
     const known = msgId ? this.accessById.get(msgId) : undefined;
     const t = this.turn;
-    const strong = (known?.access === "allowed" || known?.access === "me") && t.tainted && t.access === known.access && t.by === known.code;
+    // (In a turn of "It's me", a file of any sender with "It's me" keeps it: all of them are the owner.)
+    const strong = t.tainted && ((known?.access === "me" && t.access === "me") || ((known?.access === "allowed" || known?.access === "me") && t.access === known.access && t.by === known.code));
     const seen = msgId !== undefined && known?.access === "yes" && this.seenLong.has(msgId) && t.tainted && t.access === "yes" && t.by === known.code;
     this.taintTurn(from.name, null, sourceOfMeta({ kind: "peer", from_code: from.code, from_name: from.name }), strong || seen ? { access: known!.access, code: known!.code } : undefined);
     this.turn.exposed = true;

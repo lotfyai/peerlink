@@ -213,7 +213,8 @@ function asKnown(tool: string, i: Rec): [string, Rec] {
     case "edit_file":
       return ["Edit", { file_path: i.Path }];
     case "run_command":
-      return ["Bash", { command: i.CommandLine, ...(typeof i.Cwd === "string" && i.Cwd ? { workdir: i.Cwd } : {}) }];
+      // (Blocking false: agy lets it run on after the call, as a background command: S1 of the fifth review.)
+      return ["Bash", { command: i.CommandLine, ...(typeof i.Cwd === "string" && i.Cwd ? { workdir: i.Cwd } : {}), ...(i.Blocking === false ? { run_in_background: true } : {}) }];
     case "search_web":
       return ["WebSearch", {}];
     case "ask_question":

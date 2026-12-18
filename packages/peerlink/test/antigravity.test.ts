@@ -79,7 +79,8 @@ describe("the guard in a turn that another person's message started", () => {
 
   it("reads the project and nothing else; commands, the web, agents, timers and unknown tools wait for the person", () => {
     expect(g("read_file", { Path: path.join(proj, "app.ts") })).toBe("runs");
-    expect(g("run_command", { CommandLine: "git status" })).toBe("runs");
+    // (git never runs with no question in a turn with the data guard: the sixth review.)
+    expect(g("run_command", { CommandLine: "git status" })).toBe("deny");
     expect(g("update_steps", {})).toBe("runs");
     expect(g("manage_task", { Action: "list" })).toBe("runs");
     for (const [tool, input] of [

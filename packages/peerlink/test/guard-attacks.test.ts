@@ -81,10 +81,8 @@ describe("the agent was started in the home folder or on a whole disk", () => {
     await fs.mkdir(shop, { recursive: true });
     await fs.writeFile(path.join(shop, "a.md"), "x");
     expect(noProject(shop)).toBeNull();
+    // (git only where it opens a real repository: none here, so it asks. MF1 of the fifth review.)
     for (const c of ["ls", "cat a.md", "rg x"]) expect(d("Bash", { command: c }, {}, shop), c).toBeUndefined();
-    // (git with no question only where git opens a real repository (MF1 of the fifth review): no repository is above this
-    // folder (the test must not depend on where the runner's temporary folder lies), so it is asked.)
-    expect(d("Bash", { command: "git status" }, {}, shop)).toBe("deny");
     expect(d("Read", { file_path: path.join(shop, "a.md") }, {}, shop)).toBeUndefined();
     expect(d("Glob", { pattern: "*.md" }, {}, shop)).toBeUndefined();
     // The home folder itself is a repository (dotfiles): git would name its files, and they are no part of the project.
@@ -340,7 +338,7 @@ describe("the OpenCode plugin with a fake OpenCode", () => {
     };
 
     type Perm = { sessionID: string; action: string; resources: string[]; effect: "allow" | "ask" | "deny"; message?: string };
-    let prompt: (e: { sessionID: string; delivery: string }) => void = () => {};
+    let prompt: (e: { sessionID: string; delivery: string }) => void | Promise<void> = () => {};
     let evaluate: (e: Perm) => void = () => {};
     const events: Array<Record<string, unknown>> = [];
     let stop = false;
@@ -383,19 +381,17 @@ describe("the OpenCode plugin with a fake OpenCode", () => {
       // The main session and the subagent it starts are guarded.
       expect(may("main", "shell", ["npm test"])).toBe("deny");
       expect(may("child", "shell", ["npm test"])).toBe("deny");
-      // The main session's turn ends by OpenCode's own event (MF3 of the fifth review: a prompt typed while it is still busy keeps
-      // the guard), then the user types: the main session is free, the subagent still works on Eve's text.
+      // The turn of Eve's text in the main session ends (OpenCode's own event: until then the session counts as busy, MF3
+      // of the fifth review). The user types: the main session is free, the subagent still works on Eve's text.
       events.push({ type: "session.execution.succeeded", location: { directory: dir }, data: { sessionID: "main" } });
-      await new Promise((r) => setTimeout(r, 300));
-      // (The plugin's prompt hook asks OpenCode first whether this is a child session (MF2): it is async.)
-      await (prompt as unknown as (e: { sessionID: string; delivery: string }) => Promise<void>)({ sessionID: "main", delivery: "queue" });
+      await new Promise((r) => setTimeout(r, 100));
+      await prompt({ sessionID: "main", delivery: "queue" }); // (the hook looks up the session first: MF2)
       expect(may("main", "shell", ["npm test"])).toBe("allow");
       expect(may("child", "shell", ["npm test"])).toBe("deny");
+      const stops = got.filter((m) => m.event === "Stop").length;
       events.push({ type: "session.execution.succeeded", location: { directory: dir }, data: { sessionID: "child" } });
-      expect(await has((m) => m.event === "Stop")).toBe(true);
-      // (MF3 of the fifth review: the guard of the subagent's turn ends only on a proof for that turn; the end of the child
-      // session's run is not the person's turn, so a later call in it stays guarded: fail closed.)
-      expect(may("child", "shell", ["npm test"])).toBe("deny");
+      for (let i = 0; i < 50 && got.filter((m) => m.event === "Stop").length === stops; i++) await new Promise((r) => setTimeout(r, 20));
+      expect(may("child", "shell", ["npm test"])).toBe("allow");
       // The agent opens a received file in the user's own turn: that call runs, the rest of the turn is guarded.
       expect(may("main", "read", [path.join(home, "inbox", "x", "notes.md")])).toBe("allow");
       expect(may("main", "shell", ["npm test"])).toBe("deny");

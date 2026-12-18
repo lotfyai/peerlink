@@ -111,8 +111,9 @@ export function joinAccess(turn: { access: TurnAccess; code: string | null } | n
   if (!turn) return next.access;
   if (next.access === "wait") return turn.access;
   if (turn.access === "wait") return next.access;
-  // "It's me" holds only while every text is of that sender; beside anything else it counts as a strong row ("allowed").
-  if (turn.access === "me" && next.access === "me") return turn.code !== null && turn.code === next.code ? "me" : null;
+  // "It's me" holds while every text is of a sender with that row (the owner's own choice, also for two of them: their
+  // other computer and their chat app); beside anything else it counts as a strong row ("allowed").
+  if (turn.access === "me" && next.access === "me") return "me";
   if (turn.access === "me" || next.access === "me") return joinAccess({ access: turn.access === "me" ? "allowed" : turn.access, code: turn.code }, { access: next.access === "me" ? "allowed" : next.access, code: next.code });
   // The owner's own prompt with a message that they said yes to: what comes in later does not make it more.
   // (Only for the same sender: the rights of a yes end when its sender loses access, and a turn knows one sender: note
@@ -177,6 +178,8 @@ export function shownText(text: string): { text: string; hidden: number } {
     // fillers, the combining joiner, the Khmer and Mongolian signs with no form).
     .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|[\udb40-\udb43][\udc00-\udfff]/g, () => (hidden++, ""))
     // Every kind of space is a plain space (the no-break space, the wide and thin spaces): no space can look like a margin of peerlink.
+    // Every other format sign, the object sign and a half of a broken pair (S4 of the fifth review).
+    .replace(/[\p{Cf}\uFFFC\uD800-\uDFFF]/gu, () => (hidden++, ""))
     .replace(/[\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, (c) => (c === "\t" ? "  " : " "));
   return { text: clean.replace(/ +$/gm, "").trim(), hidden };
 }

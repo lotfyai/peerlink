@@ -149,7 +149,7 @@ describe("the list over the input box", () => {
     await typed("peerlink ");
     await key("escape");
     expect(box.text).toBe("peerlink ");
-    await hooks["command.run"]!($, { command: "peer", args: "" }, async () => null);
+    await hooks["command.run"]!($, { command: "peer", args: "", origin: { kind: "composer" } }, async () => null);
     await vi.waitFor(async () => expect((await list()).join("\n")).toContain("Write a message to"));
     expect(box.text).toBe("/peer ");
     await key("escape");
@@ -282,7 +282,7 @@ describe("peerlink ... and Enter", () => {
     await hooks["ui.key return"]!($, { component: "Prompt", key: "return" }, same);
     return box.text;
   };
-  const run = (args: string) => hooks["command.run"]!($, { command: "peer", args }, same);
+  const run = (args: string) => hooks["command.run"]!($, { command: "peer", args, origin: { kind: "composer" } }, same);
 
   it("/pe: the root, the seven words of every day and each shared session are slash commands; with something missing, the line goes into the box", async () => {
     // (Registered at the start of the session, each name one time: a second start asks for nothing again.)
@@ -290,7 +290,14 @@ describe("peerlink ... and Enter", () => {
     await hooks["session.start"]!($, {}, same);
     expect(registered).toEqual(before);
     expect(registered).toEqual(["peer", "peer-message", "peer-reply", "peer-send", "peer-share", "peer-unshare", "peer-inbox", "peer-status", "peer-to-sara-payments", "peer-to-sara-web", "peer-to-omar-api"]);
-    const slash = (command: string, args = "") => hooks["command.run"]!($, { command, args }, same);
+    const slash = (command: string, args = "") => hooks["command.run"]!($, { command, args, origin: { kind: "composer" } }, same);
+    // (S3 of the fifth review: a "/peer ..." that no person typed here runs nothing.)
+    for (const kind of ["scheduled-trigger", "channel", "peer", "sdk", "plugin", "unclassified"]) {
+      const before = ran.length;
+      const r = await hooks["command.run"]!($, { command: "peer-share", args: "eve always allow", origin: { kind } }, same);
+      expect(String((r as { text?: string }).text), kind).toMatch(/^✗ Not done/);
+      expect(ran.length, kind).toBe(before);
+    }
     await slash("peer-to-sara-web");
     await vi.waitFor(() => expect(box.text).toBe("/peer message sara/web: "));
     await slash("peer-share");
