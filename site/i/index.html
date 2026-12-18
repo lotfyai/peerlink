@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UhNYcIIzHO1JC+/iCpM79EG5vD7NQMBnZ20cx8uaNmQ='; style-src 'sha256-qqBru2lczrmwmJyJKUszjtubdx5vZuifiADOC2vSMJw='; img-src 'none'; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SeCuvvB7hgHO+14k7EUOpHUkAutaTSyy9ZH+hAvrkkU='; style-src 'sha256-xgJq4gJ69u3ns81yzXCgYBdkarMUiIe3MtJclbAHSWo='; img-src 'none'; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>peerlink invite</title>
@@ -18,7 +18,7 @@ h1{color:var(--ink);font-size:30px;line-height:1.2;letter-spacing:-.02em;margin:
 p{margin:0 0 1rem}
 ol{margin:0 0 1rem;padding-left:1.25rem}
 li{margin:0 0 .5rem}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:.1rem .35rem;text-transform:none;letter-spacing:normal}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:.1rem .35rem;text-transform:none;letter-spacing:normal;overflow-wrap:anywhere}
 .label{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 .5rem}
 button{font:inherit;font-weight:600;color:#fff;background:var(--azure);border:0;border-radius:8px;padding:.6rem 1rem;cursor:pointer}
 button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
@@ -56,22 +56,31 @@ button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
   "use strict";
   // The key is in the part after "#". Browsers never send it to any server; this script
   // reads it only to check the link and to copy it. It sends nothing and stores nothing.
+  // The copied line can be pasted into a terminal, so only the signs of a real link pass:
+  // letters, digits and . % _ ~ - (never ; | & $ ( ) { } or a quote). The line is built from
+  // the checked parts, never from the address as it stands.
   var hash = location.hash.slice(1);
-  var params = new URLSearchParams(hash);
-  var ok = /^[A-Za-z0-9_-]{22}([&,]r=[^&,\s]+)?$/.test(hash) ||
-    (/^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{22}$/.test(params.get("k") || "") && !!params.get("r"));
+  var WORD = "[A-Za-z0-9_-]{22}";
+  var SERVER = "[A-Za-z0-9.%_~-]{1,300}";
+  var short = new RegExp("^(" + WORD + ")(?:[,&]r=(" + SERVER + "))?$").exec(hash);
+  var long = new RegExp("^k=(" + WORD + "\\." + WORD + ")&r=(" + SERVER + ")$").exec(hash);
+  var token = /^\/i\/([A-Za-z0-9_-]{8,200})$/.exec(location.pathname);
+  var link = null;
+  if (short && /^\/i\/?$/.test(location.pathname)) link = location.origin + "/i/#" + short[1] + (short[2] ? ",r=" + short[2] : "");
+  else if (long && token) link = location.origin + "/i/" + token[1] + "#k=" + long[1] + "&r=" + long[2];
   var good = document.getElementById("good");
   var bad = document.getElementById("bad");
-  if (!ok) {
+  if (!link) {
     good.hidden = true;
     bad.hidden = false;
     return;
   }
+  var line = "peerlink accept " + link;
+  document.getElementById("line").textContent = line;
   var status = document.getElementById("status");
   document.getElementById("copy").addEventListener("click", function () {
-    var line = "peerlink accept " + location.href;
     var done = function () { status.textContent = "Copied. Paste it into your coding session and press Enter."; };
-    var fail = function () { status.textContent = "Copy did not work. Type peerlink accept, a space, and the whole address from the address bar."; };
+    var fail = function () { status.textContent = "Copy did not work. Select the line above and copy it."; };
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(line).then(done, fail);
     else fail();
   });
