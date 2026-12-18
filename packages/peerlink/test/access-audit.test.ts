@@ -672,6 +672,21 @@ describe("the third pass of the review", () => {
     await types(shop, `share with ${eve.code} ask first`);
   }, 120_000);
 
+  it("S2 (fourth pass): in a strong-row turn a content search over a folder that holds a secret or peerlink's own folder is refused, as in the data guard", async () => {
+    await fs.mkdir(path.join(shopDir(), "src"), { recursive: true });
+    await fs.writeFile(path.join(shopDir(), "src", "a.ts"), "export const a = 1;\n");
+    await saraTurn();
+    expect(guardSays("Grep", { pattern: "API_KEY", path: path.dirname(omar.home) })).toBe("deny");
+    // (That folder holds the inbox too: the turn has the data guard from now on.)
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
+    await stop(shop);
+    await saraTurn();
+    expect(guardSays("Grep", { pattern: "export", path: path.join(shopDir(), "src") })).toBe("allow");
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed" });
+    await stop(shop);
+  }, 120_000);
+
+
 });
 
 describe("new keys", () => {

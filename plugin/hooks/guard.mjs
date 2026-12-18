@@ -917,7 +917,8 @@ export function decide(tool, input, from, cwd, turn = {}) {
 export function opensInbox(input, cwd = process.cwd()) {
   const i = input ?? {};
   const paths = [i.file_path, i.absolute_path, i.path, i.notebook_path, i.dir_path, ...(Array.isArray(i.paths) ? i.paths : []), ...(Array.isArray(i.include) ? i.include : [])];
-  if (paths.some((p) => typeof p === "string" && (isInboxPath(p, cwd) || isInboxPath(path.join(p, "x"), cwd)))) return true;
+  // (Also a folder above the inbox: a search or a list over it reaches the received files. S2.)
+  if (paths.some((p) => typeof p === "string" && p && (isInboxPath(p, cwd) || isInboxPath(path.join(p, "x"), cwd) || holdsInbox(p, cwd)))) return true;
   const cmd = Array.isArray(i.command) ? i.command.join(" ") : i.command;
   if (typeof cmd !== "string") return false;
   if (isInboxPath(path.join(cwd, "x"), "/")) return true;
@@ -931,6 +932,13 @@ export function inboxPathOf(input, cwd = process.cwd()) {
   const i = input ?? {};
   for (const p of [i.file_path, i.absolute_path, i.path, i.notebook_path]) if (typeof p === "string" && p && isInboxPath(p, cwd)) return realPath(p, cwd);
   return null;
+}
+
+/** This folder holds peerlink's inbox: a search or a list over it reaches received files. */
+function holdsInbox(p, cwd) {
+  const inbox = [plainPath(path.join(home(), "inbox"), "/"), realPath(path.join(home(), "inbox"), "/")];
+  const at = [plainPath(p, cwd), realPath(p, cwd)];
+  return at.some((d) => d && isFolder(d) && inbox.some((r) => r !== d && under(r, d)));
 }
 
 const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/;
@@ -974,6 +982,8 @@ function strongRow(tool, i, from, cwd, shell) {
     if (isSecretPath(p, cwd) && !isInboxPath(p, cwd)) return secret;
     const glob = tool === "Grep" ? i.glob : tool === "Glob" ? i.pattern : null;
     if (mentionsSecret(glob) || isSecretPath(glob, cwd)) return secret;
+    // A content search over a folder that holds a secret (peerlink's own folder, ~/.ssh): as strict as the data guard (S2).
+    if (tool === "Grep" && folderProblem(typeof p === "string" && p ? p : cwd, cwd) === "secret") return secret;
     return null;
   }
   if (WRITES.has(tool)) {
