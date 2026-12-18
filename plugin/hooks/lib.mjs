@@ -2,7 +2,7 @@
 // Every hook finishes in well under 100 ms. signal.mjs exits 0 on any internal
 // error; guard.mjs fails closed in a guarded turn (see guard.mjs).
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { accessSync, closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -786,8 +786,14 @@ export function noteEnded(conversation, agentPid) {
 export async function askService(msg, waitMs = 1000) {
   try {
     const info = JSON.parse(readFileSync(path.join(runDir(), "service.json"), "utf8"));
-    if (!alive(info.pid)) return null;
-    return await request({ sock: info.sock, pid: info.pid }, msg, waitMs);
+    if (!alive(info.pid) || typeof info.key !== "string" || !/^[0-9a-f]{64}$/.test(info.key)) return null;
+    // The service proves itself with the key of its start, which only this user's own folder holds (and so does this hook).
+    const proof = (side, n) => createHmac("sha256", Buffer.from(info.key, "hex")).update(`${side}\n${n}`).digest("hex");
+    const n = randomBytes(16).toString("hex");
+    const r = await request({ sock: info.sock, pid: info.pid }, { ...msg, n, mac: proof("client", n) }, waitMs);
+    if (!r || typeof r !== "object" || r.proof !== proof("service", n)) return null;
+    const { proof: _p, ...answer } = r;
+    return answer;
   } catch {
     return null;
   }

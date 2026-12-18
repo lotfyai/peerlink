@@ -8,7 +8,7 @@
 // A record is written by the helper that holds a strong row, at a normal close of its window ("hand-over"). The service
 // never makes a grant by itself: it only keeps what a helper handed over. A helper that was killed hands nothing over, so
 // its rows end (access.ts, Grant.by).
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { promises as fs, readFileSync, readdirSync, rmSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -172,6 +172,12 @@ export interface ServiceInfo {
   sock: string;
   started_at: number;
   version: string;
+  /**
+   * A secret of this start of the service (hex), in this user's own folder only (run/service.json, 0600). A caller proves
+   * itself to the service with it, and the service proves itself to the caller: another user of the computer who listens on
+   * a socket or a pipe in the service's place cannot answer (security pass 6, S4).
+   */
+  key: string;
 }
 
 export function runDir(): string {
@@ -179,21 +185,44 @@ export function runDir(): string {
 }
 const infoPath = (): string => path.join(runDir(), "service.json");
 
-/** The socket of the service: a file in the run folder; a pipe on Windows; a private folder when the path is too long. */
-export function serviceSocket(): string {
-  const mark = createHash("sha256").update(peerlinkHome()).digest("hex").slice(0, 16);
-  if (process.platform === "win32") return `\\\\.\\pipe\\peerlink-service-${mark}`;
+/**
+ * Where the service listens, new for each start (security pass 6, S4): a pipe on Windows whose name has a random part that
+ * only this user's run/service.json holds; on macOS and Linux a socket in the run folder, or, when that path is too long
+ * for a socket, in a NEW folder in the temp folder (made by mkdtemp: 0700, this user's), never a name that another user can
+ * guess and take first. Each folder is checked: this user's, not a link, closed to others.
+ */
+export async function newServiceSocket(platform: NodeJS.Platform = process.platform): Promise<string> {
+  if (platform === "win32") return `\\\\.\\pipe\\peerlink-service-${randomBytes(16).toString("hex")}`;
+  await fs.mkdir(runDir(), { recursive: true, mode: 0o700 });
+  await privateFolder(runDir(), true);
   const p = path.join(runDir(), "service.sock");
   if (Buffer.byteLength(p) < 100) return p;
-  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  return path.join(os.tmpdir(), `peerlink-${uid}-${mark.slice(0, 8)}`, "service.sock");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "peerlink-svc-"));
+  await privateFolder(dir, false);
+  return path.join(dir, "service.sock");
 }
+
+/** This user's folder, not a link, closed to others; `repair`: a folder of this user that others can enter is closed first. */
+export async function privateFolder(dir: string, repair: boolean): Promise<void> {
+  if (process.platform === "win32") return;
+  let st = await fs.lstat(dir);
+  const mine = typeof process.getuid !== "function" || st.uid === process.getuid();
+  if (repair && mine && st.isDirectory() && !st.isSymbolicLink() && (st.mode & 0o077) !== 0) {
+    await fs.chmod(dir, 0o700);
+    st = await fs.lstat(dir);
+  }
+  if (!st.isDirectory() || st.isSymbolicLink() || !mine || (st.mode & 0o077) !== 0) throw new Error(`${dir} is not a private folder of this user, so peerlink's background service does not listen there`);
+}
+
+/** The proof of one side for one question (`n`): HMAC-SHA256 with the key of this start of the service. */
+export const serviceProof = (key: string, side: "client" | "service", n: string): string => createHmac("sha256", Buffer.from(key, "hex")).update(`${side}\n${n}`).digest("hex");
+export const sameProof = (a: unknown, b: string): boolean => typeof a === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 /** The service that runs now, or null. */
 export function serviceInfo(): ServiceInfo | null {
   try {
     const i = JSON.parse(readFileSync(infoPath(), "utf8")) as ServiceInfo;
-    return i && Number.isInteger(i.pid) && typeof i.sock === "string" && pidAlive(i.pid) ? i : null;
+    return i && Number.isInteger(i.pid) && typeof i.sock === "string" && typeof i.key === "string" && /^[0-9a-f]{64}$/.test(i.key) && pidAlive(i.pid) ? i : null;
   } catch {
     return null;
   }
@@ -222,6 +251,8 @@ export function askService(msg: Record<string, unknown>, ms = 3000): Promise<Rec
     let done = false;
     const c = net.connect(info.sock);
     c.setEncoding("utf8");
+    // (A question carries this caller's proof; an answer counts only with the service's proof for the same question.)
+    const n = randomBytes(16).toString("hex");
     const finish = (v: Record<string, unknown> | null): void => {
       if (done) return;
       done = true;
@@ -230,7 +261,7 @@ export function askService(msg: Record<string, unknown>, ms = 3000): Promise<Rec
       resolve(v);
     };
     const t = setTimeout(() => finish(null), ms);
-    c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
+    c.on("connect", () => c.write(`${JSON.stringify({ ...msg, n, mac: serviceProof(info.key, "client", n) })}\n`));
     c.on("data", (d: string) => {
       buf += d;
       if (buf.length > 4 * 1024 * 1024) return finish(null);
@@ -238,7 +269,9 @@ export function askService(msg: Record<string, unknown>, ms = 3000): Promise<Rec
       if (i < 0) return;
       try {
         const v = JSON.parse(buf.slice(0, i)) as unknown;
-        finish(v && typeof v === "object" ? (v as Record<string, unknown>) : null);
+        if (!v || typeof v !== "object" || !sameProof((v as Record<string, unknown>).proof, serviceProof(info.key, "service", n))) return finish(null);
+        const { proof: _p, ...answer } = v as Record<string, unknown>;
+        finish(answer);
       } catch {
         finish(null);
       }
