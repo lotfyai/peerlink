@@ -307,3 +307,28 @@ describe("MF1 of the fifth review: git runs with no question only where git open
     }
   });
 });
+
+describe("the no-question list: only flags that start no program and write no file (fifth review, after MF1)", () => {
+  it("refuses every form that runs a program, writes a file, reads peerlink's folder, or has a shell sign; the plain forms run", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const repo = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pl-flags-")));
+    execFileSync("git", ["init", "-q", repo]);
+    await fs.writeFile(path.join(repo, "a.txt"), "x\n");
+    try {
+      const say = (c: string) => decide("Bash", { command: c }, "Eve", repo, { exposed: true, allowed: [] })?.permissionDecision ?? "runs";
+      for (const c of [
+        "rg --pre sh x a.txt", "rg --pre-glob '*' x .", "rg --hostname-bin sh x .", "RIPGREP_CONFIG_PATH=/tmp/c rg x .",
+        "sort --compress-program=sh a.txt", "sort -o out a.txt", "sort --output=out a.txt", "sort -T /tmp a.txt",
+        "sed s/x/y/e a.txt", "sed -n 1e a.txt", "sed -n 1w out a.txt", "sed -i 1p a.txt", "sed -n -f s.sed a.txt",
+        "find . -exec sh {} ;", "find . -execdir sh {} +", "find . -ok rm {} ;", "find . -okdir rm {} ;", "find . -delete", "find . -fprint out", "find . -fprintf out x", "find . -fls out",
+        "GREP_OPTIONS=x grep -r x .", "PAGER=sh grep -r x .", "X=1 ls",
+        "ls > out", "ls >> out", "ls 2> out", "cat <(ls)", "ls | sh", "ls | xargs rm", "echo $(id)", "echo `id`", "ls; id", "ls && id", "ls || id", "ls & id", "ls\nid", "cat <<EOF\nx\nEOF",
+        "cat ~/.peerlink/keys.json", "head ~/.peerlink/inbox/a", "wc ~/.peerlink/config.json", "nl ~/.peerlink/keys.json",
+      ])
+        expect(say(c), c).toBe("deny");
+      for (const c of ["git status", "ls", "cat a.txt", "sed -n 1,2p a.txt", "sort a.txt", "rg x .", "grep -r x .", "find . -name a.txt"]) expect(say(c), c).toBe("runs");
+    } finally {
+      await fs.rm(repo, { recursive: true, force: true });
+    }
+  });
+});
