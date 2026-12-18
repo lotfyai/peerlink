@@ -163,4 +163,13 @@ These were not run. The code for Windows is written and unit-tested with a stand
 7. `peerlink uninstall`: the same, and `%USERPROFILE%\.peerlink\wake.json` is gone.
 8. The computer sleeps: nothing wakes it (`powercfg /waketimers` shows no timer of peerlink; `powercfg /requests` shows no
    request of `node.exe`).
-9. `peerlink opencode` in a folder where a run works waits and says so.
+9. A Claude Code window closed with `/exit`: `%USERPROFILE%\.peerlink\wake.json` has the session with `held`, and its
+   `agent_pid` was the process of that window (Claude Code's SessionEnd hook on Windows names its own process: check that
+   it still lives when the hook runs).
+10. A Codex window closed: the run of a message goes through Codex's own background program (`--remote`); while it works,
+   the window shows it, and a prompt typed there runs after it.
+11. A program with another home folder than the user's own (set `USERPROFILE` to a test folder): `peerlink service start`
+   installs nothing ("the home folder is not this user's own").
+12. A key file instead of the Windows credential store: the service's memory stays under 90 MB (the key is opened in a
+   worker thread).
+(OpenCode has no wake, so its old check 9, "peerlink opencode waits", is gone.)

@@ -38,8 +38,8 @@ let svc: WakeService | null = null;
 let conv = "";
 let session = "";
 /** What the agent of a run does after the hook gave it the message (the test of each case sets it). */
-let script: (run: { peer: Peer; context: string; hook: Record<string, unknown> | null }) => Promise<void> = async () => {};
-const runs: Array<{ cmd: WakeCommand; context: string; hook: Record<string, unknown> | null; peer: Peer }> = [];
+let script: (run: { peer: Peer; context: string; hook: Record<string, unknown> | null; out: (stream: "out" | "err", chunk: string) => void }) => Promise<void> = async () => {};
+const runs: Array<{ cmd: WakeCommand; context: string; hook: Record<string, unknown> | null; peer: Peer; out: (stream: "out" | "err", chunk: string) => void }> = [];
 let agentEnds: Array<() => void> = [];
 
 const env = (more: Record<string, string> = {}) => ({ PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dirB, PEERLINK_SERVICE_HOST: `fake-files:${mgr}`, PEERLINK_SERVICE_PLATFORM: "darwin", ...more });
@@ -105,7 +105,7 @@ async function startService(limits: Deps["limits"] = {}): Promise<void> {
         // The prompt hook of the agent, with the one prompt of the run.
         const hook = await peer.signal({ event: "UserPromptSubmit", session_id: o.env.PEERLINK_WAKE_CONV, user_typed: true, said: cmd.args.find((a) => a === WAKE_PROMPT), wake: true, tainted: false, msg_ids: [] });
         if (process.env.WAKE_DEBUG) console.log("HOOK", JSON.stringify(hook), "\nSTDERR", peer.stderr.slice(-1800));
-        const run = { cmd, context: String(hook?.context ?? ""), hook, peer };
+        const run = { cmd, context: String(hook?.context ?? ""), hook, peer, out: o.onOut };
         runs.push(run);
         await new Promise<void>((done) => {
           agentEnds.push(done);
@@ -283,12 +283,28 @@ describe("wake: the whole way with real helpers", () => {
     expect(filesWith(homeB, "NO-FILE-9913")).toEqual([]);
   }, 60_000);
 
+  it("needs a yes: a step that the agent refused because nobody could say yes is named to the sender, on the line of the done message", async () => {
+    script = async ({ out }) => {
+      // Claude Code's last line of a run: the step that it refused (--permission-prompts none).
+      out("out", `${JSON.stringify({ type: "result", subtype: "success", permission_denials: [{ tool_name: "Bash", tool_input: { command: "npm publish" } }] })}\n`);
+    };
+    expect(await heldOnline()).toBe(true);
+    const r = await alice.send("Bob", "please publish the package");
+    const id = String(r.data.msg_id);
+    await until(() => runs.length === 3);
+    await until(async () => (await states(id)).some((x) => /needed Bob's yes/.test(x)), 20_000);
+    expect(await states(id)).toContain("done: `npm publish` needed Bob's yes, so it was not done");
+    expect(await states(id)).not.toContain("waiting_approval");
+    await until(async () => (await runLines()).length === 3);
+    expect((await runLines())[2]).toMatchObject({ end: "needs_yes" });
+  }, 60_000);
+
   it("two writers: a window that opens the conversation while a run works says so, its helper starts after the run, and the hook holds the person's prompt until then", async () => {
     let release = (): void => {};
     script = () => new Promise<void>((r) => (release = r));
     expect(await heldOnline()).toBe(true);
     await alice.send("Bob", "a long job");
-    await until(() => runs.length === 3);
+    await until(() => runs.length === 4);
     expect(runIn(conv)).toMatchObject({ for: "Alice" });
     // The window opens: Claude Code runs the start hook, and starts peerlink's helper.
     const start = await hook("SessionStart", { session_id: conv, source: "resume" });
@@ -302,7 +318,7 @@ describe("wake: the whole way with real helpers", () => {
     expect(held.reason).toMatch(/^peerlink works in this conversation for Alice right now, since \d\d:\d\d, so your prompt did not start\./);
     expect(held.reason).toContain("To end the work now: peerlink stop work");
     release();
-    await until(async () => (await runLines()).length === 3);
+    await until(async () => (await runLines()).length === 4);
     // After the run the window's helper is the session's helper: the same session, with its row taken back.
     await until(async () => (await win.call("my_code").catch(() => null))?.data?.connection === "online", 15_000);
     expect(await say(win, "status")).toMatch(/Alice always allowed/);
@@ -323,12 +339,12 @@ describe("wake: the whole way with real helpers", () => {
     expect(await heldOnline()).toBe(true);
     const r = await alice.send("Bob", "a job that is stopped");
     const id = String(r.data.msg_id);
-    await until(() => runs.length === 4);
+    await until(() => runs.length === 5);
     await until(() => runsNow().length === 1);
     const said = JSON.parse(await hook("UserPromptSubmit", { session_id: conv, prompt: "peerlink stop work" }));
     expect(said.stopReason ?? said.reason).toMatch(/^Stopped the work for Alice/);
     await until(async () => (await states(id)).some((x) => /Bob stopped the work/.test(x)));
-    expect((await until(async () => (await runLines())[3]))?.end).toBe("stopped");
+    expect((await until(async () => (await runLines())[4]))?.end).toBe("stopped");
     expect(runsNow()).toEqual([]);
     await hook("SessionStart", { session_id: conv, source: "resume" });
   }, 60_000);
