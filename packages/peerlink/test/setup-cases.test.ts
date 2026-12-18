@@ -276,7 +276,7 @@ describe("folders, updates and the peerlink command", () => {
     // Setup from the installed copy never sets up its own old files: npm's newest version does it (here a stand-in npx).
     const npx = path.join(tmp, "update", "npx");
     await fs.writeFile(npx, '#!/bin/sh\necho "npx $*"\n', { mode: 0o755 });
-    expect((await exec(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["setup", "--no-anywhere"], { ...env, PEERLINK_NPX: npx })).out).toBe("npx -y peerlink-cli@next setup --no-anywhere\n");
+    expect((await exec(path.join(env.PEERLINK_BIN_DIR, "peerlink"), ["setup", "--no-anywhere"], { ...env, PEERLINK_NPX: npx })).out).toBe(`${SETUP_LINE} --no-anywhere\n`);
   }, 120_000);
 
   it("the command names its repair when Node.js or the app folder is gone; doctor finds both, and another peerlink that comes first", async () => {
