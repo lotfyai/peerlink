@@ -839,6 +839,26 @@ export class PeerApp {
     await flushAgyCommands();
   }
 
+  /**
+   * May this session talk to that peerlink server? The public one, my own, a server on this computer when mine is one
+   * too (tests), and a server that I chose before: one where I signed up by accepting a link, or where a saved contact
+   * is. Any other server is refused here, with the one step that opens it (the person accepts an invite link from it,
+   * and acceptInvite asks first, refusing a private network address). So no tool call of the model and no turn that a
+   * text from outside started can make this computer talk to a new or an internal server (ATK-M3).
+   */
+  async mayUseServer(relay: string): Promise<void> {
+    const r = normalizeRelay(relay);
+    const home = this.identity.relay ? normalizeRelay(this.identity.relay) : null;
+    if (r === PUBLIC_RELAY || r === home || (onThisComputer(r) && home !== null && onThisComputer(home))) return;
+    if ((await loadState()).relays[r] || (await loadContacts()).some((c) => normalizeRelay(c.relay) === r)) return;
+    const host = new URL(r).host;
+    throw new UserError(
+      (await isPrivateHost(new URL(r).hostname).catch(() => true))
+        ? `Nothing was done: ${host} is a peerlink server inside a private network, and peerlink never uses one that you did not set.`
+        : `Nothing was done: ${host} is another peerlink server, and you never used it. To connect with a person there, accept their invite link.`,
+    );
+  }
+
   async ensureRegistered(base: string, force = false): Promise<void> {
     const b = normalizeRelay(base);
     if (!force) {
@@ -3227,6 +3247,7 @@ export class PeerApp {
       if (c) return { ...c, contact: c };
       this.requireConn();
       const relay = addr.host ? normalizeRelay(`https://${addr.host}`) : this.identity.relay!;
+      await this.mayUseServer(relay);
       const keys = await this.relayFor(relay).getKeys(addr.code);
       if (!keys) throw new UserError(`${addr.code} is not registered on ${new URL(relay).host}.`);
       return { code: addr.code, relay, sign_pk: keys.sign_pk, box_pk: keys.box_pk, name: addr.code, contact: null };
@@ -3247,6 +3268,7 @@ export class PeerApp {
     if (addr.code === this.identity.code) throw new UserError("that is your own code");
     this.requireConn();
     const relay = addr.host ? normalizeRelay(`https://${addr.host}`) : this.identity.relay!;
+    await this.mayUseServer(relay);
     const keys = await this.relayFor(relay).getKeys(addr.code);
     if (!keys) throw new UserError(`${addr.code} is not registered on ${new URL(relay).host}.`);
     void acceptNewKeys;
@@ -3360,6 +3382,7 @@ export class PeerApp {
   async relayOp(relay: string, op: string, args: Record<string, unknown>): Promise<unknown> {
     const conn = this.requireConn();
     if (normalizeRelay(relay) === this.identity.relay) return conn.request(op, args);
+    await this.mayUseServer(relay);
     await this.ensureRegistered(relay);
     return this.relayFor(relay).op(op, args);
   }
@@ -3379,6 +3402,7 @@ export class PeerApp {
     const conn = this.requireConn();
     // 8 s for each of the two tries: both end before the hook fast path stops waiting (20 s).
     if (normalizeRelay(relay) === this.identity.relay) return (await conn.request("send", { env, ...(prefer ? { prefer } : {}) }, 8000)) as SendResult;
+    await this.mayUseServer(relay);
     await this.ensureRegistered(relay);
     // Replies arrive at the home relay: allow the contact there.
     if (!this.allowedHome.has(env.to)) await this.allowAtHome(env.to);
@@ -3803,9 +3827,13 @@ export class PeerApp {
     const m = nameMatches(list, words);
     const show = (c: Contact) => ({ contact: label(c), contact_id: c.code, verified: c.verified !== "unverified", ...(c.key_confirm || c.key_mismatch ? { blocked: "keys changed" } : {}) });
     let link = await this.localLink(words).catch(() => null);
-    // A folder with the name of a contact: the words mean the person.
-    if (link?.implicit && m.exact.length && !(await this.meansOwnAgent(words, m.exact[0]!))) link = null;
-    else if (link?.implicit) m.exact = [];
+    // A folder or an agent word with the name of a contact who can get my messages (they share a session with me): the
+    // words name two things, and a person can choose such a username on purpose (INV-M2). Both are shown, and nobody
+    // guesses. A contact who can get nothing from me: as before, an agent word is my agent and a folder name the person.
+    if (link?.implicit && m.exact.length && !((await loadState()).reachable ?? []).some((r) => isPerson(r, m.exact[0]!.code))) {
+      if (agentNamed(words) !== null) m.exact = [];
+      else link = null;
+    }
     const linkShown = link ? [{ contact: `${link.name} (${link.agent ? `your ${agentWord(link.agent)} session` : "your other session"})`, contact_id: `local:${link.name}`, verified: true }] : [];
     if (link && !m.exact.length) return { exact: linkShown, similar: m.close.map(show), note: "One exact match: use its contact_id." };
     return {

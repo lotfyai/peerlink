@@ -167,7 +167,7 @@ describe("my own invite link from the terminal", () => {
     // The contact came later than the session's name.
     expect(await nameEndpoint(one.session, "omar")).toBe("ok");
     await contact("Omar");
-    await expect(runCommand(term, "message omar: hi")).rejects.toThrow(/is a contact and also one of your own sessions\. Nothing was done/);
+    await expect(runCommand(term, "message omar: hi")).rejects.toThrow(/is a contact \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\) and also one of your own sessions\. Nothing was done/);
     expect(sends()).toBe(0);
   });
 

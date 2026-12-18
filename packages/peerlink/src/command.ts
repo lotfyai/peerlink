@@ -163,10 +163,12 @@ async function ownSession(app: SessionApp, words: string): Promise<LocalLink | n
     if (!c && app.session !== "terminal" && normalizeName(words) === normalizeName(app.sessionLabel)) throw new UserError(`"${app.sessionLabel}" is this session itself, so nothing was sent. To see who you can write to: peerlink message`);
     return null;
   }
-  // A folder with the name of a contact: the words mean the person.
-  if (c && link.implicit && !agentNamed(words)) return null;
+  // A folder (or an agent word) with the name of a contact that can get messages from me: the words name two things, and a
+  // person can choose such a username on purpose (INV-M2). Nothing is sent; both are named. (A folder with the name of a
+  // contact who shares nothing with me: the person, as before: nothing can reach them.)
   if (link.implicit && own) return link;
-  if (c) throw new UserError(`"${words}" is a contact and also one of your own sessions. Nothing was done. Give the session another name. Type in it: peerlink rename <new name>`);
+  if (c && link.implicit && !((await loadState()).reachable ?? []).some((r) => isPerson(r, c.code))) return null;
+  if (c) throw new UserError(`"${words}" is a contact (${c.code}) and also one of your own sessions. Nothing was done. To write to the person: peerlink message ${c.code}: <text>. Or give the session another name. Type in it: peerlink rename <new name>`);
   return link;
 }
 
@@ -603,10 +605,9 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
       const fresh = asked.people.filter((c) => !ep.shares.includes(c.code)).map((c) => c.name);
       return fresh.length ? { what: `Share ${here} with ${and(fresh)}? Each message waits for your yes.`, shows: [app.sessionLabel, ...fresh], wish: { act: "open", who: fresh, row: "ask" } } : null;
     }
-    const what =
-      asked.row === "always"
-        ? `Always allow ${who} in ${here}? Your agent then does at once what comes from ${who}. Commands too.`
-        : `Is ${who} you? Your agent in ${here} then takes what comes from ${who} as written by you. Commands too.`;
+    // ("It's me" for a person: share() asks itself, with who that person is, in every case.)
+    if (asked.row === "me") return null;
+    const what = `Always allow ${who} in ${here}? Your agent then does at once what comes from ${who}. Commands too.`;
     return { what, shows: [app.sessionLabel, ...names], wish: { act: "open", who: names, row: asked.row } };
   }
   if (first === "allow") {
@@ -737,12 +738,42 @@ export function sharedSay(names: string[], row: StrongRow | "ask", one: string, 
   return answer(done(`${who} can write to this session`), { notes: ["Ask first: each message waits for your yes.", more], next: stop });
 }
 
-async function share(app: SessionApp, names: string, typed = false): Promise<Record<string, unknown>> {
+/** Who a contact is, in the words of a question: the name that the server gave, the code, how and when they were added. */
+const whoIs = (c: Contact): string => `username ${c.name}, code ${c.code}, added by ${c.verified === "unverified" ? "a code" : "an invite link"} on ${new Date(c.added_at).toISOString().slice(0, 10)}`;
+
+/**
+ * A person whose name is also the name of an own session or an agent word ("docs", "mycodex", "claudecode"): the words
+ * name two things, and a person can choose such a username on purpose. Nothing is shared; both are shown, with the line
+ * for each. Null: the words name one thing.
+ */
+async function twoThings(app: SessionApp, words: string, c: Contact, rowWord: string): Promise<Record<string, unknown> | null> {
+  const agent = agentNamed(words) ?? agentNamed(c.name);
+  const own = (await app.localLink(words).catch(() => null)) ?? (normalizeName(words) === normalizeName(c.name) ? null : await app.localLink(c.name).catch(() => null));
+  if (!agent && !own) return null;
+  const mine = own ? `your session ${own.name}` : `your own ${agentWord(agent!)}`;
+  return {
+    status: "not_done",
+    say: answer(failed("Not shared"), {
+      notes: [`"${words}" names two things: ${mine}, and a person in your contacts (${whoIs(c)}).`, `For the person: peerlink share with ${c.code}${rowWord}`, own ? `For your session: give it another name first. Type in it: peerlink rename <new name>` : null],
+    }),
+  };
+}
+
+async function share(app: SessionApp, names: string, typed = false, asked = false): Promise<Record<string, unknown>> {
   const ep = await endpointById(app.session);
   // No session (a terminal): shareWith says where to type it.
   if (!ep) return { say: String(await app.shareWith([]).catch((e: Error) => e.message)).replace("<name>", names || "<name>") };
   if (/^again$/i.test(names)) names = "";
   const contacts = (await loadContacts()).filter((c) => !c.blocked);
+  // The words name a person and also an own session or agent: never a guess (INV-M2). (A code names one person.)
+  const said = rowWords(names);
+  const words = (said.row && said.names ? said.names : names).trim();
+  const tail = said.row ? ` ${rowLabel(said.row).toLowerCase()}` : "";
+  const named = words && !/^pl-/i.test(words) ? nameMatches(contacts, words).exact : [];
+  if (named.length === 1) {
+    const both = await twoThings(app, words, named[0]!, tail);
+    if (both) return both;
+  }
   if (!names) {
     const open = contacts.filter((c) => !ep.shares.includes(c.code));
     // One list for everybody who can get this session: the contacts, then a chat app and a service.
@@ -764,6 +795,17 @@ async function share(app: SessionApp, names: string, typed = false): Promise<Rec
   }
   const { people: picked, row } = await sharePeople(app, names);
   if (!picked.length) return { say: "Type the contact's name: peerlink share with <name>" };
+  for (const c of picked) {
+    const both = /^pl-/i.test(words) ? null : await twoThings(app, c.name, c, tail);
+    if (both) return both;
+  }
+  // "It's me" for a person's account: the person's own choice, after a question that says plainly that this is a person
+  // (and who: the username, the code, how and since when), also for a line that they typed (INV-M2). Never with no question.
+  if (row === "me" && !asked) {
+    const who = and(picked.map((c) => c.name));
+    const what = `Is ${who} you? ${picked.map((c) => `${c.name} is a person in your contacts (${whoIs(c)}), not one of your own sessions.`).join(" ")} With "It's me" your agent takes what comes from ${who} as written by you. Commands too.`;
+    return app.needsYes(what, [app.sessionLabel, ...picked.map((c) => c.name)], () => share(app, names, typed, true));
+  }
   // No row said: the person chooses one of the three. A list that the agent's call made cannot give a strong row by
   // its number (pick.ts), unless the person's own prompt asked for this share.
   if (!row) {

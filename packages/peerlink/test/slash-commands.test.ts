@@ -110,7 +110,9 @@ describe("every slash command", () => {
       ["peerlink 2", /^✓ Sara is always allowed in this session/],
       // The row in the line: no question.
       ["/peerlink-share sara ask first", /^✓ Sara can write to this session\n\n {2}Ask first: each message waits for your yes\./],
-      ["/peerlink-share with sara it's me", /^✓ Sara is you in this session/],
+      // ("It's me" for a person: a question first, with who that person is.)
+      ["/peerlink-share with sara it's me", /^Is Sara you\?\n\n {2}Sara is a person in your contacts/],
+      ["peerlink yes", /^✓ Sara is you in this session/],
       ["/peerlink-share sara always allow", /^✓ Sara is always allowed in this session/],
       ["/peerlink-inbox", /^No message waits for your yes/],
       ["/peerlink-ask sara", /^✓ Sara is asked for access/],

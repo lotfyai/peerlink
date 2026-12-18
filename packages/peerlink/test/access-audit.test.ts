@@ -298,6 +298,54 @@ describe("the sender's and the owner's view", () => {
   }, 60_000);
 });
 
+describe("the attacker audits", () => {
+  it("INV-M2: \"It's me\" for a person is a plain question; words that name a person and also an own session or agent share nothing", async () => {
+    // A person whose username is an agent word.
+    const myc = await person("au-mycodex", "mycodex");
+    const mycApp = await session(myc, "m");
+    mycApp.userTurns = true;
+    shop.userTurns = true;
+    const link = String((await tool(shop, "invite")).data.link);
+    expect((await tool(mycApp, `accept ${link}`)).data.say).toContain("Connected with Omar");
+    mycApp.userTurns = false;
+    shop.userTurns = false;
+    await until(() => tool(shop, "status all"), (r) => /Contacts: .*mycodex/.test(String(r.data.say)));
+    await stop(shop);
+    const shares = async (): Promise<string[]> => (Object.values((await json(omar, "endpoints.json")).byDir).find((e: any) => e.name === "shop") as { shares: string[] }).shares;
+    const two = await types(shop, "share with mycodex it's me");
+    expect(two).toMatch(/^✗ Not shared/);
+    expect(two).toContain(`"mycodex" names two things: your own Codex, and a person in your contacts (username mycodex, code ${myc.code}, added by an invite link on `);
+    expect(two).toContain(`For the person: peerlink share with ${myc.code} it's me`);
+    expect(await shares()).not.toContain(myc.code);
+    // By the code: one person, and a question that says so in plain words. The no changes nothing.
+    const q = await types(shop, `share with ${myc.code} it's me`);
+    expect(q).toMatch(new RegExp(`^Is mycodex you\\?\\n\\n {2}mycodex is a person in your contacts \\(username mycodex, code ${myc.code}, added by an invite link on \\d{4}-\\d\\d-\\d\\d\\), not one of your own sessions\\.`));
+    await types(shop, "no");
+    expect(await shares()).not.toContain(myc.code);
+    // A person with the name of an own session (a folder): the same.
+    const folder = await session(omar, "eve");
+    const both = await types(shop, "share with eve it's me");
+    expect(both).toMatch(/^✗ Not shared/);
+    expect(both).toContain(`"eve" names two things: your session eve, and a person in your contacts (username Eve, code ${eve.code}`);
+    await folder.close().catch(() => {});
+  }, 90_000);
+
+  it("ATK-M3: a code at another server in a read tool never reaches that server, in any turn; ATK-M4: uninstall removes the log and the unsent text", async () => {
+    for (const [where, why] of [["evil.invalid", /evil\.invalid is another peerlink server, and you never used it/], ["10.0.0.5:8443", /10\.0\.0\.5:8443 is a peerlink server inside a private network/]] as const) {
+      const r = await shop.call("list_sessions", { contact: `pl-AAAA-BBBB@${where}` });
+      expect(r.isError, where).toBe(true);
+      expect(r.text, where).toMatch(why);
+    }
+    // A turn that a message started: the same.
+    await shop.peerTurn("Sara");
+    expect((await shop.call("get_status", { contact: "pl-AAAA-BBBB@evil.invalid" })).text).toMatch(/you never used it/);
+    await stop(shop);
+    expect(Object.keys((await json(omar, "state.json")).relays ?? {}).some((r) => /evil|10\.0\.0\.5/.test(r))).toBe(false);
+    const { HOME_ENTRIES } = await import("../src/fsutil.ts");
+    expect(HOME_ENTRIES).toEqual(expect.arrayContaining(["allowed.log", "allowed.log.1", "unsent.txt"]));
+  }, 60_000);
+});
+
 describe("the third pass of the review", () => {
   const shopDir = () => projectOf(omar, "shop");
   const taintFile = () => path.join(omar.home, "run", `taint-${process.pid}.json`);

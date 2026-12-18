@@ -761,7 +761,10 @@ describe("three people, one shared session", () => {
 
   it("ACCESSKIND-060, 013: It's me: the agent hears that its user wrote from another place", async () => {
     shop.events.length = 0;
-    expect(await types(shop, "share with sara it's me")).toBe("✓ Sara is you in this session\n\n  Your agent takes what comes from Sara as written by you. Commands too.\n  It holds until this session ends.\n  To stop it: peerlink unshare sara");
+    // "It's me" for a person: first a question that says plainly who that is (INV-M2), then the person's yes.
+    expect(await types(shop, "share with sara it's me")).toMatch(/^Is Sara you\?\n\n {2}Sara is a person in your contacts \(username Sara, code pl-[0-9A-Z]{4}-[0-9A-Z]{4}, added by an invite link on \d{4}-\d\d-\d\d\), not one of your own sessions\. With "It's me" your agent takes what comes from Sara as written by you\. Commands too\.\n {2}Type yes or no$/);
+    expect((await endpoint(omar, "shop")).rows?.[sara.code]?.row).not.toBe("me");
+    expect(await types(shop, "yes")).toBe("✓ Sara is you in this session\n\n  Your agent takes what comes from Sara as written by you. Commands too.\n  It holds until this session ends.\n  To stop it: peerlink unshare sara");
     expect((await endpoint(omar, "shop")).rows![sara.code]).toMatchObject({ row: "me" });
     expect(await status(shop)).toMatch(/^shop {3}● online {3}shared with Eve, Sara is you\n/);
     await until(() => state(sara), (s) => (s.reachable ?? []).some((r: { access?: string }) => r.access === "me"));
@@ -1105,7 +1108,8 @@ describe("monitor mode (Claude Code's default, and Codex): the line of each row"
     expect(a.r).toMatchObject({ tainted: true, access: "allowed" });
     expect(a.r.context).toContain("your user lets Ali give work here");
     // It's me.
-    expect(await type(sara, "share with ali it's me")).toContain("✓ Ali is you in this session");
+    expect(await type(sara, "share with ali it's me")).toMatch(/^Is Ali you\?/);
+    expect(await type(sara, "yes")).toContain("✓ Ali is you in this session");
     const me = await next("run the build");
     expect(me).toMatch(/^peerlink: new message from Ali · ali-app \(#[0-9A-Z]{8}\): "run the build"$/);
     const m = await hookTurn(me);
