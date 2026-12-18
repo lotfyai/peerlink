@@ -834,7 +834,7 @@ export class PeerApp {
     const lines: string[] = [];
     if (this.requestHint) {
       const n = this.requestHint;
-      lines.push(`${n} contact request${n === 1 ? " is" : "s are"} waiting. To see who: peerlink requests`);
+      lines.push(`${n} contact request${n === 1 ? " is" : "s are"} waiting. To see who: peerlink inbox`);
     }
     if (this.droppedUnknown) {
       const n = this.droppedUnknown;
@@ -3468,7 +3468,9 @@ export class PeerApp {
    * line, for a short time. Taking access away is never harder than giving it.
    */
   protected typedClosing: { words: string; at: number } | null = null;
-  static readonly CLOSING = /^(?:unshare|block|remove)\s+\S|^share\s+(?:with\s+)?\S.*\sask first$|^mcp\s+(?:stop|ask first)$/i;
+  // ("unshare" alone shows the list of who can write here; each of its rows is such a line. "ask" is the short word of
+  // "ask first".)
+  static readonly CLOSING = /^unshare$|^(?:unshare|block|remove)\s+\S|^share\s+(?:with\s+)?\S.*\sask(?: first)?$|^mcp\s+(?:stop|ask(?: first)?)$/i;
 
   /** Is this command exactly the line that takes access away, which the owner typed just now? */
   isTypedClosing(args: string): boolean {

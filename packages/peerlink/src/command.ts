@@ -38,6 +38,7 @@ import { normalizeName, typedName } from "./names.ts";
 import { fromNumber, recipients } from "./pick.ts";
 import { helpText } from "./help.ts";
 import { goneAnswer } from "./gone.ts";
+import { WORDS, unknownWord as unknownLine } from "../../../plugin/hooks/root.mjs";
 import type { Wish } from "./wish.ts";
 import { rowLabel, rowWords, type StrongRow } from "./access.ts";
 import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
@@ -201,7 +202,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   const words = args.split(/\s+/).filter(Boolean);
   if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) {
     await app.freshLabel();
-    return { say: helpText(app.session === "terminal" ? null : app.sessionLabel, app.rootHere()) };
+    return { say: helpText(app.session === "terminal" ? null : app.sessionLabel, app.rootHere(), /^all$/i.test(words[1] ?? "")) };
   }
   let first = words[0]!.toLowerCase();
   // ("msg" is the short word of "message".)
@@ -261,10 +262,18 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       }),
     };
   }
+  // No message waits: the inbox shows what else waits (a person who asks, a code that wrote). Only on the person's own
+  // path, as every answer of "inbox": the command tool refuses it always, with one fixed sentence.
+  if (first === "inbox" && words.length === 1 && app.asks.size === 0 && byPerson) return waitsScreen(app);
   if (askRow || bare || first === "inbox") {
     if (!byPerson) return { status: "not_done", say: answer(failed(first === "inbox" ? "Not shown" : "Not answered"), { notes: ["Only the user reads and answers a message that waits for their yes.", "peerlink shows it to the user, never to the agent."], next: step("do it, the user types", first === "inbox" ? "peerlink inbox" : "peerlink yes") }) };
     app.assertUserTurn(first === "inbox" ? "reading a message that waits" : "yes or no to a message");
-    if (first === "inbox") return { say: (await app.askScreen(true)) ?? "No message waits for your yes" };
+    // "inbox": the message that waits for a yes first; else a person who asks for a session, or a code that wrote and is
+    // no contact (what "requests" showed before).
+    if (first === "inbox") {
+      const screen = await app.askScreen(true);
+      return screen ? { say: screen } : waitsScreen(app);
+    }
     return app.answerAsk((askRow ?? bare)![1]!.toLowerCase() === "yes", askRow ? askRow[2]! : null);
   }
   // The owner's bare yes or no, a message waits that they did not see yet, and no question of peerlink is open: the
@@ -301,7 +310,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const q = await rightsQuestion(app, first, rest1, rawRest);
     if (q) return app.whenAsked(q, () => run(app, input, typed, true));
   }
-  if (first === "add" || first === "invite" || first === "connect") {
+  if ((first === "add" || first === "invite" || first === "connect") && !(first === "invite" && /^off(?:\s|$)/i.test(rest1))) {
     if (!rest1) return invite(app);
     // "add logging" from the model is a coding task; "invite logging" is clear.
     if (first === "add" && words.length === 2 && !addLooksLikeName(rest1)) return { say: `"${rest1}" looks like a coding task, so peerlink made no invite. To make an invite link: peerlink invite` };
@@ -429,12 +438,14 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     if (!rest1) return { say: "Paste the invite link after the word accept: peerlink accept <link>" };
     const as = /^([\s\S]+?)\s+as\s+(\S.{0,39})$/i.exec(rest1);
     const what = (as?.[1] ?? rest1).trim();
-    if (parseAddress(what)) return as ? contactRequest(app, what, true, as[2]) : { say: `Type the person's name too: peerlink accept ${what} as <name>` };
+    if (parseAddress(what)) return as ? contactRequest(app, what, true, as[2]) : { say: `A contact needs a name.\n\n  Type a name for this person: peerlink accept ${what} as <name>` };
     // A "yes" behind the link is no answer: whoever wrote the link wrote it too. The question about another server comes
     // first, and its answer is a line of its own ("peerlink yes <host>").
     return app.acceptInvite(what.replace(/\s+yes$/i, ""));
   }
-  if (first === "uninvite") return uninvite(app, rest1);
+  // "invite off": the open link is taken back (several: a list). "uninvite" is the old word: the same, and its new name.
+  if (first === "invite" && /^off(?:\s|$)/i.test(rest1)) return uninvite(app, rest1.replace(/^off\s*/i, ""));
+  if (first === "uninvite") return newName(await uninvite(app, rest1), "peerlink invite off", typed);
   if (first === "email") return app.emailWords(rawRest, typed);
   if (first === "username") return app.usernameCommand(rest1.replace(/^(?:is|to|=)\s+/i, "").replace(/\s+yes$/i, ""), typed && /\s+yes$/i.test(rest1));
   if (first === "deny" && parseAddress(rest1)) return contactRequest(app, rest1, false);
@@ -499,7 +510,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     });
     return { say: answer(done(`${c.name} is asked for access`), { notes: ["Your name goes there, nothing more. The answer shows here."] }) };
   }
-  if (first === "requests" && words.length === 1) return requests(app);
+  // "requests" is in "inbox" now: the same screen, and its new name. (The agent's call keeps the list it knows.)
+  if (first === "requests" && words.length === 1) return typed ? newName(await waitsScreen(app), "peerlink inbox", true) : requests(app);
   if (first === "webhook" || first === "webhooks") return webhookCommand(app, rest1, first === "webhooks" && !rest1);
   if (first === "mcp") return mcpCommand(app, rest1, typed || app.typedCommand(args));
   if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed);
@@ -530,6 +542,9 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       if (!rest) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
       return app.sendLocal(link, rest);
     }
+    // A word that peerlink does not know, typed after the root ("/peer shar sara", "/peer endpoint returns 500"): never
+    // "is not a contact". The nearest command word, with the rest of the line; else the line is for the agent.
+    if (typed && !WORDS.includes(first) && !TERMINAL_WORDS.has(first)) return { status: "not_done", say: unknownLine(first, words.slice(1).join(" ")) };
     // Never an invite from a single unknown word: an invite needs the words "add", "invite" or "connect".
     if (rest) return { say: `${name} is not a contact yet, so nothing was sent. To connect with a person: peerlink invite` };
     return { say: `${name} is not a contact. To connect with a person: peerlink invite` };
@@ -537,6 +552,34 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (!rest) return { ask: `What should I send to ${name}?`, contact_id: contactId, next: `Then call the command tool with: message ${name}: <message>` };
   // "sara the build broke" can be a sentence to the agent: ask, and send nothing yet.
   return { ask: `Send "${rest}" to ${name}?`, contact_id: contactId, next: `If the user says yes, call the command tool with: message ${name}: <that text>` };
+}
+
+/** An old word that folded into another one: its answer, and one last line with the new name. */
+function newName(r: Record<string, unknown>, line: string, typed: boolean): Record<string, unknown> {
+  return typed && typeof r.say === "string" ? { ...r, say: `${r.say}\n\n  New name: ${line}` } : r;
+}
+
+/**
+ * What waits for the person besides a message (the inbox, when no message waits for a yes): a person who asks for a
+ * session, then a code that wrote and is no contact. The first one, with its rows, and how many more.
+ */
+async function waitsScreen(app: SessionApp): Promise<Record<string, unknown>> {
+  const pending = ((await loadState()).requests_in ?? []).filter((r) => r.state === "pending");
+  const codes = await waitingCodes(app);
+  const all = pending.length + codes.length;
+  if (!all) return { say: "Nothing waits for you" };
+  const more = all > 1 ? `   (${all - 1} more after this one)` : "";
+  if (pending.length) {
+    const r = pending[0]!;
+    const c = (await loadContacts()).find((x) => isPerson(x, r.from));
+    const name = c?.name ?? r.name;
+    const who = c ? short(c) : name;
+    const question = `${name} asks for a session${more}`;
+    return { say: question, choose: { question, multi: false, options: [{ label: `Share "${app.sessionLabel}" with ${name}`, then: `share ${who}` }, { label: "No", then: `deny ${who}` }] } };
+  }
+  const code = codes[0]!;
+  const question = `${code} wrote to you and is not a contact${more}`;
+  return { say: question, choose: { question, multi: false, options: [{ label: "Take as a contact", then: `accept ${code}` }, { label: "No", then: `deny ${code}` }] } };
 }
 
 /**
@@ -721,7 +764,25 @@ async function share(app: SessionApp, names: string, typed = false): Promise<Rec
     await app.ownRow(mineHere, !off);
     return { say: off ? answer(done(`${mineHere.name} cannot give work in this session any more`), { notes: ["It still gets answers, and a command waits for you."] }) : sharedSay([mineHere.name], "me", mineHere.name) };
   }
-  const { people: picked, row } = await sharePeople(app, names);
+  // "share always" (a row word and no name; no contact has that name): the people to choose, and the row is kept.
+  const alone = rowWords(names);
+  if (alone.row && !alone.names && !nameMatches(contacts, names).exact.length) {
+    const open = contacts.filter((c) => !ep.shares.includes(c.code));
+    if (!open.length) return { say: answer("You have no contacts to share with yet", { next: step("invite someone", "peerlink invite") }) };
+    const words = alone.row === "always" ? "always allow" : alone.row === "me" ? "it's me" : "ask first";
+    const question = `Share "${ep.name}" with whom, ${alone.row === "always" ? "always allowed" : alone.row === "me" ? "as you" : "asked first"}?`;
+    const r = { say: question, choose: { question, multi: false, options: open.slice(0, 18).map((c) => ({ label: c.name, then: `share ${short(c)} ${words}` })) } };
+    if (!typed) await app.listFromAgent(r, true);
+    return r;
+  }
+  // A sentence after the word ("share is broken, find out why"): its first word names nobody, so nothing is shared.
+  const firstWord = names.split(/[\s,]+/)[0] ?? "";
+  const people = await sharePeople(app, names).catch(async (e: unknown) => {
+    if (e instanceof UserError && names.split(/\s+/).length > 3 && !nameMatches(contacts, firstWord).exact.length && !(await ownLink(app, firstWord))) return null;
+    throw e;
+  });
+  if (!people) return { status: "not_done", say: answer(failed("Not shared"), { notes: [`No contact is named "${firstWord.slice(0, 40)}".`], next: step("choose from a list", "peerlink share") }) };
+  const { people: picked, row } = people;
   if (!picked.length) return { say: "Type the contact's name: peerlink share with <name>" };
   // No row said: the person chooses one of the three. A list that the agent's call made cannot give a strong row by
   // its number (pick.ts), unless the person's own prompt asked for this share.
@@ -900,7 +961,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
     if (all || r.state === "sent" || (r.state !== "allowed" && Date.now() - r.at < 86_400_000)) rows.push(["You asked", `${n}: ${now ?? r.state}`]);
   }
   const good = last.filter((o) => !stuck.includes(o) && (all || Date.now() - o.sent_at < 3_600_000));
-  for (const { first: o, n } of grouped(good, (x) => `${whereOf(x)}|${stateOf(x)}`).slice(0, all ? 20 : 1)) rows.push(["Last message", `${whereOf(o)}, ${ago(o.sent_at)}${times(n)}: ${stateOf(o)}`]);
+  for (const { first: o, n } of grouped(good, (x) => `${whereOf(x)}|${stateOf(x)}`).slice(0, all ? 20 : 1)) rows.push(["Last message", `${whereOf(o)}, ${stateOf(o)}, ${ago(o.sent_at)}${times(n)}`]);
   for (const f of (st.files_sent ?? []).slice(-3).reverse()) if (all || f.state === "uploaded") rows.push(["Files", `${f.name} to ${f.to_name}: ${f.state === "uploaded" ? "not downloaded yet" : `${f.state}${f.note ? `, ${f.note}` : ""}`}`]);
   if (all) {
     rows.push(["Blocked", blocked.map((c) => c.name)], ["You are", st.username ?? null], ["Ended invites", invites.length > open ? String(invites.length - open) : null]);
@@ -912,7 +973,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
   const next = yes.length
     ? step("read it and say yes or no", "peerlink inbox")
     : asks.length
-    ? step("answer", "peerlink requests")
+    ? step("answer", "peerlink inbox")
     : fresh
       ? step("stop it, if it is not you", "peerlink mcp stop")
     : waiting

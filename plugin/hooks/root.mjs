@@ -34,6 +34,35 @@ export const GONE = /^(?:tasks?(?=\s|:|$)|disallow(?=\s|$)|allow\s+[^:\n]{1,80}?
 /** The words that only a terminal takes: no session has a form for them. */
 export const TERMINAL_WORDS = ["setup", "uninstall", "backup", "restore", "whoami", "version", "opencode"];
 
+/** The words that "Did you mean" offers: every word of the table but the old ones that folded, and the answers. */
+const OFFERED = () => WORDS.filter((w) => !["tell", "file", "get", "read", "add", "connect", "uninvite", "requests", "webhooks", "confirm", "yes", "no", "deny", "allow", "sessions"].includes(w));
+
+/** How many letters differ between two words (insert, delete, change one letter). */
+function distance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...new Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+
+/**
+ * A word that peerlink does not know, typed after the root ("/peer shar sara", "/peer endpoint returns 500"): the answer
+ * in the plain form (`shown` gives it the form of the place). The nearest command word with the rest of the line, or no
+ * next step but the agent. Never "is not a contact".
+ */
+export function unknownWord(word, rest = "") {
+  const w = String(word).toLowerCase().replace(/[^\p{L}\p{N}-]/gu, "").slice(0, 30);
+  const near = w.length >= 3 ? OFFERED().map((x) => [x, distance(w, x)]).filter(([x, n]) => n <= (x.length > 5 ? 2 : 1)).sort((a, b) => a[1] - b[1])[0]?.[0] : undefined;
+  const tail = String(rest).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
+  return `✗ peerlink does not know "${w}"\n\n  ${near ? `Did you mean: peerlink ${near}${tail ? ` ${tail}` : ""}` : "For your agent: start the line with another word."}`;
+}
+
+/** Is this the first word after the root of a command that peerlink knows (or a form that the helper reads itself)? */
+export function knownFirstWord(word) {
+  const w = String(word).toLowerCase();
+  return WORDS.includes(w) || TERMINAL_WORDS.includes(w) || ["name", "stop", "mute", "unmute", "off", "all"].includes(w) || /^\d{1,2}:?$/.test(w) || /[/:\d#]/.test(w) || GONE.test(w);
+}
+
 /** The two names of the program in a terminal. "peer" exists only where setup added it. */
 export const PROGRAMS = ["peerlink", "peer"];
 

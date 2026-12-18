@@ -176,6 +176,7 @@ describe("the review of the three rows", () => {
     await says(shop, "and one more");
     expect(await types(shop, "inbox")).toContain("SECRETLEAK the second one");
     expect(await types(shop, "no")).toMatch(/^✓ You said no to Eve/);
+    // (A turn runs: the inbox of a running turn shows only a message that waits.)
     expect(await types(shop, "inbox")).toBe("No message waits for your yes");
     await stop(shop);
   }, 90_000);
@@ -417,7 +418,7 @@ describe("the second pass of the review", () => {
     expect(String(status.say)).toMatch(/You can write to: +\S/);
     expect(String(status.say)).not.toContain("are not shown here");
     expect((await run(shop, "sessions")).handled).toBe(true);
-    expect(String((await run(shop, "help")).say)).toMatch(/^All commands/);
+    expect(String((await run(shop, "help")).say)).toMatch(/^The commands of every day/);
     for (const line of ["share with eve always allow", "share with eve", "invite", "3", "rename other", "mcp start it's me", "accept https://peerlink-cli.com/i/#x"])
       expect(await run(shop, line), line).toEqual({ handled: true, say: `✗ Not done\n\n  A turn is running that handles a message from Sara.\n  When it has ended, type it again: peerlink ${line}` });
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed", from: "Sara" });
@@ -535,7 +536,7 @@ describe("the second pass of the review", () => {
     await stop(shop);
     expect(await types(shop, "inbox")).toContain("REPLYSTAYS");
     expect(await types(shop, "unshare eve")).toMatch(/^✓ Eve cannot write to this session any more/);
-    expect(await types(shop, "inbox")).toBe("No message waits for your yes");
+    expect(await types(shop, "inbox")).toBe("Nothing waits for you");
     expect(await types(shop, `yes #${w.meta.msg_id!.slice(-8)}`)).not.toContain("You said yes");
     await says(eveApp, "ok");
     await stop(eveApp);

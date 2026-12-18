@@ -400,7 +400,7 @@ export const register = (on) => {
     const line = text.trim();
     // A command with no name yet: the list opens, nothing runs.
     if (new RegExp(`^peerlink$|^${R}\\s+(?:message|msg|tell|reply|share(?:\\s+with)?|unshare|ask|allow|deny|send|block|unblock|remove|webhook\\s+start)$`, "i").test(line)) {
-      const open = `${line.replace(/^(\S+\s+share)$/i, "$1 with")} `;
+      const open = `${line} `;
       if (complete(open, await load($))) {
         closed = null;
         await $.prompt.fill({ text: open, cursor: open.length });
@@ -435,7 +435,7 @@ export const register = (on) => {
     const words = `${row.trim()} ${e.args.trim()}`.trim();
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
     if (!words || /^(?:message|reply|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
-      void ask($, !words ? "" : `${words === "share" ? "share with" : words} `);
+      void ask($, !words ? "" : `${words} `);
       return { text: direct.has(e.command) ? "Type your text, then press Enter" : "Choose a row, then press Enter", context: [DONE], isTextDisplayOnly: true };
     }
     if (/^(?:message|reply|send|tell)\b/i.test(words)) void start($, "out");

@@ -14,3 +14,7 @@ export declare const SIGNED: Record<"claude" | "opencode" | "antigravity" | "cod
 export declare const INVITE_LINK: RegExp;
 /** The line of an invite that a paste broke in two, as one line again (when the parts make one whole link). */
 export declare function joinedInvite(text: string): string;
+/** The answer to a word that peerlink does not know after the root (plain form). */
+export declare function unknownWord(word: string, rest?: string): string;
+/** Is this a first word after the root that peerlink knows? */
+export declare function knownFirstWord(word: string): boolean;

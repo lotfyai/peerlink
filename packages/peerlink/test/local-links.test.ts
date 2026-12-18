@@ -292,7 +292,7 @@ describe("links between two sessions of one person", () => {
     expect(tl).toEqual(expect.arrayContaining(["sent", "delivered", "started", "replied", "done"]));
     // status lists the linked session and the message's last state.
     const st = String((await cmd(claude, "status")).data.say);
-    expect(st).toMatch(/Last message: +codex, .*: (codex replied|read)/i);
+    expect(st).toMatch(/Last message: +codex, (codex replied|read), /i);
     expect(st).toMatch(/Your sessions: .*codex/);
     // "add" for a linked session says so, and makes no new link.
     expect((await cmd(claude, "add codex")).data.say).toBe("Codex is your own agent, so it needs no invite\n\n  To send it a message: peerlink message codex: <text>");

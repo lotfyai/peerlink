@@ -165,7 +165,7 @@ describe("the list over the input box", () => {
   });
 
   it("a command with no name opens the list and runs nothing; a complete row runs with one Enter", async () => {
-    for (const [line, open] of [["peerlink", "peerlink "], ["peerlink message", "peerlink message "], ["peerlink share", "peerlink share with "], ["/peer message", "/peer message "], ["/peer msg", "/peer msg "], ["/peer share", "/peer share with "]] as const) {
+    for (const [line, open] of [["peerlink", "peerlink "], ["peerlink message", "peerlink message "], ["peerlink share", "peerlink share "], ["/peer message", "/peer message "], ["/peer msg", "/peer msg "], ["/peer share", "/peer share "]] as const) {
       await typed(line);
       expect(await key("return"), line).toBe(false);
       expect(box.text).toBe(open);
@@ -294,7 +294,7 @@ describe("peerlink ... and Enter", () => {
     await slash("peer-to-sara-web");
     await vi.waitFor(() => expect(box.text).toBe("/peer message sara/web: "));
     await slash("peer-share");
-    await vi.waitFor(() => expect(box.text).toBe("/peer share with "));
+    await vi.waitFor(() => expect(box.text).toBe("/peer share "));
     ran = [];
     answers = { filter: JSON.stringify({ continue: false, stopReason: "ok" }), hook: "" };
     await slash("peer-to-sara-web", "hello");

@@ -99,12 +99,23 @@ export const accessOfMeta = (meta: Record<string, string | undefined>): { access
   code: meta.kind === "peer" && typeof meta.from_code === "string" ? meta.from_code : null,
 });
 
+/** The row at the end of the words: the long words, and the short ones "ask" and "always" ("share sara always"). */
 const ROW_TAIL = /(?:[\s,]+|^)(?:(?:with|as|for|and)\s+)?(ask(?:\s+(?:me\s+)?first)?|always(?:\s+allow(?:ed)?)?|(?:it'?s|it\s+is|that'?s|this\s+is)\s+me)(?:[\s,]+please)?[.!]*$/i;
+/**
+ * The short word "me" ("share laptop me"): only right after a name. Never after "and", "with", "to" or "for" ("share
+ * sara and me" is two people, not "It's me" for sara).
+ */
+const ME_TAIL = /(?:[\s,]+|^)me[.!]*$/i;
+const NOT_BEFORE_ME = /(?:^|[\s,])(?:and|with|to|for|as|share|&)$/i;
 
 /** "sara always allow", "laptop it's me", "sara ask first": the names, and the row that the last words say (if any). */
 export function rowWords(rest: string): { names: string; row: StrongRow | "ask" | null } {
   const m = ROW_TAIL.exec(rest.trim());
-  if (!m) return { names: rest.trim(), row: null };
+  if (!m) {
+    const me = ME_TAIL.exec(rest.trim());
+    const before = me ? rest.trim().slice(0, me.index).trim() : "";
+    return me && !NOT_BEFORE_ME.test(before) && !/(?:^|\s)(?:not|never|no|without|don'?t)$/i.test(before) ? { names: before, row: "me" } : { names: rest.trim(), row: null };
+  }
   const w = m[1]!.toLowerCase();
   // "sara, not always allow": a negation before the words is no choice of that row.
   if (/(?:^|\s)(?:not|never|no|without|don'?t|مش|بدون)$/i.test(rest.trim().slice(0, m.index).trim())) return { names: rest.trim(), row: null };

@@ -4,21 +4,17 @@
 /** Commands in the order of use, with one short line each. TERMINAL: only there; a webhook: only in a session. */
 const COMMANDS = [
   ["message ", "send a message"],
-  ["reply ", "answer the last message"],
+  ["reply ", "answer the newest message"],
+  ["send ", "send a file"],
+  ["share ", "let a contact write to this session"],
+  ["unshare ", "stop that"],
+  ["inbox", "what waits for your yes or no"],
+  ["status", "this session, contacts, last messages"],
   ["invite", "connect with a person: make an invite link"],
   ["accept ", "use an invite link"],
-  ["status", "this session, contacts, last messages"],
-  ["uninvite", "take an invite link back"],
-  ["sessions", "all sessions that are shared with you"],
-  ["share with ", "let a contact send to this session"],
-  ["unshare ", "stop that"],
-  ["ask ", "ask a contact for access"],
-  ["allow ", "answer a request for access: yes"],
-  ["deny ", "answer a request for access: no"],
-  ["requests", "open requests"],
-  ["send ", "send a file"],
-  ["get ", "save a file that you got"],
+  ["ask ", "ask a contact for one of their sessions"],
   ["files", "files that you sent and got"],
+  ["save ", "put a file that you got into the project"],
   ["rename ", "name this session"],
   ["username ", "show your username, or choose it (one time)"],
   ["email ", "check a mail address for your username"],
@@ -27,7 +23,7 @@ const COMMANDS = [
   ["block ", "stop all messages from a contact"],
   ["unblock ", "undo it"],
   ["remove ", "delete a contact"],
-  ["help", "all commands"],
+  ["help", "the commands of every day (help all: every word)"],
 ];
 /**
  * The rows of an agent's own list, the words of every day (root.mjs ROWS): "/peer-message" in Claude Code,
@@ -40,7 +36,7 @@ export const SLASH = {
   send: "Send a file",
   share: "Let a contact write to this session",
   unshare: "Stop that",
-  inbox: "A message that waits for your yes or no",
+  inbox: "What waits for your yes or no",
   status: "This session, contacts, last messages",
 };
 
@@ -124,7 +120,7 @@ export function homeRows(names, states = new Map()) {
     ...[
       names.waits?.length ? { text: "Read what waits here", go: null, say: "read my peerlink messages" } : null,
       people.length ? { text: "Reply", go: "reply " } : null,
-      people.some((c) => !c.shared) ? { text: "Share this session", go: "share with " } : null,
+      people.some((c) => !c.shared) ? { text: "Share this session", go: "share " } : null,
       { text: "Invite a person", go: "invite" },
       { text: "Accept an invite", go: "accept " },
       { text: "All commands", all: true },
@@ -187,13 +183,12 @@ export function complete(before, names, { terminal = false } = {}) {
       return /\sthe\s+files?\s/i.test(rest) ? null : rows(rest, plain(people, " the file "));
     case "share":
       // A session opens to a contact, to a chat app or to a service: all three are in this one list.
-      return /^with +/i.test(rest)
-        ? rows(rest.replace(/^with +/i, ""), [...plain(people.filter((c) => !c.shared)), ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.text))])
-        : rows(rest, [{ text: "with ", about: "a contact, a chat app or a service" }]);
+      // ("share sara"; the older "share with sara" is read the same.)
+      return rows(rest.replace(/^with +/i, ""), [...plain(people.filter((c) => !c.shared)), ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.text))]);
     case "unshare":
       return rows(rest, plain(people.filter((c) => c.shared)));
     case "ask":
-      return rows(rest, plain(people, " for access"));
+      return rows(rest, plain(people));
     case "allow":
     case "deny":
       return rows(rest, plain(people.filter((c) => c.asks)));

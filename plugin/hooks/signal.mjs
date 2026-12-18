@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, goneLine, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -168,6 +168,14 @@ async function main() {
       // Only a line with the root is a command ("/peer share sara", "$peerlink share sara", "peerlink share sara", and the
       // pasted line of an invite). A plain line, also "yes" and "share with sara", goes on to the agent as the person's words.
       const isCommand = rooted(said);
+      // A word that peerlink does not know after a root with a sign ("/peer shar sara", "$peerlink mesage sara: hi"): peerlink
+      // answers it, and nothing goes to the model. (The plain word peerlink with no sign can start a sentence about
+      // peerlink, "peerlink build is red": that line goes to the agent.)
+      const first = isCommand && /^\s*[/$]/.test(String(input.prompt ?? "")) ? /^peerlink\s+(\S+)\s*([\s\S]*)$/i.exec(said) : null;
+      if (first && !knownFirstWord(first[1]) && userTyped(input.prompt) && !channelTags(input.prompt).length && !monitorTags(input.prompt).length) {
+        block(unknownWord(first[1], first[2].split("\n")[0] ?? ""), true);
+        return;
+      }
       // A word that peerlink has no more ("peerlink task sara: ..."): the helper answers it with one fixed text.
       const gone = goneLine(said);
       const typedPeerlink = Boolean(gone) || AFTER_PEERLINK.test(said);

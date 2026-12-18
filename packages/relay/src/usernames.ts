@@ -17,6 +17,8 @@ const WORDS = new Set(
     "accept account add agent agents allow ask backup block cancel channel code codes computer computers connect contact contacts deny device devices disallow doctor email file files get " +
     "help hook hooks invite invites level link local login logout mail message messages mute name names off operator peer peers read recovery refuse remove rename reply request " +
     "requests restore send server session sessions setup share shared status stop task tasks team tell terminal test unblock uninstall unshare update user username usernames verify approve version webhook webhooks whoami " +
+    // the words of the command table after the root ("/peer inbox"), and the row words, long and short
+    "inbox msg save org mcp list always always-allow ask-first its-me mine myself service chat-app " +
     // words inside commands, and words for nobody in particular
     "again all and anybody anyone everybody everyone for from her him new nobody none not old one person run she someone somebody the them they this to who with yes you your " +
     // fake mail, and file names that Windows cannot make

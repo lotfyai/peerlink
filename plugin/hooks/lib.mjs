@@ -8,7 +8,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { CODEX_ON_WINDOWS, WINDOWS, processes } from "./windows.mjs";
-import { GONE, ROOT, ROOT_TAKEN, SIGNED, joinedInvite, shown as shownAs, shownInTerminal, typedRoot } from "./root.mjs";
+import { GONE, ROOT, ROOT_TAKEN, SIGNED, joinedInvite, knownFirstWord, shown as shownAs, shownInTerminal, typedRoot, unknownWord } from "./root.mjs";
+export { knownFirstWord, unknownWord };
 
 export { ROOT, ROOT_TAKEN };
 

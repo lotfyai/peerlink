@@ -90,7 +90,7 @@ export async function fromNumber(app: SessionApp, words: string): Promise<string
   if (row && /^(?:yes|no)\b/i.test(row)) throw new UserError("There is no open list in this session, so nothing was done.\nTo see the message that waits: peerlink inbox");
   if (!row) throw new UserError(`The list has ${list.then.length} ${list.then.length === 1 ? "row" : "rows"}, so nothing was done. Type a number from 1 to ${list.then.length}.`);
   // The agent made this list (its own command), so the person may not know what a row gives: a strong row is typed in words.
-  if (list.agent && /^(?:share|mcp)\s.*(?:always allow|it's me)$/i.test(row)) throw new UserError(`Your agent made this list, so its row cannot give a strong row. Nothing was changed. To choose it, type the words: peerlink ${row.replace(/^share\s/i, "share with ")}`);
+  if (list.agent && /^(?:share|mcp)\s.*\s(?:always(?: allow)?|(?:it's |it is )?me)$/i.test(row)) throw new UserError(`Your agent made this list, so its row cannot give a strong row. Nothing was changed. To choose it, type the words: peerlink ${row.replace(/^share\s/i, "share with ")}`);
   const text = m[2]?.trim() ?? "";
   if (row.endsWith(":")) {
     if (!text) throw new UserError(`Write your text after the number: peerlink ${m[1]}: <text>\nIt goes to ${row.replace(/^\S+\s+|:$/g, "")}.`);

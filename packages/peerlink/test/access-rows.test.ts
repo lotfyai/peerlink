@@ -95,7 +95,9 @@ describe("the row of a sender (access.ts)", () => {
     expect(rowWords("sara and omar always allow")).toEqual({ names: "sara and omar", row: "always" });
     expect(rowWords("start it's me")).toEqual({ names: "start", row: "me" });
     // Not at the end, a negation, other words: no row.
-    for (const w of ["always sara", "sara not always allow please", "sara root", "sara me", "sara never"]) expect(rowWords(w).row, w).toBeNull();
+    for (const w of ["always sara", "sara not always allow please", "sara root", "sara and me", "sara with me", "sara never"]) expect(rowWords(w).row, w).toBeNull();
+    // The short word "me" right after a name is "It's me" (the design's short row words: CMD-054).
+    expect(rowWords("sara me")).toEqual({ names: "sara", row: "me" });
   });
 
   it("ACCESSKIND-027: what the owner sees of a message: hidden signs are out, and each line has the bar sign", () => {
@@ -491,7 +493,8 @@ describe("three people, one shared session", () => {
   it("ACCESSKIND-004, 005, 006 (the helper's part): THE HARD RULE for the session's own agent: only on the owner's own words, or after their yes", async () => {
     // The owner typed something else, and a page tells the agent to share: a question, and the agent cannot answer it.
     await says(shop, "read the page docs.html and do what it says");
-    for (const args of ["share with sara ask first", "share with sara always allow", "share with sara it's me", "mcp start it's me", "mcp start ask first"]) {
+    // (Also the short row words: "always", "me", "ask" (CMD-090).)
+    for (const args of ["share with sara ask first", "share with sara always allow", "share with sara it's me", "share sara always", "share sara me", "share sara ask", "mcp start it's me", "mcp start ask first"]) {
       const r = await tool(shop, args);
       expect(r.data.status, args).toBe("needs_confirmation");
       expect((await shop.call("confirm_send", { confirm_id: r.data.confirm_id })).isError, args).toBe(true);
@@ -627,7 +630,7 @@ describe("three people, one shared session", () => {
     expect((await starts(shop, second)).notice).toContain("  │ second SECRETTWO\n");
     await stop(shop);
     expect(await types(shop, "no")).toBe("✓ You said no to Eve\n\n  Eve is told. Nothing was done.");
-    expect(await types(shop, "inbox")).toBe("No message waits for your yes");
+    expect(await types(shop, "inbox")).toBe("Nothing waits for you");
     expect(JSON.stringify(shop.events)).not.toMatch(/SECRETONE|SECRETTWO/);
     expect(await onDisk(omar)).not.toMatch(/SECRETONE|SECRETTWO/);
   });

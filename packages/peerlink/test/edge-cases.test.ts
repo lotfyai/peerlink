@@ -427,11 +427,13 @@ describe("accepting a link", () => {
 
   it("uninvite: the one open link at once, several with a list; who uses it later is not connected, also when the server was away", async () => {
     const a = appFor((await project("one")).id);
-    expect(await say(a, "uninvite")).toBe("✗ No open invite link");
+    expect(await say(a, "invite off")).toBe("✗ No open invite link");
+    // The old word: the same answer, and its new name (CMD-064).
+    expect(await say(a, "uninvite")).toBe("✗ No open invite link\n\n  New name: peerlink invite off");
     await a.createInvite();
     const { notice, omar } = await accepted(a, Date.now());
     answers.cancel_invite = () => ({ cancelled: true });
-    expect(await say(a, "uninvite")).toBe("✓ The invite link (made 1 minute ago in \"one\") does not work any more");
+    expect(await say(a, "invite off")).toBe("✓ The invite link (made 1 minute ago in \"one\") does not work any more");
     const hash = notice.data.token_hash;
     expect(ops.at(-1)).toEqual(["cancel_invite", { hash }]);
     expect((await loadState()).invites[hash]!.secret).toBeUndefined();
@@ -701,7 +703,11 @@ describe("sharing", () => {
     await asks();
     expect(told()).toBe(1);
     expect((await loadState()).requests_in!.at(-1)).toMatchObject({ state: "pending", quiet: true });
-    expect(await say(a, "requests")).toContain("Sara, who asks for access");
+    // In the inbox now: who asks, and two rows (CMD-059). The old word "requests" names the new one (CMD-064).
+    a.promptRun = true;
+    expect(await say(a, "inbox")).toBe("Sara asks for a session");
+    expect(await say(a, "requests")).toBe("Sara asks for a session\n\n  New name: peerlink inbox");
+    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options).toEqual([{ label: 'Share "one" with Sara', then: "share sara" }, { label: "No", then: "deny sara" }]);
     await updateState((s) => {
       for (const r of s.requests_in!) r.at -= 8 * DAY;
       s.requests_out = [{ to: sara.code, name: "Sara", at: Date.now() - 8 * DAY, state: "sent" }];
@@ -717,7 +723,11 @@ describe("sharing", () => {
     answers.accept_request = () => ({ moved: 1 });
     const a = appFor((await project("one")).id);
     a.relayFor = () => ({ getKeys: async () => ({ code: kim.code, ...kim.publicKeysB64 }) });
-    expect(await say(a, "requests")).toContain(`peerlink accept ${kim.code} as <name>`);
+    // In the inbox: the code, and two rows; the first one gives the line to type with a name (CMD-060).
+    a.promptRun = true;
+    expect(await say(a, "inbox")).toBe(`${kim.code} wrote to you and is not a contact`);
+    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ then: string }> } }).choose.options.map((o) => o.then)).toEqual([`accept ${kim.code}`, `deny ${kim.code}`]);
+    expect(await say(a, `accept ${kim.code}`)).toBe(`A contact needs a name.\n\n  Type a name for this person: peerlink accept ${kim.code} as <name>`);
     expect(await say(a, `deny ${kim.code}`)).toContain("To stop new tries: peerlink block");
     expect(await say(a, "accept pl-AAAA-AAAA as Eve")).toContain("did not ask to write to you");
     expect(await loadContacts()).toEqual([]);
@@ -872,7 +882,9 @@ describe("a contact with new keys", () => {
   it("rename alone, and the help, show the session's name now", async () => {
     const a = appFor((await project("one")).id);
     expect(await say(a, "rename")).toBe("This session is called one\n\n  To change it: peerlink rename <new name>");
-    expect(await say(a, "help")).toContain("a new name for this session, now one");
+    expect(await say(a, "help all")).toContain("a new name for this session, now one");
+    // "help": the words of every day, and the line that shows every word (CMD-081).
+    expect(await say(a, "help")).toMatch(/^The commands of every day, with the word peerlink before them\n[\s\S]*\n\n {2}All words: peerlink help all$/);
   });
 });
 

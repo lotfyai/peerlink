@@ -1,27 +1,39 @@
 // "peerlink help": every command, in five groups. Short, because most people choose from a list ("/peer"; in Codex "$peerlink").
 import { answer, step, type Group } from "./say.ts";
 
+/** The words of every day: the seven of the agent's own list ("/peer-message" ...). */
+const EVERY_DAY: Group = {
+  title: "Every day",
+  rows: [
+    ["message sara: <text>", "write to a session of Sara, or to your own"],
+    ["reply <text>", "answer the newest message"],
+    ["send sara a.png", "a file: text, code, pictures, PDF, 10 MB each"],
+    ["share sara", "Sara can write to this session (ask, always, me)"],
+    ["unshare sara", "stop it"],
+    ["inbox", "what waits for your yes or no"],
+    ["status", "this session, now (status all: everything)"],
+  ],
+};
+
 const GROUPS = (session: string | null): Group[] => [
   {
     title: "Talk",
     rows: [
       ["message sara: <text>", "write to a session of Sara, or to your own"],
       ["message <text>", "write again to the one you wrote to last"],
-      ["reply sara: <text>", "answer the last message"],
-      ["send sara the file a.png", "text, code, pictures, PDF, 10 MB each"],
+      ["reply <text>", "answer the newest message (reply sara: <text>)"],
+      ["send sara a.png", "text, code, pictures, PDF, 10 MB each"],
     ],
   },
   {
     title: "People and access",
     rows: [
-      ["invite", "a link to connect with a person"],
+      ["invite", "a link to connect with a person (invite off: take it back)"],
       ["accept <link>", "use an invite link"],
-      ["uninvite", "take a link back"],
-      ["share with sara", "Sara can write to this session (3 rows)"],
-      ["inbox", "a message that waits for your yes or no"],
+      ["share sara", "Sara can write to this session (ask, always, me)"],
       ["unshare sara", "stop it"],
-      ["ask sara for access", "ask for one of Sara's sessions"],
-      ["requests", "who asks you (allow sara, deny sara)"],
+      ["inbox", "a message, or a person, that waits for your yes or no"],
+      ["ask sara", "ask for one of Sara's sessions"],
       ["block sara", "stop everything from Sara (unblock: undo it)"],
       ["remove sara", "delete a contact"],
     ],
@@ -29,9 +41,8 @@ const GROUPS = (session: string | null): Group[] => [
   {
     title: "See",
     rows: [
-      ["status", "this session, now (status all: everything)"],
-      ["sessions", "all sessions, yours and shared ones"],
-      ["files", "files that you sent and got (get, read a.png)"],
+      ["status", "this session, now (status all: everything, all sessions)"],
+      ["files", "files that you sent and got (read a.png)"],
       ["save a.png as img/a.png", "put a received file into the project"],
     ],
   },
@@ -55,10 +66,13 @@ const GROUPS = (session: string | null): Group[] => [
 
 /**
  * `session`: the name of this session now; null: a terminal. `root`: what a person types in front of a command in this
- * place ("/peer", "$peerlink", or the word peerlink: root.mjs).
+ * place ("/peer", "$peerlink", or the word peerlink: root.mjs). `all`: every word ("help all"); else the words of every
+ * day and the line that shows the rest.
  */
-export const helpText = (session: string | null, root = "peerlink"): string =>
-  answer(root === "peerlink" ? "All commands, with the word peerlink before them" : `All commands, with ${root} before them`, {
-    groups: GROUPS(session),
-    next: root === "$peerlink" ? step("choose from a list", "$peerlink") : step("remove peerlink, in a terminal", "peerlink uninstall"),
-  });
+export const helpText = (session: string | null, root = "peerlink", all = false): string =>
+  all
+    ? answer(root === "peerlink" ? "All commands, with the word peerlink before them" : `All commands, with ${root} before them`, {
+        groups: GROUPS(session),
+        next: root === "$peerlink" ? step("choose from a list", "$peerlink") : step("remove peerlink, in a terminal", "peerlink uninstall"),
+      })
+    : `${answer(root === "peerlink" ? "The commands of every day, with the word peerlink before them" : `The commands of every day, with ${root} before them`, { groups: [EVERY_DAY] })}\n\n  All words: peerlink help all`;

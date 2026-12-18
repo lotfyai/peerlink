@@ -46,6 +46,13 @@ describe("the form of a username", () => {
     for (const n of ["sara", "lotfy", "omar-h", "claudia", "stan", "plamen", "andy", "comet", "playmaker10"]) expect(reservedUsername(n), n).toBe(false);
   });
 
+  it("reserved: the words of the command table after the root, and the row words, long and short (CMD-098)", () => {
+    for (const n of ["inbox", "always", "ask", "msg", "save", "org", "mcp", "off", "all", "peer", "always-allow", "ask-first", "its-me", "share", "unshare", "status", "reply", "send", "message", "invite", "accept", "files", "help", "rename", "list", "mine", "myself", "service", "chat-app"])
+      expect(reservedUsername(n), n).toBe(true);
+    // ("me" is too short to be a name at all.)
+    for (const n of ["sara", "omar", "alwin", "askia", "inboxer"]) expect(reservedUsername(n), n).toBe(false);
+  });
+
   it("words that are no names are refused, also with a number, with digits for letters, and longer", () => {
     for (const n of ["boss", "boss123", "boooss", "test2", "hello-1", "password1", "monday", "bitcoin", "unknown", "user99", "qwerty", "asdfgh", "aaaa", "aaaaab", "x123", "a1b2", "sh1t", "f4ck", "my-ass", "google-team"]) expect(reservedUsername(n), n).toBe(true);
   });

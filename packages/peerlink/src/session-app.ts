@@ -2157,7 +2157,7 @@ export class SessionApp extends PeerApp {
     else if ((m = /^(?:share with|unshare)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if ((m = /^block\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if ((m = /^unblock\s+(\S{1,40})$/i.exec(a)) && nameMatches((await loadContacts()).filter((c) => c.blocked), m[1]!).exact.length === 1) args = a;
-    else if (/^peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)$/i.test(a)) args = a.slice("peerlink ".length).replace(/^(help)\b.*$/i, "$1");
+    else if (/^peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)$/i.test(a)) args = a.slice("peerlink ".length).replace(/^(help)\b(?!\s+all$).*$/i, "$1");
     // Files: a saved contact and files that exist here; "stop files from sara"; "files on/off sara"; "files".
     else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && filesHere(m[2]!)) args = a;
     else if ((m = /^(?:stop|allow)\s+files\s+from\s+(\S{1,40})$/i.exec(a) ?? /^files\s+(?:on|off)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;

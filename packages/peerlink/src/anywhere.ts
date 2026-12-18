@@ -451,7 +451,7 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   // Commands about this session itself ("share with sara", "mcp start") are done now, as this session; peerlink loads after
   // it. Only what needs the running helper (a file that waits there, its self-check) asks for the load first.
   if (form.kind === "load" && (!ready || NEEDS_HELPER.test(form.words))) return block(ready ? loadFirst(form.words, codex, input.session_id) : next);
-  const text = form.kind === "help" ? helpText(null, rootHere(input, codex)) : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null, conv: isConversationId(input.session_id) ? input.session_id : null } : null);
+  const text = form.kind === "help" ? helpText(null, rootHere(input, codex), true) : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null, conv: isConversationId(input.session_id) ? input.session_id : null } : null);
   await syncCodexSkills().catch(() => {});
   if (codex && OPEN_QUESTION.test(text)) return block(text);
   // Codex has no bar for this: each answer says the state of this session.

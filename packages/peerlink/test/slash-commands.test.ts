@@ -121,7 +121,7 @@ describe("every slash command", () => {
     expect(await typed(ali, "/peer reply")).toMatch(/^✗ Nothing to answer\n\n {2}This session has no message that waits for an answer\./);
     expect(await typed(ali, "/peer accept")).toMatch(/^Paste the invite link after the word accept/);
     expect(await typed(ali, "/peer rename")).toMatch(/^This session is called ali-app/);
-    expect(await typed(ali, "/peer help")).toMatch(/^All commands, with the word peerlink before them/);
+    expect(await typed(ali, "/peer help")).toMatch(/^The commands of every day, with the word peerlink before them/);
     expect(await typed(ali, "/peer status")).toMatch(/^ali-app {3}● online/);
     expect(await typed(ali, "/peer sessions")).toMatch(/^Sessions\n\n {2}Shared with you:\n {4}sara\/payments/);
     expect(await typed(ali, "/peer share")).toMatch(/^Share "ali-app" with whom\?[\s\S]*A chat app \(Claude, ChatGPT\)[\s\S]*A service \(GitHub, Stripe, a script\)/);
@@ -130,7 +130,7 @@ describe("every slash command", () => {
   it("with words, in the forms a person types: each one does its work", async () => {
     const forms: Array<[string, RegExp]> = [
       ["/peer status all", /Contacts: +Sara/],
-      ["/peer help message", /^All commands/],
+      ["/peer help message", /^The commands of every day/],
       ["/peer sessions sara", /sara\/payments/],
       // Share with no row: one question with the three rows; the number chooses the row.
       ["/peer share sara", /^How can Sara use "ali-app"\?\n\n +1 {2}Ask first: .*\n +2 {2}Always allow: .*\n +3 {2}It's me: /],
@@ -142,7 +142,7 @@ describe("every slash command", () => {
       ["/peer share sara ask first", /^✓ Sara can write to this session\n\n {2}Ask first: each message waits for your yes\./],
       ["/peer share with sara it's me", /^✓ Sara is you in this session/],
       ["/peer share sara always allow", /^✓ Sara is always allowed in this session/],
-      ["/peer inbox", /^No message waits for your yes/],
+      ["/peer inbox", /^Nothing waits for you/],
       ["/peer ask sara", /^✓ Sara is asked for access/],
       ["/peer send sara the file a.md", /^✓ a\.md sent to Sara/],
       ["/peer send a.md to sara", /^✓ a\.md sent to Sara/],
@@ -276,7 +276,7 @@ describe("every slash command", () => {
     expect(await typed(ali, "/peer inbox")).toMatch(/please add a title[\s\S]*To answer: peerlink yes {3}or {3}peerlink no$/);
     expect(await typed(ali, "peerlink no")).toMatch(/^✓ You said no to Sara/);
     // (Typed again in the same seconds: it is read anew, never "the answer from a moment ago".)
-    expect(await typed(ali, "/peer inbox")).toBe("No message waits for your yes");
+    expect(await typed(ali, "/peer inbox")).toBe("Nothing waits for you");
     expect(await typed(ali, "peerlink no")).not.toMatch(/You said no|a moment ago/);
     // Yes, with the word. The hook's answer is for the person alone: no word of the message is in what the hook gives the model.
     await asks("please add a footer");
@@ -386,9 +386,9 @@ describe("every slash command", () => {
       // A list with numbers, a next step, a help head and an unknown word.
       expect(await typed(ali, `${first} share`, where), root).toContain(`Type the number: ${root} 1`);
       expect(await typed(ali, `${first} send`, where), root).toContain(`To send one: ${root} send <name> the file <path>`);
-      expect(await typed(ali, `${first} help`, where), root).toMatch(root === "peerlink" ? /^All commands, with the word peerlink before them/ : new RegExp(`^All commands, with ${root.replace("$", "\\$")} before them`));
+      expect(await typed(ali, `${first} help all`, where), root).toMatch(root === "peerlink" ? /^All commands, with the word peerlink before them/ : new RegExp(`^All commands, with ${root.replace("$", "\\$")} before them`));
       // What is for a terminal stays the program's own line, in every place. (Codex: its own list in that place.)
-      expect(await typed(ali, `${first} help`, where), root).toContain(root === "$peerlink" ? "To choose from a list: $peerlink" : "To remove peerlink, in a terminal: peerlink uninstall");
+      expect(await typed(ali, `${first} help all`, where), root).toContain(root === "$peerlink" ? "To choose from a list: $peerlink" : "To remove peerlink, in a terminal: peerlink uninstall");
       // The line that goes to another person is the same in every place, and every place takes it as it is.
       expect(await typed(ali, `${first} invite`, where), root).toMatch(/\n {2}peer accept https:\/\//);
     }
@@ -413,7 +413,7 @@ describe("every slash command", () => {
         const first = where.codex ? "$peerlink" : "/peer";
         expect(await typed(ali, `${first} invite`, where, true), root).toBe(`✗ Not done\n\n  A turn is running that handles a message from Sara.\n  When it has ended, type it again: ${root} invite`);
         // What only reads is answered at once, for the person.
-        expect(await typed(ali, `${first} help`, where, true), root).toMatch(/^All commands/);
+        expect(await typed(ali, `${first} help`, where, true), root).toMatch(/^The commands of every day/);
       }
     } finally {
       await ali.signal({ event: "Stop" });
@@ -429,6 +429,47 @@ describe("every slash command", () => {
       for (const line of ["peer review this change", "peer accept the offer of the other team", "peer accept https://evil.example/i/#abc", "peer status", "peer share sara", "peer message handler crashes on an empty payload", "please peer accept https://peerlink-cli.com/i/#abc"])
         expect(await typed(ali, line, where), `${JSON.stringify(where)} ${line}`).toBeNull();
     }
+  }, 120_000);
+
+  it("the folds (part d): short row words, closing lines, a row word alone, a sentence after a word, an unknown word, inbox with what waits, the old words and their new names, help", async () => {
+    const { rowWords } = await import("../src/access.ts");
+    const { PeerApp } = await import("../src/app.ts");
+    // The short row words beside the long ones; "me" only right after a name (CMD-054).
+    expect([rowWords("sara always"), rowWords("sara ask"), rowWords("laptop me"), rowWords("claude chat me")]).toEqual([{ names: "sara", row: "always" }, { names: "sara", row: "ask" }, { names: "laptop", row: "me" }, { names: "claude chat", row: "me" }]);
+    for (const t of ["sara and me", "sara with me", "jaime", "sara, not me"]) expect(rowWords(t).row, t).toBeNull();
+    // The lines that close something, in their short forms too, run at once while a turn runs (CMD-089).
+    for (const t of ["unshare", "unshare sara", "share sara ask", "share with sara ask first", "mcp stop", "mcp ask"]) expect(PeerApp.CLOSING.test(t), t).toBe(true);
+    for (const t of ["share sara", "share sara always", "share sara me", "unshared"]) expect(PeerApp.CLOSING.test(t), t).toBe(false);
+    // Through the real hook.
+    expect(await typed(ali, "/peer share sara always", { root: "/peer" })).toMatch(/^✓ Sara is always allowed in this session/);
+    expect(await typed(ali, "/peer share sara ask", { root: "/peer" })).toMatch(/^✓ Sara can write to this session/);
+    // A row word and no name: the people, with the row kept (CMD-095).
+    expect(await typed(ali, "/peer share always", { root: "/peer" })).toMatch(/^(?:Share "ali-app" with whom, always allowed\?|You have no contacts to share with yet)/);
+    // A sentence after the word: about the name, and nothing is shared (CMD-073).
+    expect(await typed(ali, "/peer share is broken, find out why", { root: "/peer" })).toBe('✗ Not shared\n\n  No contact is named "is".\n  To choose from a list: /peer share');
+    // An unknown word: never "is not a contact" (CMD-070, CMD-097).
+    expect(await typed(ali, "/peer shar sara", { root: "/peer" })).toBe('✗ peerlink does not know "shar"\n\n  Did you mean: /peer share sara');
+    expect(await typed(ali, "/peer endpoint returns 500, fix it", { root: "/peer" })).toBe('✗ peerlink does not know "endpoint"\n\n  For your agent: start the line with another word.');
+    expect(await typed(ali, "$peerlink mesage sara: hi", { codex: true })).toBe('✗ peerlink does not know "mesage"\n\n  Did you mean: $peerlink message sara: hi');
+    // inbox: nothing waits (CMD-061); the old word "requests" gives the same screen and its new name (CMD-064).
+    expect(await typed(ali, "/peer inbox", { root: "/peer" })).toBe("Nothing waits for you");
+    expect(await typed(ali, "/peer requests", { root: "/peer" })).toBe("Nothing waits for you\n\n  New name: /peer inbox");
+    // invite off, and the old word uninvite with its new name (CMD-066, CMD-064).
+    expect(await typed(ali, "/peer invite off", { root: "/peer" })).toMatch(/^(?:✗ No open invite link|✓ The invite link|Which invite link do you take back\?)/);
+    expect(await typed(ali, "/peer uninvite", { root: "/peer" })).toContain("\n\n  New name: /peer invite off");
+    // A code with no name (CMD-060): the one line to type, with a name.
+    expect(await typed(ali, "/peer accept pl-ABCD-EFGH", { root: "/peer" })).toBe("A contact needs a name.\n\n  Type a name for this person: /peer accept pl-ABCD-EFGH as <name>");
+    // help: the words of every day and the line for all words; help all: every word in groups (CMD-081).
+    const help = (await typed(ali, "/peer help", { root: "/peer" }))!;
+    expect(help).toMatch(/^The commands of every day, with \/peer before them\n/);
+    expect(help.split("\n").length).toBeLessThanOrEqual(13);
+    expect(help.endsWith("\n\n  All words: /peer help all")).toBe(true);
+    for (const w of ["message", "reply", "send", "share", "unshare", "inbox", "status"]) expect(help, w).toMatch(new RegExp(`\\n {4}${w}\\b`));
+    const all = (await typed(ali, "/peer help all", { root: "/peer" }))!;
+    expect(all).toMatch(/^All commands, with \/peer before them/);
+    // The words that folded are out of the help (they still work as typed lines, with their new name).
+    for (const old of ["uninvite", "requests", "sessions", "get ", "share with", "ask sara for access"]) expect(all, old).not.toMatch(new RegExp(`\\n {4}${old}`));
+    for (const now of ["invite", "inbox", "share sara", "ask sara", "status"]) expect(all, now).toMatch(new RegExp(`\\n {4}${now}`));
   }, 120_000);
 
   it("joinedInvite: a line of an invite that a paste broke in two is one line again, only when the parts make one whole link", async () => {
@@ -477,7 +518,7 @@ describe("a number, a yes and a message that waits never meet", () => {
     const inv = await cmd(ali, "invite omar");
     expect((await cmd(omar, `accept ${String(inv.data.link)}`)).isError).toBe(false);
     expect(await typed(ali, "/peer share sara ask first")).toMatch(/^✓ Sara can write to this session/);
-    expect(await typed(ali, "/peer inbox")).toMatch(/^No message waits for your yes/);
+    expect(await typed(ali, "/peer inbox")).toMatch(/^Nothing waits for you/);
   }, 60_000);
 
   it("a list is open, a message arrives, the person types the number: it is the row of the list, and the message still waits", async () => {
