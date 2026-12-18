@@ -206,9 +206,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   const words = args.split(/\s+/).filter(Boolean);
   if (!words.length || /^(help|-h|--help)$/i.test(words[0]!)) {
     await app.freshLabel();
-    return { say: helpText(app.session === "terminal" ? null : app.sessionLabel, process.env.PEERLINK_AGENT === "codex") };
+    return { say: helpText(app.session === "terminal" ? null : app.sessionLabel, app.rootHere()) };
   }
   let first = words[0]!.toLowerCase();
+  // ("msg" is the short word of "message".)
+  if (first === "msg") first = "message";
   let rest1 = words.slice(1).join(" ");
   // The text of a message or reply keeps its line breaks and spaces (code, lists, pasted logs).
   const rawRest = args.slice(words[0]!.length).trim();

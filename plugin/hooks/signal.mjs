@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, typedCommand, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -15,7 +15,7 @@ import { WINDOWS, parentsIn, processes } from "./windows.mjs";
  * blocked one the red "Blocked by hook": that is for what went wrong.
  */
 const block = (say, done = false, reason = clearLines(isCodexHook() ? say.replace("Your text is still in the input box: press Enter to try again", "To try again, press the up arrow, then Enter").replace("press Enter again (your text is still in the input box)", "press the up arrow, then Enter") : say)) =>
-  out(isCodexHook() && !done ? { decision: "block", reason } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+  show(isCodexHook() && !done ? { decision: "block", reason } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
 
 /**
  * Lines for the person at the next hook, never for the model: in Codex the notices (it has no bar), in a Claude
@@ -38,6 +38,10 @@ function runCommandRequest(args, prefixed) {
 
 /** A prompt as one value: the helper knows the prompts that an agent scheduled, and such a prompt is not "typed by the person". */
 const promptHash = (text) => (typeof text === "string" && text.trim() ? createHash("sha256").update(text.trim()).digest("hex") : undefined);
+
+/** What a person reads has the form of this window ("/peer status", "$peerlink status"); what the model reads stays as it is. */
+let root = "peerlink";
+const show = (o) => out({ ...o, ...Object.fromEntries(["systemMessage", "stopReason", "reason"].filter((k) => typeof o[k] === "string").map((k) => [k, shown(o[k], root)])) });
 
 const event = process.argv[2];
 
@@ -63,6 +67,7 @@ function codexWithoutScreen(helper) {
 
 async function main() {
   const input = (await readInput(1000)) ?? {};
+  root = rootHere(input);
   // Normally one helper. When peerlink is loaded twice in this session, the first one answers and the
   // others get the same facts about the turn, so a message through any of them is guarded.
   const [helper = null, ...others] = findHelpers(input.session_id);
@@ -100,7 +105,7 @@ async function main() {
       // What is new: "This new session is shared with nobody", or a name that another session has now.
       const news = (Array.isArray(reach?.news) ? reach.news : []).filter((x) => typeof x === "string").slice(0, 6).map((x) => x.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300));
       const message = [sharedLine, mcp, ...news].filter(Boolean).map((x, i) => (i || x.startsWith("peerlink: ") ? x : `peerlink: ${x}`)).join("\n") || (first ? "peerlink is on in this session. To connect with a person: peerlink invite" : null);
-      out({ ...(message ? { systemMessage: message } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
+      show({ ...(message ? { systemMessage: message } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       return;
     }
     case "UserPromptSubmit": {
@@ -109,13 +114,14 @@ async function main() {
       // checks the form first and answers handled:false when it is not exact (then the model handles it).
       // "peerlink invite" works here too (the form for sessions where peerlink is not on yet):
       // the word peerlink makes it clear, so "peerlink add" is an invite with no question.
-      // "/peerlink status" is the same command, typed as a slash command.
+      // "/peer status" is the same command, typed as a slash command (in Codex: "$peerlink status").
       // The user stopped the last turn with Esc (no Stop hook comes then) and types: that turn is over.
       if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
       const form = typedCommand(input.prompt);
       const said = form.text;
       const typedPeerlink = AFTER_PEERLINK.test(said);
-      const fastArgs = typedPeerlink ? said.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite") : said;
+      // ("msg" is the short word of "message"; only after the root.)
+      const fastArgs = typedPeerlink ? said.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite").replace(/^msg(?=\s|$)/i, "message") : said;
       // A pasted message or task (Claude Code wraps a paste; after "peerlink message" line breaks are the
       // text's) never goes on to the model: the model would have to copy all of it.
       // A short prompt can be the yes to a question that a "!" command of the person printed.
@@ -133,7 +139,7 @@ async function main() {
         // Claude Code allows this hook 25 s (hooks.json); stop at 20 s so peerlink always answers first.
         let req = null;
         try {
-          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen, prompt_hash: promptHash(input.prompt) };
+          req = { ...runCommandRequest(fastArgs, typedPeerlink), ...screen, prompt_hash: promptHash(input.prompt), root };
         } catch {
           /* the run folder cannot be written: answered below */
         }
@@ -147,7 +153,7 @@ async function main() {
           // task-watch subagent (the task's row with its status panel, like a local subagent).
           if (!isCodexHook() && typeof r.watch === "string" && /^[0-9A-Za-z]{6,40}$/.test(r.watch)) {
             const ref = r.watch.slice(-8);
-            out({
+            show({
               systemMessage: r.say,
               hookSpecificOutput: {
                 hookEventName: "UserPromptSubmit",
@@ -228,7 +234,7 @@ async function main() {
       // message started this turn (session-app.ts). Only the helper writes it; no text of another person is in it.
       const context = r && typeof r === "object" && typeof r.context === "string" ? r.context.slice(0, 8000) : "";
       if (lines.length || context)
-        out({ ...(lines.length ? { systemMessage: lines.join("\n") } : {}), ...(context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } } : {}) });
+        show({ ...(lines.length ? { systemMessage: lines.join("\n") } : {}), ...(context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } } : {}) });
       return;
     }
     case "Stop": {
@@ -238,7 +244,7 @@ async function main() {
       const end = { ...base, last: typeof input.last_assistant_message === "string" ? input.last_assistant_message.slice(0, 100_000) : "" };
       await Promise.all([signal(helper, end), tell(end, 60)]);
       const lines = await personNotices(helper);
-      if (lines.length) out({ systemMessage: lines.join("\n") });
+      if (lines.length) show({ systemMessage: lines.join("\n") });
       return;
     }
     case "SubagentStart":

@@ -14,6 +14,8 @@ let ran: string[][] = [];
 let registered: string[] = [];
 let notices: string[] = [];
 let answers = { filter: "", hook: "" };
+/** What each line that the mod ran said about its root ("/peer"): peerlink's hooks write their texts in that form. */
+let roots: unknown[] = [];
 
 const $ = {
   env: { get: async (n: string) => ({ PEERLINK_HOME: home, HOME: home, PEERLINK_MOTION: motion.env })[n] },
@@ -29,6 +31,7 @@ const $ = {
     hookEnv: async () => ({ CLAUDE_CODE_SESSION_ID: "s", CLAUDE_PROJECT_DIR: "/p" }),
     run: async (argv: string[], init: { stdin: string }) => {
       ran.push([argv.map((a) => path.basename(a)).join(" "), JSON.parse(init.stdin).prompt]);
+      roots.push(JSON.parse(init.stdin).peerlink_root);
       return { stdout: argv[0] === "sh" ? answers.filter : answers.hook };
     },
   },
@@ -51,6 +54,8 @@ beforeAll(async () => {
   const { register } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { register: (on: unknown) => void };
   register((event: string, a: unknown, b?: Hook) => void (hooks[event === "ui.key" ? `ui.key ${(a as { key: string }).key}` : event === "ui.render" ? `ui.render ${(a as { component: string }).component}` : event] = (b ?? a) as Hook));
 });
+// (Claude Code starts a session before any key: peerlink's names are in its list from then on.)
+beforeAll(async () => void (await hooks["session.start"]!($, {}, same)));
 afterAll(() => fs.rm(home, { recursive: true, force: true }));
 beforeEach(() => {
   motion = {};
@@ -134,19 +139,19 @@ describe("the list over the input box", () => {
     expect(l.slice(6)).toEqual(["Reply", "Share this session", "Invite a person", "Accept an invite", "All commands", "↑ ↓ choose | Enter open | Esc close"]);
     // A person: the line, ready for the text. "Invite" needs nothing more, so it runs.
     expect(await key("return")).toBe(false);
-    expect(box.text).toBe("peerlink message sara/payments: ");
-    await typed("peerlink ");
+    expect(box.text).toBe("/peer message sara/payments: ");
+    await typed("/peer ");
     for (let i = 0; i < 5; i++) await key("down");
     expect((await list()).find((x) => x.startsWith("❯"))).toBe("❯ Invite a person");
     expect(await key("return")).toBe(true);
-    expect(box.text).toBe("/peerlink invite");
-    // Esc: what the person typed stays. What "/peerlink" wrote into the box itself goes away.
+    expect(box.text).toBe("/peer invite");
+    // Esc: what the person typed stays. What "/peer" wrote into the box itself goes away.
     await typed("peerlink ");
     await key("escape");
     expect(box.text).toBe("peerlink ");
-    await hooks["command.run"]!($, { command: "peerlink", args: "" }, async () => null);
+    await hooks["command.run"]!($, { command: "peer", args: "" }, async () => null);
     await vi.waitFor(async () => expect((await list()).join("\n")).toContain("Write a message to"));
-    expect(box.text).toBe("peerlink ");
+    expect(box.text).toBe("/peer ");
     await key("escape");
     expect(box.text).toBe("");
     // "All commands" is the long list, in the same box; typing a letter goes there too.
@@ -160,7 +165,7 @@ describe("the list over the input box", () => {
   });
 
   it("a command with no name opens the list and runs nothing; a complete row runs with one Enter", async () => {
-    for (const [line, open] of [["peerlink", "peerlink "], ["peerlink message", "peerlink message "], ["peerlink share", "peerlink share with "]] as const) {
+    for (const [line, open] of [["peerlink", "peerlink "], ["peerlink message", "peerlink message "], ["peerlink share", "peerlink share with "], ["/peer message", "/peer message "], ["/peer msg", "/peer msg "], ["/peer share", "/peer share with "]] as const) {
       await typed(line);
       expect(await key("return"), line).toBe(false);
       expect(box.text).toBe(open);
@@ -168,7 +173,10 @@ describe("the list over the input box", () => {
     }
     await typed("peerlink stat");
     expect(await key("return")).toBe(true);
-    expect(box.text).toBe("/peerlink status");
+    expect(box.text).toBe("/peer status");
+    await typed("/peer stat");
+    expect(await key("return")).toBe(true);
+    expect(box.text).toBe("/peer status");
     // Not for what is hard to undo.
     await typed("peerlink remove sa");
     expect(await key("return")).toBe(false);
@@ -176,7 +184,7 @@ describe("the list over the input box", () => {
   });
 
   it("every other text has no list, and its keys are Claude Code's own", async () => {
-    for (const t of ["fix the bug", "please peerlink message s", "peerlink message sara/web: hi", "peerlink message zed"]) {
+    for (const t of ["fix the bug", "please peerlink message s", "peerlink message sara/web: hi", "peerlink message zed", "/peerless ", "/peers ", "$peer message s"]) {
       expect(await typed(t), t).toEqual([]);
       for (const k of ["tab", "up", "down", "escape"]) expect(await key(k), `${t} ${k}`).toBe(true);
     }
@@ -241,33 +249,39 @@ describe("peerlink ... and Enter", () => {
     await hooks["ui.key return"]!($, { component: "Prompt", key: "return" }, same);
     return box.text;
   };
-  const run = (args: string) => hooks["command.run"]!($, { command: "peerlink", args }, same);
+  const run = (args: string) => hooks["command.run"]!($, { command: "peer", args }, same);
 
-  it("/pe: each command and each shared session is a slash command; with something missing, the line goes into the box", async () => {
-    registered = [];
+  it("/pe: the root, the seven words of every day and each shared session are slash commands; with something missing, the line goes into the box", async () => {
+    // (Registered at the start of the session, each name one time: a second start asks for nothing again.)
+    const before = [...registered];
     await hooks["session.start"]!($, {}, same);
-    expect(registered).toEqual(expect.arrayContaining(["peerlink", "peerlink-message", "peerlink-sessions", "peerlink-status", "peerlink-to-sara-payments", "peerlink-to-sara-web", "peerlink-to-omar-api"]));
+    expect(registered).toEqual(before);
+    expect(registered).toEqual(["peer", "peer-message", "peer-reply", "peer-send", "peer-share", "peer-unshare", "peer-inbox", "peer-status", "peer-to-sara-payments", "peer-to-sara-web", "peer-to-omar-api"]);
     const slash = (command: string, args = "") => hooks["command.run"]!($, { command, args }, same);
-    await slash("peerlink-to-sara-web");
-    await vi.waitFor(() => expect(box.text).toBe("peerlink message sara/web: "));
-    await slash("peerlink-share");
-    await vi.waitFor(() => expect(box.text).toBe("peerlink share with "));
+    await slash("peer-to-sara-web");
+    await vi.waitFor(() => expect(box.text).toBe("/peer message sara/web: "));
+    await slash("peer-share");
+    await vi.waitFor(() => expect(box.text).toBe("/peer share with "));
     ran = [];
     answers = { filter: JSON.stringify({ continue: false, stopReason: "ok" }), hook: "" };
-    await slash("peerlink-to-sara-web", "hello");
-    await slash("peerlink-status");
+    await slash("peer-to-sara-web", "hello");
+    await slash("peer-status");
     expect(ran.map((x) => x[1])).toEqual(["peerlink message sara/web: hello", "peerlink status"]);
-    // An invite and the own username take no name from a list: they run at once.
-    for (const name of ["invite", "username"]) {
+    // Every other word is typed after the root. An invite and the own username take no name from a list: they run at once.
+    for (const name of ["invite", "username", "sessions"]) {
       ran = [];
-      await slash(`peerlink-${name}`);
+      await slash("peer", name);
       expect(ran[0]?.[1], name).toBe(`peerlink ${name}`);
     }
+    // An old name is not peerlink's any more: Claude Code does with it what it does with any unknown name.
+    ran = [];
+    for (const old of ["peerlink", "peerlink-status", "peerlink-to-sara-web", "peers"]) expect(await slash(old, "status"), old).toEqual({ command: old, args: "status" });
+    expect(ran).toEqual([]);
   });
 
   it("becomes Claude Code's own command; a sentence, a task, a paste and other text stay as typed", async () => {
-    expect(await enter("peerlink status")).toBe("/peerlink status");
-    expect(await enter("peerlink message sara: hi\nsecond line")).toBe("/peerlink message sara: hi\nsecond line");
+    expect(await enter("peerlink status")).toBe("/peer status");
+    expect(await enter("peerlink message sara: hi\nsecond line")).toBe("/peer message sara: hi\nsecond line");
     for (const t of ["fix the bug", "peerlink share is broken, please find out why it fails always allow", "peerlink read a.md", "peerlink task sara: run the tests", "peerlink message sara: [Pasted text #1 +20 lines]", "yes"])
       expect(await enter(t), t).toBe(t);
   });
@@ -275,16 +289,16 @@ describe("peerlink ... and Enter", () => {
   it("shows peerlink's answer to the person only; yes answers its question; no answer says what to do", async () => {
     ran = [];
     answers = { filter: "", hook: JSON.stringify({ decision: "block", reason: "First message to Sara.\n\nSend it? Type yes or no" }) };
-    expect(await run("message sara: hi")).toEqual({ text: "First message to Sara.\n\nSend it? Type yes or no", context: [expect.stringMatching(/^peerlink handled the \/peerlink command above by itself.*do not run it/)], isTextDisplayOnly: true });
+    expect(await run("message sara: hi")).toEqual({ text: "First message to Sara.\n\nSend it? Type yes or no", context: [expect.stringMatching(/^peerlink handled the \/peer command above by itself.*do not run it/)], isTextDisplayOnly: true });
     expect(ran).toEqual([["sh peerlink-filter", "peerlink message sara: hi"], ["peerlink-hook signal.mjs UserPromptSubmit", "peerlink message sara: hi"]]);
-    expect(await enter("yes")).toBe("/peerlink yes");
+    expect(await enter("yes")).toBe("/peer yes");
     ran = [];
     answers.hook = JSON.stringify({ continue: false, stopReason: "Sent." });
     expect((await run("yes")).text).toBe("Sent.");
     expect(ran).toEqual([["peerlink-hook signal.mjs UserPromptSubmit", "peerlink yes"]]);
     expect(await enter("yes")).toBe("yes");
     answers = { filter: "", hook: "" };
-    expect((await run("dance")).text).toBe('peerlink does not know "dance"\n\n  To see all commands: peerlink help');
+    expect((await run("dance")).text).toBe('peerlink does not know "dance"\n\n  To see all commands: /peer help');
   });
 
   it("the first command in a project: peerlink loads itself, with no /reload-plugins to type", async () => {
@@ -295,7 +309,7 @@ describe("peerlink ... and Enter", () => {
   });
 
   it("a mail address and a mail code never go into the conversation: the box is empty, no command runs, the answer is a notice", async () => {
-    for (const [line, words] of [["peerlink email sara@mail.example", "email sara@mail.example"], ["/peerlink-email sara@mail.example", "email sara@mail.example"], ["/peerlink 4821 7730", "4821 7730"]] as const) {
+    for (const [line, words] of [["peerlink email sara@mail.example", "email sara@mail.example"], ["/peer email sara@mail.example", "email sara@mail.example"], ["/peer 4821 7730", "4821 7730"]] as const) {
       ran = [];
       notices = [];
       answers = { filter: JSON.stringify({ decision: "block", reason: "first line\nsecond line" }), hook: "" };
@@ -308,6 +322,102 @@ describe("peerlink ... and Enter", () => {
       expect(notices.join(), line).not.toMatch(/sara@|4821/);
     }
     // Without an address it is a command like the others.
-    expect(await enter("peerlink email")).toBe("/peerlink email");
+    expect(await enter("peerlink email")).toBe("/peer email");
+  });
+});
+
+describe("a name that another tool has", () => {
+  /** A Claude Code of its own, where `taken` names throw as Claude Code does it for a name that is in use. */
+  async function claudeCode(taken: string[]) {
+    const names: string[] = [];
+    const said: string[] = [];
+    const sent: Array<{ prompt: string; root: unknown }> = [];
+    const written: Record<string, string> = {};
+    let text = { text: "", cursor: 0 };
+    const mine: Record<string, Hook> = {};
+    const host = {
+      ...$,
+      fs: { ...$.fs, write: async (f: string, t: string) => void (written[path.basename(f)] = t) },
+      prompt: { read: async () => text, fill: async (x: { text: string; cursor?: number }) => void (text = { text: x.text, cursor: x.cursor ?? x.text.length }) },
+      command: {
+        register: async (c: { name: string }) => {
+          if (taken.includes(c.name)) throw new Error(`"/${c.name}" refused: it is the built-in /${c.name}`);
+          names.push(c.name);
+          return { dispose: async () => {} };
+        },
+        run: async () => {},
+      },
+      process: {
+        hookEnv: async () => ({ CLAUDE_CODE_SESSION_ID: "s", CLAUDE_PROJECT_DIR: "/p", CLAUDE_PID: "4242" }),
+        run: async (_argv: string[], init: { stdin: string }) => {
+          sent.push({ prompt: JSON.parse(init.stdin).prompt, root: JSON.parse(init.stdin).peerlink_root });
+          return { stdout: JSON.stringify({ continue: false, stopReason: "ok" }) };
+        },
+      },
+      ui: { invalidate: () => {}, log: (t: string) => void said.push(t) },
+    };
+    // (A module of its own: the names of one Claude Code are not the names of another.)
+    vi.resetModules();
+    const { register } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { register: (on: unknown) => void };
+    register((event: string, a: unknown, b?: Hook) => void (mine[event === "ui.key" ? `ui.key ${(a as { key: string }).key}` : event === "ui.render" ? `ui.render ${(a as { component: string }).component}` : event] = (b ?? a) as Hook));
+    await mine["session.start"]!(host, {}, same);
+    const run = (command: string, args = "") => mine["command.run"]!(host, { command, args }, same);
+    const enter = async (line: string) => {
+      text = { text: line, cursor: line.length };
+      let passed = false;
+      await mine["ui.key return"]!(host, { component: "Prompt", key: "return" }, async () => void (passed = true));
+      return [text.text, passed] as const;
+    };
+    return { names, said, sent, written, run, enter, start: () => mine["session.start"]!(host, {}, same) };
+  }
+
+  it("nothing is taken: /peer, and the other hooks of this Claude Code process learn the root", async () => {
+    const c = await claudeCode([]);
+    expect(c.names.slice(0, 8)).toEqual(["peer", "peer-message", "peer-reply", "peer-send", "peer-share", "peer-unshare", "peer-inbox", "peer-status"]);
+    expect(c.said).toEqual([]);
+    expect(c.written).toEqual({ "mod-4242": "/peer" });
+    await c.run("peer", "status");
+    expect(c.sent.at(-1)).toEqual({ prompt: "peerlink status", root: "/peer" });
+  });
+
+  it("another tool has /peer: peerlink registers /peerlink, says one line at the start, and never takes the other tool's command", async () => {
+    const c = await claudeCode(["peer"]);
+    expect(c.names.slice(0, 8)).toEqual(["peerlink", "peerlink-message", "peerlink-reply", "peerlink-send", "peerlink-share", "peerlink-unshare", "peerlink-inbox", "peerlink-status"]);
+    expect(c.names).toContain("peerlink-to-sara-web");
+    expect(c.said).toEqual(["peerlink: another tool has /peer here. Type /peerlink in its place."]);
+    expect(c.written).toEqual({ "mod-4242": "/peerlink" });
+    // The other tool's "/peer status" is not peerlink's: it goes on untouched, and nothing runs.
+    expect(await c.run("peer", "status")).toEqual({ command: "peer", args: "status" });
+    expect(await c.enter("/peer status")).toEqual(["/peer status", true]);
+    expect(c.sent).toEqual([]);
+    // peerlink's own name runs, and its hooks write their texts with it.
+    await c.run("peerlink", "status");
+    await c.run("peerlink-status");
+    expect(c.sent).toEqual([{ prompt: "peerlink status", root: "/peerlink" }, { prompt: "peerlink status", root: "/peerlink" }]);
+    // The long word with no sign becomes the command that is there.
+    expect(await c.enter("peerlink status")).toEqual(["/peerlink status", true]);
+    // The line is said one time: a second start of a session in this window says nothing more.
+    await c.start();
+    expect(c.said.length).toBe(1);
+  });
+
+  it("one row is taken: the other rows are there, and the word still runs after the root", async () => {
+    const c = await claudeCode(["peer-status", "peer-to-sara-web"]);
+    expect(c.names).toEqual(["peer", "peer-message", "peer-reply", "peer-send", "peer-share", "peer-unshare", "peer-inbox", "peer-to-sara-payments", "peer-to-omar-api"]);
+    expect(c.said).toEqual([]);
+    await c.run("peer", "status");
+    expect(c.sent.at(-1)).toEqual({ prompt: "peerlink status", root: "/peer" });
+    // (The taken row belongs to another tool.)
+    expect(await c.run("peer-status")).toEqual({ command: "peer-status", args: "" });
+  });
+
+  it("both names are taken: no command of peerlink in the list; the long word goes on as typed, to peerlink's normal hook", async () => {
+    const c = await claudeCode(["peer", "peerlink"]);
+    expect(c.names).toEqual([]);
+    expect(c.said).toEqual(["peerlink: other tools have /peer and /peerlink here. Type the word peerlink with no sign: peerlink status"]);
+    expect(c.written).toEqual({});
+    expect(await c.enter("peerlink status")).toEqual(["peerlink status", true]);
+    expect(await c.run("peerlink", "status")).toEqual({ command: "peerlink", args: "status" });
+    expect(c.sent).toEqual([]);
   });
 });

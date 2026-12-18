@@ -56,16 +56,16 @@ while :; do
   esac
 done
 
-# "/peerlink status", and Codex's "$" list: "$peerlink status", "$peerlink-share with sara" (only with the sign: the words
-# "peerlink-cli is slow" are no command).
+# "/peer status" and a row "/peer-share sara" (Claude Code), and Codex's "$" list: "$peerlink status", "$peerlink-share with
+# sara". Only with the sign: the words "peerlink-cli is slow" are no command. ("/peerlink" is no command any more, and
+# "$peer" never was one: it is a name of a variable in code.)
 case $rest in
-  '"/'[Pp]* | '"$'[Pp]*)
-    rest="\"${rest#??}"
-    case $rest in
-      '"'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]-[Tt][Oo]-*) rest="\"peerlink message ${rest#??????????}" ;;
-      '"'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]-*) rest="\"peerlink ${rest#??????????}" ;;
-    esac
-    ;;
+  '"/'[Pp][Ee][Ee][Rr]' '* | '"/'[Pp][Ee][Ee][Rr]'"'*) rest="\"peerlink${rest#??????}" ;;
+  '"/'[Pp][Ee][Ee][Rr]-[Tt][Oo]-*) rest="\"peerlink message ${rest#??????????}" ;;
+  '"/'[Pp][Ee][Ee][Rr]-*) rest="\"peerlink ${rest#???????}" ;;
+  '"$'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]-[Tt][Oo]-*) rest="\"peerlink message ${rest#??????????????}" ;;
+  '"$'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]-*) rest="\"peerlink ${rest#???????????}" ;;
+  '"$'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]' '* | '"$'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]'"'*) rest="\"${rest#??}" ;;
 esac
 # The prompt starts with the word peerlink.
 p='"[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk] '

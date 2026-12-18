@@ -1,12 +1,30 @@
-// peerlink inside Claude Code's own screen: while the person types "peerlink ...", a list over the input box shows the
+// peerlink inside Claude Code's own screen: while the person types "/peer ...", a list over the input box shows the
 // commands, contacts and sessions (arrow keys, then Enter or Tab: nobody types a name), and the dot of the mark peer>●<link moves for a second when a message goes out (to the right) or comes in (to
-// the left). And "peerlink ..." + Enter runs as a command of Claude Code, so the answer looks like an answer (not like
-// "Operation stopped by hook"), and the model never reads it. Where this module does not run (VS Code, an older
-// Claude Code), the normal hooks of peerlink answer.
+// the left). "/peer ..." is a command of Claude Code (and the long form "peerlink ..." + Enter becomes it), so the answer looks
+// like an answer (not like "Operation stopped by hook"), and the model never reads it. Where this module does not run (an
+// older Claude Code, safe mode), the normal hooks of peerlink answer the long form "peerlink ...".
 import { SLASH, answers, complete, hereIn, homeRows, namesFrom, secret } from "./complete.mjs";
 import { AZURE, markOf, pieces } from "./paint.mjs";
+import { shown } from "./root.mjs";
 
-const MINE = /^\/?peerlink\s/i;
+/** The root as a person can type it in the box: "/peer", and the long word, with a slash or not (root.mjs). */
+const R = "(?:\\/?peerlink|\\/peer)";
+const MINE = new RegExp(`^${R}\\s`, "i");
+/** Another tool's "/peer" (peerlink has "/peerlink" here, or no name at all): not a line of peerlink. */
+const theirs = (text) => root !== "peer" && /^\/peer(?:\s|$)/i.test(text);
+/**
+ * The name of peerlink's command in this Claude Code: "peer"; "peerlink" where another tool has "/peer"; null where both
+ * are taken (then only the long word with no sign works, through peerlink's normal hook). undefined: not asked yet.
+ */
+let root;
+/** What peerlink writes into the box in front of the words. */
+const box = () => (root ? `/${root} ` : "peerlink ");
+/** A line of the box as the command that Claude Code runs. */
+const asCommand = (text) => (root ? text.replace(new RegExp(`^${R}(?=\\s|$)`, "i"), `/${root}`) : text.replace(/^\/(?:peerlink|peer)(?=\s|$)/i, "peerlink"));
+/** The names that Claude Code gave to peerlink here: the root and its rows. (A row for a session: `direct`.) */
+const listed = new Set();
+/** Is this name one of peerlink's own commands here (never another tool's "/peer" or "/peer-status")? */
+const own = (command) => listed.has(command) || direct.has(command);
 
 let home = null;
 let windows = false;
@@ -18,11 +36,11 @@ let stamp = "";
  */
 let menu = null;
 let closed = null;
-/** "/peerlink" opened the home screen, so peerlink itself wrote into the box: Esc empties it again. */
+/** "/peer" opened the home screen, so peerlink itself wrote into the box: Esc empties it again. */
 let opened = false;
 const SHOWN = 8;
-/** The home screen: the box holds only "peerlink ". `everything`: the person chose "All commands" there. */
-const HOME = /^\/?peerlink +$/i;
+/** The home screen: the box holds only "/peer ". `everything`: the person chose "All commands" there. */
+const HOME = new RegExp(`^${R} +$`, "i");
 let everything = false;
 /** "online" or "closed" of the sessions that contacts share: asked when the home screen opens, good for half a minute. */
 let states = new Map();
@@ -34,14 +52,14 @@ const ASKS = { message: "Who gets the message?", tell: "Who gets the message?", 
 async function refresh($) {
   const had = menu;
   const { text, cursor } = await $.prompt.read();
-  const here = MINE.test(text) && cursor === text.length && text !== closed;
+  const here = MINE.test(text) && !theirs(text) && cursor === text.length && text !== closed;
   if (!HOME.test(text)) everything = false;
   const front = here && HOME.test(text) && !everything;
   const found = front ? { start: 0, rows: homeRows(await load($), states), exact: false } : here ? complete(text, await load($)) : null;
   if (text !== closed) closed = null;
   if (!found) menu = null;
   else if (!had || had.text !== text) {
-    const word = /^\/?peerlink\s+([a-z]+)\s/i.exec(text)?.[1]?.toLowerCase();
+    const word = new RegExp(`^${R}\\s+([a-z]+)\\s`, "i").exec(text)?.[1]?.toLowerCase();
     menu = { text, head: text.slice(0, found.start), rows: found.rows, exact: found.exact, i: 0, moved: false, title: ASKS[word] ?? (word ? "Choose one:" : "All commands"), front, state: front ? await stateOfThis($) : null };
     if (front) void ask4states($);
   }
@@ -76,7 +94,7 @@ async function follow($) {
     await refresh($);
     // "/": the sessions may have changed since this window opened.
     const { text } = await $.prompt.read();
-    if (text !== "peerlink ") opened = false;
+    if (text !== box()) opened = false;
     if (text === "/") await slash($);
   } catch {
     menu = null;
@@ -98,7 +116,7 @@ async function take($) {
     await refresh($);
     return null;
   }
-  const text = row.say ?? (row.go ? `peerlink ${row.go}` : row.line ? `peerlink ${row.line}` : menu.head + row.text);
+  const text = row.say ?? (row.go ? `${box()}${row.go}` : row.line ? `${box()}${row.line}` : menu.head + row.text);
   const runs = row.go && !/\s$/.test(row.go);
   menu = null;
   await $.prompt.fill({ text, cursor: text.length });
@@ -106,7 +124,7 @@ async function take($) {
   $.ui.invalidate("ui.render");
   // Complete, and easy to undo: Enter on the row also runs it ("status", "share with ali").
   if (row.go || row.say) return runs ? text : null;
-  return !row.line && !/\s$/.test(text) && !/^\/?peerlink\s+(?:block|remove)\b/i.test(text) ? text : null;
+  return !row.line && !/\s$/.test(text) && !new RegExp(`^${R}\\s+(?:block|remove)\\b`, "i").test(text) ? text : null;
 }
 
 /** The moving dot: how many steps are left, and which way it goes. Two passes, then the mark is still again. */
@@ -189,7 +207,7 @@ async function answer($, words) {
   if (home === null) await load($);
   const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
   const info = await $.session.info();
-  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, transcript_path: info.transcriptPath, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "UserPromptSubmit", prompt: `peerlink ${words}`.trim() });
+  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, transcript_path: info.transcriptPath, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "UserPromptSubmit", prompt: `peerlink ${words}`.trim(), ...(root ? { peerlink_root: `/${root}` } : {}) });
   const init = { env, stdin: input, timeoutMs: 25_000 };
   // A session where peerlink is not loaded yet, then one where it is: exactly one of them answers.
   const plain = /^(?:yes|no)$/i.test(words) ? null : said(await $.process.run(windows ? ["node", `${home}/bin/peerlink-filter.mjs`] : ["sh", `${home}/bin/peerlink-filter`], init));
@@ -210,7 +228,7 @@ async function stopped($) {
 }
 
 /** For the model, beside the typed line: else it takes the line as a request that is still open and does it again. */
-const DONE = "peerlink handled the /peerlink command above by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it. The user can see the answer; you cannot.";
+const DONE = "peerlink handled the /peer command above by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it. The user can see the answer; you cannot.";
 
 /** The step after the first command in a project (anywhere.ts RECEIVE_LINE; a test compares the two). */
 export const RELOAD = "To receive messages in this session: /reload-plugins";
@@ -241,13 +259,22 @@ function said(r) {
 let direct = new Map();
 
 async function slash($) {
+  if (!root) return;
   const rows = complete("peerlink message ", await load($))?.rows.filter((x) => !x.line) ?? [];
   const next = new Map();
-  for (const x of rows.slice(0, 20)) {
-    const name = `peerlink-to-${x.text.replace(/:\s*$/, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "")}`.slice(0, 64);
-    if (name !== "peerlink-to-") next.set(name, { words: `message ${x.text}`, about: `Write to ${x.text.replace(/:\s*$/, "")} (${x.about})` });
+  // At most six rows, in the order of the home screen: an agent's list is no place for twenty names.
+  for (const x of rows.slice(0, 6)) {
+    const name = `${root}-to-${x.text.replace(/:\s*$/, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "")}`.slice(0, 64);
+    if (name !== `${root}-to-`) next.set(name, { words: `message ${x.text}`, about: `Write to ${x.text.replace(/:\s*$/, "")} (${x.about})` });
   }
-  for (const [name, x] of next) if (!direct.has(name)) x.off = (await $.command.register({ name, description: x.about, argumentHint: "<text>" })).dispose;
+  for (const [name, x] of next) {
+    if (direct.has(name)) continue;
+    try {
+      x.off = (await $.command.register({ name, description: x.about, argumentHint: "<text>" })).dispose;
+    } catch {
+      next.delete(name); // another tool has this one name: the other rows stay
+    }
+  }
   for (const [name, x] of direct) {
     if (!next.has(name)) await x.off?.();
     else next.get(name).off = x.off;
@@ -255,12 +282,50 @@ async function slash($) {
   direct = next;
 }
 
+/**
+ * peerlink's names in Claude Code's list: the root, then the rows of every day. Each name has its own try: Claude Code
+ * throws for a name that another tool (or Claude Code itself) has, and one taken name must not stop the others.
+ * Returns what the person hears at the start, or null.
+ */
+async function names4list($) {
+  if (root !== undefined) return null;
+  root = null;
+  for (const name of ["peer", "peerlink"]) {
+    try {
+      await $.command.register({ name, description: "peerlink: write to a person, share this session, see what waits", argumentHint: "<word>" });
+      root = name;
+      listed.add(name);
+      break;
+    } catch {
+      /* taken: the next name */
+    }
+  }
+  for (const word of root ? Object.keys(SLASH) : []) {
+    try {
+      await $.command.register({ name: `${root}-${word}`, description: SLASH[word] });
+      listed.add(`${root}-${word}`);
+    } catch {
+      /* this one row is missing; "/peer <word>" still runs */
+    }
+  }
+  await slash($).catch(() => {});
+  // For peerlink's other hooks in this Claude Code process (lib.mjs rootHere): their texts name the form that works here.
+  try {
+    const pid = Number((await $.process.hookEnv()).CLAUDE_PID);
+    if (root && pid > 1) await $.fs.write(`${home}/run/mod-${pid}`, `/${root}`);
+  } catch {
+    /* no run folder yet: every line that this module runs says the root itself */
+  }
+  if (root === "peerlink") return "another tool has /peer here. Type /peerlink in its place.";
+  return root ? null : "other tools have /peer and /peerlink here. Type the word peerlink with no sign: peerlink status";
+}
+
 /** The line is not complete yet: it goes back into the box, with the list open. */
 async function ask($, words) {
   await $.clock.sleep(60);
   closed = null;
   opened = words === "";
-  const text = `peerlink ${words}`;
+  const text = `${box()}${words}`;
   await $.prompt.fill({ text, cursor: text.length });
   await refresh($);
 }
@@ -311,31 +376,31 @@ export const register = (on) => {
   on("session.start", async ($, e, next) => {
     await load($);
     try {
-      await $.command.register({ name: "peerlink", description: "All peerlink commands, in a list", argumentHint: "<command>" });
-      for (const name of Object.keys(SLASH)) await $.command.register({ name: `peerlink-${name}`, description: SLASH[name] });
-      await slash($);
+      const line = await names4list($);
+      if (line) $.ui.log(`peerlink: ${line}`);
     } catch {
-      /* a name is taken: "peerlink ..." goes through peerlink's normal hook */
+      /* no list: "peerlink ..." goes through peerlink's normal hook */
     }
     return next(e);
   });
 
-  // "peerlink status" + Enter is "/peerlink status". (Not with a paste in it: the box holds only its place.)
+  // "peerlink status" + Enter is "/peer status". (Not with a paste in it: the box holds only its place.)
   on("ui.key", { component: "Prompt", key: "return" }, async ($, e, next) => {
     if (e.shift || e.ctrl || e.meta) return next(e);
     const { text } = await $.prompt.read();
+    if (theirs(text.trim())) return next(e);
     // The list is open: Enter takes the row. (A name that is complete already runs, if the person did not move.)
     if (menu?.text === text && (menu.moved || !menu.exact)) {
       const ready = await take($);
       if (!ready) return {};
       menu = null;
-      await $.prompt.fill({ text: ready.replace(/^\/?peerlink/i, "/peerlink") });
+      await $.prompt.fill({ text: asCommand(ready) });
       return next(e);
     }
     const line = text.trim();
     // A command with no name yet: the list opens, nothing runs.
-    if (/^peerlink$|^peerlink\s+(?:message|tell|reply|task|share(?:\s+with)?|unshare|ask|allow|deny|send|block|unblock|remove|webhook\s+start)$/i.test(line)) {
-      const open = `${line.replace(/^(peerlink\s+share)$/i, "$1 with")} `;
+    if (new RegExp(`^peerlink$|^${R}\\s+(?:message|msg|tell|reply|task|share(?:\\s+with)?|unshare|ask|allow|deny|send|block|unblock|remove|webhook\\s+start)$`, "i").test(line)) {
+      const open = `${line.replace(/^(\S+\s+share)$/i, "$1 with")} `;
       if (complete(open, await load($))) {
         closed = null;
         await $.prompt.fill({ text: open, cursor: open.length });
@@ -344,7 +409,7 @@ export const register = (on) => {
       }
     }
     // A mail address or its code never goes into the conversation: no command, no prompt, only a line for the person.
-    const hidden = /^\/?peerlink(?:\s+|-(?=email\s))([\s\S]+)$/i.exec(line)?.[1];
+    const hidden = new RegExp(`^${R}(?:\\s+|-(?=email\\s))([\\s\\S]+)$`, "i").exec(line)?.[1];
     if (hidden && secret(hidden)) {
       await $.prompt.fill({ text: "" });
       void quietly($, hidden);
@@ -355,13 +420,17 @@ export const register = (on) => {
     // (A pasted picture in a message: peerlink itself says that it is only a changed copy. Nothing of it goes to the model to send.)
     const picture = /\[Image #\d/.test(text) && !/^(?:message|tell|reply|task|send|file)\b/i.test(words ?? "");
     if (words === null || !answers(words) || /\[Pasted text #\d/.test(text) || picture) return next(e);
-    await $.prompt.fill({ text: `/peerlink ${words}`.trim() });
+    // (No name of peerlink in the list here: the long word goes on as a prompt, and peerlink's normal hook takes it.)
+    if (!root) return next(e);
+    await $.prompt.fill({ text: asCommand(`peerlink ${words}`.trim()) });
     return next(e);
   });
 
-  on("command.run", { command: /^peerlink(?:-|$)/ }, async ($, e, next) => {
-    const own = direct.get(e.command)?.words ?? e.command.slice("peerlink-".length);
-    const words = `${own.trim()} ${e.args.trim()}`.trim();
+  on("command.run", { command: /^peer(?:link)?(?:-|$)/ }, async ($, e, next) => {
+    // (Another tool's "/peer", where peerlink has "/peerlink": not ours.)
+    if (!own(e.command)) return next(e);
+    const row = direct.get(e.command)?.words ?? e.command.slice(root.length + 1);
+    const words = `${row.trim()} ${e.args.trim()}`.trim();
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
     if (!words || /^(?:message|reply|task|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
       void ask($, !words ? "" : `${words === "share" ? "share with" : words} `);
@@ -383,7 +452,7 @@ export const register = (on) => {
     // For the person only: what another person wrote never reaches the model this way.
     const busy = (text === null || text.includes("A turn is running")) && (await stateOfThis($)) === "working";
     if (busy) text = "✗ Nothing done\n\n  Claude is working now. Type it again when the turn ends.";
-    return { text: text ?? `peerlink does not know "${words.split(/\s/)[0]}"\n\n  To see all commands: peerlink help`, context: [DONE], isTextDisplayOnly: true };
+    return { text: text ?? shown(`peerlink does not know "${words.split(/\s/)[0]}"\n\n  To see all commands: peerlink help`, box().trim()), context: [DONE], isTextDisplayOnly: true };
   });
 
   // The list opens and changes while the person types.
@@ -447,8 +516,8 @@ export const register = (on) => {
   });
 
   // peerlink's answer in the transcript: the mark, the text, and what to type in blue.
-  on("ui.render", { component: "CommandOutput", props: { command: /^peerlink(?:-|$)/ } }, async ($, e, next) => {
-    if (e.props.isErrored) return next(e);
+  on("ui.render", { component: "CommandOutput", props: { command: /^peer(?:link)?(?:-|$)/ } }, async ($, e, next) => {
+    if (e.props.isErrored || !own(e.props.command)) return next(e);
     const { Box, Text } = $.ui.resolve(e);
     const [head = "", ...lines] = e.props.text.replace(/^peerlink(?:-anywhere)?: /, "").split("\n");
     const draw = (parts) => parts.map(([t, style]) => (style ? h(Text, style, t) : t));
@@ -467,7 +536,7 @@ export const register = (on) => {
 
   on("prompt.submit", async ($, e, next) => {
     // (A prompt never waits for, or fails because of, a picture.)
-    if (/^\s*\/?peerlink\s+(message|reply|task|send|tell)\b/i.test(e.text)) void start($, "out");
+    if (new RegExp(`^\\s*${R}\\s+(message|msg|reply|task|send|tell)\\b`, "i").test(e.text)) void start($, "out");
     else if (/peerlink: (new message|question|new webhook event|task) /.test(e.text)) void start($, "in");
     return next(e);
   });

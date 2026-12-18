@@ -65,8 +65,8 @@ function main(input) {
   // Sessions of peerlink 0.2.x have their own fast path; a shell that Codex started for the model: nobody typed this.
   if (process.env.PEERLINK_LAUNCHER || process.env.CODEX_TOOL_CALL_ID) return;
   if (codex && awake(input)) return;
-  // ("$peerlink-message" is a row of Codex's "$" list.)
-  if (!/^\s*(?:peerlink(?:\s|$)|[/$]peerlink(?:[\s:-]|$))/i.test(String(JSON.parse(input).prompt ?? ""))) return;
+  // ("/peer status", "/peer-share sara": Claude Code. "$peerlink-message" is a row of Codex's "$" list.)
+  if (!/^\s*(?:peerlink(?:\s|$)|\/peer(?:[\s-]|$)|\$peerlink(?:[\s:-]|$))/i.test(String(JSON.parse(input).prompt ?? ""))) return;
   try {
     if (loadedHere()) return;
   } catch {

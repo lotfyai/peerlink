@@ -177,8 +177,8 @@ export function openedBefore(conversation: string): boolean {
   return Object.values((read("hooks.json").hooks ?? {}) as Record<string, { session?: unknown }>).some((h) => h?.session === e.id);
 }
 
-/** "/peerlink:message sara: hi", "/peerlink message sara: hi": one spelling for lib.mjs typedCommand. */
-export const plainSlash = (text: string): string => text.trim().replace(/^\/peerlink:(?:peerlink(?=[\s:]|$))?/i, (m) => (/:peerlink$/i.test(m) ? "/peerlink" : "/peerlink-"));
+/** A typed line as lib.mjs typedCommand reads it. (A plugin's own root skill would be "/peerlink:peerlink": the long word itself.) */
+export const plainSlash = (text: string): string => text.trim().replace(/^\/peerlink:peerlink(?=[\s:]|$)/i, "peerlink");
 
 /** What a sleeping server hands to the helper that it becomes. */
 export interface AgyWake {

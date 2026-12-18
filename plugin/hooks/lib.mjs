@@ -8,6 +8,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { CODEX_ON_WINDOWS, WINDOWS, processes } from "./windows.mjs";
+import { ROOT, ROOT_TAKEN, SIGNED, shown, typedRoot } from "./root.mjs";
+
+export { ROOT, ROOT_TAKEN, shown };
 
 export const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
 export const runDir = () => path.join(home(), "run");
@@ -186,7 +189,7 @@ function alive(pid) {
 const NOT = { sent: "Not sent", changed: "Nothing changed", done: "Nothing done", opened: "Not opened", read: "Not read", saved: "Not saved", made: "Not made", asked: "Not asked", removed: "Nothing removed", blocked: "Not blocked" };
 const VERB = Object.keys(NOT).join("|");
 /** A line that says what to type. */
-const STEP = /^(?:To|In|Type|Then|Or|First|Make|Connect|Give|Open|Start|Run|Check|Ask|Choose|Wait|Send|Put|Disconnect)\b.*?(?:\b(?:type|run)(?: there| in it| here| again)?: |: (?=(?:npx -y )?peerlink|\/reload))/;
+const STEP = /^(?:To|In|Type|Then|Or|First|Make|Connect|Give|Open|Start|Run|Check|Ask|Choose|Wait|Send|Put|Disconnect)\b.*?(?:\b(?:type|run)(?: there| in it| here| again)?: |: (?=(?:npx -y )?peerlink|\/peer\b|\$peerlink|\/reload))/;
 
 /** Words of one line in lines of at most 78 columns, each with the same space before it. */
 function folded(line, width) {
@@ -211,7 +214,7 @@ function folded(line, width) {
  * person: it is left out of the lines that the person reads.
  */
 export function clearLines(say, width = 78) {
-  const text = String(say).replace(/, type(?= there| in it| here|:)(?: there| in it| here)?: (?=\/?peerlink|\/reload|npx )/g, ": ");
+  const text = String(say).replace(/, type(?= there| in it| here|:)(?: there| in it| here)?: (?=\/?peerlink|\/peer\b|\$peerlink|\/reload|npx )/g, ": ");
   if (/^[✓✗○●] |\n\n/.test(text) || /^(?:\s*>|\s+\S|\d+\. )/m.test(text)) return text;
   const parts = text.split("\n").flatMap((l) => (/https?:/.test(l) ? [l] : l.replace(/([.!?)]) (?=[A-Z"])/g, "$1\n").split("\n"))).filter((x) => x && !(width < Infinity && /^(?:Ask|Tell) the user\b/.test(x)));
   // A sentence and the next one belong together, until a step begins.
@@ -246,47 +249,76 @@ export function clearLines(say, width = 78) {
 export const PRIVATE_LINE = /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu;
 
 /**
- * A typed command in every form that a person can give it, as "peerlink <words>": "/peerlink status" (a slash command), and
- * from Codex's "$" list "$peerlink status", "$peerlink-share with sara" and "$peerlink-to-sara-payments hello" (the words of
- * such a name are in codex-skills.json, codex-skills.ts). `say`: no command can run; this is the answer. Other text stays as
- * it is. ("peerlink-cli is slow" is no command: only a line with the sign has the form with "-".)
+ * A typed command in every form that a person can give it, as "peerlink <words>": "/peer status" and "/peer-share sara"
+ * (Claude Code, OpenCode, Antigravity), and from Codex's "$" list "$peerlink status", "$peerlink-share with sara" and
+ * "$peerlink-to-sara-payments hello" (the words of such a name are in codex-skills.json, codex-skills.ts). `say`: no command
+ * can run; this is the answer. Other text stays as it is: "/peerlink status" is no command any more, and "$peer is null"
+ * never was one (root.mjs). `place`: "antigravity" has its own list, and "/peerlink" as its root when another skill has
+ * "/peer" there (antigravity-plugin.ts writes that into the list).
  */
-export function typedCommand(prompt, list = "codex-skills.json") {
+export function typedCommand(prompt, place = "") {
   const text = typeof prompt === "string" ? prompt.trim() : "";
-  const m = /^[/$]peerlink(?:-([a-z0-9][a-z0-9-]{0,63}))?(?=[\s:]|$)([\s\S]*)$/i.exec(text);
-  if (!m) return { text };
-  const name = (m[1] ?? "").toLowerCase();
-  if (!name.startsWith("to-")) return { text: `peerlink${name ? ` ${name}` : ""}${m[2]}`.trim() };
+  const list = place === "antigravity" ? "antigravity-commands.json" : "codex-skills.json";
+  let record = null;
+  const read = () => {
+    try {
+      record ??= JSON.parse(readFileSync(path.join(home(), list), "utf8"));
+    } catch {
+      record = {};
+    }
+    return record;
+  };
+  // Antigravity: "/peer status" (peerlink's skill in the person's folder), and the rows of peerlink's plugin, which
+  // Antigravity names "/peerlink:message". Else: Claude Code's "/peer..." and Codex's "$peerlink...".
+  const agy = place === "antigravity" ? (read().root === "peerlink" ? "peerlink" : "peer") : null;
+  const m = typedRoot(text, agy ? { slash: ["peer", "peerlink"] } : { slash: SIGNED.claude.slash, dollar: SIGNED.codex.dollar });
+  if (!m || (agy && m.root !== agy && !(m.root === "peerlink" && m.sep === ":"))) return { text };
+  if (!m.name.startsWith("to-")) return { text: `peerlink${m.name ? ` ${m.name}` : ""}${m.rest}`.trim() };
   let words = null;
-  try {
-    const skills = JSON.parse(readFileSync(path.join(home(), list), "utf8")).skills;
-    const hit = Object.hasOwn(skills, `peerlink-${name}`) ? skills[`peerlink-${name}`]?.words : null;
-    if (typeof hit === "string" && /^message [^:\n]{1,80}: $/.test(hit)) words = hit;
-  } catch {
-    /* no list */
-  }
+  const skills = read().skills;
+  const hit = skills && Object.hasOwn(skills, `peerlink-${m.name}`) ? skills[`peerlink-${m.name}`]?.words : null;
+  if (typeof hit === "string" && /^message [^:\n]{1,80}: $/.test(hit)) words = hit;
   if (!words) return { text, say: "That session is not shared with you now, so nothing was sent. To see the sessions: peerlink sessions" };
-  const said = m[2].replace(/^\s*:?\s*/, "");
-  return said ? { text: `peerlink ${words}${said}` } : { text, say: `Type your text in the same line: ${list === "codex-skills.json" ? `$peerlink-${name}` : `/peerlink:${name}`} <text>` };
+  const said = m.rest.replace(/^\s*:?\s*/, "");
+  return said ? { text: `peerlink ${words}${said}` } : { text, say: `Type your text in the same line: ${place === "antigravity" ? `/peerlink:${m.name}` : `${m.sign}${m.root}-${m.name}`} <text>` };
+}
+
+/**
+ * The root that the person types in this window (root.mjs). Codex: "$peerlink". Claude Code: "/peer" where peerlink's mod
+ * has that command in this Claude Code process ("/peerlink" when another tool has "/peer"): the mod says it with each line
+ * that it runs (`peerlink_root`), and keeps it in run/mod-<process id of Claude Code> for the other hooks. Where no mod
+ * runs (the VS Code panel of an older version, safe mode), a slash name is unknown to Claude Code: the plain word.
+ */
+export function rootHere(input, codex = isCodexHook(), pid = claudePid()) {
+  if (codex) return ROOT.codex;
+  const known = (x) => (x === ROOT.claude || x === ROOT_TAKEN ? x : null);
+  let kept = null;
+  try {
+    kept = pid > 1 ? readFileSync(path.join(runDir(), `mod-${pid}`), "utf8").trim() : null;
+  } catch {
+    /* no mod here */
+  }
+  return known(input?.peerlink_root) ?? known(kept) ?? "peerlink";
 }
 
 /** Forms the fast path may try (the helper checks each one again before it does anything). */
 export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
 
 /** "peerlink " in front of a command that has a form without it. ("peerlink status" keeps the word.) */
-export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|msg|invite|uninvite|add|accept|message|reply|tasks?|share|unshare|block|unblock|send|files?|stop|allow|disallow|deny|ask|get|save|yes|no|rename|remove|requests|webhooks?|mcp|connect|username|email|whoami|uninstall|setup|backup|restore|version|sessions|tell|\d{1,2}(?=\s*(?::|$)))\b|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * Commands that run with no model after the word peerlink, also in a form that the exact patterns do not know (a name
  * of two words, "message <text>" with no name, "reply <text>", "send <file> to <name>"). Not "read" (the agent must
  * see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:inbox|message|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|task$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|backup|restore|version)\b|task$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /** A typed line that may run with no model: the words for the helper (which checks them again), and whether "peerlink" was typed. */
 export function fastCommand(line) {
   const prefixed = AFTER_PEERLINK.test(line);
-  const args = prefixed ? line.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite") : line;
+  // ("msg" is the short word of "message"; only after the root.)
+  const args = prefixed ? line.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite").replace(/^msg(?=\s|$)/i, "message") : line;
   return args && (FAST.test(args) || (prefixed && PREFIXED_COMMAND.test(args))) ? { args, prefixed } : null;
 }
 

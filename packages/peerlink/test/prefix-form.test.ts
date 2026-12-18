@@ -75,7 +75,7 @@ describe("the peerlink form in a session where peerlink is on", () => {
   it("a mail address and a mail code never stay in the model's history: the prompt is blocked and left out, in both agents; a server without mail says so", async () => {
     await hook("Stop");
     const no = "This peerlink server sends no mail, so your username works on one computer\n\n  To move it, run in a terminal: peerlink backup";
-    for (const prompt of ["peerlink email sara@mail.example", "/peerlink email sara@mail.example", "peerlink email off sara@mail.example", "peerlink 4821 7730", "peerlink 48217730"]) {
+    for (const prompt of ["peerlink email sara@mail.example", "/peer email sara@mail.example", "peerlink email off sara@mail.example", "peerlink 4821 7730", "peerlink 48217730"]) {
       const v = JSON.parse(await hook("UserPromptSubmit", { prompt }));
       expect(v, prompt).toMatchObject({ decision: "block", hookSpecificOutput: { suppressOriginalPrompt: true } });
       expect(v.continue, prompt).toBeUndefined();

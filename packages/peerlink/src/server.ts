@@ -11,7 +11,7 @@ import { DEFAULT_GITHUB_INSTRUCTION, createHook, githubRepo, listHooks, revokeHo
 import { acceptQuestion, runCommand, webhookQuestion } from "./command.ts";
 import { endpointById } from "./endpoints.ts";
 import { isPerson, loadContacts, loadState } from "./store.ts";
-import { clearLines } from "../../../plugin/hooks/lib.mjs";
+import { clearLines, shown } from "../../../plugin/hooks/lib.mjs";
 import { AZURE, STATUS_COLORS, TASK_WORDS, insideMark } from "../../../plugin/hooks/colors.mjs";
 
 /** Who can reach this session, and the last message: the words of peerlink's status bar. */
@@ -106,6 +106,17 @@ function ok(data: unknown) {
   return { content: [{ type: "text" as const, text: typeof data === "string" ? data : JSON.stringify(data, null, 2) }] };
 }
 
+/**
+ * Every text of an answer, with its lines to type in the form of this window ("/peer status", "$peerlink status"; root.mjs):
+ * the agent shows them to the person. Not a "then" (the words for the command tool) and not a link.
+ */
+function typedHere(v: unknown, root: string, key = ""): unknown {
+  if (typeof v === "string") return key === "then" || key === "line" || key === "link" ? v : shown(v, root);
+  if (Array.isArray(v)) return v.map((x) => typedHere(x, root, key));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typedHere(x, root, k)]));
+  return v;
+}
+
 function fail(e: unknown) {
   const msg =
     e instanceof UserError
@@ -153,7 +164,7 @@ async function withProgress<T>(a: SessionApp, extra: ToolExtra | undefined, fn: 
   }
 }
 
-export function wrapWith(hint: () => string | null, before?: () => Promise<void>, after?: (v: unknown) => void, seen?: (meta: Record<string, unknown>) => void, refused?: () => string | null, ready?: () => Promise<void>) {
+export function wrapWith(hint: () => string | null, before?: () => Promise<void>, after?: (v: unknown) => void, seen?: (meta: Record<string, unknown>) => void, refused?: () => string | null, ready?: () => Promise<void>, typed?: () => string) {
   return function wrap<A>(fn: (a: A, extra?: ToolExtra) => Promise<unknown> | unknown) {
     return async (a: A, extra?: ToolExtra) => {
       let r: ReturnType<typeof ok> | ReturnType<typeof fail>;
@@ -172,12 +183,13 @@ export function wrapWith(hint: () => string | null, before?: () => Promise<void>
         if (v && typeof v === "object" && (v as { status?: unknown }).status === "needs_confirmation" && !(v as { next?: unknown }).next)
           (v as Record<string, unknown>).next =
             "Show say and stop. When the user types yes in a new message, call the command tool with: yes (or confirm_send with this confirm_id). If the user says no, call the command tool with: no";
-        r = ok(v);
+        r = ok(typed ? typedHere(v, typed()) : v);
       } catch (e) {
         r = fail(e);
+        if (typed) r.content = r.content.map((c) => ({ ...c, text: shown(c.text, typed()) }));
       }
       const h = hint();
-      if (h) r.content.push({ type: "text" as const, text: h });
+      if (h) r.content.push({ type: "text" as const, text: typed ? shown(h, typed()) : h });
       return r;
     };
   };
@@ -214,6 +226,7 @@ export function createServer(getApp: () => SessionApp): McpServer {
     (meta) => getApp().noteCodexThread(conversationOf(meta), true),
     () => getApp().refusesTools(),
     () => getApp().ownRunDone(),
+    () => getApp().rootHere(),
   );
 
   mcp.registerTool(

@@ -9,7 +9,7 @@
 //
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
-import { PRIVATE_LINE, typedCommand, clearLines, codexFit, hookJson, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PRIVATE_LINE, typedCommand, clearLines, codexFit, hookJson, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { anyShell, hookShimPath, shimCommand } from "./install.ts";
 import { spawnSync } from "node:child_process";
@@ -419,7 +419,8 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   // Codex: a stopped prompt, always: the label is then "Hook stopped", not the red "Blocked by hook", and the model sees
   // neither the prompt nor the answer (no additionalContext: that would stay in its history). Only a line with a mail
   // address or a mail code is blocked in both agents: then nothing depends on how the agent treats a stopped prompt.
-  const block = (say: string, reason = clearLines(say)): string =>
+  // (The lines to type have the form of this window: "/peer status", "$peerlink status"; root.mjs.)
+  const block = (say: string, reason = shown(clearLines(say), rootHere(input, codex))): string =>
     // Claude Code: a stopped prompt leaves the input box empty (a blocked one comes back into it). A long text
     // is blocked: a stopped prompt stays in the model's history.
     hookJson((codex || String(input.prompt).length <= 2000) && !(form?.kind === "email" && PRIVATE_LINE.test(form.words)) ? { continue: false, stopReason: reason } : codex ? { decision: "block", reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
@@ -442,7 +443,7 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   // Commands about this session itself ("share with sara", "mcp start") are done now, as this session; peerlink loads after
   // it. Only what needs the running helper (a file that waits there, its self-check) asks for the load first.
   if (form.kind === "load" && (!ready || NEEDS_HELPER.test(form.words))) return block(ready ? loadFirst(form.words, codex, input.session_id) : next);
-  const text = form.kind === "help" ? helpText(null, codex) : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null, conv: isConversationId(input.session_id) ? input.session_id : null } : null);
+  const text = form.kind === "help" ? helpText(null, rootHere(input, codex)) : await runWithLimit(form, ready && cwd ? { dir: cwd, agent: codex ? "codex" : null, conv: isConversationId(input.session_id) ? input.session_id : null } : null);
   await syncCodexSkills().catch(() => {});
   if (codex && OPEN_QUESTION.test(text)) return block(text);
   // Codex has no bar for this: each answer says the state of this session.

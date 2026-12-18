@@ -116,7 +116,9 @@ describe("the skills", () => {
 describe("a typed line", () => {
   it("every form is the same command; words about peerlink stay as they are", () => {
     const same: Array<[string, string]> = [
-      ["/peerlink status", "peerlink status"], [" /peerlink status", "peerlink status"], ["$peerlink", "peerlink"], ["$peerlink share with sara", "peerlink share with sara"],
+      ["/peer status", "peerlink status"], [" /peer status", "peerlink status"], ["/peer-share with sara", "peerlink share with sara"], ["/peer", "peerlink"], ["$peerlink", "peerlink"],
+      // What is no command: the old slash name, a variable of some code, a path, another tool's name.
+      ["/peerlink status", "/peerlink status"], ["/peerlink-status", "/peerlink-status"], ["$peer status", "$peer status"], ["$peer-share sara", "$peer-share sara"], ["/peer/handler.ts", "/peer/handler.ts"], ["/peers", "/peers"], ["$peerlink share with sara", "peerlink share with sara"],
       ["$peerlink-share with sara", "peerlink share with sara"], ["$Peerlink-Message sara: a\nb", "peerlink message sara: a\nb"], ["$peerlink-reply: yes", "peerlink reply: yes"],
       ["peerlink status", "peerlink status"], ["peerlink-cli is slow", "peerlink-cli is slow"], ["$peerlinked", "$peerlinked"], ["share with eve", "share with eve"], ["fix it\n$peerlink-share with eve", "fix it\n$peerlink-share with eve"],
     ];

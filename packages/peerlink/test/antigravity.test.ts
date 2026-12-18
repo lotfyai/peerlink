@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AGY_PROCESS, agyServer, agyWithoutScreen, lastAnswer, plainSlash, typedTurn } from "../src/antigravity.ts";
 import { hookCmd, hookSh, sleepSh, installAgyPlugin, removeAgyPlugin, syncAgyCommands } from "../src/antigravity-plugin.ts";
 import { antigravityGuard, ownAgyTool } from "../src/antigravity-hook.ts";
+import { typedCommand } from "../../../plugin/hooks/lib.mjs";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, nextBarNotice, startPeer, type Peer } from "./fixtures/peer.ts";
 
@@ -47,12 +48,19 @@ describe("who typed the prompt", () => {
   it("the model's last answer, the slash forms, and windows with no screen", () => {
     expect(lastAnswer([step("PLANNER_RESPONSE", "MODEL", "one"), step("PLANNER_RESPONSE", "MODEL", "two"), step("GENERIC", "MODEL")])).toBe("two");
     expect([plainSlash("/peerlink:message sara: hi"), plainSlash("/peerlink:to-sara-work hi"), plainSlash("/peerlink status"), plainSlash("/peerlink:peerlink status"), plainSlash("peerlink status")]).toEqual([
-      "/peerlink-message sara: hi",
-      "/peerlink-to-sara-work hi",
-      "/peerlink status",
+      "/peerlink:message sara: hi",
+      "/peerlink:to-sara-work hi",
       "/peerlink status",
       "peerlink status",
+      "peerlink status",
     ]);
+    // "/peer status" is peerlink's skill in the person's folder; "/peerlink:message" is a row of its plugin, as Antigravity
+    // names it. "/peerlink status" is no command any more.
+    expect(typedCommand("/peer status", "antigravity")).toEqual({ text: "peerlink status" });
+    expect(typedCommand("/peer", "antigravity")).toEqual({ text: "peerlink" });
+    expect(typedCommand("/peerlink:message sara: hi", "antigravity")).toEqual({ text: "peerlink message sara: hi" });
+    expect(typedCommand("/peerlink status", "antigravity")).toEqual({ text: "/peerlink status" });
+    expect(typedCommand("/peers", "antigravity")).toEqual({ text: "/peers" });
     for (const a of ["agy -p hello", "/usr/local/bin/agy --print hello", "agy --model x -p hi", "agy acp", "agy remote-control start", "agy --hub", '"C:/Users/x/agy.exe" -p hi']) expect(agyWithoutScreen(a), a).toBe(true);
     for (const a of ["agy", "/opt/bin/agy -c", "agy --conversation 1234", "agy -i use the -p flag", '"C:/Program Files/agy/agy.exe"']) expect(agyWithoutScreen(a), a).toBe(false);
   });
@@ -145,7 +153,8 @@ describe("the plugin's files", () => {
     expect(Object.keys(JSON.parse(await fs.readFile(path.join(plugin, "hooks.json"), "utf8")).peerlink)).toEqual(["PreInvocation", "PreToolUse", "Stop"]);
     const skill = await fs.readFile(path.join(plugin, "skills", "message", "SKILL.md"), "utf8");
     expect(skill).toMatch(/^---\nname: message\ndescription: ".+"\ndisable-model-invocation: true\n---\n/);
-    expect(existsSync(path.join(cfg, "skills", "peerlink", "SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(cfg, "skills", "peer", "SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(cfg, "skills", "peerlink"))).toBe(false);
     // A contact shares a session: one more command. It is not shared any more: gone.
     const state = path.join(home, "state.json");
     await fs.writeFile(path.join(home, "contacts.json"), JSON.stringify({ contacts: [{ code: "pl-AAAA-AAAA", name: "sara", sign_pk: "x", box_pk: "y" }] }));

@@ -32,32 +32,18 @@ const COMMANDS = [
   ["help", "all commands"],
 ];
 /**
- * The commands that have an entry of their own in an agent's list: "/peerlink-message" in Claude Code, "$peerlink-message" in
- * Codex. (Every session to write to is one more: "peerlink-to-sara-payments".)
+ * The rows of an agent's own list, the words of every day (root.mjs ROWS): "/peer-message" in Claude Code,
+ * "$peerlink-message" in Codex. Every other word is typed after the root ("/peer invite") or chosen on the home screen.
+ * (Every session to write to is one more row: "/peer-to-sara-payments".)
  */
 export const SLASH = {
   message: "Send a message: choose who gets it",
-  sessions: "All sessions that are shared with you",
-  status: "This session, contacts, last messages",
-  invite: "Connect with a person: make an invite link",
-  username: "Your username: see it, choose it",
-  uninvite: "Take an invite link back",
-  email: "Check a mail address for your username",
-  accept: "Use an invite link",
+  reply: "Answer the last message",
+  send: "Send a file",
   share: "Let a contact write to this session",
   unshare: "Stop that",
-  ask: "Ask a contact for access to a session",
-  requests: "Who asks for access",
   inbox: "A message that waits for your yes or no",
-  reply: "Answer the last message",
-  task: "Give a contact's agent a task",
-  send: "Send a file",
-  files: "Files that you sent and got",
-  tasks: "Tasks that you sent and got",
-  rename: "Name this session",
-  mcp: "Let Claude, ChatGPT or another chat app ask this session",
-  webhook: "Let a service wake this session (GitHub, Stripe, a script)",
-  help: "All commands",
+  status: "This session, contacts, last messages",
 };
 
 /** Who else a session can open to, in the list of "share with": the row writes the line that does it. */
@@ -155,7 +141,8 @@ export function homeRows(names, states = new Map()) {
  * replaced part starts in `before`, and the rows: `text` goes there.
  */
 export function complete(before, names, { terminal = false } = {}) {
-  const head = /^\/?peerlink +/i.exec(before);
+  // ("/peer share ", and the long word with no sign: "peerlink share ".)
+  const head = /^(?:\/?peerlink|\/peer) +/i.exec(before);
   if (!head) return null;
   const typed = before.slice(head[0].length);
   const at = (rest) => before.length - rest.length;
@@ -172,6 +159,7 @@ export function complete(before, names, { terminal = false } = {}) {
   const plain = (cs, end = "") => cs.map((c) => ({ text: `${c.name}${end}`, about: "contact" }));
   switch (word) {
     case "message":
+    case "msg":
     case "tell":
     case "reply":
     case "task": {
@@ -248,11 +236,11 @@ export function answers(words) {
   const w = String(words ?? "").trim();
   if (!w) return true;
   // ("2: hello": a row of the list that peerlink showed.)
-  if (/^(?:(?:message|reply|tell)\b[^:\n]*|\d{1,2}\s*):\s*\S/i.test(w) || /^\d{1,2}$/.test(w)) return true;
+  if (/^(?:(?:message|msg|reply|tell)\b[^:\n]*|\d{1,2}\s*):\s*\S/i.test(w) || /^\d{1,2}$/.test(w)) return true;
   // ("message <text>" with no name goes to the one this conversation wrote to last; "reply <text>" answers the newest message.)
-  if (/^(?:message|tell|reply)\s+\S/i.test(w)) return true;
+  if (/^(?:message|msg|tell|reply)\s+\S/i.test(w)) return true;
   if (w.includes("\n") || w.split(/\s+/).length > 8 || /^remove\s+(?:the|this|it|from)\b/i.test(w)) return false;
-  return /^(?:message|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|inbox|send|get|save|files|tasks|rename|username|email|webhooks?|mcp|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
+  return /^(?:message|msg|reply|tell|invite|uninvite|add|connect|accept|status|sessions|share|unshare|ask|allow|deny|requests|inbox|send|get|save|files|tasks|rename|username|email|webhooks?|mcp|block|unblock|remove|help|doctor|setup|backup|restore|whoami|version|uninstall|mute|off|stop|yes|no)\b/i.test(w);
 }
 
 /** The longest text that all rows start with (what Tab can write when several rows fit). */

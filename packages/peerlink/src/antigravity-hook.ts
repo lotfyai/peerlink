@@ -13,17 +13,26 @@
 // Errors: Antigravity goes on when a hook fails or is too slow, so a guarded turn answers "deny" for each error in here.
 // Outside a guarded turn an error ends in silence. No network.
 import net from "node:net";
-import { PRIVATE_LINE, clearLines, clearTaint, fastCommand, findHelpers, hookJson, processInfo, readInput, readTaint, request, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
+import { PRIVATE_LINE, clearLines, clearTaint, fastCommand, findHelpers, hookJson, processInfo, readInput, readTaint, request, shown as typedHere, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
 import { decide, exposes, hookCommands, opensInbox, ownTool } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { agyAbove, agyWithoutScreen, callFile, cliDataDir, fileThere, lastAnswer, lastSteps, openedBefore, plainSlash, sleeperOf, typedTurn, type WakeCall } from "./antigravity.ts";
 import { homeFile } from "./fsutil.ts";
 import { randomBytes } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 type Rec = Record<string, unknown>;
 type Helper = { pid: number; sock: string; session?: string };
+
+/** The root that a person types in Antigravity: "/peer"; "/peerlink" where another skill has the name peer (antigravity-plugin.ts). */
+function agyRoot(): string {
+  try {
+    return (JSON.parse(readFileSync(homeFile("antigravity-commands.json"), "utf8")) as { root?: unknown }).root === "peerlink" ? "/peerlink" : "/peer";
+  } catch {
+    return "/peer";
+  }
+}
 
 let said = false;
 /** One answer for each hook: an empty one changes nothing. */
@@ -33,8 +42,8 @@ const say = (o: Rec): void => {
   process.stdout.write(hookJson(o));
 };
 
-/** A line that the person sees and the model does not get. */
-const shown = (text: string): Rec => ({ errorMessage: { userMessage: text } });
+/** A line that the person sees and the model does not get. Its lines to type have the form of this window ("/peer status": root.mjs). */
+const shown = (text: string): Rec => ({ errorMessage: { userMessage: typedHere(text, agyRoot()) } });
 const forModel = (text: string): Rec => ({ systemMessage: { systemMessage: text } });
 
 /** The typed line stays in the conversation: without this the model does it again in its next turn. */
@@ -99,10 +108,10 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
   let [helper = null, ...others] = findHelpers() as Helper[];
   if (!typedTurn(steps)) return void (helper && (await messagesGoIn(helper, base)));
 
-  // (The shared forms: "/peerlink-message sara: hi" is "peerlink message sara: hi".)
-  const form = typedCommand(plainSlash(text), "antigravity-commands.json");
+  // (The shared forms: "/peer message sara: hi" and the plugin's row "/peerlink:message sara: hi" are "peerlink message sara: hi".)
+  const form = typedCommand(plainSlash(text), "antigravity");
   const line = form.text;
-  // Only with the word peerlink (or "/peerlink"), or a plain yes or no: other words are for the model.
+  // Only with "/peer" or the word peerlink, or a plain yes or no: other words are for the model.
   const run = /^(?:peerlink(?:\s|$)|(?:yes|no)$)/i.test(line) ? fastCommand(/^peerlink$/i.test(line) ? "peerlink help" : line) : null;
   if ((run || form.say) && agyWithoutScreen(agy.args)) return; // agy -p: nobody typed it
   if (form.say && helper) return end(form.say);
@@ -254,7 +263,7 @@ async function main(): Promise<void> {
   const agy = agyAbove();
   if (!agy) {
     // The Antigravity app and the editors load the same plugin. peerlink works in the terminal program only.
-    if (event === "PreInvocation" && input.invocationNum === 0 && typedTurn(lastSteps(input.transcriptPath)) && /^peerlink(?:\s|$)/i.test(typedCommand(plainSlash(str(input.lastUserInput)), "antigravity-commands.json").text))
+    if (event === "PreInvocation" && input.invocationNum === 0 && typedTurn(lastSteps(input.transcriptPath)) && /^peerlink(?:\s|$)/i.test(typedCommand(plainSlash(str(input.lastUserInput)), "antigravity").text))
       end("peerlink works in Antigravity CLI (agy in a terminal), not in this window yet. Nothing was done.");
     return;
   }

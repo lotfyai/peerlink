@@ -1,5 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
-import { PREFIXED_COMMAND, PRIVATE_LINE, clearLines, lastTurnStopped, processInfo, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PREFIXED_COMMAND, PRIVATE_LINE, ROOT, clearLines, lastTurnStopped, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
@@ -23,7 +23,7 @@ import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
 import { NUMBER, OPEN_QUESTION, savePicks, withNumbers } from "./pick.ts";
-import { envNumber, peerlinkHome } from "./fsutil.ts";
+import { envNumber, homeFile, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
 import { helperWindow, projectDir } from "./session-name.ts";
 import { promisify } from "node:util";
@@ -808,7 +808,7 @@ export class SessionApp extends PeerApp {
     const agent = this.agentNow;
     if (agent === "opencode" && this.bridge?.isAttached) {
       // OpenCode: a line in the session that starts no turn (resume: false).
-      void this.bridge.inject(`peerlink: ${text}.`, { kind: "notice" }).catch(() => {});
+      void this.bridge.inject(`peerlink: ${shown(text, this.rootHere())}.`, { kind: "notice" }).catch(() => {});
       return;
     }
     // (Claude Code shows them in its bar; a window with no monitor has no bar either: takeWaitingLines.)
@@ -1861,6 +1861,30 @@ export class SessionApp extends PeerApp {
   /** The agent, once the MCP handshake told it. */
   private agentNow: AgentKind | null = null;
 
+  /**
+   * The root that the person types in this window (root.mjs): "/peer" in OpenCode and Antigravity, "$peerlink" in Codex,
+   * and in Claude Code "/peer" where peerlink's mod has that command (else the plain word, which works everywhere).
+   * Every text for the person gets its lines to type in this form; a terminal and an unknown agent keep the plain word.
+   */
+  private lineRoot: string | null = null;
+  rootHere(): string {
+    // (The hook of the typed line that runs now knows its window best.)
+    if (this.lineRoot) return this.lineRoot;
+    const a = this.agentNow;
+    if (a === "codex") return ROOT.codex;
+    if (a === "opencode") return ROOT.opencode;
+    if (a === "antigravity") {
+      try {
+        return (JSON.parse(readFileSync(homeFile("antigravity-commands.json"), "utf8")) as { root?: unknown }).root === "peerlink" ? "/peerlink" : ROOT.antigravity;
+      } catch {
+        return ROOT.antigravity;
+      }
+    }
+    // (No agent known yet: the hooks of Claude Code and of Codex reach a helper before its handshake said which one it is.)
+    if (a !== "claude-code" && a !== null) return "peerlink";
+    return this.claudePid ? rootHere(null, false, this.claudePid) : "peerlink";
+  }
+
   protected override agentLabel(): string | null {
     const a = this.agentNow;
     if (a === "claude-code") return "claude";
@@ -2558,6 +2582,8 @@ export class SessionApp extends PeerApp {
         // The UserPromptSubmit hook found an exact peerlink command that the user typed: run it
         // without the model (under 1 second). Anything not exact goes to the model as usual.
         if (typeof s.screen === "string") this.noteScreen(s.screen);
+        // (The hook knows the form of this window for this line: "/peer" where Claude Code has peerlink's command.)
+        this.lineRoot = [ROOT.claude, ROOT.codex, "/peerlink"].includes(String((s as { root?: unknown }).root)) ? String((s as { root?: unknown }).root) : null;
         return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true }).then((r) => this.withState(r));
       case "ShellCommand":
         if (this.away) return { ok: false, say: ASLEEP };

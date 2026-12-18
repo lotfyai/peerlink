@@ -757,13 +757,13 @@ export async function checkLauncherSlot(file: string): Promise<void> {
 }
 
 /**
- * The settings of one `peerlink opencode` run: peerlink's plugin (this app copy) and the /peerlink command.
+ * The settings of one `peerlink opencode` run: peerlink's plugin (this app copy) and the /peer command.
  * OpenCode reads them from OPENCODE_CONFIG_CONTENT. The plugin then adds the peerlink helper to that run.
  * The plugin is the app folder: OpenCode finds its parts through that folder's package.json (a copy of this
  * package's), "exports"["./server"] for the server part and "exports"["./tui"] for the sidebar's task list.
  */
 export function opencodeRunConfig(app: string): { plugins: string[]; commands: Record<string, { description: string; template: string }> } {
-  return { plugins: [app], commands: { peerlink: { description: OPENCODE_COMMAND_DESCRIPTION, template: OPENCODE_COMMAND_TEMPLATE } } };
+  return { plugins: [app], commands: { peer: { description: OPENCODE_COMMAND_DESCRIPTION, template: OPENCODE_COMMAND_TEMPLATE } } };
 }
 
 export function launcherScript(app: string): string {
@@ -963,7 +963,7 @@ export const opencodeConfigDir = (): string => path.join(process.env.XDG_CONFIG_
 /** peerlink 0.2.6 and older wrote a /peerlink command file here (every OpenCode session saw it). */
 export const opencodeCommandPath = (): string => path.join(opencodeConfigDir(), "commands", "peerlink.md");
 
-const OPENCODE_COMMAND_DESCRIPTION = "peerlink (typed form). You can also just write in plain words: invite, message sara: hi, peerlink status";
+const OPENCODE_COMMAND_DESCRIPTION = "peerlink: write to a person, share this session, see what waits. For example: /peer invite, /peer message sara: hi, /peer status";
 const OPENCODE_COMMAND_TEMPLATE = `Call the peerlink command tool with args set to exactly: $ARGUMENTS
 Show its "say" text to the user exactly as it is. If it returns "ask", ask the user that question. If it returns "choose", show its question and options to the user, let the user pick one, then call the command tool again with args set to the "then" text of the chosen option. If it returns status "needs_confirmation", show its "say" text, and call confirm_send only after the user says yes.`;
 

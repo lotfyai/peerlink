@@ -101,16 +101,16 @@ describe("the prompt filter (/bin/sh)", () => {
       copyFileSync(path.join(ROOT, "plugin-anywhere", "hooks", "filter.mjs"), path.join(bin, "peerlink-filter.mjs"));
       return spawnSync(process.execPath, [path.join(bin, "peerlink-filter.mjs"), "--codex"], { input: hookInput(prompt, { turn_id: "t" }), env: baseEnv(), encoding: "utf8", timeout: 20_000 }).stdout;
     };
-    for (const p of ["/peerlink status", "$peerlink", "$peerlink status", "$peerlink-status", "$Peerlink-share with ali", "$peerlink-message ali: a\nb", "$peerlink-to-ali-web a\nb", "$peerlink-reply: a\nb"]) {
+    for (const p of ["/peer status", "/peer", "/peer-status", "/Peer-share with ali", "/peer message ali: a\nb", "$peerlink", "$peerlink status", "$peerlink-status", "$Peerlink-share with ali", "$peerlink-message ali: a\nb", "$peerlink-to-ali-web a\nb", "$peerlink-reply: a\nb"]) {
       expect(JSON.parse(sh(hookInput(p), {}, ["--codex"]).stdout).input, p).toBe(hookInput(p));
       expect(win(p), p).not.toBe("");
     }
-    for (const p of ["peerlink-cli is slow", "$peerlinked", "$PEER", "/peer", "$path peerlink status", "/ peerlink status"]) {
+    for (const p of ["peerlink-cli is slow", "$peerlinked", "$PEER", "$peer status", "/peers", "/peerless", "/peerlink status", "/peerlink-status", "$path peerlink status", "/ peerlink status"]) {
       expect(sh(hookInput(p)).stdout, p).toBe("");
       expect(win(p), p).toBe("");
     }
     // One line only, as for the word peerlink.
-    for (const p of ["$peerlink-share with ali\nand more", "/peerlink status\nrm -rf x"]) expect(sh(hookInput(p)).stdout, p).toBe("");
+    for (const p of ["$peerlink-share with ali\nand more", "/peer status\nrm -rf x"]) expect(sh(hookInput(p)).stdout, p).toBe("");
   });
 
   it("anything else: no output, exit 0 (Node.js never starts)", () => {
@@ -677,7 +677,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     // Only what needs the running helper waits for the load.
     expect(await say("peerlink get notes.md")).toBe("peerlink must load in this session first.\n1. Type: /reload-plugins\n2. Type again: peerlink get notes.md");
     expect(await say("peerlink doctor", true)).toBe(
-      'This needs peerlink in this session, and Codex loads it only when it starts:\n1. Type: /quit\n2. Run: the line that Codex shows then (codex resume ...)\n3. If Codex asks, choose "Trust and continue", then "Trust all and continue".\n4. Type: peerlink doctor',
+      'This needs peerlink in this session, and Codex loads it only when it starts:\n1. Type: /quit\n2. Run: the line that Codex shows then (codex resume ...)\n3. If Codex asks, choose "Trust and continue", then "Trust all and continue".\n4. Type: $peerlink doctor',
     );
     // VS Code: /reload-plugins starts no helper in an open conversation there.
     expect(answer((await hook(ali, hookInput("peerlink get notes.md", { cwd: dir }), [], { CLAUDE_CODE_ENTRYPOINT: "claude-vscode" })).out).reason).toBe(
@@ -731,7 +731,9 @@ describe("the runner (peerlink anywhere-hook)", () => {
     const long = JSON.parse((await hook(ali, hookInput(`peerlink message nobody: ${"x".repeat(2100)}`))).out);
     expect(long).toMatchObject({ decision: "block", hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
     const x = answer((await hook(ali, hookInput("Peerlink Help", { turn_id: "t-1" }), ["--codex"], { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).out);
-    expect(x).toEqual({ continue: false, stopReason: x.reason, reason: expect.stringMatching(/^All commands, .*\n {2}1\. Type: \/quit\n {2}2\. Run: .*\n {2}4\. Type: peerlink status$/s) });
+    expect(x).toEqual({ continue: false, stopReason: x.reason, reason: expect.stringMatching(/^All commands, .*\n {2}1\. Type: \/quit\n {2}2\. Run: .*\n {2}4\. Type: \$peerlink status$/s) });
+    // In Codex the root is "$peerlink": the head of the help and the last step name it.
+    expect(x.reason).toMatch(/^All commands, with \$peerlink before them/);
     expect(x.reason).not.toContain("/reload-plugins");
   }, 60_000);
 
@@ -753,7 +755,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     const cx = JSON.parse(raw).stopReason as string;
     expect(cx).toMatch(/^project-codex {3}○ not loaded here yet/);
     // The state of this session, then the exact steps: this conversation, by its id.
-    expect(cx).toMatch(/\n {2}To get messages in this window:\n {2}1\. Type: \/quit\n {2}2\. Run: codex resume 01a2837a-2bfe-7ea3-8526-9fbc8d02750e\n {2}3\. If Codex asks, choose "Trust and continue", then "Trust all and continue"\.\n {2}4\. Type: peerlink status$/);
+    expect(cx).toMatch(/\n {2}To get messages in this window:\n {2}1\. Type: \/quit\n {2}2\. Run: codex resume 01a2837a-2bfe-7ea3-8526-9fbc8d02750e\n {2}3\. If Codex asks, choose "Trust and continue", then "Trust all and continue"\.\n {2}4\. Type: \$peerlink status$/);
   }, 60_000);
 
   it("invite and accept before peerlink loads belong to each project's session: both directions work, and an answer waits until it loads; the same prompt again does nothing", async () => {

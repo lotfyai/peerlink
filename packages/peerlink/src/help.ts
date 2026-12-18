@@ -1,4 +1,4 @@
-// "peerlink help": every command, in five groups. Short, because most people choose from a list ("/peer", "$peer").
+// "peerlink help": every command, in five groups. Short, because most people choose from a list ("/peer"; in Codex "$peer").
 import { answer, step, type Group } from "./say.ts";
 
 const GROUPS = (session: string | null): Group[] => [
@@ -56,8 +56,12 @@ const GROUPS = (session: string | null): Group[] => [
   },
 ];
 
-/** `session`: the name of this session now; null: a terminal. */
-export const helpText = (session: string | null, codex: boolean): string => {
-  const text = answer("All commands, with the word peerlink before them", { groups: GROUPS(session), next: codex ? step("choose from a list", "$peer") : step("remove peerlink, in a terminal", "peerlink uninstall") });
-  return text;
-};
+/**
+ * `session`: the name of this session now; null: a terminal. `root`: what a person types in front of a command in this
+ * place ("/peer", "$peerlink", or the word peerlink: root.mjs).
+ */
+export const helpText = (session: string | null, root = "peerlink"): string =>
+  answer(root === "peerlink" ? "All commands, with the word peerlink before them" : `All commands, with ${root} before them`, {
+    groups: GROUPS(session),
+    next: root === "$peerlink" ? step("choose from a list", "$peer") : step("remove peerlink, in a terminal", "peerlink uninstall"),
+  });

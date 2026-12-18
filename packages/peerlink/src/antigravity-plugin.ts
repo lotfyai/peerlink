@@ -26,20 +26,23 @@ interface CommandsFile {
   made: string[];
   /** The same names as in codex-skills.json ("peerlink-to-sara-payments"): the words after "peerlink", and what the list says. */
   skills: Record<string, { words: string | null; about: string }>;
+  /** The root that a person types: "peer"; "peerlink" where another skill of the person has the name peer. */
+  root?: "peer" | "peerlink";
 }
 
 const MARK = "<!-- Made by peerlink. peerlink writes it again by itself, and `peerlink uninstall` removes it. -->";
 const BODY = `${MARK}
 
-The user typed a peerlink command (a line that starts with \`/peerlink\`). peerlink answers such a line by itself, so you read this only when it could not.
+The user typed a peerlink command (a line that starts with \`/peer\`). peerlink answers such a line by itself, so you read this only when it could not.
 
-- Call the \`command\` tool of the peerlink server one time, with the words of the line without \`/peerlink\` (\`/peerlink:share with sara\` is \`share with sara\`), and show the user its answer.
+- Call the \`command\` tool of the peerlink server one time, with the words of the line without its first word (\`/peer share with sara\` and \`/peerlink:share with sara\` are \`share with sara\`), and show the user its answer.
 - If that does not work, do nothing else. Tell the user to type the line again with the word peerlink and a space, for example: \`peerlink status\`
 `;
 const skillText = (name: string, about: string): string => `---\nname: ${name}\ndescription: ${JSON.stringify(about)}\ndisable-model-invocation: true\n---\n${BODY}`;
 
 const pluginDir = (dir: string): string => path.join(dir, "plugins", "peerlink");
-const slashDir = (dir: string): string => path.join(dir, "skills", "peerlink");
+/** "/peer": a skill in the person's own folder has its bare name. (`root`: "peerlink" where another skill has the name peer.) */
+const slashDir = (dir: string, root: "peer" | "peerlink" = "peer"): string => path.join(dir, "skills", root);
 /** "peerlink-message" -> "message": agy shows it as "/peerlink:message". */
 const folderOf = (name: string): string | null => /^peerlink-([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(name)?.[1] ?? null;
 
@@ -72,7 +75,7 @@ if [ -z "$guarded" ] && ! has agy- ''; then
   id=\${id#'"'}
   id=\${id%%'"'*}
   case $id in *[!A-Za-z0-9_-]* | '') id=none ;; esac
-  case $input in *[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]*) ;; *) grep -qF "\"$id\"" "$run/../endpoints.json" 2>/dev/null || { echo '{}'; exit 0; } ;; esac
+  case $input in *[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]* | *'"/'[Pp][Ee][Ee][Rr]*) ;; *) grep -qF "\"$id\"" "$run/../endpoints.json" 2>/dev/null || { echo '{}'; exit 0; } ;; esac
 fi
 answer=
 [ -x "$node" ] && [ -f "$script" ] && answer=$(printf '%s' "$input" | "$node" "$script" "$1" 2>/dev/null)
@@ -226,22 +229,37 @@ export async function syncAgyCommands(all = false): Promise<void> {
   });
 }
 
+/** peerlink's own skill folder goes; a folder that peerlink did not make stays. */
+async function dropSlash(slash: string): Promise<void> {
+  if (!existsSync(slash) || (await foreign(slash, "SKILL.md", ownSkill))) return;
+  await fs.rm(path.join(slash, "SKILL.md"), { force: true });
+  await fs.rmdir(slash).catch(() => {});
+}
+
+/** The root that a person types in Antigravity after setup: "/peer", or "/peerlink" where another skill has the name peer. */
+export const agyRoot = async (): Promise<string> => ((await record())?.root === "peerlink" ? "/peerlink" : "/peer");
+
 /** Setup. Returns a sentence when something is in the way (nothing was changed then). */
 export async function installAgyPlugin(app: string, version: string, cmdPath: (f: string) => string): Promise<string | null> {
   const dir = agyConfigDir();
   const old = await record();
   if (old && old.dir !== dir) await removeAgyPlugin();
   const plugin = pluginDir(dir);
-  const slash = slashDir(dir);
+  // "/peer" is peerlink's skill in the person's folder. A skill "peer" that peerlink did not make stays as it is: then the
+  // root is "/peerlink" there (as before this version), and setup says so.
+  const root: "peer" | "peerlink" = (await foreign(slashDir(dir, "peer"), "SKILL.md", ownSkill)) ? "peerlink" : "peer";
+  const slash = slashDir(dir, root);
   if (await foreign(plugin, "plugin.json", ownPlugin)) return `${plugin} holds another plugin with the name peerlink, so peerlink did not change it.`;
   const made: string[] = [...((await record())?.made ?? [])];
   for (const d of [path.dirname(dir), dir, path.join(dir, "plugins"), path.join(dir, "skills")]) if (!existsSync(d) && !made.includes(d)) made.push(d);
   // The record first: a setup that stops halfway still leaves uninstall a complete list.
-  await save({ v: 1, dir, made, skills: (await record())?.skills ?? {} });
+  await save({ v: 1, dir, made, skills: (await record())?.skills ?? {}, root });
   await fs.mkdir(plugin, { recursive: true });
   // plugin.json is the mark of peerlink's folder: the first file there.
   for (const [name, text] of Object.entries(pluginFiles(plugin, app, version, cmdPath))) await writeFileAtomic(path.join(plugin, name), text, { mode: name.endsWith(".sh") ? 0o755 : 0o644 });
-  if (!(await foreign(slash, "SKILL.md", ownSkill))) await put(slash, "peerlink", "All peerlink commands");
+  if (!(await foreign(slash, "SKILL.md", ownSkill))) await put(slash, root, "peerlink: write to a person, share this session, see what waits");
+  // The skill "/peerlink" of an older version goes, where "/peer" took its place.
+  if (root === "peer") await dropSlash(slashDir(dir, "peerlink"));
   await syncAgyCommands(true);
   return null;
 }
@@ -252,11 +270,7 @@ export async function removeAgyPlugin(): Promise<boolean> {
   const dir = r?.dir ?? agyConfigDir();
   const there = await agyPluginInstalled(dir);
   if (there) await fs.rm(pluginDir(dir), { recursive: true, force: true });
-  const slash = slashDir(dir);
-  if (existsSync(slash) && !(await foreign(slash, "SKILL.md", ownSkill))) {
-    await fs.rm(path.join(slash, "SKILL.md"), { force: true });
-    await fs.rmdir(slash).catch(() => {});
-  }
+  for (const root of ["peer", "peerlink"] as const) await dropSlash(slashDir(dir, root));
   // What agy wrote for this plugin: the descriptions of its tools, and an empty folder for its data.
   const cli = path.join(path.dirname(dir), "antigravity-cli");
   if (there) {

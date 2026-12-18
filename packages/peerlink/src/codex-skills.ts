@@ -21,7 +21,7 @@ interface SkillsFile {
 const MARK = "<!-- Made by peerlink. peerlink writes it again by itself, and `peerlink uninstall` removes it. -->";
 /** A folder name that can be no path, and only peerlink's. */
 const OWN_NAME = /^peerlink(?:-[a-z0-9]+)*$/;
-const MAX_SESSIONS = 20;
+const MAX_SESSIONS = 6;
 
 const BODY = `${MARK}
 

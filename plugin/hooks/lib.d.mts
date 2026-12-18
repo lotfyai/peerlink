@@ -38,7 +38,9 @@ export function clearLines(say: string, width?: number): string;
 /** A line (after the word peerlink) with a mail address or a mail code: never for the model. */
 export const PRIVATE_LINE: RegExp;
 /** A typed command in any of its forms ("/peerlink x", "$peerlink-x"), as "peerlink x". `say`: the answer when it cannot run. */
-export function typedCommand(prompt: unknown, list?: string): { text: string; say?: string };
+export function typedCommand(prompt: unknown, place?: "" | "antigravity"): { text: string; say?: string };
+export { ROOT, ROOT_TAKEN, shown } from "./root.mjs";
+export function rootHere(input?: unknown, codex?: boolean, pid?: number): string;
 /** The Claude Code process above pid, for a version that does not give CLAUDE_PID to its hooks. */
 export function claudeAmongParents(pid?: number, info?: (pid: number) => { ppid: number; args: string }): number | null;
 /** One JSON line for an agent (on Windows in plain ASCII). */
