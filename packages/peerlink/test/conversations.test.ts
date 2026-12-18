@@ -1,5 +1,6 @@
-// Access belongs to one conversation, not to a folder (owner decision, 2026-12-17): a new session is shared with nobody,
-// also where an earlier one was shared. Only the same conversation, opened again, gets its share back.
+// Access belongs to one conversation, not to a folder (owner decisions, 2026-12-17 and 2026-12-19): a new, empty session
+// is shared with nobody, also where an earlier one was shared. A topic (a session with a conversation) keeps its shares and
+// their rows as they are, also while it is parked: the same conversation, opened again, has them all.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
@@ -116,16 +117,15 @@ describe("Claude Code: a session is one conversation", () => {
     await next.waitOnline();
   }, 60_000);
 
-  it("the first conversation, opened again, gets its share (and no message: none waited); another open session keeps the name", async () => {
+  it("the first conversation, opened again, gets its share and its row (and no message: none waited); another open session keeps the name", async () => {
     const back = await again("shop", first);
-    expect(await statusOf(back)).toMatch(/^shop-2 {3}.*shared with Sara/);
+    // (The owner's rule: a topic keeps its shares and their rows while it is parked; opened again, it has them all.)
+    expect(await statusOf(back)).toMatch(/^shop-2 {3}.*Sara always allowed/);
     expect(await statusOf(next)).toMatch(/^shop {3}.*shared with nobody/);
     await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop-2/.test(s));
-    // The strong row ended with the session, and the share stayed (the head above): the person is asked first again.
-    // The person chooses the row again: the next message is done at once.
-    expect((await cmd(back, "share with sara always allow")).data.say).toContain("✓ Sara is always allowed in this session");
+    // The row came back with the share: the next message is done at once, with no question.
     expect((await cmd(sara, "message lotfy/shop-2: are you back?")).data.status).toBe("delivered");
-    await back.waitEvent((e) => e.content === "are you back?");
+    expect((await back.waitEvent((e) => e.content === "are you back?")).meta.access).toBe("allowed");
     expect(fromSara(next)).toEqual([]);
     first = back;
   }, 60_000);
@@ -144,20 +144,17 @@ describe("Claude Code: a session is one conversation", () => {
     // And back: also by the id from before the /clear.
     expect(await first.signal({ event: "SessionStart", source: "resume", session_id: first.conv })).toMatchObject({ shared_with: ["Sara"] });
     await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop-2/.test(s));
-    // The window left that session, so its strong row ended: the share is back, and Sara is asked first.
+    // The window left that session and came back: the topic kept its share and its row (the owner's rule), so Sara's
+    // message is done at once, with no question.
     expect((await cmd(sara, "message lotfy/shop-2: still there?")).data.status).toBe("delivered");
-    const waits = await first.waitEvent((e) => e.meta.access === "wait");
-    expect(waits.content).not.toContain("still there?");
-    // Only the person reads it: the agent's tool shows nothing of it, the person's typed line shows all of it.
-    expect(String((await cmd(first, "inbox")).data.say)).not.toContain("still there?");
-    expect(String(((await first.signal({ event: "RunCommand", args: "inbox", prefixed: true })) as { say?: string }).say)).toContain("still there?");
+    expect((await first.waitEvent((e) => e.content === "still there?")).meta.access).toBe("allowed");
   }, 60_000);
 
   it("a second window of the same conversation is a session of its own", async () => {
     const twin = await again("shop", first);
     expect(await statusOf(twin)).toContain("shared with nobody");
     await twin.close();
-    expect(await statusOf(first)).toContain("shared with Sara");
+    expect(await statusOf(first)).toContain("Sara always allowed");
   }, 60_000);
 
   it("my own sessions follow the folder's name: a message that waited comes to the new session", async () => {
@@ -178,7 +175,7 @@ describe("Claude Code: a session is one conversation", () => {
     const all = await until(() => inHome(async () => JSON.parse(await fs.readFile(path.join(me, "endpoints.json"), "utf8")).byDir as Record<string, Endpoint>), (x) => Object.values(x).some((e) => e.pending));
     expect(Object.values(all).find((e) => e.pending)!.shares).toEqual([]);
     expect(await p.signal({ event: "SessionStart", source: "resume", session_id: first.conv })).toMatchObject({ shared_with: ["Sara"] });
-    expect(await statusOf(p)).toContain("shared with Sara");
+    expect(await statusOf(p)).toContain("Sara always allowed");
     await p.close();
     await next.close();
   }, 60_000);
@@ -218,6 +215,34 @@ describe("Claude Code: a session is one conversation", () => {
     expect((await cmd(sara, "message lotfy/late: hello?")).data.status).not.toBe("delivered");
     await p.close();
   }, 60_000);
+
+  it("the owner's steps: It's me in a topic; Claude Code started again with a new conversation is shared with nobody; the topic opened again has It's me back, with no question", async () => {
+    const typed = async (p: Peer, args: string) => String(((await p.signal({ event: "RunCommand", args, prefixed: true })) as { say?: string }).say);
+    const nameAt = async (): Promise<string | null> => /lotfy\/(site(?:-\d+)?)/.exec(await statusOf(sara))?.[1] ?? null;
+    // A topic: a conversation with the owner's own prompt in it, and Sara is "It's me" there.
+    const topic = await open("site");
+    await topic.signal({ event: "UserPromptSubmit", user_typed: true, said: "build the landing page", exact: true, msg_ids: [] });
+    await topic.signal({ event: "Stop" });
+    expect(await typed(topic, "share with sara it's me")).toMatch(/^✓ Sara is you in this session/);
+    await until(nameAt, (n) => n !== null);
+    await topic.close();
+    // Claude Code starts again in the same folder with a NEW conversation: an empty session, shared with nobody.
+    const fresh = await open("site");
+    expect(await statusOf(fresh)).toMatch(/shared with nobody/);
+    await until(nameAt, (n) => n === null);
+    expect((await cmd(sara, "message lotfy/site: are you there?")).data.status).not.toBe("delivered");
+    expect(fromSara(fresh)).toEqual([]);
+    await fresh.close();
+    // The topic, opened again (resume): Sara is "It's me" there again, and her next message runs with no question.
+    const back = await again("site", topic);
+    expect(await statusOf(back)).toMatch(/^site(?:-\d+)? {3}.*Sara is you/);
+    const name = await until(nameAt, (n) => n !== null);
+    const r = await cmd(sara, `message lotfy/${name}: the topic is back?`);
+    expect(r.data.status, r.text).toBe("delivered");
+    const e = await back.waitEvent((x) => x.content === "the topic is back?");
+    expect([e.meta.access, e.meta.row], JSON.stringify(e.meta)).toEqual(["allowed", "me"]);
+    await back.close();
+  }, 90_000);
 });
 
 describe("the chat link and the webhooks of an earlier conversation", () => {
@@ -340,7 +365,8 @@ describe("the session of a conversation (endpoints.json)", () => {
       await share(a, "pl-SARA-SARA");
       await carryToNextStart(a.id);
       await share(a, "pl-SARA-SARA", "pl-EVE-EVE");
-      const b = await openConversation(d, "codex", win, "t1");
+      // (The carry after an update goes to a start that names no conversation: 69e000e.)
+      const b = await openConversation(d, "codex", win, null);
       expect(b.shares).toEqual(["pl-SARA-SARA"]);
       await updateEndpoint(b.id, (e) => void ((e.carry = { until: Date.now() - 1, codes: ["pl-SARA-SARA"] }), delete e.holder));
       expect((await openConversation(d, "codex", win, "t2")).shares).toEqual([]);
