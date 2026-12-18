@@ -24,7 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { accessOfMeta, joinAccess, type TurnAccess } from "./access.ts";
-import { chatToolRefusal, inProject, isChatTool, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent } from "../../../plugin/hooks/guard.mjs";
+import { chatToolRefusal, inProject, isChatTool, noProjectText, decide, folderProblem, hookCommands, isSafeCommand, isSecretPath, mentionsSecret, opensInbox, persistentKind, runsPeerlink, schedulesLater, shellTouchesSecret, startsAgent, startsDetached } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 
 type Json = Record<string, unknown>;
@@ -119,7 +119,7 @@ export function guardDecision(
       if (res.some((r) => runsPeerlink(r))) return deny(`peerlink guard: this turn works on a message from ${from}, and a message cannot run peerlink or change who has access. If the user wants this, they type the line themselves.`);
       if (!res.length) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
       if (res.some((r) => mentionsSecret(r) || shellTouchesSecret(r, cwd))) return secret;
-      if (res.some((r) => schedulesLater(r) || startsAgent(r))) return deny(`peerlink guard: the user lets ${from} give work here, but a message cannot schedule commands or start a coding agent. If the user wants this, they do it in their own turn.`);
+      if (res.some((r) => schedulesLater(r) || startsAgent(r) || startsDetached(r))) return deny(`peerlink guard: the user lets ${from} give work here, but a message cannot schedule commands, start a coding agent, or start a program that goes on after this turn (tmux, screen, nohup). If the user wants this, they ask for it when this turn has ended.`);
       return null;
     }
     const paths = res.map((r) => r.replace(/\/\*$/, ""));
@@ -537,7 +537,8 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       sourcesOf.delete(e.sessionID);
     }
     const still = taint.get(e.sessionID);
-    send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, said: (e.prompt?.text ?? "").trim().length <= 200 ? (e.prompt?.text ?? "").trim() : "", tainted: Boolean(still), ...(still ? { from: still } : {}) });
+    // (idle: no turn of the session ran, by OpenCode's own events. Only that ends a guarded turn: session-app.ts endProven.)
+    send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, idle: !busy.has(e.sessionID), said: (e.prompt?.text ?? "").trim().length <= 200 ? (e.prompt?.text ?? "").trim() : "", tainted: Boolean(still), ...(still ? { from: still } : {}) });
   });
 
   /** A file that another person sent (peerlink's inbox folder). */
@@ -562,6 +563,16 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     const owner = taint.has(e.sessionID) ? e.sessionID : [...taint.keys()][0];
     const hook = owner ? hookOf.get(owner) : null;
     const allowed = hook && !(owner && wrote.has(owner)) ? hookCommands(hook, home) : [];
+    // A received file in a turn with the rights of a strong row or of a yes: from now on the data guard, until the helper
+    // says by the file's sender that the turn keeps them (it tells the plugin its word: M-B).
+    const acc = owner ? (accessOf.get(owner)?.access ?? null) : null;
+    if (owner && (acc === "allowed" || acc === "yes")) {
+      const file = ["read", "external_directory", "glob", "grep"].includes(e.action) ? e.resources.find((r) => typeof r === "string" && inInbox(r)) : undefined;
+      if (file || (e.action === "shell" && e.resources.some((r) => opensInbox({ command: r }, dir)))) {
+        accessOf.set(owner, { access: null, code: accessOf.get(owner)?.code ?? null });
+        send({ event: "UntrustedRead", from: "a received file", ...(file ? { path: real(path.resolve(dir, file)) } : {}) });
+      }
+    }
     const d = guardDecision(e.action, e.resources, from, dir, allowed, owner ? (accessOf.get(owner)?.access ?? null) : null);
     // After a file edit in a webhook turn, that webhook's allowed commands stop for the turn.
     if (d?.effect !== "deny" && e.action === "edit" && owner) wrote.add(owner);

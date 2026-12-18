@@ -15,6 +15,16 @@ const peers: Peer[] = [];
 
 /** Run a plugin hook script like Claude Code does: CLAUDE_PID = the process that started the helper. */
 async function hook(home: string, script: string, args: string[], input: Record<string, unknown>): Promise<{ ms: number; stdout: string }> {
+  // After a Stop the session becomes idle, and peerlink's module tells the helper (session.state: the proof that the turn
+  // ended, session-app.ts endProven); in these tests no other Stop hook keeps the agent working.
+  if (script === "signal.mjs" && args[0] === "Stop") {
+    const r = await hookOnce(home, script, args, input);
+    await hookOnce(home, "signal.mjs", ["Notification"], { ...input, notification_type: "idle_prompt", checked: true });
+    return r;
+  }
+  return hookOnce(home, script, args, input);
+}
+async function hookOnce(home: string, script: string, args: string[], input: Record<string, unknown>): Promise<{ ms: number; stdout: string }> {
   const t0 = performance.now();
   const child = spawn(process.execPath, [path.join(HOOKS, script), ...args], {
     env: { ...process.env, PEERLINK_HOME: home, CLAUDE_PID: String(process.pid) },
@@ -216,6 +226,8 @@ describe("liveness", () => {
     } finally {
       process.kill(pid, "SIGCONT");
     }
+    // (Bob's own turn of the test before is still open: a message from outside never joins it, design section 20.)
+    await bob.p.signal({ event: "Stop" });
     // Back online. The server kept nothing. (The frozen helper can still find the message in its own connection when it goes
     // on: then it arrives, one time. It is never there two times.)
     await bob.p.waitOnline(30_000);

@@ -67,8 +67,12 @@ describe("several contacts from one session", () => {
 
     // Both answer at the same moment.
     await Promise.all([sara.p.reply(atSara.meta.msg_id, "yes from sara"), dan.p.reply(atDan.meta.msg_id, "yes from dan")]);
-    const a = await me.p.waitEvent((e) => e.content === "yes from sara");
-    const b = await me.p.waitEvent((e) => e.content === "yes from dan");
+    // One text starts one turn (M4 of the fourth review): the other reply comes when the turn of the first one has ended.
+    const first = await me.p.waitEvent((e) => e.content === "yes from sara" || e.content === "yes from dan");
+    await me.p.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: first.meta.from_name, exact: true, msg_ids: [first.meta.msg_id!] });
+    await me.p.signal({ event: "Stop" });
+    const second = await me.p.waitEvent((e) => e.content === (first.content === "yes from sara" ? "yes from dan" : "yes from sara"));
+    const [a, b] = first.content === "yes from sara" ? [first, second] : [second, first];
     expect(a.meta).toMatchObject({ from_name: "Sara", from_code: sara.code, session: "sara-app", reply_to: toSara!.msg_id });
     expect(b.meta).toMatchObject({ from_name: "Dan", from_code: dan.code, session: "dan-app", reply_to: toDan!.msg_id });
 

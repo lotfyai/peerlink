@@ -7,7 +7,7 @@
 // the file; an earlier one is kept "parked" (nobody reaches it) until it is opened again. Two windows that are open at
 // the same time are two sessions.
 import { randomBytes } from "node:crypto";
-import { promises as fs, statSync } from "node:fs";
+import { promises as fs, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { sessionNameFromFolder } from "@peerlink/protocol";
 import { homeFile, peerlinkHome, readJson, updateJson } from "./fsutil.ts";
@@ -574,4 +574,20 @@ export async function unshareEverywhere(code: string): Promise<Endpoint[]> {
     }
   });
   return had;
+}
+
+/** The process of the helper that holds this session now (run/state-<id>.json, which that helper writes), or null. */
+export function helperOf(id: string): number | null {
+  try {
+    const pid = Number((JSON.parse(readFileSync(path.join(peerlinkHome(), "run", `state-${id}.json`), "utf8")) as { pid?: unknown }).pid);
+    if (!Number.isInteger(pid) || pid <= 1) return null;
+    try {
+      process.kill(pid, 0);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EPERM") return null;
+    }
+    return pid;
+  } catch {
+    return null;
+  }
 }

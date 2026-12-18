@@ -32,7 +32,7 @@ Each session is private until its owner shares it:
 
 - **Ask first** (another person). Each message waits. You see all of it in the session, and your agent gets none of it before your yes. After your yes it is your own prompt. A reply to a message that you started comes with no question.
 - **Always allow** (another person who may give work). Everything from that sender is done at once, commands too. Your agent replies to the sender.
-- **It's me** (your other computer, your other account, your own chat app). As "Always allow", and your agent knows that you write: it talks to you.
+- **It's me** (your other computer, your other account, your own chat app). As "Always allow", and your agent knows that you write: it talks to you. For a contact, peerlink first asks you once, with who that person is (username, code, how and when they were added). When the name is also the name of one of your own sessions or agents, nothing is shared, and the answer shows both.
 
 "Always allow" and "It's me" end when the session ends. The share stays, and you are asked first again; one line at the next start says so. Nothing from outside can choose or change a row: only you, with a line that you type in that session, or your own agent on your own words ("share this session with ali, always allow"). What a strong row gives: [docs/SECURITY.md](SECURITY.md).
 
@@ -269,6 +269,8 @@ Each device has its own code and keys. To use the same identity on a new device,
 ## Fast commands (no model turn)
 
 **A line is for peerlink only when it starts with its root**: `/peer` in Claude Code, OpenCode and Antigravity, `$peerlink` in Codex, or the word `peerlink` anywhere. Then peerlink answers it at once, without a model turn (under a second). A plain line with no root (`share with sara`, `reply: ok`, `status`, `yes`) is text for your agent, in every agent: peerlink never takes it, so a sentence can never be taken as a command by mistake. The one line with no root that peerlink takes is the line of an invite, pasted as it is: `peer accept https://peerlink-cli.com/i/#...`.
+
+Pressing Enter again on a message, a reply or a file send within 30 seconds sends nothing new, and the answer says so (a file that changed meanwhile goes again). A line that changes access, a yes or no, and an invite run again each time and say what is true now. While a turn runs, its state is never changed by a line that you type; a message that you type then goes out when the turn ends, and when it cannot go, your next prompt shows why, with all of your text. A prompt that you type while a guarded turn runs (one that another person's message is in) joins that turn: its guard ends when the turn ends. (peerlink needs the agent program's own word that the turn ended: in Claude Code with no peerlink module, a minute after the agent stopped. A prompt typed before that keeps the guard, and one line tells you so.) A line that takes access away runs at once (`/peer unshare`, `/peer block`, `/peer remove`, `/peer share <contact> ask first`, `/peer mcp stop`). `/peer inbox`, `/peer yes` and `/peer no` are answered at once, for you alone; after a yes the message comes to the agent when the turn has ended. In a guarded turn `/peer status`, `/peer sessions` and `/peer help` are answered for you alone, and every other peerlink line says "when it has ended, type it again". None of them runs in `claude -p`.
 
 You can still ask your agent in your own words ("share this session with sara"): it calls peerlink's tool, and peerlink asks you first where something opens.
 

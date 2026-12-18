@@ -468,6 +468,9 @@ describe.skipIf(win)("a window of Antigravity CLI", () => {
     expect(await w.tool("read_file", { Path: path.join(w.proj, "a.ts") })).toEqual({});
     expect(await w.tool("read_file", { Path: got })).toEqual({});
     expect((await w.tool("run_command", { CommandLine: "npm test" })).decision).toBe("deny");
+    // The turn ends (agy's Stop hook): the next typed prompt is the person's own. (A prompt with no end of the guarded
+    // turn before it, and no stop in agy's record, joins that turn: M-A, s3.)
+    await w.hook("Stop");
     await w.type("go on");
     expect(await w.tool("run_command", { CommandLine: "npm test" })).toEqual({});
     const before = (await w.woken()).length;

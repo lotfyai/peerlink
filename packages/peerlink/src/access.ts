@@ -63,6 +63,25 @@ export function grantOf(e: { shares: string[]; rows?: Record<string, unknown> } 
   return { row: raw.row, since: raw.since, key: raw.key, ...(typeof raw.by === "number" ? { by: raw.by } : {}) };
 }
 
+/**
+ * The strong rows of a session as the guard sees them now (grantOf with the helper that holds the session), and those that
+ * the file still has but that ended: other keys, or another helper (the session ended, or peerlink restarted). Status, the
+ * lists and the bar show these, so they never say "always allowed" when the guard asks first.
+ */
+export function rowsNow(e: Parameters<typeof grantOf>[0], contacts: readonly Keys[], helper: number | null): { rows: Record<string, { row: StrongRow }>; ended: Array<{ code: string; why: string }> } {
+  const rows: Record<string, { row: StrongRow }> = {};
+  const ended: Array<{ code: string; why: string }> = [];
+  for (const code of e?.shares ?? []) {
+    const raw = e?.rows && Object.hasOwn(e.rows, code) ? (e.rows[code] as Partial<Grant> | null) : null;
+    const c = contacts.find((x) => x.code === code);
+    if (!raw || (raw.row !== "always" && raw.row !== "me") || !c) continue;
+    const g = helper === null ? null : grantOf(e, c, helper);
+    if (g) rows[code] = { row: g.row };
+    else ended.push({ code, why: grantOf(e, c) === null ? "new keys" : helper === null ? "the session ended" : "peerlink restarted" });
+  }
+  return { rows, ended };
+}
+
 /** "always", "me" or "ask": the row of this sender in this session now. */
 export function rowOf(e: { shares: string[]; rows?: Record<string, unknown> } | null | undefined, c: Keys, helper?: number): StrongRow | "ask" {
   return grantOf(e, c, helper)?.row ?? "ask";
@@ -88,7 +107,9 @@ export function joinAccess(turn: { access: TurnAccess; code: string | null } | n
   if (next.access === "wait") return turn.access;
   if (turn.access === "wait") return next.access;
   // The owner's own prompt with a message that they said yes to: what comes in later does not make it more.
-  if (turn.access === "yes") return next.access === "yes" || next.access === "allowed" ? "yes" : null;
+  // (Only for the same sender: the rights of a yes end when its sender loses access, and a turn knows one sender: note
+  // n2 of the third review. A yes of another sender beside it gives the data guard.)
+  if (turn.access === "yes") return (next.access === "yes" || next.access === "allowed") && turn.code !== null && turn.code === next.code ? "yes" : null;
   if (turn.access === "allowed" && next.access === "allowed" && turn.code !== null && turn.code === next.code) return "allowed";
   return null;
 }
@@ -146,7 +167,7 @@ export function shownText(text: string): { text: string; hidden: number } {
     // Control signs (not the line break and the tab), zero-width and direction signs, the tag letters and variation
     // selectors (all of U+E0000..U+E0FFF, and U+FE00..U+FE0F), and letters that show nothing (braille blank, the Hangul
     // fillers, the combining joiner, the Khmer and Mongolian signs with no form).
-    .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|\udb40[\udc00-\udfff]/g, () => (hidden++, ""))
+    .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|[\udb40-\udb43][\udc00-\udfff]/g, () => (hidden++, ""))
     // Every kind of space is a plain space (the no-break space, the wide and thin spaces): no space can look like a margin of peerlink.
     .replace(/[\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, (c) => (c === "\t" ? "  " : " "));
   return { text: clean.replace(/ +$/gm, "").trim(), hidden };

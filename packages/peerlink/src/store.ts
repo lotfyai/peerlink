@@ -356,8 +356,11 @@ export async function loadState(): Promise<StateFile> {
 }
 
 const WEEK = 7 * 24 * 3600 * 1000;
-/** Dedupe window for envelope ids. */
-const SEEN_MS = 30 * 24 * 3600 * 1000;
+/**
+ * Dedupe window for envelope ids: an envelope lives at most 7 days (checkBinding refuses an older one), so the ids of the
+ * opened ones are kept for 8 days, with no count limit: a server can never push an id out of the list and replay it (INV-S6).
+ */
+const SEEN_MS = 8 * 24 * 3600 * 1000;
 
 export async function updateState(fn: (s: StateFile) => void): Promise<StateFile> {
   return updateJson<StateFile>("state", emptyState, (s) => {
@@ -369,9 +372,6 @@ export async function updateState(fn: (s: StateFile) => void): Promise<StateFile
     const now = Date.now();
     for (const sess of Object.values(s.sessions)) {
       for (const [id, t] of Object.entries(sess.seen)) if (now - t > SEEN_MS) delete sess.seen[id];
-      // At most the newest 2,000 ids (receipts too): the file is rewritten on every message.
-      const seen = Object.entries(sess.seen);
-      if (seen.length > 2000) sess.seen = Object.fromEntries(seen.sort((a, b) => b[1] - a[1]).slice(0, 2000));
       const inbox = Object.entries(sess.inbox).filter(([, e]) => now - e.received_at < WEEK);
       inbox.sort((a, b) => b[1].received_at - a[1].received_at);
       sess.inbox = Object.fromEntries(inbox.slice(0, 500));

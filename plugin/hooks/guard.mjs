@@ -729,6 +729,15 @@ const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|[\\/])(claude|claude-code|codex|open
 /** Shell commands that make the computer run something later, after the guard ended. */
 const LATER_COMMANDS = /(^|[;&|(`\n]|\b(?:sudo|nohup|env|exec)\s)\s*(?:\S*\/)?(?:crontab\b(?!\s+-l\s*$)|at\s+(?:-|now|noon|midnight|\d)|batch\s*(?:$|<)|systemd-run\b|launchctl\s+(?:load|bootstrap|submit|start|kickstart)\b|schtasks\b)/i;
 
+/**
+ * Programs that go on after the turn, detached, with a terminal of their own or none (tmux, screen, nohup, setsid, at,
+ * launchctl, schtasks): such a program could later type peerlink's commands as the person (N1 of the fourth review).
+ */
+const DETACHED = /(?:^|[;&|(`\n]|\b(?:sudo|env|exec|command)\s)\s*(?:\S*[\\/])?(?:tmux|screen|nohup|setsid|disown|at|batch|launchctl|schtasks|systemd-run|start-process|dtach|abduco|daemonize)(?:\.exe)?(?=$|[\s;&|)`'"<>])/i;
+export function startsDetached(command) {
+  return typeof command === "string" && shellForms(command).some((t) => DETACHED.test(t));
+}
+
 /** Does this shell command start a coding agent or peerlink (claude -p, codex exec, npx peerlink-cli, ...)? */
 export function startsAgent(command) {
   return typeof command === "string" && (shellForms(command).some((t) => AGENT_PROGRAMS.test(t)) || runsPeerlink(command));
@@ -913,14 +922,52 @@ export function decide(tool, input, from, cwd, turn = {}) {
  */
 export function opensInbox(input, cwd = process.cwd()) {
   const i = input ?? {};
-  const paths = [i.file_path, i.absolute_path, i.path, i.notebook_path, i.dir_path, ...(Array.isArray(i.paths) ? i.paths : []), ...(Array.isArray(i.include) ? i.include : [])];
-  if (paths.some((p) => typeof p === "string" && (isInboxPath(p, cwd) || isInboxPath(path.join(p, "x"), cwd)))) return true;
+  // (Any field can name it: another tool's uri "file://...", filePath, target_file. S3 of the fourth review.)
+  const paths = [i.file_path, i.absolute_path, i.path, i.notebook_path, i.dir_path, ...(Array.isArray(i.paths) ? i.paths : []), ...(Array.isArray(i.include) ? i.include : []), ...namedPaths(i)];
+  // (Also a folder above the inbox: a search or a list over it reaches the received files. S2.)
+  if (paths.some((p) => typeof p === "string" && p && (isInboxPath(p, cwd) || isInboxPath(path.join(p, "x"), cwd) || holdsInbox(p, cwd)))) return true;
   const cmd = Array.isArray(i.command) ? i.command.join(" ") : i.command;
   if (typeof cmd !== "string") return false;
   if (isInboxPath(path.join(cwd, "x"), "/")) return true;
   if (!/inbox/i.test(cmd)) return false;
   const inbox = [plainPath(path.join(home(), "inbox"), "/"), realPath(path.join(home(), "inbox"), "/")].map((d) => d.toLowerCase());
   return shellForms(cmd).some((t) => inbox.some((d) => t.includes(d)) || /\.peerlink\/inbox\b/.test(t)) || (/\bcd\b/.test(cmd) && /\.peerlink\b/.test(cmd));
+}
+
+/** The real path of a received file that this tool input names (the helper decides by its sender: M-B), or null. */
+export function inboxPathOf(input, cwd = process.cwd()) {
+  const i = input ?? {};
+  for (const p of [i.file_path, i.absolute_path, i.path, i.notebook_path, ...namedPaths(i)]) if (typeof p === "string" && p && isInboxPath(p, cwd)) return realPath(p, cwd);
+  return null;
+}
+
+/** The texts of a tool input that look like a path, in any field, list or object ("file://" taken off). */
+function namedPaths(input) {
+  const out = [];
+  const walk = (v, depth) => {
+    if (out.length >= 200 || depth > 5) return;
+    if (typeof v === "string") {
+      let t = v.trim();
+      if (t.length > 4096 || /[\n\r]/.test(t)) return;
+      if (/^file:\/\//i.test(t))
+        try {
+          t = fileURLToPath(t);
+        } catch {
+          t = t.replace(/^file:\/\//i, "");
+        }
+      if (/^(?:[\\/~]|[a-z]:[\\/]|\.{1,2}[\\/])/i.test(t)) out.push(t);
+    } else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1);
+    else if (v && typeof v === "object") for (const x of Object.values(v)) walk(x, depth + 1);
+  };
+  walk(input, 0);
+  return out;
+}
+
+/** This folder holds peerlink's inbox: a search or a list over it reaches received files. */
+function holdsInbox(p, cwd) {
+  const inbox = [plainPath(path.join(home(), "inbox"), "/"), realPath(path.join(home(), "inbox"), "/")];
+  const at = [plainPath(p, cwd), realPath(p, cwd)];
+  return at.some((d) => d && isFolder(d) && inbox.some((r) => r !== d && under(r, d)));
 }
 
 const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/;
@@ -1101,7 +1148,7 @@ export function runsPeerlink(command) {
  * Everything else is the owner's own permission settings, as for a prompt that they type.
  */
 function strongRow(tool, i, from, cwd, shell) {
-  const reason = (r) => ({ permissionDecision: "deny", permissionDecisionReason: `peerlink guard: the user lets ${from} give work in this session, but ${r} If the user wants this, they do it in their own turn.` });
+  const reason = (r) => ({ permissionDecision: "deny", permissionDecisionReason: `peerlink guard: the user lets ${from} give work in this session, but ${r} If the user wants this, they ask for it when this turn has ended.` });
   const secret = reason("secret files stay closed.");
   const always = reason("the settings, hooks and commands of coding agents, peerlink's own files, git hooks, shell startup files and autostart folders stay closed.");
   if (SCHEDULES.has(tool)) return reason("a message cannot schedule prompts or tasks.");
@@ -1110,6 +1157,8 @@ function strongRow(tool, i, from, cwd, shell) {
     if (isSecretPath(p, cwd) && !isInboxPath(p, cwd)) return secret;
     const glob = tool === "Grep" ? i.glob : tool === "Glob" ? i.pattern : null;
     if (mentionsSecret(glob) || isSecretPath(glob, cwd)) return secret;
+    // A content search over a folder that holds a secret (peerlink's own folder, ~/.ssh): as strict as the data guard (S2).
+    if (tool === "Grep" && folderProblem(typeof p === "string" && p ? p : cwd, cwd) === "secret") return secret;
     return null;
   }
   if (WRITES.has(tool)) {
@@ -1124,6 +1173,7 @@ function strongRow(tool, i, from, cwd, shell) {
     if (mentionsSecret(i.command) || shellTouchesSecret(i.command, cwd) || (WINDOWS && shellTouchesSecret(i.command.replaceAll("\\", "/"), cwd))) return secret;
     if (schedulesLater(i.command)) return reason("a message cannot schedule commands for later.");
     if (startsAgent(i.command) || runsPeerlink(i.command)) return reason("a message cannot start a coding agent or peerlink.");
+    if (startsDetached(i.command)) return reason("a message cannot start a program that goes on after this turn (tmux, screen, nohup, setsid, at, launchctl, schtasks).");
     const danger = tool === "PowerShell" || WINDOWS ? windowsDanger(i.command) : null;
     if (danger === "secret") return secret;
     if (danger === "always" || shellTouchesAlways(i.command, cwd)) return always;
@@ -1180,7 +1230,11 @@ async function main() {
     if (!input) throw new Error("unreadable hook input");
   }
   let taint = readTaint();
+  // Whether this call told the helper of itself (TurnState): in every guarded turn the helper hears of each tool call,
+  // so a Stop that is followed by a tool call is known to be not the end of the turn (M1 of the fourth review).
+  let told = false;
   if (!taint) {
+    told = true;
     // No guard file. The helper may still know of a peer message in this turn (pushed into a
     // running turn, or read with read_held); without a helper no message can arrive.
     input ??= await readInput();
@@ -1210,6 +1264,7 @@ async function main() {
   // removes a webhook's allowed commands. Ask the helper when it matters.
   if (typeof taint.hook === "string") {
     input ??= await readInput();
+    told = true;
     const r = await turnStateOf(findHelpers(input?.session_id));
     if (r === "timeout") taint = { ...taint, hook: null };
     else if (r && typeof r === "object" && r.tainted === true && r.hook !== taint.hook) taint = { ...taint, hook: null };
@@ -1220,8 +1275,23 @@ async function main() {
   // the turn read a file that the owner did not see.
   if (taint.access === "allowed" || taint.access === "yes") {
     input ??= await readInput();
+    told = true;
     const r = await turnStateOf(findHelpers(input?.session_id));
     if (!r || r === "timeout" || typeof r !== "object" || r.tainted !== true || r.access !== taint.access) taint = { ...taint, access: r && typeof r === "object" && r.tainted === true && ACCESS.has(r.access) ? r.access : null };
+  }
+  // A received file that the agent opens with its own tools, in a turn with the rights of a strong row or of a yes: the
+  // helper decides by the file's sender and message whether the turn keeps them (only the same sender's file in that
+  // sender's strong-row turn, or the long text that the owner saw before the yes). This call itself only reads. (M-B)
+  if (taint.access === "allowed" || taint.access === "yes") {
+    input ??= await readInput();
+    const at = typeof input?.cwd === "string" ? input.cwd : process.cwd();
+    if (opensInbox(input?.tool_input, at)) {
+      const file = inboxPathOf(input?.tool_input, at);
+      const rs = await Promise.all(findHelpers(input?.session_id).map((h) => request(h, { event: "UntrustedRead", from: "a received file", ...(file ? { path: file } : {}) }, 1500, "timeout")));
+      const keep = rs.length > 0 && rs.every((r) => r && typeof r === "object" && r.tainted === true && r.access === taint.access);
+      taint = { ...taint, exposed: true, access: keep ? taint.access : undefined };
+      writeTaint({ ...taint, since: Date.now() });
+    }
   }
   const from = taint.from || "a peer";
   try {
@@ -1244,6 +1314,7 @@ async function main() {
     const turn = { exposed: taint.exposed === true, allowed, ...(ACCESS.has(taint.access) ? { access: taint.access } : {}) };
     // Codex edits files with apply_patch: each file it names is checked like a write.
     const d = tool === "apply_patch" ? decidePatch(input.tool_input, from, cwd, turn) : decide(tool, input.tool_input, from, cwd, turn);
+    if (!told) await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "ToolSeen", ...(typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) }, 300)));
     if (d?.permissionDecision !== "deny" && exposes(tool === "apply_patch" ? "Write" : tool) && taint.exposed !== true) {
       taint = { ...taint, exposed: true };
       writeTaint(taint);
@@ -1282,6 +1353,12 @@ async function guardedSubagentCall(input) {
   // A subagent of a guarded turn: it stays guarded until it ends, also after the user's next prompt.
   if (r.guarded === true) {
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
+    // A received file that this subagent opens: the main turn loses the rights of a strong row or of a yes, as when the
+    // main thread opens it, and the subagent's result counts as the text of that file's sender (M2 of the fourth review).
+    if (opensInbox(input.tool_input, cwd)) {
+      const file = inboxPathOf(input.tool_input, cwd);
+      await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "UntrustedRead", from: "a received file", agent_id: input.agent_id, ...(file ? { path: file } : {}) }, 1500)));
+    }
     const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [] });
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
     return true;

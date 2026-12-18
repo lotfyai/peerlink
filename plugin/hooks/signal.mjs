@@ -25,7 +25,8 @@ async function personNotices(helper) {
   if (!helper) return [];
   const r = await request(helper, { event: "TakeNotices" }, 1000);
   const list = r && typeof r === "object" && Array.isArray(r.notices) ? r.notices : [];
-  return list.filter((x) => typeof x === "string").map((x) => (isCodexHook() ? `peerlink: ${x.slice(0, 200)}.` : `peerlink: ${x.slice(0, 600)}`));
+  // (Claude Code: up to 4000 signs, so a line that the person typed and that did not go out comes back whole: session-app.ts unsent.)
+  return list.filter((x) => typeof x === "string").map((x) => (isCodexHook() ? `peerlink: ${x.slice(0, 200)}.` : `peerlink: ${x.slice(0, 4000)}`));
 }
 
 /** The RunCommand request: big text (a paste) goes in a private file in the run folder, not in the socket line. */
@@ -71,7 +72,8 @@ async function main() {
   // Normally one helper. When peerlink is loaded twice in this session, the first one answers and the
   // others get the same facts about the turn, so a message through any of them is guarded.
   let [helper = null, ...others] = findHelpers(input.session_id);
-  const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}) };
+  // (Codex names the turn of each hook: a new id is a new turn. session-app.ts endProven.)
+  const base = { event, session_id: input.session_id, ...(typeof input.transcript_path === "string" ? { transcript: input.transcript_path } : {}), ...(typeof input.turn_id === "string" && input.turn_id ? { turn_id: input.turn_id.slice(0, 200) } : {}) };
   const tell = (msg, waitMs) => Promise.all(others.map((h) => request(h, msg, waitMs)));
   switch (event) {
     case "Scheduled": {
@@ -165,7 +167,8 @@ async function main() {
       // the word peerlink makes it clear, so "peerlink add" is an invite with no question.
       // "/peer status" is the same command, typed as a slash command (in Codex: "$peerlink status").
       // The user stopped the last turn with Esc (no Stop hook comes then) and types: that turn is over.
-      if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
+      // (The agent's own mark of the Esc is a proof that the turn ended: interrupted.)
+      if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop", interrupted: true }, 1000), tell({ ...base, event: "Stop", interrupted: true }, 1000)]);
       // An old slash command of an earlier version ("/peerlink-share sara", "/peerlink status"), where the root is "/peer"
       // now: no command, and the person reads the new form. (Claude Code itself refuses a slash name that nobody
       // registered, often before any hook: this is for a line that reaches this hook. Codex refuses every "/" line itself.)
@@ -231,7 +234,8 @@ async function main() {
           // Other people's messages (a window without the monitor) never go in a stopped prompt's text: the model can
           // read that later. A blocked prompt's text is only for the person.
           const waiting = isCodexHook() ? [] : await personNotices(helper);
-          block([r.say, ...waiting].join("\n"), isCodexHook() ? !PRIVATE_LINE.test(fastArgs) : (!waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say)));
+          // (While a turn runs, always the form that rejects only this prompt: "continue": false would end the running turn.)
+          block([r.say, ...waiting].join("\n"), r.mid !== true && (isCodexHook() ? !PRIVATE_LINE.test(fastArgs) : (!waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say))));
           return;
         }
         // The digits while a code waits: never given to the model, also when the helper did not answer.
@@ -289,7 +293,8 @@ async function main() {
       const sources = sourcesOfTags(fromPeer);
       // Background agents that finished (their result is in this prompt): the helper knows which a guarded turn started.
       const agentIds = finishedAgentIds(input.prompt);
-      const facts = { ...base, prompt_hash: promptHash(input.prompt), msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, ...(typed ? { said: input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true, ...screen } : {}), tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
+      // (A typed prompt names the guard file that is there: a helper that started again in a guarded turn adopts it.)
+      const facts = { ...base, prompt_hash: promptHash(input.prompt), msg_ids: tags.map((t) => t.msg_id).filter(Boolean), user_typed: typed, ...(typed && before?.tainted === true ? { guard: { tainted: true, from: typeof before.from === "string" ? before.from.slice(0, 80) : "a peer" } } : {}), ...(typed ? { said: input.prompt.trim().length <= 200 ? input.prompt.trim() : "", tells_last: true, ...screen } : {}), tainted, from, sources, ...(mon.length ? { monitor: true } : {}), ...(fromPeer.length ? { hook: oneHook } : {}), ...(agentIds.length ? { agent_ids: agentIds } : {}) };
       // A run with no window: its one prompt is peerlink's own fixed line, and the helper answers with the messages that the
       // run was started for (it takes them from the background service first, so it gets more time).
       const wake = typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT;
@@ -353,7 +358,12 @@ async function main() {
       if (typeof input.agent_id === "string") await request(helper, { ...base, agent_id: input.agent_id, agent_type: typeof input.agent_type === "string" ? input.agent_type : null }, 1500);
       return;
     case "Notification":
-      await signal(helper, { ...base, notification_type: input.notification_type });
+      // (checked: peerlink's module in Claude Code read the session's own state, idle.)
+      await signal(helper, { ...base, notification_type: input.notification_type, ...(input.checked === true ? { checked: true } : {}) });
+      return;
+    case "PromptIdle":
+      // peerlink's module in Claude Code: the session's own state was idle when the person typed (session-app.ts endProven).
+      if (helper) await request(helper, base, 1500);
       return;
     case "SessionEnd":
       clearTaint();

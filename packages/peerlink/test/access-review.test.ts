@@ -426,7 +426,7 @@ describe("the second pass of the review", () => {
     expect((await run(shop, "sessions")).handled).toBe(true);
     expect(String((await run(shop, "help")).say)).toMatch(/^The commands of every day/);
     for (const line of ["share with eve always allow", "share with eve", "invite", "3", "rename other", "mcp start it's me", "accept https://peerlink-cli.com/i/#x"])
-      expect(await run(shop, line), line).toEqual({ handled: true, say: `✗ Not done\n\n  A turn is running that handles a message from Sara.\n  When it has ended, type it again: peerlink ${line}` });
+      expect(await run(shop, line), line).toEqual({ handled: true, mid: true, say: `✗ Not done\n\n  A turn is running that handles a message from Sara.\n  When it has ended, type it again: peerlink ${line}` });
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed", from: "Sara" });
     // The agent in that turn still sees nothing of the person's lists.
     expect((await tool(shop, "status")).text).toContain("are not shown here");

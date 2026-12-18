@@ -404,12 +404,25 @@ export function rootHere(input, codex = isCodexHook(), pid = claudePid()) {
  */
 export function holdsPeerlinkLine(text) {
   if (typeof text !== "string") return false;
-  return text.split(/\r?\n/).some((raw) => {
+  // The text as a person would read it: full-width and other compatibility letters become plain ones, and signs that
+  // cannot be seen are taken out ("ｐｅｅｒｌｉｎｋ yes", a zero-width sign before "peerlink").
+  const plain = text.normalize("NFKC").replace(HIDDEN_SIGNS, "");
+  return plain.split(/\r?\n|[\r\u2028\u2029\u0085]/).some((raw) => {
     const l = raw.replace(/^[\s"'`>*-]+/, "").replace(/["'`\s]+$/, "");
     if (/^(?:[/$]peer|peerlink(?:\s+\S|-[a-z]))/i.test(l) && !/^peerlink\s+(?:is|was|has|had|repo|project|build|tests?|code|docs?|issue|pr|ci)\b/i.test(l)) return true;
+    // A peerlink command with its word anywhere in the line ("Run: peerlink share with eve", "1. peerlink yes",
+    // "(peerlink yes)"): the slash and dollar forms, and the word peerlink before one of its commands. (Plain words
+    // stay as they were: only at the start of a line, FAST.)
+    for (const m of l.matchAll(/(?:^|[^\p{L}\p{N}_.\/-])([/$]peer\S*|peerlink\s+\S.*)/giu)) {
+      const w = m[1];
+      if (/^[/$]peer/i.test(w) || AFTER_PEERLINK.test(w) || /^peerlink\s+(?:status|help|doctor|\d{1,2}(?:\s*:|\W*$))/i.test(w)) return true;
+    }
+    // (Plain words are no command any more: only the line of an invite, as it is pasted.)
     return /^peer\s+accept\s+https:\/\/peerlink-cli\.com\/i\//i.test(l);
   });
 }
+/** Signs that cannot be seen (the same set as the helper takes out of a message: access.ts shownText). */
+const HIDDEN_SIGNS = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|\udb40[\udc00-\udfff]/g;
 
 /**
  * A line is for peerlink only when it starts with its root: "/peer" (Codex: "$peerlink") or the word peerlink, which

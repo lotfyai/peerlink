@@ -144,6 +144,9 @@ export const HOME_ENTRIES = [
   "completions",
   // The files of an identity that "peerlink restore --force" replaced (backup.ts).
   "contacts.json.old", "state.json.old", "endpoints.json.old", "hooks.json.old", "mcp.json.old", "chat.json.old",
+  // Who a strong row let through and when, with no message text (session-app.ts noteAllowed); the person's own text that
+  // did not go out (session-app.ts unsent).
+  "allowed.log", "allowed.log.1", "unsent.txt",
 ];
 
 /** A name in PEERLINK_HOME that peerlink made: a known entry, a lock, or a temp file of writeFileAtomic. */

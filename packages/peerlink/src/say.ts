@@ -109,10 +109,17 @@ export interface Parts {
 export const sessionHead = (name: string, online: boolean | null, shared: readonly string[] | null, strong: readonly string[] = []): string =>
   [name, online === null ? null : online ? on("online") : off("not connected"), shared && ([shared.length ? `shared with ${and(shared)}` : "", ...strong].filter(Boolean).join(", ") || "shared with nobody")].filter(Boolean).join(GAP);
 
-/** The senders of a session by their row: those who are asked first (names), and the strong rows in their own words. */
-export function byRow(shares: readonly string[], rows: Record<string, { row?: unknown }> | undefined, nameOf: (code: string) => string): { asked: string[]; strong: string[] } {
+/**
+ * The senders of a session by their row: those who are asked first (names), and the strong rows in their own words.
+ * `ended`: a strong row that ended (access.ts rowsNow): "Sara asked first again (new keys)".
+ */
+export function byRow(shares: readonly string[], rows: Record<string, { row?: unknown }> | undefined, nameOf: (code: string) => string, ended: ReadonlyArray<{ code: string; why: string }> = []): { asked: string[]; strong: string[] } {
   const row = (code: string) => (rows && Object.hasOwn(rows, code) && (rows[code]?.row === "always" || rows[code]?.row === "me") ? (rows[code]!.row as "always" | "me") : null);
-  return { asked: shares.filter((c) => !row(c)).map(nameOf), strong: shares.filter(row).map((c) => (row(c) === "me" ? `${nameOf(c)} is you` : `${nameOf(c)} always allowed`)) };
+  const gone = (code: string) => (row(code) ? undefined : ended.find((x) => x.code === code));
+  return {
+    asked: shares.filter((c) => !row(c) && !gone(c)).map(nameOf),
+    strong: [...shares.filter(row).map((c) => (row(c) === "me" ? `${nameOf(c)} is you` : `${nameOf(c)} always allowed`)), ...shares.filter(gone).map((c) => `${nameOf(c)} asked first again (${gone(c)!.why})`)],
+  };
 }
 /** Does an answer have that line already? */
 export const HAS_SESSION_HEAD = /^\S[^\n]{0,80}? {3}(?:[●○] )?(?:online|not connected)\b/;

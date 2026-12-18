@@ -5,6 +5,7 @@
 // happens now ("peer>● sara · read<link"). The words and their rules are in colors.mjs (barModel, barLine): the
 // same text stands under an answer in Codex and Antigravity.
 import { execFileSync, execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -110,8 +111,9 @@ export async function main() {
   if (live && typeof live.state === "string") {
     try {
       process.kill(Number(live.pid), 0);
-    } catch {
-      live = null;
+    } catch (e) {
+      // (EPERM: the process is there, of another user. access-rows' rule.)
+      if (e?.code !== "EPERM") live = null;
     }
   } else live = null;
   const model = barModel({

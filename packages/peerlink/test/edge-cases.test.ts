@@ -167,7 +167,7 @@ describe("my own invite link from the terminal", () => {
     // The contact came later than the session's name.
     expect(await nameEndpoint(one.session, "omar")).toBe("ok");
     await contact("Omar");
-    await expect(runCommand(term, "message omar: hi")).rejects.toThrow(/is a contact and also one of your own sessions\. Nothing was done/);
+    await expect(runCommand(term, "message omar: hi")).rejects.toThrow(/is a contact \(pl-[0-9A-Z]{4}-[0-9A-Z]{4}\) and also one of your own sessions\. Nothing was done/);
     expect(sends()).toBe(0);
   });
 
@@ -948,6 +948,10 @@ describe("channel mode: a message that comes while the waiting ones go in", () =
       await a.flushHeld(); // the event of "four" meets the running one
     };
     await a.flushHeld();
+    // One text starts one turn (M4 of the fourth review): "four" comes when the turn of "three" has ended.
+    await vi.waitFor(() => expect(shown).toEqual(["three"]));
+    await a.onHookSignal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: "Ali", exact: true, msg_ids: [] });
+    await a.onHookSignal({ event: "Stop" });
     await vi.waitFor(() => expect(shown).toEqual(["three", "four"]));
     await vi.waitFor(async () => expect((await loadState()).held ?? []).toEqual([]));
     expect((await loadState()).held ?? []).toEqual([]);

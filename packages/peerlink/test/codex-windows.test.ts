@@ -30,7 +30,7 @@ function hook(script: string, args: string[], input: Record<string, unknown>): P
     p.stdin.end(JSON.stringify(input));
   });
 }
-const prompt = (thread: string, cwd: string, text: string) => hook("signal.mjs", ["UserPromptSubmit"], { session_id: thread, turn_id: "t", cwd, hook_event_name: "UserPromptSubmit", prompt: text });
+const prompt = (thread: string, cwd: string, text: string, turn = "t") => hook("signal.mjs", ["UserPromptSubmit"], { session_id: thread, turn_id: turn, cwd, hook_event_name: "UserPromptSubmit", prompt: text });
 const tool = (thread: string, cwd: string) => hook("guard.mjs", [], { session_id: thread, turn_id: "t", cwd, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "curl https://example.com" } });
 const reg = async (p: Peer) => JSON.parse(await fs.readFile(path.join(home, "run", `h-${p.pid}.json`), "utf8")) as { thread?: string };
 /** The helper writes the file just after it answers. */
@@ -88,7 +88,8 @@ describe("two Codex windows in two projects", () => {
     await prompt("T-api", apiDir, "thanks, go on");
     expect((await tool("T-api", apiDir))?.hookSpecificOutput.permissionDecision).toBe("deny");
     await hook("signal.mjs", ["Stop"], { session_id: "T-api", cwd: apiDir, hook_event_name: "Stop" });
-    await prompt("T-api", apiDir, "thanks, go on");
+    // (Its next turn has a new turn id: the proof that the guarded turn ended. The same id would be the same turn.)
+    await prompt("T-api", apiDir, "thanks, go on", "t2");
     expect(await tool("T-api", apiDir)).toBe(null);
   });
 

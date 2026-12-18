@@ -207,6 +207,7 @@ async function answer($, words) {
   if (home === null) await load($);
   const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
   const info = await $.session.info();
+  await idleNow($, info).catch(() => {});
   const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, transcript_path: info.transcriptPath, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "UserPromptSubmit", prompt: `peerlink ${words}`.trim(), ...(root ? { peerlink_root: `/${root}` } : {}) });
   const init = { env, stdin: input, timeoutMs: 25_000 };
   // A session where peerlink is not loaded yet, then one where it is: exactly one of them answers.
@@ -223,7 +224,31 @@ async function stopped($) {
   if (home === null) await load($);
   if (!home) return;
   const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
-  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "Notification", notification_type: "idle_prompt" });
+  // (checked: the session's own state said idle. Only that, never a guess, ends the guard of a turn: session-app.ts endProven.)
+  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "Notification", notification_type: "idle_prompt", ...(info.state ? { checked: true } : {}) });
+  await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "Notification"], { env, stdin: input, timeoutMs: 5000 });
+}
+
+/**
+ * The person sends a prompt while the session's own state is idle: no turn runs, so it starts a new one. peerlink's helper
+ * hears it before the prompt's own hook: only such a proof ends the guard of a turn that another person's text started
+ * (session-app.ts endProven). A prompt that is queued while a turn runs sends nothing, and the guard stays.
+ */
+async function idleNow($, info) {
+  if (!info?.state || info.state.status !== "idle") return;
+  if (home === null) await load($);
+  if (!home) return;
+  const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
+  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "PromptIdle" });
+  await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "PromptIdle"], { env, stdin: input, timeoutMs: 1500 });
+}
+
+/** The session's own state became idle (session.state): the helper hears it as a checked idle notification. */
+async function idleState($) {
+  if (home === null) await load($);
+  if (!home) return;
+  const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
+  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "Notification", notification_type: "idle_prompt", checked: true });
   await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "Notification"], { env, stdin: input, timeoutMs: 5000 });
 }
 
@@ -535,7 +560,17 @@ export const register = (on) => {
     return next(e);
   });
 
+  // Claude Code says when the session becomes idle: no turn and no background agent runs ("busy" while one runs, also
+  // when a Stop hook keeps the agent working; "waiting" while a question or a permission waits on the person). For
+  // peerlink's guard that is the proof that the turn ended (session-app.ts endProven), at the moment it ended.
+  on("session.state", async ($, e, next) => {
+    if (e?.status === "idle") void idleState($).catch(() => {});
+    return next(e);
+  });
+
   on("prompt.submit", async ($, e, next) => {
+    // The session's own state for peerlink's guard, before the prompt's hook runs (idleNow).
+    await idleNow($, await $.session.info()).catch(() => {});
     // (A prompt never waits for, or fails because of, a picture.)
     if (new RegExp(`^\\s*${R}\\s+(message|msg|reply|send|tell)\\b`, "i").test(e.text)) void start($, "out");
     else if (/peerlink: (new message|question|new webhook event) /.test(e.text)) void start($, "in");

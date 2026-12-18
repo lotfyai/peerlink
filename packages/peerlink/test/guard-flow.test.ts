@@ -53,14 +53,22 @@ async function pair(a: { p: Peer; home: string; code: string }, aName: string, b
   hook(b.home, "signal.mjs", { session_id: "s1" }, "Stop");
 }
 
-/** Run a plugin hook script as Claude Code does (this test process plays Claude Code: CLAUDE_PID). */
+/**
+ * Run a plugin hook script as Claude Code does (this test process plays Claude Code: CLAUDE_PID). After a Stop the session
+ * becomes idle, and peerlink's module tells the helper (session.state: the proof that the turn ended, session-app.ts
+ * endProven); in these tests no other Stop hook keeps the agent working.
+ */
 function hook(home: string, script: "signal.mjs" | "guard.mjs", input: Record<string, unknown>, arg?: string): string {
-  return execFileSync(process.execPath, [path.join(HOOKS, script), ...(arg ? [arg] : [])], {
-    input: JSON.stringify(input),
-    env: { ...process.env, PEERLINK_HOME: home, CLAUDE_PID: String(process.pid) },
-    encoding: "utf8",
-    timeout: 15_000,
-  });
+  const run = (i: Record<string, unknown>, a?: string) =>
+    execFileSync(process.execPath, [path.join(HOOKS, script), ...(a ? [a] : [])], {
+      input: JSON.stringify(i),
+      env: { ...process.env, PEERLINK_HOME: home, CLAUDE_PID: String(process.pid) },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+  const out = run(input, arg);
+  if (script === "signal.mjs" && arg === "Stop") run({ session_id: input.session_id, notification_type: "idle_prompt", checked: true }, "Notification");
+  return out;
 }
 
 function prompt(home: string, text: string): void {
@@ -187,6 +195,8 @@ describe("a peer asks for a file, the agent reads it and replies with it", () =>
     const home = homes[0]!;
     const s = await alice.reply(started.get(alice), "one more thing");
     expect(s.data.status, s.text).toBe("delivered");
+    // (The person's own turn ends first: a text from outside never joins it, design section 20.)
+    stop(home, "");
     await me.waitEvent((e) => e.meta.kind === "peer" && e.content === "one more thing");
     // No UserPromptSubmit ran: the helper wrote the guard file itself when it pushed the message, so
     // the guard's first (shell) step already finds it.
