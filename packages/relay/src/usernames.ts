@@ -19,6 +19,8 @@ const WORDS = new Set(
     "requests restore send server session sessions setup share shared status stop task tasks team tell terminal test unblock uninstall unshare update user username usernames verify approve version webhook webhooks whoami " +
     // words inside commands, and words for nobody in particular
     "again all and anybody anyone everybody everyone for from her him new nobody none not old one person run she someone somebody the them they this to who with yes you your " +
+    // words of an org ("peerlink org leave")
+    "orgs company leave join member members colleague individual paid plan " +
     // fake mail, and file names that Windows cannot make
     "abuse no-reply aux con nul prn"
   ).split(" "),

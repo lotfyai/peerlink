@@ -142,6 +142,19 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     mail_limit: 429,
     mail_budget: 429,
     mail_down: 502,
+    // Orgs
+    org_public: 400,
+    org_school: 400,
+    org_domain_limit: 429,
+    org_same: 409,
+    org_other: 409,
+    org_full: 409,
+    org_address_full: 409,
+    org_paused: 409,
+    org_not_yours: 403,
+    org_list_limit: 429,
+    org_none: 409,
+    dns_down: 502,
   };
   if (m && STATUS[m[1]!]) return { status: STATUS[m[1]!]!, code: m[1]!, message: m[2]! };
   if (isBusy(e)) return { status: 503, code: "busy", message: "the peerlink server is busy at this moment. Try again in a few seconds" };

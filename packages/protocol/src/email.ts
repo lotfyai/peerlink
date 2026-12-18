@@ -82,3 +82,11 @@ export function emailWork(code: string, exact: string, ts: number): string {
 export function emailHashInput(kind: "exact" | "base" | "code" | "check", value: string): Uint8Array {
   return utf8(`peerlink-email-v1\n${kind}\n${value}`);
 }
+
+/** The same for an org (org.ts on the relay): the challenge of the work for one mail, and the bytes for a keyed hash of a domain or an address. */
+export function orgWork(code: string, exact: string, ts: number): string {
+  return `peerlink-org-v1\n${code}\n${exact}\n${ts}`;
+}
+export function orgHashInput(kind: "domain" | "exact" | "base" | "proof", value: string): Uint8Array {
+  return utf8(`peerlink-org-v1\n${kind}\n${value}`);
+}

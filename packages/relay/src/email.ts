@@ -223,8 +223,10 @@ export class EmailDesk {
   /** Nothing of an old code stays, also not the encrypted old address: only that there was one, for a clear answer. */
   purge(): void {
     if (!this.sql.exec("SELECT 1 FROM mail_code WHERE until < ?", Date.now()).toArray().length) return;
+    const purpose = this.sql.exec<{ purpose: string | null }>("SELECT purpose FROM mail_code WHERE id = 1").toArray()[0]?.purpose ?? "email";
     this.clear();
-    this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('mail_ended', '1')");
+    // What the ended code was for ("email" or "org"): the answer to a late code names the right line for a new one.
+    this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('mail_ended', ?)", purpose);
   }
   /** When the open code ends (the mailbox's alarm then calls purge). */
   nextEnd(): number | null {
@@ -284,6 +286,13 @@ export class EmailDesk {
     // The address belongs to somebody else, or got many mails: the same steps, with a code that nobody can know.
     const real = may === "ok" && place !== "taken";
     const hash = await this.hash("code", `${me}\n${real ? code : crypto.randomUUID()}`);
+    // A change of the address ends with a warning to the old one. That mail is counted now, with the first one: no mail
+    // ever leaves without a place in the day's budget, and the warning cannot be the one that finds the day used up.
+    const warns = Boolean(old && real);
+    if (warns && !(await this.dir.mailCount("new"))) {
+      await this.dir.mailRefund("new", me, base, net);
+      throw new RelayError(429, "mail_budget", "this server cannot send more mail today");
+    }
     this.clear();
     this.sql.exec("INSERT INTO mail_code (id, exact, base, hash, tries, until, sent, old_enc) VALUES (1, ?, ?, ?, ?, ?, ?, ?)", exact, base, hash, CODE_TRIES, until, now, old && real ? await this.seal(old.exact) : null);
     if (may === "address") {
@@ -297,6 +306,7 @@ export class EmailDesk {
       // exist counts: many of them would cost money and the good name of the sender.)
       this.sql.exec("DELETE FROM mail_code WHERE hash = ?", hash);
       if (sent === "down") await this.dir.mailRefund("new", me, base, net);
+      if (warns) await this.dir.mailBack("new");
       throw sent === "down" ? new RelayError(502, "mail_down", "the mail could not be sent") : new RelayError(400, "no_mail_there", "mail to this address does not arrive");
     }
     return { ok: true, until, from: this.env.MAIL_FROM! };
@@ -326,7 +336,8 @@ export class EmailDesk {
     // (Somebody else can have proved the same address in these minutes.)
     if (!(await this.dir.emailSet(me, r.exact, r.base, KEY_VERSION))) throw new RelayError(409, "email_taken", "this address belongs to another username");
     const old = r.old_enc ? await this.open(r.old_enc) : null;
-    if (old) await this.dir.mailCount("new").then(() => sendMail(this.env, old, changedMail.subject, changedMail.text)).catch(() => {});
+    // (Counted when the code was asked for.)
+    if (old) await sendMail(this.env, old, changedMail.subject, changedMail.text).catch(() => {});
     return this.dir.emailState(me);
   }
 

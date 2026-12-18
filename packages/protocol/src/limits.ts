@@ -92,8 +92,8 @@ export interface Limits {
   usernameTriesPerIpDay: number;
   newUsernamesPerIpDay: number;
   /**
-   * Mails of the verified email. `mailsPerDay`: the whole relay, in two halves (new addresses; logins), so that an attack
-   * on one half leaves the other open. 0: this relay sends no mail. Then per code and per network (IP), and the
+   * Mails of the verified email and of orgs. `mailsPerDay`: the whole relay, in three parts (mailPartOf), so that an attack
+   * on one part leaves the others open. 0: this relay sends no mail. Then per code and per network (IP), and the
    * proof-of-work bits for each mail.
    */
   mailsPerDay: number;
@@ -110,6 +110,22 @@ export interface Limits {
   outsideFilesPerPersonDay: number;
   /** A link for one file of a chat lives this long. */
   fileLinkMs: number;
+  /**
+   * Orgs (accounts with a checked mail address at one company domain see each other's usernames). An org with no proof by
+   * the company holds at most `orgOpenPeople` mailboxes at one time and takes at most `orgJoinsPer30Days` new ones in 30
+   * days: the worst case when a public mail domain is in no list. One mail address carries `orgAccountsPerAddress` accounts.
+   */
+  orgOpenPeople: number;
+  orgJoinsPer30Days: number;
+  orgAccountsPerAddress: number;
+  /** Mails with an org code: to the addresses of one domain, and from one network (IP), in one UTC day. A whole office is behind one address. */
+  orgMailsPerDomainDay: number;
+  orgMailsPerIpDay: number;
+  /** One account in one UTC day: looks at the org list, and first notices to colleagues who do not have it as a contact. */
+  orgListsPerCodeDay: number;
+  orgNewContactsPerDay: number;
+  /** Check the address again after this many days. 0: never (prepared, not used). */
+  orgRecheckDays: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -181,7 +197,22 @@ export const DEFAULT_LIMITS: Limits = {
   outsideFilesPerDay: 50,
   outsideFilesPerPersonDay: 100,
   fileLinkMs: 30 * 60_000,
+  orgOpenPeople: 25,
+  orgJoinsPer30Days: 25,
+  orgAccountsPerAddress: 3,
+  orgMailsPerDomainDay: 20,
+  orgMailsPerIpDay: 30,
+  orgListsPerCodeDay: 10,
+  orgNewContactsPerDay: 10,
+  orgRecheckDays: 0,
 };
+
+/**
+ * The day's mails of a relay in three parts, so that an attack on one part leaves the others: mails to new addresses of
+ * usernames, mails with an org code, and mails for logins. Of 90 a day: 25, 40 and 25.
+ */
+export type MailPart = "new" | "org" | "login";
+export const mailPartOf = (mailsPerDay: number, part: MailPart): number => Math.max(1, Math.floor((mailsPerDay * (part === "org" ? 40 : 25)) / 90));
 
 /** What Cloudflare includes for one day (for /stats and the alerts). Free: a hard end until 00:00 UTC. */
 export const FREE_PLAN = { workerRequests: 100_000, doRequests: 100_000, rowsWritten: 100_000, rowsRead: 5_000_000 };

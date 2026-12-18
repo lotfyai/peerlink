@@ -314,7 +314,7 @@ export default {
       }
 
       if (req.method === "POST" && p === "/op") {
-        const r = await signedOp(req, url, env, "_http", async (b) => ({ op: b.op, args: b.args, net: b.op === "username_claim" || b.op === "email_start" ? await ipHash(env, ip) : b.op === "send" ? await ipHash(env, ip).catch(() => "") : "" }));
+        const r = await signedOp(req, url, env, "_http", async (b) => ({ op: b.op, args: b.args, net: b.op === "username_claim" || b.op === "email_start" || b.op === "org_start" ? await ipHash(env, ip) : b.op === "send" ? await ipHash(env, ip).catch(() => "") : "" }));
         return json({ ok: true, data: r });
       }
 

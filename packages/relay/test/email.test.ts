@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { DEFAULT_LIMITS, HDR_CODE, HDR_SIG, HDR_TIME, emailOf, emailTypo, emailWork, fromB64, fromUtf8, leadingZeroBits, mailCodeOf, maskEmail, openSealBox, powInput, requestMessage, toHex, utf8, type SystemPlain } from "@peerlink/protocol";
+import { DEFAULT_LIMITS, mailPartOf, HDR_CODE, HDR_SIG, HDR_TIME, emailOf, emailTypo, emailWork, fromB64, fromUtf8, leadingZeroBits, mailCodeOf, maskEmail, openSealBox, powInput, requestMessage, toHex, utf8, type SystemPlain } from "@peerlink/protocol";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { EmailDesk, codeMail, computerName, domainTakesMail, emailOn, publicMailbox, sendMail } from "../src/email.ts";
 import { ORIGIN, connect, newClient, postJson, randomIp, register, sig, signedPost, solvePow, type Client } from "./helpers.ts";
@@ -296,7 +296,7 @@ describe("limits", () => {
     await register(operator).catch(() => {});
     const ws = await connect(operator, "op");
     const day = new Date().toISOString().slice(0, 10);
-    const half = JSON.parse(env.LIMITS as string).mailsPerDay / 2;
+    const half = mailPartOf(JSON.parse(env.LIMITS as string).mailsPerDay, "new");
     const set = (n: number) => rows("INSERT INTO ip_codes (k, n, day) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = excluded.n", `${day}:mail:new`, n, day);
     const was = (await rows<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${day}:mail:new`))[0]?.n ?? 0;
     try {
