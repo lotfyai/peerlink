@@ -3023,6 +3023,14 @@ export class SessionApp extends PeerApp {
     if (this.agentNow === "opencode") return s?.idle === true || proved;
     return proved;
   }
+  /**
+   * Does a guarded turn run now, by the agent program's own word? For other modules (the fence of peer-commands-2): true
+   * while a turn that a text from outside started has no proof of its end (endProven). this.turn.access then says its
+   * rights ("allowed", "yes", or null for the data guard).
+   */
+  guardedTurnRuns(): boolean {
+    return this.turn.tainted && this.turn.access !== "wait" && !this.endProven();
+  }
   /** The person's prompt runs in a turn whose end no proof showed: one line says so, and how to give it as their own. */
   private guardStays(): string {
     const wait = this.agentNow === "claude-code" && !this.modSeen && !this.agy ? "wait one minute after your agent has stopped" : "wait until your agent has stopped";
