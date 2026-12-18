@@ -22,7 +22,7 @@ export const ROWS = ["message", "reply", "share", "unshare", "inbox", "status"];
  * Every word that a session takes after the root. (The words of a terminal alone are in TERMINAL_WORDS: their line has
  * the name of the program in every place, "peerlink uninstall" or "peer uninstall".)
  */
-export const WORDS = ["message", "msg", "tell", "reply", "send", "file", "files", "get", "save", "read", "allow", "invite", "uninvite", "add", "connect", "accept", "deny", "share", "unshare", "ask", "requests", "inbox", "block", "unblock", "remove", "status", "sessions", "help", "doctor", "mcp", "webhook", "webhooks", "rename", "username", "email", "org", "service", "stop", "yes", "no", "confirm", "not"];
+export const WORDS = ["message", "msg", "tell", "reply", "send", "file", "files", "get", "save", "read", "allow", "invite", "uninvite", "add", "connect", "accept", "deny", "share", "unshare", "ask", "requests", "inbox", "block", "unblock", "remove", "status", "sessions", "help", "doctor", "mcp", "webhook", "webhooks", "rename", "username", "email", "org", "service", "stop", "yes", "no", "confirm", "not", "result"];
 
 /**
  * Words that peerlink had and has no more: tasks ("task sara: <text>", "tasks", "tasks on sara", "allow sara to run:
@@ -35,7 +35,7 @@ export const GONE = /^(?:tasks?(?=\s|:|$)|disallow(?=\s|$)|allow\s+[^:\n]{1,80}?
 export const TERMINAL_WORDS = ["setup", "uninstall", "backup", "restore", "whoami", "version", "opencode", "hook"];
 
 /** The words that "Did you mean" offers: every word of the table but the old ones that folded, and the answers. */
-const OFFERED = () => WORDS.filter((w) => !["tell", "file", "files", "get", "save", "read", "send", "add", "connect", "uninvite", "requests", "webhooks", "confirm", "yes", "no", "deny", "allow", "sessions"].includes(w));
+const OFFERED = () => WORDS.filter((w) => !["result", "not", "tell", "file", "files", "get", "save", "read", "send", "add", "connect", "uninvite", "requests", "webhooks", "confirm", "yes", "no", "deny", "allow", "sessions"].includes(w));
 
 /** How many letters differ between two words (insert, delete, change one letter). */
 function distance(a, b) {

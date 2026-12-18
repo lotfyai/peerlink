@@ -586,6 +586,25 @@ export function withoutHint(text) {
     .replace(/\n+$/, "");
 }
 
+/**
+ * A message that waits for its picture (Claude Code writes the picture's record right after the command): peerlink sends
+ * it a moment later. Its result shows here by itself, as a row of its own: the person types nothing.
+ */
+async function showLater($) {
+  for (let i = 0; i < 8; i++) {
+    try {
+      await $.clock.sleep(i === 0 ? 700 : 1500);
+      const t = await answer($, "result");
+      if (t && t.trim()) {
+        $.ui.log(t.trim());
+        return;
+      }
+    } catch {
+      return;
+    }
+  }
+}
+
 /** After an answer: the list of the question that waits opens, once Claude Code emptied the box. */
 async function offer($) {
   try {
@@ -911,6 +930,11 @@ export const register = (on) => {
       } catch {
         text = "✗ peerlink did not answer\n\n  To check it, in a terminal: peerlink doctor";
       }
+    // A message that waits for its picture: its result comes by itself a moment later (showLater), not at the next prompt.
+    if (text && /^○ Sending with the picture/.test(text)) {
+      text = text.replace(/\n\n {2}The result shows at your next prompt\.?\s*$/, "");
+      void showLater($);
+    }
     // The answer is a new question: its list opens over the empty box, and the answer says so.
     hint = null;
     if (text && (await waiting($).catch(() => null))) text = await withList($, text, t0);

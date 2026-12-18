@@ -2546,6 +2546,19 @@ export class SessionApp extends PeerApp {
     // Never in a session without a screen (claude -p): nobody typed it; the model handles it. (Known a moment after the start.)
     await this.processKnown;
     if (this.printMode) return { handled: false };
+    // "result": the answer of a line that finished after its first answer (a message that waited for its picture), once.
+    // Claude Code's module asks for it by itself a moment later and shows it: the person types nothing.
+    if (opts.prefixed && /^result$/i.test(a)) {
+      const block = this.slowResult;
+      this.slowResult = null;
+      if (block) this.personLines = this.personLines.filter((x) => x !== block);
+      if (block) {
+        this.barNotice = null;
+        this.writtenState = null;
+        this.writeSessionState();
+      }
+      return { handled: true, say: block ? block.replace(/^The result of [^\n]*:\n\n/, "") : "" };
+    }
     // "Not now", the last row of a question that would send (whichSession): nothing is done, in every state of the turn.
     // (The answer fits the list: "Not sent" for a list that sends, "Nothing was done" for every other one: pick.ts.)
     if (opts.prefixed && NUMBER.test(a)) {
