@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { CLOSE, DEFAULT_LIMITS, HDR_CODE, HDR_SIG, HDR_TIME, PAID_PLAN, leadingZeroBits, powInput, registerMessage, requestMessage, toB64, toHex, utf8, type Limits } from "@peerlink/protocol";
+import { CLOSE, DEFAULT_LIMITS, HDR_CODE, HDR_SIG, HDR_TIME, PAID_PLAN, leadingZeroBits, powInput, registerMessage, requestMessage, toB64, toHex, ulid, utf8, type Limits } from "@peerlink/protocol";
 import type { Mailbox } from "../src/presence.ts";
 import { codeShard } from "../src/shards.ts";
 import { ORIGIN, call, connect, newClient, newInstance, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, signedPost, sleep, solvePow, type Client, type Conn, type Frame } from "./helpers.ts";
@@ -428,12 +428,13 @@ describe("one request, one time", () => {
 });
 
 describe("files that are refused", () => {
-  it("many files are refused with one request", async () => {
+  it("many files are refused with one request, live from helper to helper; the old way through a bucket is gone", async () => {
     const a = await person();
     const ac = await connect(a, "main");
-    const ids = Array.from({ length: 50 }, (_, i) => `fake${i}`);
-    expect((await ac.req("file_reject", { ids, reason: "no" })).ok).toBe(true);
-    expect((await ac.req("file_reject", { ids: [...ids, "one-more"], reason: "no" })).ok).toBe(false);
+    const ids = Array.from({ length: 50 }, () => ulid());
+    expect((await ac.req("file_news", { to: a.code, ids, outcome: "refused", reason: "no" })).ok).toBe(true);
+    expect((await ac.req("file_news", { to: a.code, ids: [...ids.slice(0, 49), "not-an-id"], outcome: "refused", reason: "no" })).ok).toBe(false);
+    for (const op of ["file_reject", "file_done", "file_get", "file_put_start", "file_put_done"]) expect(await ac.req(op, { ids, id: ids[0] }), op).toMatchObject({ ok: false, error: "old_helper" });
     ac.close();
   });
 });

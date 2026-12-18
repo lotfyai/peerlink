@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { processInfo } from "../../../plugin/hooks/lib.mjs";
 import { homeFile } from "./fsutil.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 /**
  * agy as the program of a command line: "agy -c", "/usr/local/bin/agy", "\"C:/Program Files/agy/agy.exe\" -c". Never as an
@@ -35,7 +36,7 @@ export function agyWithoutScreen(args: string): boolean {
 
 /** The agy process above this one (a hook, or the server that agy started), with its command line. */
 export function agyAbove(from = agentPpid(), info: (pid: number) => { ppid: number; args: string } = processInfo): { pid: number; args: string } | null {
-  if (process.env.VITEST && info === processInfo) {
+  if (TEST_BUILD && info === processInfo) {
     const pid = Number(process.env.PEERLINK_TEST_AGENT_PID);
     return pid > 1 ? { pid, args: process.env.PEERLINK_TEST_AGY_ARGS ?? "agy" } : null;
   }

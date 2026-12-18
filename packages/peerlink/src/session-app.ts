@@ -98,7 +98,7 @@ const HOOK_WAIT_MS = 2500;
 const NOT_READ_NOTICE_MS = 4000;
 /** Codex with a background process: how often a helper looks if a window is still there. */
 const WINDOW_LOOK_MS = TEST_BUILD ? 500 : 8000;
-const STARTED_AFTER_MS = process.env.VITEST ? 100 : 8000;
+const STARTED_AFTER_MS = TEST_BUILD ? 100 : 8000;
 
 type Status = "idle" | "busy" | "waiting_permission";
 
@@ -184,9 +184,9 @@ export function addLooksLikeName(word: string, dir = projectDir()): boolean {
 const STATUS_DEBOUNCE_MS = 2000;
 const NEWS_WAIT_MS = 4000;
 /** How often a running turn is checked for a stop with Esc. */
-const STOP_LOOK_MS = process.env.VITEST ? 100 : 2000;
+const STOP_LOOK_MS = TEST_BUILD ? 100 : 2000;
 /** Antigravity CLI: after this time with no hook, a running turn can be one that the person stopped. */
-const AGY_QUIET_MS = process.env.VITEST ? 2000 : 60_000;
+const AGY_QUIET_MS = TEST_BUILD ? 2000 : 60_000;
 /** Receiver-side budgets per contact and per hook, independent of the relay and of hop. */
 export const BUDGET = { perHour: testNumber("PEERLINK_BUDGET_HOUR", 20), perDay: testNumber("PEERLINK_BUDGET_DAY", 100) };
 
@@ -1734,7 +1734,7 @@ export class SessionApp extends PeerApp {
       this.claudePid ??= pid;
       void this.bridge?.setAgentPid(this.claudePid);
     };
-    const test = process.env.VITEST ? process.env.PEERLINK_TEST_CLAUDE_ARGS : undefined;
+    const test = TEST_BUILD ? process.env.PEERLINK_TEST_CLAUDE_ARGS : undefined;
     const args = test !== undefined ? test : await claudeArgs(this.ancestors, claudeFound);
     if (test !== undefined && Number(process.env.PEERLINK_TEST_AGENT_PID) > 1) claudeFound(Number(process.env.PEERLINK_TEST_AGENT_PID));
     known();

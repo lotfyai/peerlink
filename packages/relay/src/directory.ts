@@ -62,8 +62,6 @@ export const WATCH = {
   /** Requests that failed because one object had too much work, moved or restarted. Some a day are normal. */
   busy: { levels: [100, 1000], text: (n: number) => `${n} requests to the relay failed today because an object was too busy. See "Capacity" in docs/CAPACITY.md.` },
   sign_ups: { levels: [1000, 10_000], text: (n: number) => `About ${n} new people signed up at the relay today.` },
-  /** Percent of bucketBytes (limits.ts): at 100% nobody can send a file. */
-  file_space: { levels: [70, 90], text: (n: number) => `The file storage of the relay is ${n}% full (LIMITS bucketBytes). At 100% nobody can send a file until others are downloaded or expire.` },
 } as const;
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -328,56 +326,6 @@ export class Directory extends DurableObject<Env> {
       if (!before) this.sql.exec("DELETE FROM ip_codes WHERE day < ?", day);
       return before + n;
     });
-  }
-
-  /** When the count was last compared with the real storage. */
-  private recounted = 0;
-
-  /** Reserve bytes in the file bucket (the bucket has no size API, so the relay counts). */
-  async bytesReserve(n: number, nets = ""): Promise<"ok" | "full" | "network"> {
-    // What one network announced today counts, also when the upload never came.
-    const hs = nets ? nets.split(",") : [];
-    if (hs.some((h, i) => this.countOf(`file:${h}`) + n > limitsFromEnv(this.env).fileBytesPerNetworkDay * 1.01 * netFactor(i))) return "network";
-    if (!(await this.reserveOrRecount(n))) return "full";
-    if (hs.length) this.addRequests(hs.map((h) => ({ k: `file:${h}`, n })));
-    return "ok";
-  }
-
-  private async reserveOrRecount(n: number): Promise<boolean> {
-    if (this.reserve(n)) return true;
-    // Full by the count. A failure between two objects can leave bytes in the count that are not stored any
-    // more: add up the real objects (at most every 10 minutes) and try again.
-    if (!this.env.FILES || Date.now() - this.recounted < 600_000) return false;
-    this.recounted = Date.now();
-    let real = 0;
-    let cursor: string | undefined;
-    for (let i = 0; i < 20; i++) {
-      const l = await this.env.FILES.list({ prefix: "f/", ...(cursor ? { cursor } : {}) });
-      for (const o of l.objects) real += o.size;
-      if (!l.truncated) {
-        this.sql.exec("UPDATE ip_codes SET n = MIN(n, ?) WHERE k = 'bucket:bytes'", real);
-        return this.reserve(n);
-      }
-      cursor = l.cursor;
-    }
-    return false;
-  }
-
-  private reserve(n: number): boolean {
-    const used = this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = 'bucket:bytes'").toArray()[0]?.n ?? 0;
-    // Encrypted bytes are a little more than the files: 1% margin.
-    if (used + n > limitsFromEnv(this.env).bucketBytes * 1.01) return false;
-    this.sql.exec("INSERT INTO ip_codes (k, n, day) VALUES ('bucket:bytes', ?, '9999-12-31') ON CONFLICT(k) DO UPDATE SET n = n + ?", n, n);
-    this.ctx.waitUntil(this.watch("file_space", (100 * (used + n)) / limitsFromEnv(this.env).bucketBytes));
-    return true;
-  }
-
-  bytesRelease(n: number): void {
-    this.sql.exec("UPDATE ip_codes SET n = MAX(0, n - ?) WHERE k = 'bucket:bytes'", n);
-  }
-
-  bytesUsed(): number {
-    return this.sql.exec<{ n: number }>("SELECT n FROM ip_codes WHERE k = 'bucket:bytes'").toArray()[0]?.n ?? 0;
   }
 
   /**

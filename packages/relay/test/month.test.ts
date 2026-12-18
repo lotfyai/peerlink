@@ -175,7 +175,8 @@ describe("what stops, and in which order", () => {
     expect(await no.json()).toMatchObject({ error: "server_limit", message: expect.stringContaining("takes no new people") });
     // The same person again (a helper that signs up again) is nobody new.
     expect((await register(a, { pass })).status).toBe(200);
-    expect(await ac.req("file_put_start", { to: b.code, to_session: "main", size: 1000, id: id(9) })).toMatchObject({ ok: false, error: "server_limit" });
+    // (A file goes live from 0.3.0 on: its count of the day, file_offer, is where the month says no.)
+    expect(await ac.req("file_offer", { n: 1 })).toMatchObject({ ok: false, error: "server_limit" });
     await runInDurableObject(env.MAILBOX.getByName(a.code), (i: Mailbox) => void ((i as unknown as { limits: { messagesPerDay: number } }).limits = { ...(i as unknown as { limits: { messagesPerDay: number } }).limits, messagesPerDay: 8 }));
     expect(await send(ac, a, b, 1)).toMatchObject({ ok: true });
     expect(await send(ac, a, b, 2)).toMatchObject({ ok: true });

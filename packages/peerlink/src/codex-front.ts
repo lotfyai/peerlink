@@ -17,6 +17,7 @@ import { CODEX_ON_WINDOWS, WINDOWS, parentsIn, processesSoon } from "../../../pl
 import { askHelper, type Registry } from "./bridge.ts";
 import { runFile } from "./codex-sleeper.ts";
 import { homeFile, pidAlive } from "./fsutil.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 const run = promisify(execFile);
 /** The registry's session of a conversation that is not in front: no own session finds it. */
@@ -80,7 +81,7 @@ export class Front {
 const single = new Set<number>();
 /** The windows of this Codex process; null: it is one window itself. */
 export async function codexWindows(codex = agentPpid()): Promise<CodexWindow[] | null> {
-  if (process.env.VITEST && process.env.PEERLINK_TEST_CODEX_WINDOWS) return JSON.parse(await fs.readFile(process.env.PEERLINK_TEST_CODEX_WINDOWS, "utf8")) as CodexWindow[] | null;
+  if (TEST_BUILD && process.env.PEERLINK_TEST_CODEX_WINDOWS) return JSON.parse(await fs.readFile(process.env.PEERLINK_TEST_CODEX_WINDOWS, "utf8")) as CodexWindow[] | null;
   if (single.has(codex)) return null;
   let args = "";
   try {

@@ -355,69 +355,33 @@ describe("files", () => {
     await fs.mkdir(dir);
     for (const f of ["a.md", "b.md"]) await fs.writeFile(path.join(dir, f), `# ${f}\n`);
   });
-  const start = (id: string) => ({ id, upload: "/f/pl-AAAA-AAAA/tokentokentokentoken1", part_bytes: 5 * 1024 * 1024, expires: Date.now() + 60_000 });
   const sendAB = () => app.sendFiles(contact("Sara"), null, ["a.md", "b.md"], "", dir);
+  /** The server's count of the day (file_offer): `left` files may go today. */
+  const offer = (left: number) => async (op: string, a: Record<string, unknown>) => (op === "file_offer" ? (a.dry ? { left, resets: "2026-12-19T00:00:00.000Z" } : { sent_today: 1, per_day: 50 }) : delivered(op, a));
 
-  it("a contact on another server, and a server without file storage: refused with the reason", async () => {
+  it("a contact on another server: refused with the reason", async () => {
     await expect(app.sendFiles(contact("Sara", { relay: "https://other.test" }), null, ["a.md"], "", dir)).rejects.toThrow(/files work only between people on the same server/);
-    answer = async () => {
-      throw new RelayCallError(501, "files_off", "this peerlink server does not store files");
-    };
-    await expect(app.sendFiles(contact("Sara"), null, ["a.md"], "", dir)).rejects.toThrow("a.md was not sent: this peerlink server does not store files.");
   });
 
-  it("no question for a file after the first one", async () => {
-    vi.stubGlobal("fetch", async () => new Response("{}"));
-    answer = async (op, a) => (op === "file_put_start" ? start(ulid()) : delivered(op, a));
+  it("no question for a file after the first one; the files stay here, encrypted, and the server keeps none", async () => {
+    answer = offer(50);
     expect((await sendAB()).say).toContain("✓ a.md, b.md sent to Sara");
     expect(sends()).toHaveLength(1);
+    // (No upload: no op of the old way through a bucket.)
+    expect(ops.map((o) => o.op).filter((o) => /^file_(put|get|done|reject)/.test(o))).toEqual([]);
+    expect((await loadState()).files_sent!.map((f) => f.live)).toEqual([true, true]);
   });
 
-  it("the second file fails, or the message cannot go: nothing is sent, and the uploads are given up at the server", async () => {
-    vi.stubGlobal("fetch", async () => new Response("{}"));
-    const [one, two] = [ulid(), ulid()];
-    let n = 0;
+  it("the count of the day first: a line over it sends nothing and reads no file; a message that cannot go keeps no copy", async () => {
+    answer = offer(1);
+    await expect(sendAB()).rejects.toThrow("Nothing was sent: you can send 1 more file today, and this line has 2.");
+    expect(sends()).toHaveLength(0);
     answer = async (op, a) => {
-      if (op === "file_put_start" && ++n === 2) throw new RelayCallError(0, "files_limit", "you already sent 50 files today");
-      return op === "file_put_start" ? start(one) : delivered(op, a);
-    };
-    await expect(sendAB()).rejects.toThrow("b.md was not sent: you already sent 50 files today. The file before it was not sent either.");
-    expect(ops.filter((o) => o.op === "file_put_abort").map((o) => o.args.id)).toEqual([one]);
-    ops = [];
-    answer = async (op) => {
       if (op === "send") throw new RelayCallError(0, "rate_limited", "max 30 messages per minute");
-      return op === "file_put_start" ? start(two) : {};
+      return offer(50)(op, a);
     };
     await expect(app.sendFiles(contact("Sara"), null, ["a.md"], "", dir)).rejects.toThrow(/too many messages in one minute/);
-    expect(ops.filter((o) => o.op === "file_put_abort").map((o) => o.args.id)).toEqual([two]);
     expect((await loadState()).files_sent).toEqual([]);
-  });
-
-  it("an upload link that ended, and a proxy that removes Content-Length: said in plain words, with no more tries", async () => {
-    answer = async (op, a) => (op === "file_put_start" ? start(ulid()) : delivered(op, a));
-    for (const [status, want] of [
-      [403, /the upload took too long \(an upload link works for 1 hour\)/],
-      [411, /a proxy on this network changes the upload/],
-    ] as const) {
-      let tries = 0;
-      vi.stubGlobal("fetch", async () => (tries++, new Response("no", { status })));
-      await expect(app.sendFiles(contact("Sara"), null, ["a.md"], "", dir)).rejects.toThrow(want);
-      expect(tries).toBe(1);
-    }
-  });
-
-  it("the server misses a part at the end: the missing part goes again, once, and the message is sent", async () => {
-    let puts = 0;
-    vi.stubGlobal("fetch", async () => (puts++, new Response("{}")));
-    let done = 0;
-    answer = async (op, a) => {
-      if (op === "file_put_start") return start(ulid());
-      if (op === "file_put_status") return { parts: [] };
-      if (op === "file_put_done" && ++done === 1) throw new RelayCallError(0, "incomplete", "part 1 of 1 is missing; upload it again");
-      return delivered(op, a);
-    };
-    await app.sendFiles(contact("Sara"), null, ["a.md"], "", dir);
-    expect([puts, done, sends().length]).toEqual([2, 2, 1]);
   });
 
   const file = (name: string, over: Partial<FileIn> = {}): FileIn =>
@@ -448,16 +412,6 @@ describe("files", () => {
       expect((await run()).say).toBe("gone.md is not on this computer any more. Received files are deleted after 24 hours, or earlier when the folder is full. Ask Sara to send it again.");
       expect((await loadState()).files_in![0]).toMatchObject({ state: "expired" });
     }
-  });
-
-  it("the server lost the stored bytes (410): no more tries, the file is expired, and the sender is told", async () => {
-    vi.stubGlobal("fetch", async () => new Response("gone", { status: 410 }));
-    answer = async (op) => (op === "file_get" ? { download: "/f/pl-AAAA-AAAA/tokentokentokentoken1" } : {});
-    await updateState((s) => void (s.files_in = [file("lost.md", { manifest: { id: "x", name: "lost.md", csize: 10 } as FileIn["manifest"] })]));
-    await expect(app.getFile("lost.md")).rejects.toThrow(/lost\.md was not saved: this file is no longer on the peerlink server; ask the sender to send it again/);
-    expect(ops.map((o) => o.op)).toEqual(["file_get", "file_reject"]);
-    expect((await loadState()).files_in![0]!.state).toBe("expired");
-    expect(PeerApp.refusalWords(ops[1]!.args.reason)).toBe("the peerlink server did not have it any more; send it again");
   });
 });
 

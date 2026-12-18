@@ -529,9 +529,9 @@ describe("files", () => {
     expect((await app.tool("peerlink_get_answer", { message_id })).structuredContent).toMatchObject({ state: "answered", session: "shop", answer: "Saved." });
     // After the transfer: no file, no row of a file, no object in the bucket.
     const all = await dump(a);
-    expect(all).toMatch(/files_in: \[\]/);
-    expect(all).toMatch(/files_out: \[\]/);
-    expect((await env.FILES!.list()).objects).toEqual([]);
+    // (The relay has no table of files any more.)
+    expect(all).not.toMatch(/files_in|files_out|file_tokens/);
+    expect((env as unknown as Record<string, unknown>).FILES).toBeUndefined();
     // The link was used.
     expect((await app.fetch(link)).status).toBe(410);
     expect((await app.fetch(`${link}/again.png`, { method: "PUT", body: photo })).status).toBe(410);
@@ -578,8 +578,8 @@ describe("files", () => {
     const got = new Uint8Array(await r.arrayBuffer());
     expect([r.status, got.length, sha(got)]).toEqual([200, locked.length, sha(locked)]);
     expect(await unlockCheckedFile(got, key)).toMatchObject({ name: "report.pdf", sha256: sha(big) });
-    expect(await dump(a)).toMatch(/files_out: \[\]/);
-    expect((await env.FILES!.list()).objects).toEqual([]);
+    expect(await dump(a)).not.toMatch(/files_in|files_out|file_tokens/);
+    expect((env as unknown as Record<string, unknown>).FILES).toBeUndefined();
     // The page has it: the link ends, here and in the helper.
     expect((await app.fetch(`${url}/done`, { method: "POST" })).status).toBe(200);
     await new Promise((d) => setTimeout(d, 50));

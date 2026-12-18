@@ -20,6 +20,7 @@ import { FOR_EVER, claimUsername, fetchUsername, neverChanges, usernameProblem, 
 import { usernameLike, usernameOf } from "@peerlink/protocol";
 import { localStays, orgAtSetup, orgScreen } from "./org-terminal.ts";
 import type { OrgIo } from "./org.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 const AGENT_IDS: SetupAgent[] = ["claude-code", "codex", "antigravity", "opencode"];
 
@@ -322,7 +323,7 @@ export async function runUninstall(typed: string[]): Promise<void> {
   const args = options("uninstall", typed, ["--agent"], ["--yes", "-y", "--local", "--forget"]);
   if (!args) return;
   // It ends what could give the username back one day: an agent's shell or a script must not say it for the person.
-  if (args.includes("--forget") && !(process.stdin.isTTY && process.stdout.isTTY) && !(process.env.VITEST && process.env.PEERLINK_TEST_TTY === "1")) {
+  if (args.includes("--forget") && !(process.stdin.isTTY && process.stdout.isTTY) && !(TEST_BUILD && process.env.PEERLINK_TEST_TTY === "1")) {
     process.stderr.write("--forget is for a person, so it does not run in an agent's shell or a script. Run it in your own terminal. Nothing was removed.\n");
     process.exitCode = 2;
     return;

@@ -132,10 +132,25 @@ An account is Individual or Org (see "Orgs" in SECURITY.md). All requests are si
 
 ## Files
 
-1. `file_put_start {to, to_session, size}` (signed, sender): the relay checks the sender's daily count (`filesPerPersonDay`, UTC day), the recipient's contact list, the waiting bytes of that session (`waitingBytesPerSession`, at most 3/4 of it from one sender) and the bucket total (`bucketBytes`, counted by the relay), creates an R2 multipart upload under a random name, and returns `{id, upload: "/f/<code>/<token>", part_bytes}`.
-2. `PUT /f/<code>/<token>?part=N` with `Content-Length` (5 MiB parts, the last one shorter): the Worker streams the part into R2. `file_put_status {id}` lists stored parts, so a dropped upload resumes. `file_put_done {id}` completes the object. `file_put_abort {id}` gives up (the upload or its message failed): the relay deletes what is stored and frees the space; an upload that is unfinished 65 minutes after its start no longer holds space.
-3. The sender's helper sends a normal peer envelope (`t: "msg"`) with `files: FileManifest[]` (`id, name, size, type, sha256, csize, csha256, key, expires, sig`); `sig` is Ed25519 over `fileSignMessage()`.
-4. The receiver: `file_get {id}` returns a single-use download link (2 minutes); `GET /f/<code>/<token>` (with `Range: bytes=N-` to resume); then `file_done {id}`: the relay deletes the object and sends the sender a sealed `file_downloaded` notice. `file_reject {id, reason}` (or `{ids, reason}`, at most 50) deletes it with `file_refused`; an upload that did not end 65 minutes after its start is dropped; the relay's alarm deletes waiting files after `fileTtlMs` with `file_expired` (the sender's note of the file stays one hour longer, so that this notice always finds it). A helper that could not send `file_done` sends it at its next connection.
+From 0.3.0 on the relay stores no file: no bucket, no row of a file. A file goes live between two open sessions.
+
+1. The sender's helper reads and checks each file, encrypts it with a fresh key, and keeps the encrypted bytes on its own
+   computer (`~/.peerlink/outbox/<id>.bin`, until the receiver took it, the sending session closed, or 24 hours).
+   `file_offer {n, bytes, dry?}` counts the files of the day first (`filesPerPersonDay`, UTC day); with `dry` it only says
+   how many are left, before any file is read.
+2. The sender's helper sends a normal peer envelope (`t: "msg"`) with `files: FileManifest[]` (`id, name, size, type,
+   sha256, csize, csha256, key, expires, via: "live", sig`); `sig` is Ed25519 over `fileSignMessage()`. The SHA-256 of the
+   original bytes and of the encrypted bytes travel inside the sealed message.
+3. The receiver's helper asks: `file_want {to, session, id, at}` (from an open session only); the relay passes it to the
+   sender's open session as `{t: "file_want", code, session, id, at}`. A closed sender: `closed`.
+4. The sender's helper answers with `file_piece {to, session, id, i, n, data}` (2 MiB, base64), or `{gone: true}` when it
+   has the file no more; the relay passes each piece to the asking session as `{t: "file_piece", code, id, i, n, data}`
+   and counts its bytes (`file_bytes` of the day). A missing piece is asked again from `at`.
+5. The receiver checks both SHA-256 before it saves the file, then says the end with `file_news {to, ids, outcome:
+   "downloaded" | "refused", reason?}` (at most 50 ids); the sender's open helpers get `{t: "file_news", ...}` and drop
+   their copy.
+The old way through a bucket (`file_put_start`, `file_put_status`, `file_put_done`, `file_put_abort`, `file_get`,
+`file_done`, `file_reject`, `PUT`/`GET /f/...`) is refused with `old_helper` ("update peerlink").
 
 ## Hooks
 

@@ -3,8 +3,6 @@ import { DEFAULT_LIMITS, ab, equalBytes, fromB64, toHex, utf8, type Limits } fro
 export interface Env {
   MAILBOX: DurableObjectNamespace<import("./presence.ts").Mailbox>;
   DIRECTORY: DurableObjectNamespace<import("./directory.ts").Directory>;
-  /** R2 bucket for encrypted files (store and forward). Absent: files are off on this relay. */
-  FILES?: R2Bucket;
   OPERATOR_CODE?: string;
   /** The address of the chat Worker (packages/chat). Empty: this relay has no MCP for chat apps. */
   CHAT_URL?: string;

@@ -199,12 +199,8 @@ async function everything(): Promise<{ finds: Find[]; text: string; rows: Record
       for (const [k, n] of Object.entries(r.rows)) rows[k] = (rows[k] ?? 0) + n;
     }
   }
-  const bucket = await env.FILES!.list();
-  rows.bucket = bucket.objects.length;
-  for (const o of bucket.objects) {
-    finds.push({ where: "bucket.object", why: "a file" });
-    text += `${o.key}\n${new TextDecoder("latin1").decode(await (await env.FILES!.get(o.key))!.arrayBuffer())}\n`;
-  }
+  // (No bucket: the relay has no R2 binding at all from 0.3.0 on, so no file can be stored.)
+  if ((env as unknown as Record<string, unknown>).FILES !== undefined) finds.push({ where: "bucket", why: "an R2 binding" });
   const kv = await env.OAUTH_KV.list();
   rows.kv = kv.keys.length;
   for (const k of kv.keys) {

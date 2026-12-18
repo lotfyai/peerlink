@@ -464,8 +464,10 @@ describe("accepting a link", () => {
     const a = appFor(e.id);
     const files = Array.from({ length: 200 }, (_, i) => ({ id: i % 2 ? ulid() : `fake${i}` }));
     await a.onNotShared({ id: ulid() }, { code: "pl-AAAA-AAAA" }, { files });
-    const sent = ops.filter(([op]) => op === "file_reject");
+    // (Live from helper to helper: the server keeps no file, so the sender hears it with one request.)
+    const sent = ops.filter(([op]) => op === "file_news");
     expect(sent).toHaveLength(1);
+    expect(sent[0]![1]).toMatchObject({ to: "pl-AAAA-AAAA", outcome: "refused" });
     expect((sent[0]![1].ids as string[]).length).toBe(25);
   });
 
@@ -855,14 +857,15 @@ describe("steps that a lost connection must not leave half done", () => {
 
   it("the server hears about a downloaded file at the next connection", async () => {
     const a = appFor((await project("one")).id);
-    await updateState((s) => void (s.files_in = [{ id: "F1", session: a.session, name: "a.png", state: "downloaded", told: false } as never]));
+    await updateState((s) => void (s.files_in = [{ id: "F1", from: "pl-AAAA-AAAA", session: a.session, name: "a.png", state: "downloaded", told: false, manifest: { via: "live" } } as never]));
     online = false;
     await a.tellDownloads();
     expect((await loadState()).files_in![0]!.told).toBe(false);
     online = true;
     await a.tellDownloads();
     await a.tellDownloads();
-    expect(ops.filter(([op]) => op === "file_done")).toHaveLength(1);
+    // (Live: the sender's helper hears it and drops its copy; the server keeps nothing to delete.)
+    expect(ops.filter(([op]) => op === "file_news")).toHaveLength(1);
   });
 
   it("files off in a terminal changes nothing and says where to type it", async () => {

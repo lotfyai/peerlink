@@ -14,9 +14,7 @@
   // `wrangler tail` still shows URLs live to the operator; nothing of it is stored.
   "observability": { "enabled": true, "logs": { "invocation_logs": false }, "traces": { "enabled": false }, "issues": { "enabled": false } },
   "logpush": false,
-  // Encrypted files (store and forward). Lifecycle backstop on the bucket: expire after 1 day,
-  // abort unfinished multipart uploads after 1 day (wrangler r2 bucket lifecycle add).
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "peerlink-files" }],
+  // (No R2 bucket from 0.3.0 on: the relay stores no file. The old bucket "peerlink-files" is deleted by hand after the deploy.)
   // The verified email (src/email.ts). Off until all three are there: a mail company, MAIL_FROM below, and the
   // secret EMAIL_KEY. Cloudflare sends to everybody only on the Workers Paid plan and from a domain that was added to
   // Email Sending, so this line is a comment until then (docs/RELEASING.md, "Turn on mail").

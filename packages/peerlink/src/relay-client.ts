@@ -40,6 +40,7 @@ import { sign } from "@peerlink/protocol/sodium";
 import type { Identity } from "./identity.ts";
 import { keepPass, passOf } from "./pass.ts";
 import { relayText } from "./safety.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 /** About 1 s at 20 bits on a laptop; every extra bit doubles the time. */
 export const MAX_POW_BITS = 24;
@@ -59,7 +60,7 @@ export class RelayCallError extends Error {
 
 const UA = "peerlink/0.1";
 /** A server that takes a request but never answers must not hang a command. */
-const httpMs = (): number => (process.env.VITEST && Number(process.env.PEERLINK_TEST_HTTP_MS)) || 30_000;
+const httpMs = (): number => (TEST_BUILD && Number(process.env.PEERLINK_TEST_HTTP_MS)) || 30_000;
 
 /** A server that does not know a request is older than this peerlink: say who can fix it. */
 const serverText = (host: string, message: string): string =>
@@ -263,7 +264,7 @@ export interface RelayConnectionEvents {
   /** `request`: a message of somebody who is no contact (a contact request): the helper keeps it, the server does not. */
   envelope: [seq: number, env: Envelope, live?: boolean, request?: boolean];
   /** `shared_rev`: the number of the server's list "what other people share with me" (absent: a server before 0.3.0, which has none). */
-  ready: [info: { online: string[]; requests: number; share_status: "contacts" | "invisible" | null; username: string | null | undefined; shared_rev?: number; files_live?: boolean }];
+  ready: [info: { online: string[]; requests: number; share_status: "contacts" | "invisible" | null; username: string | null | undefined; shared_rev?: number }];
   state: [state: ConnState, detail?: string];
   frame: [frame: Record<string, unknown>];
   /** The server refused this login: this account has the most connections (WAKE: the background service gives one back). */
@@ -401,8 +402,6 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
           share_status: f.share_status === "invisible" || f.share_status === "contacts" ? f.share_status : null,
           username: "username" in f ? usernameOf(f.username) : undefined,
           ...(typeof f.shared_rev === "number" ? { shared_rev: f.shared_rev } : {}),
-          // A server from 0.3.0 on passes a file between two sessions live and keeps none.
-          files_live: f.files === "live",
         });
       } else if (f.t === "env") {
         this.emit("envelope", Number(f.seq), f.env as Envelope, f.live === 1, f.request === 1);

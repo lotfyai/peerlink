@@ -43,8 +43,10 @@ describe("a file between two sessions, live", () => {
     // Sara has it: Ali's open helpers hear it, and nothing keeps it.
     await web.req("file_news", { to: ali.code, ids: [id], outcome: "downloaded" });
     expect(await shop.next((f) => f.t === "file_news")).toEqual({ t: "file_news", code: sara.code, ids: [id], outcome: "downloaded", reason: "" });
-    for (const c of [ali, sara]) for (const t of ["envelopes", "files_in", "files_out", "file_tokens"]) expect((await rows<{ n: number }>(c, `SELECT COUNT(*) AS n FROM ${t}`))[0]!.n, t).toBe(0);
-    expect((await (env as unknown as { FILES: R2Bucket }).FILES.list()).objects).toEqual([]);
+    // (No file table and no bucket exist any more: the relay has no R2 binding.)
+    for (const c of [ali, sara]) expect((await rows<{ n: number }>(c, "SELECT COUNT(*) AS n FROM envelopes"))[0]!.n).toBe(0);
+    for (const c of [ali, sara]) expect(await rows<{ name: string }>(c, "SELECT name FROM sqlite_master WHERE name IN ('files_in', 'files_out', 'file_tokens')")).toEqual([]);
+    expect((env as unknown as Record<string, unknown>).FILES).toBeUndefined();
     for (const c of [shop, web]) c.close();
   });
 
