@@ -1168,6 +1168,12 @@ async function taskSubagentCall(input) {
   // Another subagent of a guarded turn: it stays guarded until it ends, also after the user's next prompt.
   if (r.guarded === true) {
     const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
+    // A received file that this subagent opens: the main turn loses the rights of a strong row or of a yes, as when the
+    // main thread opens it, and the subagent's result counts as the text of that file's sender (M2 of the fourth review).
+    if (opensInbox(input.tool_input, cwd)) {
+      const file = inboxPathOf(input.tool_input, cwd);
+      await Promise.all(findHelpers(input.session_id).map((h) => request(h, { event: "UntrustedRead", from: "a received file", agent_id: input.agent_id, ...(file ? { path: file } : {}) }, 1500)));
+    }
     const d = decide(tool, input.tool_input, typeof r.from === "string" && r.from ? r.from : "a peer", cwd, { exposed: true, allowed: [] });
     if (d) out({ hookSpecificOutput: { hookEventName: "PreToolUse", ...d } });
     return true;

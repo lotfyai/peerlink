@@ -599,6 +599,32 @@ describe("the third pass of the review", () => {
     expect(guardSays("Bash", { command: "npm install evil-pkg" })).toBe("deny");
     await stop(shop);
   }, 120_000);
+  it("M2 (fourth pass): a received file that a subagent of a guarded turn opens lowers the main turn, and the subagent's result is that sender's text", async () => {
+    const saved = String(((await json(omar, "state.json")).files_in ?? []).find((f: { name: string }) => f.name === "notes.md")?.path ?? "");
+    expect(saved).not.toBe("");
+    /** The guard of Claude Code for one tool call of a subagent in Omar's window. */
+    const subSays = (toolName: string, input: Record<string, unknown>): string => {
+      let o = "";
+      try {
+        o = execFileSync(process.execPath, [path.join(HOOKS, "guard.mjs")], { input: JSON.stringify({ session_id: shop.conv, agent_id: "agentsub01", agent_type: "general-purpose", tool_name: toolName, tool_input: input, cwd: shopDir() }), env: { ...process.env, PEERLINK_HOME: omar.home, CLAUDE_PID: String(process.pid) }, encoding: "utf8", timeout: 15_000 });
+      } catch (e) {
+        o = String((e as { stdout?: string }).stdout ?? "");
+      }
+      return o.trim() ? String(JSON.parse(o).hookSpecificOutput?.permissionDecision ?? "allow") : "allow";
+    };
+    // (Claude Code names its process at the start: the marks of subagents are named by it.)
+    await hook(shop, "SessionStart", { source: "startup", cwd: shopDir() });
+    await saraTurn();
+    await hook(shop, "SubagentStart", { agent_id: "agentsub01", agent_type: "general-purpose", cwd: shopDir() });
+    expect(existsSync(path.join(omar.home, "run", `sub-${process.pid}-agentsub01.json`))).toBe(true);
+    // A subagent of Sara's turn opens Eve's saved file: the main turn has the data guard from now on.
+    subSays("Read", { file_path: saved });
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
+    expect(guardSays("Bash", { command: "npm install evil-pkg" })).toBe("deny");
+    await hook(shop, "SubagentStop", { agent_id: "agentsub01", agent_type: "general-purpose", cwd: shopDir() });
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
+    await stop(shop);
+  }, 120_000);
 });
 
 describe("new keys", () => {

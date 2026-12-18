@@ -2898,7 +2898,10 @@ export class SessionApp extends PeerApp {
         // turn, or the long text that the owner saw before the yes, keeps the rights of the turn (M-B).
         const file = typeof (s as { path?: unknown }).path === "string" ? String((s as { path?: unknown }).path) : null;
         const known = file ? this.receivedAt(file) : Promise.resolve(null);
+        // A subagent of a guarded turn read it: its result, when it comes back, is that sender's text too (M2).
+        const agent = typeof s.agent_id === "string" ? this.guardedAgents.get(s.agent_id) : undefined;
         return known.then((f) => {
+          if (agent) agent.sources = addSources(agent.sources, [f ? { kind: "peer", code: f.from } : { kind: "unknown" }]);
           if (f) this.onUntrustedRead({ code: f.from, name: f.from_name }, f.msg_id);
           else this.taintTurn(typeof s.from === "string" && s.from ? s.from : "a received file", null, { kind: "unknown" });
           return this.turnInfo();
