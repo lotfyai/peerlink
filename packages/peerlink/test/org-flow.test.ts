@@ -240,7 +240,8 @@ describe("the list, and a colleague as a contact", () => {
 
   it("ORG-057, a stranger's name: an individual gets the answer that it always got, also for a name that is in some org", async () => {
     expect((await typed(lina, "share with ali-k")).say).toBe("ali-k is not a contact yet. To connect with a person: peerlink invite");
-    expect((await typed(lina, "message sara: hi")).say).toBe("sara is not a contact yet. To connect with a person: peerlink invite");
+    // (peer-commands-2: a name before the colon that names nobody gets the rows of who can get it, and this line.)
+    expect((await typed(lina, "message sara: hi")).say).toBe('✗ Not sent\n\n  No contact is named "sara".\n  To connect with a person: peerlink invite');
     expect((await typed(lina, "ask omar for access")).say).toBe("omar is not a contact yet. To connect with a person: peerlink invite");
     expect((await typed(lina, "org")).say).toBe(INDIVIDUAL);
     expect(await contacts("lina")).toEqual([]);
@@ -303,7 +304,7 @@ describe("an org member invites a person from outside", () => {
     expect(made).not.toMatch(new RegExp(`org|${D}|colleague|sara|ali-k`, "i"));
     const link = /https:\/\/\S+/.exec(made)![0];
     const got = (await typed(lina, `accept ${link}`)).say;
-    expect(got).toBe("✓ Connected with omar\n\n  No session is shared yet. Each of you shares their own.\n  To let omar write to this one: peerlink share with omar");
+    expect(got).toBe("✓ Connected with omar\n\n  No session is shared yet. Each of you shares their own.\n  To let omar write to this one: peerlink share omar");
     const hers = await contacts("lina");
     expect(hers).toMatchObject([{ name: "omar", verified: "invite" }]);
     expect(hers[0]).not.toHaveProperty("org");
@@ -323,7 +324,7 @@ describe("an org member invites a person from outside", () => {
   it("ORG-233, nothing of the org on an outsider's screens: status, status all, sessions, the files on her computer. ORG-230, guessing names", async () => {
     for (const line of ["peerlink status", "peerlink status all", "sessions", "message", "requests"]) expect((await typed(lina, line)).say, line).not.toMatch(new RegExp(`\\borg\\b|${D}|colleague|ali-k|sara`, "i"));
     expect(await onDisk("lina")).not.toMatch(new RegExp(`${D}|ali-k|"org"`, "i"));
-    for (const name of ["sara", "ali-k"]) expect((await typed(lina, `message ${name}: hi`)).say).toBe(`${name} is not a contact yet. To connect with a person: peerlink invite`);
+    for (const name of ["sara", "ali-k"]) expect((await typed(lina, `message ${name}: hi`)).say).toBe(`✗ Not sent\n\n  No contact is named "${name}".\n  To connect with a person: peerlink invite`);
   });
 
   it("ORG-234, an outside contact on a member's screens: lina is a contact with no mark, and she is not in the list", async () => {
@@ -333,7 +334,7 @@ describe("an org member invites a person from outside", () => {
     expect(list).toMatch(/\n {4}ali-k +contact\n/);
     // ORG-235: the other members find nothing of lina.
     expect((await typed(sara, "org")).say).not.toContain("lina");
-    expect((await typed(sara, "message lina: hi")).say).toBe("lina is not a contact yet. To connect with a person: peerlink invite");
+    expect((await typed(sara, "message lina: hi")).say).toBe('✗ Not sent\n\n  No contact is named "lina".\n  To connect with a person: peerlink invite');
   });
 
   it("ORG-236, omar shares a session with lina and chooses a row: the three rows come, as for every contact with checked keys", async () => {
@@ -417,7 +418,8 @@ describe("more people: another org, the same org later, a block by a list name",
     expect((await typed(lina, "peerlink status all")).say).not.toContain(D);
     expect((await typed(omar, "peerlink status all")).say).not.toContain(O);
     // A colleague of omar is still a stranger for lina.
-    expect((await typed(lina, "message sara: hi")).say).toBe("sara is not a contact yet. To connect with a person: peerlink invite");
+    // (peer-commands-2: a name before the colon that names nobody gets the rows of who can get it, and this line.)
+    expect((await typed(lina, "message sara: hi")).say).toBe('✗ Not sent\n\n  No contact is named "sara".\n  To connect with a person: peerlink invite');
   });
 
   it("ORG-224, invited, then a colleague: lina enters the list only by her own check; then both have the mark, and the keys stay checked by the link", async () => {

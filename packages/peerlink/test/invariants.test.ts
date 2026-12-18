@@ -441,7 +441,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     // "add <name>" and "invite <name>": an invite link in under a second, with no model.
     const known = await run("add sara");
     expect(known.handled).toBe(true);
-    expect(known.say).toBe("Sara is already a contact. To send a message: peerlink message sara: <text>\nTo let Sara send to this session too, type in it: peerlink share with sara");
+    expect(known.say).toBe("Sara is already a contact. To send a message: peerlink message sara: <text>\nTo let Sara send to this session too, type in it: peerlink share sara");
     const t0 = Date.now();
     const inv = await run("invite omar2");
     expect(inv.handled).toBe(true);

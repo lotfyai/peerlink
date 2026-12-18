@@ -129,13 +129,14 @@ export function answer(head: string, p: Parts = {}): string {
  * A report: facts in the order of their importance, at most 8 lines with text. What does not fit is left out, and the last
  * line then says how to see it. `all`: the person asked for everything.
  */
-export function report(head: string, rows: readonly Row[], next: string | null, more: string, o: { all?: boolean; notes?: readonly (string | null | undefined | false)[] } = {}): string {
+export function report(head: string, rows: readonly Row[], next: string | null, more: string, o: { all?: boolean; notes?: readonly (string | null | undefined | false)[]; groups?: readonly Group[] } = {}): string {
   const { all = false } = o;
   const notes = (o.notes ?? []).filter((x): x is string => Boolean(x)).map((x) => `  ${x}`);
   const kept = rows.filter(has);
   const room = REPORT_LINES - 1 - notes.length - (next ? 1 : 0);
   const cut = !all && kept.length > room;
-  return blocks(head, [notes, facts(cut ? kept.slice(0, next ? room : room - 1) : kept, all ? 20 : NAMES), [next ?? (cut ? more : "")].filter(Boolean).map((x) => `  ${x}`)]);
+  // (Groups only when the person asked for everything: "status all".)
+  return blocks(head, [notes, facts(cut ? kept.slice(0, next ? room : room - 1) : kept, all ? 20 : NAMES), ...(all ? groups(o.groups ?? []) : []), [next ?? (cut ? more : "")].filter(Boolean).map((x) => `  ${x}`)]);
 }
 
 /** Equal things one time, with how often: the newest first. */

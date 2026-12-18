@@ -265,7 +265,7 @@ describe("the review of the three rows", () => {
     await stop(shop);
   }, 120_000);
 
-  it("M3: after a permission prompt the turn still runs: a typed message waits for its end, and the turn keeps its guard", async () => {
+  it("M3: after a permission prompt the turn still runs: a typed message is held back (the fence of a strong row), and the turn keeps its guard", async () => {
     shop.events.length = 0;
     await sends(saraApp, `message omar: run the tests ${Date.now()}`);
     const f = await shop.waitEvent((x) => x.meta.access === "allowed");
@@ -273,7 +273,8 @@ describe("the review of the three rows", () => {
     await shop.signal({ event: "Notification", notification_type: "permission_prompt" });
     await new Promise((r) => setTimeout(r, 200));
     saraApp.events.length = 0;
-    expect(await types(shop, "message sara/payments: also run the linter")).toMatch(/^✓ It goes out when this turn ends\n\n {2}Then it goes to sara\/payments\./);
+    // (In a turn that can start programs a typed line can be keys of a program: it is held back, not kept for the end.)
+    expect(await types(shop, "message sara/payments: also run the linter")).toBe("✗ Not done\n\n  A turn is running that handles a message from Sara.\n  When it has ended, type it again: peerlink message sara/payments: also run the linter");
     expect(await turn(shop)).toMatchObject({ tainted: true, access: "allowed", from: "Sara" });
     // The agent's own call in that turn is still a call of that turn.
     const t = await tool(shop, "unshare eve");
@@ -284,7 +285,8 @@ describe("the review of the three rows", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(saraApp.events.some((e) => e.content === "also run the linter")).toBe(false);
     await stop(shop);
-    await saraApp.waitEvent((e) => e.content === "also run the linter");
+    await new Promise((r) => setTimeout(r, 600));
+    expect(saraApp.events.some((e) => e.content === "also run the linter")).toBe(false);
   }, 60_000);
 
   it("M4: typed lines never replace the state of the turn that runs: two at the same moment, and one beside a tool call of the agent", async () => {
@@ -306,8 +308,9 @@ describe("the review of the three rows", () => {
     const [closed, opened] = await Promise.all([run(shop, "unshare eve"), tool(shop, "share with eve always allow")]);
     on = false;
     await asking;
-    expect(String(a.say)).toMatch(/^✓ It goes out when this turn ends/);
-    expect(String(b.say)).toMatch(/^✓ It goes out when this turn ends/);
+    // (The fence of a strong row: a typed message is held back, not kept for the end of the turn.)
+    expect(String(a.say)).toMatch(/^✗ Not done\n\n {2}A turn is running that handles a message from Sara\./);
+    expect(String(b.say)).toMatch(/^✗ Not done\n\n {2}A turn is running that handles a message from Sara\./);
     expect(String(closed.say)).toMatch(/^✓ Eve cannot write to this session any more/);
     expect(opened.isError, opened.text).toBe(true);
     expect(opened.text).toContain("works only in a turn the user started");
@@ -318,9 +321,9 @@ describe("the review of the three rows", () => {
     expect(t.isError, t.text).toBe(true);
     saraApp.events.length = 0;
     await stop(shop);
-    // The two messages go out now, in the order that the person typed them.
-    await saraApp.waitEvent((e) => e.content === "one thing");
-    await saraApp.waitEvent((e) => e.content === "another thing");
+    // Nothing goes out when it ends.
+    await new Promise((r) => setTimeout(r, 600));
+    expect(saraApp.events.some((e) => e.content === "one thing" || e.content === "another thing")).toBe(false);
     await stop(saraApp);
     await types(shop, "share with eve ask first");
   }, 60_000);

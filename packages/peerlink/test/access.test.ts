@@ -93,7 +93,7 @@ describe("contacts vs session access", () => {
     const link = String(inv.data.link);
     expect(inv.data.say).toBe(`Send this line to one person\n\n  peer accept ${link}\n\n  It works one time, for 24 hours, and shares no session.\n  New to peerlink? The link shows the first steps.`);
     const acc = await cmd(payments, `accept ${link}`);
-    expect(acc.data.say).toBe("✓ Connected with Ali\n\n  No session is shared yet. Each of you shares their own.\n  To let Ali write to this one: peerlink share with ali");
+    expect(acc.data.say).toBe("✓ Connected with Ali\n\n  No session is shared yet. Each of you shares their own.\n  To let Ali write to this one: peerlink share ali");
     await until(() => statusOf(aliApp), (s) => /Contacts: +Sara/.test(s));
     // Contacts, and nothing more: neither can send, and neither sees a session of the other.
     for (const [p, who] of [[aliApp, "sara"], [payments, "ali"]] as const) {
@@ -109,7 +109,7 @@ describe("contacts vs session access", () => {
     expect(peerEvents(aliApp)).toEqual([]);
     await until(() => statusOf(aliApp), (s) => /You can write to: +sara\/payments/.test(s));
     // The plain words: a second "add" names the contact; "peerlink status" is the status.
-    expect((await cmd(aliApp, "add sara")).data.say).toBe("Sara is already a contact\n\n  To send a message: peerlink message sara: <text>\n  To let Sara send to this session too: peerlink share with sara");
+    expect((await cmd(aliApp, "add sara")).data.say).toBe("Sara is already a contact\n\n  To send a message: peerlink message sara: <text>\n  To let Sara send to this session too: peerlink share sara");
     expect(String((await cmd(aliApp, "peerlink status")).data.say)).toMatch(/You can write to: +sara\/payments/);
     // A message with no text asks, and sends nothing.
     expect((await cmd(aliApp, "message sara")).data.ask).toBe("What should I send to sara?");

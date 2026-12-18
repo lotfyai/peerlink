@@ -149,7 +149,7 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     expect(help).toContain("\n  peer opencode                start it with peerlink\n");
     // The rows for a session are typed in an agent: the plain word peer is no command there.
     expect(help).toContain("\n  peerlink invite              connect with a person (you get a link to send)\n");
-    expect(help).toContain("\n  peerlink share with sara     let Sara send to this session (peerlink unshare sara: stop)\n");
+    expect(help).toContain("\n  peerlink share sara          let Sara send to this session (peerlink unshare sara: stop)\n");
     // The first install line never changes.
     expect(help).toContain("  npx -y peerlink-cli setup       set up peerlink on this computer (once)\n");
     const long = (await cli(["help"], { ...env, PEERLINK_HOME: path.join(tmp, "nobody") })).out;
@@ -159,7 +159,7 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     // An unknown word, and a word that needs a session: the next step has the form of the place it is typed in.
     expect((await start(path.join(bin, "peer"), ["nothing"], env)).err).toBe('peerlink: there is no command "nothing". To see every command: peer help\n');
     const share = await start(path.join(bin, "peer"), ["share", "with", "sara"], { ...env, PEERLINK_TEST_TTY: "1" });
-    expect(`${share.out}${share.err}`).toMatch(/session[^\n]*: peerlink\s+share with sara/);
+    expect(`${share.out}${share.err}`).toMatch(/session[^\n]*: peerlink\s+share sara/);
     // In an agent (the hooks and the helper read the same record): a line for a terminal has the short name.
     const before = process.env.PEERLINK_HOME;
     const beforePath = process.env.PATH;

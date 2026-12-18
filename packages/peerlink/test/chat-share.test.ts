@@ -521,7 +521,7 @@ describe("closed, busy, and the end of a share", () => {
     shop = await session("shop", { CLAUDE_CODE_SESSION_ID: conv }, { waitOnline: false });
     // The start says it one time, in the line that a person's strong row has too.
     const started = (await shop.signal({ event: "SessionStart", source: "resume", session_id: conv })) as { news?: string[] };
-    expect(started.news).toContain("claude chat is asked first again: a strong row ends with the session. To allow claude chat always: peerlink share with claude chat always allow");
+    expect(started.news).toContain("claude chat is asked first again: a strong row ends with the session. To allow claude chat always: peerlink share claude chat always");
     await shop.waitOnline();
     // "the same conversation again": the share is back, as Ask first.
     await until(async () => (await listSessions(claude)).sessions?.[0]?.state === "open", "open again");

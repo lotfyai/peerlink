@@ -433,7 +433,7 @@ export const AFTER_PEERLINK = /^peerlink\s+(?=(?:inbox|msg|service|invite|uninvi
  * of two words, "message <text>" with no name, "reply <text>", "send <file> to <name>"). Not "read" (the agent must
  * see the text), and not a sentence such as "remove the plugin".
  */
-export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save(?=\s.*\sas\s)|doctor|whoami|uninstall|setup|hook|backup|restore|version)\b|service(?:\s+\S+)?$|stop\s+work$|org(?:\s+\S+|\s+leave\s+\S{1,40}|\s+\S*@.*)?$|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|yes\s+[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
+export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename|username|email|remove(?!\s+(?:the|this|it|from)\b)|requests|sessions|webhooks?|mcp|connect|invite|uninvite|accept|share|unshare|block|unblock|ask|allow|deny|files|get|save|doctor|whoami|uninstall|setup|hook|backup|restore|version)\b|service(?:\s+\S+)?$|stop\s+work$|org(?:\s+\S+|\s+leave\s+\S{1,40}|\s+\S*@.*)?$|(?:yes|no)\s+#[0-9A-Za-z]{6,26}$|yes\s+[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$|\d{1,2}\s*(?::|$)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/i;
 
 /**
  * A line with a word that peerlink has no more (root.mjs GONE: the task words), after the root: the words for the helper,

@@ -114,7 +114,7 @@ const firstLine = (e: unknown): string => {
 export type AnywhereKind = "invite" | "username" | "email" | "accept" | "message" | "reply" | "status" | "help" | "load" | "hint" | "gone";
 
 /** Commands that need peerlink loaded in the session: the answer says how to load it. */
-const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|allow|deny|ask|requests|doctor|files?|get|read|save(?=\s.*\sas\s)|webhooks?|mcp|send|stop +files)\b/i;
+const LOAD_WORDS = /^(remove(?! +(?:the|this|it|from)\b)|block|unblock|share|unshare|rename|name|allow|deny|ask|requests|doctor|files?|get|read|save|webhooks?|mcp|send|stop +files)\b/i;
 /** A command word with a wrong form: the answer is the line to type. */
 const HINTS: Record<string, string> = {
   invite: "To make an invite link: peerlink invite",
@@ -454,6 +454,10 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   const cwd = codex ? at && (await fs.realpath(at).catch(() => at)) : here && oneSpelling(here);
   if (form.kind !== "status" && form.kind !== "help" && form.kind !== "load" && form.kind !== "email" && !/^(?:message|tell|sessions)$/i.test(form.words) && (await seenRecently(typeof input.session_id === "string" ? input.session_id : "", form.words)))
     return block("Already done a moment ago, so nothing was done again. The answer above still applies. To do it again, wait 30 seconds.");
+  // The fence (fence.ts): while another session works on a message that can start programs, a typed line here can be
+  // keys of a program of that turn. Nothing opens, answers or sends, and peerlink is not turned on here for it.
+  const fenced = form.kind === "help" || form.kind === "status" ? null : await (await import("./fence.ts")).fenceInTerminal(form.words);
+  if (fenced) return block(fenced);
   // The first peerlink command in this project: peerlink turns itself on here, in this agent. Then the
   // command acts as this project's session, so answers wait for it until peerlink loads.
   const { ready, next } = await turnOn(cwd, codex, input.session_id);

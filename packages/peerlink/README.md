@@ -12,7 +12,7 @@ Then, in Claude Code or Codex, in your project:
 
 ```
 peerlink invite                    a link for one person
-peerlink share with sara           Sara can write to this session
+peerlink share sara                Sara can write to this session
 peerlink message sara: hello       her session wakes up and answers
 ```
 

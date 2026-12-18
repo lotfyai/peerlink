@@ -2065,7 +2065,7 @@ export class PeerApp {
     const typed = shortName({ name: savedName });
     return {
       // A contact is trust between two people. It opens no session, on neither side.
-      say: answer(done(`Connected with ${savedName}`), { notes: [sameName(savedName, wanted), await this.noShareYet(r.code)], next: isEndpointId(this.session) ? step(`let ${savedName} write to this one`, `peerlink share with ${typed}`) : step("share a session, type in it", `peerlink share with ${typed}`) }),
+      say: answer(done(`Connected with ${savedName}`), { notes: [sameName(savedName, wanted), await this.noShareYet(r.code)], next: isEndpointId(this.session) ? step(`let ${savedName} write to this one`, `peerlink share ${typed}`) : step("share a session, type in it", `peerlink share ${typed}`) }),
       connected: label(saved),
       note: `Connected with ${label(saved)}.`,
     };
@@ -2146,7 +2146,7 @@ export class PeerApp {
     const name = saved.name;
     const low = shortName({ name });
     return {
-      text: `${label(saved)} accepted your invite. ${[sameName(name, wanted), await this.noShareYet(saved.code)].filter(Boolean).join(" ")}\nTo let ${name} send to this session: peerlink share with ${low}\nTo ask for one of ${name}'s sessions: peerlink ask ${low} for access\nIf you sent the link to somebody else, type: peerlink remove ${low}`,
+      text: `${label(saved)} accepted your invite. ${[sameName(name, wanted), await this.noShareYet(saved.code)].filter(Boolean).join(" ")}\nTo let ${name} send to this session: peerlink share ${low}\nTo ask for one of ${name}'s sessions: peerlink ask ${low} for access\nIf you sent the link to somebody else, type: peerlink remove ${low}`,
       // The notice belongs to the session where the invite was made.
       meta: (inv.endpoint && (await endpointById(inv.endpoint)) ? { for_session: inv.endpoint } : {}) as Record<string, string>,
     };
@@ -2372,7 +2372,7 @@ export class PeerApp {
    * "save photo.png as public/me.png": a copy of a received file in the project. Never over a file that is there. In a
    * turn that another text started: only for a file of that same chat or webhook, and only where the guard lets the agent write.
    */
-  async saveFile(query: string, to: string, cwd = projectDir()): Promise<Record<string, unknown>> {
+  async saveFile(query: string, to: string, cwd = projectDir(), replace = false): Promise<Record<string, unknown>> {
     const f = await this.findFileIn(query);
     if (!f) throw await this.noFile(query);
     if (this.turn.tainted && !(/^(?:mcp|hook):/.test(f.from) && this.turn.sources.length && this.turn.sources.every((s) => (s.kind === "peer" && s.code === f.from) || (s.kind === "hook" && `hook:${s.name}` === f.from)))) this.assertUserTurn("save");
@@ -2393,7 +2393,8 @@ export class PeerApp {
       if (kind(abs) !== kind(f.name)) throw new FileRefused(`the new name must end with ${path.extname(f.name)}, like the file`);
       classify(path.basename(abs), bytes, Number.MAX_SAFE_INTEGER);
       await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, bytes, { flag: "wx", mode: 0o644 });
+      // (Over a file that is there only when the person chose that row: "save a.png", then "Replace a.png".)
+      await fs.writeFile(abs, bytes, { flag: replace ? "w" : "wx", mode: 0o644 });
     } catch (e) {
       if (e instanceof FileRefused) throw no(`${e.message.replace(/; nothing was sent$/, "")}.`);
       if ((e as NodeJS.ErrnoException).code === "EEXIST") throw no(`there is a file ${wanted} already. Use another name.`);
@@ -2750,16 +2751,47 @@ export class PeerApp {
     const handle = (f: FileIn) => (got.find((x) => x.name === f.name) === f ? f.name : `#${f.id.slice(-8)}`);
     const sent = (st.files_sent ?? []).slice(-10).reverse();
     if (!got.length && !sent.length) return { say: "No files in this session" };
-    const open = got.find((f) => f.state === "waiting");
+    // A number for each file that waits: the number gets it (into peerlink's own folder, never into the project).
+    const open = got.filter((f) => f.state === "waiting");
     return {
       say: answer("Files", {
         groups: [
-          { title: "Sent to this session", rows: got.map((f) => [f.name, `${f.state === "waiting" ? off("not downloaded") : on(f.state)}, ${sizeText(f.size)}, from ${f.from_name}${handle(f) === f.name ? "" : `, get ${handle(f)}`}`]) },
+          { title: "Sent to this session", rows: got.filter((f) => f.state !== "waiting").map((f) => [f.name, `${on(f.state)}, ${sizeText(f.size)}, from ${f.from_name}`]) },
           { title: "You sent", rows: sent.map((f) => [f.name, `${f.state === "uploaded" ? off("not downloaded yet") : f.state === "downloaded" ? on("downloaded") : off(f.state)}, to ${f.to_name}${f.note ? `, ${f.note}` : ""}`]) },
         ],
-        next: open ? step("download it", `peerlink get ${handle(open)}`) : null,
+        notes: open.length ? [`Not downloaded yet: ${open.length === 1 ? "1 file" : `${open.length} files`}.`] : [],
       }),
+      // (An older file with the same name keeps its id in its row: the number gets that one.)
+      ...(open.length ? { choose: { question: "Files", options: open.map((f) => ({ label: `${f.name}   ${sizeText(f.size)}, from ${f.from_name}${handle(f) === f.name ? "" : `, ${handle(f)}`}`, then: `get ${handle(f)}` })) } } : {}),
     };
+  }
+
+  /** "save" with no file: the files of this session, a row each. */
+  async savePick(): Promise<Record<string, unknown>> {
+    const got = ((await loadState()).files_in ?? []).filter((f) => f.session === this.session && (f.state === "waiting" || f.state === "downloaded")).slice(-10).reverse();
+    if (!got.length) return { say: "No files in this session" };
+    const handle = (f: FileIn) => (got.find((x) => x.name === f.name) === f ? f.name : `#${f.id.slice(-8)}`);
+    return { say: "Save which file?", choose: { question: "Save which file?", options: got.map((f) => ({ label: `${f.name}   from ${f.from_name}`, then: `save ${handle(f)}` })) } };
+  }
+
+  /**
+   * "save a.png": into the project folder, under the same name (a file that waits is downloaded first). A name that is
+   * there already: two rows, replace it or a second name.
+   */
+  async saveHere(query: string, cwd = projectDir()): Promise<Record<string, unknown>> {
+    let f = await this.findFileIn(query);
+    if (!f) throw await this.noFile(query);
+    if (f.state === "waiting") {
+      await this.getFile(query);
+      f = (await this.findFileIn(query)) ?? f;
+    }
+    if (!existsSync(path.join(cwd, f.name))) return this.saveFile(query, f.name, cwd);
+    const ext = path.extname(f.name);
+    const base = f.name.slice(0, f.name.length - ext.length);
+    let n = 2;
+    while (n < 100 && existsSync(path.join(cwd, `${base}-${n}${ext}`))) n++;
+    const question = `${f.name} is in this project already`;
+    return { say: question, choose: { question, options: [{ label: `Replace ${f.name}`, then: `save ${query} over ${f.name}` }, { label: `Save it as ${base}-${n}${ext}`, then: `save ${query} as ${base}-${n}${ext}` }] } };
   }
 
   // ---------------------------------------------------------------- session access (contacts vs sessions)
@@ -3308,7 +3340,7 @@ export class PeerApp {
         }
       }
     });
-    if (!ep) throw this.notASession(`peerlink share with ${contacts[0] ? shortName(contacts[0]) : "<name>"}`);
+    if (!ep) throw this.notASession(`peerlink share ${contacts[0] ? shortName(contacts[0]) : "<name>"}`);
     this.noticeWaits = false;
     if (row === "ask") lost.push(...(await strongIn(ep.id)).filter((x) => contacts.some((c) => c.code === x) && !lost.includes(x)));
     if (lost.length) await this.strongRowLost(ep.id, lost);
@@ -3329,7 +3361,7 @@ export class PeerApp {
       if (on) e.rows = { ...e.rows, [`local:${link.to}`]: { row: "me", since: Date.now(), key: "local", by: process.pid } };
       else if (e.rows) delete e.rows[`local:${link.to}`];
     });
-    if (!ep) throw this.notASession(`peerlink share with ${link.name}`);
+    if (!ep) throw this.notASession(`peerlink share ${link.name}`);
     return had;
   }
 
@@ -4082,7 +4114,20 @@ export class PeerApp {
   async rememberTarget(to: string, reply = false): Promise<void> {
     const words = oneLine(to, 90);
     if (!words || !isEndpointId(this.session)) return;
-    await updateEndpoint(this.session, (e) => void (e.last_to = { to: words, conv: e.convs?.[0] ?? null, ...(reply ? { reply: true } : {}) })).catch(() => {});
+    await updateEndpoint(this.session, (e) => void (e.last_to = { to: words, conv: e.convs?.[0] ?? null, ...(reply ? { reply: true } : {}), at: Date.now() })).catch(() => {});
+  }
+
+  /** A text with no name went to lastTarget() again: its 8 hours start again. */
+  async touchTarget(): Promise<void> {
+    if (!isEndpointId(this.session)) return;
+    await updateEndpoint(this.session, (e) => void (e.last_to && (e.last_to.at = Date.now()))).catch(() => {});
+  }
+
+  /** The last message to lastTarget() is older than 8 hours: then peerlink asks one time (a record with no time is not). */
+  async lastTargetStale(): Promise<boolean> {
+    if (!isEndpointId(this.session)) return false;
+    const at = (await endpointById(this.session))?.last_to?.at;
+    return typeof at === "number" && Date.now() - at > 8 * 3_600_000;
   }
 
   /** The person's last text in this conversation was a reply to `lastTarget()`: the next text with no name answers again. */
@@ -5114,7 +5159,7 @@ export class PeerApp {
       const x = l.find((y) => isPerson(y, c.code));
       if (x) x.blocked = false;
     });
-    return { say: answer(done(`${c.name} is not blocked any more`), { notes: ["No session is shared yet."], next: step("share this one", `peerlink share with ${shortName(c)}`) }) };
+    return { say: answer(done(`${c.name} is not blocked any more`), { notes: ["No session is shared yet."], next: step("share this one", `peerlink share ${shortName(c)}`) }) };
   }
 
   /** "remove <name>": delete a contact. The server forgets the code too: a new message from it is a contact request again. */

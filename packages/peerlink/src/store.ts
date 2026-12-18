@@ -102,6 +102,10 @@ export interface PickList {
   then: string[];
   /** The agent's own command made the list (not a line of the person). */
   agent?: true;
+  /** The text that a row which ends with ":" sends ("Who gets "hi"?": the number alone sends it). */
+  text?: string;
+  /** The words that showed the list ("message", "share sara"): an old list names them. */
+  show?: string;
 }
 
 /** A file someone sent to one of this person's sessions. */

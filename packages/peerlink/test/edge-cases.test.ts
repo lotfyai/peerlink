@@ -288,7 +288,7 @@ describe("accepting a link", () => {
     term.relayFor = () => relay;
     const text = await say(term, `accept <${link}>. as Boss`);
     expect(text).toContain("✓ Connected with Omar\n");
-    expect(text).toContain("To share a session, type in it: peerlink share with omar");
+    expect(text).toContain("To share a session, type in it: peerlink share omar");
     expect((await loadContacts()).map((c) => [c.name, c.code, c.verified])).toEqual([["Omar", omar.code, "invite"]]);
   });
 

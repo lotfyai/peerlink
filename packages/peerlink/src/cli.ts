@@ -50,7 +50,7 @@ In any Claude Code, Codex or Antigravity session, type (the first time in a proj
   peerlink invite              connect with a person (you get a link to send)
   peerlink accept <link>       accept an invite link
   peerlink message sara: <text>   send Sara a message
-  peerlink share with sara     let Sara send to this session (peerlink unshare sara: stop)
+  peerlink share sara          let Sara send to this session (peerlink unshare sara: stop)
   peerlink status              this session and your last messages
 
 OpenCode, for now:
@@ -327,17 +327,32 @@ const OF_ONE_SESSION = /^(?:share|rename|webhooks?|mcp)\b/i;
  * No session runs this command (agent-shell.ts). Then what sends something, or changes who can reach the user, needs a
  * person at a terminal: a script, or a program that an agent started in the background, proves nobody.
  */
-function needsPerson(words: string): boolean {
-  const tty = (process.stdin.isTTY && process.stdout.isTTY) || (TEST_BUILD && process.env.PEERLINK_TEST_TTY === "1");
-  if (tty) return false;
+async function needsPerson(words: string): Promise<boolean> {
+  // A terminal on both streams, and one that no coding agent can have made (agent-shell.ts terminalHolder).
+  const t = (await import("./agent-shell.ts")).personTerminal();
+  if (t.is === "person") return false;
   // An address or a mail code is not repeated.
   const line = /^email\s/i.test(words) ? "peerlink email <address>" : /^org\s+(?!(?:all|leave|prove)\b)/i.test(words) ? "peerlink org <your work mail address>" : mailCodeOf(words) ? "peerlink <the 8 digits>" : `peerlink ${words.split("\n")[0]!.slice(0, 120)}`;
   process.stderr.write(
-    OF_ONE_SESSION.test(words)
-      ? `Nothing was done: this command belongs to one session, and no session runs it here.\nIn the chat box of that Claude Code or Codex session, type: ${line}\n`
-      : `Nothing was done: a script or another program runs this command, and it needs a person.\nIn your own terminal, or in the chat box of Claude Code or Codex, type: ${line}\n`,
+    t.is === "made" || t.is === "unknown"
+      ? `Nothing was done: ${t.is === "made" ? `this terminal was opened after ${t.agent} started` : "peerlink cannot see which program opened this terminal"}, so peerlink cannot be sure that a person types here, and not a program.\nIn the chat box of your session, type: ${line}\n`
+      : OF_ONE_SESSION.test(words)
+        ? `Nothing was done: this command belongs to one session, and no session runs it here.\nIn the chat box of that Claude Code or Codex session, type: ${line}\n`
+        : `Nothing was done: a script or another program runs this command, and it needs a person.\nIn your own terminal, or in the chat box of Claude Code or Codex, type: ${line}\n`,
   );
   process.exitCode = 2;
+  return true;
+}
+
+/**
+ * The fence (fence.ts): while a turn of another person's message that can start programs runs in a session of this
+ * computer, a terminal is not taken as the person for what opens, answers or sends. true: it was refused here.
+ */
+async function fenced(words: string): Promise<boolean> {
+  const say = await (await import("./fence.ts")).fenceInTerminal(words);
+  if (!say) return false;
+  process.stdout.write(`${say}\n`);
+  process.exitCode = 1;
   return true;
 }
 
@@ -398,7 +413,8 @@ async function main(): Promise<void> {
         process.exitCode = 1;
         return;
       }
-    } else if (needsPerson(typed)) return;
+    } else if (await needsPerson(typed)) return;
+    else if (await fenced(typed)) return;
     else {
       const r = await waitingInTerminal(typed);
       // (A bare yes or no with no message that waits: it can be the answer to a question of peerlink, as before.)
@@ -458,7 +474,8 @@ async function main(): Promise<void> {
     }
     case "service": {
       // The background work for closed sessions. Turning it on gives reach again: that needs a person.
-      if (/^(?:start|on)$/i.test(rest[0] ?? "") && needsPerson(typed)) return;
+      // (needsPerson is async: without its await the check would always pass. A start also stays behind the fence.)
+      if (/^(?:start|on)$/i.test(rest[0] ?? "") && ((await needsPerson(typed)) || (await fenced(typed)))) return;
       const { wakeWords } = await import("./wake-helper.ts");
       const said = await wakeWords(typed, null);
       if (said === null) throw new Error(`there is no command "${typed}". Try: peerlink service, peerlink service stop, peerlink service start`);
@@ -478,7 +495,7 @@ async function main(): Promise<void> {
       process.exitCode = 2;
       return;
     case "invite":
-      if (needsPerson(typed)) return;
+      if ((await needsPerson(typed)) || (await fenced(typed))) return;
       return runTerminalCommand("invite", rest.join(" ").trim() || undefined);
     case "status":
       return runTerminalCommand("status", /^all$/i.test(rest[0] ?? "") ? "all" : undefined);
@@ -519,7 +536,7 @@ async function main(): Promise<void> {
     default:
       if (ofSession) {
         // The same words as in a session.
-        if (!readOnly && needsPerson(typed)) return;
+        if (!readOnly && ((await needsPerson(typed)) || (await fenced(typed)))) return;
         if (/^webhooks?$/i.test(cmd)) {
           process.stdout.write("A webhook belongs to one session, and a terminal is not a session.\nIn the chat box of that Claude Code or Codex session, type: peerlink webhook start\n");
           return;
