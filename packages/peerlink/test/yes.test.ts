@@ -204,3 +204,41 @@ describe("the agent opens nothing by itself", () => {
     expect((await confirm(oc, a.data.confirm_id)).data.say).toContain("✓ Ali can write to this session");
   }, 60_000);
 });
+
+describe("one open question at a time: a line of the person's own ends every older question (SEL-008, the auditor's E10 and G3)", () => {
+  const line = async (args: string) => String(((await sara.signal({ event: "RunCommand", args, prefixed: true })) as { say?: string }).say);
+
+  it("the agent's question, then the person's own lines: the old question is gone; a yes confirms nothing; the agent reads that it ended", async () => {
+    await agentSays(sara, "Done.");
+    const q = await tool(sara, "files on ali");
+    expect(q.data.status, q.text).toBe("needs_confirmation");
+    expect(String(q.data.say)).toMatch(/^Take files from Ali again\?/);
+    await agentSays(sara, String(q.data.say));
+    // One own line that is no yes or no.
+    expect(await line("sessions")).not.toMatch(/Take files from Ali/);
+    expect(await line("yes")).toBe("There is no open question from peerlink (a question ends after 10 minutes, and when the session starts again), so nothing was done.");
+    expect(await line("yes")).not.toMatch(/Files from Ali|Take files from Ali/);
+    const late = await confirm(sara, q.data.confirm_id);
+    expect(late.isError).toBe(true);
+    expect(late.text).toContain("That question ended: the user typed other lines after it.");
+  }, 60_000);
+
+  it("a question answered at once still works", async () => {
+    const q = await tool(sara, "files on ali");
+    await agentSays(sara, String(q.data.say));
+    expect(await line("yes")).toMatch(/^✓/);
+    await tool(sara, "files off ali");
+  }, 60_000);
+
+  it("a message that waits for the yes (Ask first) is no question: an own line leaves it in the inbox", async () => {
+    expect(await line("share with ali ask first")).toContain("Ali");
+    // (Ali's own turn: his agent sends what he asked.)
+    await types(ali, "ask sara to run the tests");
+    await tool(ali, "message sara/payments: please run the tests");
+    const held = await sara.waitEvent((x) => x.meta.kind === "peer" && x.meta.access === "wait", 15_000);
+    expect(held.meta.access).toBe("wait");
+    expect(await line("inbox")).toContain("  │ please run the tests");
+    expect(await line("sessions")).not.toContain("please run the tests");
+    expect(await line("no")).toContain("You said no to Ali");
+  }, 60_000);
+});

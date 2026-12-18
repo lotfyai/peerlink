@@ -57,6 +57,9 @@ import { chatApp, chatApps, chatCode } from "./chat-store.ts";
 import type { AgentWindow } from "./window.ts";
 import { WakeSession } from "./wake-session.ts";
 
+/** A typed line that answers a question: a yes or a no (also for one message, "yes #AB12CD34"), or a confirm. */
+const ANSWER_LINE = /^(?:(?:yes|no|y|n|ok|cancel|send it|yes please|don'?t)(?:\s+#[0-9A-Za-z]{6,26})?[.!]*|confirm\s+\S+)$/i;
+
 /** Messages that wait for a connection: how many, how long, and from when another session may send those of a closed one. */
 const MAX_WAITING_OUT = 50;
 /** The most messages that wait for the owner's yes in one session (their texts are in memory), and of one sender. */
@@ -2208,6 +2211,11 @@ export class SessionApp extends PeerApp {
     this.hookQuestion = null;
   }
 
+  override endOlderQuestions(): void {
+    super.endOlderQuestions();
+    this.hookQuestion = null;
+  }
+
   /** Claude Code runs this session without a screen (claude -p): its prompts are not typed by a person. */
   private printMode = false;
 
@@ -2713,6 +2721,9 @@ export class SessionApp extends PeerApp {
       this.noticeIsNewer = false;
       this.lastSaid = args.slice(0, 200);
     }
+    // One open question at a time (SEL-008): a line of the person's own that is no yes or no ends every older question of
+    // this session, the agent's and the person's own. (A message that waits for the yes is no question: it stays, ask.ts.)
+    if (!ANSWER_LINE.test(a)) this.endOlderQuestions();
     const { runCommand } = await import("./command.ts");
     let r: Record<string, unknown>;
     // The person's own prompt, handed over by a hook.

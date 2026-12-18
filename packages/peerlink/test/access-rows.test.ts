@@ -926,7 +926,9 @@ describe("three people, one shared session", () => {
     await stop(shop);
     // The yes hands over the line about the file, not the file: it is received now, as the file of every message.
     shop.events.length = 0;
-    // (A question of peerlink from an earlier test is still open: then the yes names its message.)
+    // (A question of peerlink is open too: then the yes names its message. The person's own lines since an earlier test
+    // ended that test's question, one open question at a time: the agent asks a new one here.)
+    expect((await tool(shop, "files on eve")).data.status).toBe("needs_confirmation");
     expect(await types(shop, "yes")).toMatch(/^✗ Not answered\n\n {2}Two things wait for your answer: a message from Eve, and a question of peerlink\./);
     expect(await types(shop, `yes #${e.meta.msg_id!.slice(-8)}`)).toMatch(/^✓ You said yes to Eve/);
     const y = await shop.waitEvent((x) => x.meta.kind === "peer" && x.meta.access === "yes");
