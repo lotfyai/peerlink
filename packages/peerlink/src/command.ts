@@ -480,6 +480,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (/^(yes|y|ok|send it|yes please)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(true, typed);
   if (/^(no|n|cancel|don'?t)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(false, typed);
   if (first === "confirm" && /^[A-Za-z0-9_-]{4,40}$/.test(rest1)) return app.confirmSend(rest1);
+  // The row "Not now" (or "None of them") of a list: nothing is done, and the answer says how to come back to it.
+  if (first === "not" && /^now\b/i.test(rest1)) return notNow(rest1.replace(/^now\s*/i, ""));
   // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
   // The raw rest: the text of a message keeps its line breaks, and a command keeps its spaces.
   // "peerlink add logging": the word peerlink makes it clear that this is an invite.
@@ -818,6 +820,14 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (!rest) return { ask: `What should I send to ${name}?`, contact_id: contactId, next: `Then call the command tool with: message ${name}: <message>` };
   // "sara the build broke" can be a sentence to the agent: ask, and send nothing yet.
   return { ask: `Send "${rest}" to ${name}?`, contact_id: contactId, next: `If the user says yes, call the command tool with: message ${name}: <that text>` };
+}
+
+/** "not now [save <file> | inbox]": the row of a list that does nothing. What waits, waits. */
+function notNow(what: string): Record<string, unknown> {
+  const save = /^save\s+(.+)$/i.exec(what);
+  if (save) return { say: answer("Nothing was saved", { notes: ["The file waits in your received files."], next: step("save it later", `peerlink save ${save[1]}`) }) };
+  if (/^inbox$/i.test(what)) return { say: answer("Nothing was changed", { notes: ["The request still waits for your answer."], next: step("answer it later", "peerlink inbox") }) };
+  return { say: answer("Nothing was done", { notes: ["You chose to change nothing."] }) };
 }
 
 /** An old word that folded into another one: its answer, and one last line with the new name. */

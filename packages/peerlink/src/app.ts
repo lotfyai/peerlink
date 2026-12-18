@@ -3081,8 +3081,20 @@ export class PeerApp {
     const base = f.name.slice(0, f.name.length - ext.length);
     let n = 2;
     while (n < 100 && existsSync(path.join(cwd, `${base}-${n}${ext}`))) n++;
+    // The first row keeps the project's file: Enter on a list never overwrites one.
     const question = `${f.name} is in this project already`;
-    return { say: question, choose: { question, options: [{ label: `Replace ${f.name}`, then: `save ${query} over ${f.name}` }, { label: `Save it as ${base}-${n}${ext}`, then: `save ${query} as ${base}-${n}${ext}` }] } };
+    return {
+      say: question,
+      choose: {
+        question,
+        multi: false,
+        options: [
+          { label: `Keep both: save it as ${base}-${n}${ext}`, then: `save ${query} as ${base}-${n}${ext}` },
+          { label: `Replace ${f.name}`, then: `save ${query} over ${f.name}` },
+          { label: "Not now", then: `not now save ${query}` },
+        ],
+      },
+    };
   }
 
   // ---------------------------------------------------------------- session access (contacts vs sessions)
