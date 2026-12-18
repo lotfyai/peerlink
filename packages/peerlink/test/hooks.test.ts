@@ -383,12 +383,18 @@ describe("nothing is kept for a closed session", () => {
       expect((await github("while-open")).status).toBe(200);
       await q.waitEvent((e) => e.meta.hook_name === "github" && e.content.includes("while-open"));
       await q.close();
-      await new Promise((res) => setTimeout(res, 500));
       // Closed. GitHub: 503, so the event shows as failed in GitHub's list, and a person can redeliver it.
-      const closed = await github("while-closed");
+      // (The server sees the end of a connection a moment later: until then it hears no answer of the helper, which is 503 too.)
+      let closed = await github("while-closed");
+      let said = (await closed.json()) as { error?: string };
+      for (let i = 0; i < 10 && said.error === "no_answer"; i++) {
+        await new Promise((res) => setTimeout(res, 300));
+        closed = await github("while-closed");
+        said = (await closed.json()) as { error?: string };
+      }
       expect(closed.status).toBe(503);
       expect(closed.headers.get("retry-after")).toBe("300");
-      expect(await closed.json()).toEqual({ ok: false, error: "session_closed", message: 'The session of this webhook is closed. Nothing was saved. GitHub does not send it again by itself: open the session, then press "Redeliver" on this delivery (possible for 3 days).' });
+      expect(said).toEqual({ ok: false, error: "session_closed", message: 'The session of this webhook is closed. Nothing was saved. GitHub does not send it again by itself: open the session, then press "Redeliver" on this delivery (possible for 3 days).' });
       // GitLab: 200 with "accepted": false, because GitLab turns a webhook off after failures and sends nothing again.
       const lost = await fetch(lab.data.url, { method: "POST", body: '{"object_kind":"pipeline"}', headers: { "x-gitlab-token": lab.data.signing_secret } });
       expect(lost.status).toBe(200);

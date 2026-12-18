@@ -105,6 +105,7 @@ export class HookEvents {
   private seen = new Map<string, number>();
   private dropped = new Map<string, { day: string; n: number; kind: string }>();
   private chain: Promise<void> = Promise.resolve();
+  private waiting = 0;
   private oldServer = false;
 
   constructor(private host: HookHost) {}
@@ -115,9 +116,13 @@ export class HookEvents {
       const h = f as unknown as HookFrame;
       const max = this.host.maxFileBytes() + 64 * 1024;
       const ok =
-        typeof h.n === "string" && h.n.length > 0 && h.n.length <= 200 && typeof h.hook === "string" && Number.isInteger(h.bytes) && h.bytes >= 0 && h.bytes <= max && h.parts === Math.ceil(h.bytes / HOOK_PART_BYTES) &&
+        typeof h.n === "string" && h.n.length > 0 && h.n.length <= 200 && typeof h.hook === "string" && Number.isInteger(h.bytes) && h.bytes >= 0 && h.parts === Math.ceil(h.bytes / HOOK_PART_BYTES) &&
         h.headers !== null && typeof h.headers === "object" && Object.values(h.headers).every((v) => typeof v === "string") && !this.open.has(h.n);
       if (!ok) return;
+      // Bigger than this computer takes (its own limit can be smaller than the server's): said at once, and its pieces are dropped.
+      if (h.bytes > max) return send({ t: "hook_ok", n: h.n, r: "refused", message: `a file can be at most ${Math.round(this.host.maxFileBytes() / 1_000_000)} MB. Nothing was delivered` });
+      // Whole requests that wait for their check: never many (a server that floods gets no answers).
+      if (this.waiting >= OPEN_MAX) return;
       // (A helper never holds many unfinished requests: the oldest goes, and its service hears "no answer".)
       if (this.open.size >= OPEN_MAX) this.forget([...this.open.keys()][0]!);
       const timer = setTimeout(() => this.forget(h.n), OPEN_MS);
@@ -159,10 +164,12 @@ export class HookEvents {
       at += p.length;
     }
     // One after the other: two copies of one event that come together are still one event.
+    this.waiting++;
     this.chain = this.chain
       .then(() => this.take(o.f, body))
       .then((a) => send({ t: "hook_ok", n, ...a }))
-      .catch((e) => this.host.log(`a webhook event failed: ${(e as Error).message}`));
+      .catch((e) => this.host.log(`a webhook event failed: ${(e as Error).message}`))
+      .finally(() => void this.waiting--);
   }
 
   /** Everything that came is handled (for tests). */

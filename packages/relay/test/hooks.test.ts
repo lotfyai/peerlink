@@ -56,6 +56,19 @@ async function through(conn: Conn, path: string, body: string | Uint8Array = "{}
   return { status: res.status, json: (await res.json()) as Record<string, unknown>, got };
 }
 const inside = <T>(code: string, f: (i: Mailbox, sql: SqlStorage) => T) => runInDurableObject(env.MAILBOX.getByName(code), (i: Mailbox, state: DurableObjectState) => f(i, state.storage.sql));
+/** The connection ends (with a goodbye: a closed session; without: a lost one), and the server has seen it. */
+async function hangUp(c: { code: string }, conn: Conn, bye = false): Promise<void> {
+  if (bye) {
+    conn.ws.send(JSON.stringify({ t: "bye" }));
+    await sleep(30);
+  }
+  conn.close();
+  for (let i = 0; i < 150; i++) {
+    if ((await inside(c.code, (m) => (m as unknown as { sockets: () => unknown[] }).sockets().length)) === 0) return;
+    await sleep(20);
+  }
+  throw new Error("the server did not see the end of the connection");
+}
 const isHook = (f: Frame) => f.t === "hook" || f.t === "hook_part" || (f.t === "env" && (f.env as { kind: string }).kind === "hook");
 
 describe("a webhook request passes through", () => {
@@ -143,10 +156,7 @@ describe("nothing of a webhook event is stored", () => {
     const path = await createHook(conn, "github", "gh", { signing_secret: "a-secret-that-the-server-must-not-keep", secret_sealed: "x", instruction: "KEEP-NOTHING" });
     const body = JSON.stringify({ title: "STORED-NOWHERE-TITLE" });
     expect((await through(conn, path, body, { "x-github-delivery": "stored-nowhere-id", "x-hub-signature-256": "sha256=stored-nowhere-signature" })).status).toBe(200);
-    conn.ws.send(JSON.stringify({ t: "bye" }));
-    await sleep(30);
-    conn.close();
-    await sleep(100);
+    await hangUp(c, conn, true);
     expect((await post(path, body, { "x-github-delivery": "stored-nowhere-id-2" })).status).toBe(503);
     const all = await inside(c.code, (_i, sql) => {
       const tables = sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map((t) => t.name);
@@ -221,10 +231,7 @@ describe("when the session of a webhook is closed", () => {
     const { c, conn } = await owner();
     const paths = {} as Record<Kind, string>;
     for (const k of KINDS) paths[k] = await createHook(conn, k, `k-${k}`);
-    conn.ws.send(JSON.stringify({ t: "bye" }));
-    await sleep(30);
-    conn.close();
-    await sleep(100);
+    await hangUp(c, conn, true);
     await inside(c.code, (_i, sql) => void sql.exec("UPDATE sessions SET last_seen = ?, since = ?", Date.now() - agoMs, Date.now() - agoMs));
     return paths;
   }
@@ -287,10 +294,9 @@ describe("when the session of a webhook is closed", () => {
   it("a short break of the connection, with no goodbye: the request waits a moment, and the helper that comes back gets it", async () => {
     const { c, conn } = await owner();
     const path = await createHook(conn, "gitlab", "gl");
-    conn.close();
-    await sleep(100);
+    await hangUp(c, conn);
     const waiting = post(path, '{"object_kind":"pipeline"}');
-    await sleep(300);
+    await sleep(100);
     const back = await connect(c, "ci");
     const [res, got] = await Promise.all([waiting, helper(back)]);
     expect([res.status, await res.json(), fromUtf8(got.body)]).toEqual([200, { ok: true }, '{"object_kind":"pipeline"}']);
@@ -365,9 +371,10 @@ describe("the limits stay at the server, before anything is passed on", () => {
   it("60 requests a minute for one webhook are passed on; more hear 429, and the helper gets none of them", async () => {
     const { c, conn } = await owner();
     const path = await createHook(conn);
-    await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookPerMinute: 5 }));
+    // The limit counts per clock minute: start early in one. (Then the limit of this test: an object that waits 10 seconds leaves memory, and its limits are the real ones again.)
     const left = 60_000 - (Date.now() % 60_000);
     if (left < 10_000) await sleep(left + 100);
+    await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookPerMinute: 5 }));
     const status: number[] = [];
     for (let i = 0; i < 5; i++) status.push((await through(conn, path, "{}", {}, { r: "false", message: "bad signature" })).status);
     const over = await post(path);
@@ -380,9 +387,9 @@ describe("the limits stay at the server, before anything is passed on", () => {
   it("false events never turn a webhook off; real events above the limit for 10 minutes do, and the owner hears it", async () => {
     const { c, conn } = await owner();
     const path = await createHook(conn);
-    await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookPerMinute: 3 }));
     const left = 60_000 - (Date.now() % 60_000);
     if (left < 15_000) await sleep(left + 100);
+    await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookPerMinute: 3 }));
     type Rate = { hookRate: Map<string, { count: number; real: number; overSince: number | null }> };
     // Somebody who has the address and not the secret: a flood of false events, for "11 minutes".
     for (let i = 0; i < 3; i++) await through(conn, path, "{}", {}, { r: "false", message: "bad signature" });
@@ -408,8 +415,7 @@ describe("the limits stay at the server, before anything is passed on", () => {
   it("all webhooks of one person: a number for one day, stored, also when the session is closed", async () => {
     const { c, conn } = await owner();
     const path = await createHook(conn, "gitlab", "gl");
-    conn.close();
-    await sleep(100);
+    await hangUp(c, conn);
     await inside(c.code, (i) => void ((i as unknown as { limits: Record<string, number> }).limits = { ...(i as unknown as { limits: Record<string, number> }).limits, hookEventsPerDay: 3 }));
     const status: number[] = [];
     for (let i = 0; i < 5; i++) status.push((await post(path, JSON.stringify({ i }))).status);

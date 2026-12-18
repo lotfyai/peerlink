@@ -269,10 +269,12 @@ describe("the pieces of a request", () => {
     w.events.onFrame({ ...first, n: "c" }, send);
     w.events.onFrame({ t: "hook_part", n: "c", i: 0, d: "***" }, send);
     w.events.onFrame({ ...first, n: "d", parts: 3 }, send);
-    w.events.onFrame({ ...first, n: "e", bytes: 11_000_000, parts: 21 }, send);
     w.events.onFrame({ t: "hook_part", n: "zz", i: 0, d: "AAAA" }, send);
     await w.events.idle();
     expect(answers).toEqual([]);
+    // A body over the largest file that this computer takes: refused at once, and nothing of it is kept.
+    w.events.onFrame({ ...first, n: "e", bytes: 11_000_000, parts: 21 }, send);
+    expect(answers).toEqual([{ t: "hook_ok", n: "e", r: "refused", message: "a file can be at most 10 MB. Nothing was delivered" }]);
     expect((w.events as unknown as { open: Map<string, unknown> }).open.size).toBe(0);
     expect(w.given).toHaveLength(1);
   });

@@ -59,8 +59,8 @@ const MINUTE = 60_000;
  * "accepted": false, and the event is lost. Chosen for each service from its own page (read on 2026-12-18; the links are in
  * docs/GUIDE.md, "When the session is closed"), so that a closed session never gets a webhook turned off:
  *
- *  - github: GitHub does not send a failed event again by itself, and its pages name no rule that turns a failing webhook
- *    off. So always 503: the event shows as failed in "Recent deliveries", and a person can press "Redeliver" for 3 days.
+ *  - github: GitHub does not send a failed event again by itself, and the two pages that we read name no rule that turns a
+ *    failing webhook off. So always 503: the event shows as failed in "Recent deliveries", and a person can press "Redeliver" for 3 days.
  *  - stripe: Stripe tries again for up to 3 days (live mode; a sandbox: 3 times in a few hours), and turns an endpoint off that answers with errors "for several days".
  *    So 503 for the first 24 hours (the next try brings the event), then 200.
  *  - gitlab: GitLab's page names no repeat by itself, and 4 failures in a row turn a webhook off for a time (40: until a person
