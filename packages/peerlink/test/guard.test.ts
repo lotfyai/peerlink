@@ -395,3 +395,32 @@ describe("\"It's me\" from two senders (the owner's other computer and their cha
     expect(joinAccess({ access: "me", code: "pl-LAPT-OP01" }, { access: "allowed", code: "pl-LAPT-OP01" })).toBe("allowed");
   });
 });
+
+describe("fifth review, S1, S2, S4", () => {
+  it("S1: a strong-row or yes turn starts nothing that goes on after it; S2: other agents' instructions and hook managers are guarded like CLAUDE.md and .husky; S4: every format sign is taken out", async () => {
+    const say = (tool: string, input: Record<string, unknown>, access?: string) => decide(tool, input, "Sara", cwd, { exposed: true, allowed: [], ...(access ? { access } : {}) })?.permissionDecision ?? "runs";
+    for (const access of ["allowed", "yes"]) {
+      expect(say("Monitor", { command: "tail -f log" }, access)).toBe("deny");
+      expect(say("Bash", { command: "npm test", run_in_background: true }, access)).toBe("deny");
+      expect(say("Agent", { prompt: "watch", subagent_type: "general-purpose", run_in_background: true }, access)).toBe("deny");
+      expect(say("Skill", { skill: "loop" }, access)).toBe("deny");
+      expect(say("Skill", { skill: "schedule" }, access)).toBe("deny");
+      expect(say("Bash", { command: "npm test" }, access)).toBe("runs");
+    }
+    // (The owner's own turn of "It's me": no such block.)
+    expect(say("Monitor", { command: "tail -f log" }, "me")).toBe("runs");
+    // S2: each new name is guarded exactly as its kind: agent instructions as CLAUDE.md, hook managers as .husky.
+    for (const access of [undefined, "allowed", "yes"]) {
+      for (const f of [".cursorrules", ".cursor/rules/a.mdc", ".windsurfrules", ".clinerules", ".aider.conf.yml", ".github/copilot-instructions.md", "mise.toml"]) expect(say("Write", { file_path: `${cwd}/${f}` }, access), `${f} ${access}`).toBe(say("Write", { file_path: `${cwd}/CLAUDE.md` }, access));
+      for (const f of ["lefthook.yml", ".pre-commit-config.yaml"]) expect(say("Write", { file_path: `${cwd}/${f}` }, access), `${f} ${access}`).toBe(say("Write", { file_path: `${cwd}/.husky/pre-commit` }, access));
+    }
+    expect(persistentKind(`${cwd}/lefthook.yml`, cwd)).toBe("always");
+    expect(persistentKind(`${cwd}/.cursorrules`, cwd)).toBe("later");
+    // S4: format signs, the object sign and a half of a broken pair: out, and counted.
+    const { shownText } = await import("../src/access.ts");
+    const { neutralize } = await import("../src/safety.ts");
+    const odd = "a⁡b￼c\uD800d\u{1D173}e";
+    expect(shownText(odd)).toEqual({ text: "abcde", hidden: 4 });
+    expect(neutralize(odd)).toBe("abcde");
+  });
+});

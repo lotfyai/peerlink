@@ -401,14 +401,18 @@ const SHELL_STARTUP = [
 const AUTOSTART = /(^|\/)(library\/launch(agents|daemons)|\.config\/(autostart|systemd|fish)|\.local\/share\/systemd|etc\/(cron[^/]*|systemd|profile\.d))(\/|$)/;
 const CI_FILES = [".gitlab-ci.yml", "azure-pipelines.yml", "azure-pipelines.yaml", "jenkinsfile", "bitbucket-pipelines.yml", ".travis.yml", ".drone.yml", ".woodpecker.yml"];
 const CI_DIRS = [".circleci", ".buildkite", ".woodpecker"];
-const LATER_DIRS = [".git", ".vscode", ".idea", ".devcontainer"];
+const LATER_DIRS = [".git", ".vscode", ".idea", ".devcontainer", ".cursor", ".windsurf", ".clinerules", ".aider"];
 /** Folders of coding agents (settings, hooks, MCP servers, skills): always blocked. */
 const AGENT_DIRS = [".claude", ".codex", ".gemini", ".opencode", ".agents"];
 const AGENT_FILES = [".mcp.json", "opencode.json", "opencode.jsonc"];
 const LATER_FILES = [
   "claude.md", "claude.local.md", "agents.md", "gemini.md", ".envrc", ".inputrc", ".gitconfig",
   ".gitattributes", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".tool-versions", ".nvmrc",
+  // Other agents' instructions and tool managers that act by themselves (S2 of the fifth review).
+  ".cursorrules", ".windsurfrules", ".clinerules", ".aider.conf.yml", "copilot-instructions.md", "mise.toml", ".mise.toml",
 ];
+/** Hook managers: their files run at the next git step, like .husky (S2 of the fifth review). */
+const HOOK_MANAGER_FILES = ["lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "lefthook-local.yml", ".pre-commit-config.yaml"];
 
 /**
  * Files whose edits act after this turn, by how strictly they are guarded in a peer or webhook turn:
@@ -436,7 +440,7 @@ export function persistentKind(p, cwd = process.cwd()) {
     const slashed = abs.toLowerCase().replace(/\\/g, "/");
     if (AUTOSTART.test(slashed) || WINDOWS_AUTOSTART.test(slashed)) take("always");
     if (dirs.includes(".husky") || dirs.includes(".githooks") || base === ".husky" || base === ".githooks") take("always");
-    if (SHELL_STARTUP.includes(base)) take("always");
+    if (SHELL_STARTUP.includes(base) || HOOK_MANAGER_FILES.includes(base)) take("always");
     // Hooks and config under any .git folder (also .git/modules/<submodule>/hooks and /config).
     const gi = dirs.indexOf(".git");
     if (gi >= 0 && (dirs.slice(gi + 1).includes("hooks") || base === "config")) take("always");
@@ -1088,6 +1092,10 @@ function strongRow(tool, i, from, cwd, shell) {
   const secret = reason("secret files stay closed.");
   const always = reason("the settings, hooks and commands of coding agents, peerlink's own files, git hooks, shell startup files and autostart folders stay closed.");
   if (SCHEDULES.has(tool)) return reason("a message cannot schedule prompts or tasks.");
+  // Something that goes on after the turn: a background command, a watcher, a background agent, the loop and schedule
+  // skills (S1 of the fifth review; N1 refuses the programs that do it).
+  if (tool === "Monitor" || i.run_in_background === true || (tool === "Skill" && /^(?:loop|schedule)$/i.test(String(i.skill ?? i.name ?? i.command ?? "").replace(/^\//, ""))))
+    return reason("a message cannot start something that goes on after this turn (a background command, a watcher, a background agent, a loop or a schedule).");
   if (READS.has(tool)) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
     if (isSecretPath(p, cwd) && !isInboxPath(p, cwd)) return secret;
