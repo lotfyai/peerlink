@@ -479,7 +479,7 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
       }
     // The same answer for the two names, form by form.
     for (const ext of ["", ".cmd", ".exe", ".ps1", ".bat", ".com"]) for (let i = 0; i < lines("x").length; i++) expect(runsPeerlink(lines(`peer${ext}`)[i]), lines(`peer${ext}`)[i]).toBe(runsPeerlink(lines(`peerlink${ext}`)[i]));
-    for (const command of ["cat src/peer.ts", "ls peer/", "cat peers.txt", "echo peering", "node peer.js", "git log --grep=peer", "cat my-peer", "peer-review x", "npm run peer:test", "cat peer.cmd.txt", "ls peerlinks"]) {
+    for (const command of ["cat src/peer.ts", "ls peer/", "cat peers.txt", "echo peering", "git log --grep=peer", "cat my-peer", "peer-review x", "npm run peer:test", "cat peer.cmd.txt", "ls peerlinks"]) {
       expect(runsPeerlink(command), command).toBe(false);
       expect(startsAgent(command), command).toBe(false);
     }
@@ -500,13 +500,16 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
       expect(decide("Bash", { command }, "sara", cwd, { access: "allowed" })?.permissionDecision, command).toBe("deny");
     }
     // Normal work in a project about peers: these pass, also in a turn of a sender with a strong row.
-    const passes = ["grep peer src/a.ts", "grep -rn peer src", "rg peerlink", "npm ls --peer", "git log --grep=peer", "git log --grep peer", 'git commit -m "fix the peer reconnect"', "npm install --legacy-peer-deps", "cat peer.txt", "cd peer && ls", "echo peer", "which peer", "cat src/peer/index.ts", "jq .peer x.json", "rg --files | grep peer", "cat package.json | grep peerDependencies"];
+    const passes = ["grep peer src/a.ts", "grep -rn peer src", "rg peerlink", "npm ls --peer", "git log --grep=peer", "git log --grep peer", "npm install --legacy-peer-deps", "cat peer.txt", "cd peer && ls", "echo peer", "cat src/peer/index.ts", "jq .peer x.json", "rg --files | grep peer", "cat package.json | grep peerDependencies"];
     for (const command of passes) {
       expect(runsPeerlink(command), command).toBe(false);
       expect(startsAgent(command), command).toBe(false);
       // (git asks in a strong turn unless it is a fixed read in a real repository: MF1 and 848e235. This folder is none.)
       if (!/^git\b/.test(command)) expect(decide("Bash", { command }, "sara", cwd, { access: "allowed" }), command).toBeNull();
     }
+    // The whole word as a word of a program that is not on the reading list: refused (the coordinator's decision after the
+    // seventh review, closed by default: guard-program.test.ts).
+    for (const command of ['git commit -m "fix the peer reconnect"', "which peer", "node peer.js"]) expect(runsPeerlink(command), command).toBe(true);
   });
 
   it("the second name: in every state of a turn and in every agent, a message cannot run peer", () => {

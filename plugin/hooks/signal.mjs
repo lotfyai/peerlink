@@ -116,7 +116,12 @@ async function main() {
       }
       const hashes = texts.map(promptHash).filter(Boolean);
       const helpers = [helper, ...others].filter(Boolean);
-      if (!hashes.length || !helpers.length) return;
+      if (!hashes.length) return;
+      // No helper runs to note it: it could later look typed by the user, so it is not scheduled (closed when unsure).
+      if (!helpers.length) {
+        refuse("peerlink could not note this scheduled prompt (no peerlink helper runs now), so it was not scheduled. Try it again in a moment.");
+        return;
+      }
       // Every helper that runs notes the prompt (and saves it for a session that opens later). One that does not answer
       // would take the prompt for a typed line: then the prompt is not scheduled.
       const told = await Promise.all(helpers.map((h) => request(h, { event: "Scheduled", hashes }, 3000)));

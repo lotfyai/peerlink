@@ -844,11 +844,6 @@ const OWN_USER_ONLY = new Set(["confirm_send", "confirm_safety_number"]);
 const PLAIN = new Set(["TodoWrite", "TodoRead", "AskUserQuestion", "ToolSearch", "EnterPlanMode", "ExitPlanMode"]);
 /** Tools that make a prompt or a task for later: a later prompt could look typed by the user. */
 const SCHEDULES = new Set(["CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger"]);
-/** Programs that start a coding agent or run peerlink: their prompts and commands could look typed by the user. */
-// (On Windows a program is also started with its file ending, and after a backslash: claude.cmd, C:\tools\codex.exe.)
-// ("peer" is the second name of peerlink's program in a terminal. Other tools have a program with that name too: in a
-// turn that works on a message, every one of them counts as peerlink's.)
-const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}=]|[\\/])(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|agy)(?:\.(?:cmd|exe|ps1|bat|com))?(?=$|[\s;&|)`'"<>@])/i;
 /** Shell commands that make the computer run something later, after the guard ended. */
 const LATER_COMMANDS = /(^|[;&|(`\n]|\b(?:sudo|nohup|env|exec)\s)\s*(?:\S*\/)?(?:crontab\b(?!\s+-l\s*$)|at\s+(?:-|now|noon|midnight|\d)|batch\s*(?:$|<)|systemd-run\b|launchctl\s+(?:load|bootstrap|submit|start|kickstart)\b|schtasks\b)/i;
 
@@ -867,8 +862,8 @@ export function startsDetached(command) {
 }
 
 /** Does this shell command start a coding agent or peerlink (claude -p, codex exec, npx peerlink-cli, ...)? */
-export function startsAgent(command) {
-  return typeof command === "string" && (startsAnyway(command, AGENT) || runsPeerlink(command));
+export function startsAgent(command, cwd = process.cwd(), ps = false) {
+  return typeof command === "string" && (startsIn(command, AGENT, cwd, ps) || runsPeerlink(command, cwd, ps));
 }
 
 /** Does this shell command schedule something for later (crontab, at, launchctl load, ...)? */
@@ -1112,7 +1107,7 @@ export function decide(tool, input, from, cwd, turn = {}) {
   if (SCHEDULES.has(tool)) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule prompts or tasks. If the user wants this, they must ask for it in their own turn.`);
   if (shell && schedulesLater(i.command))
     return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule commands for later. If the user wants this, they must ask for it in their own turn.`);
-  if (shell && startsAgent(i.command))
+  if (shell && startsAgent(i.command, cwd, tool === "PowerShell"))
     return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink. If the user wants this, they must ask for it in their own turn.`);
   if (READS.has(tool)) {
     const p = i.file_path ?? i.notebook_path ?? i.path;
@@ -1240,551 +1235,232 @@ export function patchPaths(input) {
 // ---- Does a shell command run peerlink itself (peerlink, its second name peer, npx peerlink-cli)?
 // Only in the place of a program: the first word of a command, also after ; && || | ( and $(, after sudo, env X=1, npx,
 // nohup, time, timeout and the like, a path before it (./node_modules/.bin/peer, C:\tools\peer.cmd), a Windows ending.
-// Never as a word after another program ("grep peer src/a.ts", "npm ls --peer", "git log --grep=peer", a commit message,
-// a grep pattern "avatar|peerlink", a file name): a project about peers must keep working. The text of bash -c, eval,
-// cmd /c, pwsh -Command, a here-document given to a shell and a command substitution is read the same way (shellRead).
-// Where a program runs text that this check cannot follow (python -c, node -e, ssh, docker, a pipe into a shell, a
-// program built at run time), every word peer or peerlink still counts. This is a first fence for the agent's own tools,
-// not a boundary: a command that builds the name at run time gets around it (docs/SECURITY.md).
-/** The old, loose form: the name as any word. Still used where a program runs text that the guard cannot follow. */
-const PEERLINK_ANY_WORD = /(?:^|[\s;&|(`'"${}=]|[\\/])(peer|peerlink|peerlink-cli|peerlink-hook)(?:\.(?:cmd|exe|ps1|bat|com))?(?=$|[\s;&|)`'"<>@])/i;
-/** peerlink's program as one word: a version after npx's name, a Windows ending. */
-const PEERLINK_WORD = /^(?:peer|peerlink|peerlink-cli|peerlink-hook)(?:@[^\s/\\]*)?(?:\.(?:cmd|exe|ps1|bat|com))?$/i;
+// Default: a word that names peerlink's program counts anywhere and at any depth, except as a word of a program on the
+// reading list (ls, cat, grep, find with its tests, git log ...): there it is a file, a folder or a pattern ("grep -E
+// 'avatar|peerlink'"). A word that only contains the letters (a file name, a URL, a branch) is never a reason. A program
+// that the reader cannot resolve, or a text it cannot follow, counts too (closed when unsure). This is a first fence for
+// the agent's own tools, not a boundary: a program that builds the name at run time gets around it (docs/SECURITY.md).
 /** The last part of a path (/usr/local/bin/peer, C:\tools\peer.cmd, ./node_modules/.bin/peer). */
 const lastPart = (w) => w.split(/[\\/]/).pop() ?? "";
-const isPeerlinkWord = (w) => PEERLINK_WORD.test(lastPart(w));
 const programName = (w) => lastPart(w).toLowerCase().replace(/\.(?:exe|cmd|bat|com|ps1)$/, "");
-/**
- * Programs that run the program named after their own options (sudo peer, env X=1 peer, npx peer, nohup peer, time
- * peer, timeout 5 peer), with the options of theirs that take a value.
- */
-const RUNS_NEXT = new Map(
-  Object.entries({
-    sudo: "u g h p c d r t U T C D R", doas: "u C", run0: "u", env: "u C P S", exec: "a", command: "", builtin: "", nohup: "", time: "f o",
-    nice: "n", ionice: "c n p", timeout: "s k", stdbuf: "i o e", unbuffer: "", setsid: "", caffeinate: "t w", chrt: "", taskset: "",
-    strace: "o e p s", ltrace: "o e p s", gdb: "", valgrind: "", npx: "p package c call", pnpx: "", bunx: "p",
-    winpty: "", runas: "user", nodemon: "", "cross-env": "", dotenv: "e",
-  }).map(([k, v]) => [k, new Set(v.split(" ").filter(Boolean))]),
-);
-const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "coproc"]);
+/** A text as a part of a regular expression. */
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Or by its program file (node .../peerlink-cli/dist/cli.js). */
 const PEERLINK_FILE = /peerlink[^\s;&|<>]*[\\/](?:cli|codex-sleep|agy-sleep)\.(?:m?js|cjs)(?=$|[\s;&|)`'"<>])/i;
 
 /**
- * A shell text read as a shell reads it (the owner's real test of rc.20: the grep pattern "avatar|peerlink" was taken for
- * a peerlink command). The simple commands of the text: at ; & | && || ( ) and line breaks outside quotes, comments left
- * out. A command substitution ($( ), ` `, also inside double quotes, and <( ) >( )) is read as commands of its own: it
- * runs. A here-document and a here-string belong to their command (a shell reads them as commands); in an unquoted
- * here-document $( ) and ` ` run too. Each word: its text without quotes (t), the same with its backslashes (raw: a
- * Windows path), the same without the parts that are built at run time (bare), and whether it has such a part (dyn).
- * `cmd`: the text is for Windows' cmd.exe (^ escapes, %NAME%, no ' quotes, no comments).
+ * The names that a check looks for (whole words): peerlink's program and its package, or a coding agent's program, with a
+ * Windows or JavaScript ending. `file`: its program file by a path. `names`: for a glob of the name.
  */
-function shellRead(s, cmd = false) {
-  const all = [];
-  const scan = (pos, stop) => {
-    let i = pos;
-    let parens = 0;
-    let word = null;
-    let redirect = null;
-    const docs = [];
-    const fresh = (at, piped) => ({ words: [], heredocs: [], herestrings: [], piped, start: at, end: at });
-    let c = fresh(i, false);
-    const w = () => (word ??= { t: "", raw: "", bare: "", dyn: false, quoted: false, procsub: false });
-    const lit = (t, raw = t) => {
-      const x = w();
-      x.t += t;
-      x.raw += raw;
-      x.bare += t;
-    };
-    const dyn = (src) => {
-      const x = w();
-      x.dyn = true;
-      x.t += src;
-      x.raw += src;
-    };
-    const endWord = () => {
-      if (word === null) return;
-      const x = word;
-      word = null;
-      if (redirect === null) return void c.words.push(x);
-      const op = redirect;
-      redirect = null;
-      if (op === "<<<") c.herestrings.push(x.t);
-      else if (op === "<<" || op === "<<-") docs.push({ c, delim: x.t, strip: op === "<<-", quoted: x.quoted || x.raw.includes("\\") });
-    };
-    const endCmd = (sep, at) => {
-      endWord();
-      redirect = null;
-      c.end = at;
-      if (c.words.length || c.heredocs.length || c.herestrings.length) all.push(c);
-      c = fresh(at + 1, sep === "|");
-    };
-    // $( ) $(( )) ${ } $NAME $1: where the shell puts text in at run time.
-    const dollar = (at) => {
-      const n = s[at + 1];
-      if (n === "(" && s[at + 2] !== "(") {
-        const e = scan(at + 2, ")");
-        dyn(s.slice(at, e + 1));
-        return e + 1;
-      }
-      if (n === "(" || n === "{") {
-        let depth = 0;
-        let e = at + 1;
-        for (; e < s.length; e++) {
-          if (s[e] === "(" || s[e] === "{") depth++;
-          else if ((s[e] === ")" || s[e] === "}") && --depth === 0) break;
-        }
-        dyn(s.slice(at, e + 1));
-        return e + 1;
-      }
-      const name = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])/.exec(s.slice(at + 1))?.[0];
-      if (!name) {
-        lit("$");
-        return at + 1;
-      }
-      dyn(`$${name}`);
-      return at + 1 + name.length;
-    };
-    // A here-document starts on the line after its << and ends at the line of its word.
-    const bodies = (at) => {
-      let p = at + 1;
-      for (const d of docs.splice(0)) {
-        const lines = [];
-        const from = p;
-        while (p <= s.length) {
-          const e = s.indexOf("\n", p);
-          const line = s.slice(p, e < 0 ? s.length : e);
-          if ((d.strip ? line.replace(/^\t+/, "") : line) === d.delim) {
-            p = e < 0 ? s.length : e + 1;
-            break;
-          }
-          lines.push(line);
-          p = e < 0 ? s.length + 1 : e + 1;
-        }
-        d.c.heredocs.push({ body: lines.join("\n"), quoted: d.quoted });
-        // (In an unquoted here-document, $( ) and ` ` run.)
-        if (!d.quoted)
-          for (let k = from; k < Math.min(p, s.length); k++) {
-            if (s[k] === "\\") k++;
-            else if (s[k] === "$" && s[k + 1] === "(") k = scan(k + 2, ")");
-            else if (s[k] === "`") k = scan(k + 1, "`");
-          }
-      }
-      return Math.min(p, s.length) - 1;
-    };
-    while (i < s.length) {
-      const ch = s[i];
-      if (stop === "`" && ch === "`") break;
-      if (cmd) {
-        if (ch === "^") {
-          lit(s[i + 1] ?? "");
-          i += 2;
-          continue;
-        }
-        if (ch === "%" && /^%[^%\s]+%/.test(s.slice(i))) {
-          const e = s.indexOf("%", i + 1);
-          dyn(s.slice(i, e + 1));
-          i = e + 1;
-          continue;
-        }
-        if (ch === '"') {
-          w().quoted = true;
-          const e = s.indexOf('"', i + 1);
-          lit(s.slice(i + 1, e < 0 ? s.length : e));
-          i = e < 0 ? s.length : e + 1;
-          continue;
-        }
-      } else {
-        if (ch === "\\") {
-          if (s[i + 1] === "\n") i += 2;
-          else {
-            lit(s[i + 1] ?? "", `\\${s[i + 1] ?? ""}`);
-            i += 2;
-          }
-          continue;
-        }
-        if (ch === "'" || (ch === "$" && s[i + 1] === "'")) {
-          // ('...' as it is; $'...' with its escapes: $'\x70eer' is peer.)
-          const ansi = ch === "$";
-          const from = i + (ansi ? 2 : 1);
-          let e = from;
-          while (e < s.length && s[e] !== "'") e += ansi && s[e] === "\\" ? 2 : 1;
-          let t = s.slice(from, e);
-          if (ansi)
-            t = t.replace(/\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)/g, (m, x) =>
-              /^[xuU]/.test(x) ? String.fromCodePoint(parseInt(x.slice(1), 16)) : /^[0-7]/.test(x) ? String.fromCharCode(parseInt(x, 8)) : ({ n: "\n", t: "\t", e: "\x1b", a: "\x07" })[x] ?? x,
-            );
-          w().quoted = true;
-          lit(t);
-          i = e + 1;
-          continue;
-        }
-        if (ch === '"') {
-          w().quoted = true;
-          i++;
-          while (i < s.length && s[i] !== '"') {
-            if (s[i] === "\\" && /["\\$`\n]/.test(s[i + 1] ?? "")) {
-              if (s[i + 1] !== "\n") lit(s[i + 1]);
-              i += 2;
-            } else if (s[i] === "$") i = dollar(i);
-            else if (s[i] === "`") {
-              const e = scan(i + 1, "`");
-              dyn(s.slice(i, e + 1));
-              i = e + 1;
-            } else lit(s[i++]);
-          }
-          i++;
-          continue;
-        }
-        if (ch === "$") {
-          i = dollar(i);
-          continue;
-        }
-        if (ch === "`") {
-          const e = scan(i + 1, "`");
-          dyn(s.slice(i, e + 1));
-          i = e + 1;
-          continue;
-        }
-        if (ch === "#" && word === null) {
-          const e = s.indexOf("\n", i);
-          i = e < 0 ? s.length : e;
-          continue;
-        }
-        if ((ch === "<" || ch === ">") && s[i + 1] === "(") {
-          const e = scan(i + 2, ")");
-          dyn(s.slice(i, e + 1));
-          word.procsub = true;
-          i = e + 1;
-          continue;
-        }
-      }
-      if (ch === "\n") {
-        endCmd("\n", i);
-        i = (docs.length ? bodies(i) : i) + 1;
-        continue;
-      }
-      if (ch === " " || ch === "\t" || ch === "\r") {
-        endWord();
-        i++;
-        continue;
-      }
-      if (ch === "<" || ch === ">" || (ch === "&" && s[i + 1] === ">")) {
-        if (word !== null && /^\d+$/.test(word.t) && !word.quoted) word = null;
-        else endWord();
-        const op = /^(?:<<<|<<-|<<|<>|<&|>>|>\||>&|&>>|&>|<|>)/.exec(s.slice(i))[0];
-        redirect = op;
-        i += op.length;
-        continue;
-      }
-      if (ch === ";" || ch === "&" || ch === "|") {
-        const two = s.slice(i, i + 2);
-        endCmd(two === "|&" || (ch === "|" && two !== "||") ? "|" : ch, i);
-        i += two === "&&" || two === "||" || two === "|&" || two === ";;" ? 2 : 1;
-        continue;
-      }
-      if (ch === "(") {
-        endCmd("(", i);
-        parens++;
-        i++;
-        continue;
-      }
-      if (ch === ")") {
-        if (parens === 0 && stop === ")") break;
-        if (parens > 0) parens--;
-        endCmd(")", i);
-        i++;
-        continue;
-      }
-      lit(ch);
-      i++;
-    }
-    endCmd(null, i);
-    return i;
-  };
-  scan(0, null);
-  return all;
-}
-
-/**
- * What a check looks for: peerlink's program, or a coding agent. `word`: the last part of a word in the place of a
- * program. `any`: the loose form, for text that this reader cannot follow (an interpreter's code, ssh, docker). `file`: a
- * program file run by its path. `pkg`: a package that installs it. `names`: for a glob in the place of a program.
- */
+const NAME_END = "(?:\\.(?:cmd|ps1|exe|js|mjs|cjs|bat|com))?(?=$|[\\s;|&(){}<>])";
+const NAME_START = "(?<=^|[\\s;|&(){}<>=!/:,])";
 const PEERLINK = {
-  word: (x) => PEERLINK_WORD.test(x),
-  any: PEERLINK_ANY_WORD,
+  token: new RegExp(`${NAME_START}(?:peerlink-cli(?:@[^\\s;|&(){}<>]*)?|peerlink-hook|peerlink|peer)${NAME_END}`, "g"),
   file: PEERLINK_FILE,
-  pkg: /^(?:peerlink|peerlink-cli)(?:@\S*)?$/i,
   names: ["peer", "peerlink", "peerlink-cli", "peerlink-hook"],
+  folder: true,
 };
 const AGENT = {
-  word: (x) => /^(?:claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|agy)(?:@[^\s/\\]*)?(?:\.(?:cmd|exe|ps1|bat|com))?$/i.test(x),
-  any: AGENT_PROGRAMS,
+  token: new RegExp(`${NAME_START}(?:claude-code|claude|codex|opencode-ai|opencode|gemini-cli|gemini|agy)(?:@[^\\s;|&(){}<>]*)?${NAME_END}`, "g"),
   file: null,
-  pkg: /^(?:@anthropic-ai\/claude-code|@openai\/codex|opencode-ai|@google\/gemini-cli)(?:@\S*)?$/i,
-  names: ["claude", "codex", "opencode", "gemini", "agy"],
+  names: ["claude", "claude-code", "codex", "opencode", "gemini", "agy"],
+  folder: false,
 };
 
-/** The forms of a word in the place of a program: with and without backslashes and run-time parts, ^ and {a,b} resolved. */
-function programForms(x) {
-  const out = new Set();
-  for (const v of [x.t, x.raw, x.bare]) for (const f of expandBraces(v.toLowerCase().replace(/\^/g, "")).split(" ")) if (f) out.add(f);
-  return [...out];
-}
-const isProgram = (x, kind) =>
-  programForms(x).some((f) => {
-    const name = lastPart(f);
-    return kind.word(name) || (kind.file !== null && kind.file.test(f)) || (/[*?[]/.test(name) && kind.names.some((n) => globName(name).test(n)));
-  });
-const asWord = (t) => ({ t, raw: t, bare: t, dyn: false, quoted: false, procsub: false });
-
-const SHELL_PROGRAMS = new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh", "ash", "yash", "posh", "rbash"]);
-const PWSH_PROGRAMS = new Set(["pwsh", "powershell", "powershell_ise"]);
-const ALIAS_PROGRAMS = new Set(["alias", "set-alias", "new-alias", "sal", "nal", "doskey"]);
-const PACKAGE_PROGRAMS = new Set(["npm", "pnpm", "yarn", "bun"]);
-/** Interpreters and programs that run text elsewhere (another machine, a container): their text counts word by word. */
-const TEXT_RUNNERS = new Set(
-  ("parallel watch script su ssh docker podman kubectl node nodejs deno tsx ts-node python python3 py perl ruby php lua osascript " +
-    "awk gawk sed vim nvim emacs make just tmux screen expect busybox invoke-command").split(" "),
-);
-
 /**
- * Does a shell text start what `kind` names? Only in the place of a program: the first word of a command, also after
- * sudo, env X=1, npx, nohup, time, xargs, find -exec, in the text of sh -c, bash -lc, eval, cmd /c, pwsh -Command (also
- * -EncodedCommand), in a here-document or a here-string given to a shell, and in a command substitution. A word built at
- * run time in that place, or a shell that reads a pipe: then every word of the line counts. The text of an interpreter
- * or of ssh and docker counts word by word.
+ * Plain copies of a command text, with no reading of its shell: quote signs, ^ (cmd.exe), $' and $" taken out, every kind of
+ * space as a space, lower case. One copy with the backslashes taken out (p\eer), one with them as / (C:\tools\peer.cmd),
+ * one with the escapes of $'..' read ($'\x70eer'), one without the parts that a variable gives (pe${x}er), one with {a,b}
+ * written out ({peer,x}).
  */
-function startsIn(text, kind, depth = 0, line = text, cmd = false) {
-  if (typeof text !== "string" || !text) return false;
-  if (depth > 6) return kind.any.test(text);
-  const loose = () => kind.any.test(line) || kind.any.test(text);
-  for (const c of shellRead(text, cmd)) {
-    const r = commandStarts(c.words, c, kind, depth, line, text, false);
-    // ("p=peer; $p share": the program is built at run time, and the line names it.)
-    if (r === "yes" || ((r === "open" || r === "dyn") && loose())) return true;
+/** The text without its substitution groups, also nested: $( ), ${ }, ` ` (peer$()link, peer$(true)link). */
+function withoutGroups(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const open = text[i] === "$" && (text[i + 1] === "(" || text[i + 1] === "{") ? text[i + 1] : text[i] === "`" ? "`" : null;
+    if (open === null) {
+      out += text[i];
+      continue;
+    }
+    if (open === "`") {
+      const e = text.indexOf("`", i + 1);
+      i = e < 0 ? text.length : e;
+      continue;
+    }
+    const close = open === "(" ? ")" : "}";
+    let depth = 0;
+    let j = i + 1;
+    for (; j < text.length; j++) {
+      if (text[j] === open) depth++;
+      else if (text[j] === close && --depth === 0) break;
+    }
+    i = j;
+  }
+  return out;
+}
+function plainCopies(text) {
+  const base = text
+    .replace(/\$(?=['"])/g, "")
+    .replace(/['"`^]/g, "")
+    .replace(/[\u0000-\u001f\u007f\u0085\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]/g, " ")
+    .toLowerCase();
+  const plain = base.replace(/\\/g, "");
+  const escapes = base.replace(/\\x([0-9a-f]{1,2})|\\([0-7]{1,3})|\\[ntrvfae]/g, (m, x, o) => (x || o ? String.fromCharCode(x ? parseInt(x, 16) : parseInt(o, 8)) : " ")).replace(/\\/g, "");
+  const bare = plain.replace(/\$\{[^}]*\}|\$[a-z_][a-z0-9_]*|\$[0-9@*#?$!-]/g, "");
+  // ('peer'+'link': pieces joined; pwsh -EncodedCommand: base64 of UTF-16LE text.)
+  const joined = plain.replace(/\+/g, "");
+  const encoded = [...text.matchAll(/(?:^|\s)[-/](?:e|ec|en|enc|enco\w*)(?:\s+|:)['"]?([A-Za-z0-9+/=]{8,})/gi)].map((m) => Buffer.from(m[1], "base64").toString("utf16le").toLowerCase());
+  const without = /[$`]/.test(text) && text.length < 100_000 ? withoutGroups(text) : text;
+  const groups = without !== text ? plainCopies(without) : [];
+  return [plain, base.replace(/\\/g, "/"), escapes, bare, expandBraces(plain), joined, ...encoded, ...groups];
+}
+const SEPARATORS = /[\s;|&(){}<>]/;
+/** The word of a copy around a place: from the separator before it to the separator after it. */
+function wordAt(t, at, end) {
+  let a = at;
+  while (a > 0 && !SEPARATORS.test(t[a - 1])) a--;
+  let b = end;
+  while (b < t.length && !SEPARATORS.test(t[b])) b++;
+  return t.slice(a, b);
+}
+/** A folder that is there, by the command's folder: `cd packages/peerlink` names a folder, not the program. */
+function folderThere(word, cwd) {
+  try {
+    const p = word.replace(/^~(?=\/|$)/, HOME).replace(/^\$\{?home\}?(?=\/|$)/, HOME);
+    return statSync(path.resolve(cwd, p)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+/**
+ * Step 1 (the coordinator's design after the seventh review: a guard cannot read every shell): does the text name the
+ * program at all? A whole word only: peerlink, peer, its package, a path that ends in it, its program file, a glob of it.
+ * A longer name is none (peerlink-avatar-400.png, peerlink.md, peerlink-notes), nor a folder that is there (cd peerlink).
+ */
+function namesIn(text, kind, cwd) {
+  for (const t of plainCopies(text)) {
+    for (const m of t.matchAll(kind.token)) {
+      // (A web address names a host: https://peerlink-cli.com.)
+      if (t.slice(Math.max(0, m.index - 3), m.index) === "://") continue;
+      const word = wordAt(t, m.index, m.index + m[0].length);
+      // (A folder only by the name alone, with no ending: "packages/peerlink" or "peerlink/".)
+      if (/^(?:peer|peerlink)$/.test(m[0]) && word.endsWith(m[0]) && folderThere(word.slice(word.lastIndexOf("=") + 1), cwd)) continue;
+      return true;
+    }
+    if (kind.file !== null && kind.file.test(t)) return true;
+    // A glob that can be the name (/usr/local/bin/pe?r, ~/.local/bin/pee*, [p]eer): two of its letters or more in it.
+    for (const w of t.split(/[\s;|&(){}<>]+/)) {
+      const last = lastPart(w);
+      if (/[*?[]/.test(last) && kind.names.some((n) => globName(last).test(n) && [...new Set(last.replace(/\[[^\]]*\]|[*?]/g, ""))].filter((c) => n.includes(c)).length >= 2)) return true;
+    }
   }
   return false;
 }
-/** The whole check: also as PowerShell reads a ` (it escapes the next sign: p`eer is peer). */
-const startsAnyway = (command, kind) => startsIn(command, kind) || (command.includes("`") && startsIn(command.replace(/`/g, ""), kind));
 
+/** Programs that never run their words and never write: for them a name is a file, a folder or a pattern. */
+const READING = new Set(["ls", "cat", "head", "tail", "wc", "nl", "stat", "file", "grep", "egrep", "fgrep", "rg", "find", "cd", "pwd", "echo", "printf", "basename", "dirname", "realpath", "test", "[", "git"]);
+const PS_READING = new Set(["get-childitem", "gci", "ls", "dir", "get-content", "gc", "cat", "type", "select-string", "sls", "findstr", "test-path", "get-item"]);
+const GIT_READS = new Set(["log", "show", "diff", "status", "grep", "blame", "rev-parse", "ls-files", "ls-tree", "describe", "shortlog", "cat-file", "rev-list", "whatchanged"]);
 /**
- * One simple command: "yes" it starts it; "no"; "open": the program or its text comes from somewhere this reader cannot
- * see (xargs env, sh -c with no text, a pipe into a shell); "dyn": the program is built at run time. `chained`: these
- * words follow sudo, env, xargs and the like (with nothing after them, their input is the program).
+ * Step 2: a PLAIN line, read with a tiny strict reader that gives up on the first thing outside it: simple commands joined
+ * by |, &&, || and ; only; words of plain text, or '...' and "..." with no $, ` or \ in them; no substitution, here-text,
+ * grouping, assignment, newline, comment or other redirection than >/dev/null and 2>/dev/null; no special word or glob in
+ * the place of a program. Its commands with their words and where | sends each one; null: not plain. PowerShell: only |,
+ * and none of { ( & ; ` $ #.
  */
-function commandStarts(ws, c, kind, depth, line, text, chained) {
-  let i = 0;
-  while (i < ws.length && (KEYWORDS.has(ws[i].t) || ws[i].t === "}" || ws[i].t === "function" || /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(ws[i].t))) i++;
-  if (i >= ws.length) return chained ? "open" : "no";
-  const p = ws[i];
-  const rest = ws.slice(i + 1);
-  const deeper = (t, asCmd = false) => startsIn(t, kind, depth + 1, line, asCmd);
-  const next = (w) => commandStarts(w, c, kind, depth + 1, line, text, true);
-  if (isProgram(p, kind)) return "yes";
-  if (p.dyn || p.t === "{}") return "dyn";
-  const name = programName(p.raw);
-  // A shell's input: its here-documents and here-strings are commands; a pipe brings text this reader cannot see.
-  const input = () => (c.heredocs.some((d) => deeper(d.body)) || c.herestrings.some((h) => deeper(h)) ? "yes" : c.piped ? "open" : "no");
-  if (name === "command" && rest.some((x) => /^-[a-z]*v/i.test(x.t))) return "no";
-  if (name === "start" || name === "call" || name === "start-process" || name === "saps" || name === "runas") {
-    // (Windows: a title or switches come first; every word can be the program.)
-    if (rest.some((x) => isProgram(x, kind))) return "yes";
-    const k = rest.findIndex((x) => x.t && !/^[-/]/.test(x.t));
-    return k >= 0 && next(rest.slice(k)) === "yes" ? "yes" : deeper(rest.map((x) => x.t).join(" ")) ? "yes" : "no";
+function plainLine(text, ps) {
+  const cmds = [];
+  let words = [];
+  let word = null;
+  let pipedIn = false;
+  const end = () => {
+    if (word !== null) words.push(word);
+    word = null;
+  };
+  const close = (pipe) => {
+    end();
+    if (!words.length) return false;
+    cmds.push({ words, pipedIn, pipeOut: pipe });
+    words = [];
+    pipedIn = pipe;
+    return true;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "'" || ch === '"') {
+      const e = text.indexOf(ch, i + 1);
+      if (e < 0) return null;
+      const inner = text.slice(i + 1, e);
+      if (/[$`\\\r\n]/.test(inner)) return null;
+      word = (word ?? "") + inner;
+      i = e;
+    } else if (ch === " " || ch === "\t") end();
+    else if (ch === "|") {
+      if (text[i + 1] === "|" && !ps) {
+        if (!close(false)) return null;
+        i++;
+      } else if (text[i + 1] === "&" || !close(true)) return null;
+    } else if (!ps && ch === "&" && text[i + 1] === "&") {
+      if (!close(false)) return null;
+      i++;
+    } else if (!ps && ch === ";") {
+      if (!close(false)) return null;
+    } else if (!ps && ch === ">" && /^>\/dev\/null(?=$|[ \t;|&])/.test(text.slice(i)) && (word === null || word === "2")) {
+      word = null;
+      i += 9;
+    } else if ((/^[\p{L}\p{N}\p{M}\-_./:,=+@%~!*?[\]]$/u.test(ch) && !(ps && /[%!]/.test(ch))) || (ps && ch === "\\")) word = (word ?? "") + ch;
+    else return null;
   }
-  if (RUNS_NEXT.has(name)) {
-    const takes = RUNS_NEXT.get(name);
+  if (!close(false)) return null;
+  for (const c of cmds) {
+    const p = c.words[0];
+    if (/^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(p) || p.startsWith("=") || (p !== "[" && /[*?[\]]/.test(p))) return null;
+  }
+  return cmds;
+}
+/** A command of a plain line that only reads: on the reading list (find with its tests only, git with a reading command). */
+function readsOnly(words, ps) {
+  const name = programName(words[0]);
+  if (ps) return PS_READING.has(name);
+  if (!READING.has(name)) return false;
+  const rest = words.slice(1);
+  if (name === "find") return !rest.some((w) => /^-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/.test(w));
+  // (rg --pre and --hostname-bin run a program.)
+  if (name === "rg") return !rest.some((w) => /^--(?:pre|pre-glob|hostname-bin)(?:=|$)/.test(w));
+  if (name === "git") {
     let j = 0;
-    while (j < rest.length) {
-      const w = rest[j].t;
-      if (w === "--") {
-        j++;
-        break;
-      }
-      const opt = /^(?:--?|\/(?=[a-z]{1,12}$))([A-Za-z][\w-]*)(?:=(.*))?$/i.exec(w);
-      if (opt) {
-        // (A value can be a program, a package, or a whole command: env -S "peer share", npx -c "peer status".)
-        const v = opt[2] !== undefined ? asWord(opt[2]) : takes.has(opt[1]) || takes.has(opt[1].toLowerCase()) ? rest[++j] : undefined;
-        if (v && (isProgram(v, kind) || kind.pkg.test(v.t) || deeper(v.t))) return "yes";
-        j++;
-      } else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || /^(?:[\d.]+[smhd]?|0x[\da-f]+)$/i.test(w)) j++;
-      else break;
+    for (; j < rest.length && rest[j].startsWith("-"); j++) {
+      if (rest[j] === "-c" || /^--(?:exec-path|config-env|output)/.test(rest[j])) return false;
+      if (rest[j] === "-C") j++;
     }
-    return next(rest.slice(j));
+    return GIT_READS.has(rest[j] ?? "") && !rest.some((w) => /^(?:--(?:output|ext-diff|textconv|open-files-in-pager)|-O)/.test(w));
   }
-  if (name === "xargs") {
-    let j = 0;
-    let repl = null;
-    for (; j < rest.length; j++) {
-      const w = rest[j].t;
-      if (w === "--") {
-        j++;
-        break;
-      }
-      if (!w.startsWith("-") || w === "-") break;
-      if (/^-[IJ]$/.test(w)) repl = rest[++j]?.t ?? null;
-      else if (/^-[IJ]./.test(w)) repl = w.slice(2);
-      else if (/^(?:-i|--replace)/.test(w)) repl = w.includes("=") ? w.slice(w.indexOf("=") + 1) : w.length > 2 && !w.startsWith("--") ? w.slice(2) : "{}";
-      else if (/^-[adELnPsRS]$|^--(?:arg-file|delimiter|eof|max-lines|max-args|max-procs|max-chars|process-slot-var)$/.test(w)) j++;
-    }
-    const run = rest.slice(j);
-    if (!run.length) return "no";
-    // (The input words take the place of the program: xargs -I{} {} share.)
-    if (run[0].dyn || (repl && run[0].t.includes(repl))) return "open";
-    return next(run);
+  return true;
+}
+/**
+ * Does a shell command start what `kind` names? Refused when it names it (step 1), unless the line is plain and every
+ * command that names it only reads, and sends what it prints only to commands that only read (step 2).
+ */
+function startsIn(command, kind, cwd, ps) {
+  if (typeof command !== "string") return false;
+  if (!namesIn(command, kind, cwd)) return false;
+  const cmds = plainLine(command, ps);
+  if (cmds === null) return true;
+  // Codex and others run a command as bash -lc '<command>': the plain command inside is the line.
+  const [only] = cmds;
+  if (!ps && cmds.length === 1 && only.words.length === 3 && /^(?:sh|bash|zsh|dash)$/.test(programName(only.words[0])) && /^-[a-z]*c[a-z]*$/.test(only.words[1]) && only.words[2] !== command)
+    return startsIn(only.words[2], kind, cwd, ps);
+  for (let i = 0; i < cmds.length; i++) {
+    if (!namesIn(cmds[i].words.join(" "), kind, cwd)) continue;
+    if (!readsOnly(cmds[i].words, ps)) return true;
+    for (let j = i; cmds[j]?.pipeOut; j++) if (!readsOnly(cmds[j + 1].words, ps)) return true;
   }
-  if (SHELL_PROGRAMS.has(name) || (name === "busybox" && /^(?:sh|ash|bash)$/.test(rest[0]?.t ?? ""))) {
-    const args = name === "busybox" ? rest.slice(1) : rest;
-    let j = 0;
-    let code = null;
-    let stdin = false;
-    for (; j < args.length; j++) {
-      const w = args[j].t;
-      if (w === "--") {
-        j++;
-        break;
-      }
-      if (w === "-") break;
-      if (/^[-+]o$|^-O$|^--(?:rcfile|init-file)$/.test(w)) j++;
-      else if (/^--command=/.test(w)) code = asWord(w.slice(10));
-      else if (w === "--command") code = args[++j] ?? asWord("");
-      else if (/^-[A-Za-z]+$/.test(w)) {
-        if (w.includes("c")) code = asWord("");
-        if (w.includes("s")) stdin = true;
-      } else if (!/^(?:\+[A-Za-z]+|--\S*)$/.test(w)) break;
-    }
-    const ops = args.slice(j);
-    if (code !== null) {
-      const t = code.t ? code : ops.shift();
-      if (!t) return "open";
-      if (t.dyn) return "dyn";
-      if (deeper(t.t)) return "yes";
-      // (The words after the text are $0, $1: the text can run them.)
-      return ops.some((x) => isProgram(x, kind)) ? "yes" : "no";
-    }
-    if (!stdin && ops.length && ops[0].t !== "-") return isProgram(ops[0], kind) ? "yes" : "no";
-    return input();
-  }
-  if (PWSH_PROGRAMS.has(name)) {
-    let j = 0;
-    for (; j < rest.length; j++) {
-      const w = rest[j].t.toLowerCase();
-      const value = rest[j + 1]?.t ?? "";
-      if (/^[-/](?:c|command|cmd)$/.test(w)) {
-        const t = rest.slice(j + 1).map((x) => x.t).join(" ");
-        if (!t) return input();
-        return deeper(t) || deeper(t.replace(/`/g, "")) ? "yes" : rest.slice(j + 1).some((x) => x.dyn) ? "dyn" : "no";
-      }
-      if (/^[-/](?:e|ec|en|enc|enco\w*)$/.test(w)) {
-        // -EncodedCommand: base64 of UTF-16LE text.
-        const t = Buffer.from(value, "base64").toString("utf16le");
-        return deeper(t) || deeper(t.replace(/`/g, "")) ? "yes" : "no";
-      }
-      if (/^[-/](?:f|file)$/.test(w)) return rest[j + 1] && isProgram(rest[j + 1], kind) ? "yes" : "no";
-      if (/^[-/](?:executionpolicy|ep|ex|windowstyle|w|workingdirectory|wd|inputformat|if|inp|outputformat|of|o|configurationname|config|settingsfile|version|v|psconsolefile|custompipename)$/.test(w)) j++;
-      else if (!/^[-/]\w+$/.test(w)) break;
-    }
-    const t = rest.slice(j).map((x) => x.t).join(" ");
-    if (!t) return input();
-    return deeper(t) || deeper(t.replace(/`/g, "")) ? "yes" : "no";
-  }
-  if (name === "cmd") {
-    const k = rest.findIndex((x) => /^\/[ckr]/i.test(x.t));
-    if (k < 0) return rest.length ? "no" : input();
-    const t = [rest[k].t.slice(2), ...rest.slice(k + 1).map((x) => x.t)].filter(Boolean).join(" ");
-    return deeper(t, true) ? "yes" : "no";
-  }
-  if (name === "wsl") {
-    let j = 0;
-    let exec = false;
-    for (; j < rest.length; j++) {
-      const w = rest[j].t;
-      if (w === "--") {
-        j++;
-        break;
-      }
-      if (w === "-e" || w === "--exec") {
-        exec = true;
-        j++;
-        break;
-      }
-      if (/^(?:-d|--distribution|-u|--user|--cd)$/.test(w)) j++;
-      else if (!w.startsWith("-")) break;
-    }
-    const run = rest.slice(j);
-    if (!run.length) return input();
-    return exec ? next(run) : deeper(run.map((x) => x.t).join(" ")) ? "yes" : "no";
-  }
-  if (name === "eval" || name === "iex" || name === "invoke-expression") {
-    if (!rest.length) return c.piped ? "open" : "no";
-    if (rest.some((x) => x.dyn)) return "dyn";
-    return deeper(rest.map((x) => x.t).join(" ")) ? "yes" : "no";
-  }
-  if (name === "source" || name === ".") {
-    const f = rest[0];
-    if (!f) return c.piped ? "open" : "no";
-    if (isProgram(f, kind)) return "yes";
-    return f.dyn || f.procsub || /^(?:-|\/dev\/stdin|\/proc\/self\/fd\/0)$/.test(f.t) ? "open" : "no";
-  }
-  if (name === "find") {
-    for (let j = 0; j < rest.length; j++) {
-      if (!/^-(?:exec|execdir|ok|okdir)$/.test(rest[j].t)) continue;
-      let e = j + 1;
-      while (e < rest.length && !/^(?:;|\+)$/.test(rest[e].t)) e++;
-      const r = next(rest.slice(j + 1, e));
-      if (r !== "no") return r;
-      j = e;
-    }
-    return "no";
-  }
-  if (name === "fd" || name === "fdfind") {
-    const k = rest.findIndex((x) => /^(?:-x|--exec|-X|--exec-batch)$/.test(x.t));
-    return k < 0 ? "no" : next(rest.slice(k + 1));
-  }
-  if (PACKAGE_PROGRAMS.has(name)) {
-    const words = [];
-    for (let j = 0; j < rest.length; j++) {
-      const w = rest[j].t;
-      if (w === "--") {
-        words.push(...rest.slice(j + 1));
-        break;
-      }
-      // npm exec -p <package>, -c <command>; bun -e <code>.
-      const v = /^--?[\w-]+=(.*)$/.exec(w)?.[1];
-      const opt = /^(?:-p|--package|-c|--call|-e|--eval|--print)(?:=|$)/.test(w);
-      if (opt) {
-        const value = v ?? rest[++j]?.t ?? "";
-        if (kind.pkg.test(value) || isProgram(asWord(value), kind) || deeper(value) || kind.any.test(value)) return "yes";
-        continue;
-      }
-      if (/^(?:-w|--workspace|--prefix|-C|--filter|-F|--cwd|--dir|--userconfig|--registry|--cache|--loglevel|--tag)$/.test(w)) j++;
-      else if (!w.startsWith("-")) words.push(rest[j]);
-    }
-    const sub = words[0]?.t.toLowerCase() ?? "";
-    if (/^(?:exec|x|dlx)$/.test(sub)) return words[1] ? (kind.pkg.test(words[1].t) ? "yes" : next(words.slice(1))) : "no";
-    // Installing peerlink (or an agent) changes the program itself.
-    if (/^(?:install|i|in|isntall|add|ci|update|up|upgrade|link|ln|global|create)$/.test(sub)) return words.slice(1).some((x) => kind.pkg.test(x.t)) ? "yes" : "no";
-    if (/^(?:run|run-script|rum|urn)$/.test(sub)) return words[1] && isProgram(words[1], kind) ? "yes" : "no";
-    if (name === "yarn" && sub === "workspace") return commandStarts([p, ...words.slice(2)], c, kind, depth + 1, line, text, false);
-    // yarn, pnpm and bun run a program or a script by its name alone ("yarn peer"); bun also a file.
-    return name !== "npm" && words[0] && isProgram(words[0], kind) ? "yes" : "no";
-  }
-  if (ALIAS_PROGRAMS.has(name)) return rest.some((x) => isProgram(x, kind) || (x.t.includes("=") && isProgram(asWord(x.t.slice(x.t.indexOf("=") + 1)), kind))) ? "yes" : "no";
-  if (TEXT_RUNNERS.has(name)) {
-    const own = text.slice(c.start, c.end);
-    if (kind.any.test(own) || (kind.file !== null && kind.file.test(own))) return "yes";
-    if (c.heredocs.some((d) => kind.any.test(d.body)) || c.herestrings.some((h) => kind.any.test(h))) return "yes";
-    return c.piped ? "open" : "no";
-  }
-  return "no";
+  return false;
 }
 
-export function runsPeerlink(command) {
-  return typeof command === "string" && startsAnyway(command, PEERLINK);
+export function runsPeerlink(command, cwd = process.cwd(), ps = false) {
+  return typeof command === "string" && startsIn(command, PEERLINK, cwd, ps);
 
 }
 
@@ -1802,10 +1478,27 @@ export function meTurnRefuses(tool, input, cwd = process.cwd()) {
   const above = (p) => [plainPath(p, cwd), realPath(p, cwd)].some((a) => roots.some((r) => under(r, a)));
   if (tool === "Bash" || tool === "PowerShell") {
     if (typeof i.command !== "string") return "the guard could not read this command.";
-    if (runsPeerlink(i.command)) return "a message never runs peerlink or changes who has access: the user types such a line themselves.";
-    const low = i.command.toLowerCase().replace(/\\/g, "/");
-    // (Also the pipes of peerlink's helpers on Windows: \\.\pipe\peerlink-...)
-    if (/(^|[^\w-])\.peerlink(?=$|[\/\s"'`)])|\$\{?peerlink_home\b|\/\/[.?]\/pipe\/peerlink/.test(low) || roots.some((r) => low.includes(r.toLowerCase().replace(/\\/g, "/")))) return closed;
+    if (runsPeerlink(i.command, cwd, tool === "PowerShell")) return "a message never runs peerlink or changes who has access: the user types such a line themselves.";
+    // peerlink's folder: named in any form (.peerlink anywhere, its real path, $PEERLINK_HOME, the helpers' Windows pipes),
+    // reached by a glob, a class or braces in the first hidden part of a home path (~/.peer*, ~/.[p]eerlink), or from a
+    // command folder inside it.
+    const at = roots.map((r) => r.toLowerCase().replace(/\\/g, "/"));
+    const homeGlob = new RegExp(`(?:~|\\$\\{?home\\}?|/users/[^/\\s]+|/home/[^/\\s]+|${escapeRe(HOME.toLowerCase().replace(/\\/g, "/"))})/([^/\\s;|&()<>]*)`, "g");
+    const reached = (t) => [...t.matchAll(homeGlob)].some((m) => (m[1].startsWith(".") && /[*?[{]/.test(m[1])) || /[[{]/.test(m[1]));
+    // (Also its socket folder in the temporary folder, peerlink-<uid>-<hash>; a helper's pipe by any server name, by
+    // GLOBALROOT or by .NET; the list of all pipes, which holds their names; peerlink's item in the key store.)
+    const places = (t) =>
+      t.includes(".peerlink") ||
+      t.includes("peerlink_home") ||
+      /peerlink-\d+-[0-9a-f]+/.test(t) ||
+      /\/\/[^/\s]+\/pipe\/(?:peerlink|$|[\s;|&)'"])|namedpipe\/peerlink|globalroot|namedpipeclientstream/.test(t) ||
+      (/(?:^|[\s;|&(/])(?:security|secret-tool|cmdkey|get-storedcredential|keyring)(?=$|[\s;|&)])/.test(t) && /peerlink/.test(t)) ||
+      at.some((r) => t.includes(r)) ||
+      reached(t);
+    if (plainCopies(i.command).some(places) || globReaches(i.command, cwd, roots)) return closed;
+    if (inside(cwd)) return closed;
+    // A search or a copy through all of the home folder (or a folder above peerlink's) goes through peerlink's folder too.
+    if (wholeHome(i.command, cwd, above)) return "peerlink's own folder is inside that folder, so a search or a copy of all of it stays closed. Name a folder inside it, for example ~/Downloads.";
     return null;
   }
   const paths = [i.file_path, i.notebook_path, i.path, ...namedPaths(i)].filter((p) => typeof p === "string" && p);
@@ -1813,6 +1506,47 @@ export function meTurnRefuses(tool, input, cwd = process.cwd()) {
   // A search or a list over a folder that holds peerlink's folder reaches it too.
   if (READS.has(tool) && (paths.length ? paths : [cwd]).some((p) => above(p))) return closed;
   return null;
+}
+
+/** The words of a command text, roughly (split at spaces and separators), with ~ and $HOME written out. */
+const roughWords = (t) => t.split(/[\s;|&()<>]+/).filter(Boolean).map((w) => w.replace(/^~(?=\/|$)/, HOME).replace(/^\$\{?home\}?(?=\/|$)/i, HOME));
+/** A glob, a class or braces whose folder is the one that holds peerlink's folder, and that can be its name (.peer*). */
+function globReaches(command, cwd, roots) {
+  const parents = roots.map((r) => path.dirname(r).toLowerCase());
+  const names = roots.map((r) => path.basename(r).toLowerCase());
+  for (const w of roughWords(command.replace(/['"]/g, "").replace(/\\/g, "/"))) {
+    if (!/[*?[{]/.test(w)) continue;
+    const parts = path.resolve(cwd, w).split("/");
+    const k = parts.findIndex((x) => /[*?[{]/.test(x));
+    if (k < 1) continue;
+    const dir = parts.slice(0, k).join("/").toLowerCase() || "/";
+    const seg = parts[k].toLowerCase();
+    if (parents.includes(dir) && names.some((n) => globName(seg).test(n) || expandBraces(seg).split(" ").includes(n))) return true;
+  }
+  return false;
+}
+/** Programs that go through all of a folder: always, or with their option for it (grep -r, ls -R, cp -r). */
+const WHOLE = /^(?:rg|ag|ack|find|fd|tree|du|tar|zip|7z|rsync|ditto|cpio|rclone|robocopy|xcopy|compress-archive)$/;
+const WHOLE_WITH = { grep: /^-[a-z]*[rR]|^--recursive|^--directories=recurse/, egrep: /^-[a-z]*[rR]/, fgrep: /^-[a-z]*[rR]/, ls: /^-[a-z]*R/, "get-childitem": /^-r(?:ecurse)?$/i, gci: /^-r(?:ecurse)?$/i, dir: /^(?:-r(?:ecurse)?|\/s)$/i, cp: /^-[a-z]*[rRa]|^--recursive|^--archive/, scp: /^-[a-z]*r/, "copy-item": /^-r(?:ecurse)?$/i };
+/** Does a command go through all of a folder that holds peerlink's folder (find ~, grep -r x ~, cd ~; tar c .)? */
+function wholeHome(command, cwd, above) {
+  let dir = cwd;
+  for (const piece of command.replace(/['"]/g, "").split(/[;|&\n()]+/)) {
+    const words = roughWords(piece);
+    while (words.length && /^(?:sudo|env|nohup|time|nice|command|exec)$/.test(words[0])) words.shift();
+    if (!words.length) continue;
+    const prog = programName(words[0]);
+    const args = words.slice(1);
+    if (prog === "cd") {
+      dir = path.resolve(dir, args[0] ?? HOME);
+      continue;
+    }
+    const whole = WHOLE.test(prog) || (WHOLE_WITH[prog] && args.some((a) => WHOLE_WITH[prog].test(a)));
+    if (!whole) continue;
+    const paths = args.filter((a) => !a.startsWith("-"));
+    if ((paths.length ? paths : ["."]).some((p) => above(path.resolve(dir, p)))) return true;
+  }
+  return false;
 }
 
 /**
@@ -1851,7 +1585,7 @@ function strongRow(tool, i, from, cwd, shell) {
     if (typeof i.command !== "string") return reason("the guard could not read this command.");
     if (mentionsSecret(i.command) || shellTouchesSecret(i.command, cwd) || (WINDOWS && shellTouchesSecret(i.command.replaceAll("\\", "/"), cwd))) return secret;
     if (schedulesLater(i.command)) return reason("a message cannot schedule commands for later.");
-    if (startsAgent(i.command) || runsPeerlink(i.command)) return reason("a message cannot start a coding agent or peerlink.");
+    if (startsAgent(i.command, cwd, tool === "PowerShell")) return reason("a message cannot start a coding agent or peerlink.");
     if (startsDetached(i.command)) return reason("a message cannot start a program that goes on after this turn (tmux, screen, nohup, setsid, at, launchctl, schtasks).");
     // git: only a plain read (status, diff --stat, branch --show-current) in a normal repository, proven (the sixth review).
     if (runsGit(i.command)) {
