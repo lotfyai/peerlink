@@ -223,6 +223,22 @@ describe("one open question at a time: a line of the person's own ends every old
     expect(late.text).toContain("That question ended: the user typed other lines after it.");
   }, 60_000);
 
+  it("a line that only reads keeps the question (status, help, whoami, doctor, version); a line that opens rows ends it", async () => {
+    await agentSays(sara, "Done.");
+    for (const look of ["status", "help", "whoami"]) {
+      const q = await tool(sara, "files on ali");
+      expect(q.data.status, q.text).toBe("needs_confirmation");
+      await agentSays(sara, String(q.data.say));
+      await line(look);
+      expect(await line("yes"), look).toMatch(/^✓/);
+      await tool(sara, "files off ali");
+    }
+    const q = await tool(sara, "files on ali");
+    await agentSays(sara, String(q.data.say));
+    await line("share sara");
+    expect(await line("yes")).toBe("There is no open question from peerlink (a question ends after 10 minutes, and when the session starts again), so nothing was done.");
+  }, 90_000);
+
   it("a question answered at once still works", async () => {
     const q = await tool(sara, "files on ali");
     await agentSays(sara, String(q.data.say));

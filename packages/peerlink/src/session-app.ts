@@ -59,6 +59,11 @@ import { WakeSession } from "./wake-session.ts";
 
 /** A typed line that answers a question: a yes or a no (also for one message, "yes #AB12CD34"), or a confirm. */
 const ANSWER_LINE = /^(?:(?:yes|no|y|n|ok|cancel|send it|yes please|don'?t)(?:\s+#[0-9A-Za-z]{6,26})?[.!]*|confirm\s+\S+)$/i;
+/**
+ * A typed line that only reads and opens no rows of its own: a person who looks before they answer keeps the open question
+ * (the coordinator's decision, 2026-12-18). Every other own line ends it (inbox, sessions, share, message open rows or act).
+ */
+const READS_ONLY_LINE = /^(?:status(?:\s+all)?|help(?:\s+[\w-]+)?|whoami|doctor|version|--version)[.!]*$/i;
 
 /** Messages that wait for a connection: how many, how long, and from when another session may send those of a closed one. */
 const MAX_WAITING_OUT = 50;
@@ -2723,7 +2728,9 @@ export class SessionApp extends PeerApp {
     }
     // One open question at a time (SEL-008): a line of the person's own that is no yes or no ends every older question of
     // this session, the agent's and the person's own. (A message that waits for the yes is no question: it stays, ask.ts.)
-    if (!ANSWER_LINE.test(a)) this.endOlderQuestions();
+    // (The line can come in its long form, "peerlink status": the words after the name decide.)
+    const own = a.replace(/^(?:peerlink|peer)\s+/i, "");
+    if (!ANSWER_LINE.test(own) && !READS_ONLY_LINE.test(own)) this.endOlderQuestions();
     const { runCommand } = await import("./command.ts");
     let r: Record<string, unknown>;
     // The person's own prompt, handed over by a hook.
