@@ -245,11 +245,11 @@ describe("state.json stays small", () => {
     process.env.PEERLINK_HOME = home;
     try {
       const { updateState, sessionState } = await import("../src/store.ts");
-      // The ids of the last 8 days stay, however many (an envelope lives 7 days: INV-S6); older ones go.
+      // The ids of the last 30 days stay, however many (an envelope lives 7 days: INV-S6; nothing-stored keeps 30); older ones go.
       await updateState((s) => {
         const ss = sessionState(s, "x");
         for (let i = 0; i < 2100; i++) ss.seen[`id${i}`] = Date.now() - 2100 + i;
-        ss.seen.old = Date.now() - 9 * 24 * 3600_000;
+        ss.seen.old = Date.now() - 31 * 24 * 3600_000;
       });
       const text = readFileSync(path.join(home, "state.json"), "utf8");
       expect(text).not.toContain("\n  ");

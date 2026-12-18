@@ -159,7 +159,8 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     // An unknown word, and a word that needs a session: the next step has the form of the place it is typed in.
     expect((await start(path.join(bin, "peer"), ["nothing"], env)).err).toBe('peerlink: there is no command "nothing". To see every command: peer help\n');
     const share = await start(path.join(bin, "peer"), ["share", "with", "sara"], { ...env, PEERLINK_TEST_TTY: "1" });
-    expect(`${share.out}${share.err}`).toMatch(/session[^\n]*: peerlink\s+share sara/);
+    // (The sentence names the four agents on a line of its own, then the line to type: access-rows' terminal text.)
+    expect(`${share.out}${share.err}`).toMatch(/session that you mean[\s\S]*?:\s+peerlink\s+share sara/);
     // In an agent (the hooks and the helper read the same record): a line for a terminal has the short name.
     const before = process.env.PEERLINK_HOME;
     const beforePath = process.env.PATH;
@@ -503,7 +504,8 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
     for (const command of passes) {
       expect(runsPeerlink(command), command).toBe(false);
       expect(startsAgent(command), command).toBe(false);
-      expect(decide("Bash", { command }, "sara", cwd, { access: "allowed" }), command).toBeNull();
+      // (git asks in a strong turn unless it is a fixed read in a real repository: MF1 and 848e235. This folder is none.)
+      if (!/^git\b/.test(command)) expect(decide("Bash", { command }, "sara", cwd, { access: "allowed" }), command).toBeNull();
     }
   });
 

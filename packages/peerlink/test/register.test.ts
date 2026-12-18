@@ -315,7 +315,7 @@ describe("peerlink ... and Enter", () => {
     }
     // An old name is not peerlink's any more: Claude Code does with it what it does with any unknown name.
     ran = [];
-    for (const old of ["peerlink", "peerlink-status", "peerlink-to-sara-web", "peers"]) expect(await slash(old, "status"), old).toEqual({ command: old, args: "status" });
+    for (const old of ["peerlink", "peerlink-status", "peerlink-to-sara-web", "peers"]) expect(await slash(old, "status"), old).toEqual({ command: old, args: "status", origin: { kind: "composer" } });
     expect(ran).toEqual([]);
   });
 
@@ -404,7 +404,13 @@ describe("a name that another tool has", () => {
     const { register } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { register: (on: unknown) => void };
     register((event: string, a: unknown, b?: Hook) => void (mine[event === "ui.key" ? `ui.key ${(a as { key: string }).key}` : event === "ui.render" ? `ui.render ${(a as { component: string }).component}` : event] = (b ?? a) as Hook));
     await mine["session.start"]!(host, {}, same);
-    const run = (command: string, args = "") => mine["command.run"]!(host, { command, args }, same);
+    // (A line typed in the box: the person's own Enter, S3 of the fifth review. What goes on is compared without its origin.)
+    const run = async (command: string, args = "") => {
+      const r = (await mine["command.run"]!(host, { command, args, origin: { kind: "composer" } }, same)) as Record<string, unknown> | null;
+      if (!r || typeof r !== "object") return r;
+      const { origin: _origin, ...rest } = r;
+      return rest;
+    };
     const enter = async (line: string) => {
       text = { text: line, cursor: line.length };
       let passed = false;
