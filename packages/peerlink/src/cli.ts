@@ -3,6 +3,7 @@
 import { agentPpid, kept, windowPid } from "./parent.ts";
 import * as keep from "./keep.ts";
 import { behindKeeper, noteOfOlder } from "./kept.ts";
+import { TEST_BUILD } from "./test-build.ts";
 import "./complete-first.ts"; // stays the first import: "peerlink __complete" (the Tab key) ends there
 import { fetchUsername } from "./usernames.ts";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -319,7 +320,7 @@ const OF_ONE_SESSION = /^(?:share|rename|webhooks?|mcp)\b/i;
  * person at a terminal: a script, or a program that an agent started in the background, proves nobody.
  */
 function needsPerson(words: string): boolean {
-  const tty = (process.stdin.isTTY && process.stdout.isTTY) || (process.env.VITEST !== undefined && process.env.PEERLINK_TEST_TTY === "1");
+  const tty = (process.stdin.isTTY && process.stdout.isTTY) || (TEST_BUILD && process.env.PEERLINK_TEST_TTY === "1");
   if (tty) return false;
   // An address or a mail code is not repeated.
   const line = /^email\s/i.test(words) ? "peerlink email <address>" : mailCodeOf(words) ? "peerlink <the 8 digits>" : `peerlink ${words.split("\n")[0]!.slice(0, 120)}`;

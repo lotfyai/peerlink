@@ -148,6 +148,20 @@ export class Peer {
       await new Promise((r) => setTimeout(r, 50));
     }
     const reg = JSON.parse(await fs.readFile(file, "utf8")) as { sock: string };
+    // As in a real session: the agent showed its question (or its answer) and its turn ended; then the person types. (A
+    // prompt that is typed while a guarded turn still runs joins that turn and keeps its guard.)
+    const send = (msg: Record<string, unknown>) =>
+      new Promise<void>((resolve, reject) => {
+        const c = net.connect(reg.sock);
+        c.on("connect", () => c.write(`${JSON.stringify(msg)}\n`));
+        c.on("data", () => {
+          c.end();
+          resolve();
+        });
+        c.on("end", () => resolve());
+        c.on("error", reject);
+      });
+    if (!this.keepTurn) await send({ event: "Stop", ...(typeof last === "string" ? { last } : {}) });
     await new Promise<void>((resolve, reject) => {
       const c = net.connect(reg.sock);
       c.on("connect", () => c.write(`${JSON.stringify({ event: "UserPromptSubmit", user_typed: true, said, last, exact: true, msg_ids: [] })}\n`));
