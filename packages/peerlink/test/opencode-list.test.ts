@@ -189,7 +189,8 @@ describe("OpenCode: a list that the window opens is not printed a second time", 
     await savePicks(SESSION, ROWS, false);
     await until(() => w.dialogs.length === 1);
     const d = w.dialogs[0]!.d;
-    expect(d.options.map((o) => o.title)).toEqual(["1  Not now: share nothing.", "2  Ask first", "3  Always allow", "4  It's me"]);
+    // (The share list's own row has the short text "Not now": fix-no-double-rows; pick.ts ownRows.)
+    expect(d.options.map((o) => o.title)).toEqual(["1  Not now", "2  Ask first", "3  Always allow", "4  It's me"]);
     expect(d.current).toBe(d.options[0]!.value);
     w.dialogs[0]!.answer(undefined);
     stop();
