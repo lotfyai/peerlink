@@ -1,5 +1,6 @@
 // "peerlink message <text>" with no name: the text goes to the one this conversation wrote to last. And a message
-// typed while the agent works waits for the end of that turn, then goes out by itself.
+// typed while the agent works waits for the end of that turn, then goes out by itself (not in a turn of a strong row:
+// fence.ts).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -81,7 +82,7 @@ describe("a typed message with no name", () => {
     await got(sara, "and a title");
   });
 
-  it("typed while the agent works on another person's text: nothing of that turn changes, and the message goes out when it ends", async () => {
+  it("typed while the agent works on another person's text (Always allow): nothing of that turn changes, and the message is held back (the fence)", async () => {
     sara.events.length = 0;
     ali.events.length = 0;
     expect(await typed(sara, "message ali/ali-app: is the page ready?")).toMatch(/^✓ Sent to /);
@@ -91,12 +92,14 @@ describe("a typed message with no name", () => {
     expect(before).toMatchObject({ tainted: true, access: "allowed" });
     // Also after a permission prompt: the turn still runs.
     await ali.signal({ event: "Notification", notification_type: "permission_prompt" });
-    expect(await typed(ali, "message one more thing: use port 8080")).toMatch(/^✓ It goes out when this turn ends\n\n {2}Then it goes to sara\/payments\./);
+    // A turn that can start programs: a typed line can be keys of a program, so it is not kept for the end (fence.ts).
+    expect(await typed(ali, "message one more thing: use port 8080")).toBe("✗ Not done\n\n  A turn is running that handles a message from Sara.\n  When it has ended, type it again: peerlink message one more thing: use port 8080");
     await new Promise((r) => setTimeout(r, 400));
     expect(sara.events.some((e) => e.content.includes("use port 8080"))).toBe(false);
     expect(await ali.signal({ event: "TurnState" })).toMatchObject({ tainted: true, access: before.access, from: before.from });
     await ali.signal({ event: "Stop" });
-    await got(sara, "one more thing: use port 8080");
+    await new Promise((r) => setTimeout(r, 600));
+    expect(sara.events.some((e) => e.content.includes("use port 8080"))).toBe(false);
   });
 
   it("typed while the agent works, with nobody chosen yet: not sent, and the answer says when to send it again", async () => {

@@ -8,6 +8,7 @@ import { Asks, type Asked } from "./ask.ts";
 import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, sendProblem, type AppOptions, type Meta, type Out, type SentInfo, inClosingLine, inOwnClosingLine, inPersonRead } from "./app.ts";
 import { CHAT_CODE, dropOldLevels, type Source } from "../../../plugin/hooks/approval.mjs";
 import { goneAnswer } from "./gone.ts";
+import { FENCE_AFTER_MS, READS_ONLY, fenceSay, fencedSomewhere, passesFence, type Fence } from "./fence.ts";
 
 /** The source of a pushed or held event. */
 function sourceOfMeta(meta: Record<string, string>): Source {
@@ -48,8 +49,6 @@ import type { AgentWindow } from "./window.ts";
 
 /** Messages that wait for a connection: how many, how long, and from when another session may send those of a closed one. */
 const MAX_WAITING_OUT = 50;
-/** Lines that only show something of this session to the person (no list with rows, nothing changes). */
-const READS_ONLY = /^(?:status(?: all)?|sessions(?:\s+\S{1,40})?|help(?:\s+\S{1,40})?|requests|files)$/i;
 /** The most messages that wait for the owner's yes in one session (their texts are in memory), and of one sender. */
 const ASKS_MAX = 60;
 const ASKS_MAX_ONE = 20;
@@ -230,6 +229,25 @@ export class SessionApp extends PeerApp {
   private turnRuns(): boolean {
     return this.status !== "idle";
   }
+  /** When the last turn ended whose guard let the agent start programs (fence.ts). */
+  private programsEnd = 0;
+  /**
+   * The fence (fence.ts): a turn of another person's message that can start programs (a strong row, or a message after
+   * the owner's yes) runs here, or ended a moment ago.
+   */
+  private fenceUp(): boolean {
+    const programs = this.turn.tainted && (this.turn.access === "allowed" || this.turn.access === "yes");
+    return (programs && this.turnRuns()) || Date.now() - this.programsEnd < FENCE_AFTER_MS;
+  }
+  /**
+   * A line that claims to be the person's (a typed line, a terminal): the fence's answer while this session or another
+   * one of this computer holds the fence, else null. What only reads, and what takes access away, always runs.
+   */
+  private async fenceFor(line: string, closing = false): Promise<string | null> {
+    if (closing || passesFence(line)) return null;
+    const f: Fence | null = this.fenceUp() ? { from: this.turn.from || "another person", name: null, runs: this.turnRuns() } : await fencedSomewhere();
+    return f ? fenceSay(f, line) : null;
+  }
   /** True while a command runs that a hook took from the person's own prompt (runFastCommand). */
   promptRun = false;
   /** The messages that wait for the owner's yes (ask.ts): in memory only. */
@@ -350,6 +368,10 @@ export class SessionApp extends PeerApp {
     // `found`: this session had something for these words (the terminal asks each open session; it compares no text).
     const none = { handled: true as const, say: NONE, found: false };
     if (/^waiting\?$/.test(a)) return { handled: true, say: "", found: this.asks.size > 0, waiting: this.asks.size, ...(this.asks.isShown() ? { shown: this.asks.first()!.id.slice(-8) } : {}) };
+    // The fence (fence.ts): a terminal is a claim of the caller, and a program of such a turn can make one, or write this
+    // line to the socket itself.
+    const fenced = await this.fenceFor(a);
+    if (fenced) return { handled: true, say: fenced, found: true };
     if (/^inbox$/i.test(a)) {
       const screen = await this.askScreen(true, true);
       return screen ? { handled: true, say: screen, found: true } : none;
@@ -2063,6 +2085,12 @@ export class SessionApp extends PeerApp {
     //  - Everything else goes to the model, as a prompt inside that turn.
     const closing = PeerApp.CLOSING.test(a);
     const midTurn = this.turnRuns();
+    // The fence (fence.ts): while a turn that can start programs runs here or in another session (and a moment after it),
+    // a typed line cannot be told from keys that a program of that turn typed (tmux, screen, AppleScript), or from a
+    // program that writes to this socket. Then nothing opens, answers or sends. (Also the message that waits for a yes:
+    // in such a turn it is shown and answered only after it.)
+    const fenced = await this.fenceFor(a, closing);
+    if (fenced) return { handled: true, say: fenced };
     if (midTurn && !closing) {
       if (opts.prefixed && /^inbox$/i.test(a)) return { handled: true, say: (await this.askScreen(true)) ?? "No message waits for your yes" };
       // (With its id the line names the message. A bare yes or no beside an open question of peerlink is for neither.)
@@ -2284,6 +2312,11 @@ export class SessionApp extends PeerApp {
 
   /** Hook signals. A return value other than undefined goes back to the hook as one JSON line. */
   onHookSignal(s: HookSignal): unknown {
+    // Another helper or a terminal asks whether this session holds the fence (fence.ts). It changes nothing here.
+    if ((s.event as string) === "Fence")
+      return endpointById(this.session)
+        .catch(() => null)
+        .then((ep) => ({ fenced: this.fenceUp(), runs: this.turnRuns(), from: this.turn.from || "another person", name: ep?.name ?? this.sessionLabel }));
     // A prompt that an agent scheduled in another window of this computer: that window's helper saved its mark. Read the
     // saved marks before this prompt is taken for a line that the person typed.
     if ((s.event === "RunCommand" || s.event === "UserPromptSubmit") && typeof s.prompt_hash === "string" && !this.scheduled.has(s.prompt_hash) && s.marks_read !== true)
@@ -2542,6 +2575,7 @@ export class SessionApp extends PeerApp {
 
   /** "done": the turn that held the message ended (not: the work is done). */
   private endTurn(): void {
+    if (this.turnRuns() && this.turn.tainted && (this.turn.access === "allowed" || this.turn.access === "yes")) this.programsEnd = Date.now();
     this.setStatus("idle");
     this.forgetPrompt();
     for (const [id, m] of this.startedThisTurn) this.sendReceipt(id, m, "done");

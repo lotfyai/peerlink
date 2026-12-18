@@ -3,10 +3,11 @@
 // and what the person typed. The shell itself proves nothing, so a question still needs the person's yes.
 import { TEST_BUILD } from "./test-build.ts";
 import { randomBytes } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, promises as fs, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { codexFit, pidSpace, processInfo } from "../../../plugin/hooks/lib.mjs";
-import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
+import { CODEX_ON_WINDOWS, WINDOWS, processes } from "../../../plugin/hooks/windows.mjs";
 import { AGY_PROCESS } from "./antigravity.ts";
 import { askHelper, runDir, type Registry } from "./bridge.ts";
 
@@ -38,6 +39,117 @@ export function agentAbove(info: (pid: number) => { ppid: number; args: string }
     /* the process is gone, or nothing lists the processes */
   }
   return null;
+}
+
+/** One process: its parent, its terminal ("" none; macOS and Linux), when it started (any clock of this computer), its command line. */
+export interface Proc {
+  ppid: number;
+  tty: string;
+  start: number;
+  args: string;
+}
+
+/** Programs that take the orphans of others: an orphan's terminal is held by nothing that tells who made it. */
+const REAPER = /^(?:\S*\/)?(?:launchd|init|systemd|tini|dumb-init|s6-svscan|runit|wininit|services|smss|svchost)(?:\s|$)/i;
+/** Windows: programs that run inside a console window (a shell, a script program), never the one that holds the window. */
+const WIN_CLIENT = /^(?:\S*\/)?(?:cmd|powershell|pwsh|bash|sh|zsh|fish|dash|ksh|nu|wsl|node|nodejs|bun|deno|python[\d.]*|py|perl|ruby|php|winpty(?:-agent)?|script|expect|unbuffer|conhost|openconsole|peerlink|peer)(?:\s|$)/i;
+
+/**
+ * Whose terminal is this? "person": no coding agent is above this process, and the program that holds the terminal (the
+ * first process above with another terminal: a terminal app, tmux or screen, sshd, or a program that made a
+ * pseudo-terminal; on Windows the first process above that is not a shell or a script program) started before every
+ * coding agent that runs now. An agent cannot have started a program that is older than the agent itself.
+ * "agent": an agent is above (its shell, also when the agent made the terminal). "made": the holder started after an
+ * agent did, so a program of that agent can have made it (python's pty, script, a new tmux server, a terminal app that
+ * an agent opened). "unknown": a parent is gone, or nothing holds the terminal: fail closed.
+ * What this cannot see: keys or a new window that a program gives to a terminal program that ran before the agent (tmux
+ * send-keys, tmux new-window, AppleScript into Terminal): docs/SECURITY.md.
+ */
+export function terminalHolder(procs: ReadonlyMap<number, Proc>, me: number, windows = WINDOWS): { is: "person" } | { is: "agent" | "unknown"; agent?: ShellAgent } | { is: "made"; agent: ShellAgent } {
+  const self = procs.get(me);
+  if (!self) return { is: "unknown" };
+  const agentOf = (p: Proc): ShellAgent | undefined => (SHELL.test(p.args) ? undefined : AGENTS.find(([, re]) => re.test(p.args))?.[0]);
+  let holder: Proc | null = null;
+  for (let i = 0, at = self.ppid; i < 64; i++) {
+    const p = at > 0 ? procs.get(at) : undefined;
+    // A parent that is gone before anything holds the terminal: an orphan of a program that ended. (Above the holder a
+    // gone parent is normal on Windows: explorer's parent ends at the sign-in.)
+    if (!p) {
+      if (!holder) return { is: "unknown" };
+      break;
+    }
+    const a = agentOf(p);
+    if (a) return { is: "agent", agent: a };
+    if (!holder && (windows ? !WIN_CLIENT.test(p.args) : p.tty !== self.tty)) holder = p;
+    if (at <= 1) break;
+    at = p.ppid;
+  }
+  // The first process of the system, or one that takes the orphans of others (systemd --user): it holds no terminal.
+  // There the program that made this terminal has ended, and nothing tells who it was.
+  if (!holder || holder === procs.get(1) || REAPER.test(holder.args)) return { is: "unknown" };
+  // An agent that started before the holder (the nearest one) could have made it.
+  let maker: { agent: ShellAgent; start: number } | null = null;
+  for (const p of procs.values()) {
+    const a = agentOf(p);
+    if (a && p.start <= holder.start && (!maker || p.start > maker.start)) maker = { agent: a, start: p.start };
+  }
+  return maker ? { is: "made", agent: maker.agent } : { is: "person" };
+}
+
+/** "[[dd-]hh:]mm:ss" of ps: seconds. */
+const seconds = (etime: string): number => {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(etime.trim());
+  return m ? Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3]) * 60 + Number(m[4]) : NaN;
+};
+
+/** Every process of this computer that this user can see (pid -> Proc). Throws when nothing lists them. */
+export function snapshot(): Map<number, Proc> {
+  const out = new Map<number, Proc>();
+  if (WINDOWS) {
+    for (const [pid, p] of processes(3000) as Map<number, { ppid: number; started: string; args: string }>) out.set(pid, { ppid: p.ppid, tty: "", start: p.started ? Number(BigInt(p.started) / 10_000n) : Infinity, args: p.args });
+    return out;
+  }
+  if (process.platform === "linux" && existsSync("/proc/self/stat")) {
+    for (const d of readdirSync("/proc")) {
+      if (!/^\d+$/.test(d)) continue;
+      try {
+        const s = readFileSync(`/proc/${d}/stat`, "utf8");
+        const f = s.slice(s.lastIndexOf(")") + 2).split(" ");
+        // (Fields after the name: state, ppid, pgrp, session, tty_nr, ..., starttime as the 20th; ticks since the start.)
+        out.set(Number(d), { ppid: Number(f[1]), tty: f[4] === "0" ? "" : f[4]!, start: Number(f[19]), args: readFileSync(`/proc/${d}/cmdline`, "utf8").replace(/\0+$/, "").replace(/\0/g, " ") });
+      } catch {
+        /* it ended */
+      }
+    }
+    return out;
+  }
+  const now = Date.now();
+  for (const line of execFileSync("ps", ["-A", "-ww", "-o", "pid=,ppid=,tty=,etime=,args="], { encoding: "utf8", timeout: 3000, maxBuffer: 16 << 20 }).split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (m) out.set(Number(m[1]), { ppid: Number(m[2]), tty: m[3] === "??" || m[3] === "?" ? "" : m[3]!, start: now - seconds(m[4]!) * 1000, args: m[5]!.trim() });
+  }
+  return out;
+}
+
+/**
+ * A command that needs a person, run with no agent around it: is this the person's own terminal? A terminal on both
+ * streams, and a holder that no agent can have made (terminalHolder). Fail closed when the processes cannot be read.
+ */
+export function personTerminal(): { is: "person" | "none" | "unknown" } | { is: "made"; agent: string } {
+  const tty = (process.stdin.isTTY && process.stdout.isTTY) || (TEST_BUILD && process.env.PEERLINK_TEST_TTY === "1");
+  if (!tty) return { is: "none" };
+  if (TEST_BUILD) {
+    // The tests run inside an agent themselves: there only what a test says counts.
+    const t = process.env.PEERLINK_TEST_TERMINAL ?? "";
+    return t === "made" ? { is: "made", agent: NAMES.claude } : t === "unknown" ? { is: "unknown" } : { is: "person" };
+  }
+  try {
+    const r = terminalHolder(snapshot(), process.pid);
+    // ("agent": agentAbove did not see it within its 16 steps; the shell of an agent is never the person.)
+    return r.is === "person" ? r : r.is === "made" ? { is: "made", agent: NAMES[r.agent] } : { is: "unknown" };
+  } catch {
+    return { is: "unknown" };
+  }
 }
 
 /**
