@@ -2392,8 +2392,11 @@ export class MailboxBase extends DurableObject<Env> {
 
   /** No connection of that session: did it say goodbye (closed), or is it only not reachable now? */
   private notThere(env: Envelope, session: string | null): DeliverResult {
-    const state = session === null ? null : (this.sql.exec<{ state: string | null }>("SELECT state FROM sessions WHERE name = ?", session).toArray()[0]?.state ?? null);
-    return { status: state === "closed" ? "closed" : "offline", id: env.id, session };
+    const row = session === null ? undefined : this.sql.exec<{ state: string | null; since: number | null }>("SELECT state, since FROM sessions WHERE name = ?", session).toArray()[0];
+    if (row?.state === "closed") return { status: "closed", id: env.id, session };
+    // (A connection that ended a moment ago with no goodbye: the sender's helper tries again for some seconds.)
+    const gone = row?.state === "lost" && row.since ? Date.now() - row.since : null;
+    return { status: "offline", id: env.id, session, ...(gone !== null && gone >= 0 && gone < 120_000 ? { gone_ms: gone } : {}) };
   }
 
   /** For one session: handed over when it is open. Not open, or no confirmation: a message is refused, everything else is stored. */

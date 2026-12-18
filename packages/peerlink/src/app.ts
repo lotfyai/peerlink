@@ -406,11 +406,17 @@ const bigSize = (text: string): string => `${textSize(text)}${Buffer.byteLength(
 
 /** Notices of the last 7 days that are kept to be sent again (store.ts, notices_out). */
 const MAX_NOTICES_OUT = 100;
+/**
+ * How long one send tries again in a short gap before the person hears anything. Under the 20 s that a typed line waits
+ * for its answer (the hook's fast path), with the time of one try on top.
+ */
+const SEND_GAP_MS = Number(TEST_BUILD && process.env.PEERLINK_TEST_SEND_GAP_MS ? process.env.PEERLINK_TEST_SEND_GAP_MS : 10_000);
 /** Contact requests that wait on this computer (one for each person). */
 const MAX_CONTACT_REQUESTS = 100;
 
 /** The same text to the same session again within this time is taken for an accident (or an agent that tries again). */
 export const REPEAT_MS = 30_000;
+const UNKNOWN_MS = 10 * 60_000;
 
 /** The window of that session closed before its agent read the message: nothing of it is kept there (the owner's rule). */
 export const NOT_READ = "not read: the session was closed before it read your message";
@@ -630,6 +636,8 @@ export class PeerApp {
   private clockTold = false;
   /** Texts sent in the last seconds (a hash of recipient, session and text -> when): see REPEAT_MS. */
   private recentSends = new Map<string, number>();
+  /** Texts whose send ended with "it is not known if it arrived": not sent again as a new message for 10 minutes. */
+  private unknownSends = new Map<string, { at: number; id: string }>();
   /** Message id -> its key in recentSends, for a message that the other side did not read. */
   private sendKeyOf = new Map<string, string>();
   /** Time of the last user prompt in this session (from the plugin hooks), for loop protection. */
@@ -3868,22 +3876,46 @@ export class PeerApp {
     return this.relayFor(relay).op(op, args);
   }
 
+  /**
+   * One envelope, with the same id on every try (it arrives one time). "If any piece is down, it should retry": a short
+   * gap (the server restarts, a moment with no network, the other side reconnects) is tried again for some seconds before
+   * the person hears anything. And once a copy may have reached the other helper (the server passed it on and heard no
+   * confirmation, or a try got no answer), the end is never "nothing was sent": it is "not known", and the other side's
+   * receipt tells it when that computer is back (a sleeping laptop keeps what it got).
+   */
   async sendEnvelope(env: Envelope, relay: string, prefer: string | null = null): Promise<SendResult & { choices?: Array<Record<string, unknown>> }> {
-    try {
-      let r = await this.sendOnce(env, relay, prefer);
-      // The server passed it on, and the other helper did not confirm it in time (nothing is kept at the server). The same
-      // envelope again: its id arrives one time. After three tries the answer stays "not known".
-      for (let i = 1; r.status === "unconfirmed" && i <= 2; i++) {
-        await new Promise((done) => setTimeout(done, 400 * i));
+    const end = Date.now() + SEND_GAP_MS;
+    const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    let handed = false;
+    let r: (SendResult & { choices?: Array<Record<string, unknown>> }) | null = null;
+    for (let i = 0; ; i++) {
+      try {
         r = await this.sendOnce(env, relay, prefer);
+      } catch (e) {
+        if (!(e instanceof RelayCallError) || !["timeout", "disconnected", "busy"].includes(e.code)) throw e;
+        // (No answer on a silent line: the server may have it already. It is not tried again here: the caller keeps the
+        // same message for the moment the connection answers, so the person waits for one try, not for several.)
+        if (e.code === "timeout") {
+          if (r?.status === "unconfirmed") return { ...r, status: "unconfirmed" };
+          throw e;
+        }
+        if (Date.now() >= end) {
+          if (handed) return { status: "unconfirmed", id: env.id, session: env.session };
+          throw e;
+        }
+        if (e.code === "busy") await sleep(1000 + Math.random() * 2000);
+        else await this.conn?.waitOnline(Math.max(500, end - Date.now())).catch(() => {});
+        await sleep(200 + Math.random() * 600);
+        continue;
       }
-      return r;
-    } catch (e) {
-      // No answer, or a busy server: the relay may have it already. The same envelope again is safe (its id arrives only once).
-      if (!(e instanceof RelayCallError) || !["timeout", "disconnected", "busy"].includes(e.code)) throw e;
-      if (e.code === "busy") await new Promise((r) => setTimeout(r, 1000 + Math.random() * 2000));
-      return this.sendOnce(env, relay, prefer);
+      if (r.status === "unconfirmed") handed = true;
+      // A short gap: the other helper's connection ended a moment ago with no goodbye, or this one came back just now.
+      const gap = r.status === "offline" && ((r.gone_ms !== undefined && r.gone_ms < 60_000) || Date.now() - (this.conn?.onlineAt ?? 0) < 60_000);
+      if (!((r.status === "unconfirmed" && i < 2) || gap) || Date.now() >= end) break;
+      await sleep(r.status === "unconfirmed" ? 400 * (i + 1) : Math.min(1500 * (i + 1), Math.max(0, end - Date.now())));
     }
+    if (handed && (r.status === "offline" || r.status === "closed")) return { ...r, status: "unconfirmed" };
+    return r;
   }
 
   private async sendOnce(env: Envelope, relay: string, prefer: string | null): Promise<SendResult & { choices?: Array<Record<string, unknown>> }> {
@@ -4937,12 +4969,34 @@ export class PeerApp {
     const key = sha256hex(JSON.stringify([c.code, session, extra.reply_to ?? null, text]));
     const started = Date.now();
     for (const [k, at] of this.recentSends) if (started - at >= REPEAT_MS) this.recentSends.delete(k);
+    // The same text after "it is not known if it arrived": it can still arrive (a computer that sleeps keeps what it got),
+    // so a second copy would do the work two times. (The same message, with its id, arrives one time; a new one would not.)
+    for (const [k, x] of this.unknownSends) if (started - x.at >= UNKNOWN_MS) this.unknownSends.delete(k);
+    const unknown = this.unknownSends.get(key);
+    if (unknown)
+      return {
+        status: "already_sent",
+        to: label(c),
+        msg_id: unknown.id,
+        say: answer(failed("Not sent again"), { notes: [`It is not known yet if ${c.name} got this text. If that computer is back, it arrives there by itself, one time.`, "To send it as a new message anyway, change the text, or wait 10 minutes."] }),
+      };
     if (this.recentSends.has(key))
       return { status: "already_sent", to: label(c), say: answer(failed("Not sent again"), { notes: [`${c.name} got exactly this text a moment ago. Wait 30 seconds, or change the text.`] }) };
     this.recentSends.set(key, started);
     /** No connection (nothing was sent), or a busy server: the message waits here and goes out by itself. */
     const later = async (x: Envelope, e: unknown): Promise<Record<string, unknown> | null> => {
-      if (!(e instanceof RelayCallError) || !["offline", "busy"].includes(e.code) || !(await this.keepForLater(t, x, info))) return null;
+      if (!(e instanceof RelayCallError) || !["offline", "busy", "timeout"].includes(e.code) || !(await this.keepForLater(t, x, info))) return null;
+      // No answer at all on a silent line: maybe it went, maybe not. The same message (its id) goes again by itself when
+      // the connection answers; the other side takes it one time.
+      if (e.code === "timeout")
+        return {
+          status: "waiting_connection",
+          to: label(c),
+          msg_id: x.id,
+          say: answer(waits(`It is not known yet if your message reached ${c.name}`), {
+            notes: ["The connection gave no answer. peerlink sends the same message again by itself when it answers; it arrives one time.", "Do not send it again."],
+          }),
+        };
       return {
         status: "waiting_connection",
         to: label(c),
@@ -5007,6 +5061,7 @@ export class PeerApp {
     if (r.session) this.lastSession.set(t.code, r.session);
     // Nothing was sent (the session is not open): the same text can go again at once, when it is open.
     if (r.status === "closed" || r.status === "offline") this.recentSends.delete(key);
+    if (r.status === "unconfirmed") this.unknownSends.set(key, { at: Date.now(), id: env.id });
     // (And when the other side says later that it was not read: see onReceipt.)
     else {
       if (this.sendKeyOf.size > 200) this.sendKeyOf.clear();

@@ -8,7 +8,7 @@ import { deriveCode, fromB64, fromUtf8, originOf, toB64, ulid, utf8, type Envelo
 import { boxBeforeNm, boxDecryptAfterNm, boxEncryptAfterNm, genBoxKeyPair, genSignKeyPair, sodiumReady } from "@peerlink/protocol/sodium";
 import { Identity } from "../src/identity.ts";
 import { WakeService, grantHolds, keyMark, type WakeConn } from "../src/service-core.ts";
-import type { Contact } from "../src/store.ts";
+import { sessionState, updateState, type Contact } from "../src/store.ts";
 import { STRONGER_SWITCH, WAKE_PROMPT, processesBelow, wakeCommand, type WakeCommand } from "../src/wake.ts";
 import { WAKE_LINE } from "../src/antigravity.ts";
 import { askService, loadWake, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, updateWake, type WakeRecord } from "../src/wake-store.ts";
@@ -246,6 +246,20 @@ describe("wake: a message for a closed session", () => {
     expect(line).toMatchObject({ who: "Sara", session: "shop", end: "replied" });
     expect(runLineText(line!)).toMatch(/^Sara \d\d:\d\d, \d+ s, replied$/);
     // No receipt of the service for a run that went well: the run's helper wrote "read" and "done" itself.
+    expect(receipts(sara)).toEqual([]);
+  });
+
+  it("one id, one time: a message that a window of the session took already (the same id again, a retry of its sender) starts no run", async () => {
+    const shop = record("shop", { s: sara.contact });
+    await hold(shop);
+    await service();
+    const env = message(sara, bob, shop.wake, "the same message again");
+    // The window's helper took this id before it closed (app.ts writes it into the session's list of seen ids).
+    await updateState((st) => void (sessionState(st, shop.endpoint).seen[env.id] = Date.now()));
+    connOf(shop).give(8, env);
+    await until(() => connOf(shop).acked.includes(8));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(runs).toHaveLength(0);
     expect(receipts(sara)).toEqual([]);
   });
 
