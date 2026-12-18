@@ -346,7 +346,18 @@ export function codeWaits(sessionId, now = Date.now()) {
  * "/peer" there (antigravity-plugin.ts writes that into the list).
  */
 export const PASTED_INVITE = /^peer\s+(accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:[ \t]+as[ \t]+\S.{0,39}|[ \t]+yes)?)$/i;
+/**
+ * One root word typed two times ("/peer peer message ...", "/peer peerlink message ...", "peerlink peer message ..."): the
+ * line is that command once. Only before a word of peerlink ("peerlink peer review" stays as it is).
+ */
+export const oneRoot = (line) => String(line).replace(/^peerlink\s+(?:peer|peerlink)\s+(?=(\S+))/i, (all, word) => (knownFirstWord(word) ? "peerlink " : all));
+
 export function typedCommand(prompt, place = "") {
+  const form = typedCommandOnce(prompt, place);
+  return { ...form, text: oneRoot(form.text) };
+}
+
+function typedCommandOnce(prompt, place) {
   const text = joinedInvite(typeof prompt === "string" ? prompt.trim() : "");
   // The line of an invite, pasted as it is: "peer accept https://peerlink-cli.com/i/#...". The plain word peer is no root
   // (a sentence can start with it: "peer review this change"); this one exact form, with a peerlink invite link, is safe.

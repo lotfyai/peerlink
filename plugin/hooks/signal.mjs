@@ -279,6 +279,9 @@ async function main() {
         block("✗ Nothing done\n\n  peerlink could not take this line now. Nothing was sent to your agent.\n  Type it again in a moment.");
         return;
       }
+      // peerlink's module in Claude Code asked for the answer to a "/peer" line (register.js answer): the line is shown, and
+      // no prompt goes to the model, so no turn starts. Nothing more happens here (never a turn that runs for the helper).
+      if (input.peerlink_display === true) return;
       // Two writers: while a run with no window works in this conversation, no prompt of this window starts (it stays in
       // the input box). After the run a window that opened before its end must read the conversation again first: Claude
       // Code keeps the conversation in the window's memory, and the end of the run is not in it.
