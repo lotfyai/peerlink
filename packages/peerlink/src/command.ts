@@ -45,7 +45,7 @@ import { helpText } from "./help.ts";
 import { goneAnswer } from "./gone.ts";
 import { WORDS, unknownWord as unknownLine } from "../../../plugin/hooks/root.mjs";
 import { shareWish, type Wish } from "./wish.ts";
-import { rowLabel, rowWords, rowsNow, type StrongRow } from "./access.ts";
+import { ROW_TEXT, rowLabel, rowWords, rowsNow, type StrongRow } from "./access.ts";
 import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
 import { askedText, codeLine, colleague, colleagueSaved, colleaguesToShare, orgCommand, orgRow, ownLine as ownsLine, sameName } from "./org-command.ts";
@@ -1101,9 +1101,9 @@ function rowChoice(session: string, people: Contact[]): Record<string, unknown> 
       multi: false,
       options: [
         // (Each row fits a terminal of 80 columns with its number; the safe row first, and a row that changes nothing last.)
-        { label: "Ask first: you see each message and say yes or no.", then: `share ${names} ask first` },
-        { label: "Always allow: may give work, done at once. Commands too.", then: `share ${names} always allow` },
-        { label: "It's me: only for yourself. Runs as yours, no peerlink block.", then: `share ${names} it's me` },
+        { label: ROW_TEXT.ask, then: `share ${names} ask first` },
+        { label: ROW_TEXT.always, then: `share ${names} always allow` },
+        { label: ROW_TEXT.me, then: `share ${names} it's me` },
         { label: "Not now: share nothing.", then: "not now share" },
       ],
     },
@@ -1332,14 +1332,13 @@ async function requestRows(app: SessionApp, r: { from: string; name: string }, m
   // (A terminal is no session: the rows of a share say there where to type it.)
   const question = ep ? `${name} asks for access. Share "${ep.name}" with ${name}?${more}` : `${name} asks for access to a session${more}`;
   const strong = !!c && c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm;
-  // (Every row fits in 76 columns: a long name is "they" there.)
-  const they = name.length > 16 ? "they" : name;
+  // (The same words as every list of the three rows: ROW_TEXT.)
   const options = [
-    { label: "Ask first: you see each message and say yes or no.", then: `share ${who} ask first` },
+    { label: ROW_TEXT.ask, then: `share ${who} ask first` },
     ...(strong
       ? [
-          { label: `Always allow: ${they} may give work. Done at once, commands too.`, then: `share ${who} always allow` },
-          { label: "It's me: this is my own account. Runs as my prompt.", then: `share ${who} it's me` },
+          { label: ROW_TEXT.always, then: `share ${who} always allow` },
+          { label: ROW_TEXT.me, then: `share ${who} it's me` },
         ]
       : []),
     { label: "No: do not share", then: `deny ${who}` },

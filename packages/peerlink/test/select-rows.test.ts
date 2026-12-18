@@ -165,7 +165,7 @@ describe("SEL-021: commands with no name", () => {
 });
 
 describe("SEL-009, SEL-018: a person who asks for access", () => {
-  const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: sarah may give work. Done at once, commands too.\n    3  It\'s me: this is my own account. Runs as my prompt.\n    4  No: do not share\n    5  Not now';
+  const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: may give work, done at once. Commands too.\n    3  It\'s me: only for yourself. Runs as yours, no peerlink block.\n    4  No: do not share\n    5  Not now';
   const asks = async () => {
     expect(await typed(desk, "/peer ask anna for access")).toMatch(/anna is asked for access/);
     await until(() => json(annaHome, "state.json"), (s) => (s.requests_in ?? []).some((r: { state: string }) => r.state === "pending"));
