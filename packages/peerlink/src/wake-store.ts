@@ -55,6 +55,12 @@ export interface WakeRecord {
    */
   keeper?: number;
   /**
+   * The keeper's start time and its mark (attacker audit S2: a new keeper can get the process id of a killed one). A
+   * helper takes the grants over only from the keeper with the same id, start time and mark.
+   */
+  keeper_started?: string;
+  keeper_id?: string;
+  /**
    * The agent's own process (from its SessionStart hook). Its end hook names it: only that word says that THIS window ended
    * in the normal way (Claude Code ends peerlink's helper before its end hook runs).
    */

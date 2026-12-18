@@ -11,7 +11,8 @@
 //                         program is refused ("already has an active writer"): then the run goes through that program
 //                         (--remote). A step that would ask is refused by Codex; no line names it.
 //   OpenCode 2.5.1        the guard and the tools load (peerlink's launcher). A step that would ask is refused, and a line
-//                         names it.
+//                         names it. But a window that opens the same conversation during a run does the run's unfinished
+//                         prompt a second time, and a plain `opencode` window (no peerlink) cannot be held back: NO wake.
 //   Antigravity CLI       peerlink's helper does not start in print mode, and peerlink's own tools are refused there. So
 //                         the guard would be off: NO wake. Its senders hear "closed".
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -25,7 +26,10 @@ export const WAKE_PROMPT = "peerlink: something waits for this session. peerlink
 export const CAN_WAKE: Record<WakeAgent, { ok: boolean; why?: string }> = {
   "claude-code": { ok: true },
   codex: { ok: true },
-  opencode: { ok: true },
+  // (Coordinator decision W-04: only if "the run ends first" holds for EVERY window. A plain `opencode` window has no peerlink
+  // at all (OpenCode's own shared background server), so nothing can hold it back, and a real run showed that OpenCode
+  // then does the run's unfinished prompt a second time.)
+  opencode: { ok: false, why: "OpenCode would do the work of a run a second time when a plain opencode window opens that conversation, and peerlink cannot hold such a window back, so a closed OpenCode session stays closed." },
   antigravity: { ok: false, why: "Antigravity CLI does not load peerlink's guard in a run with no window, so a closed Antigravity session stays closed." },
 };
 

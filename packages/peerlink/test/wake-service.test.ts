@@ -46,11 +46,23 @@ class FakeConn implements WakeConn {
   state = "online";
   acked: number[] = [];
   sent: Envelope[] = [];
+  /** Frames that the service sent to the server (chat_hold, chat_ok). */
+  frames: Array<Record<string, unknown>> = [];
   stopped = false;
   private fn: ((seq: number, env: Envelope) => void) | null = null;
+  private onFrame: ((f: Record<string, unknown>) => void) | null = null;
   constructor(readonly address: string) {}
-  on(_e: "envelope", fn: (seq: number, env: Envelope) => void): void {
-    this.fn = fn;
+  on(e: string, fn: (...a: never[]) => void): void {
+    if (e === "envelope") this.fn = fn as unknown as (seq: number, env: Envelope) => void;
+    if (e === "frame") this.onFrame = fn as unknown as (f: Record<string, unknown>) => void;
+  }
+  sendFrame(f: Record<string, unknown>): boolean {
+    this.frames.push(f);
+    return this.state === "online";
+  }
+  /** The server passes a chat app's question to this connection. */
+  ask(f: Record<string, unknown>): void {
+    this.onFrame?.(f);
   }
   start(): void {}
   ack(seqs: number[]): void {
@@ -109,10 +121,14 @@ async function hold(...recs: WakeRecord[]): Promise<void> {
 
 /** The processes below a run's agent, as the test plays them (wake.ts processesBelow). */
 let below: Set<number> = new Set();
+/** The one check of a chat app's message, as the test plays it (chat-desk.ts checkChatMessage at the join). */
+let checkChat: ((session: string, env: Envelope, grant: (app: { id: string; key: string }, at: number) => boolean) => Promise<{ app: { id: string; name: string }; at: number }>) | undefined = undefined;
 
 async function service(limits: Record<string, number> = {}): Promise<WakeService> {
   svc = new WakeService({
     below: async () => new Set(below),
+    ...(checkChat ? { checkChat } : {}),
+    chatKeyMark: (a) => `mark-${a.id}`,
     identity: bob.id,
     contacts: async () => contacts,
     connect: (address) => {
@@ -150,6 +166,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   below = new Set();
+  checkChat = undefined;
   home = mkdtempSync(path.join(os.tmpdir(), "pl-wake-"));
   process.env.PEERLINK_HOME = home;
   bob = person("Bob");
@@ -379,6 +396,74 @@ describe("wake: how a run ends", () => {
     expect((await until(async () => (await runLines())[0]))?.end).toBe("no_progress");
   }, 20_000);
 
+  it("a chat app with a strong row opens a closed session (DESIGN-phone-wake.md): checked with no window, the run gets it with the time of the check, and its answer waits in memory for the app after the run", async () => {
+    const shop = record("shop", { s: sara.contact }, { grants: { "mcp:app1": { row: "me" as const, since: 1000, key: "mark-app1" } } });
+    await hold(shop);
+    const seen: Array<{ session: string; id: string }> = [];
+    checkChat = async (session, env, grant) => {
+      seen.push({ session, id: env.id });
+      // (The real check opens and proves the message; then the grant of the record.)
+      if (!grant({ id: "app1", key: "k" }, 2000)) throw new Error("no strong row");
+      return { app: { id: "app1", name: "claude chat" }, at: 2000 };
+    };
+    await service();
+    const conn = connOf(shop);
+    // The server learns which chat apps this held session opens for, and its word. In memory there; nothing else.
+    expect(conn.frames.at(-1)).toEqual({ t: "chat_hold", sessions: [{ session: shop.endpoint, apps: ["app1"], word: "opens" }] });
+    const id = ulid();
+    conn.give(7, { v: 1, id, kind: "mcp", from: "mcp:app1", to: bob.id.code, session: shop.endpoint, hop: 0, ts: Date.now(), ciphertext: "x" } as Envelope);
+    await until(() => runs.length === 1);
+    expect(seen).toEqual([{ session: shop.endpoint, id }]);
+    expect(conn.acked).toContain(7);
+    expect(conn.frames.at(-1)).toMatchObject({ sessions: [{ word: "opening" }] });
+    // The run's helper takes it, with the time of the service's check (from this local socket only).
+    const t = await take(shop, runs[0]!.env.PEERLINK_WAKE_RUN);
+    expect((t.envelopes as Envelope[]).map((e) => e.id)).toEqual([id]);
+    expect(typeof (t.checked as Record<string, number>)[id]).toBe("number");
+    expect(conn.frames.at(-1)).toMatchObject({ sessions: [{ word: "works" }] });
+    // The run's desk copies its answer at once (locked for the app: the service cannot open it).
+    expect(await svc!.handle({ event: "ChatAnswer", endpoint: shop.endpoint, id, app: "app1", state: "done", answers: ["LOCKED-ANSWER"] })).toEqual({ ok: true });
+    // Another app (no strong row here) gets no copy kept.
+    expect(await svc!.handle({ event: "ChatAnswer", endpoint: shop.endpoint, id: ulid(), app: "app2", answers: ["x"] })).toEqual({ ok: false });
+    runs[0]!.exit(0);
+    await until(() => (conn.frames.at(-1)?.sessions as Array<{ word: string }> | undefined)?.[0]?.word === "done");
+    // After the run, a NEW chat conversation asks with no id: peek gives the answer, get gives it, then it is read.
+    conn.ask({ t: "chat", n: "p1", do: "peek", app: "app1" });
+    await until(() => conn.frames.some((f) => f.n === "p1"));
+    expect(conn.frames.find((f) => f.n === "p1")).toMatchObject({ t: "chat_ok", id });
+    conn.ask({ t: "chat", n: "g1", do: "get", app: "app1", id, wait: 0 });
+    await until(() => conn.frames.some((f) => f.n === "g1"));
+    expect(conn.frames.find((f) => f.n === "g1")).toEqual({ t: "chat_ok", n: "g1", found: true, id, state: "done", answers: ["LOCKED-ANSWER"] });
+    conn.ask({ t: "chat", n: "p2", do: "peek", app: "app1" });
+    await until(() => conn.frames.some((f) => f.n === "p2"));
+    expect(conn.frames.find((f) => f.n === "p2")).toMatchObject({ last: { id } });
+    // Another app asks for it: nothing. A file: nothing (no file goes to a closed session).
+    conn.ask({ t: "chat", n: "g2", do: "get", app: "app2", id });
+    conn.ask({ t: "chat", n: "l1", do: "link", app: "app1", link: "x" });
+    await until(() => conn.frames.some((f) => f.n === "l1"));
+    expect(conn.frames.find((f) => f.n === "g2")).toEqual({ t: "chat_ok", n: "g2", found: false });
+    expect(conn.frames.find((f) => f.n === "l1")).toEqual({ t: "chat_ok", n: "l1", found: false });
+    // No text of a chat app's message and no answer is in a file of peerlink.
+    const files = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? files(path.join(d, f.name)) : f.isFile() ? [path.join(d, f.name)] : []));
+    expect(files(home).filter((f) => readFileSync(f, "utf8").includes("LOCKED-ANSWER"))).toEqual([]);
+  }, 20_000);
+
+  it("a chat app with no strong row in the closed session: its message is confirmed and dropped, nothing starts, and the app is not named to the server", async () => {
+    const shop = record("shop", { s: sara.contact });
+    await hold(shop);
+    checkChat = async (_s, _e, grant) => {
+      if (!grant({ id: "app9", key: "k" }, 2000)) throw new Error("no strong row");
+      return { app: { id: "app9", name: "claude chat" }, at: 2000 };
+    };
+    await service();
+    const conn = connOf(shop);
+    expect(conn.frames.filter((f) => f.t === "chat_hold")).toEqual([]);
+    conn.give(3, { v: 1, id: ulid(), kind: "mcp", from: "mcp:app9", to: bob.id.code, session: shop.endpoint, hop: 0, ts: Date.now(), ciphertext: "x" } as Envelope);
+    await until(() => conn.acked.includes(3));
+    await sleep(300);
+    expect(runs.length).toBe(0);
+  });
+
   it.skipIf(process.platform === "win32")("the processes below a run's agent: a command that it started is there while it runs", async () => {
     const { spawn } = await import("node:child_process");
     const sh = spawn("/bin/sh", ["-c", "sleep 3 & wait"], { stdio: "ignore" });
@@ -595,9 +680,10 @@ describe("wake: the one prompt and the switches", () => {
       wakeCommand("claude-code", "c-1", { bin: "claude" }),
       wakeCommand("codex", "c-1", { bin: "codex" }),
       wakeCommand("codex", "c-1", { bin: "codex", codexHasIt: true }),
-      wakeCommand("opencode", "ses_1", { bin: "opencode" }),
-      wakeCommand("opencode", "ses_1", { bin: "opencode", launcher: ["/x/peerlink", "opencode"] }),
     ];
+    // OpenCode and Antigravity CLI: no wake (decisions W-04 and 1): no command is made for them.
+    expect(() => wakeCommand("opencode", "ses_1", { bin: "opencode" })).toThrow(/OpenCode/);
+    expect(() => wakeCommand("antigravity", "c-1", { bin: "agy" })).toThrow(/Antigravity/);
     for (const c of all) {
       expect(c.args.filter((a) => STRONGER_SWITCH.test(a))).toEqual([]);
       expect(c.args.filter((a) => a === WAKE_PROMPT).length).toBe(1);
@@ -605,7 +691,6 @@ describe("wake: the one prompt and the switches", () => {
     }
     expect(all[0]!.args).toContain("none");
     expect(all[2]!.args.slice(-2)).toEqual(["--remote", "unix://"]);
-    expect(all[4]).toEqual({ file: "/x/peerlink", args: ["opencode", "run", "--session", "ses_1", "--format", "json", WAKE_PROMPT] });
     for (const bad of ["--dangerously-skip-permissions", "--permission-mode=bypassPermissions", "--full-auto", "--auto", "--sandbox", "-c", "--dangerously-bypass-hook-trust", "--bare"]) expect(STRONGER_SWITCH.test(bad), bad).toBe(true);
     expect(() => wakeCommand("claude-code", "a b; rm -rf", { bin: "claude" })).toThrow(/conversation/);
   });

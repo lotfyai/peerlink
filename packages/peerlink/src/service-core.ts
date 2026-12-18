@@ -24,6 +24,10 @@ import { addRunLine, clearMark, clearServiceInfo, isHeld, loadWake, markEnded, r
 /** The connection of one wake id, as the service needs it (relay-client.ts gives the real one). */
 export interface WakeConn {
   on(event: "envelope", fn: (seq: number, env: Envelope) => void): unknown;
+  /** Every other frame of the server (a chat app's question: `{ t: "chat", ... }`). */
+  on(event: "frame", fn: (f: Record<string, unknown>) => void): unknown;
+  on(event: "state", fn: (state: string) => void): unknown;
+  sendFrame(f: Record<string, unknown>): boolean;
   start(): void;
   ack(seqs: number[]): void;
   request(op: string, args: Record<string, unknown>, ms?: number): Promise<unknown>;
@@ -68,6 +72,14 @@ export interface Deps {
   /** Send an envelope to a contact at another server than this account's own. */
   post(relay: string, env: Envelope): Promise<void>;
   startRun: typeof startRun;
+  /**
+   * A chat app's message to a closed session (DESIGN-phone-wake.md): the ONE check of chat-desk.ts (checkChatMessage: the
+   * account's keys, the app in chat.json, this computer's list and tag, the proof, 10 minutes), with `grant` for the
+   * record's strong row. Throws the reason. Without it, no chat app opens a closed session.
+   */
+  checkChat?: (session: string, env: Envelope, grant: (app: { id: string; key: string }, at: number) => boolean) => Promise<{ app: { id: string; name: string }; at: number }>;
+  /** The mark of a chat app's key as the rows code writes it in a grant (chat-share.ts chatKeyMark). */
+  chatKeyMark?: (app: { id: string; key: string }) => string;
   /** The processes below a run's agent now (wake.ts processesBelow). Without it, only output and hooks count as progress. */
   below?: (pid: number) => Promise<Set<number>>;
   log(msg: string): void;
@@ -87,7 +99,28 @@ interface Waiting {
   taken?: true;
   /** The connection that its receipts go out on (the session's own, also in the moment when the session is dropped). */
   via: WakeConn;
+  /** A chat app's message: the app, and when this service checked it (the run's desk counts its 10 minutes from then). */
+  chat?: { app: string; checkedAt: number };
 }
+
+/** A chat app's message and its answers, in this process's memory only (never a file): until read, at most 24 hours. */
+interface ChatMsg {
+  endpoint: string;
+  app: string;
+  /** chat-desk.ts ChatMessageState. */
+  state: string;
+  /** Locked for the app by the run's desk (lockChatAnswer): this process cannot open them. */
+  answers: string[];
+  created: number;
+  /** When the oldest answer that nobody read came. */
+  at: number;
+  read: boolean;
+}
+
+const CHAT_KEEP_MS = 24 * 3_600_000;
+const CHAT_MAX = 300;
+const CHAT_ANSWERS_MAX = 50;
+const CHAT_ANSWER_CHARS = 200_000;
 
 interface Run {
   id: string;
@@ -116,6 +149,8 @@ interface Held {
   conn: WakeConn;
   waiting: Waiting[];
   run: Run | null;
+  /** The last chat_hold list that the server took on this connection. */
+  holdSaid?: string;
 }
 
 /** The mark of a sender's keys, as access.ts makes it. */
@@ -161,6 +196,9 @@ export class WakeService {
   readonly startedAt: number;
   /** Sessions that could not be held: more than the limit. Their names, for the status. */
   private over: string[] = [];
+  /** Chat apps' messages and answers of held sessions, by message id (memory only). */
+  private chat = new Map<string, ChatMsg>();
+  private chatWaiters = new Map<string, Set<() => void>>();
   onStopped: () => void = () => {};
 
   constructor(private d: Deps) {
@@ -260,21 +298,31 @@ export class WakeService {
       if (!r || r.wake !== h.rec.wake || r.conv !== h.rec.conv) {
         this.drop(h, r ? "moved" : "gone");
         this.held.delete(id);
-      } else h.rec = r;
+      } else {
+        h.rec = r;
+        this.sayHold(h);
+      }
     }
     for (const [id, r] of keep) {
       if (this.held.has(id)) continue;
       const conn = this.d.connect(r.wake);
       const h: Held = { rec: r, conn, waiting: [], run: null };
       conn.on("envelope", (seq, env) => void this.onEnvelope(h, seq, env).catch((e) => this.d.log(`a message could not be handled: ${(e as Error).message}`)));
+      conn.on("frame", (f) => void this.onFrame(h, f).catch((e) => this.d.log(`a chat app's question: ${(e as Error).message}`)));
+      // (After each login the server knows nothing of the last one: the list goes again.)
+      conn.on("state", (s) => void (s === "online" && (delete h.holdSaid, this.sayHold(h))));
       conn.start();
       this.held.set(id, h);
+      this.sayHold(h);
     }
   }
 
   private drop(h: Held, why: "gone" | "moved"): void {
     // A run for a session that was taken away ends now: unshare, block and remove work at once, as in a window.
     if (h.run) this.endRun(h, "stopped");
+    // (The chat apps hear "closed" from now on; the answers of this session are not given any more.)
+    h.conn.sendFrame({ t: "chat_hold", sessions: [] });
+    for (const [id, m] of this.chat) if (m.endpoint === h.rec.endpoint) this.chat.delete(id);
     for (const w of h.waiting) void this.receipt(w, "dropped", { why: "closed" });
     h.waiting = [];
     void new Promise((r) => setTimeout(r, why === "gone" ? 300 : 0)).then(() => h.conn.stop(1000, "bye").catch(() => {}));
@@ -331,6 +379,7 @@ export class WakeService {
    * service took it.
    */
   async onEnvelope(h: Held, seq: number | null, env: Envelope, later = false): Promise<boolean> {
+    if (env?.kind === "mcp") return this.onChat(h, seq, env);
     // Everything else that the server sends to every connection of the account (notices, receipts for other sessions) is
     // not this process's: it is not confirmed, so the server keeps it for the person's own sessions.
     if (this.stopping || env?.kind !== "peer" || (env.session !== h.rec.wake && !(later && env.session === h.rec.endpoint))) return false;
@@ -362,6 +411,145 @@ export class WakeService {
     if (h.run || this.running() >= this.lim.atOnce) void this.receipt(w, "queued", { pos: h.waiting.length });
     this.next();
     return true;
+  }
+
+  // ------------------------------------------------------------------ chat apps (DESIGN-phone-wake.md)
+
+  /** The chat apps that have a strong row in this held session, and its word for them; the server keeps it in memory. */
+  private sayHold(h: Held): void {
+    const apps = Object.keys(h.rec.grants).filter((c) => c.startsWith("mcp:")).map((c) => c.slice(4));
+    const answersWait = [...this.chat.values()].some((m) => m.endpoint === h.rec.endpoint && m.answers.length > 0 && !m.read);
+    const word = h.run ? (h.run.took ? "works" : "opening") : answersWait ? "done" : "opens";
+    const said = JSON.stringify(apps.length ? [{ session: h.rec.endpoint, apps, word }] : []);
+    if (said === (h.holdSaid ?? "[]") || h.conn.state !== "online") return;
+    if (h.conn.sendFrame({ t: "chat_hold", sessions: JSON.parse(said) as unknown[] })) h.holdSaid = said;
+  }
+
+  /** Has this chat app a strong row of the record, chosen before its message? */
+  private chatGrant(h: Held, app: { id: string; key: string }, at: number): boolean {
+    const g = h.rec.grants[`mcp:${app.id}`];
+    return Boolean(g && (g.row === "always" || g.row === "me") && at > g.since && (!this.d.chatKeyMark || g.key === this.d.chatKeyMark(app)));
+  }
+
+  /** A chat app's message, routed here by the server for an app that this connection named (chat_hold). */
+  private async onChat(h: Held, seq: number | null, env: Envelope): Promise<boolean> {
+    const done = (v: boolean): boolean => {
+      // (Confirmed in every case: nothing waits at the server.)
+      if (seq !== null) h.conn.ack([seq]);
+      return v;
+    };
+    if (this.stopping || env.session !== h.rec.endpoint || typeof env.from !== "string" || !env.from.startsWith("mcp:")) return done(false);
+    if (this.chat.has(env.id)) return done(true);
+    let ok: { app: { id: string; name: string }; at: number } | null = null;
+    try {
+      if (!this.d.checkChat) throw new Error("this peerlink cannot check a chat app's message");
+      ok = await this.d.checkChat(h.rec.endpoint, env, (app, at) => this.chatGrant(h, app, at));
+    } catch (e) {
+      this.d.log(`a chat app's message was refused: ${(e as Error).message}`);
+    }
+    if (!ok) return done(false);
+    const now = this.d.now();
+    this.tidyChat();
+    this.chat.set(env.id, { endpoint: h.rec.endpoint, app: ok.app.id, state: "sent", answers: [], created: now, at: 0, read: false });
+    if (h.waiting.length >= this.lim.waiting) {
+      this.chatState(env.id, "full");
+      return done(true);
+    }
+    h.waiting.push({ seq, env, code: `mcp:${ok.app.id}`, who: ok.app.name, fromSession: null, at: now, via: h.conn, chat: { app: ok.app.id, checkedAt: now } });
+    done(true);
+    this.next();
+    this.sayHold(h);
+    return true;
+  }
+
+  private chatState(id: string, state: string): void {
+    const m = this.chat.get(id);
+    if (!m || m.state === "done" || m.state === "full") return;
+    m.state = state;
+    this.chatNewsFor(id);
+  }
+
+  private chatNewsFor(id: string): void {
+    for (const f of this.chatWaiters.get(id) ?? []) f();
+    this.chatWaiters.delete(id);
+  }
+
+  /** Wait until this message has news, at most `ms`. */
+  private chatNews(id: string, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const set = this.chatWaiters.get(id) ?? new Set<() => void>();
+      const t = setTimeout(() => (set.delete(go), resolve()), ms);
+      const go = (): void => (clearTimeout(t), resolve());
+      set.add(go);
+      this.chatWaiters.set(id, set);
+    });
+  }
+
+  /** At most 24 hours and 300 messages: the oldest read ones go first. */
+  private tidyChat(): void {
+    const now = this.d.now();
+    for (const [id, m] of this.chat) if (now - m.created > CHAT_KEEP_MS) this.chat.delete(id);
+    const over = this.chat.size - CHAT_MAX;
+    if (over > 0) for (const [id] of [...this.chat].sort((a, b) => Number(b[1].read) - Number(a[1].read) || a[1].created - b[1].created).slice(0, over)) this.chat.delete(id);
+  }
+
+  /** The run's helper copied an answer (or a new state) of a chat app's message: kept here, so the app gets it after the run. */
+  private chatCopy(h: Held, m: Record<string, unknown>): boolean {
+    const id = typeof m.id === "string" ? m.id : "";
+    const app = typeof m.app === "string" ? m.app : "";
+    if (!id || !app || !Object.hasOwn(h.rec.grants, `mcp:${app}`)) return false;
+    this.tidyChat();
+    const now = this.d.now();
+    // (A message that the session writes first, or that the run got from the window before: it is new here.)
+    const c = this.chat.get(id) ?? { endpoint: h.rec.endpoint, app, state: "done", answers: [], created: now, at: 0, read: false };
+    if (c.endpoint !== h.rec.endpoint || c.app !== app) return false;
+    const answers = Array.isArray(m.answers) ? m.answers.filter((a): a is string => typeof a === "string" && a.length <= CHAT_ANSWER_CHARS).slice(0, CHAT_ANSWERS_MAX) : null;
+    if (answers && answers.length > c.answers.length) {
+      if (c.read || !c.at) c.at = now;
+      c.answers = answers;
+      c.read = false;
+    }
+    if (typeof m.state === "string" && /^(?:sent|working|waiting|held|done|full)$/.test(m.state)) c.state = m.state;
+    this.chat.set(id, c);
+    this.chatNewsFor(id);
+    this.sayHold(h);
+    return true;
+  }
+
+  /** A chat app asks, through the server, on this held session's connection (HANDOFF-chat.md 13.2). */
+  private async onFrame(h: Held, f: Record<string, unknown>): Promise<void> {
+    if (f.t !== "chat" || typeof f.n !== "string") return;
+    const ok = (data: Record<string, unknown>): void => void h.conn.sendFrame({ t: "chat_ok", n: f.n, ...data });
+    const app = typeof f.app === "string" ? f.app : "";
+    const mine = (m: ChatMsg | undefined): m is ChatMsg => Boolean(m && m.endpoint === h.rec.endpoint && m.app === app && Object.hasOwn(h.rec.grants, `mcp:${app}`));
+    this.tidyChat();
+    switch (f.do) {
+      case "get": {
+        const id = typeof f.id === "string" ? f.id : "";
+        if (!mine(this.chat.get(id))) return ok({ found: false });
+        const wait = Math.max(0, Math.min(Number(f.wait) || 0, 60_000));
+        const m0 = this.chat.get(id)!;
+        if (wait > 0 && !m0.answers.length && (m0.state === "sent" || m0.state === "working" || m0.state === "waiting")) await this.chatNews(id, wait);
+        const m = this.chat.get(id);
+        if (!mine(m)) return ok({ found: false });
+        if (m.answers.length) m.read = true;
+        ok({ found: true, id, state: m.state, answers: m.answers });
+        this.sayHold(h);
+        return;
+      }
+      case "peek": {
+        const all = [...this.chat].filter(([, m]) => mine(m) && m.answers.length > 0);
+        const next = all.filter(([, m]) => !m.read).sort((a, b) => a[1].at - b[1].at)[0];
+        if (next) return ok({ id: next[0], at: next[1].at });
+        const last = all.sort((a, b) => b[1].at - a[1].at)[0];
+        return ok(last ? { last: { id: last[0], at: last[1].at } } : {});
+      }
+      case "has":
+        return ok({ found: mine(this.chat.get(typeof f.id === "string" ? f.id : "")) });
+      default:
+        // (No file goes to or comes from a closed session.)
+        return ok({ found: false });
+    }
   }
 
   private running(): number {
@@ -399,6 +587,7 @@ export class WakeService {
       this.endRun(h, "not_started");
       return;
     }
+    this.sayHold(h);
     const mark = { run: run.id, service: process.pid, endpoint: rec.endpoint, conv: rec.conv, dir: rec.dir, agent: rec.agent, for: batch[0]!.who, since: now };
     void writeMark({ ...mark, agent_pid: null }).catch(() => {});
     // The helper of the run finds its run by this variable, or (Codex's own background program) by asking with its session.
@@ -472,6 +661,12 @@ export class WakeService {
       run.failed ??= "peerlink did not load in that run";
     }
     for (const w of run.batch) {
+      // A chat app's message: no receipt (the app asks). Read by the run: "done" (its answers, if any, were copied here).
+      if (w.chat) {
+        if (run.took) this.chatState(w.env.id, "done");
+        else this.chat.delete(w.env.id);
+        continue;
+      }
       if (end === "not_started") void this.receipt(w, "dropped", { why: "not_opened", note: run.failed ?? "the agent did not start" });
       else if (end === "no_progress") void this.receipt(w, "dropped", { why: "no_progress" });
       else if (end === "far_limit") void this.receipt(w, "dropped", { why: "far_limit" });
@@ -487,6 +682,7 @@ export class WakeService {
       void new Promise((r) => setTimeout(r, 300)).then(() => h.conn.stop(1000, "bye").catch(() => {}));
     }
     if (!this.stopping) setTimeout(() => this.next(), 200).unref();
+    this.sayHold(h);
   }
 
   // ------------------------------------------------------------------ receipts (end to end, as a helper writes them)
@@ -580,13 +776,20 @@ export class WakeService {
         if (first && run.handle?.pid && this.d.below) void this.d.below(run.handle.pid).then((s) => void (run.standing = s), () => void (run.standing = new Set()));
         const give = run.batch.filter((w) => !w.taken);
         for (const w of give) w.taken = true;
-        return { run: run.id, for: run.batch[0]?.who ?? "", since: run.since, first, address: h.rec.wake, grants: h.rec.grants, envelopes: give.map((w) => w.env) };
+        for (const w of give) if (w.chat) this.chatState(w.env.id, "working");
+        if (first) this.sayHold(h);
+        // (`checked`: a chat app's message that this service checked, and when. Only this local socket gives it.)
+        const checked = Object.fromEntries(give.filter((w) => w.chat).map((w) => [w.env.id, w.chat!.checkedAt]));
+        return { run: run.id, for: run.batch[0]?.who ?? "", since: run.since, first, address: h.rec.wake, grants: h.rec.grants, envelopes: give.map((w) => w.env), checked };
       }
       case "Later": {
         // A message that came to the run's own session after the run took its messages: it waits here for the next run.
         if (!h || !h.run || !m.env || typeof m.env !== "object") return { mine: false };
         return { mine: await this.onEnvelope(h, null, m.env as Envelope, true) };
       }
+      case "ChatAnswer":
+        // The run's helper copies each answer of a chat app at once (its agent can end it any moment).
+        return { ok: Boolean(h && this.chatCopy(h, m)) };
       case "Progress":
         if (h?.run) {
           h.run.lastProgress = this.d.now();
@@ -624,6 +827,7 @@ export class WakeService {
       rss_mb: Math.round(process.memoryUsage.rss() / (1024 * 1024)),
       sessions: [...this.held.values()].map((h) => ({ name: h.rec.name, endpoint: h.rec.endpoint, agent: h.rec.agent, online: h.conn.state === "online", waiting: h.waiting.length, for: Object.keys(h.rec.grants).length })),
       runs: [...this.held.values()].filter((h) => h.run).map((h) => ({ session: h.rec.name, for: h.run!.batch[0]?.who ?? "", since: h.run!.since })),
+      chat_answers: [...this.chat.values()].filter((m) => m.answers.length && !m.read).length,
       over: this.over,
     };
   }

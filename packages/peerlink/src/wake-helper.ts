@@ -19,7 +19,9 @@ import path from "node:path";
 import type { Envelope } from "@peerlink/protocol";
 import { allEndpoints, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { pidAlive } from "./fsutil.ts";
+import * as parent from "./parent.ts";
 import { windowPid } from "./parent.ts";
+import { startedAt } from "./window.ts";
 import { claudeBin, codexBin, opencodeBin, packageRoot, readRecord, whichBin } from "./install.ts";
 import { answer, done, failed, step, type Row } from "./say.ts";
 import { installService, removeService, serviceHost, serviceState, waitService, type ServiceHost } from "./service-install.ts";
@@ -39,12 +41,17 @@ const rowsOf = (e: Endpoint | null | undefined): Rows => ((e as (Endpoint & { ro
 const isStrong = (r: Rows[string] | undefined): r is { row: "always" | "me"; since: number; key: string; by?: number } =>
   Boolean(r && (r.row === "always" || r.row === "me") && typeof r.since === "number" && typeof r.key === "string");
 
-/** The grants of people that this helper process holds in this session now (not an own session, not a chat app). */
+/**
+ * The grants that this helper process holds in this session now: of people, and of chat apps ("mcp:<app id>", while the
+ * session is shared with that app: nd-chat `chats`). Not an own session.
+ */
 export function ownGrants(e: Endpoint | null | undefined, helper = process.pid): Record<string, HeldGrant> {
   const out: Record<string, HeldGrant> = {};
   if (!e) return out;
+  const chats = ((e as { chats?: unknown }).chats ?? []) as unknown[];
+  const sharedWith = (code: string): boolean => (code.startsWith("mcp:") ? chats.includes(code.slice(4)) : e.shares.includes(code));
   for (const [code, r] of Object.entries(rowsOf(e))) {
-    if (code.startsWith("local:") || !e.shares.includes(code) || !isStrong(r) || r.by !== helper) continue;
+    if (code.startsWith("local:") || !sharedWith(code) || !isStrong(r) || r.by !== helper) continue;
     out[code] = { row: r.row, since: r.since, key: r.key };
   }
   return out;
@@ -232,6 +239,14 @@ async function runFacts(agent: WakeAgent): Promise<{ bin?: string; app?: string;
   return { ...(bin ? { bin } : {}), ...(app ? { app } : {}), env };
 }
 
+/** This window's keeper: its process, its start time, and its mark (parent.ts keepId, when this peerlink has it). */
+function keeperNow(): { keeper: number; keeper_started?: string; keeper_id?: string } {
+  const k = windowPid();
+  const started = startedAt(k);
+  const id = (parent as { keepId?: () => string | null }).keepId?.() ?? null;
+  return { keeper: k, ...(started ? { keeper_started: started } : {}), ...(id ? { keeper_id: id } : {}) };
+}
+
 /** The agent's own process, as this window's registration has it (bridge.ts setAgentPid, from the SessionStart hook). */
 function ownAgentPid(): number | null {
   try {
@@ -268,8 +283,13 @@ export async function noteGrants(endpoint: string, agentHint?: string | null, he
     // (The window: its keeper, and the agent's own process. Only for this helper's own record.)
     if (helper === process.pid) {
       // (A helper that its keeper started again gets no SessionStart: the agent of the same window is still the one before.)
-      const sameWindow = rr.keeper === windowPid();
-      rr.keeper = windowPid();
+      const now = keeperNow();
+      const sameWindow = rr.keeper === now.keeper && rr.keeper_started === now.keeper_started && rr.keeper_id === now.keeper_id;
+      rr.keeper = now.keeper;
+      if (now.keeper_started) rr.keeper_started = now.keeper_started;
+      else delete rr.keeper_started;
+      if (now.keeper_id) rr.keeper_id = now.keeper_id;
+      else delete rr.keeper_id;
       const a = ownAgentPid();
       if (a) rr.agent_pid = a;
       else if (!sameWindow) delete rr.agent_pid;
@@ -319,8 +339,9 @@ export async function adopt(endpoint: string, grants: unknown, helper = process.
   if (!grants || typeof grants !== "object") return got;
   await updateEndpoint(endpoint, (e) => {
     const rows: Rows = { ...rowsOf(e) };
+    const chats = ((e as { chats?: unknown }).chats ?? []) as unknown[];
     for (const [code, g] of Object.entries(grants as Record<string, HeldGrant>)) {
-      if (!e.shares.includes(code) || !isStrong(g)) continue;
+      if (!(code.startsWith("mcp:") ? chats.includes(code.slice(4)) : e.shares.includes(code)) || !isStrong(g)) continue;
       rows[code] = { row: g.row, since: g.since, key: g.key, by: helper };
       got.push(code);
     }
@@ -365,8 +386,9 @@ export async function begin(endpoint: string, conv: string | null): Promise<Begi
   if (mark && (!conv || conv === rec.conv)) return { run: null, busy: { for: mark.for, since: mark.since }, adopted: [] };
   // A keeper restart inside an open window: this helper's keeper is the keeper of the helper that held the grants, and that
   // helper is gone. The rows do not end: this helper takes them over (the same `since` and key), by the same record.
-  const k = windowPid();
-  if (!rec.held && conv && conv === rec.conv && typeof rec.holder === "number" && rec.holder !== process.pid && !pidAlive(rec.holder) && rec.keeper === k && k !== process.pid && Object.keys(rec.grants ?? {}).length) {
+  const k = keeperNow();
+  const sameKeeper = rec.keeper === k.keeper && k.keeper !== process.pid && Boolean(k.keeper_started) && rec.keeper_started === k.keeper_started && (rec.keeper_id ?? null) === (k.keeper_id ?? null);
+  if (!rec.held && conv && conv === rec.conv && typeof rec.holder === "number" && rec.holder !== process.pid && !pidAlive(rec.holder) && sameKeeper && Object.keys(rec.grants ?? {}).length) {
     const adopted = await adopt(endpoint, rec.grants);
     await noteGrants(endpoint, rec.agent);
     return { run: null, busy: null, adopted };
@@ -418,6 +440,9 @@ export class RunSide {
     return typeof said === "string" && said.trim() === WAKE_PROMPT;
   }
 
+  /** Chat apps' messages that the service checked, and when (from the local socket only). */
+  checked = new Map<string, number>();
+
   /** The messages that the run was started for, and the grants (taken back at once). */
   async take(): Promise<{ envelopes: Envelope[]; for: string } | null> {
     const r = await askService({ event: "Take", endpoint: this.endpoint, ...(this.run ? { run: this.run } : {}), ...(this.conv ? { conv: this.conv } : {}) }, 4000);
@@ -425,6 +450,7 @@ export class RunSide {
     this.run = r.run;
     this.took = true;
     this.address = typeof r.address === "string" ? r.address : null;
+    if (r.checked && typeof r.checked === "object") for (const [id, at] of Object.entries(r.checked as Record<string, unknown>)) if (typeof at === "number") this.checked.set(id, at);
     await adopt(this.endpoint, r.grants);
     return { envelopes: Array.isArray(r.envelopes) ? (r.envelopes as Envelope[]) : [], for: typeof r.for === "string" ? r.for : "" };
   }
@@ -434,6 +460,12 @@ export class RunSide {
     if (!this.took || env.kind !== "peer") return false;
     const r = await askService({ event: "Later", endpoint: this.endpoint, env }, 4000);
     return r?.mine === true;
+  }
+
+  /** An answer (or a state) of a chat app's message in this run: a copy goes to the service at once. */
+  chatAnswer(m: { id: string; app: string; state?: string; answers?: string[] }): void {
+    if (!this.run) return;
+    void askService({ event: "ChatAnswer", endpoint: this.endpoint, ...m }, 2000);
   }
 
   /** The agent did something (a tool call, a reply): the run is not stuck. At most one call in 5 seconds. */

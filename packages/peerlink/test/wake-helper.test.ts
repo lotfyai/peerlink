@@ -207,6 +207,8 @@ describe("wake: a strong row holds after the window closed, by a hand-over", () 
     await noteGrants(e.id, null, DEAD - 4);
     await updateWake((f) => void (f.sessions[e.id]!.keeper = DEAD - 5));
     expect(await begin(e.id, "c1")).toEqual({ run: null, busy: null, adopted: [] });
+    // (The flow test wake-flow "kept at a keeper restart" shows the other side with the real keeper. A keeper with the same
+    // process id and another start time is another keeper: the record names both.)
     expect((await loadWake()).sessions[e.id]!.grants).toEqual({});
   });
 

@@ -105,6 +105,19 @@ export class WakeSession {
     return { ...this.h.turnInfo(), ...(context ? { context } : {}) };
   }
 
+  /**
+   * A chat app's message that the background service checked (its 10 minutes count from then), or null. Only the local
+   * socket sets it (RunSide.take): the desk passes it to ChatDesk.take, never for a message of the server.
+   */
+  chatChecked(id: string): number | null {
+    return this.side?.checked.get(id) ?? null;
+  }
+
+  /** The desk has an answer, or a new state, of a chat app's message in a run: the service keeps a copy (memory only). */
+  chatAnswer(m: { id: string; app: string; state?: string; answers?: string[] }): void {
+    this.side?.chatAnswer(m);
+  }
+
   /** A message that could not be pushed, in a run: it waits in memory for the hook. true: taken. */
   keep(h: Held): boolean {
     if (!this.held) return false;
