@@ -2234,7 +2234,7 @@ export class SessionApp extends PeerApp {
     if (r.status === "needs_confirmation" && typeof r.confirm_id === "string") this.hookQuestion = { id: r.confirm_id, at: Date.now() };
     let say = typeof r.say === "string" ? r.say : typeof r.ask === "string" ? r.ask : JSON.stringify(r);
     // A choice (which of Sara's sessions): a numbered list.
-    const list = await withNumbers(this, r, say);
+    const list = await withNumbers(this, r, say, false, args);
     say = list.say;
     // What the tool path adds to an answer (a contact request waits, a message was dropped): the person types only commands.
     const hint = this.takeHint();

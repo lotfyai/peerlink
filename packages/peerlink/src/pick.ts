@@ -2,6 +2,7 @@
 // takes a row. For every window that cannot draw a list of its own (Codex, VS Code, Antigravity, OpenCode, a terminal).
 import { UserError, agentWord } from "./app.ts";
 import { typedName } from "./names.ts";
+import { answer, failed, step } from "./say.ts";
 import type { SessionApp } from "./session-app.ts";
 import { isPerson, loadContacts, loadState, updateState, type PickList } from "./store.ts";
 
@@ -34,14 +35,16 @@ export async function savePicks(session: string, rows: string[], byAgent = false
 }
 
 /** The text of an answer. A choice becomes a numbered list, and this session remembers it for 10 minutes. */
-export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false): Promise<{ say: string; listed: boolean }> {
+export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false, show: string | null = null): Promise<{ say: string; listed: boolean }> {
   const options = ((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string").slice(0, MAX);
   if (!options.length) return { say, listed: false };
   // A text that the person typed already ("Who gets "hi"?"): the list keeps it, and the number alone sends it.
   const keep = typeof r.keep === "string" && r.keep.trim() ? r.keep : null;
   await updateState((s) => {
     const fresh = Object.entries(s.picks ?? {}).filter(([, p]) => Date.now() - p.at < OPEN_MS);
-    s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), then: options.map((o) => o.then), ...(byAgent ? { agent: true as const } : {}), ...(keep ? { text: keep } : {}) } };
+    // (The words that showed it: not a number, and not a row of another list.)
+    const again = show && !NUMBER.test(show.trim().replace(/^peerlink\s+/i, "")) ? show.trim().replace(/^peerlink\s+/i, "").split("\n")[0]!.slice(0, 80) : null;
+    s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), then: options.map((o) => o.then), ...(byAgent ? { agent: true as const } : {}), ...(keep ? { text: keep } : {}), ...(again ? { show: again } : {}) } };
   });
   const text = options[0]!.then.endsWith(":") && !keep ? ": <text>" : "";
   return { say: `${say}\n\n${options.map((o, i) => `    ${String(i + 1).padStart(options.length > 9 ? 2 : 1)}  ${o.label}`).join("\n")}\n\n  Type the number: peerlink 1${text}`, listed: true };
@@ -81,12 +84,21 @@ export const OPEN_QUESTION = /\bTo answer: peerlink yes {3}or {3}peerlink no\b|\
 
 export const NUMBER = /^(\d{1,2})\s*(?::\s*([\s\S]*))?$/;
 
+/** The words that show a list again, from its first row ("message sara/payments:" is "message"). */
+function showOf(row: string): string {
+  const w = row.trim().split(/\s+/);
+  const first = (w[0] ?? "").toLowerCase();
+  return first === "get" ? "files" : first === "file" ? "send" : first === "share" && w[1] ? `share ${w[1]}` : first || "message";
+}
+
 /** "2" or "2: hello" as the command of that row; any other words stay as they are. */
 export async function fromNumber(app: SessionApp, words: string): Promise<string> {
   const m = NUMBER.exec(words.trim().replace(/^peerlink\s+/i, ""));
   if (!m) return words;
   const list: PickList | undefined = (await loadState()).picks?.[app.session];
-  if (!list || Date.now() - list.at > OPEN_MS) throw new UserError("There is no open list in this session, so nothing was done.\nTo see who you can write to: peerlink message");
+  if (!list) throw new UserError("There is no open list in this session, so nothing was done.\nTo see who you can write to: peerlink message");
+  // A list is good for 10 minutes: what it showed can have changed since.
+  if (Date.now() - list.at > OPEN_MS) throw new UserError(answer(failed("That list is not open any more"), { next: step("see it again", `peerlink ${list.show ?? showOf(list.then[0] ?? "")}`) }));
   const row = list.then[Number(m[1]) - 1];
   // A yes or no is never a row: a message that waits is answered by its own words (ask.ts).
   if (row && /^(?:yes|no)\b/i.test(row)) throw new UserError("There is no open list in this session, so nothing was done.\nTo see the message that waits: peerlink inbox");

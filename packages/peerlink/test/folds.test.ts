@@ -211,3 +211,19 @@ describe("files: a number for each file that waits; get is a row of it; save int
     expect(await typed(ali, "/peer get b.md")).toMatch(/^b\.md is already saved: [\s\S]*\n\n {2}New name: peerlink files$/);
   });
 });
+
+describe("numbers: a list is good for 10 minutes (DESIGN-commands 5.4 rule 5)", () => {
+  it("CMD-075: a row of a list that is older than 10 minutes is not taken; the answer names the line that shows it again", async () => {
+    expect(await typed(ali, "/peer message")).toMatch(/^Who gets the message\?/);
+    // (The list was shown 11 minutes ago.)
+    const file = path.join(ali.home, "state.json");
+    const st = JSON.parse(await fs.readFile(file, "utf8")) as { picks: Record<string, { at: number }> };
+    for (const p of Object.values(st.picks)) p.at = Date.now() - 11 * 60_000;
+    await fs.writeFile(file, JSON.stringify(st));
+    expect(await typed(ali, "/peer 1: hello")).toBe("✗ That list is not open any more\n\n  To see it again: peerlink message");
+    // A new list is good again.
+    const list = await typed(ali, "/peer message");
+    expect(await typed(ali, `/peer ${rowOf(list, "sara/payments")}: hello again`)).toMatch(/^✓ Sent to sara\/payments/);
+    await got(sara, "hello again");
+  });
+});
