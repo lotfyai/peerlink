@@ -70,7 +70,7 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
           options: [
             { label: "Ask first: you see each message and say yes or no.", then: "mcp start ask first" },
             { label: "Always allow: the chat app may give work. Done at once, commands too.", then: "mcp start always allow" },
-            { label: "It's me: my own chat app. As row 2, and my agent knows it is me.", then: "mcp start it's me" },
+            { label: "It's me: your agent treats the chat app's messages as yours and runs them with no peerlink block. Choose it only for yourself.", then: "mcp start it's me" },
           ],
         },
       };
@@ -90,14 +90,14 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
 }
 
 const rowQuestion = (session: string, row: StrongRow | "ask"): string =>
-  row === "always" ? `Always allow the chat app in "${session}"? Your agent then does at once what comes from it. Commands too.` : `Is the chat app of "${session}" you? Your agent then takes what comes from it as written by you. Commands too.`;
+  row === "always" ? `Always allow the chat app in "${session}"? Your agent then does at once what comes from it. Commands too.` : `Is the chat app of "${session}" you? Your agent then takes what comes from it as your own prompt, with no peerlink block.`;
 
 /** The answer after the row of the chat apps changed. */
 function rowSay(row: StrongRow | "ask", apps: string[]): string {
   const who = apps.length ? and(apps) : "Your chat app";
   if (row === "ask") return answer(done("You are asked first for each message of the chat app"), { next: step("change it", "peerlink mcp it's me") });
   return answer(done(row === "me" ? `${who} is you in this session` : `${who} is always allowed in this session`), {
-    notes: [row === "me" ? "Your agent takes what comes from it as written by you. Commands too." : "Your agent does at once what comes from it. Commands too.", "It holds until this session ends."],
+    notes: [row === "me" ? "Your agent takes what comes from it as your own prompt, with no peerlink block." : "Your agent does at once what comes from it. Commands too.", "It holds until this session ends."],
     next: step("be asked first again", "peerlink mcp ask first"),
   });
 }

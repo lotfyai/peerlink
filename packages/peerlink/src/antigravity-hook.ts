@@ -264,7 +264,7 @@ async function toolRuns(input: Rec): Promise<void> {
     let access = state.tainted === true && ["wait", "allowed", "yes"].includes(str(state.access)) ? str(state.access) : str((file as Rec | null)?.access) === "wait" ? "wait" : null;
     // A received file in a turn with the rights of a strong row or of a yes: the helper decides by its sender (M-B).
     const [, opened] = asKnown(tool, args);
-    if ((access === "allowed" || access === "yes") && helper && opensInbox(opened, cwd)) {
+    if ((access === "allowed" || access === "me" || access === "yes") && helper && opensInbox(opened, cwd)) {
       const p = inboxPathOf(opened, cwd);
       const r = rec(await request(helper, { event: "UntrustedRead", from: "a received file", ...(p ? { path: p } : {}) }, 1500, { tainted: true }));
       if (!(r.tainted === true && r.access === access)) access = null;

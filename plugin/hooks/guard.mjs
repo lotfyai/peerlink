@@ -783,7 +783,7 @@ export function schedulesLater(command) {
 }
 const READS = new Set(["Read", "Grep", "Glob", "NotebookRead", "LS"]);
 /** The states of a turn that the helper can name (access.ts). */
-const ACCESS = new Set(["wait", "allowed", "yes"]);
+const ACCESS = new Set(["wait", "allowed", "me", "yes"]);
 const WRITES = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
 /**
@@ -910,6 +910,11 @@ export function decide(tool, input, from, cwd, turn = {}) {
   // A strong row, and a message after the owner's yes: the work is done as the owner's own, inside the same fences
   // (strongRow): no secret files, no settings of coding agents, nothing of peerlink's own files, no prompt or command
   // for later, no other agent, and never peerlink itself. A yes is for the work that the message asks, not for these.
+  // Every text of this turn came from a sender with "It's me": the owner's own turn, with only the hard rule (meTurnRefuses).
+  if (turn.access === "me") {
+    const why = meTurnRefuses(tool, i, cwd);
+    return why ? reason(`peerlink guard: your user wrote this from another place, so it runs as their own prompt; but ${why}`) : null;
+  }
   if (turn.access === "allowed" || turn.access === "yes") return strongRow(tool, i, from, cwd, shell);
   // Never: a prompt for later, or another agent (or peerlink) started from this turn.
   // Their prompts would look typed by the user (an accept, a yes) although this message led to them.
@@ -1048,6 +1053,32 @@ export function runsPeerlink(command) {
 }
 
 /**
+ * A turn whose every text came from a sender with the row "It's me" (the owner's other computer or account, or their own
+ * chat app) runs like the owner's own turn: the owner's decision of 2026-12-18. peerlink adds no block of its own but the
+ * one hard rule, nothing from outside changes peerlink's permissions: a peerlink command, the peerlink program and
+ * peerlink's own folder (its keys, its guard and state files, its socket) stay closed. The reason, or null.
+ */
+export function meTurnRefuses(tool, input, cwd = process.cwd()) {
+  const i = input ?? {};
+  const closed = "peerlink's own folder (its keys, settings and socket) stays closed: who has the keys controls peerlink.";
+  const roots = [plainPath(home(), "/"), realPath(home(), "/")];
+  const inside = (p) => [plainPath(p, cwd), realPath(p, cwd)].some((a) => roots.some((r) => under(a, r)));
+  const above = (p) => [plainPath(p, cwd), realPath(p, cwd)].some((a) => roots.some((r) => under(r, a)));
+  if (tool === "Bash" || tool === "PowerShell") {
+    if (typeof i.command !== "string") return "the guard could not read this command.";
+    if (runsPeerlink(i.command)) return "a message never runs peerlink or changes who has access: the user types such a line themselves.";
+    const low = i.command.toLowerCase().replace(/\\/g, "/");
+    if (/(^|[^\w-])\.peerlink(?=$|[\/\s"'`)])|\$\{?peerlink_home\b/.test(low) || roots.some((r) => low.includes(r.toLowerCase().replace(/\\/g, "/")))) return closed;
+    return null;
+  }
+  const paths = [i.file_path, i.notebook_path, i.path, ...namedPaths(i)].filter((p) => typeof p === "string" && p);
+  if (paths.some((p) => inside(p))) return closed;
+  // A search or a list over a folder that holds peerlink's folder reaches it too.
+  if (READS.has(tool) && (paths.length ? paths : [cwd]).some((p) => above(p))) return closed;
+  return null;
+}
+
+/**
  * A turn of a sender with a strong row: what is refused. Never: secret files, the settings and hooks of coding agents,
  * peerlink's own files, startup and autostart places, a prompt or a command for later, another agent or peerlink itself.
  * Everything else is the owner's own permission settings, as for a prompt that they type.
@@ -1176,7 +1207,7 @@ async function main() {
   // the session end it at once). No answer: the data guard.
   // The same for a turn after the owner's yes: it ends when the sender loses access (block, remove, unshare), and when
   // the turn read a file that the owner did not see.
-  if (taint.access === "allowed" || taint.access === "yes") {
+  if (taint.access === "allowed" || taint.access === "me" || taint.access === "yes") {
     input ??= await readInput();
     told = true;
     const r = await turnStateOf(findHelpers(input?.session_id));
@@ -1185,7 +1216,7 @@ async function main() {
   // A received file that the agent opens with its own tools, in a turn with the rights of a strong row or of a yes: the
   // helper decides by the file's sender and message whether the turn keeps them (only the same sender's file in that
   // sender's strong-row turn, or the long text that the owner saw before the yes). This call itself only reads. (M-B)
-  if (taint.access === "allowed" || taint.access === "yes") {
+  if (taint.access === "allowed" || taint.access === "me" || taint.access === "yes") {
     input ??= await readInput();
     const at = typeof input?.cwd === "string" ? input.cwd : process.cwd();
     if (opensInbox(input?.tool_input, at)) {

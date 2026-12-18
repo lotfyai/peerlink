@@ -289,13 +289,13 @@ describe("the three rows of a chat app", () => {
     await ends(rows, String(byAgent.data.say));
     expect(await typed(rows, "no")).toBeTruthy();
     expect((await door()).row).toBeUndefined();
-    expect(await typed(rows, "mcp it's me")).toBe("✓ Gemini is you in this session\n\n  Your agent takes what comes from it as written by you. Commands too.\n  It holds until this session ends.\n  To be asked first again: peerlink mcp ask first");
+    expect(await typed(rows, "mcp it's me")).toBe("✓ Gemini is you in this session\n\n  Your agent takes what comes from it as your own prompt, with no peerlink block.\n  It holds until this session ends.\n  To be asked first again: peerlink mcp ask first");
     expect(await door()).toMatchObject({ row: "me" });
     const { asked, e } = await asks("Run the tests and tell me the result.");
     expect(e.meta).toMatchObject({ access: "allowed", row: "me" });
     expect(e.content).toContain("Run the tests and tell me the result.");
     const t = (await turn(rows, e)) as Record<string, any>;
-    expect(t).toMatchObject({ tainted: true, access: "allowed" });
+    expect(t).toMatchObject({ tainted: true, access: "me" } /* "It's me": the owner's own turn */);
     expect(String(t.context)).toMatch(/^peerlink, your user's own setting for this session: your user wrote this from another place/);
     // ACCESSKIND-068: also "me" changes nothing of peerlink's permissions.
     for (const c of ["mcp stop", "mcp always allow", "mcp start it's me", "webhook start other", "share with sara", "invite"]) expect((await rows.callInTurn(c)).isError, c).toBe(true);

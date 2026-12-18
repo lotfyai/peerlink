@@ -34,7 +34,12 @@ export interface Grant {
  *   "yes"      a message that the owner read and said yes to: the owner's own prompt. Only the one rule holds.
  *   null       the data guard: a webhook, an own other session, a reply to an own message, a received file.
  */
-export type TurnAccess = "wait" | "allowed" | "yes" | null;
+/**
+ * What a turn may do: "wait" (a waiting line, every tool refused), "allowed" (a sender with "Always allow": the strong
+ * fences), "me" (every text from a sender with "It's me": the owner's own turn, peerlink adds only the hard rule), "yes"
+ * (after the owner's yes: the strong fences), null (the data guard).
+ */
+export type TurnAccess = "wait" | "allowed" | "me" | "yes" | null;
 
 export const keyMark = (c: { sign_pk: string; box_pk: string }): string => createHash("sha256").update(`${c.sign_pk}|${c.box_pk}`).digest("hex").slice(0, 16);
 
@@ -106,6 +111,9 @@ export function joinAccess(turn: { access: TurnAccess; code: string | null } | n
   if (!turn) return next.access;
   if (next.access === "wait") return turn.access;
   if (turn.access === "wait") return next.access;
+  // "It's me" holds only while every text is of that sender; beside anything else it counts as a strong row ("allowed").
+  if (turn.access === "me" && next.access === "me") return turn.code !== null && turn.code === next.code ? "me" : null;
+  if (turn.access === "me" || next.access === "me") return joinAccess({ access: turn.access === "me" ? "allowed" : turn.access, code: turn.code }, { access: next.access === "me" ? "allowed" : next.access, code: next.code });
   // The owner's own prompt with a message that they said yes to: what comes in later does not make it more.
   // (Only for the same sender: the rights of a yes end when its sender loses access, and a turn knows one sender: note
   // n2 of the third review. A yes of another sender beside it gives the data guard.)
@@ -116,7 +124,7 @@ export function joinAccess(turn: { access: TurnAccess; code: string | null } | n
 
 /** What a message's event says it may start (the helper wrote this meta itself: app.ts). */
 export const accessOfMeta = (meta: Record<string, string | undefined>): { access: TurnAccess; code: string | null } => ({
-  access: meta.access === "allowed" ? "allowed" : meta.access === "wait" ? "wait" : meta.access === "yes" ? "yes" : null,
+  access: meta.access === "allowed" ? (meta.row === "me" ? "me" : "allowed") : meta.access === "wait" ? "wait" : meta.access === "yes" ? "yes" : null,
   code: meta.kind === "peer" && typeof meta.from_code === "string" ? meta.from_code : null,
 });
 

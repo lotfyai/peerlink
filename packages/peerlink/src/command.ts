@@ -603,7 +603,7 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     const ep = await endpointById(app.session);
     // Another session of mine: "me" here is the owner's own choice too. (Taking it away needs no question.)
     const own = ep ? await ownLink(app, rest) : null;
-    if (own) return rowWords(rest).row === "ask" ? null : { what: `Let your session ${own.name} give work in ${here}? Your agent then takes what comes from ${own.name} as written by you. Commands too.`, shows: [app.sessionLabel, own.name], wish: { act: "open", who: [own.name] } };
+    if (own) return rowWords(rest).row === "ask" ? null : { what: `Let your session ${own.name} give work in ${here}? Your agent then takes what comes from ${own.name} as your own prompt, with no peerlink block.`, shows: [app.sessionLabel, own.name], wish: { act: "open", who: [own.name] } };
     const asked = await sharePeople(app, rest).catch(() => null);
     // No row: the answer is the list of the three rows, which changes nothing.
     if (!ep || !asked?.row || !asked.people.length) return null;
@@ -730,7 +730,7 @@ function rowChoice(session: string, people: Contact[]): Record<string, unknown> 
       options: [
         { label: "Ask first: another person. You see each message and say yes or no.", then: `share ${names} ask first` },
         { label: "Always allow: another person may give work. Done at once, commands too.", then: `share ${names} always allow` },
-        { label: "It's me: my other computer, account or chat. As row 2, and my agent knows it is me.", then: `share ${names} it's me` },
+        { label: "It's me: your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.", then: `share ${names} it's me` },
       ],
     },
   };
@@ -743,7 +743,7 @@ export function sharedSay(names: string[], row: StrongRow | "ask", one: string, 
   // (Its answers go to that person from this conversation: the person knows it before they choose it. Design section 20.)
   if (row === "always")
     return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: [`Your agent does at once what comes from ${who}. Commands too.`, `Its answers can hold what it saw in this conversation.`, more ?? "It holds until this session ends."], next: stop });
-  if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent takes what comes from ${who} as written by you. Commands too.`, more ?? "It holds until this session ends."], next: stop });
+  if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent takes what comes from ${who} as your own prompt, with no peerlink block.`, more ?? "It holds until this session ends."], next: stop });
   return answer(done(`${who} can write to this session`), { notes: ["Ask first: each message waits for your yes.", more], next: stop });
 }
 
@@ -812,7 +812,7 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
   // (and who: the username, the code, how and since when), also for a line that they typed (INV-M2). Never with no question.
   if (row === "me" && !asked) {
     const who = and(picked.map((c) => c.name));
-    const what = `Is ${who} you? ${picked.map((c) => `${c.name} is a person in your contacts (${whoIs(c)}), not one of your own sessions.`).join(" ")} With "It's me" your agent takes what comes from ${who} as written by you. Commands too.`;
+    const what = `Is ${who} you? ${picked.map((c) => `${c.name} is a person in your contacts (${whoIs(c)}), not one of your own sessions.`).join(" ")} With "It's me" your agent takes what comes from ${who} as your own prompt, with no peerlink block.`;
     return app.needsYes(what, [app.sessionLabel, ...picked.map((c) => c.name)], () => share(app, names, typed, true));
   }
   // No row said: the person chooses one of the three. A list that the agent's call made cannot give a strong row by
