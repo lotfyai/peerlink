@@ -282,7 +282,8 @@ describe("wake: two writers, and the words", () => {
     expect(isHeld((await loadWake()).sessions[e.id])).toBe(true);
     // The helper of that run itself is told that it is the run's.
     process.env.PEERLINK_WAKE_RUN = "r1";
-    expect(await begin(e.id, "c1")).toEqual({ run: "r1", busy: null, adopted: [] });
+    // (It takes the record's grants as its own at once: a message that reaches it directly is never "ask first".)
+    expect(await begin(e.id, "c1")).toEqual({ run: "r1", busy: null, adopted: ["pl-sara"] });
   });
 
   it("the run ends first: a window of that agent in that folder waits until the run ended; another folder or agent does not wait", async () => {

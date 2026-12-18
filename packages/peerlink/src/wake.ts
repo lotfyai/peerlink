@@ -16,6 +16,8 @@
 //   Antigravity CLI       peerlink's helper does not start in print mode, and peerlink's own tools are refused there. So
 //                         the guard would be off: NO wake. Its senders hear "closed".
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
 import { processesSoon } from "../../../plugin/hooks/windows.mjs";
 import type { WakeAgent } from "./wake-store.ts";
 
@@ -40,7 +42,7 @@ export const canWake = (agent: string | null | undefined): agent is WakeAgent =>
  * peerlink never passes one of them.
  */
 export const STRONGER_SWITCH =
-  /^(?:--permission-mode|--allowedTools|--allowed-tools|--disallowedTools|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--bare|--sandbox|--full-auto|--dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|--trust|--ignore-rules|--ignore-user-config|-c|--config|--auto|--mode|--settings|--agent|--model|-m|--fork-session|--fork)(?:=|$)/;
+  /^(?:--ask-for-approval|-a|-s|--permission-mode|--allowedTools|--allowed-tools|--disallowedTools|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--bare|--sandbox|--full-auto|--dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-hook-trust|--trust|--ignore-rules|--ignore-user-config|-c|--config|--auto|--mode|--settings|--agent|--model|-m|--fork-session|--fork)(?:=|$)/;
 
 export interface WakeCommand {
   file: string;
@@ -52,6 +54,12 @@ export interface CommandFacts {
   bin: string;
   /** Codex: its own background program has this conversation open now (a helper of it lives). */
   codexHasIt?: boolean;
+  /**
+   * Codex: the person trusted this folder in Codex's own settings (projects."<folder>".trust_level = "trusted"). Codex's
+   * plain `exec` refuses a folder that is no git repository even then, unless it is told to skip that check; a window does
+   * not ask. So the run skips it only where the person's own setting trusts the folder (codexTrusts).
+   */
+  codexTrusted?: boolean;
   /** OpenCode: peerlink's own launcher (it adds peerlink's plugin for that run only), as program and first arguments. */
   launcher?: string[];
 }
@@ -69,7 +77,7 @@ export function wakeCommand(agent: WakeAgent, conv: string, f: CommandFacts): Wa
       break;
     case "codex":
       // (The session's own folder, roots and sandbox are used again. exec asks nobody: a request for approval is refused.)
-      c = { file: f.bin, args: ["exec", "resume", conv, WAKE_PROMPT, "--json", ...(f.codexHasIt ? ["--remote", "unix://"] : [])] };
+      c = { file: f.bin, args: ["exec", "resume", conv, WAKE_PROMPT, "--json", ...(f.codexHasIt ? ["--remote", "unix://"] : f.codexTrusted ? ["--skip-git-repo-check"] : [])] };
       break;
     case "opencode": {
       const [file, ...first] = f.launcher?.length ? f.launcher : [f.bin, "--standalone"];
@@ -158,6 +166,9 @@ export function failWords(agent: WakeAgent, code: number | null, err: string, sp
   const name = { "claude-code": "Claude Code", codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity CLI" }[agent];
   if (spawnError) return spawnError.code === "ENOENT" ? `${name} is not on that computer any more` : `${name} did not start`;
   const e = err.slice(-4000);
+  // (Codex's plain run in a folder that is no git repository and that the person did not trust in Codex: a fixed code word;
+  // the sender's side says it with the owner's name, wake-helper.ts wakeDropWords.)
+  if (agent === "codex" && /Not inside a trusted directory|--skip-git-repo-check/i.test(e)) return CODEX_UNTRUSTED;
   if (/No conversation found|no rollout found|session .{0,80}not found|thread .{0,80}not found|conversation .{0,80}not found|NotFoundError/i.test(e)) return "the conversation is gone";
   if (/already has an active writer|open in another/i.test(e)) return `${name} has this conversation open in another program`;
   if (/not logged in|\/login|log ?in again|invalid api key|authentication|unauthorized|\b401\b|credit balance|usage limit|rate limit/i.test(e)) return `${name} is not logged in, or its plan has no room now`;
@@ -247,4 +258,59 @@ export async function processesBelow(root: number): Promise<Set<number>> {
   const below = new Set<number>();
   for (const todo = [root]; todo.length && below.size < 2000; ) for (const k of kids.get(todo.pop()!) ?? []) if (!below.has(k)) below.add(k), todo.push(k);
   return below;
+}
+
+/** The fixed word for "Codex refused a folder that is no git repository and that the person did not trust". */
+export const CODEX_UNTRUSTED = "codex-untrusted-folder";
+
+/** Is this folder in a git repository (a `.git` here or in a parent folder)? Codex's plain run needs one, or the skip. */
+export function insideGitRepo(dir: string): boolean {
+  let d = path.resolve(dir);
+  for (let i = 0; i < 64; i++) {
+    if (existsSync(path.join(d, ".git"))) return true;
+    const up = path.dirname(d);
+    if (up === d) return false;
+    d = up;
+  }
+  return false;
+}
+
+/**
+ * Codex's plain run (`codex exec resume`, with no window) gets `--skip-git-repo-check` only for a folder that is no git
+ * repository AND that the person's own Codex settings mark as trusted, exactly that folder (its path or its real path; a
+ * trusted parent folder does not count). It repeats a trust that the person gave in Codex itself, and it changes neither
+ * the sandbox nor the approval mode (no such switch ever goes with it: STRONGER_SWITCH).
+ */
+export const codexSkipsGitCheck = (codexHome: string, dir: string): boolean => !insideGitRepo(dir) && codexTrusts(codexHome, dir);
+
+/**
+ * Codex: does the person's own Codex settings file trust this folder? (`[projects."<folder>"]` with `trust_level =
+ * "trusted"`, as Codex writes it when the person trusts a folder in its window.) Read only; any doubt is "no".
+ */
+export function codexTrusts(codexHome: string, dir: string): boolean {
+  let toml = "";
+  try {
+    toml = readFileSync(path.join(codexHome, "config.toml"), "utf8");
+  } catch {
+    return false;
+  }
+  const want = new Set([path.resolve(dir)]);
+  try {
+    want.add(realpathSync(dir));
+  } catch {
+    /* gone: the run will say so */
+  }
+  let inside = false;
+  for (const raw of toml.split("\n")) {
+    const line = raw.trim();
+    const head = /^\[projects\.(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\]$/.exec(line);
+    if (head) {
+      const key = head[1] !== undefined ? (JSON.parse(`"${head[1]}"`) as string) : head[2]!;
+      inside = want.has(path.resolve(key));
+      continue;
+    }
+    if (line.startsWith("[")) inside = false;
+    else if (inside && /^trust_level\s*=\s*"trusted"\s*$/.test(line)) return true;
+  }
+  return false;
 }
