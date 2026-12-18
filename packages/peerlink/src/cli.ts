@@ -545,7 +545,8 @@ async function main(): Promise<void> {
           process.stdout.write("A webhook belongs to one session, and a terminal is not a session.\nIn the chat box of that Claude Code or Codex session, type: peerlink webhook start\n");
           return;
         }
-        if (cmd === "email" && !rest.length && process.stdin.isTTY && process.stdout.isTTY) return emailScreen();
+        // (`peerlink email <address>` too: after the mail, the program stays open for the code.)
+        if (cmd === "email" && (!rest.length || (rest.length === 1 && rest[0]!.includes("@"))) && process.stdin.isTTY && process.stdout.isTTY) return emailScreen(rest[0]);
         // `peerlink org` and `peerlink org <address>` typed by a person: the question for the code stays open here.
         if (cmd === "org" && rest.length <= 1 && !/^(?:all|leave|prove)$/i.test(rest[0] ?? "") && process.stdin.isTTY && process.stdout.isTTY) return orgInTerminal(rest[0]);
         return runTerminalCommand("do", typed);

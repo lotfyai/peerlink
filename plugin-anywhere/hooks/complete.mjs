@@ -271,7 +271,7 @@ export function complete(before, names, { terminal = false } = {}) {
  * A mail address, or the 8 digits from a mail ("email sara@...", "4821 7730"): the model must never read this line. (The
  * same rule as PRIVATE_LINE in plugin/hooks/lib.mjs; this module has no imports.)
  */
-export const secret = (words) => /^(?:email\s+\S|org\s+(?!(?:all|leave|prove)(?:\s|$))(?:\S+$|\S*@)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu.test(String(words ?? "").trim());
+export const secret = (words) => /^(?:email\s+\S|webhooks?\s+start\s+(?:stripe|slack|linear|gitlab(?:-server)?)\s+\S|org\s+(?!(?:all|leave|prove|list|members|status|help)(?:\s|$))(?:\S+$|\S*@)|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s-]*[\d\u0660-\u0669\u06f0-\u06f9]){7,}$)/iu.test(String(words ?? "").trim());
 
 /** Words that peerlink had and has no more: the task words. (The same rule as GONE in root.mjs; this module has no imports.) */
 export const GONE = /^(?:tasks?(?=\s|:|$)|disallow(?=\s|$)|allow\s+[^:\n]{1,80}?\s+to\s+run\s*:)/i;

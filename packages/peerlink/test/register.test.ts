@@ -354,7 +354,7 @@ describe("peerlink ... and Enter", () => {
     await vi.waitFor(() => expect(ran.at(-1)).toEqual(["/reload-plugins"]));
   });
 
-  it("a mail address and a mail code never go into the conversation: the box is empty, no command runs, the answer is a notice", async () => {
+  it("a mail address and a mail code never go into the conversation: the box is empty, no command runs, the answer is ONE notice (an older Claude Code with no placed row)", async () => {
     for (const [line, words] of [["peerlink email sara@mail.example", "email sara@mail.example"], ["/peer email sara@mail.example", "email sara@mail.example"], ["/peer 4821 7730", "4821 7730"]] as const) {
       ran = [];
       notices = [];
@@ -363,7 +363,8 @@ describe("peerlink ... and Enter", () => {
       let passed = false;
       await hooks["ui.key return"]!($, { component: "Prompt", key: "return" }, async () => void (passed = true));
       expect([passed, box.text], line).toEqual([false, ""]);
-      await vi.waitFor(() => expect(notices.at(-1)).toBe("peerlink: second line"));
+      // (One item with the whole answer: no line of its own for each line, no "one moment…" row. FORM-001, FORM-002)
+      await vi.waitFor(() => expect(notices).toEqual(["first line\nsecond line"]));
       expect(ran, line).toEqual([["sh peerlink-filter", `peerlink ${words}`]]);
       expect(notices.join(), line).not.toMatch(/sara@|4821/);
     }

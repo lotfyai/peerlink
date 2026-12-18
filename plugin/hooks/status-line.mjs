@@ -130,6 +130,7 @@ export async function main() {
     live,
     // The chat apps (one connector for the account): those that this session is shared with, and one that connected just now.
     door: chatDoor(ep ?? null, readJson(path.join(home(), "state.json"))),
+    code: codeUntil(),
   });
   // A narrow window gets the shorter forms (colors.mjs barParts); peerlink's part never aims at more than 40 signs.
   const before = own ? `${own} · ` : "";
@@ -140,3 +141,12 @@ export async function main() {
 
 // Run directly (Claude Code's statusLine command), not when imported by the peerlink command line.
 if (process.argv[1] && path.basename(process.argv[1]) === "status-line.mjs") await main();
+
+/** The end time of a mail's code that waits for this account (run/code-open), or 0. */
+function codeUntil() {
+  try {
+    return Number(readFileSync(path.join(home(), "run", "code-open"), "utf8").trim()) || 0;
+  } catch {
+    return 0;
+  }
+}

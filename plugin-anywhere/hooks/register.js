@@ -57,6 +57,8 @@ let statesAt = 0;
  */
 const OPEN_MS = 10 * 60_000;
 let picks = null;
+/** A code of a mail waits: for an org or for the username, and the masked address. */
+let mailWait = null;
 /** A question that is no list of the helper (none yet): { at, then, labels, question, words }. */
 let other = null;
 let endedAt = 0;
@@ -78,7 +80,9 @@ async function waiting($) {
   const n = await load($);
   let p = n?.me ? picks?.[n.me.id] : null;
   if (!p || p.agent || typeof p.at !== "number" || !Array.isArray(p.then) || !Array.isArray(p.labels) || !p.then.length || p.labels.length !== p.then.length) p = null;
-  const live = (q) => (q && q.at > endedAt && Date.now() - q.at < OPEN_MS ? q : null);
+  other = await codeWait($);
+  // (The code of a mail waits for its 15 minutes, also past other prompts: "Later" or Esc closes its list.)
+  const live = (q) => (q && (q.code ? Date.now() < q.until : q.at > endedAt && Date.now() - q.at < OPEN_MS) ? q : null);
   const a = live(p);
   const b = live(other);
   return a && b ? (b.at >= a.at ? b : a) : (a ?? b);
@@ -90,6 +94,8 @@ async function waiting($) {
  */
 function pointed(text, q) {
   if (text === "" || (HOME.test(text) && !everything)) return -1;
+  // (The code of a mail: its digits in the box keep the list over it, with no row marked.)
+  if (q.code && DIGITS.test(text)) return -1;
   const n = !q.words && /^\d{1,2}$/.test(text) ? Number(text) : 0;
   return n >= 1 && n <= q.then.length ? n - 1 : null;
 }
@@ -98,8 +104,9 @@ function pointed(text, q) {
 function questionMenu(q, text, i) {
   // (A question with yes or no can have a first row that runs nothing of peerlink: "Not yet", or a prompt for the agent.)
   const first = q.words && q.first && typeof q.first.label === "string" ? [{ then: "", label: clean(q.first.label), first: true, prompt: typeof q.first.prompt === "string" ? q.first.prompt : null }] : [];
-  const rows = [...first, ...q.then.map((then, k) => ({ then: String(then), label: clean(q.labels[k]) }))].map((x, k) => ({ ...x, n: k + 1, text: String(k + 1), about: "" }));
-  return { text, head: "", rows, exact: false, i, moved: i >= 0, title: clean(q.question) || "Choose one:", front: false, state: null, ask: { at: q.at, words: q.words === true, text: typeof q.text === "string" && q.text.trim() !== "" ? q.text : null } };
+  const given = Array.isArray(q.rows) ? q.rows.map((x) => ({ ...x, label: clean(x.label), then: String(x.then ?? "") })) : null;
+  const rows = (given ?? [...first, ...q.then.map((then, k) => ({ then: String(then), label: clean(q.labels[k]) }))]).map((x, k) => ({ ...x, n: k + 1, text: String(k + 1), about: "" }));
+  return { note: q.note ?? null, text, head: "", rows, exact: false, i, moved: i >= 0, title: clean(q.question) || "Choose one:", front: false, state: null, ask: { at: q.at, words: q.words === true, text: typeof q.text === "string" && q.text.trim() !== "" ? q.text : null } };
 }
 
 /** The question ended: its list closes, and it opens no more. */
@@ -135,7 +142,7 @@ async function refresh($) {
   const had = menu;
   const { text, cursor } = await $.prompt.read();
   // A question waits: its rows come first.
-  const q = cursor === text.length && (text === "" || /^\d{1,2}$/.test(text) || HOME.test(text)) ? await waiting($) : null;
+  const q = cursor === text.length && (text === "" || /^\d{1,2}$/.test(text) || DIGITS.test(text) || HOME.test(text)) ? await waiting($) : null;
   const i = q && q.at !== dismissedAt ? pointed(text, q) : null;
   if (i !== null) {
     if (!had?.ask || had.text !== text || had.ask.at !== q.at) menu = questionMenu(q, text, i);
@@ -226,6 +233,23 @@ async function take($) {
     }
     // "Not yet": the list closes, and the question stays ("/peer yes #ID" still answers it). A prompt row: the person's
     // own words go to the agent as their prompt.
+    // A row that only writes into the box ("Send a new mail": "/peer email "): the person types the rest.
+    if (row.fill) {
+      menu = null;
+      dismissedAt = Math.max(dismissedAt, 0);
+      const text = `${box()}${row.then}`;
+      await $.prompt.fill({ text, cursor: text.length });
+      await refresh($).catch(() => {});
+      $.ui.invalidate("ui.render");
+      return null;
+    }
+    // "Later": the list closes and comes back by itself no more; the code still works.
+    if (row.stay) {
+      dismissedAt = menu.ask.at;
+      menu = null;
+      $.ui.invalidate("ui.render");
+      return null;
+    }
     if (row.first) {
       endQuestion(menu.ask.at);
       if (row.prompt) await $.prompt.fill({ text: row.prompt, cursor: row.prompt.length });
@@ -328,6 +352,8 @@ async function load($) {
   const contacts = await json($, "contacts.json");
   const state = await json($, "state.json");
   picks = state?.picks && typeof state.picks === "object" ? state.picks : null;
+  // (Only the masked form of the address is on this computer: "s···@gmail.com".)
+  mailWait = typeof state?.org?.open === "number" && typeof state.org.hint === "string" ? { org: true, hint: state.org.hint } : typeof state?.email?.open === "string" ? { org: false, hint: state.email.open } : null;
   const endpoints = await json($, "endpoints.json");
   const env = await $.process.hookEnv();
   names = namesFrom({ contacts, state, endpoints, here: hereIn(endpoints, env.CLAUDE_PROJECT_DIR ?? "", Number(env.CLAUDE_PID)) });
@@ -537,7 +563,58 @@ async function ask($, words) {
 
 /** Run a line that must not be in the conversation, and show the answer as a notice of the screen (never sent to the model). */
 async function quietly($, words) {
-  $.ui.log("peerlink: one moment…");
+  // "one moment…" only while it runs: in peerlink's line under the box, never as a row of its own.
+  try {
+    $.ui.status?.("peerlink: one moment…");
+  } catch {
+    /* no line */
+  }
+  // One row at the end of the conversation, drawn as every answer of peerlink (the mark, then the text): display only,
+  // the model and the transcript file never read it. It says "one moment…", and the answer takes its place.
+  const id = `peerlink-private-${++placedNo}`;
+  placed.set(id, null);
+  let row = false;
+  try {
+    if (typeof $.ui.place === "function") {
+      await $.ui.place({ id });
+      row = true;
+    }
+  } catch {
+    row = false;
+  }
+  let text = (await privately($, words)).replace(/\n{3,}/g, "\n\n");
+  // (The code waits now: its list over the box says how to give it.)
+  if (await codeWait($).catch(() => null)) text = text.replace(/^( *)To use the code: \S+ <the 8 digits>$/m, "$1Type the 8 digits and press Enter.");
+  try {
+    $.ui.status?.(undefined);
+  } catch {
+    /* no line */
+  }
+  // (An older Claude Code with no such row: one notice with the whole answer.)
+  if (row) placed.set(id, text);
+  else {
+    placed.delete(id);
+    $.ui.log(text);
+  }
+  $.ui.invalidate("ui.render");
+  void offer($);
+}
+
+/** The rows that quietly() placed: their text (null: the answer did not come yet). */
+const placed = new Map();
+let placedNo = 0;
+
+/** An answer of peerlink as Claude Code shows it after a "/peer" line: the mark and the head, then the indented lines. */
+function answerTree(h, Box, Text, text) {
+  const [head = "", ...lines] = String(text).replace(/^peerlink(?:-anywhere)?: /, "").split("\n");
+  const draw = (parts) => parts.map(([t, style]) => (style ? h(Text, style, t) : t));
+  const { sign, color, line } = markOf(head);
+  const mark = [h(Text, { bold: true }, "peer>"), h(Text, { color }, sign), h(Text, { bold: true }, "<link")];
+  return h(Box, { flexDirection: "column", paddingLeft: 2 }, h(Text, null, ...mark, "   ", ...draw(pieces(line, true))), ...lines.map((l) => h(Text, null, ...draw(pieces(l)))));
+}
+
+/** The answer to a private line (an address, a code). Never "did not answer ... doctor": a slow helper is said plainly. */
+async function privately($, words) {
   let text = null;
   try {
     text = await answer($, words);
@@ -548,7 +625,80 @@ async function quietly($, words) {
     text = loaded(text);
     void reload($);
   }
-  for (const line of (text ?? "peerlink did not answer. To check it, in a terminal: peerlink doctor").split("\n")) $.ui.log(`peerlink: ${line}`);
+  return text ?? "○ One moment: peerlink is busy\n\n  Type it again in a moment.";
+}
+
+/**
+ * A mail address, the code from a mail, or a webhook's signing secret is a private line (complete.mjs secret): it never
+ * goes into the conversation, the transcript file or the model. No command and no prompt runs: the box empties, and the
+ * answer is one row of its own (quietly).
+ */
+/** A line of only the digits of a code, as a person types it ("4821 7730", "4821-7730", Arabic digits too). */
+const DIGITS = /^[\s\d\u0660-\u0669\u06f0-\u06f9-]{1,40}$/u;
+const isCode = (t) => DIGITS.test(t) && (t.match(/[\d\u0660-\u0669\u06f0-\u06f9]/gu) ?? []).length === 8 && (t.match(/-/g) ?? []).length <= 1;
+
+/** Run a private line: as a command with words that hide it, or (no name of peerlink here) as one notice. */
+async function runHidden($, e, next, words) {
+  menu = null;
+  await $.prompt.fill({ text: "" });
+  void quietly($, words);
+  return {};
+}
+
+/** How long a mail's code waits (15 minutes): the hook knows it by the same file (lib.mjs codeWaits, org.ts markCodeOpen). */
+const CODE_MS = 15 * 60_000;
+let codeUntil = 0;
+/**
+ * The code of a mail waits for this account: a question over the empty box, "Code from the mail to s···@gmail.com",
+ * with "Type the 8 digits and press Enter", and two rows. null: no code waits.
+ */
+async function codeWait($) {
+  let until = 0;
+  try {
+    until = Number(String(await $.fs.read(`${home}/run/code-open`)).trim()) || 0;
+  } catch {
+    until = 0;
+  }
+  const now = Date.now();
+  if (!(until > now && until < now + CODE_MS + 60_000)) return null;
+  const org = mailWait?.org === true;
+  if (until !== codeUntil) {
+    codeUntil = until;
+    void codeEnds($, until);
+  }
+  return {
+    code: true,
+    at: until - CODE_MS,
+    until,
+    words: true,
+    question: clean(`Code from the mail${mailWait?.hint ? ` to ${mailWait.hint}` : ""}`),
+    note: "Type the 8 digits and press Enter",
+    then: [],
+    labels: [],
+    rows: [
+      { label: "Send a new mail", then: org ? "org " : "email ", fill: true },
+      { label: "Later", then: "", stay: true },
+    ],
+  };
+}
+
+/** After its 15 minutes the code's wait ends with one line (the code was not used). */
+async function codeEnds($, until) {
+  try {
+    await $.clock.sleep(Math.max(0, until - Date.now()) + 500);
+    let still = 0;
+    try {
+      still = Number(String(await $.fs.read(`${home}/run/code-open`)).trim()) || 0;
+    } catch {
+      still = 0;
+    }
+    if (still !== until) return;
+    if (menu?.ask?.at === until - CODE_MS) menu = null;
+    $.ui.log(`The code from the mail does not work any more (15 minutes). For a new mail: ${box()}${mailWait?.org ? "org" : "email"} <your address>`);
+    $.ui.invalidate("ui.render");
+  } catch {
+    /* no line */
+  }
 }
 
 /** The home screen: this session, what waits, whom to write to, and what to do. One row is chosen. */
@@ -588,6 +738,7 @@ function question(h, Box, Text, m) {
     Box,
     { flexDirection: "column", paddingLeft: 2, marginTop: 1 },
     h(Text, { bold: true }, m.title),
+    ...(m.note ? [h(Text, { dimColor: true }, m.note)] : []),
     ...rows.map((x) => {
       const here = x.n - 1 === m.i;
       return h(Text, here ? { color: AZURE, bold: true } : null, `${here ? "❯" : " "} ${num(x)}${x.label}`);
@@ -614,6 +765,11 @@ export const register = (on) => {
     const { text } = await $.prompt.read();
     if (theirs(text.trim())) return next(e);
     // A question's list with no row marked: Enter does what it does with no list (nothing, in an empty box).
+    // The 8 digits of a mail's code while one waits: never a prompt for the model (the hook's rule, lib.mjs codeWaits).
+    if (isCode(text.trim()) && (await codeWait($).catch(() => null))) return runHidden($, e, next, text.trim());
+    // A private line (a mail address, a code, a webhook's secret) before any list: it never runs as a row or a prompt.
+    const early = new RegExp(`^${R}(?:\\s+|-(?=email\\s))([\\s\\S]+)$`, "i").exec(text.trim())?.[1];
+    if (early && secret(early) && !theirs(text.trim())) return runHidden($, e, next, early);
     if (menu?.ask && menu.i < 0) return next(e);
     // The list is open: Enter takes the row. (A name that is complete already runs, if the person did not move.)
     if (menu?.text === text && (menu.moved || !menu.exact)) {
@@ -635,12 +791,8 @@ export const register = (on) => {
       }
     }
     // A mail address or its code never goes into the conversation: no command, no prompt, only a line for the person.
-    const hidden = new RegExp(`^${R}(?:\\s+|-(?=email\\s))([\\s\\S]+)$`, "i").exec(line)?.[1];
-    if (hidden && secret(hidden)) {
-      await $.prompt.fill({ text: "" });
-      void quietly($, hidden);
-      return {};
-    }
+    const hidden = new RegExp(`^${R}(?:\\s+|-(?=email\\s))([\\s\\S]+)$`, "i").exec(line)?.[1] ?? (isCode(line) && (await codeWait($).catch(() => null)) ? line : null);
+    if (hidden && secret(hidden)) return runHidden($, e, next, hidden);
     // (The long word with no sign, and the line of an invite as a person pastes it: "peer accept https://peerlink-cli.com/i/#...".)
     const mine = /^(?:peerlink|peer(?=\s+accept\s+https:\/\/peerlink-cli\.com\/i\/\S))(?:\s+([\s\S]+))?$/i.exec(line);
     // (A plain "yes" is no line of peerlink: a question of peerlink names its answer, "/peer yes".)
@@ -674,15 +826,18 @@ export const register = (on) => {
     // Every line of the person answers, or goes past, the question that waited.
     endQuestion((await waiting($).catch(() => null))?.at);
     let text = null;
-    try {
-      text = await answer($, words);
-    } catch {
-      text = "✗ peerlink did not answer\n\n  To check it, in a terminal: peerlink doctor";
-    }
+    // (A private line: never "did not answer ... doctor"; a slow helper is said plainly. privately)
+    if (secret(words)) text = await privately($, words);
+    else
+      try {
+        text = await answer($, words);
+      } catch {
+        text = "✗ peerlink did not answer\n\n  To check it, in a terminal: peerlink doctor";
+      }
     // The answer is a new question: its list opens over the empty box, and the answer says so.
     hint = null;
     if ((await waiting($).catch(() => null)) && text) {
-      text = text.replace(/^( *)Type the number: \S+ 1(?:: <text>)?$/m, `$1${CHOOSE_LINE}`);
+      text = text.replace(/^( *)Type the number: \S+ 1(?:: <text>)?$/m, `$1${CHOOSE_LINE}`).replace(/^( *)To use the code: \S+ <the 8 digits>$/m, "$1Type the 8 digits and press Enter.");
       // (yes or no: the list has the rows; "Press Enter again" is no answer here, the box is empty.)
       text = text.replace(/^( *)To answer: (\S+ yes {3}or {3}\S+ no)$/m, `$1${CHOOSE_ANSWER} $2`).replace(/\n {2}A coding task\? Press Enter again\.(?=\n)/, "").replace("Your yes counts after you read it here: type it again.", "Your yes counts after you read it here: choose Yes again.");
       void offer($);
@@ -772,15 +927,18 @@ export const register = (on) => {
     );
   });
 
+  // A private line's answer (quietly): one row, drawn as every answer of peerlink.
+  on("ui.render", { component: "Placed" }, async ($, e, next) => {
+    if (!placed.has(e.props?.id)) return next(e);
+    const { Box, Text } = $.ui.resolve(e);
+    return answerTree(h, Box, Text, placed.get(e.props.id) ?? "○ one moment…");
+  });
+
   // peerlink's answer in the transcript: the mark, the text, and what to type in blue.
   on("ui.render", { component: "CommandOutput", props: { command: /^peer(?:link)?(?:-|$)/ } }, async ($, e, next) => {
     if (e.props.isErrored || !own(e.props.command)) return next(e);
     const { Box, Text } = $.ui.resolve(e);
-    const [head = "", ...lines] = e.props.text.replace(/^peerlink(?:-anywhere)?: /, "").split("\n");
-    const draw = (parts) => parts.map(([t, style]) => (style ? h(Text, style, t) : t));
-    const { sign, color, line } = markOf(head);
-    const mark = [h(Text, { bold: true }, "peer>"), h(Text, { color }, sign), h(Text, { bold: true }, "<link")];
-    return h(Box, { flexDirection: "column", paddingLeft: 2 }, h(Text, null, ...mark, "   ", ...draw(pieces(line, true))), ...lines.map((l) => h(Text, null, ...draw(pieces(l)))));
+    return answerTree(h, Box, Text, e.props.text);
   });
 
   // Esc before the first word of an answer: Claude Code puts the prompt back into the box, runs no hook and writes nothing

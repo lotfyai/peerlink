@@ -57,7 +57,7 @@ describe("peerlink email", () => {
   it("address, code: the work fits, the steps are clear, and only the masked form stays on this computer", async () => {
     server = (op) => (op === "email_get" ? none : op === "email_start" ? { ok: true, until: 1, from: "login@peerlink-cli.com" } : { ...have });
     expect(await type("  Sara.Ali@Gmail.com ")).toBe(
-      "If this address can be used, a mail with a code is on its way.\nTo use the code: peerlink <the 8 digits>\nNo mail after a minute? Look in spam too. The sender is login@peerlink-cli.com. For a new mail, type the address again.",
+      "○ Look in your mail for a code\n\n  It comes when this address can be used. The sender is login@peerlink-cli.com.\n  It works for 15 minutes. No mail after a minute? Look in spam too.\n  Meanwhile a line of only 8 digits, in any session, is taken as the code.\n  To use the code: peerlink <the 8 digits>",
     );
     const sent = calls.find(([op]) => op === "email_start")![1] as { address: string; ts: number; nonce: string; computer?: string };
     expect(sent.address).toBe("sara.ali@gmail.com");
@@ -65,7 +65,7 @@ describe("peerlink email", () => {
     expect(Object.keys(sent).sort()).toEqual(["address", "nonce", "ts"]);
     expect(leadingZeroBits(createHash("sha256").update(`${emailWork("pl-AAAA-AAAA", sent.address, sent.ts)}:${sent.nonce}`).digest())).toBeGreaterThanOrEqual(4);
     expect((await loadState()).email).toEqual({ open: "s···@gmail.com" });
-    expect(await type("4821 7730")).toBe("Your email s···@gmail.com is checked. A later version uses it to open your username on another computer.");
+    expect(await type("4821 7730")).toBe("✓ Your email s···@gmail.com is checked");
     expect(calls.at(-1)).toEqual(["email_code", { code: "48217730" }]);
     expect((await loadState()).email).toEqual({ hint: "s···@gmail.com" });
     expect(await onDisk()).not.toMatch(/sara\.ali|4821/i);
@@ -78,13 +78,13 @@ describe("peerlink email", () => {
     expect(await type("sara@gmial.com")).toBe("Did you mean gmail.com? Nothing was sent.\nIf yes, type the address again. If gmial.com is right, type: peerlink email <address> yes");
     expect(calls).toEqual([]);
     server = (op) => (op === "email_get" ? none : { ok: true });
-    expect(await type("sara@gmial.com yes")).toContain("a mail with a code is on its way");
+    expect(await type("sara@gmial.com yes")).toContain("Look in your mail for a code");
     expect(await onDisk()).not.toContain("sara@");
   });
 
   it("UEM-035/052: digits in other scripts; a wrong, dead, old or missing code, each with its next step", async () => {
     const say: Record<string, [string, string]> = {
-      code_wrong: ["4", "This is not the code from the newest mail. 4 tries are left."],
+      code_wrong: ["4", "✗ Not the code from the newest mail\n\n  4 tries are left. Type the 8 digits again."],
       code_dead: ["x", "Too many wrong codes, so this code does not work any more. To get a new one: peerlink email <your address>"],
       code_old: ["x", "The code is older than 15 minutes, so nothing was changed. To get a new one: peerlink email <your address>"],
       no_code: ["x", "There is no open code on this computer, so nothing was changed. To get one: peerlink email <your address>"],

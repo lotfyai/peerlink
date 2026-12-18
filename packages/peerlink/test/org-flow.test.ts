@@ -147,7 +147,7 @@ describe("joining, in a session of Claude Code", () => {
 
   it("ORG-005, start in a session: one answer, and this session waits for the code. ORG-213, the marker has the end time and no code", async () => {
     const r = await typed(omar, `org omar@${D}`);
-    expect(r).toEqual({ handled: true, say: "○ Look in your mail for a code\n\n  It comes when this address can be used. The sender is login@relay.test.\n  To join: type the 8 digits here, as your next line" });
+    expect(r).toEqual({ handled: true, say: "○ Look in your mail for a code\n\n  It comes when this address can be used. The sender is login@relay.test.\n  It works for 15 minutes. No mail after a minute? Look in spam too.\n  Meanwhile a line of only 8 digits, in any session, is taken as the code.\n  To use the code: peerlink <the 8 digits>" });
     const m = await fs.readFile(marker("omar", omar.conv), "utf8");
     expect(Number(m)).toBeGreaterThan(Date.now() + 14 * 60_000);
     expect(Number(m)).toBeLessThan(Date.now() + 16 * 60_000);
@@ -204,7 +204,7 @@ describe("joining, in a session of Claude Code", () => {
   });
 
   it("ORG-199, the later way: peerlink <8 digits> joins too. ORG-006, the result names who sees the username", async () => {
-    expect((await typed(sara, `org sara@${D}`)).say).toContain("To join: type the 8 digits here, as your next line");
+    expect((await typed(sara, `org sara@${D}`)).say).toContain("Meanwhile a line of only 8 digits, in any session, is taken as the code.");
     expect((await typed(sara, await codeOf(`sara@${D}`))).say).toBe(`✓ You are in the org ${D}\n\n  omar sees your username now.\n  omar reaches no session of yours until you share one.\n  To leave the org: peerlink org leave`);
     expect(existsSync(marker("sara", sara.conv))).toBe(false);
     const third = await join(ali, `ali@${D}`);
@@ -214,10 +214,10 @@ describe("joining, in a session of Claude Code", () => {
   it("F-O01, the code of `peerlink email` waits for the account too: its 8 digits alone in a session are the code, never the model's", async () => {
     // (Another domain: lina is the person outside the org, and her files must hold nothing of it.)
     const address = "lina.mail@mail.example";
-    expect((await typed(lina, `email ${address}`)).say).toContain("a mail with a code is on its way");
+    expect((await typed(lina, `email ${address}`)).say).toContain("Look in your mail for a code");
     expect(existsSync(accountMarker("lina"))).toBe(true);
     const r = await bare(lina, await codeOf(address));
-    expect(r).toEqual({ handled: true, say: "Your email l···@mail.example is checked. A later version uses it to open your username on another computer." });
+    expect(r).toEqual({ handled: true, say: "✓ Your email l···@mail.example is checked" });
     expect(existsSync(accountMarker("lina"))).toBe(false);
   });
 

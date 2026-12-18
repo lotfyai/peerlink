@@ -444,7 +444,7 @@ export async function orgInTerminal(address?: string): Promise<void> {
  * `peerlink email` in a terminal: two questions, so that neither the address nor the code is in the shell's history.
  * With words after it, or without a terminal, it is one command (runTerminalCommand).
  */
-export async function emailScreen(): Promise<void> {
+export async function emailScreen(first?: string): Promise<void> {
   await sodiumReady();
   const id = await loadIdentity();
   if (!id?.relay) throw new Error("peerlink is not set up on this computer yet. Run: npx -y peerlink-cli setup");
@@ -459,10 +459,12 @@ export async function emailScreen(): Promise<void> {
     line();
     return;
   }
-  show(`Your email is for one thing: using ${name} on another computer. That comes in a later version; now you can check the address.`);
-  show("peerlink does not keep the address, and never sends news.");
+  if (first === undefined) {
+    show(`Your email is for one thing: using ${name} on another computer. That comes in a later version; now you can check the address.`);
+    show("peerlink does not keep the address, and never sends news.");
+  }
   for (let asked = 0; asked < 5; asked++) {
-    const address = await askLine("Email:");
+    const address = asked === 0 && first !== undefined ? first : await askLine("Email:");
     if (!address) break;
     const s = step("Asking for a code…");
     let r = await emailStart(id, address).finally(() => s.clear());
@@ -474,7 +476,8 @@ export async function emailScreen(): Promise<void> {
     }
     show("If this address can be used, a mail with a code is on its way. It can take a minute. Look in spam too.");
     for (;;) {
-      const code = await askLine("Code (8 digits, or Enter to stop):");
+      // (Enter alone: later. The code works for its 15 minutes in any session too.)
+      const code = await askLine("Code from the mail (8 digits, Enter: later):");
       if (!code) {
         show("The code works for 15 minutes. To use it later: peerlink <the 8 digits>");
         line();
