@@ -6,6 +6,8 @@ import { agyWake } from "./antigravity.ts";
 import { isConversationId, openConversation, otherAgent } from "./endpoints.ts";
 import { wokenConversation } from "./codex-sleeper.ts";
 import { oneSpelling } from "./fsutil.ts";
+import { before } from "./keep.ts";
+import { windowPid } from "./parent.ts";
 import { thisWindow, windowOf, type AgentWindow } from "./window.ts";
 
 export function projectDir(): string {
@@ -31,13 +33,17 @@ export async function stableSessionName(dir = projectDir()): Promise<string> {
  * The window of this helper. Codex runs all its windows in one process, and for another program the window cannot be
  * told: there the helper itself stands for it (each conversation has its own helper).
  */
-export const helperWindow = (): AgentWindow => thisWindow() ?? windowOf(process.pid);
+export const helperWindow = (): AgentWindow => thisWindow() ?? windowOf(windowPid());
 
 /**
  * The conversation at the start of this helper: Claude Code says it, and in Codex and Antigravity CLI the prompt hook that
  * woke it. (The others say it with their first hook.)
  */
 export function startConversation(): string | null {
+  // A helper that the keeper started again: the conversation that the helper before it served (session-app.ts, noteForNext).
+  const past = before?.note as { conv?: unknown; agy?: { conversation?: unknown } | null } | null | undefined;
+  if (isConversationId(past?.conv)) return past.conv;
+  if (isConversationId(past?.agy?.conversation)) return past.agy.conversation;
   if (otherAgent() === "codex" && wokenConversation()) return wokenConversation();
   if (otherAgent() === "antigravity") return isConversationId(agyWake()?.conversation) ? agyWake()!.conversation : null;
   const id = process.env.CLAUDE_CODE_SESSION_ID;

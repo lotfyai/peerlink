@@ -34,6 +34,8 @@ export interface Kept {
   taken: number;
   /** The helper that wrote this. */
   pid: number;
+  /** The folder that the helper works in (Antigravity's sleeping server goes to the project's folder when it wakes). */
+  cwd?: string;
   note: unknown;
 }
 
@@ -53,6 +55,13 @@ function load(): Kept | null {
 
 /** What the helper before this one left. null: this is the first helper of the window (or there is no keeper). */
 export const before: Kept | null = load();
+// The same folder as the helper before: the session is the folder's. (Before anything asks where this process is.)
+if (before?.cwd)
+  try {
+    process.chdir(before.cwd);
+  } catch {
+    /* the folder is gone: the keeper's own folder */
+  }
 /** Time without any helper in this window before this start (the keeper writes when the last one ended). */
 export const gapMs: number = ((): number => {
   if (!file || !before) return 0;
@@ -70,6 +79,7 @@ function save(): void {
   if (!file) return;
   dirty = false;
   try {
+    now.cwd = process.cwd();
     writeFileSync(`${file}.${process.pid}`, JSON.stringify(now), { mode: 0o600 });
     renameSync(`${file}.${process.pid}`, file);
   } catch {
@@ -133,6 +143,7 @@ export function watch(): void {
   // The helper before this one can have died in the middle of a line: the keeper drops what has no end mark.
   process.stdout.write("\n");
   save();
+  sweep();
   const out = process.stdout.write.bind(process.stdout) as (c: unknown, ...a: unknown[]) => boolean;
   process.stdout.write = ((c: unknown, ...a: unknown[]) => out(typeof c === "string" ? c.replace(/\n/g, "\t\n") : c, ...a)) as typeof process.stdout.write;
   process.stdin.pause();
@@ -219,6 +230,30 @@ export async function afterStart(t: Transport): Promise<void> {
   process.stdin.on("end", () => clean!.end());
   process.stdin.on("error", () => clean!.end());
   process.stdin.resume();
+}
+
+/**
+ * Files of keepers that are gone without their own cleaning (the agent killed all of them at once): removed by the next
+ * helper that starts on this computer.
+ */
+export function sweep(): void {
+  if (!file) return;
+  const run = path.dirname(file);
+  let names: string[] = [];
+  try {
+    names = readdirSync(run);
+  } catch {
+    return;
+  }
+  for (const f of names) {
+    const m = /^k-(\d+)\.(?:json|at|ref|eof|q)$/.exec(f);
+    if (!m || `k-${m[1]}.json` === path.basename(file)) continue;
+    try {
+      process.kill(Number(m[1]), 0);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ESRCH") rmSync(path.join(run, f), { force: true, recursive: true });
+    }
+  }
 }
 
 /** The greeting that this helper must hear again, and if its answer must stay here. */

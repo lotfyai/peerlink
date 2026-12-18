@@ -2642,6 +2642,8 @@ export class SessionApp extends PeerApp {
       v: 1,
       thread: this.codexThread,
       sure: this.codexThreadSure,
+      // (A conversation of this session: the next helper of the window opens the same session with it. session-name.ts)
+      conv: [...this.convs].at(-1) ?? null,
       agy: this.agy ? { ...this.agy } : null,
       claudePid: this.claudePid,
       hooks: this.hookSeen,

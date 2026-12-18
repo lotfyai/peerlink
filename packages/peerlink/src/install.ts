@@ -436,6 +436,8 @@ export async function installApp(version: string): Promise<string> {
     const home = process.env.PEERLINK_HOME;
     const win = process.platform === "win32";
     await fs.writeFile(path.join(plugin, ".mcp.json"), `${JSON.stringify({ mcpServers: { peerlink: { ...(win ? { command: node, args: [cli, "serve"] } : { command: "/bin/sh", args: [path.join(dst, "dist", "keeper.sh"), node, cli] }), env: { PEERLINK_AGENT: "claude-code", ...(home ? { PEERLINK_HOME: home } : {}) } } } }, null, 2)}\n`);
+    // (guard.sh and monitor.sh read which Node.js to use from this file: the command above is the keeper's shell.)
+    await fs.writeFile(path.join(plugin, "node"), `${node}\n`);
     // Hooks and the monitor run with this Node.js, not whatever `node` a session's PATH has.
     const hooksFile = path.join(plugin, "hooks", "hooks.json");
     const hooks = JSON.parse(await fs.readFile(hooksFile, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string; args?: string[] }> }>> };

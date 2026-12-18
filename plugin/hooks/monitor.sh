@@ -7,8 +7,9 @@ here=$(dirname "$0")
 id="${CLAUDE_CODE_SESSION_ID:-}"
 case "$id" in
   "" | *[!A-Za-z0-9_-]*)
-    n=$(sed -n 's/.*"command": *"\([^"]*\)".*/\1/p' "$here/../.mcp.json" 2>/dev/null | head -n 1)
-    [ -n "$n" ] && [ -x "$n" ] || n=node
+    n=$(head -n 1 "$here/../node" 2>/dev/null)
+    [ -n "$n" ] || n=$(sed -n 's/.*"command": *"\([^"]*\)".*/\1/p' "$here/../.mcp.json" 2>/dev/null | head -n 1)
+    { [ -n "$n" ] && [ -x "$n" ] && [ "${n##*/}" != sh ]; } || n=node
     exec "$n" "$here/monitor.mjs" ;;
 esac
 dir="${PEERLINK_HOME:-$HOME/.peerlink}/run"
