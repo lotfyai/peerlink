@@ -29,7 +29,7 @@ jobs:
   test:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -39,8 +39,10 @@ jobs:
       - run: pnpm --filter @peerlink/protocol test
       - run: pnpm --filter @peerlink/relay test
       - run: pnpm --filter @peerlink/chat test
+      # The suite has about 1,400 tests. One worker needs more than 25 minutes here, so it runs with three
+      # (the runner has four cores). Each test file still has its own process and its own folders.
       - name: "helper tests (headless Linux: keys in an encrypted file)"
-        run: pnpm --filter peerlink-cli test
+        run: pnpm --filter peerlink-cli exec vitest run --fileParallelism --maxWorkers=3
   macos:
     # macOS on ARM: the Keychain, launcher and hook code paths that Linux does not have.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
