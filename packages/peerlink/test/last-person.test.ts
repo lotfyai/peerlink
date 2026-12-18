@@ -62,9 +62,9 @@ describe("a typed message with no name", () => {
     await got(sara, "two things\n1. a footer\n2. a title");
   });
 
-  it("a short name that is nobody is still a mistake, never a text for the last person", async () => {
+  it("a short name that is nobody is never a text for the last person: the rows, with the last one first (CMD-091)", async () => {
     const say = await typed(ali, "message omar: the keys are in the drawer");
-    expect(say).toMatch(/omar is not a contact yet/);
+    expect(say).toMatch(/^Who gets "omar: the keys are in the drawer"\?\n\n {2}No contact is named "omar"\.\n\n {4}1 {2}sara\/payments {3}\(the last one\)\n/);
     expect(say).not.toMatch(/Sent to/);
   });
 

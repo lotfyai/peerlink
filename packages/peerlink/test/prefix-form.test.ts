@@ -87,7 +87,7 @@ describe("the peerlink form in a session where peerlink is on", () => {
     expect(cx).toEqual({ decision: "block", reason: no });
     // A sentence about mail, and a number in a message, are no such line.
     const m = reason(await hook("UserPromptSubmit", { prompt: "peerlink message nobody: call 4821 7730" }));
-    expect(m).toContain("is not a contact");
+    expect(m).toContain('No contact is named "nobody".');
   });
 
   it("the agent gets a refusal for an address, a code and off, with no question that a yes could answer; in another person's turn not even the state", async () => {

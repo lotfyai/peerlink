@@ -37,11 +37,13 @@ export async function savePicks(session: string, rows: string[], byAgent = false
 export async function withNumbers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false): Promise<{ say: string; listed: boolean }> {
   const options = ((r.choose as { options?: Array<{ label?: unknown; then?: unknown }> } | undefined)?.options ?? []).filter((o): o is Option => typeof o.then === "string" && typeof o.label === "string").slice(0, MAX);
   if (!options.length) return { say, listed: false };
+  // A text that the person typed already ("Who gets "hi"?"): the list keeps it, and the number alone sends it.
+  const keep = typeof r.keep === "string" && r.keep.trim() ? r.keep : null;
   await updateState((s) => {
     const fresh = Object.entries(s.picks ?? {}).filter(([, p]) => Date.now() - p.at < OPEN_MS);
-    s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), then: options.map((o) => o.then), ...(byAgent ? { agent: true as const } : {}) } };
+    s.picks = { ...Object.fromEntries(fresh), [app.session]: { at: Date.now(), then: options.map((o) => o.then), ...(byAgent ? { agent: true as const } : {}), ...(keep ? { text: keep } : {}) } };
   });
-  const text = options[0]!.then.endsWith(":") ? ": <text>" : "";
+  const text = options[0]!.then.endsWith(":") && !keep ? ": <text>" : "";
   return { say: `${say}\n\n${options.map((o, i) => `    ${String(i + 1).padStart(options.length > 9 ? 2 : 1)}  ${o.label}`).join("\n")}\n\n  Type the number: peerlink 1${text}`, listed: true };
 }
 
@@ -93,6 +95,7 @@ export async function fromNumber(app: SessionApp, words: string): Promise<string
   if (list.agent && /^(?:share|mcp)\s.*\s(?:always(?: allow)?|(?:it's |it is )?me)$/i.test(row)) throw new UserError(`Your agent made this list, so its row cannot give a strong row. Nothing was changed. To choose it, type the words: peerlink ${row.replace(/^share\s/i, "share with ")}`);
   const text = m[2]?.trim() ?? "";
   if (row.endsWith(":")) {
+    if (!text && list.text) return `${row} ${list.text}`;
     if (!text) throw new UserError(`Write your text after the number: peerlink ${m[1]}: <text>\nIt goes to ${row.replace(/^\S+\s+|:$/g, "")}.`);
     return `${row} ${text}`;
   }

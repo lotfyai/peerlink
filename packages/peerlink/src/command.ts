@@ -123,13 +123,54 @@ async function oneContact(app: SessionApp, words: string): Promise<Contact> {
   throw new UserError(`${words} is not a contact yet. To connect with a person: peerlink invite`);
 }
 
-/** "message" with no name: everyone I can write to now. */
-async function whoList(app: SessionApp): Promise<Record<string, unknown>> {
+/** A text in a question: its first line, at most 40 signs. */
+const clip = (t: string): string => {
+  const one = t.trim().split("\n")[0]!.replace(/[\u0000-\u001f\u007f]+/g, " ");
+  return one.length > 40 || t.trim().includes("\n") ? `${one.slice(0, 40).trimEnd()}…` : one;
+};
+
+/**
+ * "message" with no name: everyone I can write to now. `keep`: a text that the person typed already, with no one to get
+ * it ("Who gets "hi"?"); the list keeps it, and the number alone sends it. `lastOne`: the one this conversation wrote to
+ * last, as row 1 (after 8 hours, or a text whose words before the colon name nobody: never a guess).
+ */
+async function whoList(app: SessionApp, keep: string | null = null, lastOne: string | null = null, note: string | null = null): Promise<Record<string, unknown>> {
   const options = await recipients(app);
+  // (A long paste is not kept: it is typed again after the number.)
+  if (keep && keep.length > 8000) keep = null;
+  if (lastOne) {
+    const at = options.findIndex((o) => o.then.toLowerCase() === `message ${lastOne.toLowerCase()}:` || (!lastOne.includes("/") && o.then.toLowerCase().startsWith(`message ${lastOne.toLowerCase()}/`)));
+    const row = at >= 0 ? options.splice(at, 1)[0]! : { label: lastOne, then: `message ${lastOne}:` };
+    options.unshift({ ...row, label: `${row.label}   (the last one)` });
+  }
+  // (Nobody to choose, and the words before the colon name nobody: the fact, and how to connect.)
+  if (!options.length && note) return { status: "not_done", say: answer(failed("Not sent"), { notes: [note], next: step("connect with a person", "peerlink invite") }) };
   if (!options.length)
     return { say: (await loadContacts()).some((c) => !c.blocked) ? "No contact shared a session with you yet. To ask for one: peerlink ask <name> for access" : "You have no contacts yet. To invite someone: peerlink invite" };
-  const question = "Who gets the message?";
-  return { say: question, choose: { question, options } };
+  const question = keep ? `Who gets "${clip(keep)}"?` : "Who gets the message?";
+  return { say: note ? answer(question, { notes: [note] }) : question, choose: { question, options }, ...(keep ? { keep } : {}) };
+}
+
+/**
+ * A typed text with no colon whose first word is also a name ("message sara said the tests fail"): never a guess. One row
+ * for each reading: the whole text for the last one (or, with nobody before, for each other one), and the rest for
+ * that name's sessions.
+ */
+async function readings(app: SessionApp, s: { name: string; contactId: string }, whole: string, last: string | null): Promise<Record<string, unknown>> {
+  const rest = whole.slice(whole.toLowerCase().indexOf(s.name.toLowerCase()) + s.name.length).trim();
+  const theirs = s.contactId.startsWith("local:")
+    ? [s.contactId.slice("local:".length)]
+    : ((await loadState()).reachable ?? []).filter((r) => isPerson(r, s.contactId)).map((r) => `${s.name.toLowerCase()}/${r.name}`);
+  const rows = [
+    ...(last ? [{ label: `${last}: "${clip(whole)}"`, then: `message ${last}: ${whole}` }] : []),
+    ...(theirs.length ? theirs : [s.name.toLowerCase()]).map((t) => ({ label: `${t}: "${clip(rest)}"`, then: `message ${t}: ${rest}` })),
+  ];
+  if (!last)
+    for (const o of await recipients(app)) {
+      const t = o.then.replace(/^message\s+|:$/g, "");
+      if (!rows.some((x) => x.then.toLowerCase().startsWith(`message ${t.toLowerCase()}:`))) rows.push({ label: `${t}: "${clip(whole)}"`, then: `message ${t}: ${whole}` });
+    }
+  return { say: "Who gets it?", choose: { question: "Who gets it?", options: rows.slice(0, 20) } };
 }
 
 /** One contact by its exact name or code, blocked or not (block, unblock, remove). */
@@ -367,11 +408,14 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     }
   }
   if (first === "message" || first === "send" || first === "tell") {
-    // "message sara: hello", "message sara/payments: hello". The colon ends the name.
-    const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
+    // "message sara: hello", "message sara/payments: hello". The colon ends the name. (The colon of a link,
+    // "https://...", is in the text.)
+    const m = /^([^:\n]+?)\s*:(?!\/\/)\s*([\s\S]*)$/.exec(rawRest);
     if (!m && !rest1 && first !== "send") return whoList(app);
     // A typed text with no name: it goes to the one this conversation wrote to last (`named`: that name is in the line now).
     const last = typed && !named && first !== "send" ? await app.lastTarget() : null;
+    // After 8 hours with no message to that one, peerlink asks one time, with that one as row 1.
+    const stale = last !== null && (await app.lastTargetStale());
     // (The last one was a reply: the text answers that person again, as a reply. A person who only wrote to me shares no
     // session with me, so a message to them would go nowhere.)
     const toLast = async (): Promise<Record<string, unknown>> => run(app, `${(await app.lastWasReply()) ? "reply" : "message"} ${last}: ${rawRest}`, typed, agreed, true);
@@ -382,6 +426,18 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     if (!m) {
       // "tell sara the build is fixed": a contact and a text, with no colon between them.
       const s = words.length > 2 ? await splitName(app, words.slice(1), typed) : null;
+      if (typed && first !== "send") {
+        // A name alone ("message sara"): what to write, and the line to type.
+        const alone = words.length === 2 ? await splitName(app, words.slice(1), true) : null;
+        if (alone?.contactId) {
+          const c = (await loadContacts()).find((x) => isPerson(x, alone.contactId));
+          return { say: answer(`What do you want to write to ${c?.name ?? alone.name}?`, { next: step("write it", `peerlink message ${alone.name}: <text>`) }) };
+        }
+        // A name as the first word, and more words: one row for each reading. Nothing goes out on a guess.
+        if (s?.contactId && s.rest) return readings(app, { name: s.name, contactId: s.contactId }, rawRest, last);
+        // A text with no name: to the last one; after 8 hours, or with nobody before, the rows (the text is kept).
+        if (!s?.candidates.length && (await nobody(rest1))) return last && !stale ? toLast() : whoList(app, rawRest, last);
+      }
       if (s?.contactId && s.rest) return { ask: `Send "${s.rest}" to ${s.name}?`, next: `If the user says yes, call the command tool with: message ${s.name}: <that text>` };
       if (last && !s?.candidates.length && (await nobody(rest1))) return toLast();
       // Typed, a text with no name, and this conversation wrote to nobody yet: the list of who can get it.
@@ -390,8 +446,12 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     }
     const [, who, text] = m as unknown as [string, string, string];
     const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
-    // "message serve it at http://localhost:8080": the colon is in the text, and no name is that long.
-    if (last && !slashed && who.trim().split(/\s+/).length >= 3 && (await nobody(who.trim()))) return toLast();
+    // "message the build is green: pushed": the words before the colon name nobody, so the whole line is the text. Three
+    // words or more go to the last one; one or two can be a name that is not a contact ("omar: the keys"): the rows, with
+    // the last one first. Never "done is not a contact".
+    // (One line that the person typed: a pasted text after "message nobody:" names its person on purpose.)
+    if (typed && first !== "send" && !slashed && !rawRest.includes("\n") && rawRest.length <= 2000 && !/^(?:her|him|them|she|he|they|it|me)$/i.test(who.trim()) && (await nobody(who.trim())) && !(await app.localLink(who.trim()).catch(() => null)))
+      return last && !stale && who.trim().split(/\s+/).length >= 3 ? toLast() : whoList(app, rawRest, last, who.trim().split(/\s+/).length < 3 ? `No contact is named "${clip(who.trim())}".` : null);
     const link = slashed ? null : await ownSession(app, who.trim());
     if (!link && /^(?:her|him|them|she|he|they|it|me)$/i.test(who.trim())) {
       const r = (await app.findContact(who.trim())) as { exact: unknown[] };
@@ -400,6 +460,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     // The person typed this name (or chose its row), and something went out: the next text with no name goes there too.
     const kept = async (r: Record<string, unknown>): Promise<Record<string, unknown>> => {
       if (typed && !named && SENT.test(String(r.status ?? ""))) await app.rememberTarget(who.trim());
+      // (Again to the last one: its 8 hours start again.)
+      else if (typed && named && SENT.test(String(r.status ?? ""))) await app.touchTarget();
       return r;
     };
     if (link) {

@@ -3746,7 +3746,20 @@ export class PeerApp {
   async rememberTarget(to: string, reply = false): Promise<void> {
     const words = oneLine(to, 90);
     if (!words || !isEndpointId(this.session)) return;
-    await updateEndpoint(this.session, (e) => void (e.last_to = { to: words, conv: e.convs?.[0] ?? null, ...(reply ? { reply: true } : {}) })).catch(() => {});
+    await updateEndpoint(this.session, (e) => void (e.last_to = { to: words, conv: e.convs?.[0] ?? null, ...(reply ? { reply: true } : {}), at: Date.now() })).catch(() => {});
+  }
+
+  /** A text with no name went to lastTarget() again: its 8 hours start again. */
+  async touchTarget(): Promise<void> {
+    if (!isEndpointId(this.session)) return;
+    await updateEndpoint(this.session, (e) => void (e.last_to && (e.last_to.at = Date.now()))).catch(() => {});
+  }
+
+  /** The last message to lastTarget() is older than 8 hours: then peerlink asks one time (a record with no time is not). */
+  async lastTargetStale(): Promise<boolean> {
+    if (!isEndpointId(this.session)) return false;
+    const at = (await endpointById(this.session))?.last_to?.at;
+    return typeof at === "number" && Date.now() - at > 8 * 3_600_000;
   }
 
   /** The person's last text in this conversation was a reply to `lastTarget()`: the next text with no name answers again. */
