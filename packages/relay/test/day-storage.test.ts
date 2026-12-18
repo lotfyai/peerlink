@@ -31,6 +31,8 @@ const CODE = /^pl-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 const HASH = /^[0-9a-f]{64}$/;
 /** A short id, name of a limit, state word, day, session id, version: no room for content, and no sealed bytes. */
 const SHORT = /^[A-Za-z0-9 _.:~#@/+=,-]{0,80}$/;
+/** One sealed entry of a share list: the name of a session and a row, for one person (at most 400 characters). */
+const SEALED_NAME = /^[A-Za-z0-9+/]{56,400}={0,2}$/;
 /** A public key (32 bytes in base64). */
 const KEY = /^[A-Za-z0-9+/]{43}=$/;
 const kind = (v: unknown): string => {
@@ -41,6 +43,13 @@ const kind = (v: unknown): string => {
   if (HASH.test(s)) return "hash";
   if (KEY.test(s)) return "key";
   if (SHORT.test(s)) return "short";
+  if (SEALED_NAME.test(s) && s.length <= 400) return "sealed-name";
+  try {
+    const o = JSON.parse(s) as unknown;
+    if (o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length > 0 && Object.entries(o).every(([k, v]) => CODE.test(k) && typeof v === "string" && SEALED_NAME.test(v) && v.length <= 400)) return "sealed-names";
+  } catch {
+    /* not JSON */
+  }
   // Counts and settings as JSON: only numbers, booleans, codes, hashes, keys and short words inside.
   try {
     const walk = (x: unknown): boolean =>
@@ -68,7 +77,9 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   // A person's own object.
   "mailbox.meta": { k: S, v: ANY },
   "mailbox.contacts": { code: "code", state: S, ts: N },
-  "mailbox.shares": { session: S, codes: "plain-json", at: N },
+  // (names: for each code of the list, the session's name and the row, sealed for that one person: sealed-names.)
+  "mailbox.shares": { session: S, codes: "plain-json", at: N, names: "sealed-names|plain-json" },
+  "mailbox.shared_to_me": { code: "code", session: S, name: "sealed-name", at: N },
   "mailbox.sessions": { name: S, instance: S, machine: S, folder: S, last_seen: N, state: S, since: N, wip_next: N, wip_step: N },
   "mailbox.strangers": { code: "code", net: "short|hash", ts: N, blocked: N },
   "mailbox.counters": { k: S, n: N, exp: N },
@@ -189,7 +200,8 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   const [ac, sc] = [await connect(ali, "main", { auto: true }), await connect(sara, "main", { auto: true })];
   for (const [x, o] of [[ac, sara], [sc, ali]] as const) {
     await ok(x, "allow", { code: o.code });
-    await ok(x, "set_shares", { session: "main", codes: [o.code] });
+    // (The session's name, sealed by the helper for that one person: random bytes of that size here.)
+    await ok(x, "set_shares", { session: "main", codes: [o.code], names: { [o.code]: toB64(randomBytes(70)) } });
   }
   // A username.
   expect((await op(ali, "username_claim", { name: `ali-${Date.now().toString(36)}` })).status).toBe(200);

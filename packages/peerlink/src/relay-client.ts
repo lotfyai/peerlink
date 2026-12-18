@@ -256,7 +256,8 @@ export interface RelayConnectionEvents {
   /** `live`: the relay waits for the confirmation and then tells the sender that it arrived. */
   /** `request`: a message of somebody who is no contact (a contact request): the helper keeps it, the server does not. */
   envelope: [seq: number, env: Envelope, live?: boolean, request?: boolean];
-  ready: [info: { online: string[]; requests: number; share_status: "contacts" | "invisible" | null; username: string | null | undefined }];
+  /** `shared_rev`: the number of the server's list "what other people share with me" (absent: a server before 0.3.0, which has none). */
+  ready: [info: { online: string[]; requests: number; share_status: "contacts" | "invisible" | null; username: string | null | undefined; shared_rev?: number }];
   state: [state: ConnState, detail?: string];
   frame: [frame: Record<string, unknown>];
 }
@@ -391,6 +392,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
           requests: Number(f.requests ?? 0),
           share_status: f.share_status === "invisible" || f.share_status === "contacts" ? f.share_status : null,
           username: "username" in f ? usernameOf(f.username) : undefined,
+          ...(typeof f.shared_rev === "number" ? { shared_rev: f.shared_rev } : {}),
         });
       } else if (f.t === "env") {
         this.emit("envelope", Number(f.seq), f.env as Envelope, f.live === 1, f.request === 1);
