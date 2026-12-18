@@ -360,18 +360,18 @@ export async function openConversation(dir: string, agent: string | null, win: A
       delete base.carry;
       for (const code of base.shares.filter((c) => !carry.codes.includes(c))) dropped.push({ id: base.id, code });
       base.shares = base.shares.filter((c) => carry.codes.includes(c));
-      // A strong row is never carried to another start: the person chooses it again there.
-      const ended = Object.keys(base.rows ?? {}).filter((c) => base.shares.includes(c));
-      delete base.rows;
-      if (base.shares.length) base.news = { carried: true, ...(ended.length ? { ended } : {}) };
+      // A strong row goes with its share to the next start (the owner's rule: "It's me" and "Always allow" hold until he
+      // takes them away; an update that asks him to start the agent again is no reason to lose them).
+      if (base.rows) for (const c of Object.keys(base.rows)) if (!base.shares.includes(c) && !(c.startsWith("mcp:") && (base.chats ?? []).includes(c.slice(4)))) delete base.rows[c];
+      if (base.rows && !Object.keys(base.rows).length) delete base.rows;
+      if (base.shares.length) base.news = { carried: true };
       return take(base);
     }
     // claude -p: a session for this one run. A conversation that a person has in this folder keeps its place.
     if (!own && win && !win.screen) return take(add(freeName(base.name), {}));
     if (!own && !open(base) && !hasPast(base) && !twice) {
       delete base.convs;
-      // (A strong row never goes to another conversation.)
-      delete base.rows;
+      // (The folder's session with its shares: its strong rows stay with them, as the owner chose them.)
       return take(base);
     }
     if (conv === null && !as.fresh && !as.soft) {
