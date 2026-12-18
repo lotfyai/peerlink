@@ -247,7 +247,7 @@ describe("in a real session", () => {
 
   it("a terminal of one's own: share names the session step, a webhook too", async () => {
     const none = { PEERLINK_TEST_SHELL: "", PEERLINK_TEST_TTY: "1" };
-    expect((await shell(["share", "with", "eve", "ask", "first"], none)).out + (await shell(["share", "with", "eve", "ask", "first"], none)).err).toMatch(/A terminal is not a session\n\n {2}Type this line in the Claude Code or Codex session that you mean: peerlink\n {2}share with eve/);
+    expect((await shell(["share", "with", "eve", "ask", "first"], none)).out + (await shell(["share", "with", "eve", "ask", "first"], none)).err).toMatch(/A terminal is not a session\n\n {2}Type this line in the session that you mean\n {2}\(Claude Code, Codex, OpenCode or Antigravity\):\n {2}peerlink share with eve ask first/);
     expect((await shell(["webhook"], none)).out).toContain("type: peerlink webhook start");
   }, 60_000);
 });

@@ -2894,7 +2894,7 @@ export class PeerApp {
   private notASession(line: string): UserError {
     return new UserError(
       this.session === "terminal"
-        ? `A terminal is not a session. Type this line in the Claude Code or Codex session that you mean: ${line}`
+        ? `A terminal is not a session\n\n  Type this line in the session that you mean\n  (Claude Code, Codex, OpenCode or Antigravity):\n  ${line}`
         : "This session cannot be shared: peerlink is not on in it. Type a peerlink command in it first (the first time in a project, peerlink turns itself on there).",
     );
   }
@@ -4306,9 +4306,9 @@ export class PeerApp {
     const q = this.questions.get(id);
     if (typed && yes && q) {
       if (!q.shown) {
-        // The agent did not show it: the person must see what the yes is for.
+        // The agent did not show it: the person must see what the yes is for, and reads that one more yes does it (MINOR-2).
         q.shown = true;
-        return { status: "needs_confirmation", confirm_id: id, say: asQuestion(q.what) };
+        return { status: "needs_confirmation", confirm_id: id, say: asQuestion(q.what).replace(new RegExp(`\n  ${ANSWER_WORDS}$`), `\n  Your yes counts after you read it here: type it again.\n  ${ANSWER_WORDS}`) };
       }
       q.yes = true;
     }

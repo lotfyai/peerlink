@@ -965,7 +965,7 @@ export function runsPeerlink(command) {
  * Everything else is the owner's own permission settings, as for a prompt that they type.
  */
 function strongRow(tool, i, from, cwd, shell) {
-  const reason = (r) => ({ permissionDecision: "deny", permissionDecisionReason: `peerlink guard: the user lets ${from} give work in this session, but ${r} If the user wants this, they do it in their own turn.` });
+  const reason = (r) => ({ permissionDecision: "deny", permissionDecisionReason: `peerlink guard: the user lets ${from} give work in this session, but ${r} If the user wants this, they ask for it when this turn has ended.` });
   const secret = reason("secret files stay closed.");
   const always = reason("the settings, hooks and commands of coding agents, peerlink's own files, git hooks, shell startup files and autostart folders stay closed.");
   if (SCHEDULES.has(tool)) return reason("a message cannot schedule prompts or tasks.");

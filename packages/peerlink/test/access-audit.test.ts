@@ -346,6 +346,16 @@ describe("the attacker audits", () => {
   }, 60_000);
 });
 
+describe("small texts", () => {
+  it("MINOR-9: one wrong name in a line with several names changes nothing, and says so; MINOR-5: the refusal in a strong-row turn says when to ask again", async () => {
+    const r = await run(shop, "share with sara and bob it's me");
+    expect(String(r.say)).toContain("The other names in this line were not changed either.");
+    const { decide } = await import("../../../plugin/hooks/guard.mjs");
+    const d = decide("Read", { file_path: ".env" }, "Sara", projectOf(omar, "shop"), { access: "allowed" }) as { permissionDecisionReason?: string } | null;
+    expect(d?.permissionDecisionReason).toMatch(/they ask for it when this turn has ended\.$/);
+  });
+});
+
 describe("the third pass of the review", () => {
   const shopDir = () => projectOf(omar, "shop");
   const taintFile = () => path.join(omar.home, "run", `taint-${process.pid}.json`);

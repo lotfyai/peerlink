@@ -131,7 +131,7 @@ export function guardDecision(
       if (res.some((r) => runsPeerlink(r))) return deny(`peerlink guard: this turn works on a message from ${from}, and a message cannot run peerlink or change who has access. If the user wants this, they type the line themselves.`);
       if (!res.length) return deny(`peerlink guard: this turn handles a message from ${from}, and the guard could not read this command, so it is blocked.`);
       if (res.some((r) => mentionsSecret(r) || shellTouchesSecret(r, cwd))) return secret;
-      if (res.some((r) => schedulesLater(r) || startsAgent(r))) return deny(`peerlink guard: the user lets ${from} give work here, but a message cannot schedule commands or start a coding agent. If the user wants this, they do it in their own turn.`);
+      if (res.some((r) => schedulesLater(r) || startsAgent(r))) return deny(`peerlink guard: the user lets ${from} give work here, but a message cannot schedule commands or start a coding agent. If the user wants this, they ask for it when this turn has ended.`);
       return null;
     }
     const paths = res.map((r) => r.replace(/\/\*$/, ""));

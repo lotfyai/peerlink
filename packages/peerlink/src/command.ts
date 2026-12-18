@@ -178,7 +178,16 @@ async function contactsIn(app: SessionApp, names: string): Promise<Contact[]> {
   const whole = (s: string) => nameMatches(known, s).exact.length === 1;
   const parts = whole(names) ? [names] : names.split(/\s*[,،]\s*/).flatMap((p) => (whole(p) ? [p] : p.split(/(?:^|\s+)(?:and|و)\s+/i)));
   const out: Contact[] = [];
-  for (const p of parts.map((x) => x.trim()).filter(Boolean)) out.push(await oneContact(app, p));
+  const all = parts.map((x) => x.trim()).filter(Boolean);
+  for (const p of all) {
+    try {
+      out.push(await oneContact(app, p));
+    } catch (e) {
+      // Several names in one line: one that is wrong changes nothing for the others either, and the answer says so.
+      if (all.length > 1 && e instanceof UserError) throw new UserError(`${e.message}\nThe other names in this line were not changed either.`);
+      throw e;
+    }
+  }
   return out;
 }
 
