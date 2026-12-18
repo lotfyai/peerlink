@@ -26,7 +26,7 @@
 // that they shared before. And it is awake only while an OpenCode window is open in that folder (the plugin's part in
 // the window, tui.js, says so): OpenCode's shared server keeps a folder for up to an hour after its last window closed,
 // and peerlink never sends a prompt into a session that has no window (SECURITY.md rule 1).
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -296,7 +296,12 @@ export function windowOpen(home: string, dir: string): boolean {
   for (const f of files) {
     try {
       const w = JSON.parse(readFileSync(path.join(run, f), "utf8")) as { pid?: unknown; dir?: unknown };
-      if (typeof w.pid === "number" && typeof w.dir === "string" && alive(w.pid) && real(w.dir) === want) return true;
+      if (typeof w.pid !== "number" || !alive(w.pid)) {
+        // A window that ended without its goodbye (killed): its file goes.
+        if (typeof w.pid === "number" && f === `ocw-${w.pid}.json`) rmSync(path.join(run, f), { force: true });
+        continue;
+      }
+      if (typeof w.dir === "string" && real(w.dir) === want) return true;
     } catch {
       /* being written, or not peerlink's */
     }

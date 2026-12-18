@@ -132,10 +132,10 @@ peerlink had no review by an outside security company yet. The complete model, w
 | Claude Code | 2.1.129 or newer (Windows: 2.1.295) | yes (in VS Code: it shows at your next prompt) |
 | Codex | 0.170.0 or newer | yes |
 | Antigravity CLI (`agy`) | 1.5.32 or newer | yes |
-| OpenCode 2 | 2.5.1 or newer | yes; set up with `--agent opencode`, start with `peerlink opencode` |
+| OpenCode 2 | 2.5.1 or newer | yes (while a window shows that project) |
 | Another MCP client | | no, it reads messages when you ask |
 
-The first `peerlink` command turns peerlink on: in Claude Code in that project only, in Codex and Antigravity CLI in that session only. After setup, Codex asks one time to review the hooks: choose "Trust all and continue". On Windows, Claude Code and Codex are supported; Antigravity CLI and OpenCode are not tested there. Details: [docs/CODING-AGENTS.md](docs/CODING-AGENTS.md).
+Each agent starts with its own command (`claude`, `codex`, `agy`, `opencode`). The first `peerlink` command turns peerlink on: in Claude Code in that project only, in Codex and Antigravity CLI in that session only, in OpenCode in that project folder. After setup, Codex asks one time to review the hooks: choose "Trust all and continue". On Windows, Claude Code and Codex are supported; Antigravity CLI and OpenCode are not tested there. Details: [docs/CODING-AGENTS.md](docs/CODING-AGENTS.md).
 
 ## Update and remove
 

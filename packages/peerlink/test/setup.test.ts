@@ -250,6 +250,12 @@ exit 1
     const bad = await cli(["setup", "--agent", "vim"], env);
     expect(bad.code).toBe(1);
     expect(bad.out.trim().split("\n")).toHaveLength(1);
+    // doctor checks the folder: this version's plugin, and a missing one with its fix.
+    expect((await cli(["doctor"], env)).out).toContain("ok    The peerlink plugin in OpenCode\n");
+    const server = await fs.readFile(path.join(plugin, "server.js"), "utf8");
+    await fs.rm(path.join(plugin, "server.js"));
+    expect((await cli(["doctor"], env)).out).toContain("OpenCode has no peerlink plugin of this version. Run: npx -y peerlink-cli setup");
+    await fs.writeFile(path.join(plugin, "server.js"), server);
     // Uninstall: peerlink's folder goes; the person's config and commands stay byte for byte.
     expect((await cli(["uninstall", "--yes", "--local"], env)).code).toBe(0);
     expect(existsSync(plugin)).toBe(false);

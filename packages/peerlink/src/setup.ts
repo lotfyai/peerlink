@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { finishKeyChange, identityPath, keystoreWarnings, loadIdentity, loadOrCreateIdentity, loginName, normalizeRelay, saveIdentity } from "./identity.ts";
 import { KEYCHAIN_SERVICE, keychainAccount, removeKeychainItem } from "./keystore.ts";
 import { RelayHttp } from "./relay-client.ts";
@@ -34,6 +35,8 @@ import {
   isOwnOpencodeCommand,
   installApp,
   installOpencodePlugin,
+  isOwnOpencodePart,
+  opencodePluginDir,
   removeOpencodePlugin,
   installLauncher,
   installPeer,
@@ -628,6 +631,10 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
   const whole = cli && ["signal.mjs", "guard.mjs", "hooks.json"].every((f) => existsSync(path.join(app, "claude-plugin", "hooks", f)));
   checks.push({ name: "peerlink installed", ok: whole, fix: cli ? `Some of peerlink's files are missing in ${app}. Run: npx -y ${PKG_NAME} setup` : `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });
   if (agents.includes("antigravity")) checks.push({ name: "The peerlink plugin in Antigravity CLI", ok: await agyPluginInstalled(), fix: `Antigravity CLI has no peerlink plugin. Run: ${AGAIN}` });
+  if (agents.includes("opencode")) {
+    const server = await fs.readFile(path.join(opencodePluginDir(), "server.js"), "utf8").catch(() => "");
+    checks.push({ name: "The peerlink plugin in OpenCode", ok: isOwnOpencodePart(server) && server.includes(JSON.stringify(pathToFileURL(path.join(app, "dist", "opencode-plugin.js")).href)), fix: `OpenCode has no peerlink plugin of this version. Run: ${AGAIN}` });
+  }
   // The peerlink command (terminal commands; every agent starts with its own command).
   if (agents.length) {
     const launcher = rec?.launcher ?? (await launcherFile());
