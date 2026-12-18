@@ -76,7 +76,7 @@ const SENDS = /^(?:(?:message|tell|task)\s+\S|reply\b[\s\S]*?\S|send\s+\S|file\s
 /** How long the prompt hook waits for an answer (signal.mjs; the tests' own build can make it short). */
 const HOOK_ANSWER_MS = testNumber("PEERLINK_TEST_HOOK_WAIT_MS", 20_000);
 /** The answer while a slow command still runs (signal.mjs has the same words). */
-const SLOW_SAY = "○ This takes longer than usual\n\n  The result comes here by itself.";
+const SLOW_SAY = "○ This takes longer than usual\n\n  The result shows at your next prompt, or with: peerlink status";
 /** The last row of a question that would send: nothing is done (whichSession). */
 const NOT_NOW = "not now";
 
@@ -2229,12 +2229,11 @@ export class SessionApp extends PeerApp {
    * and yes/no to a question the user saw. "add <name>" asks first ("add stripe" may be a coding task); "invite" runs.
    * Checks first, then runs: { handled: false } means nothing was done.
    */
-  async runFromHook(raw: string, opts: { prefixed?: boolean; queued?: boolean; proof?: boolean } = {}): Promise<{ handled: boolean; say?: string; status?: string; mid?: boolean }> {
+  async runFromHook(raw: string, opts: { prefixed?: boolean; queued?: boolean; proof?: boolean; rid?: string | null } = {}): Promise<{ handled: boolean; say?: string; status?: string; mid?: boolean }> {
     const key = raw.trim();
     // Enter again while the same words still run: never a second send.
     if (this.hookRuns.has(key)) return { handled: true, say: SLOW_SAY };
     this.hookRuns.add(key);
-    const t0 = Date.now();
     // A turn runs: the hook answers with a form that rejects only this prompt and never ends the running turn
     // (signal.mjs; Claude Code: "continue": false "ends its turn". Note n3 of the third review.)
     const mid = !opts.queued && (this.turnRuns() || (this.turn.tainted && this.turn.access !== "wait" && opts.proof !== true));
@@ -2246,8 +2245,9 @@ export class SessionApp extends PeerApp {
       if (mid) r.mid = true;
       // (The bar's strong rows after a line that can change them: written before the answer shows.)
       await this.afterCommand();
-      // The hook stopped waiting (signal.mjs, 20 s), so nobody saw this answer: the whole of it comes to the person, once.
-      if (r.handled && r.say && Date.now() - t0 > HOOK_ANSWER_MS - 500) this.slowAnswer(key, r.say);
+      // When the hook says that it stopped waiting for this request (HookGaveUp), nobody saw this answer: the whole of it
+      // comes to the person, once. Decided by that fact, never by the time (an answer that the hook showed never comes again).
+      if (r.handled && r.say && opts.rid) this.hookAnswered(opts.rid, key, r.say);
       return r;
     } finally {
       this.hookRuns.delete(key);
@@ -2445,14 +2445,40 @@ export class SessionApp extends PeerApp {
    * for the person only, at the next place that only the person reads, one time; "peerlink status" shows it too until then.
    */
   private slowAnswer(words: string, say: string): void {
-    const what = `peerlink ${unwrapPastes(words).text.trim().replace(/^peerlink\s+/i, "").replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 60)}`;
-    const block = `The result of "${what}":\n\n${clearLines(say)}`;
+    const line = unwrapPastes(words).text.trim().replace(/^peerlink\s+/i, "").replace(/[\u0000-\u001f\u007f]+/g, " ");
+    // (The head never repeats a private line: an address, an org line, a code, a webhook's secret.)
+    const secretLine = PRIVATE_LINE.test(line) || /^webhooks?\s+start\s+\S+\s+\S/i.test(line);
+    const what = secretLine ? `your ${(/^(email|org|webhooks?)\b/i.exec(line)?.[1] ?? "code").toLowerCase().replace(/^webhooks$/, "webhook")} line` : `"peerlink ${line.slice(0, 60)}"`;
+    const block = `The result of ${what}:\n\n${clearLines(say)}`;
     this.slowResult = block;
     this.personLines = [...this.personLines, block].slice(-10);
-    this.barNotice = { text: `the result of "${what}" is ready: see your next prompt`.slice(0, 160), at: Date.now() };
+    this.barNotice = { text: `the result of ${what} is ready: see your next prompt`.slice(0, 160), at: Date.now() };
     this.writtenState = null;
     this.writeSessionState();
   }
+  /**
+   * The answer of a hook's request (rid), for a moment: the hook may say that it stopped waiting for it (HookGaveUp), before
+   * or after the answer is ready. Only then is the answer a slow one.
+   */
+  private hookAnswered(rid: string, key: string, say: string): void {
+    for (const [k, v] of this.hookAnswers) if (Date.now() - v.at > 120_000) this.hookAnswers.delete(k);
+    if (this.hookGaveUp.delete(rid)) return this.slowAnswer(key, say);
+    this.hookAnswers.set(rid, { key, say, at: Date.now() });
+    if (this.hookAnswers.size > 50) this.hookAnswers.delete(this.hookAnswers.keys().next().value!);
+  }
+  private hookGivesUp(rid: string): void {
+    // (Nobody waits under that answer any more: no notice is held for it.)
+    this.answerOut = null;
+    const a = this.hookAnswers.get(rid);
+    if (a) {
+      this.hookAnswers.delete(rid);
+      return this.slowAnswer(a.key, a.say);
+    }
+    this.hookGaveUp.add(rid);
+    if (this.hookGaveUp.size > 50) this.hookGaveUp.delete(this.hookGaveUp.values().next().value!);
+  }
+  private hookAnswers = new Map<string, { key: string; say: string; at: number }>();
+  private hookGaveUp = new Set<string>();
   /** The whole answer of the last slow command, until the person saw it (slowAnswer). */
   private slowResult: string | null = null;
   /** Lines that the person must read (see unsent): every agent's hook takes them, and they stay until one showed them. */
@@ -3086,6 +3112,10 @@ export class SessionApp extends PeerApp {
         const now = Date.now();
         return updateState((st) => void (st.scheduled = [...(st.scheduled ?? []).filter((x) => now - x.at < 30 * 24 * 3_600_000 && !hashes.includes(x.h)), ...hashes.map((h) => ({ h, at: now }))].slice(-1000))).then(() => ({ ok: true }));
       }
+      case "HookGaveUp":
+        // The prompt hook stopped waiting for this request (its time limit): its answer comes later, once.
+        if (typeof s.rid === "string" && /^[0-9a-f]{8,64}$/.test(s.rid)) this.hookGivesUp(s.rid);
+        return { ok: true };
       case "RunCommand":
         // The person's own terminal (cli.ts, a real terminal and no agent around it): only the message that waits for a yes.
         if (s.terminal === true) return this.askFromTerminal(hookArgs(s));
@@ -3101,7 +3131,7 @@ export class SessionApp extends PeerApp {
         if (s.bare_code === true && (this.agentNow === "opencode" || this.agentNow === "antigravity" || !waitsForCode(s.session_id))) return { handled: false };
         this.hookLine = { session: typeof s.session_id === "string" ? s.session_id : null, bare: s.bare_code === true };
         const asked = Date.now();
-        return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true || s.bare_code === true, proof: this.endProven(s) })
+        return this.runFromHook(hookArgs(s), { prefixed: s.prefixed === true || s.bare_code === true, proof: this.endProven(s), rid: typeof s.rid === "string" && /^[0-9a-f]{8,64}$/.test(s.rid) ? s.rid : null })
           .then((r) => this.withState(r))
           .then((r) => {
             // The hook asks for the notices right after this answer: they never stand under it (TakeNotices). (Not after an

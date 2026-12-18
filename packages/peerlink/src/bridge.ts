@@ -30,6 +30,8 @@ export interface HookSignal {
   session_id?: string;
   /** OpenCode's plugin ("Conversation"): made in this window after it opened. */
   fresh?: boolean;
+  /** RunCommand, HookGaveUp: the hook's own mark of one request (it stopped waiting for its answer: session-app.ts slowAnswer). */
+  rid?: string;
   /** RunCommand: the exact words the user typed (the hook fast path). */
   args?: string;
   /** Scheduled: the prompts (SHA-256) that the agent scheduled for later just now. */

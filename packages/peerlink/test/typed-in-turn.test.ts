@@ -465,9 +465,9 @@ describe("FORM-007: a command slower than the hook waits: the whole result comes
     // (Each command of this helper takes 1.5 s; the hook waits 0.8 s.)
     const slow = await startPeer(home, "", { PEERLINK_NAME: "", CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_SESSION_ID: conv, PEERLINK_TEST_SLOW_MS: "1500", PEERLINK_TEST_HOOK_WAIT_MS: "800" });
     more.push(slow);
-    const run = async (prompt: string) =>
+    const run = async (prompt: string, wait = "800") =>
       new Promise<Record<string, any> | null>((res) => {
-        const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), "UserPromptSubmit"], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_PID: String(process.pid), PEERLINK_TEST_CLAUDE_ARGS: "", PEERLINK_TEST_HOOK_WAIT_MS: "800" }, stdio: ["pipe", "pipe", "ignore"] });
+        const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), "UserPromptSubmit"], { env: { ...process.env, PEERLINK_HOME: home, CLAUDE_PID: String(process.pid), PEERLINK_TEST_CLAUDE_ARGS: "", PEERLINK_TEST_HOOK_WAIT_MS: wait }, stdio: ["pipe", "pipe", "ignore"] });
         let o = "";
         child.stdout.on("data", (d) => (o += d));
         child.stdin.end(JSON.stringify({ session_id: conv, hook_event_name: "UserPromptSubmit", prompt }));
@@ -476,7 +476,8 @@ describe("FORM-007: a command slower than the hook waits: the whole result comes
     const results: Record<string, string> = {};
     for (const line of ["invite", "webhook start github", "mcp start"]) {
       const first = await run(`/peer ${line}`);
-      expect(String(first?.reason ?? first?.stopReason), line).toBe("○ This takes longer than usual\n\n  The result comes here by itself.");
+      // What is true: the result does not come by itself while the person types nothing.
+      expect(String(first?.reason ?? first?.stopReason), line).toBe("○ This takes longer than usual\n\n  The result shows at your next prompt, or with: peerlink status");
       await new Promise((r) => setTimeout(r, 2000));
       // The whole answer, as its own notice at the next prompt that is no peerlink line.
       const next = await run(`now the next thing ${line}`);
@@ -505,5 +506,24 @@ describe("FORM-007: a command slower than the hook waits: the whole result comes
     expect(status).toMatch(/https:\/\/peerlink-cli\.com\/i\/#\S+/);
     const after = await run("one more prompt");
     expect(String(after?.systemMessage ?? "")).not.toContain("The result of");
+    await slow.signal({ event: "Stop" });
+
+    // An answer that the hook still showed (it came after 1.5 s, the hook waited 1.9 s: as at 19.6 s of 20) never comes
+    // again: the helper keeps a result only when the hook says that it stopped waiting.
+    const inTime = await run("/peer invite", "1900");
+    expect(String(inTime?.reason ?? inTime?.stopReason)).toMatch(/https:\/\/peerlink-cli\.com\/i\/#\S+/);
+    await new Promise((r) => setTimeout(r, 1000));
+    const quiet = await run("the prompt after it");
+    expect(String(quiet?.systemMessage ?? "")).not.toContain("The result of");
+    await slow.signal({ event: "Stop" });
+    expect(String((await run("/peer status"))?.stopReason)).not.toContain("The result of");
+
+    // A slow private line: the head never repeats the address.
+    expect(String((await run("/peer email slow.person@example.com"))?.reason)).toMatch(/takes longer than usual/);
+    await new Promise((r) => setTimeout(r, 2000));
+    const mail = String((await run("and now this"))?.systemMessage ?? "");
+    expect(mail).toContain("peerlink: The result of your email line:");
+    expect(mail).not.toContain("slow.person@example.com");
+    await slow.signal({ event: "Stop" });
   }, 120_000);
 });
