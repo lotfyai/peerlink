@@ -18,7 +18,7 @@ import { decide } from "../../../plugin/hooks/guard.mjs";
 import { HookBridge, askHelper, findHelperFor, helpersFor, runDir, type HookSignal } from "./bridge.ts";
 import { neutralize, relayText } from "./safety.ts";
 import { execFile } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
 import { NUMBER, OPEN_QUESTION, withNumbers } from "./pick.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
@@ -737,7 +737,18 @@ export class SessionApp extends PeerApp {
       const dir = path.join(peerlinkHome(), "run");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const notice = this.barNotice && Date.now() - this.barNotice.at < 10 * 60_000 ? { notice: this.barNotice } : {};
-      writeFileSync(path.join(dir, `state-${this.session}.json`), JSON.stringify({ state, pid: process.pid, at: Date.now(), ...notice }), { mode: 0o600 });
+      const file = path.join(dir, `state-${this.session}.json`);
+      const text = JSON.stringify({ state, pid: process.pid, at: Date.now(), ...notice });
+      // In one step (a temp file, then a rename): the bar and the hooks read this file at any moment, and a file that is
+      // open for writing is empty for that moment. (Windows refuses a rename over a file that a reader has open: then the plain write.)
+      const tmp = path.join(dir, `.tmp-state-${process.pid}`);
+      try {
+        writeFileSync(tmp, text, { mode: 0o600 });
+        renameSync(tmp, file);
+      } catch {
+        rmSync(tmp, { force: true });
+        writeFileSync(file, text, { mode: 0o600 });
+      }
       this.writtenState = state;
     } catch {
       /* the bar shows no status */
