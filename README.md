@@ -34,7 +34,7 @@ It makes your keys and asks for your username. You choose the username one time,
 
 Send the line that you get to Sara. She runs the setup line first if she has no peerlink yet, then pastes the line in her coding session as it is: `peer accept <link>` (in a terminal: `peerlink accept <link>`). Now you are contacts. No session is open yet.
 
-peerlink needs no special start and no flag. OpenCode is the one exception: see [Coding agents](#coding-agents).
+peerlink needs no special start and no flag.
 
 **3. Open this one session for her:**
 
@@ -146,12 +146,10 @@ Limits: a webhook of a service and a chat app are not end-to-end encrypted (abov
 | Claude Code | `claude` | 2.1.129 or newer (Windows: 2.1.295) | yes (in VS Code: it shows at your next prompt) | yes |
 | Codex | `codex` | 0.170.0 or newer | yes | yes |
 | Antigravity CLI | `agy` | 1.5.32 or newer | yes | no |
-| OpenCode 2 | `peerlink opencode` | 2.5.1 or newer | yes | no |
+| OpenCode 2 | `opencode` | 2.5.1 or newer | yes (while a window shows that project) | no |
 | Another MCP client | | | no, it reads messages when you ask | no |
 
-OpenCode still needs its own start: set up with `npx -y peerlink-cli setup --agent opencode`, then start it with `peerlink opencode`. A plain `opencode` session has no peerlink.
-
-The first peerlink command that you type turns peerlink on: in Claude Code in that project only, in Codex and Antigravity CLI in that session only. After setup, Codex asks one time to review the hooks: choose "Trust all and continue". On Windows, Claude Code and Codex are supported; Antigravity CLI and OpenCode are not tested there, and a closed session that opens by itself is not tested there yet. Details: [docs/CODING-AGENTS.md](docs/CODING-AGENTS.md).
+The first peerlink command that you type turns peerlink on: in Claude Code in that project only, in Codex and Antigravity CLI in that session only, in OpenCode in that project folder, while a window shows it. After setup, Codex asks one time to review the hooks: choose "Trust all and continue". On Windows, Claude Code and Codex are supported; Antigravity CLI and OpenCode are not tested there, and a closed session that opens by itself is not tested there yet. Details: [docs/CODING-AGENTS.md](docs/CODING-AGENTS.md).
 
 ## Update and remove
 

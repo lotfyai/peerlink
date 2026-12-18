@@ -28,6 +28,10 @@ export default defineConfig({
       PEERLINK_AGY_BIN: path.join(os.tmpdir(), "peerlink-tests-no-agy"),
       GEMINI_CLI_HOME: path.join(os.tmpdir(), "peerlink-tests-no-gemini"),
       PEERLINK_AGY_CONFIG: path.join(os.tmpdir(), "peerlink-tests-no-agy-config"),
+      // The same for OpenCode: setup finds it by itself, and writes in its plugins folder. Tests that need OpenCode's
+      // folder set their own (OPENCODE_CONFIG_DIR "" and XDG_CONFIG_HOME).
+      PEERLINK_OPENCODE_BIN: path.join(os.tmpdir(), "peerlink-tests-no-opencode"),
+      OPENCODE_CONFIG_DIR: path.join(os.tmpdir(), "peerlink-tests-no-opencode-config"),
     },
     testTimeout: 60_000,
     hookTimeout: 120_000,

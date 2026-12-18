@@ -9,7 +9,7 @@ npx -y peerlink-cli setup
 ```
 
 1. Run the setup line above, one time on each computer. You need Node.js 20 or newer.
-2. Open your coding agent with its own command, as always: `claude`, `codex` or `agy` (Antigravity CLI). OpenCode is the one exception: set up with `--agent opencode`, then start it with `peerlink opencode`.
+2. Open your coding agent with its own command, as always: `claude`, `codex`, `agy` (Antigravity CLI) or `opencode`.
 3. Type `/peer invite` (in Codex: `$peerlink invite`), and send the line that you get to Sara. She pastes it in her coding session: `peer accept <link>`.
 4. Type `/peer share sara` to open this session for her. Then talk: `/peer message sara: hello`.
 

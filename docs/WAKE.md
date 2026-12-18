@@ -42,7 +42,7 @@ Tried with the real programs on 2026-12-18 (a stand-in model, test folders, a lo
 | --- | --- | --- |
 | Claude Code 2.1.352 | yes | `claude -p --resume <id>`. Hooks, guard and peerlink's tools load. A step that would ask is refused by Claude Code (`--permission-prompts none`), and its last line names the step. |
 | Codex 0.178.0 | yes | `codex exec resume <id>`. Hooks, guard and tools load. While Codex's own background program still has the conversation, a second program is refused ("already has an active writer"); peerlink checks this first and then runs through that program (`--remote`). A step that would ask is refused by Codex; no line names it. |
-| OpenCode 2.5.1 | **no** | A run with no window loads the guard and the tools, but a window that opens the same conversation during a run does the run's unfinished prompt a second time, and a plain `opencode` window has no peerlink, so nothing can hold it back. A closed OpenCode session stays closed: its senders read "closed". |
+| OpenCode 2.5.1 | **no** | A run with no window loads the guard and the tools, but a window that opens the same conversation during a run does the run's unfinished prompt a second time, and peerlink does not hold such a window back. A closed OpenCode session stays closed: its senders read "closed". (peerlink in OpenCode is awake only while a window shows the project.) |
 | Antigravity CLI | **no** | In print mode peerlink's helper does not start, and peerlink's own tools are refused ("the mcp permission cannot be asked"). The guard would be off, so a closed Antigravity session stays closed: its senders read "closed". |
 
 Also not possible: a conversation that the agent does not keep on disk, a conversation of an editor or a desktop app that the
@@ -110,9 +110,8 @@ Your own prompt does not start in that time. What each agent does there, tried w
 - Codex: the run goes through Codex's own background program, which also serves your window: the window shows the run's
   turn as it works, and Codex sends your prompt only after that turn ended (one writer). peerlink also holds a prompt that
   comes while the run works.
-- OpenCode: OpenCode would do the run's unfinished prompt a second time. So `peerlink opencode` waits before it starts
-  OpenCode while a run works in that folder, says who it works for, and starts when the run ended. A plain `opencode`
-  window has no peerlink and is not held back.
+- OpenCode: no run (see the table): OpenCode would do the run's unfinished prompt a second time when a window opens the
+  same conversation.
 
 ## From the phone (a chat app)
 

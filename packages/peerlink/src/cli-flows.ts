@@ -120,8 +120,8 @@ export async function runSetup(typed: string[]): Promise<void> {
     if (agents) stepTitle(1, 3, "Your coding agents");
     else line();
   }
-  // No --agent: Claude Code and Codex, with no question (owner decision, 2026-12-16). Both change
-  // nothing unless the user starts them with peerlink. OpenCode only with --agent.
+  // No --agent: every agent that is installed, with no question (owner decision, 2026-12-16). peerlink does nothing in
+  // them until the person types a peerlink command there.
   let compact: ReturnType<typeof step> | undefined;
   let found: Awaited<ReturnType<typeof autoAgents>> | undefined;
   // Ctrl+C: a clean line, and the way to finish (setup repairs what is half done).
@@ -135,8 +135,8 @@ export async function runSetup(typed: string[]): Promise<void> {
     const auto = (found = await autoAgents());
     if (!auto.agents.length) {
       // Two problems: each on its own lines, first what is wrong, then the one command.
-      const msg = auto.old.length > 1 ? auto.old.map((o) => o.replace(". Run: ", ".\n  Run: ")).join("\n\n") : auto.old.length ? auto.old[0]! : "peerlink found no Claude Code, Codex or Antigravity CLI on this computer.";
-      const fix = auto.old.length ? "" : "Install one of them, then run setup again. If one is installed, this terminal does not find it: check with claude --version, codex --version or agy --version. For OpenCode, run: npx -y peerlink-cli setup --agent opencode";
+      const msg = auto.old.length > 1 ? auto.old.map((o) => o.replace(". Run: ", ".\n  Run: ")).join("\n\n") : auto.old.length ? auto.old[0]! : "peerlink found no Claude Code, Codex, Antigravity CLI or OpenCode on this computer.";
+      const fix = auto.old.length ? "" : "Install one of them, then run setup again. If one is installed, this terminal does not find it: check with claude --version, codex --version, agy --version or opencode --version.";
       if (tty) {
         failScreen(compact, msg);
         if (fix) {
@@ -190,7 +190,7 @@ export async function runSetup(typed: string[]): Promise<void> {
   }
   if (!tty) {
     // Without the prompt filter, peerlink cannot turn itself on in a project: say what works instead.
-    const inSessions = r.line.startsWith("Ready. In any ") && !filterOn.length && !(r.agents ?? []).includes("antigravity");
+    const inSessions = r.line.startsWith("Ready. In any ") && !filterOn.length && !(r.agents ?? []).some((a) => a === "antigravity" || a === "opencode");
     const again = args.includes("--no-anywhere") ? "run setup again without --no-anywhere" : "run setup again";
     const text = !inSessions ? r.line : `Ready. peerlink works in the terminal: peerlink invite, peerlink accept <link>. To use it in your coding sessions too, ${again}.`;
     const extra = r.anywhere?.lines ?? [];
@@ -199,17 +199,18 @@ export async function runSetup(typed: string[]): Promise<void> {
     if (r.tab) process.stdout.write(`For the Tab key in zsh, add this line at the end of ${r.tab.file}: ${r.tab.line}\n`);
     return;
   }
-  // Also OpenCode from an earlier setup, connected again. The screen says only: it is ready, and what to
-  // type next. (Everything else is in "peerlink status", "peerlink whoami" and the README.)
+  // The screen says only: it is ready, and what to type next. (Everything else is in "peerlink status", "peerlink whoami"
+  // and the README.) Every agent starts with its own command.
   const all = r.agents ?? agents;
   const start = r.start ?? "peerlink";
   const show = (text: string) => paintAnswer(text, { withMark: false }).split("\n").forEach((l) => line(l));
   for (const x of [...warnings, ...(r.anywhere?.lines ?? [])]) wrap(x, 74).forEach((l, i) => line(i ? `  ${l}` : `${red("✗")} ${l}`));
   const ready = done(`Ready${username.name ? `, ${username.name}` : ""}`);
-  const main = all.filter((a) => a === "claude-code" || a === "codex" || a === "antigravity");
-  const slash = filterOn.includes("claude-code") || all.includes("antigravity");
-  const started = (["opencode"] as const).filter((a) => all.includes(a)).map((a): Entry => [`${start} ${AGENT_WORD[a]}`, `starts ${AGENT_NAMES[a]} with peerlink, in your project folder`]);
-  if (main.length && (filterOn.length || all.includes("antigravity"))) {
+  const main = all.filter((a) => a === "claude-code" || a === "codex" || a === "antigravity" || a === "opencode");
+  // (Antigravity and OpenCode know peerlink's commands through peerlink's own plugin there, with no prompt filter.)
+  const own = all.includes("antigravity") || all.includes("opencode");
+  const slash = filterOn.includes("claude-code") || own;
+  if (main.length && (filterOn.length || own)) {
     const claude = found?.versions["claude-code"];
     const reload = filterOn.includes("claude-code") && (!claude || loadsItself(claude.split(".").map(Number)));
     show(
@@ -225,7 +226,6 @@ export async function runSetup(typed: string[]): Promise<void> {
               ...(slash && filterOn.includes("codex") ? [["$peerlink invite", "the same, where your agent refuses /peer"] as Entry] : []),
             ],
           },
-          { title: "In the terminal", rows: started },
         ],
         notes: [reload ? "A session that is open already: type /reload-plugins in it first." : "A session that is open already: start it again first."],
         next: nextStep("check it, if something does not work", `${start} doctor`),
@@ -233,8 +233,8 @@ export async function runSetup(typed: string[]): Promise<void> {
     );
   } else if (main.length) {
     // Without the prompt filter, peerlink cannot turn itself on in a project.
-    show(answer(ready, { groups: [{ title: "In the terminal, type", rows: [[`${start} invite`, "connect with a person"], [`${start} accept <link>`, "you got an invite link"], ...started] }], notes: ["Your coding sessions do not know peerlink commands: this setup left that out. To change it, run setup again."] }));
-  } else show(answer(ready, { groups: [{ title: "In the terminal, type", rows: started }] }));
+    show(answer(ready, { groups: [{ title: "In the terminal, type", rows: [[`${start} invite`, "connect with a person"], [`${start} accept <link>`, "you got an invite link"]] }], notes: ["Your coding sessions do not know peerlink commands: this setup left that out. To change it, run setup again."] }));
+  }
   line();
   if (r.tab) {
     line(`For the Tab key in zsh, add this line at the end of ${r.tab.file}:`);

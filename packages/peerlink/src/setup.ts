@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { finishKeyChange, identityPath, keystoreWarnings, loadIdentity, loadOrCreateIdentity, loginName, normalizeRelay, saveIdentity } from "./identity.ts";
 import { KEYCHAIN_SERVICE, keychainAccount, removeKeychainItem } from "./keystore.ts";
 import { RelayHttp } from "./relay-client.ts";
@@ -33,6 +34,10 @@ import {
   hookShimPath,
   isOwnOpencodeCommand,
   installApp,
+  installOpencodePlugin,
+  isOwnOpencodePart,
+  opencodePluginDir,
+  removeOpencodePlugin,
   installLauncher,
   installPeer,
   launcherFile,
@@ -259,12 +264,11 @@ class SetupError extends Error {
  * the header, the step counter and the last screen.
  */
 /**
- * The agents setup connects without a question (owner decision, 2026-12-16): Claude Code, Codex and Antigravity CLI, when
- * installed and new enough. peerlink does nothing in them until the person types a peerlink command. OpenCode only with
- * --agent (it loads peerlink only when started with `peerlink opencode`).
+ * The agents setup connects without a question (owner decision, 2026-12-16): Claude Code, Codex, Antigravity CLI and
+ * OpenCode, when installed and new enough. peerlink does nothing in them until the person types a peerlink command.
  */
 export async function autoAgents(): Promise<{ agents: SetupAgent[]; old: string[]; versions: Versions }> {
-  const ids: SetupAgent[] = ["claude-code", "codex", "antigravity"];
+  const ids: SetupAgent[] = ["claude-code", "codex", "antigravity", "opencode"];
   const versions = await Promise.all(ids.map((a) => AGENT_VERSION[a]()));
   const agents: SetupAgent[] = [];
   const old: string[] = [];
@@ -476,7 +480,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
         if (a === "claude-code") {
           await removeOldClaudePlugin();
         } else if (a === "opencode") {
-          await connectOpenCode(before);
+          await connectOpenCode(before, app);
         } else if (a === "codex") {
           // Its hooks and its sleeping server come with the prompt filter below. The profile of peerlink 0.2.x
           // ("peerlink codex") goes.
@@ -559,44 +563,42 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   const tab = await installCompletions(both).catch(() => null);
   // 7. The last screen. No start command: the agents start as usual; the first peerlink command in a
   // project turns peerlink on there (Codex, Antigravity: in that session).
-  const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : opts.agents.includes("antigravity") ? "antigravity" : (opts.agents[0] ?? "claude-code");
+  const first: SetupAgent = (["claude-code", "codex", "antigravity", "opencode"] as const).find((a) => opts.agents.includes(a)) ?? "claude-code";
   const cmd = found ? "peerlink" : process.platform === "win32" ? now : launcher;
-  const where = new Intl.ListFormat("en", { type: "disjunction" }).format(opts.agents.filter((a) => a === "claude-code" || a === "codex" || a === "antigravity").map((a) => AGENT_NAMES[a]));
+  const where = new Intl.ListFormat("en", { type: "disjunction" }).format(opts.agents.map((a) => AGENT_NAMES[a]));
   // The word in front of a command in a session (root.mjs): "/peer"; Codex alone: "$peerlink"; with both, one more sentence.
-  const slashAgent = opts.agents.some((a) => a === "claude-code" || a === "antigravity");
+  const slashAgent = opts.agents.some((a) => a === "claude-code" || a === "antigravity" || a === "opencode");
   const root = slashAgent ? "/peer" : "$peerlink";
   const add = `In any ${where} session, type: ${root} invite to connect with a person, or ${root} accept <link> if you got an invite link.${slashAgent && opts.agents.includes("codex") ? " In Codex the word in front is $peerlink." : ""}`;
-  // OpenCode alone: started with the peerlink command, for now.
-  const next: Next = where
-    ? { command: first === "codex" ? "codex" : first === "antigravity" ? "agy" : "claude", sentence: add }
-    : { command: `${cmd} ${AGENT_WORD[first]}`, sentence: "Then type: /peer invite to connect with a person, or /peer accept <link> if you got an invite link." };
-  const line = where
-    ? `Ready. ${add}${opts.agents.includes("claude-code") ? " The first time in a project, peerlink turns itself on there." : ""}${opts.agents.includes("codex") ? ' Codex asks one time to review the hooks, at its next start: choose "Trust all and continue".' : ""}`
-    : `Ready. Start ${AGENT_NAMES[first]} with: ${next.command} (a plain ${AGENT_WORD[first]} session has no peerlink)`;
+  // Every agent starts with its own command (claude, codex, agy, opencode).
+  const next: Next = { command: AGENT_WORD[first], sentence: add };
+  const line = `Ready. ${add}${opts.agents.includes("claude-code") ? " The first time in a project, peerlink turns itself on there." : ""}${opts.agents.includes("codex") ? ' Codex asks one time to review the hooks, at its next start: choose "Trust all and continue".' : ""}${opts.agents.includes("opencode") ? " An OpenCode window that is open now gets peerlink when you open it again." : ""}`;
   const nameIsLogin = identity.displayName === loginName() && !opts.name;
   return { ok: true, line, next, agents, start: cmd, code: identity.code, name: identity.displayName, nameIsLogin: created && nameIsLogin, notes, ...(warnings.length ? { warnings } : {}), ...(anywhere ? { anywhere } : {}), ...(tab ? { tab } : {}) };
 }
 
 /**
- * OpenCode: nothing global any more. `peerlink opencode` gives one run peerlink's plugin and /peerlink
- * command (OPENCODE_CONFIG_CONTENT), so other OpenCode sessions load nothing. What peerlink 0.2.6 and
- * older installed globally is removed here: the plugin (it started a helper in every session) and the
- * command file.
+ * OpenCode: peerlink's plugin goes into OpenCode's own plugins folder (<OpenCode config>/plugins/peerlink), so a plain
+ * `opencode` loads it in every project; it sleeps there until the person types a peerlink command (opencode-plugin.ts).
+ * OpenCode's config files are not changed. What peerlink 0.2.6 and older installed is removed here: the npm plugin in
+ * OpenCode's config (it started a helper in every session) and the command file.
  */
-async function connectOpenCode(before: InstallRecord | null): Promise<void> {
+async function connectOpenCode(before: InstallRecord | null, app: string): Promise<void> {
   // A record of 0.2.6 or older lists opencode without opencode_plugin: that setup installed the global plugin.
   const legacy =
     before?.opencode_plugin === true || (before !== null && before.agents.includes("opencode") && before.opencode_plugin === undefined) || (await opencodeGlobalPlugin());
   if (legacy) {
     const r = await runQuiet(opencodeBin(), ["plugin", "remove", PKG_NAME], 120000);
     if (!r.ok && (await opencodeGlobalPlugin()))
-      throw new SetupError("OpenCode still loads the old peerlink plugin in every session, so setup stopped.", `Run: opencode plugin remove ${PKG_NAME}. Then run setup again: npx -y peerlink-cli setup --agent opencode`);
+      throw new SetupError("OpenCode still loads the old peerlink plugin in every session, so setup stopped.", `Run: opencode plugin remove ${PKG_NAME}. Then run setup again: npx -y peerlink-cli setup`);
   }
   for (const file of new Set([before?.opencode_command, opencodeCommandPath()].filter((f): f is string => Boolean(f)))) {
     const text = await fs.readFile(file, "utf8").catch(() => null);
     if (text !== null && isOwnOpencodeCommand(text)) await fs.rm(file, { force: true });
   }
   await updateRecord({ opencode_plugin: false, opencode_command: null });
+  const problem = await installOpencodePlugin(app);
+  if (problem) throw new SetupError(problem, "Move that folder away, then run setup again.");
 }
 
 /** Every check, each with a one-sentence fix. */
@@ -629,7 +631,11 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
   const whole = cli && ["signal.mjs", "guard.mjs", "hooks.json"].every((f) => existsSync(path.join(app, "claude-plugin", "hooks", f)));
   checks.push({ name: "peerlink installed", ok: whole, fix: cli ? `Some of peerlink's files are missing in ${app}. Run: npx -y ${PKG_NAME} setup` : `peerlink is not installed on this computer. Run: npx -y ${PKG_NAME} setup` });
   if (agents.includes("antigravity")) checks.push({ name: "The peerlink plugin in Antigravity CLI", ok: await agyPluginInstalled(), fix: `Antigravity CLI has no peerlink plugin. Run: ${AGAIN}` });
-  // Every agent starts with the peerlink command (peerlink, peerlink codex, peerlink opencode).
+  if (agents.includes("opencode")) {
+    const server = await fs.readFile(path.join(opencodePluginDir(), "server.js"), "utf8").catch(() => "");
+    checks.push({ name: "The peerlink plugin in OpenCode", ok: isOwnOpencodePart(server) && server.includes(JSON.stringify(pathToFileURL(path.join(app, "dist", "opencode-plugin.js")).href)), fix: `OpenCode has no peerlink plugin of this version. Run: ${AGAIN}` });
+  }
+  // The peerlink command (terminal commands; every agent starts with its own command).
   if (agents.length) {
     const launcher = rec?.launcher ?? (await launcherFile());
     const exists = existsSync(launcher);
@@ -724,8 +730,9 @@ async function removeFromAgents(rec: InstallRecord | null, lines: string[], note
       removedFrom.push("Codex");
     } else if (file === rec?.codex_profile) notes.push(`${file} is no longer peerlink's Codex profile, so peerlink did not delete it.`);
   }
-  // OpenCode: peerlink 0.2.6 and older installed a global plugin and a /peerlink command file.
+  // OpenCode: peerlink's plugin folder; and what peerlink 0.2.6 and older installed (a global plugin, a /peerlink command file).
   if (on("opencode")) {
+    if (await removeOpencodePlugin(rec, notes)) removedFrom.push("OpenCode");
     const ocPlugin = rec?.opencode_plugin === true || (rec !== null && rec.agents.includes("opencode") && rec.opencode_plugin === undefined) || (await opencodeGlobalPlugin());
     if (ocPlugin) {
       const r = await runQuiet(opencodeBin(), ["plugin", "remove", PKG_NAME], 120000);

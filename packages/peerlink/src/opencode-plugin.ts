@@ -18,7 +18,15 @@
 //     message led to this action. Allow?"); the helper then holds outgoing text
 //     for the user's check once the turn read files or ran commands.
 // No network access of its own; only the helper talks to the relay.
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+//
+// Two ways in. `peerlink opencode` of older versions gave one run the plugin (options from that run). Since setup puts
+// it in OpenCode's own plugins folder (plainPlugin, below), every plain `opencode` loads it, in OpenCode's shared
+// server, once per project folder. There it SLEEPS: no helper, no connection, nobody can reach the folder, until the
+// person types a peerlink command there (`/peer status`, or the word `peerlink status`), or opens again a conversation
+// that they shared before. And it is awake only while an OpenCode window is open in that folder (the plugin's part in
+// the window, tui.js, says so): OpenCode's shared server keeps a folder for up to an hour after its last window closed,
+// and peerlink never sends a prompt into a session that has no window (SECURITY.md rule 1).
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -43,6 +51,8 @@ export interface OcContext {
     }): Promise<{ id: string }>;
     list(input?: { directory?: string; limit?: number; order?: "asc" | "desc" }): Promise<{ data: Array<{ id: string }> }>;
     hook(name: "prompt", cb: (e: { sessionID: string; delivery: string; prompt?: { text?: string } }) => void | Promise<void>): Promise<{ dispose(): Promise<void> | void }>;
+    /** A prompt as if the person typed it (the `/peer` command passes its text on with it). */
+    prompt?(input: { sessionID: string; text: string; delivery?: string } & Record<string, unknown>): Promise<unknown>;
   };
   permission: {
     hook(
@@ -51,7 +61,15 @@ export interface OcContext {
     ): Promise<{ dispose(): Promise<void> | void }>;
   };
   event: { subscribe(o?: { types?: string[]; signal?: AbortSignal }): AsyncIterable<{ type: string; location?: { directory: string }; data?: Json }> };
-  mcp?: { transform(cb: (editor: McpEditor) => void): Promise<unknown> };
+  mcp?: { transform(cb: (editor: McpEditor) => void): Promise<unknown>; list?(): Promise<unknown> };
+  /** OpenCode's commands: the plugin adds `/peer` (a plain `opencode` has no other place for it). */
+  command?: { transform(cb: (editor: { add(c: OcCommand): void }) => void): Promise<unknown> };
+}
+/** A command of a plugin: OpenCode calls `execute` with the text after the command's name. */
+export interface OcCommand {
+  name: string;
+  description?: string;
+  execute(input: { sessionID: string; prompt: { text?: string } & Record<string, unknown>; delivery?: string }): Promise<void>;
 }
 interface McpEditor {
   get(name: string): Json | undefined;
@@ -251,10 +269,88 @@ export function setupNode(home: string): string {
   return "node";
 }
 
-export async function setup(ctx: OcContext): Promise<() => void> {
+/**
+ * A line that the person typed and that is a peerlink command: "peerlink status", "/peer status", "/peerlink status", and
+ * an invite line pasted as it is ("peer accept https://peerlink-cli.com/i/#..."; the plain word peer is no command: a
+ * sentence can start with it). Only such a line wakes a sleeping folder.
+ */
+export function isPeerlinkLine(text: unknown): boolean {
+  if (typeof text !== "string") return false;
+  const t = text.trim();
+  return /^\/?peerlink(?:\s|$)/i.test(t) || /^\/peer(?:\s|$)/i.test(t) || /^peer\s+accept\s+https:\/\/peerlink-cli\.com\/i\/\S/i.test(t);
+}
+
+/** The file that peerlink's part in one OpenCode window writes (tui.js, see install.ts opencodeTuiPart). */
+export const windowFile = (home: string, pid: number): string => path.join(home, "run", `ocw-${pid}.json`);
+
+/** Is an OpenCode window open in this folder (a live window process wrote its file for it)? */
+export function windowOpen(home: string, dir: string): boolean {
+  const run = path.join(home, "run");
+  let files: string[] = [];
+  try {
+    files = readdirSync(run).filter((f) => /^ocw-\d+\.json$/.test(f));
+  } catch {
+    return false;
+  }
+  const want = real(dir);
+  for (const f of files) {
+    try {
+      const w = JSON.parse(readFileSync(path.join(run, f), "utf8")) as { pid?: unknown; dir?: unknown };
+      if (typeof w.pid !== "number" || !alive(w.pid)) {
+        // A window that ended without its goodbye (killed): its file goes.
+        if (typeof w.pid === "number" && f === `ocw-${w.pid}.json`) rmSync(path.join(run, f), { force: true });
+        continue;
+      }
+      if (typeof w.dir === "string" && real(w.dir) === want) return true;
+    } catch {
+      /* being written, or not peerlink's */
+    }
+  }
+  return false;
+}
+
+/**
+ * Can somebody reach this OpenCode conversation, because the person opened its session before (a share, a chat link, a
+ * webhook)? Then it wakes the folder when the person opens it or types in it. Each other conversation leaves it asleep.
+ */
+export function sharedBefore(home: string, dir: string, conversation: string): boolean {
+  const read = (f: string): Record<string, unknown> => {
+    try {
+      return (JSON.parse(readFileSync(path.join(home, f), "utf8")) as Record<string, unknown> | null) ?? {};
+    } catch {
+      return {};
+    }
+  };
+  const want = real(dir);
+  const all = Object.values((read("endpoints.json").byDir ?? {}) as Record<string, { id?: string; dir?: string; agent?: string; shares?: unknown[]; chats?: unknown[]; convs?: unknown[] }>);
+  const e = all.find((x) => x.agent === "opencode" && typeof x.dir === "string" && real(x.dir) === want && Array.isArray(x.convs) && x.convs.includes(conversation));
+  if (!e?.id) return false;
+  if (e.shares?.length || e.chats?.length) return true;
+  return Object.values((read("hooks.json").hooks ?? {}) as Record<string, { session?: unknown }>).some((h) => h?.session === e.id);
+}
+
+/** A plain `opencode`: how long peerlink stays awake in a folder with no window and no running turn. */
+const sleepAfterMs = (): number => (Number(process.env.PEERLINK_OC_SLEEP_MS) > 0 ? Number(process.env.PEERLINK_OC_SLEEP_MS) : 10_000);
+
+/** The text of `/peer` (OpenCode puts the words after the command's name in place of $ARGUMENTS). */
+export const PEER_COMMAND_DESCRIPTION = "peerlink: write to a person, share this session, see what waits. For example: /peer invite, /peer message sara: hi, /peer status";
+export const PEER_COMMAND_TEMPLATE = `Call the peerlink command tool with args set to exactly: $ARGUMENTS
+Show its "say" text to the user exactly as it is. If it returns "ask", ask the user that question. If it returns "choose", show its question and options to the user, let the user pick one, then call the command tool again with args set to the "then" text of the chosen option. If it returns status "needs_confirmation", show its "say" text, and call confirm_send only after the user says yes.`;
+
+/**
+ * The plugin as setup puts it in OpenCode's plugins folder (install.ts opencodeServerPart): asleep until a peerlink command
+ * in that folder. `home`: the peerlink folder of that setup.
+ */
+export function plainPlugin(o: { home?: string } = {}): { id: string; setup: (ctx: OcContext) => Promise<() => void> } {
+  return { id: "peerlink", setup: (ctx) => setup(ctx, { ...o, sleep: true }) };
+}
+
+export async function setup(ctx: OcContext, extra: { home?: string; sleep?: boolean } = {}): Promise<() => void> {
   const dir = ctx.location.directory;
-  const opt = ctx.options ?? {};
+  const opt: Record<string, unknown> = { ...(ctx.options ?? {}), ...extra };
   const home = typeof opt.home === "string" ? opt.home : process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
+  /** Loaded by a plain `opencode` (setup's plugins folder): asleep until a peerlink command, and only with a window. */
+  const plain = opt.sleep === true;
   // (PEERLINK_PLUGIN_DEBUG: "1" for the error output, or the path of a file: OpenCode's screen hides the error output.)
   const log = (m: string) => {
     const to = process.env.PEERLINK_PLUGIN_DEBUG;
@@ -267,11 +363,13 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     }
   };
 
-  // The helper for this folder, unless the user configured one already.
-  if (opt.mcp !== false && ctx.mcp) {
+  // The helper for this folder, unless the user configured one already. (A plain `opencode`: only when peerlink wakes.)
+  let helperReg: { dispose?: () => Promise<void> | void } | null = null;
+  const addHelper = async (): Promise<void> => {
+    if (opt.mcp === false || !ctx.mcp || helperReg) return;
     const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "cli.js");
     const node = typeof opt.node === "string" ? opt.node : setupNode(home);
-    await ctx.mcp.transform((ed) => {
+    const r = await ctx.mcp.transform((ed) => {
       if (ed.get("peerlink")) return;
       ed.set("peerlink", {
         type: "local",
@@ -281,7 +379,11 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         protocol: "legacy",
       });
     });
-  }
+    helperReg = (r && typeof r === "object" ? r : {}) as { dispose?: () => Promise<void> | void };
+  };
+  /** peerlink is on in this folder: the helper runs, and the plugin links to it. */
+  let awake = !plain;
+  if (awake) await addHelper();
 
   const known = new Set<string>();
   const busy = new Set<string>();
@@ -363,11 +465,18 @@ export async function setup(ctx: OcContext): Promise<() => void> {
   };
 
   const onInject = async (m: { id: string; text: string; meta: Record<string, string> }) => {
+    const kind = m.meta.kind ?? "event";
+    // A plain `opencode`: no prompt into a folder with no open window (OpenCode's shared server keeps the folder after the
+    // window closed). The text waits, and comes when a window shows a conversation of this folder again. (A notice starts
+    // no turn.)
+    if (plain && kind !== "notice" && !windowOpen(home, dir)) {
+      missed = true;
+      return send({ event: "InjectResult", id: m.id, ok: false, reason: "no OpenCode window is open in this folder" });
+    }
     const sid = await target();
     if (!sid) missed = true;
     if (!sid) return send({ event: "InjectResult", id: m.id, ok: false, reason: "no OpenCode session in this folder" });
     try {
-      const kind = m.meta.kind ?? "event";
       const from = m.meta.from_name ?? m.meta.hook_name ?? "peerlink";
       const hook = kind === "hook" ? (m.meta.hook_name ?? null) : null;
       const src: Source = kind === "hook" && hook ? { kind: "hook", name: hook } : kind === "peer" && m.meta.from_code ? { kind: "peer", code: m.meta.from_code } : { kind: "unknown" };
@@ -461,11 +570,72 @@ export async function setup(ctx: OcContext): Promise<() => void> {
       if (sock === c) sock = null;
     });
   };
+  /** Since when no window is open in this folder, and no turn runs (a plain `opencode`: after 10 s peerlink sleeps). */
+  let noWindow: number | null = null;
   const loop = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (stopped || !awake) return;
+    if (plain && !busy.size && !windowOpen(home, dir)) noWindow ??= Date.now();
+    else noWindow = null;
+    if (noWindow !== null && Date.now() - noWindow >= sleepAfterMs()) return void sleep("no OpenCode window is open in this folder");
     connect();
-    if (!stopped) timer = setTimeout(loop, sock ? 5000 : 1000);
-    timer?.unref?.();
+    timer = setTimeout(loop, Math.min(sock ? 5000 : 1000, sleepAfterMs()));
+    timer.unref?.();
   };
+  /** A peerlink command in a sleeping folder: the helper starts, and the plugin waits for it (at most `ms`). */
+  let waking: Promise<void> | null = null;
+  const wake = (why: string, ms = 10_000): Promise<void> => {
+    if (awake || stopped) return waking ?? Promise.resolve();
+    awake = true;
+    noWindow = null;
+    log(`woke: ${why}`);
+    waking = (async () => {
+      try {
+        await addHelper();
+        const end = Date.now() + ms;
+        while (!stopped && awake && !findHelper(home, dir) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+        loop();
+        // The link to the helper, so that it hears this prompt; and the model gets the helper's tools when OpenCode
+        // connected to it: wait for both, in the same time.
+        while (!stopped && awake && Date.now() < end && !attached) await new Promise((r) => setTimeout(r, 50));
+        while (!stopped && awake && Date.now() < end && !(await mcpReady())) await new Promise((r) => setTimeout(r, 100));
+      } catch (e) {
+        log(`waking failed: ${(e as Error).message}`);
+      }
+    })();
+    return waking;
+  };
+  /** OpenCode lists peerlink's MCP server as connected (true also when this OpenCode cannot say it). */
+  const mcpReady = async (): Promise<boolean> => {
+    if (!ctx.mcp?.list) return true;
+    try {
+      const r = (await ctx.mcp.list()) as unknown;
+      const all = (Array.isArray(r) ? r : Array.isArray((r as { data?: unknown })?.data) ? (r as { data: unknown[] }).data : null) as Array<{ name?: unknown; status?: unknown }> | null;
+      const me = all?.find((x) => x?.name === "peerlink");
+      if (!me) return all === null;
+      const st = typeof me.status === "string" ? me.status : (me.status as { status?: unknown } | null)?.status;
+      return st !== "pending" && st !== "starting" && st !== "connecting";
+    } catch {
+      return true;
+    }
+  };
+  /** Back to sleep: the helper ends, and nobody can reach this folder. A guarded turn keeps its guard. */
+  const sleep = (why: string): void => {
+    if (!awake) return;
+    awake = false;
+    waking = null;
+    log(`asleep: ${why}`);
+    if (timer) clearTimeout(timer);
+    timer = null;
+    sock?.destroy();
+    sock = null;
+    attached = false;
+    const reg = helperReg;
+    helperReg = null;
+    void Promise.resolve(reg?.dispose?.()).catch((e: unknown) => log(`the helper did not end: ${(e as Error).message}`));
+  };
+  if (plain) log("loaded, asleep until a peerlink command in this folder");
   loop();
 
   // ------------------------------------------------------------ status from OpenCode events
@@ -502,6 +672,8 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         switch (e.type) {
           case "session.viewed":
             lastSession = sid;
+            // A plain `opencode`: a conversation that the person shared before, open again in a window, wakes peerlink here.
+            if (plain && !awake && windowOpen(home, dir) && sharedBefore(home, dir, sid)) void wake("a conversation that was shared before is open again");
             void opened(sid);
             break;
           case "session.execution.started":
@@ -553,6 +725,9 @@ export async function setup(ctx: OcContext): Promise<() => void> {
   // A prompt the user typed: a new turn without a peer message clears the guard.
   const promptHook = await ctx.session.hook("prompt", async (e) => {
     if (await isChild(e.sessionID)) return void send({ event: "UserPromptSubmit", subagent: true });
+    // A plain `opencode`: a peerlink command typed here, or a prompt in a conversation that the person shared before, wakes
+    // peerlink in this folder before the prompt goes on (OpenCode waits for this hook). Every other prompt leaves it asleep.
+    if (plain && !awake && (isPeerlinkLine(e.prompt?.text) || (windowOpen(home, dir) && sharedBefore(home, dir, e.sessionID)))) await wake("a peerlink command");
     known.add(e.sessionID);
     typed.add(e.sessionID);
     lastSession = e.sessionID;
@@ -569,6 +744,25 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     // (idle: no turn of the session ran, by OpenCode's own events. Only that ends a guarded turn: session-app.ts endProven.)
     send({ event: "UserPromptSubmit", exact: true, msg_ids: [], user_typed: true, idle: !busy.has(e.sessionID), said: (e.prompt?.text ?? "").trim().length <= 200 ? (e.prompt?.text ?? "").trim() : "", tainted: Boolean(still), ...(still ? { from: still } : {}) });
   });
+
+  // `/peer`: in a plain `opencode` the plugin is the only place for it (`peerlink opencode` of older versions gave it in
+  // that run's config). A command "peer" of the person's own config comes after the plugins in OpenCode, so it stays theirs.
+  const peerCommand = ctx.command
+    ? await ctx.command
+        .transform((ed) =>
+          ed.add({
+            name: "peer",
+            description: PEER_COMMAND_DESCRIPTION,
+            execute: async (input) => {
+              await wake("the /peer command");
+              if (!ctx.session.prompt) throw new Error("This OpenCode cannot run /peer. Type the words with peerlink in front: peerlink status");
+              const args = String(input.prompt?.text ?? "").trim();
+              await ctx.session.prompt({ ...input.prompt, sessionID: input.sessionID, text: PEER_COMMAND_TEMPLATE.replaceAll("$ARGUMENTS", () => args), ...(input.delivery ? { delivery: input.delivery } : {}) });
+            },
+          }),
+        )
+        .catch((err: unknown) => (log(`no /peer command: ${(err as Error).message}`), null))
+    : null;
 
   /** A file that another person sent (peerlink's inbox folder). */
   const inInbox = (r: string): boolean => {
@@ -641,6 +835,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     sock?.destroy();
     void promptHook.dispose();
     void permHook.dispose();
+    void (peerCommand as { dispose?: () => unknown } | null)?.dispose?.();
   };
 }
 

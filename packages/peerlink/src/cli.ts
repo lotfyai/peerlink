@@ -37,6 +37,9 @@ import { execSync } from "node:child_process";
 const require_fs = () => nodeFs;
 
 export const TAGLINE = "Your agent has friends now.";
+/** What `peerlink opencode` (the start command of older versions) says now. */
+export const OPENCODE_ALIAS = "Start opencode as usual: peerlink is in every OpenCode session after setup. In the session, type: /peer status";
+
 export const DESCRIPTION = "Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too.";
 
 function usage(): void {
@@ -46,15 +49,12 @@ ${DESCRIPTION}
 Start:
   npx -y peerlink-cli setup       set up peerlink on this computer (once)
 
-In any Claude Code, Codex or Antigravity session, type (the first time in a project, peerlink turns itself on there):
+In any Claude Code, Codex, Antigravity CLI or OpenCode session, type (the first time, peerlink turns itself on there):
   peerlink invite              connect with a person (you get a link to send)
   peerlink accept <link>       accept an invite link
   peerlink message sara: <text>   send Sara a message
   peerlink share sara          let Sara send to this session (peerlink unshare sara: stop)
   peerlink status              this session and your last messages
-
-OpenCode, for now:
-  peerlink opencode            start it with peerlink
 
 In the terminal:
   peerlink username <name>     choose your username, one time (people see it when you invite them)
@@ -488,14 +488,12 @@ async function main(): Promise<void> {
       process.stdout.write(`${clearLines(said)}\n`);
       return;
     }
-    case "opencode": {
-      // (macOS and Linux: the peerlink command itself starts it.)
-      if (process.platform !== "win32") break;
-      const r = await (await import("./install.ts")).startOnWindows(rest);
-      if (typeof r === "string") process.stderr.write(`${r}\n`);
-      process.exitCode = typeof r === "number" ? r : 2;
+    case "opencode":
+      // The start command of older versions. OpenCode loads peerlink by itself now (setup put it in OpenCode's plugins
+      // folder). With more words (a script), nothing of them ran: exit code 2.
+      process.stdout.write(`${OPENCODE_ALIAS}\n`);
+      process.exitCode = rest.length ? 2 : 0;
       return;
-    }
     case "gemini":
       process.stdout.write("peerlink does not work in Gemini CLI any more. Antigravity CLI took its place: start agy as usual, and type there: peerlink status\n");
       process.exitCode = 2;
