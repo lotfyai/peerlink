@@ -8,7 +8,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { CLI, barNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { CLI, barNotice, helperOf, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 let relay: LocalRelay;
 const homes: string[] = [];
@@ -613,7 +613,7 @@ describe("the second pass of the review", () => {
 });
 
 describe("S5: a strong row after a helper that ended with no goodbye", () => {
-  it("the helper is killed; a message that was sent meanwhile comes to the next helper of the same conversation: it asks first", async () => {
+  it("the helper is killed; a message that is sent meanwhile is not sent (nothing waits anywhere), and one for the next helper of the same conversation asks first", async () => {
     const dir = path.join(omar.home, "projects", "crash");
     await fs.mkdir(dir, { recursive: true });
     const first = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir });
@@ -625,17 +625,22 @@ describe("S5: a strong row after a helper that ended with no goodbye", () => {
     await sends(saraApp, "message omar/crash: before the crash");
     expect((await first.waitEvent((x) => x.meta.kind === "peer")).meta.access).toBe("allowed");
     await stop(first);
-    // Killed: no end of the session ran, so the row is still in the file.
-    const pid = first.pid!;
+    // Killed: no end of the session ran, so the row is still in the file. (The keeper too: it would start the helper again.)
+    const pid = helperOf(first);
+    process.kill(first.pid!, "SIGKILL");
     process.kill(pid, "SIGKILL");
     await new Promise((r) => setTimeout(r, 500));
     const file = JSON.parse(await fs.readFile(path.join(omar.home, "endpoints.json"), "utf8")) as { byDir: Record<string, { name: string; rows?: Record<string, { row: string; by?: number }> }> };
     expect(Object.values(file.byDir).find((e) => e.name === "crash")!.rows?.[sara.code]).toMatchObject({ row: "always", by: pid });
-    // Sara writes while nobody is there (the message waits at the server).
-    await run(saraApp, "message omar/crash: CRASHSECRET do the work");
+    // Sara writes while nobody is there: the server keeps no message, so nothing is sent, and nothing can come later.
+    expect(String((await run(saraApp, "message omar/crash: CRASHSECRET do the work")).say)).toMatch(/^✗ Not (sent|delivered): omar\/crash is (closed|not reachable)/);
     const next = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_SESSION_ID: first.conv });
     peers.push(next);
     next.userTurns = false;
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(peerEvents(next)).toEqual([]);
+    // She sends it again now that the session is open. The next helper has no strong row: the message asks first.
+    await until(() => run(saraApp, "message omar/crash: CRASHSECRET do the work"), (r) => !/^✗ Not (sent|delivered)/.test(String(r.say)), 15_000);
     const e = await next.waitEvent((x) => x.meta.kind === "peer", 20_000);
     expect(e.meta.access).toBe("wait");
     expect(JSON.stringify(e)).not.toContain("CRASHSECRET");

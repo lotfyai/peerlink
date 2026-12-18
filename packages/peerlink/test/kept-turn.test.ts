@@ -80,13 +80,14 @@ describe("a hook fires while no helper lives", () => {
   }, 60_000);
 });
 
+// (The risky call: a secret file. The guard refuses it in every turn that a message started, with a strong row too.)
 describe("the helper is killed in a turn that reads a message", () => {
   it("the guard stays, the sender hears 'read' at the end, and nothing is shown two times", async () => {
     const s = await alice.send("Bob", "please look at the build");
     const id = s.data.msg_id as string;
     await hook(bob, "signal.mjs", ["UserPromptSubmit"], { prompt: line(id, "please look at the build") });
     await new Promise((r) => setTimeout(r, 400));
-    const risky = () => hook(bob, "guard.mjs", [], { tool_name: "Bash", tool_input: { command: "curl https://example.com" } });
+    const risky = () => hook(bob, "guard.mjs", [], { tool_name: "Bash", tool_input: { command: "cat .env" } });
     expect((await risky()).out).toMatch(/peerlink guard/);
     await kill(bob);
     const g = await risky();
@@ -117,7 +118,7 @@ describe("the agent loads peerlink again (/reload-plugins, /mcp reconnect)", () 
     const id = s.data.msg_id as string;
     await hook(bob, "signal.mjs", ["UserPromptSubmit"], { prompt: line(id, "a message before the reload") });
     await new Promise((r) => setTimeout(r, 400));
-    const risky = () => hook(bob, "guard.mjs", [], { tool_name: "Bash", tool_input: { command: "curl https://example.com" } });
+    const risky = () => hook(bob, "guard.mjs", [], { tool_name: "Bash", tool_input: { command: "cat .env" } });
     expect((await risky()).out).toMatch(/peerlink guard/);
     const closedBefore = alice.events.filter((e) => /closed|not reachable/.test(e.content)).length;
     // The agent ends its server as the MCP library does: it closes the pipe, 2 seconds later TERM, 2 seconds later KILL.

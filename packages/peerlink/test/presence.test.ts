@@ -193,6 +193,9 @@ describe("guard on tainted turns", () => {
 
 describe("liveness", () => {
   it("a stopped helper (SIGSTOP): the sender hears within 20 s that the session is offline; nothing waits at the server; after SIGCONT a message arrives one time", async () => {
+    // (The turns before have ended: Bob's session gets one message now and does not read it before the freeze.)
+    await alice.p.send("Bob", "not read before the freeze");
+    await bob.p.waitEvent((x) => x.content === "not read before the freeze");
     const pid = helperOf(bob.p);
     process.kill(pid, "SIGSTOP");
     try {
