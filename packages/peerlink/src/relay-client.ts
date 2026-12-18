@@ -385,6 +385,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         this.steadyTimer = setTimeout(() => (this.backoff = 1000), STEADY_MS);
         this.steadyTimer.unref();
         this.lastPong = Date.now();
+        this.onlineAt = Date.now();
         this.setState("online");
         void keepPass(origin, this.id.code, f.pass);
         this.startPing();
@@ -459,7 +460,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         if (httpStatus >= 400) delay = Math.max(delay, REFUSED_WAIT.http);
         this.setState(
           "offline",
-          !loggedIn && failure ? failure : `the connection to the peerlink server dropped (${code}${reason ? ` ${reason}` : ""}); peerlink reconnects by itself.`,
+          !loggedIn && failure ? failure : code === 1001 || code === 1012 ? "the peerlink server restarts (an update); peerlink connects again by itself." : `the connection to the peerlink server dropped (${code}${reason ? ` ${reason}` : ""}); peerlink reconnects by itself.`,
         );
       }
       this.backoff = Math.min(this.backoff * 2, 30_000);
@@ -506,6 +507,9 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.pingTimer = null;
   }
+
+  /** When this connection came online last (a send soon after a reconnect: the other side may be on its way back too). */
+  onlineAt = 0;
 
   async waitOnline(timeoutMs = 10_000): Promise<void> {
     if (this.state === "online") return;

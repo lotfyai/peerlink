@@ -109,18 +109,20 @@ afterAll(async () => {
 });
 
 describe("the relay does not answer, or refuses", () => {
-  it("no answer: the same envelope goes again once; then peerlink says that it is not sure, and the timeline stays at sent", async () => {
+  it("no answer: one try (no second wait on a silent line); then peerlink says that it is not known, and the same message goes again by itself", async () => {
     answer = async () => {
       throw new RelayCallError(0, "timeout", "no answer");
     };
-    await expect(app.sendMessage(ids.Sara!.code, "Sara", "are you there?")).rejects.toThrow(/Not sure if this reached Sara.*peerlink status/);
-    expect(sends()).toHaveLength(2);
-    expect(sends()[0]!.id).toBe(sends()[1]!.id);
-    expect(stateOf((await outgoing()).at(-1)!)).toBe("sent (no answer from the peerlink server: it may not have arrived)");
+    // The same message (its id) waits on this computer and goes again by itself when the connection answers.
+    const r = await app.sendMessage(ids.Sara!.code, "Sara", "are you there?");
+    expect(r).toMatchObject({ status: "waiting_connection" });
+    expect(String(r.say)).toContain("It is not known yet if your message reached Sara");
+    expect(sends()).toHaveLength(1);
+    expect(stateOf((await outgoing()).at(-1)!)).toBe("waits on this computer until you are connected");
     // An agent that tries the same text again at once does not send it a second time.
     answer = delivered;
     expect(await app.sendMessage(ids.Sara!.code, "Sara", "are you there?")).toMatchObject({ status: "already_sent" });
-    expect(sends()).toHaveLength(2);
+    expect(sends()).toHaveLength(1);
   });
 
   it("the second try gets an answer: sent once, no error", async () => {
