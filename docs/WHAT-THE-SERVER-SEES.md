@@ -1,0 +1,82 @@
+# What the peerlink server sees and what it stores
+
+This page is the whole truth about the public peerlink server (`relay.peerlink-cli.com`, code in `packages/relay`) and the
+chat Worker (`chat.peerlink-cli.com`, code in `packages/chat`). It is made from the code and the settings files in this
+repository, table by table. Where the server sees something, the page says so.
+
+**It describes version 0.3.0-rc.17, before the change "nothing stored on the server".** Each part of that change turns one
+"stores" line below into "nothing", and this page changes with it. A test plays a day and then reads every table of
+every object, the bucket and the KV store (`packages/relay/test/day-storage.test.ts`). It holds the list of what may stay,
+column by column, and the list of what is still stored today with the step that removes each entry; anything else fails
+it. A command that lets the operator of any peerlink server run the same check on the real storage comes with the last
+step.
+
+Words: a **code** is a person's address (`pl-XXXX-XXXX`). A **session id** is a random name of one session; the name that
+you see ("shop") travels only inside encrypted messages. **Sealed** means encrypted on a computer for one receiver's
+public key; the server cannot open it.
+
+## The doors
+
+| Door | End-to-end encrypted? | What the server sees while it passes it on | What it stores, and for how long |
+| --- | --- | --- | --- |
+| **A message between two sessions** (also a task, a reply, a "read" receipt, a share or unshare) | **Yes.** Sealed on the sender's computer for the receiver's key (`crypto_box`, long-term keys, no forward secrecy). | Both codes, both session ids, the time, the size, the network address of each side. Never the text, the names or the kind. | **The sealed message**, table `envelopes`, until the receiver's helper confirms it, at most 7 days. For a closed session it waits there all that time. |
+| **A message from a person who is not a contact yet** | **Yes** (sealed). | The same as above. | The sealed request, table `requests`, and the sender's code with its network group, table `strangers`: until you answer, at most 7 days. A blocked code stays in `strangers` until you unblock or uninstall. |
+| **A file between two sessions** | **Yes.** The sender's helper encrypts it with a new key; the key travels in the sealed message. | Both codes, the size, the time, the number of parts. Never the name, the type or the content. | **The encrypted file** in the R2 bucket `peerlink-files`, until the receiver confirms the download, at most 24 hours. The bucket also has two lifecycle rules, read from the live account on 2026-12-18: every object is deleted after 1 day, and an upload that was not finished is ended after 1 day. Rows in `files_out`, `files_in`, `file_tokens` for the same time. |
+| **Your own sessions on one computer** | No server is used. | Nothing. | Nothing. |
+| **Your own sessions on two computers** | **Yes**, the same as a message. | The same as a message; both sides have your code. | The same as a message. |
+| **A webhook** (GitHub, Stripe, GitLab, your script) | **No.** The service sends plain HTTPS to our server. | **The whole body and its headers, in plain text, in memory for the time of one request.** The server checks the signature, keeps the allowed fields, and seals the result for your key. | The sealed event in `envelopes` (as a message). In `hooks`: the webhook's name (in plain text), a hash of its address and the address itself sealed for you, the session id, the kind of signature, **the signing secret of the service in plain text** (for GitHub Actions: the repository, branch and workflow that may send), header names, which fields may pass, the time of the last event. In `hook_dedupe`: the delivery id of the service or a hash of the body, for 15 minutes to 30 days, against a second delivery. |
+| **A file with a webhook event** | **No**: the server has the file in plain bytes for one request, then seals it. | The file. | The sealed file in R2, as a file. |
+| **A chat app** (Claude, ChatGPT and others, through MCP) | **No.** The chat company's server is the other end and has the text. | **The question and the answer in plain text, in the chat Worker's memory for one request.** The Worker seals the question for your session's key at once. | The sealed question in `envelopes`. In `mcp_msgs`: id, state and times of each question, 7 days (1 day after it was read). In `mcp_answers`: **the sealed answers** until they are read, at most 7 days. In `mcp_doors`, `mcp_apps`, `mcp_new`, `mcp_can`: a hash of the address, a hash of each app's key, the session id, 90 days without use. In the KV store `OAUTH_KV` of the chat Worker: what the sign-in (OAuth) needs: the app's registration (name, addresses to return to), the grant and hashes of tokens, 90 days. |
+| **A file to or from a chat app** | To your session: **yes from your browser** (the page encrypts it for your session). From your session to the chat: the Worker opens it to hand it over. | The size; for a file to the chat, the bytes for one request. | The encrypted file in R2 and a row in `mcp_links`, 30 minutes for the link, at most 24 hours for the file. |
+| **An invite link** | The words in it (your name, your keys) are encrypted with the secret part of the link, which the server never gets. | That a link was made and used, by which codes, and when. | `invites`: a hash of the link, the encrypted words, its end (24 hours, at most 7 days). `invites_used`: who used it, until the same end. |
+| **A username** | No. It is public by its nature. | The name and your code. | `usernames`, `own_names`: the name with your code, **for ever**, also after you leave (nobody else can take it). |
+| **A checked mail address** (`peerlink email`) | No. | The address, for the moment of sending the code. The mail company (Cloudflare) sees the address, the text and the time, and keeps its own record for up to 30 days. | `emails`: two keyed hashes of the address (the key is a secret of the Worker, not in the database). `mail_code`: a hash of the code for 15 minutes. `mails_to`: counts. A replaced address goes after 7 days. Never the address. |
+
+## Everything else that is stored
+
+| What | Table | For how long |
+| --- | --- | --- |
+| Your two public keys, and settings of your code | `meta` | until `peerlink uninstall` |
+| A hash of the last keys of a code that left, so nobody else becomes that code | `left_codes` | for ever |
+| Your contact list: codes, "allowed" or "blocked" | `contacts` | until you remove one, or uninstall |
+| Who may reach which session: a session id and codes | `shares` | until unshare, or uninstall |
+| Each session: its random id, a random id of the running helper, the last time it was seen, its state (online, busy, closed) | `sessions` | 30 days after it was last seen |
+| Counts for the limits of one person, with their end time | `counters` | at most one day |
+| A hash of each signed request of the last minutes, against a replay | `seen_sigs` | about 10 minutes |
+| Counts for one network address: a hash of the address that is keyed with the day | `ip_codes` | until the next day |
+| Sums of requests and rows for the whole server, for the monthly limit | `usage` | 14 days |
+| Where a webhook address, a chat address or an invite belongs: its hash and a code | `hooks`, `mcp`, `invites` (directory) | as long as the thing itself |
+
+## Logs
+
+The Workers write log lines only for errors: the kind of the error and a count. No code, no address, no id, no text
+(`console.error` and `console.warn` in `packages/relay/src` and `packages/chat/src`: 20 places, all of this kind).
+Request logs of Cloudflare are off: `observability.logs.invocation_logs: false`, traces off, `logpush: false`. This is
+from the settings files that the deploy uses (`packages/relay/wrangler.jsonc`, `packages/chat/wrangler.jsonc`); the
+settings of the deployed Workers and the log jobs of the account were not read from the live account. How long Cloudflare
+keeps the error lines is its own rule (see its documents for Workers Logs).
+
+## What Cloudflare itself can do
+
+- The server runs at Cloudflare, and the encryption of the connection (TLS) ends there. So Cloudflare sees what our server
+  sees: codes, times, sizes, network addresses, and the plain webhook bodies and chat texts of the rows above.
+- Cloudflare can set the database of an object back to any point of the last 30 days. So "deleted" means: gone at once for
+  everybody, and gone for the operator too after 30 days.
+- Cloudflare's dashboard counts requests for each object, and an object's name is a code.
+
+## What the operator could do with a changed server
+
+The public server runs the code of this repository, but nobody outside can check which code a server runs. So peerlink
+must not need that trust, and where it still does, this page says it:
+
+- It cannot read a message, a file or a name between sessions: they are sealed on your computer, in code that you can read.
+- It can drop or delay anything, and nothing tells you that a message never came.
+- It can read webhook bodies and chat texts, because those arrive in plain text. It could invent a webhook event, because
+  the server seals those itself; your helper takes such an event only for a webhook that you made, as untrusted data.
+- It can see who talks to whom, when, and how much.
+
+## Deleting your data
+
+`peerlink uninstall` deletes everything of your code at the server: keys, contacts, shares, waiting messages, webhooks,
+chat addresses, invites and files. Two things stay: your username with your old code, and a hash of your last keys (both
+so that nobody can take your place). What other people have stays with them.

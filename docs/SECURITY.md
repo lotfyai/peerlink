@@ -306,6 +306,8 @@ Credentials:
 
 ## What the relay operator can see
 
+The complete list, table by table, with what is stored and for how long, is in [WHAT-THE-SERVER-SEES.md](WHAT-THE-SERVER-SEES.md). A test reads every table after a simulated day and holds the server to that list.
+
 The relay never sees the content of peer messages. It does see metadata:
 
 - **Who talks to whom** (codes), **when**, and **message sizes**.

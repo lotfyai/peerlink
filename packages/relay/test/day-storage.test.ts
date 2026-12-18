@@ -1,0 +1,263 @@
+// The proof for docs/WHAT-THE-SERVER-SEES.md: a day of normal use, and then EVERYTHING that the server holds is read: every
+// table of every object, every object in the bucket, every key in the KV store. Each value must be of a kind that the page
+// names (a code, a hash, a number, a short id, a public key). Everything else is "content", sealed or not, and is a find.
+//
+// Today the server still stores content (the list STILL_STORED below, with the step of the work that removes each entry).
+// The first test holds that list exact: nothing new may appear, and an entry that is gone must leave the list. The second
+// test is the goal, "no find at all"; it is marked as failing until the list is empty.
+//
+// Not played yet in this day: a chat app (its tables are read, and are empty here) and a checked mail address. They come in
+// with their steps.
+import { env as testEnv, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
+import { beforeAll, describe, expect, it } from "vitest";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, utf8 } from "@peerlink/protocol";
+import type { Env } from "../src/util.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, register, sig, type Client, type Conn } from "./helpers.ts";
+
+const env = testEnv as unknown as Env & { OAUTH_KV: KVNamespace };
+const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; split so secret scanners skip it
+/** Words that only the people of this day know: none of them may be readable anywhere at the server. */
+const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY"];
+
+interface Find {
+  /** Which kind of object, which table (or "bucket", "kv"), which column. */
+  where: string;
+  why: string;
+}
+
+// ------------------------------------------------------------------------------------------------ what a value may be
+const CODE = /^pl-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+const HASH = /^[0-9a-f]{64}$/;
+/** A short id, name of a limit, state word, day, session id, version: no room for content, and no sealed bytes. */
+const SHORT = /^[A-Za-z0-9 _.:~#@/+=,-]{0,80}$/;
+/** A public key (32 bytes in base64). */
+const KEY = /^[A-Za-z0-9+/]{43}=$/;
+const kind = (v: unknown): string => {
+  if (v === null || typeof v === "number" || typeof v === "bigint") return "number";
+  const s = typeof v === "string" ? v : `<${(v as ArrayBuffer).byteLength} bytes>`;
+  if (typeof v !== "string") return `bytes(${(v as ArrayBuffer).byteLength})`;
+  if (CODE.test(s)) return "code";
+  if (HASH.test(s)) return "hash";
+  if (KEY.test(s)) return "key";
+  if (SHORT.test(s)) return "short";
+  // Counts and settings as JSON: only numbers, booleans, codes, hashes, keys and short words inside.
+  try {
+    const walk = (x: unknown): boolean =>
+      x === null || typeof x === "number" || typeof x === "boolean"
+        ? true
+        : typeof x === "string"
+          ? CODE.test(x) || HASH.test(x) || KEY.test(x) || (SHORT.test(x) && x.length <= 40)
+          : Array.isArray(x)
+            ? x.every(walk)
+            : typeof x === "object" && Object.entries(x as object).every(([k, y]) => SHORT.test(k) && walk(y));
+    if (/^[[{]/.test(s) && walk(JSON.parse(s))) return "plain-json";
+  } catch {
+    /* not JSON */
+  }
+  return `other(${s.length})`;
+};
+
+// --------------------------------------------------------------------------- what may stay, column by column
+// The list of docs/WHAT-THE-SERVER-SEES.md, "what must stay": each table, each column, and the kinds of values it may hold.
+// A table that is not here must have no row. A column that is not here must be empty. (A value that is null is always fine.)
+const N = "number";
+const S = "short";
+const ANY = "code|hash|key|short|number|plain-json";
+const MAY_STAY: Record<string, Record<string, string>> = {
+  // A person's own object.
+  "mailbox.meta": { k: S, v: ANY },
+  "mailbox.contacts": { code: "code", state: S, ts: N },
+  "mailbox.shares": { session: S, codes: "plain-json", at: N },
+  "mailbox.sessions": { name: S, instance: S, machine: S, folder: S, last_seen: N, state: S, since: N, wip_next: N, wip_step: N },
+  "mailbox.strangers": { code: "code", net: "short|hash", ts: N, blocked: N },
+  "mailbox.counters": { k: S, n: N, exp: N },
+  "mailbox.seen_sigs": { h: "hash", exp: N },
+  "mailbox.invites": { hash: "hash", expires: N },
+  "mailbox.invites_used": { hash: "hash", code: "code", expires: N },
+  "mailbox.hooks": { name: S, hash: "hash", prev_hash: "hash", prev_until: N, session: S, signing: S, header: S, ts_header: S, allow_text: N, extra_fields: "short|plain-json", enabled: N, created: N, last_event: N },
+  "mailbox.mcp_doors": { hash: "hash", session: S, created: N },
+  "mailbox.mcp_apps": { app: S, door: "hash", key_hash: "hash", created: N, last: N },
+  "mailbox.mcp_new": { door: "hash", until: N, label: S },
+  "mailbox.mcp_can": { k: S },
+  "mailbox.mail_code": { id: N, exact: "hash", base: "hash", hash: "hash", tries: N, until: N, sent: N },
+  // The directory: where an address belongs, names, and the counts of the limits.
+  "directory.moved": { epoch: S, until: N },
+  "directory.hooks": { hash: "hash", code: "code" },
+  "directory.mcp": { hash: "hash", code: "code" },
+  "directory.invites": { hash: "hash", code: "code", expires: N },
+  "directory.usernames": { name: S, skel: S, rule: N, code: "code", state: S, since: N, changed: N, seen: N },
+  "directory.own_names": { code: "code", name: S, state: S, since: N },
+  "directory.left_codes": { code: "code", keys: "hash|short" },
+  "directory.ip_codes": { k: "hash|short", n: N, day: S },
+  "directory.usage": { day: S, data: "plain-json", alerted: N },
+  "directory.emails": { exact: "hash", base: "hash", person: "code", key_version: N, state: S, at: N, until: N, prev: "hash" },
+  "directory.mails_to": { base: "hash", at: N },
+  "directory.email_key": { id: N, check_hash: "hash" },
+};
+
+/** Every table of one object, as finds. */
+async function readObject(ns: DurableObjectNamespace, id: DurableObjectId, label: string): Promise<{ finds: Find[]; text: string; rows: Record<string, number> }> {
+  return runInDurableObject(ns.get(id), (_i: unknown, state: DurableObjectState) => {
+    const sql = state.storage.sql;
+    const finds: Find[] = [];
+    const rows: Record<string, number> = {};
+    let text = "";
+    const names = sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").toArray();
+    for (const { name } of names) {
+      const all = sql.exec(`SELECT * FROM "${name}"`).toArray() as Array<Record<string, unknown>>;
+      const table = `${label}.${name}`;
+      rows[table] = all.length;
+      for (const r of all) for (const v of Object.values(r)) text += typeof v === "string" ? `${v}\n` : "";
+      if (!all.length) continue;
+      const may = MAY_STAY[table];
+      if (!may) {
+        finds.push({ where: table, why: "a table that must have no row" });
+        continue;
+      }
+      const bad = new Map<string, string>();
+      for (const r of all)
+        for (const [col, v] of Object.entries(r)) {
+          if (v === null) continue;
+          const k = kind(v).replace(/\(\d+\)/, "");
+          if (!may[col]) bad.set(col, "a column that must be empty");
+          else if (!may[col].split("|").includes(k)) bad.set(col, `${k}, not ${may[col]}`);
+        }
+      for (const [col, why] of bad) finds.push({ where: `${table}.${col}`, why });
+    }
+    return { finds, text, rows };
+  });
+}
+
+/** All that the server holds now. */
+async function everything(): Promise<{ finds: Find[]; text: string; rows: Record<string, number>; objects: number }> {
+  const finds: Find[] = [];
+  const rows: Record<string, number> = {};
+  let text = "";
+  let objects = 0;
+  for (const [label, ns] of [["mailbox", env.MAILBOX], ["directory", env.DIRECTORY]] as const) {
+    for (const id of await listDurableObjectIds(ns as unknown as DurableObjectNamespace)) {
+      objects += 1;
+      const r = await readObject(ns as unknown as DurableObjectNamespace, id, label);
+      finds.push(...r.finds);
+      text += r.text;
+      for (const [k, n] of Object.entries(r.rows)) rows[k] = (rows[k] ?? 0) + n;
+    }
+  }
+  const bucket = await env.FILES!.list();
+  rows.bucket = bucket.objects.length;
+  for (const o of bucket.objects) {
+    finds.push({ where: "bucket.object", why: "a file" });
+    text += `${o.key}\n${new TextDecoder("latin1").decode(await (await env.FILES!.get(o.key))!.arrayBuffer())}\n`;
+  }
+  const kv = await env.OAUTH_KV.list();
+  rows.kv = kv.keys.length;
+  for (const k of kv.keys) {
+    const v = (await env.OAUTH_KV.get(k.name)) ?? "";
+    text += `${k.name}\n${v}\n`;
+    if (/^other/.test(kind(v))) finds.push({ where: `kv.${k.name.split(":")[0]}`, why: "other" });
+  }
+  const seen = new Set<string>();
+  return { finds: finds.filter((f) => !seen.has(f.where) && seen.add(f.where)).sort((a, b) => a.where.localeCompare(b.where)), text, rows, objects };
+}
+
+// ---------------------------------------------------------------------------------------------------------- the day
+let tick = 0;
+async function op(c: Client, name: string, args: Record<string, unknown> = {}): Promise<{ status: number; data?: unknown }> {
+  const body = { op: name, args, net: "client-made" };
+  const ts = Date.now() + (tick = (tick + 1) % 1000);
+  const msg = requestMessage("POST", ORIGIN, "/op", ts, toHex(sha256(utf8(JSON.stringify(body)))));
+  const r = await postJson("/op", body, { [HDR_CODE]: c.code, [HDR_TIME]: String(ts), [HDR_SIG]: sig(c, msg), "cf-connecting-ip": randomIp() });
+  return { status: r.status, ...((await r.json()) as object) };
+}
+async function hmac(secret: string, data: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", utf8(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return toHex(new Uint8Array(await crypto.subtle.sign("HMAC", key, utf8(data))));
+}
+const ok = async (c: Conn, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+  const r = await c.req(name, args);
+  expect(r.ok, `${name}: ${JSON.stringify(r)}`).toBe(true);
+  return (r.data ?? {}) as Record<string, unknown>;
+};
+
+/** Ali and Sara are contacts and share one session each; Omar is a stranger. Returns what a later test needs. */
+async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
+  const [ali, sara, omar] = [newClient(), newClient(), newClient()];
+  for (const c of [ali, sara, omar]) await register(c);
+  const [ac, sc] = [await connect(ali, "main", { auto: true }), await connect(sara, "main", { auto: true })];
+  for (const [x, o] of [[ac, sara], [sc, ali]] as const) {
+    await ok(x, "allow", { code: o.code });
+    await ok(x, "set_shares", { session: "main", codes: [o.code] });
+  }
+  // A username.
+  expect((await op(ali, "username_claim", { name: `ali-${Date.now().toString(36)}` })).status).toBe(200);
+  // A message to an open session: Sara's helper confirms it at once.
+  expect((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-OPEN", "main") })).data).toMatchObject({ status: "delivered" });
+  // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)
+  await ok(ac, "create_invite", { payload: toB64(randomBytes(120)), expires_in_hours: 24 });
+  // A webhook of Sara.
+  const hook = (await ok(sc, "create_hook", { name: "gh", signing: "github", signing_secret: SECRET })).url_path as string;
+  // Sara closes her session. From here on nothing can be handed over.
+  sc.close();
+  await new Promise((r) => setTimeout(r, 300));
+  // A message to the closed session.
+  await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-CLOSED", "main") });
+  // A message from a stranger.
+  const oc = await connect(omar, "main", { auto: true });
+  await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
+  // A file for the closed session (the helper encrypts it; here its bytes stand for that).
+  const data = randomBytes(3000);
+  const put = await ac.req("file_put_start", { to: sara.code, to_session: "main", size: data.length });
+  if (put.ok) {
+    const { id, upload } = put.data as { id: string; upload: string };
+    expect((await call(`${upload}?part=1`, { method: "PUT", body: data, headers: { "content-length": String(data.length) } })).status).toBe(200);
+    await ac.req("file_put_done", { id });
+  }
+  // A GitHub event for the closed session.
+  const body = JSON.stringify({ action: "opened", repository: { full_name: "acme/shop", html_url: "https://github.com/acme/shop" }, sender: { login: "someone" }, pull_request: { number: 7, title: "DAY-HOOK-TITLE", body: "DAY-HOOK-BODY", author_association: "OWNER", html_url: "https://github.com/acme/shop/pull/7", head: { ref: "f" }, base: { ref: "main" } } });
+  await call(hook, { method: "POST", body, headers: { "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": crypto.randomUUID(), "x-hub-signature-256": `sha256=${await hmac(SECRET, body)}`, "user-agent": "GitHub-Hookshot/abc" } });
+  ac.close();
+  oc.close();
+  await new Promise((r) => setTimeout(r, 300));
+  return { ali, sara, omar };
+}
+
+// ------------------------------------------------------------------------------- what is still stored, and until when
+/** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
+const STILL_STORED: Record<string, string> = {
+  "mailbox.envelopes": "step 3: a message goes only to an open session; the sealed message is not kept",
+  "mailbox.requests": "step 3: a request of a stranger goes only to an open session",
+  "mailbox.files_out": "step 4: a file goes in pieces through the open connection",
+  "mailbox.files_in": "step 4",
+  "bucket.object": "step 4: the bucket and its code go away",
+  "mailbox.hooks.signing_secret": "step 6: the service's signing secret moves to the person's computer",
+  "mailbox.hooks.secret_sealed": "step 6: the address stays on the person's computer only",
+  "mailbox.hook_dedupe": "step 6: the helper knows which events came",
+  "mailbox.invites.payload": "step 8: the words of an invite move into the secret part of the link",
+};
+
+describe("what the server holds after a day", () => {
+  let all: Awaited<ReturnType<typeof everything>>;
+  beforeAll(async () => {
+    await day();
+    all = await everything();
+  }, 120_000);
+
+  it("no word of the day is readable anywhere: not in a column, a file or a key", () => {
+    expect(all.objects).toBeGreaterThan(3);
+    for (const w of WORDS) expect(all.text.includes(w), `"${w}" is readable at the server`).toBe(false);
+  });
+
+  it("holds only what the page names, plus the known list of what is still stored (nothing new, and nothing that is gone)", () => {
+    expect(Object.fromEntries(all.finds.map((f) => [f.where, f.why]))).toEqual(Object.fromEntries(Object.keys(STILL_STORED).map((k) => [k, expect.any(String)])));
+  });
+
+  // The goal of "nothing stored on the server". It fails today; when the list above is empty, take the ".fails" away.
+  it.fails("holds nothing with content, sealed or not", () => {
+    expect(all.finds).toEqual([]);
+  });
+
+  it("the list of what may stay names no table that does not exist (a typing mistake would allow nothing, but hide nothing either)", () => {
+    for (const t of Object.keys(all.rows).filter((t) => all.rows[t]! > 0 && !/^(bucket|kv)$/.test(t))) expect(Object.keys(MAY_STAY).includes(t) || Object.keys(STILL_STORED).some((k) => k === t || k.startsWith(`${t}.`)), t).toBe(true);
+  });
+});
