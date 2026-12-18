@@ -385,13 +385,11 @@ export async function openConversation(dir: string, agent: string | null, win: A
       e.name = freeName(e.name, e);
       return twice ? ((e.holder = win ? holderOf(win, false) : undefined), delete e.pending, void (out = e)) : take(e);
     }
-    const e = own ?? add(base.name, {});
-    const n = news(base);
-    const name = base.name;
-    toFolder(e);
-    e.name = name;
-    if (n) e.news = n;
-    take(e);
+    // The owner's rule (2026-12-18): Claude Code started again in this folder, also with a new conversation, keeps the
+    // folder's session as it was: its shares and their rows ("It's me", "Always allow"), unchanged. Only the person
+    // changes them (share, unshare, a new row).
+    unpend();
+    take(base);
   });
   for (const [from, to] of moves) await moveOwn(from, to, past.me);
   if (ended.length) await forgetSessions(ended);
