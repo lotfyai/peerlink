@@ -449,7 +449,7 @@ describe("files", () => {
 
   it("no question for a file after the first one; the files stay here, encrypted, and the server keeps none", async () => {
     answer = offer(50);
-    expect((await sendAB()).say).toContain("✓ a.md, b.md sent to Sara");
+    expect((await sendAB()).say).toMatch(/✓ a\.md, b\.md sent to \S+\/\S+/);
     expect(sends()).toHaveLength(1);
     // (No upload: no op of the old way through a bucket.)
     expect(ops.map((o) => o.op).filter((o) => /^file_(put|get|done|reject)/.test(o))).toEqual([]);

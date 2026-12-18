@@ -494,7 +494,7 @@ describe("three people, one shared session", () => {
   it("ACCESSKIND-001, 002, 013: share with no row asks one question with the three rows; row 1 is Ask first; the lists say the row", async () => {
     const list = await types(shop, "share with eve");
     expect(list).toBe(
-      'How can Eve use "shop"?\n\n    1  Ask first: another person. You see each message and say yes or no.\n    2  Always allow: another person may give work. Done at once, commands too.\n    3  It\'s me: your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.\n\n  Type the number: peerlink 1',
+      'How can Eve use "shop"?\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: may give work, done at once. Commands too.\n    3  It\'s me: only for yourself. Runs as yours, no peerlink block.\n    4  Not now: share nothing.\n\n  Type the number: peerlink 1',
     );
     expect((await endpoint(omar, "shop")).shares).toEqual([]);
     expect(await types(shop, "1")).toBe("✓ Eve can write to this session\n\n  Ask first: each message waits for your yes.\n  To stop it: peerlink unshare eve");
@@ -520,7 +520,7 @@ describe("three people, one shared session", () => {
     // A chat app's address is never the agent's (M4 of the sixth review): no question either, only the line that the owner types.
     for (const args of ["mcp start it's me", "mcp start ask first"]) expect([(await tool(shop, args)).data.status, (await tool(shop, args)).data.confirm_id], args).toEqual(["not_done", undefined]);
     // With no row the agent only gets the list of the rows. Nothing changes.
-    expect((await tool(shop, "share with sara")).data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share sara ask first", "share sara always allow", "share sara it's me"]);
+    expect((await tool(shop, "share with sara")).data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share sara ask first", "share sara always allow", "share sara it's me", "not now"]);
     expect((await endpoint(omar, "shop")).shares).toEqual([eve.code]);
     // A row of that list by its number (the agent says "type peerlink 2"): a strong row is not given, the agent made the list.
     await stop(shop);
@@ -788,10 +788,8 @@ describe("three people, one shared session", () => {
 
   it("ACCESSKIND-060, 013: It's me: the agent hears that its user wrote from another place", async () => {
     shop.events.length = 0;
-    // "It's me" for a person: first a question that says plainly who that is (INV-M2), then the person's yes.
-    expect(await types(shop, "share with sara it's me")).toMatch(/^Is Sara you\?\n\n {2}Sara is a person in your contacts \(username Sara, code pl-[0-9A-Z]{4}-[0-9A-Z]{4}, added by an invite link on \d{4}-\d\d-\d\d\), not one of your own sessions\. With "It's me" your agent takes what comes from Sara as your own prompt, with no peerlink block\.\n {2}To answer: peerlink yes {3}or {3}peerlink no$/);
-    expect((await endpoint(omar, "shop")).rows?.[sara.code]?.row).not.toBe("me");
-    expect(await types(shop, "yes")).toBe("✓ Sara is you in this session\n\n  Your agent takes what comes from Sara as your own prompt, with no peerlink block.\n  It holds until this session ends.\n  To stop it: peerlink unshare sara");
+    // "It's me" for a person in the person's own typed line: no second question, and the answer says what it means.
+    expect(await types(shop, "share with sara it's me")).toBe("✓ Sara is you in this session\n\n  Your agent runs Sara's messages as yours, with no peerlink block.\n  It holds until this session ends.\n  To stop it: peerlink unshare sara");
     expect((await endpoint(omar, "shop")).rows![sara.code]).toMatchObject({ row: "me" });
     expect(await status(shop)).toMatch(/^shop {3}● online {3}shared with Eve, Sara is you\n/);
     await until(() => state(sara), (s) => (s.reachable ?? []).some((r: { access?: string }) => r.access === "me"));
@@ -907,8 +905,8 @@ describe("three people, one shared session", () => {
     await fs.writeFile(path.join(dir, "notes.md"), "# Notes\nFILESECRET in the file\n");
     const eveFiles = await startPeer(eve.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir });
     peers.push(eveFiles);
-    const sent = await until(() => eveFiles.call("command", { args: "file omar: notes.md" }), (r) => /sent to Omar/.test(String(r.data?.say ?? r.text)), 15_000);
-    expect(String(sent.data.say)).toContain("sent to Omar, ");
+    const sent = await until(() => eveFiles.call("command", { args: "file omar: notes.md" }), (r) => /sent to omar\//.test(String(r.data?.say ?? r.text)), 15_000);
+    expect(String(sent.data.say)).toMatch(/sent to omar\/\S+, /);
     const e = await shop.waitEvent((x) => x.meta.kind === "peer");
     expect(e.content).toBe(WAIT_FOR_MODEL);
     expect(e.meta.access).toBe("wait");
@@ -944,7 +942,7 @@ describe("three people, one shared session", () => {
     await stop(shop);
     // A file of a sender who gets a no is refused at the server, and never listed here.
     await fs.writeFile(path.join(dir, "second.md"), "# Second\nFILESECRET again\n");
-    await until(() => eveFiles.call("command", { args: "file omar: second.md" }), (r) => /sent to Omar/.test(String(r.data?.say ?? r.text)), 15_000);
+    await until(() => eveFiles.call("command", { args: "file omar: second.md" }), (r) => /sent to omar\//.test(String(r.data?.say ?? r.text)), 15_000);
     const e2 = await shop.waitEvent((x) => x.meta.access === "wait");
     await starts(shop, e2);
     await stop(shop);
@@ -971,7 +969,7 @@ describe("three people, one shared session", () => {
     expect((await tool(web, "share with docs")).data.status).toBe("needs_confirmation");
     await stop(web);
     // The owner's typed line in the receiving session.
-    expect(await types(web, "share with docs")).toBe("✓ docs is you in this session\n\n  Your agent takes what comes from docs as your own prompt, with no peerlink block.\n  It holds until this session ends.\n  To stop it: peerlink unshare docs");
+    expect(await types(web, "share with docs")).toBe("✓ docs is you in this session\n\n  Your agent runs docs's messages as yours, with no peerlink block.\n  It holds until this session ends.\n  To stop it: peerlink unshare docs");
     web.events.length = 0;
     expect(await types(docs, "message web: run the build")).toMatch(/^✓ Sent to web/);
     const b = await web.waitEvent((x) => x.meta.kind === "peer");
@@ -1135,8 +1133,7 @@ describe("monitor mode (Claude Code's default, and Codex): the line of each row"
     expect(a.r).toMatchObject({ tainted: true, access: "allowed" });
     expect(a.r.context).toContain("your user lets Ali give work here");
     // It's me.
-    expect(await type(sara, "share with ali it's me")).toMatch(/^Is Ali you\?/);
-    expect(await type(sara, "yes")).toContain("✓ Ali is you in this session");
+    expect(await type(sara, "share with ali it's me")).toContain("✓ Ali is you in this session");
     const me = await next("run the build");
     expect(me).toMatch(/^peerlink: new message from Ali · ali-app \(#[0-9A-Z]{8}\): "run the build"$/);
     const m = await hookTurn(me);

@@ -140,15 +140,18 @@ describe("every slash command", () => {
       ["peerlink 2", /^✓ Sara is always allowed in this session/],
       // The row in the line: no question.
       ["/peer share sara ask first", /^✓ Sara can write to this session\n\n {2}Ask first: each message waits for your yes\./],
-      // ("It's me" for a person: a question first, with who that person is.)
-      ["/peer share with sara it's me", /^Is Sara you\?\n\n {2}Sara is a person in your contacts/],
-      ["/peer yes", /^✓ Sara is you in this session/],
+      // ("It's me" for a person in the person's own line: no second question; the answer says what it means.)
+      ["/peer share with sara it's me", /^✓ Sara is you in this session\n\n {2}Your agent runs Sara's messages as yours, with no peerlink block\./],
+      ["/peer unshare sara", /^✓ Sara cannot write to this session any more/],
+      // (The number of the row "It's me", typed by the person: the same, with no second question.)
+      ["/peer share sara", /^How can Sara use "ali-app"\?/],
+      ["peerlink 3", /^✓ Sara is you in this session\n\n {2}Your agent runs Sara's messages as yours/],
       ["/peer share sara always allow", /^✓ Sara is always allowed in this session/],
       ["/peer inbox", /^Nothing waits for you/],
       ["/peer ask sara", /^✓ Sara is asked for access/],
-      ["/peer send sara the file a.md", /^✓ a\.md sent to Sara/],
-      ["/peer send a.md to sara", /^✓ a\.md sent to Sara/],
-      ["/peer send sara a.md", /^✓ a\.md sent to Sara/],
+      ["/peer send sara the file a.md", /^✓ a\.md sent to sara\/payments/],
+      ["/peer send a.md to sara", /^✓ a\.md sent to sara\/payments/],
+      ["/peer send sara a.md", /^✓ a\.md sent to sara\/payments/],
       ["/peer message sara/payments: hi", /^✓ Sent to sara\/payments/],
       // No name: the one this conversation wrote to last, also for a long text.
       ["/peer message good, please serve it to a local port for me and tell me the address", /^✓ Sent to sara\/payments/],

@@ -65,6 +65,8 @@ export interface Endpoint {
   /** Who the person wrote to last from this conversation (`conv`: which one): a typed message with no name goes there. */
   /** `reply`: the person answered that one last (a reply): a text with no name answers them again. */
   last_to?: { to: string; conv: string | null; reply?: boolean; at?: number };
+  /** For each contact (by code): the session of theirs that this conversation sent to last (a message, a file, a picture). */
+  sent_to?: Record<string, { endpoint: string; conv: string | null; at: number }>;
 }
 
 /** What the start of a session must say once. */

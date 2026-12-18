@@ -1008,6 +1008,8 @@ export class PeerApp {
           from: env.from,
           relay,
           from_session: p.from_session && isSessionTarget(p.from_session) ? p.from_session : null,
+          // (The sender's name of that session: a line with no session name can go back there: sessionOf.)
+          ...(typeof (p as { from_session_name?: unknown }).from_session_name === "string" ? { from_session_name: cleanSessionName(String((p as { from_session_name?: unknown }).from_session_name)) } : {}),
           thread: p.thread ?? p.id,
           hop: p.hop,
           received_at: Date.now(),
@@ -2465,14 +2467,15 @@ export class PeerApp {
     if (extra.long_text) {
       return {
         status: r.status,
-        say: answer(done(`Sent to ${c.name}, ${sizeText(total)}`), { notes: ["It is long, so it went as one file."] }),
+        say: answer(done(`Sent to ${shortName(c)}/${t.name}, ${sizeText(total)}`), { notes: ["It is long, so it went as one file."] }),
         msg_id: env.id,
       };
     }
     return {
       status: r.status,
       sent_files: files.flatMap((f, i) => (f.path ? [{ path: f.path, sha256: manifests[i]!.sha256 }] : [])),
-      say: answer(done(`${names} sent to ${c.name}, ${sizeText(total)}`), {
+      // (The session is named: peerlink can have chosen it, and a wrong one is seen at once.)
+      say: answer(done(`${names} sent to ${shortName(c)}/${t.name}, ${sizeText(total)}`), {
         notes: [`${c.name} decides when to download ${manifests.length === 1 ? "it" : "them"}.`, ...notes.map((n) => `${n}.`), refused.length ? `Not sent: ${refused.join("; ")}.` : null],
       }),
       msg_id: env.id,
@@ -3832,7 +3835,11 @@ export class PeerApp {
     const lower = shortName(c);
     if (want) {
       const hit = list.find((r) => r.endpoint === want || r.name.toLowerCase() === want.toLowerCase());
-      if (hit) return { endpoint: hit.endpoint, name: hit.name };
+      // (The person named this session: a later line with no session name goes there too.)
+      if (hit) {
+        await this.rememberSession(c, hit.endpoint);
+        return { endpoint: hit.endpoint, name: hit.name };
+      }
       if (!list.length && (await this.contactLeft(c))) return { result: { status: "left", say: leftPeerlink(c.name, lower) } };
       return {
         result: {
@@ -3848,14 +3855,58 @@ export class PeerApp {
       if (await this.contactLeft(c)) return { result: { status: "left", say: leftPeerlink(c.name, lower) } };
       return { result: { status: "not_shared", say: notShared(c.name, lower) } };
     }
+    // A person with several sessions and no session named: peerlink finds the one, as a messenger does (the answer names
+    // it, so a wrong one is seen at once).
+    const found = await this.sessionOf(c, list);
+    if (found) return found;
+    // Nothing tells which one: the list, the open sessions first and marked.
+    const states = await Promise.race([this.stateForList(c).catch(() => []), new Promise<Array<Record<string, unknown>>>((r) => setTimeout(() => r([]), 3000))]);
+    const open = new Set(states.filter((x) => x.status === "online" || String(x.status).startsWith("working")).map((x) => String(x.session).toLowerCase()));
+    const rows = [...list.filter((r) => open.has(r.name.toLowerCase())), ...list.filter((r) => !open.has(r.name.toLowerCase()))];
     return {
       result: {
         status: "needs_session_choice",
-        say: "Which session should get it?",
+        say: `Which of ${c.name}'s sessions should get it?`,
         // The chosen option carries the whole command, the text too (nothing to type again).
-        choose: { question: `Send it to which of ${c.name}'s sessions?`, options: list.map((r) => ({ label: `${lower}/${r.name}`, then: again ? again(`${lower}/${r.name}`) : `${lower}/${r.name}` })) },
+        choose: { question: `Which of ${c.name}'s sessions should get it?`, options: rows.map((r) => ({ label: `${lower}/${r.name}${open.has(r.name.toLowerCase()) ? "   ● open" : ""}`, then: again ? again(`${lower}/${r.name}`) : `${lower}/${r.name}` })) },
       },
     };
+  }
+
+  /**
+   * The session of a person with several sessions, with no session named. In this order: the one that this conversation
+   * sent to last; else the one that wrote to this session last; else the only one that is open now. null: none of these
+   * gives one answer.
+   */
+  private async sessionOf(c: Contact, list: Array<{ endpoint: string; name: string }>): Promise<{ endpoint: string; name: string } | null> {
+    const pick = (endpoint: string | null | undefined) => (endpoint ? list.find((r) => r.endpoint === endpoint) : undefined);
+    const ep = isEndpointId(this.session) ? await endpointById(this.session) : null;
+    const conv = ep?.convs?.[0] ?? null;
+    // 1. This conversation sent to it last (a message, a file, a picture: rememberSession), or wrote to it by name last.
+    const sent = ep?.sent_to?.[c.code];
+    const last = ep?.last_to && ep.last_to.conv === conv ? ep.last_to.to.toLowerCase() : "";
+    const byName = last.startsWith(`${shortName(c).toLowerCase()}/`) ? list.find((r) => `${shortName(c)}/${r.name}`.toLowerCase() === last) : undefined;
+    const hit = (sent && sent.conv === conv ? pick(sent.endpoint) : undefined) ?? byName;
+    if (hit) return { endpoint: hit.endpoint, name: hit.name };
+    // 2. It wrote to this session last.
+    const inbox = Object.values((await loadState()).sessions[this.session]?.inbox ?? {})
+      .filter((e) => e.from === c.code && e.from_session)
+      .sort((a, b) => b.received_at - a.received_at);
+    for (const e of inbox) {
+      const from = pick(e.from_session!.split("~")[0]) ?? list.find((r) => e.from_session_name && r.name.toLowerCase() === e.from_session_name.toLowerCase());
+      if (from) return { endpoint: from.endpoint, name: from.name };
+    }
+    // 3. Only one of them is open now. (Asked of the server only here, 3 seconds at most: each question counts at the server.)
+    const states = await Promise.race([this.stateForList(c).catch(() => []), new Promise<Array<Record<string, unknown>>>((r) => setTimeout(() => r([]), 3000))]);
+    const stateOf = (name: string) => String(states.find((x) => String(x.session).toLowerCase() === name.toLowerCase())?.status ?? "");
+    const open = list.filter((r) => stateOf(r.name) === "online" || stateOf(r.name).startsWith("working"));
+    return open.length === 1 ? { endpoint: open[0]!.endpoint, name: open[0]!.name } : null;
+  }
+
+  /** This conversation sent to this session of the person: a later line with no session name goes there too. */
+  protected async rememberSession(c: Contact, endpoint: string): Promise<void> {
+    if (!isEndpointId(this.session)) return;
+    await updateEndpoint(this.session, (e) => void (e.sent_to = { ...Object.fromEntries(Object.entries(e.sent_to ?? {}).slice(-50)), [c.code]: { endpoint, conv: e.convs?.[0] ?? null, at: Date.now() } })).catch(() => {});
   }
 
   /** The contact (other than `code`) that already uses this name, compared without case, accents or spacing. */
@@ -5067,7 +5118,8 @@ export class PeerApp {
     this.assertUserTurn("confirm_send");
     // Not answered yet: the question stays open for the user's own yes.
     const said = this.saidYes(confirmId);
-    const notYet = (question: string, after: string) => new UserError(`The user has not said yes to this. Ask the user in the chat: ${question}? Call confirm_send only after their yes. If peerlink does not see it, the user can type: peerlink yes. ${after}`);
+    // (Short lines: a question of several lines keeps its own breaks.)
+    const notYet = (question: string, after: string) => new UserError(`The user has not said yes to this.\nAsk the user in the chat:\n${question.replace(/\? /, "?\n")}?\nCall confirm_send only after their yes.\nIf peerlink does not see it, the user can type: peerlink yes.\n${after}`);
     const act = this.pendingActs.get(confirmId);
     if (act) {
       if (questionOver(act)) {
@@ -5125,13 +5177,11 @@ export class PeerApp {
         // Each person's own shared session, as for a single send. None known: no session (the receiver
         // still checks access, rule 3). Several: that person needs their own send.
         const known = ((await loadState()).reachable ?? []).filter((r) => isPerson(r, x.code));
-        if (known.length > 1) {
-          results.push({ status: "not_sent", to: label(x), reason: `${x.name} shared ${known.length} sessions with you, so choose one: peerlink message ${shortName(x)}/<session>: <text>` });
-          continue;
-        }
-        const t = known.length === 1 || !this.openAccess ? await this.reachableTarget(x, null) : null;
+        // (Several: the one that this conversation wrote to, or that wrote here, or the only open one: reachableTarget.)
+        const t = known.length >= 1 || !this.openAccess ? await this.reachableTarget(x, null) : null;
         if (t && "result" in t) {
-          results.push({ status: "not_sent", to: label(x), reason: String((t.result as { say?: string }).say ?? "no shared session to send to") });
+          const unclear = (t.result as { status?: string }).status === "needs_session_choice";
+          results.push({ status: "not_sent", to: label(x), reason: unclear ? `${x.name} shares ${known.length} sessions with you, and peerlink cannot tell which one. Send it with its own line: peerlink message ${shortName(x)}: <text>` : String((t.result as { say?: string }).say ?? "no shared session to send to") });
           continue;
         }
         results.push(await this.deliver(x, text, t ? t.endpoint : null, { ...extra, group, ...(t ? { session_name: t.name } : {}) }));
@@ -5274,10 +5324,15 @@ export class PeerApp {
       if (!pick) {
         this.recentSends.delete(key);
         const group = randomToken(48);
+        const rows = ranked.slice(0, 3).map((o) => ({ session: o.target, folder: o.folder ? oneLine(o.folder, 64) : undefined, machine: o.machine ? oneLine(o.machine, 64) : undefined, confirm_id: this.addPending(c.code, text, o.target, extra, group).id }));
+        const question = `Which of ${c.name}'s sessions should get it?`;
         return {
           status: "needs_session_choice",
           to: label(c),
-          options: ranked.slice(0, 3).map((o) => ({ session: o.target, folder: o.folder ? oneLine(o.folder, 64) : undefined, machine: o.machine ? oneLine(o.machine, 64) : undefined, confirm_id: this.addPending(c.code, text, o.target, extra, group).id })),
+          // (The rows for the person: each one sends the text that waits, nobody types it again.)
+          say: question,
+          choose: { question, options: rows.map((o) => ({ label: `${shortName(c)}/${o.session.split("~")[0]}${o.folder ? `   ${o.folder}` : ""}`, then: `confirm ${o.confirm_id}` })) },
+          options: rows,
           note: `Nothing was sent. ${label(c)} has several sessions open. Ask the user which one, then call confirm_send with that session's confirm_id.`,
         };
       }

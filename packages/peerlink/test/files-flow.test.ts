@@ -106,7 +106,7 @@ afterAll(async () => {
 describe("files between contacts", () => {
   it("send and get at once, one line only, download with resume, quarantine, read as data, timeline", async () => {
     const sent = await cmd(aliApp, "file sara: notes.md");
-    expect(sent.data.say, sent.text).toContain("sent to Sara, ");
+    expect(sent.data.say, sent.text).toMatch(/sent to sara\/payments, /);
     expect(aliApp.stderr).toMatch(/progress: Preparing 1 of 1: notes\.md/);
     // Sara's shared session gets ONE line; the file is not downloaded.
     await until(async () => peerText(payments), (t) => t.includes("Ali sent notes.md ("));
@@ -173,7 +173,7 @@ describe("files between contacts", () => {
 
   it("text over 64 KB goes as one file that is the message", async () => {
     const r = await cmd(aliApp, `message sara/payments: ${"x".repeat(65 * 1024)}`);
-    expect(r.text).toMatch(/Sent to Sara, .*It is long, so it went as one file/s);
+    expect(r.text).toMatch(/Sent to sara\/payments, .*It is long, so it went as one file/s);
   });
 
   it("the receiver's session is closed: the file is not sent and nothing waits; when it is open again, she gets it", async () => {
@@ -220,13 +220,13 @@ describe("files between contacts", () => {
   it("the same send line again within 30 s: the answer from a moment ago only for the exact same file; a changed file goes as new", async () => {
     const f = path.join(projectOf(ali, "ali-app"), "same.md");
     await fs.writeFile(f, "version one\n");
-    expect(await typed(aliApp, "peerlink send sara/payments the file same.md")).toContain("same.md sent to Sara");
+    expect(await typed(aliApp, "peerlink send sara/payments the file same.md")).toContain("same.md sent to sara/payments");
     const again = await typed(aliApp, "peerlink send sara/payments the file same.md");
     // (The rows code's one answer for a send typed again: nothing new went out. A changed file goes as new: below.)
     expect(again).toMatch(/^✗ Not sent again/);
     expect(again).toContain("Nothing new was sent.");
     await fs.writeFile(f, "version two\n");
-    expect(await typed(aliApp, "peerlink send sara/payments the file same.md")).toContain("same.md sent to Sara");
+    expect(await typed(aliApp, "peerlink send sara/payments the file same.md")).toContain("same.md sent to sara/payments");
     await until(async () => peerText(payments), (t) => (t.match(/Ali sent same\.md/g) ?? []).length === 2);
     const got = await cmd(payments, "get same.md");
     expect(await fs.readFile(String(got.data.path), "utf8")).toBe("version two\n");

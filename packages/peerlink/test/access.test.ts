@@ -167,9 +167,11 @@ describe("contacts vs session access", () => {
     // At the next start (or resume) the session says who can reach it: a shared session is never forgotten.
     expect(await frontend.signal({ event: "SessionStart", source: "resume" })).toEqual({ shared_with: ["Ali"], linked_with: [] });
     await until(() => statusOf(aliApp), (s) => s.includes("sara/frontend"));
-    const choose = await cmd(aliApp, "message sara: which session gets this?");
-    expect(choose.data.status).toBe("needs_session_choice");
-    expect(choose.data.choose.options.map((o: { label: string }) => o.label).sort()).toEqual(["sara/frontend", "sara/payments"]);
+    // (Item 7: peerlink finds the session by itself: here the one that this conversation wrote to before. The answer names it.)
+    const found = await cmd(aliApp, "message sara: which session gets this?");
+    expect(String(found.data.say), found.text).toMatch(/^✓ Sent to sara\/payments/);
+    await payments.waitEvent((x) => x.content === "which session gets this?");
+    payments.events.length = 0;
     const r = await send(aliApp, "message sara/frontend: the button is blue now");
     expect(r.data.status, r.text).toBe("delivered");
     await frontend.waitEvent((x) => x.content === "the button is blue now");

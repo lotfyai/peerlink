@@ -25,6 +25,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { unwrapPastes } from "./paste.ts";
+import { findPictures, hasPicture, type FoundPicture } from "./pictures.ts";
 import { NUMBER, OPEN_QUESTION, fromNumber, savePicks, withNumbers } from "./pick.ts";
 import { envNumber, testNumber, homeFile, peerlinkHome } from "./fsutil.ts";
 import path from "node:path";
@@ -2363,12 +2364,9 @@ export class SessionApp extends PeerApp {
     // message" (the word peerlink makes it clear); a typed line break may start a coding request.
     const isMessage = /^(?:(?:message|reply)\b|\d{1,2}\s*:)/i.test(a);
     const longOk = isMessage && (u.pastes > 0 ? !u.typed.trim().includes("\n") && u.typed.length <= 4000 : opts.prefixed === true);
-    // A pasted picture is the agent program's changed copy (smaller, other colours), never the file: it does not go out as "the picture".
-    if (/\[Image #\d+\]/.test(a) && /^(?:message|tell|reply|send|file)\b/i.test(a) && (opts.prefixed === true || isMessage)) {
-      const named = /^(?:message|tell|file)\s+([^:/\n]{1,40}?)\s*[:/]/i.exec(a)?.[1]?.trim() ?? /^send\s+(\S{1,40})\s+the\s+file/i.exec(a)?.[1];
-      const who = (named && (await this.findContact(named).then((r) => (r as { exact: unknown[] }).exact.length === 1, () => false)) ? named : (await this.lastTarget())?.split("/")[0]) ?? "<name>";
-      return { handled: true, say: `✗ Not sent\n\n  A pasted picture is only a changed copy of your file (smaller,\n  other colours). peerlink sends a file exactly as it is.\n  To send it: peerlink send ${who} the file <path>` };
-    }
+    // A pasted or dragged picture: found now, while the person's prompt is the newest one in Claude Code's record (the
+    // line can wait for the end of a turn).
+    if (hasPicture(a) && /^(?:message|msg|tell|reply|send|file)\b/i.test(a)) void this.picturesFor(a, true).catch(() => {});
     // A task word of an earlier version ("task sara: ...", "tasks on sara"): the one answer, in every state of the turn.
     // Nothing is done. (Never in a session without a screen: nobody typed it; the model handles it.)
     const gone = goneAnswer(a);
@@ -2506,7 +2504,7 @@ export class SessionApp extends PeerApp {
     else if ((m = /^unblock\s+(\S{1,40})$/i.exec(a)) && nameMatches((await loadContacts()).filter((c) => c.blocked), m[1]!).exact.length === 1) args = a;
     else if (/^peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)$/i.test(a)) args = a.slice("peerlink ".length).replace(/^(help)\b(?!\s+all$).*$/i, "$1");
     // Files: a saved contact and files that exist here; "stop files from sara"; "files on/off sara"; "files".
-    else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && filesHere(m[2]!)) args = a;
+    else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && (filesHere(m[2]!) || hasPicture(m[2]!))) args = a;
     else if ((m = /^(?:stop|allow)\s+files\s+from\s+(\S{1,40})$/i.exec(a) ?? /^files\s+(?:on|off)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if (/^files(\s+(on|off))?$/i.test(a)) args = a;
     // Access: "ask sara for access"; "allow sara" / "deny sara" only when Sara asked and waits.
@@ -3204,6 +3202,26 @@ export class SessionApp extends PeerApp {
 
   /** The agent's own record of the conversation (its hooks name the file), and when this turn started. */
   private transcript: string | null = null;
+
+  /** The pictures of a typed line, found when the line came (a line can wait for the end of a turn): line -> result. */
+  /** The prompts of Claude Code's record whose pictures a line took already (pictures.ts). */
+  private picturePrompts = new Set<string>();
+  private pictureMemo = new Map<string, { at: number; r: Promise<{ found: FoundPicture[]; missing: number[] }> }>();
+
+  /**
+   * The pictures ("[Image #N]") of a line, from Claude Code's record of the person's prompt (pictures.ts). `typed`: the
+   * person typed the line now, so the prompt is a new one (a minute at most); the agent's call: a prompt of the
+   * last hour. A typed line's pictures are found once, when it comes, and kept for 30 minutes.
+   */
+  picturesFor(line: string, typed: boolean): Promise<{ found: FoundPicture[]; missing: number[] }> {
+    const key = line.trim().replace(/^peerlink\s+/i, "");
+    for (const [k, v] of this.pictureMemo) if (Date.now() - v.at > 30 * 60_000) this.pictureMemo.delete(k);
+    const kept = this.pictureMemo.get(key);
+    if (kept) return kept.r;
+    const r = findPictures(key, this.transcript, Date.now() - (typed ? 60_000 : 3_600_000), this.picturePrompts);
+    if (typed) this.pictureMemo.set(key, { at: Date.now(), r });
+    return r;
+  }
   private turnAt = 0;
   private stopWatch: NodeJS.Timeout | null = null;
 

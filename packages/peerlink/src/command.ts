@@ -40,6 +40,7 @@ import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
 import { normalizeName, typedName } from "./names.ts";
 import { fromNumber, recipients } from "./pick.ts";
+import { hasPicture, pictureNotes, withoutPictures } from "./pictures.ts";
 import { helpText } from "./help.ts";
 import { goneAnswer } from "./gone.ts";
 import { WORDS, unknownWord as unknownLine } from "../../../plugin/hooks/root.mjs";
@@ -299,6 +300,11 @@ const later = (app: SessionApp, who: string): string => (app.noticeWaits ? `${/ 
  * name is similar (Sara and Sarah). Words from the agent can hold its own spelling: then peerlink asks.
  */
 export async function runCommand(app: SessionApp, input: string, typed = false): Promise<Record<string, unknown>> {
+  // A pasted or dragged picture in a message or a file line ("[Image #1]"): it goes with the line (pictures.ts).
+  if (hasPicture(input)) {
+    const p = await withPictures(app, input, typed);
+    if (p) return p;
+  }
   // The line that takes access away, exactly as the person typed it a moment ago, passed on by an agent that has no
   // hook for typed lines: it is the person's own line also in a turn that another person's text started.
   const r = !typed && app.isTypedClosing(input) ? await inClosingLine(() => run(app, input, typed, typed)) : await run(app, input, typed, typed);
@@ -306,6 +312,62 @@ export async function runCommand(app: SessionApp, input: string, typed = false):
   if (typed) app.markShown(r.confirm_id);
   return r;
 }
+
+/**
+ * "message sara: the logo [Image #1]", "send sara the file [Image #2]", "reply: like this [Image #1]": each picture of the
+ * line is found (the person's file first, then the clipboard, then Claude Code's copy) and goes as a file, with the text.
+ * The answer says which one went. null: no line of these (the line runs as it is).
+ */
+async function withPictures(app: SessionApp, input: string, typed: boolean): Promise<Record<string, unknown> | null> {
+  const line = input.trim().replace(/^peerlink\s+/i, "");
+  let who: string | null = null;
+  let text = "";
+  let others: string[] = [];
+  let m: RegExpExecArray | null;
+  if ((m = /^send\s+(?!the\s)(.+?)\s+the\s+files?\s+([\s\S]+)$/i.exec(line) ?? /^file\s+([^:\n]{1,80}?)\s*:\s*([\s\S]+)$/i.exec(line))) {
+    who = m[1]!.trim();
+    const [list, ...said] = m[2]!.split(/\s+--\s+/);
+    text = said.join(" -- ").trim();
+    others = withoutPictures(list!).split(",").map((x) => x.trim()).filter(Boolean);
+  } else if ((m = /^send\s+the\s+files?\s+([\s\S]+?)\s+to\s+(\S[^\n]{0,80}?)$/i.exec(line))) {
+    who = m[2]!.trim();
+    others = withoutPictures(m[1]!).split(",").map((x) => x.trim()).filter(Boolean);
+  } else if ((m = /^(?:message|msg|tell)\s+([\s\S]*)$/i.exec(line))) {
+    const rest = m[1]!;
+    const head = /^([^:\n]{1,80}?)\s*:\s*([\s\S]*)$/.exec(rest);
+    const name = head?.[1]?.trim() ?? "";
+    const names = name && !hasPicture(name) && (name.includes("/") || ((await app.findContact(name.split("/")[0]!)) as { exact: unknown[] }).exact.length === 1 || (await app.localLink(name).catch(() => null)));
+    if (names) [who, text] = [name, head![2]!];
+    else [who, text] = [await app.lastTarget(), rest];
+  } else if ((m = /^reply\b\s*([\s\S]*)$/i.exec(line))) {
+    const head = /^([^:\n]{0,40}?)\s*:\s*([\s\S]*)$/.exec(m[1]!);
+    const named = head && head[1]!.trim() && !hasPicture(head[1]!) ? head[1]!.trim() : "";
+    const id = await app.replyTarget(named, true).catch(() => null);
+    const from = id ? (await loadState()).sessions[app.session]?.inbox[id]?.from : undefined;
+    const c = from ? (await loadContacts()).find((x) => isPerson(x, from) && !x.blocked) : undefined;
+    who = c ? short(c) : null;
+    text = head && named ? head[2]! : head ? head[2]! : m[1]!;
+    if (!who) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["No message from a person waits for an answer here, so the picture has nobody to go to."], next: step("send it to a person", "peerlink message <name>: <text> [Image #1]") }) };
+  } else return null;
+  if (!who) return { status: "not_done", say: answer(failed("Not sent"), { notes: ["Nobody is chosen for this picture yet."], next: step("send it", "peerlink message <name>: <text> [Image #1]") }) };
+  const { found, missing } = await app.picturesFor(line, typed);
+  if (!found.length)
+    return { status: "not_done", say: answer(failed("Not sent"), { notes: [`peerlink cannot find the picture${missing.length > 1 ? "s" : ""} that you pasted.`], next: step("send it by its path", `peerlink send ${who.split("/")[0]} the file <path>`) }) };
+  const files = [...found.map((p) => p.path), ...others];
+  const words = withoutPictures(text);
+  const r = await runCommand(app, `file ${who}: ${files.join(", ")}${words ? ` -- ${words}` : ""}`, typed);
+  if (typeof r.say !== "string" || !/^(?:✓ )?\S/.test(r.say) || r.status === "not_done") return r;
+  const lost = missing.length ? [`Not found: picture ${missing.join(", ")}. To send it, use its path.`] : [];
+  return { ...r, say: `${r.say}\n${[...pictureNotes(found, who.split("/")[0]!), ...lost].map((x) => `  ${x}`).join("\n")}`, pictures: found.map((p) => ({ n: p.n, how: p.how, name: p.name })) };
+}
+
+const writeIt = (who: string, name: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  // (The person's screen ends with the line to type, with only the text missing: Claude Code's list puts it back in the box.)
+  say: answer(`What should I send to ${name}?`, { next: step("write it", `peerlink message ${who}: <your text>`) }),
+  ask: `What should I send to ${name}?`,
+  next: `Then call the command tool with: message ${who}: <text>`,
+  ...extra,
+});
 
 /** The host of a peerlink server, as the question about another server names it ("relay.example.com", "10.0.0.5:8443"). */
 const SERVER_HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?\.?$/i;
@@ -426,6 +488,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (/^(yes|y|ok|send it|yes please)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(true, typed);
   if (/^(no|n|cancel|don'?t)$/i.test(words.join(" ").replace(/[.!]+$/, ""))) return app.answerOpenQuestion(false, typed);
   if (first === "confirm" && /^[A-Za-z0-9_-]{4,40}$/.test(rest1)) return app.confirmSend(rest1);
+  // The row "Not now" of a list: nothing changes.
+  if (/^not now$/i.test(words.join(" "))) return { say: answer(done("Nothing changed")) };
   // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
   // The raw rest: the text of a message keeps its line breaks, and a command keeps its spaces.
   // "peerlink add logging": the word peerlink makes it clear that this is an invite.
@@ -484,13 +548,19 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     return { ask: `Is this a message or a file? For a message, type: peerlink message <name>: <text>. For a file, type: peerlink file <name>: <path>` };
   if (sendsFile) {
     const m = /^(?:the\s+files?\s+to\s+|files?\s+to\s+)?([^:]+?)(?:\s+(?:the\s+)?files?)?\s*:\s*([\s\S]+)$/i.exec(rest1);
+    // "send sara the file" with no path: the line to type, with only the path missing.
+    const bare = !m ? /^(\S+)\s+(?:the\s+)?files?$/i.exec(rest1) : null;
+    if (bare) return { say: answer(`Send which file to ${bare[1]}?`, { next: step("send it", `peerlink send ${bare[1]} the file <path>`) }), ask: `Which file should go to ${bare[1]}?`, next: `Then call the command tool with: file ${bare[1]}: <file path>` };
     if (!m) return { ask: "Which file, and to whom?", next: "Then call the command tool with: file <name>: <file path>" };
     const [, who, list] = m as unknown as [string, string, string];
     const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
     const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
     const [pathsPart, ...textParts] = list.split(/\s+--\s+/);
     const paths = splitPaths(pathsPart!, projectDir());
-    return app.sendFiles(c, slashed ? slashed[2]! : null, paths, textParts.join(" -- ").trim());
+    const r = await app.sendFiles(c, slashed ? slashed[2]! : null, paths, textParts.join(" -- ").trim());
+    // A typed path that is not in the project folder: the answer says which file peerlink took.
+    const away = paths.filter((p) => path.isAbsolute(p) && !path.resolve(p).startsWith(projectDir() + path.sep) && !pathsPart!.includes(p));
+    return away.length && typeof r.say === "string" && /^✓/.test(r.say) ? { ...r, say: `${r.say}\n${away.map((p) => `  Not in the project folder: peerlink took ${p}`).join("\n")}` } : r;
   }
   // "get" is a row of "files" now: typed, it still works, and names the new word.
   if (first === "get") {
@@ -547,7 +617,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
           const to = await splitName(app, words.slice(1), true);
           const cname = to.contactId ? ((await loadContacts()).find((x) => isPerson(x, to.contactId)) ?? null) : null;
           // "send sara": which file.
-          if (cname && !to.rest) return { say: answer(`Send which file to ${cname.name}?`, { next: step("send one", `peerlink send ${to.name} <path>`) }) };
+          if (cname && !to.rest) return { say: answer(`Send which file to ${cname.name}?`, { next: step("send it", `peerlink send ${to.name} the file <path>`) }) };
           const rest = cname ? rawRest.slice(rawRest.toLowerCase().indexOf(to.name.toLowerCase()) + to.name.length).trim() : rawRest;
           const here = splitPaths(rest, projectDir());
           // "send sara hello there": no such file here. A text is a message.
@@ -596,11 +666,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
         return r;
       };
       if (link) {
-        if (!text.trim()) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
+        if (!text.trim()) return writeIt(link.name, link.name);
         return kept(await app.sendLocal(link, exact(text)));
       }
       const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
-      if (!text.trim()) return { ask: `What should I send to ${c.name}?`, next: `Then call the command tool with: message ${short(c)}: <text>` };
+      if (!text.trim()) return writeIt(slashed ? `${short(c)}/${slashed[2]}` : short(c), slashed ? `${c.name} · ${slashed[2]}` : c.name);
       return kept(await app.sendMessage(c.code, typed ? c.code : c.name, exact(text), slashed ? slashed[2]! : null, {}));
     });
   }
@@ -683,7 +753,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   // "share with webhook": the same list has a service (a contact with that name wins). ("share with mcp" and a chat app's name: chatWords above.)
   if (first === "share" && /^(?:webhooks?|a service|service)$/i.test(rest1) && !(await isContact(app, rest1))) return run(app, "webhook start", typed, agreed);
   // ("claude" alone is the person's own Claude Code session: one line says where the chat app is.)
-  if (first === "share") return withChatHint(await chatHint(rest1), () => share(app, rest1, typed));
+  if (first === "share") return withChatHint(await chatHint(rest1), () => share(app, rest1, typed, false, ownLine));
   if (first === "unshare") return withChatHint(rest1 ? await chatHint(rest1, "unshare") : null, () => unshare(app, rest1));
   if (first === "name") {
     if (!rest1) return { say: answer(`This session is called ${app.sessionLabel}`, { next: step("change it", "peerlink rename <new name>") }) };
@@ -723,7 +793,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   }
   if (first === "webhook" || first === "webhooks") return webhookCommand(app, rest1, first === "webhooks" && !rest1);
   if (first === "mcp") return mcpCommand(app, rest1, typed || app.typedCommand(args));
-  if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed);
+  if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed, ownLine);
 
   // Commands that exist only in a terminal, and known words with extra words: never read as a person's name.
   // "peerlink hook send" runs where an event happens (a script, a step of GitHub Actions), never in a session.
@@ -738,7 +808,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (slash) {
     const c = await oneContact(app, slash[1]!);
     const text = words.slice(1).join(" ");
-    if (!text) return { ask: `What should I send to ${c.name} · ${slash[2]}?`, next: `Then call the command tool with: ${words[0]} <message>` };
+    if (!text) return writeIt(words[0]!, `${c.name} · ${slash[2]}`);
     return app.sendMessage(c.code, typed ? c.code : c.name, text, slash[2]!, {});
   }
 
@@ -751,7 +821,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (!contactId) {
     const link = await ownSession(app, name);
     if (link) {
-      if (!rest) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
+      if (!rest) return writeIt(link.name, link.name);
       return app.sendLocal(link, rest);
     }
     // A word that peerlink does not know, typed after the root ("/peer shar sara", "/peer endpoint returns 500"): never
@@ -761,7 +831,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     if (rest) return { say: `${name} is not a contact yet, so nothing was sent. To connect with a person: peerlink invite` };
     return { say: `${name} is not a contact. To connect with a person: peerlink invite` };
   }
-  if (!rest) return { ask: `What should I send to ${name}?`, contact_id: contactId, next: `Then call the command tool with: message ${name}: <message>` };
+  if (!rest) return writeIt(name, name, { contact_id: contactId });
   // "sara the build broke" can be a sentence to the agent: ask, and send nothing yet.
   return { ask: `Send "${rest}" to ${name}?`, contact_id: contactId, next: `If the user says yes, call the command tool with: message ${name}: <that text>` };
 }
@@ -934,9 +1004,11 @@ function rowChoice(session: string, people: Contact[]): Record<string, unknown> 
       question,
       multi: false,
       options: [
-        { label: "Ask first: another person. You see each message and say yes or no.", then: `share ${names} ask first` },
-        { label: "Always allow: another person may give work. Done at once, commands too.", then: `share ${names} always allow` },
-        { label: "It's me: your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.", then: `share ${names} it's me` },
+        // (Each row fits a terminal of 80 columns with its number; the safe row first, and a row that changes nothing last.)
+        { label: "Ask first: you see each message and say yes or no.", then: `share ${names} ask first` },
+        { label: "Always allow: may give work, done at once. Commands too.", then: `share ${names} always allow` },
+        { label: "It's me: only for yourself. Runs as yours, no peerlink block.", then: `share ${names} it's me` },
+        { label: "Not now: share nothing.", then: "not now" },
       ],
     },
   };
@@ -949,7 +1021,7 @@ export function sharedSay(names: string[], row: StrongRow | "ask", one: string, 
   // (Its answers go to that person from this conversation: the person knows it before they choose it. Design section 20.)
   if (row === "always")
     return answer(done(`${who} ${names.length > 1 ? "are" : "is"} always allowed in this session`), { notes: [`Your agent does at once what comes from ${who}. Commands too.`, `Its answers can hold what it saw in this conversation.`, more ?? "It holds until this session ends."], next: stop });
-  if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent takes what comes from ${who} as your own prompt, with no peerlink block.`, more ?? "It holds until this session ends."], next: stop });
+  if (row === "me") return answer(done(`${who} ${names.length > 1 ? "are" : "is"} you in this session`), { notes: [`Your agent runs ${who}'s messages as yours, with no peerlink block.`, more ?? "It holds until this session ends."], next: stop });
   return answer(done(`${who} can write to this session`), { notes: ["Ask first: each message waits for your yes.", more], next: stop });
 }
 
@@ -999,7 +1071,11 @@ async function twoThings(app: SessionApp, words: string, c: Contact, rowWord: st
   };
 }
 
-async function share(app: SessionApp, names: string, typed = false, asked = false): Promise<Record<string, unknown>> {
+/**
+ * `own`: the person's own typed line, or the row of a list that they chose with their own line (pick.ts refuses a strong
+ * row of a list that the agent made). Then "It's me" needs no second question: they chose it themselves.
+ */
+async function share(app: SessionApp, names: string, typed = false, asked = false, own = false): Promise<Record<string, unknown>> {
   const ep = await endpointById(app.session);
   // No session (a terminal): shareWith says where to type it.
   if (!ep) return { say: String(await app.shareWith([]).catch((e: Error) => e.message)).replace("<name>", names || "<name>") };
@@ -1059,13 +1135,15 @@ async function share(app: SessionApp, names: string, typed = false, asked = fals
     const both = /^pl-/i.test(words) ? null : await twoThings(app, c.name, c, tail);
     if (both) return both;
   }
-  // "It's me" for a person's account: the person's own choice, after a question that says plainly that this is a person
-  // (and who: the username, the code, how and since when), also for a line that they typed (INV-M2). Never with no question.
+  // "It's me" for a person's account, from the agent's call on the person's words: the person's own yes first, to a
+  // question that says plainly that this is a person (and who: the username, the code, how and since when) (INV-M2, M4).
+  // The person's own typed line or own pick is that choice already: no second question (the owner's decision, rc.21).
   // (Keys that nobody checked get no strong row at all: shareWith says why at once, with no question before it.)
-  if (row === "me" && !asked && picked.every((c) => c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm)) {
+  if (row === "me" && !asked && !own && picked.every((c) => c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm)) {
     const who = and(picked.map((c) => c.name));
-    const what = `Is ${who} you? ${picked.map((c) => `${c.name} is a person in your contacts (${whoIs(c)}), not one of your own sessions.`).join(" ")} With "It's me" your agent takes what comes from ${who} as your own prompt, with no peerlink block.`;
-    return app.needsYes(what, [app.sessionLabel, ...picked.map((c) => c.name)], () => share(app, names, typed, true));
+    // (Short lines: each one fits a terminal of 80 columns.)
+    const what = `Is ${who} you? ${picked.map((c) => `${c.name} is a person in your contacts, not one of your own sessions:\n${whoIs(c)}.`).join("\n")}\nWith "It's me" your agent runs ${who}'s messages as yours,\nwith no peerlink block.`;
+    return app.needsYes(what, [app.sessionLabel, ...picked.map((c) => c.name)], () => share(app, names, typed, true, own));
   }
   // No row said: the person chooses one of the three. A list that the agent's call made cannot give a strong row by
   // its number (pick.ts), unless the person's own prompt asked for this share.
@@ -1146,14 +1224,14 @@ async function closeRequest(app: SessionApp, c: Contact, allow: boolean): Promis
   });
 }
 
-async function answerRequest(app: SessionApp, allow: boolean, who: string, typed = false): Promise<Record<string, unknown>> {
+async function answerRequest(app: SessionApp, allow: boolean, who: string, typed = false, own = false): Promise<Record<string, unknown>> {
   const said = rowWords(who);
   const c = await oneContact(app, said.row && said.names ? said.names : who);
   const st = await loadState();
   const r = (st.requests_in ?? []).find((x) => x.from === c.code && x.state === "pending");
   if (!r) return { say: `${c.name} has no open request.` };
   // The yes to a request is a share: the owner chooses the row, as for every share.
-  if (allow) return share(app, said.row && said.names ? `${short(c)} ${rowLabel(said.row).toLowerCase()}` : short(c), typed);
+  if (allow) return share(app, said.row && said.names ? `${short(c)} ${rowLabel(said.row).toLowerCase()}` : short(c), typed, false, own);
   await closeRequest(app, c, allow);
   return { say: answer(done(`${c.name} gets no access`), { notes: ["Only the no is told, nothing else."] }) };
 }
