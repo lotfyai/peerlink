@@ -4,7 +4,7 @@ import { ago, answer, count, done, off as notNow, step } from "./say.ts";
 import { UserError } from "./app.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints } from "./endpoints.ts";
-import { actionsYaml, COMMANDS_SENTENCE, createHook, hmacTestCommand, hookTrouble, listHooks, revokeHook, rotateHook, sendCommand, takeHookHere, type Provider } from "./hooks.ts";
+import { actionsYaml, COMMANDS_SENTENCE, createHook, hmacTestCommand, hookTrouble, listHooks, reposHere, repositoryOf, revokeHook, rotateHook, sendCommand, takeHookHere, type Provider } from "./hooks.ts";
 import type { SessionApp } from "./session-app.ts";
 
 type Say = Record<string, unknown>;
@@ -107,13 +107,20 @@ async function start(app: SessionApp, word: string, rest: string): Promise<Say> 
   if (s.provider === "hmac-sha256") return signed(app, rest || (await freeName(app, "events")));
   if (s.secret && !rest)
     return { say: answer(`${s.name} makes the signing ${s.provider === "gitlab" ? "token" : "secret"} itself`, { notes: [s.secret], next: step("make the webhook with it", `peerlink webhook start ${s.word} <the ${s.provider === "gitlab" ? "token" : "secret"}>`) }) };
+  // GitHub Actions: the repository whose runs may send. A missing one is a question, never a failure.
+  let repository: string | undefined;
+  if (s.provider === "github-actions") {
+    const which = await actionsRepository(rest);
+    if ("say" in which) return which;
+    repository = which.repo;
+  }
   app.markExposed();
   const h = await createHook(app, {
     name: await freeName(app, s.provider === "gitlab" ? "gitlab" : s.word),
     provider: s.provider,
     ...(s.secret || (s.ownServer && rest) ? { signing_secret: rest } : {}),
     ...(s.ownServer ? { own_server: true } : {}),
-    ...(s.provider === "github-actions" && rest ? { repository: rest } : {}),
+    ...(repository ? { repository } : {}),
   });
   const name = String(h.name);
   const copied = s.provider === "github-actions" && (await copyToClipboard(actionsYaml(String(h.url), String(h.key))));
@@ -130,6 +137,26 @@ async function start(app: SessionApp, word: string, rest: string): Promise<Say> 
       step("stop it", `peerlink webhook stop ${name}`),
     ]),
   };
+}
+
+export const REPOSITORY_QUESTION = "Which GitHub repository sends the events?";
+
+/**
+ * The repository of a GitHub Actions webhook: the one the person typed, else the one remote of this folder that points to
+ * GitHub. Several: rows. None, or words that name no repository: the question, and the line to type with the value.
+ */
+async function actionsRepository(rest: string): Promise<{ repo: string } | Say> {
+  const line = "peerlink webhook start github-actions <owner>/<name>";
+  if (rest) {
+    const repo = repositoryOf(rest);
+    if (repo) return { repo };
+    return { say: answer(REPOSITORY_QUESTION, { notes: [`"${rest.slice(0, 60)}" is not a repository. Type it as owner/name, for example acme/shop.`], next: step("give it", line) }) };
+  }
+  const here = await reposHere();
+  if (here.length === 1) return { repo: here[0]!.repo };
+  if (here.length > 1)
+    return { say: REPOSITORY_QUESTION, choose: { question: REPOSITORY_QUESTION, multi: false, options: here.map((r) => ({ label: r.remote ? `${r.repo}   remote ${r.remote}` : r.repo, then: `webhook start github-actions ${r.repo}` })) } };
+  return { say: answer(REPOSITORY_QUESTION, { notes: ["This folder has no GitHub remote. Type the repository as owner/name."], next: step("give it", line) }) };
 }
 
 /** A new webhook: the result, then what to set up, with space between the parts. (A command to copy keeps its lines.) */

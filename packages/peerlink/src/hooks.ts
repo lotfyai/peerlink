@@ -100,16 +100,45 @@ export function sendCommand(url: string, key: string, secret: string): string {
   return [`export PEERLINK_HOOK_URL='${url}'`, `export PEERLINK_HOOK_KEY='${key}'`, `export PEERLINK_HOOK_SECRET='${secret}'`, `npx -y peerlink-cli@${VERSION} hook send --data '{"event":"test"}'`].join("\n");
 }
 
-/** The GitHub repository of this folder ("owner/name"), from git, else from the GitHub CLI. */
-export async function repoHere(dir = projectDir()): Promise<string | null> {
+/** "owner/name" of a GitHub address of a remote (https, ssh, git@), or null. */
+export function githubOf(address: string): string | null {
+  const m = /^(?:(?:https?|git):\/\/(?:[^@/\s]+@)?(?:www\.)?github\.com\/|(?:ssh:\/\/)?git@(?:ssh\.)?github\.com(?::443)?[:/])([\w.-]{1,100}\/[\w.-]{1,100}?)(?:\.git)?\/?$/i.exec(address.trim());
+  return m ? m[1]! : null;
+}
+
+/** The repository the person names: "owner/name", or its address at GitHub. null: neither. */
+export function repositoryOf(words: string): string | null {
+  const w = words.trim().replace(/^<|>$/g, "");
+  if (/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(w) && !/^\.\.?\//.test(w)) return w.replace(/\.git$/i, "");
+  return githubOf(w.replace(/^(?=github\.com\/)/i, "https://"));
+}
+
+/**
+ * The GitHub repositories of this folder: each remote that points to github.com (any remote name, https or ssh; git looks
+ * in the folders above too). origin first. With none: the one that the GitHub CLI sees, if any.
+ */
+export async function reposHere(dir = projectDir()): Promise<Array<{ repo: string; remote: string }>> {
+  const found: Array<{ repo: string; remote: string }> = [];
   try {
-    const { stdout } = await run("git", ["remote", "get-url", "origin"], { cwd: dir, timeout: 5000 });
-    const m = /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(stdout.trim());
-    if (m) return m[1]!;
+    const { stdout } = await run("git", ["remote", "-v"], { cwd: dir, timeout: 5000 });
+    for (const line of stdout.split("\n")) {
+      const [remote, address] = line.trim().split(/\s+/);
+      const repo = remote && address ? githubOf(address) : null;
+      if (repo && !found.some((f) => f.repo.toLowerCase() === repo.toLowerCase())) found.push({ repo, remote: remote! });
+    }
   } catch {
-    /* no git, or no origin */
+    /* no git, or not a repository */
   }
-  return githubRepo(dir);
+  found.sort((a, b) => Number(b.remote === "origin") - Number(a.remote === "origin"));
+  if (found.length) return found;
+  const gh = await githubRepo(dir);
+  return gh ? [{ repo: gh, remote: "" }] : [];
+}
+
+/** The one GitHub repository of this folder ("owner/name"), or null (none, or several). */
+export async function repoHere(dir = projectDir()): Promise<string | null> {
+  const all = await reposHere(dir);
+  return all.length === 1 ? all[0]!.repo : null;
 }
 
 /**
@@ -212,9 +241,9 @@ export async function createHook(
   // Signed providers always get a secret: the URL is only a routing id.
   // (GitHub Actions: GitHub's own token is the proof, so there is no secret.)
   const secret = provider === "github-actions" ? null : (a.signing_secret ?? toHex(randomBuf(32)));
-  const repository = provider === "github-actions" ? (a.repository ?? (await repoHere())) : undefined;
+  const repository = provider === "github-actions" ? (a.repository ? (repositoryOf(a.repository) ?? a.repository) : await repoHere()) : undefined;
   if (provider === "github-actions" && !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repository ?? ""))
-    throw new UserError("Which GitHub repository? This folder has none that peerlink can see. Nothing was made. Type: peerlink webhook start github-actions <owner>/<name>");
+    throw new UserError(`Which GitHub repository sends the events? ${a.repository ? "That is not a repository name." : "This folder has no single GitHub remote."} Nothing was made. Ask again with the repository as owner/name.`);
   // Which runs may send: checked on this computer, with GitHub's own token of each run.
   const rule = provider === "github-actions" ? actionsRule({ repository, branch: a.branch, workflow: a.workflow }) : null;
   if (provider === "github-actions" && !rule) throw new UserError("The branch or the workflow file is not valid: a branch name, and a file name that ends with .yml or .yaml. Nothing was made.");
