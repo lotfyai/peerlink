@@ -529,3 +529,73 @@ describe("FORM-007: a command slower than the hook waits: the whole result comes
     await slow.signal({ event: "Stop" });
   }, 120_000);
 });
+
+describe("rc.22, the owner's window: no turn runs, and the module never says \"Claude is working now\"", () => {
+  it("a monitor's turn ended; a refused picture line; then \"/peer peer message nogli/...\": it is sent, and the state stays online", async () => {
+    type Hook = ($: unknown, e: unknown, next: (e: unknown) => Promise<unknown>) => Promise<unknown>;
+    const hooks: Record<string, Hook> = {};
+    const project = path.join(`${ali.home}-projects`, "app");
+    // Claude Code's own state of the session (idle: no turn runs).
+    let status = "idle";
+    const $ = {
+      env: { get: async (n: string) => ({ PEERLINK_HOME: ali.home, HOME: ali.home })[n] },
+      fs: { read: (f: string) => fs.readFile(f, "utf8"), stat: async (f: string) => fs.stat(f) },
+      prompt: { read: async () => ({ text: "", cursor: 0 }), fill: async () => {} },
+      session: { info: async () => ({ state: { status }, transcriptPath: transcript }) },
+      config: { list: async () => [] },
+      command: { register: async () => ({ dispose: async () => {} }), run: async () => {} },
+      process: {
+        hookEnv: async () => ({ CLAUDE_CODE_SESSION_ID: CONV, CLAUDE_PROJECT_DIR: project, CLAUDE_PID: String(process.pid) }),
+        run: (argv: string[], init: { env: Record<string, string>; stdin: string }) =>
+          argv[0] === "sh"
+            ? Promise.resolve({ stdout: "" })
+            : new Promise<{ stdout: string }>((res) => {
+                // (The module names the hook's event last: UserPromptSubmit, Notification, PromptIdle.)
+                const child = spawn(process.execPath, [path.join(HOOKS, "signal.mjs"), argv.at(-1)!], { env: { ...process.env, ...init.env, PEERLINK_TEST_CLAUDE_ARGS: "" }, stdio: ["pipe", "pipe", "ignore"] });
+                let o = "";
+                child.stdout.on("data", (d) => (o += d));
+                child.stdin.end(init.stdin);
+                child.on("exit", () => res({ stdout: o }));
+              }),
+      },
+      ui: { invalidate: () => {}, log: () => {}, status: () => {}, place: async () => {} },
+      clock: { sleep: async () => {}, every: () => ({ cancel: () => {} }) },
+    };
+    const same = async (e: unknown) => e;
+    const { register } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { register: (on: unknown) => void };
+    register((event: string, a: unknown, b?: Hook) => void (hooks[event] ??= (b ?? a) as Hook));
+    await hooks["session.start"]!($, {}, same);
+    const slash = async (args: string) => String(((await hooks["command.run"]!($, { command: "peer", args, origin: { kind: "composer" } }, same)) as { text: string }).text);
+    const states = async () => {
+      const run = path.join(ali.home, "run");
+      const files = (await fs.readdir(run)).filter((f) => /^state-.+\.json$/.test(f));
+      return Promise.all(files.map(async (f) => (JSON.parse(await fs.readFile(path.join(run, f), "utf8")) as { state?: string }).state));
+    };
+    // (1) A message from Nogli started the agent's turn (the monitor's line), and the turn ended.
+    await nogli.call("command", { args: "message ali: one more thing" });
+    const e = await ali.waitEvent((x) => x.content === "one more thing");
+    status = "busy";
+    await ali.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: e.meta.from_name, monitor: true, exact: true, msg_ids: [e.meta.msg_id], sources: [{ kind: "peer", code: e.meta.from_code }] });
+    await stop();
+    status = "idle";
+    // (2) A reply with a pasted picture that peerlink cannot find: refused (the picture search is another part).
+    expect(await slash("reply nogli: i wanna you build simple landing page with this avatar [Image #2]")).not.toMatch(/working now|Nothing done/);
+    // (3) The root word two times: the message goes, and nothing says that Claude works.
+    // (Nogli's open session that this file shares now: "desk", or "nogli" after the SEL-017 test.)
+    const can = String((await ali.call("command", { args: "status" })).data.say);
+    const where = /You can write to: +([^\n]+)/.exec(can)![1]!.split(", ").find((x) => x === "nogli/nogli" || x === "nogli/desk")!;
+    const sent = await slash(`peer message ${where}: i wanna you build simple landing page`);
+    expect(sent).toMatch(/^✓ /);
+    expect(sent).not.toMatch(/working now|Nothing done/);
+    await until(() => [nogli, ...more].some((p) => p.events.some((x) => x.content === "i wanna you build simple landing page")), (x) => x);
+    expect(await states()).not.toContain("working");
+    // A line that peerlink does not know: said so, with one step; still no turn.
+    expect(await slash("peer review this")).toBe('peerlink does not know "peer"\n\n  To see all commands: /peer help');
+    expect(await states()).not.toContain("working");
+    // A window that an older version left "working" (no Stop came): the next /peer line hears the session's own state.
+    await ali.signal({ event: "UserPromptSubmit", user_typed: true, said: "x", exact: true, msg_ids: [] });
+    await until(states, (s) => s.includes("working"));
+    expect(await slash("status")).not.toMatch(/working now|Nothing done/);
+    expect(await states()).not.toContain("working");
+  }, 90_000);
+});

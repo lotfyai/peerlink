@@ -369,7 +369,7 @@ async function answer($, words) {
   const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
   const info = await $.session.info();
   await idleNow($, info).catch(() => {});
-  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, transcript_path: info.transcriptPath, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "UserPromptSubmit", prompt: `peerlink ${words}`.trim(), ...(root ? { peerlink_root: `/${root}` } : {}) });
+  const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, transcript_path: info.transcriptPath, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "UserPromptSubmit", prompt: `peerlink ${words}`.trim(), ...(root ? { peerlink_root: `/${root}` } : {}), peerlink_display: true });
   const init = { env, stdin: input, timeoutMs: 25_000 };
   // A session where peerlink is not loaded yet, then one where it is: exactly one of them answers.
   const plain = /^(?:yes|no)$/i.test(words) ? null : said(await $.process.run(windows ? ["node", `${home}/bin/peerlink-filter.mjs`] : ["sh", `${home}/bin/peerlink-filter`], init));
@@ -423,6 +423,12 @@ async function idleState($) {
   const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
   const input = JSON.stringify({ session_id: env.CLAUDE_CODE_SESSION_ID, cwd: env.CLAUDE_PROJECT_DIR, hook_event_name: "Notification", notification_type: "idle_prompt", checked: true, at });
   await $.process.run([...(windows ? ["node", `${home}/bin/peerlink-hook.mjs`] : [`${home}/bin/peerlink-hook`]), "signal.mjs", "Notification"], { env, stdin: input, timeoutMs: 5000 });
+}
+
+/** idleState, only where Claude Code names the session's own state (an older one has none: then nothing is said). */
+async function idleKnown($) {
+  const info = await $.session.info();
+  if (info?.state?.status === "idle") await idleState($);
 }
 
 /** For the model, beside the typed line: else it takes the line as a request that is still open and does it again. */
@@ -799,6 +805,8 @@ function question(h, Box, Text, m) {
 export const register = (on) => {
   on("session.start", async ($, e, next) => {
     await load($);
+    // The helper's word "working" follows the session's own state: a window that is idle now has no turn that runs.
+    void idleKnown($).catch(() => {});
     try {
       const line = await names4list($);
       if (line) $.ui.log(`peerlink: ${line}`);
@@ -863,7 +871,8 @@ export const register = (on) => {
     // the SDK or another plugin can send "/peer ..." too, and none of them is the person (S3 of the fifth review).
     if (e.origin?.kind !== "composer") return { text: "✗ Not done\n\n  peerlink runs this only as a line that the person types in this window." };
     const row = direct.get(e.command)?.words ?? e.command.slice(root.length + 1);
-    const words = `${row.trim()} ${e.args.trim()}`.trim();
+    // (One root word typed two times, "/peer peer message ...": the command once. lib.mjs oneRoot.)
+    const words = `${row.trim()} ${e.args.trim()}`.trim().replace(/^(?:peer|peerlink)\s+(?=(?:message|msg|tell|reply|send|file|share|unshare|status|help|invite|accept|inbox|sessions|email|org|block|unblock|remove|rename|mcp|webhooks?|yes|no|\d)\b)/i, (all) => (row.trim() ? all : ""));
     // Chosen in the slash list, and something is missing (who, what): the box gets the line, the list opens.
     if (!words || /^(?:message|reply|send|share(?: with)?|unshare|ask|accept|rename|webhook start)$/i.test(words) || (direct.has(e.command) && !e.args.trim())) {
       void ask($, !words ? "" : `${words} `);
@@ -876,6 +885,9 @@ export const register = (on) => {
     // Every line of the person answers, or goes past, the question that waited.
     endQuestion((await waiting($).catch(() => null))?.at);
     const t0 = Date.now();
+    // (The helper thinks that a turn runs, and the session's own state is idle: it hears that first. An older version
+    // left "working" behind after a /peer line that it did not know.)
+    if ((await stateOfThis($).catch(() => null)) === "working") await idleKnown($).catch(() => {});
     let text = null;
     // (A private line: never "did not answer ... doctor"; a slow helper is said plainly. privately)
     if (secret(words)) text = await privately($, words);
@@ -898,10 +910,9 @@ export const register = (on) => {
       text = loaded(text);
       void reload($);
     }
-    // For the person only: what another person wrote never reaches the model this way.
-    const busy = (text === null || text.includes("A turn is running")) && (await stateOfThis($)) === "working";
-    if (busy) text = "✗ Nothing done\n\n  Claude is working now. Type it again when the turn ends.";
-    return { text: text ?? shown(`peerlink does not know "${words.split(/\s/)[0]}"\n\n  To see all commands: peerlink help`, box().trim()), context: [DONE], isTextDisplayOnly: true };
+    // (No answer of its own here for a running turn: peerlink's helper answers each line itself, also while the agent works
+    // (a message is kept and goes when the turn ends). A line with no answer is a word that peerlink does not know.)
+    return { text: text ?? shown(`peerlink does not know "${(words.split(/\s/)[0] ?? "").slice(0, 24)}"\n\n  To see all commands: peerlink help`, box().trim()), context: [DONE], isTextDisplayOnly: true };
   });
 
   // The list opens and changes while the person types.
