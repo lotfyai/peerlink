@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 // The PreToolUse guard (pure decisions).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs, symlinkSync } from "node:fs";
@@ -509,7 +510,7 @@ describe("a turn with the data guard writes only inside its own project (the own
       const { spawn } = await import("node:child_process");
       const codes = await Promise.all(
         Array.from({ length: 10 }, (_, k) =>
-          new Promise<number | null>((res) => spawn(process.execPath, ["--input-type=module", "-e", `const { noteOutsideWrite } = await import(${JSON.stringify(G)}); noteOutsideWrite(${JSON.stringify(A)}, [${JSON.stringify(path.join(A, `f${k}.js`))}], "x", ${JSON.stringify(plHome)});`], { stdio: "ignore" }).on("exit", res)),
+          new Promise<number | null>((res) => spawn(process.execPath, ["--input-type=module", "-e", `const { noteOutsideWrite } = await import(${JSON.stringify(pathToFileURL(G).href)}); noteOutsideWrite(${JSON.stringify(A)}, [${JSON.stringify(path.join(A, `f${k}.js`))}], "x", ${JSON.stringify(plHome)});`], { stdio: "ignore" }).on("exit", res)),
         ),
       );
       expect(codes).toEqual(Array(10).fill(0));
