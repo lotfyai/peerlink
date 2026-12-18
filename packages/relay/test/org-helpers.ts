@@ -33,10 +33,13 @@ const letters = (n: number): string => String.fromCharCode(97 + (n % 26)) + Stri
 export async function person(as?: string): Promise<Person> {
   const c = newClient();
   await register(c);
-  const name = as ?? `pers-${letters(++names)}-${Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("")}`;
-  const r = await op(c, "username_claim", { name });
-  expect(r.status, JSON.stringify(r)).toBe(200);
-  return { ...c, name };
+  // (A name of random letters can be a word that nobody may have, or look like a taken one: then another one.)
+  for (let tries = 0; ; tries++) {
+    const name = as ?? `pers-${letters(++names)}-${Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("")}`;
+    const r = await op(c, "username_claim", { name });
+    if (r.status === 200) return { ...c, name };
+    if (as !== undefined || r.error !== "name_unavailable" || tries >= 5) expect(r.status, JSON.stringify(r)).toBe(200);
+  }
 }
 
 /** Ask for an org code, with the work done. */
