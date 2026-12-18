@@ -19,7 +19,7 @@ const COMMANDS = [
   ["username ", "show your username, or choose it (one time)"],
   ["email ", "check a mail address for your username"],
   ["org ", "your org: see your colleagues, join with a work mail address"],
-  ["mcp ", "let Claude, ChatGPT or another chat app ask this session"],
+  ["mcp ", "connect Claude, ChatGPT or another chat app, one time"],
   ["webhook ", "let a service wake this session (GitHub, Stripe, a script)"],
   ["block ", "stop all messages from a contact"],
   ["unblock ", "undo it"],
@@ -99,6 +99,10 @@ export function namesFrom({ contacts, state, endpoints, here }) {
     // The agent of each session of mine by its name; an agent's own word ("codex") has none.
     agents: { ...Object.fromEntries(ends.map((e) => [e.agent, ""])), ...Object.fromEntries(ends.filter((e) => e.id !== here).map((e) => [low(e.name), AGENT[e.agent] ?? e.agent])) },
     hooks: [],
+    // The connected chat apps (state.json has their names, and no key): senders like contacts, with the words "chat app".
+    chats: list(state?.chat_apps)
+      .filter((a) => a && typeof a.id === "string" && typeof a.name === "string")
+      .map((a) => ({ name: low(a.name), shared: me ? list(me.chats).includes(a.id) : ends.some((e) => list(e.chats).includes(a.id)) })),
     // This session, for the home screen: its name, who can write to it, and what waits in it.
     me: me ? { id: me.id, name: String(me.name), shared: people.filter((c) => !c.blocked && list(me.shares).includes(c.code)).map((c) => c.name) } : null,
     waits: list(state?.held).filter((h) => h?.session === here && h.meta?.kind !== "system").map((h) => String(h.meta?.from_name ?? h.name ?? "")),
@@ -152,6 +156,7 @@ export function complete(before, names, { terminal = false } = {}) {
   let rest = m[2];
   const people = names.contacts.filter((c) => !c.blocked);
   const plain = (cs, end = "") => cs.map((c) => ({ text: `${c.name}${end}`, about: "contact" }));
+  const chats = (shared) => list(names.chats).filter((a) => a.shared === shared).map((a) => ({ text: a.name, about: "chat app" }));
   switch (word) {
     case "message":
     case "msg":
@@ -183,11 +188,11 @@ export function complete(before, names, { terminal = false } = {}) {
     case "send":
       return /\sthe\s+files?\s/i.test(rest) ? null : rows(rest, plain(people, " the file "));
     case "share":
-      // A session opens to a contact, to a chat app or to a service: all three are in this one list.
-      // ("share sara"; the older "share with sara" is read the same.)
-      return rows(rest.replace(/^with +/i, ""), [...plain(people.filter((c) => !c.shared)), ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.text))]);
+      // A session opens to a contact, to a chat app or to a service: all three are in this one list. (A connected chat
+      // app stands with its name; the row "mcp" connects a new one.) ("share sara"; the older "share with sara" is read the same.)
+      return rows(rest.replace(/^with +/i, ""), [...plain(people.filter((c) => !c.shared)), ...chats(false), ...OTHERS.filter((o) => !people.some((c) => low(c.name) === o.text))]);
     case "unshare":
-      return rows(rest, plain(people.filter((c) => c.shared)));
+      return rows(rest, [...plain(people.filter((c) => c.shared)), ...chats(true)]);
     case "ask":
       return rows(rest, plain(people));
     case "allow":
@@ -207,8 +212,9 @@ export function complete(before, names, { terminal = false } = {}) {
       if (/^start +/i.test(rest)) return rows(rest.replace(/^start +/i, ""), SERVICES.map(([text, about]) => ({ text, about })));
       return rows(rest, [{ text: "start ", about: "choose a service, get the URL" }, { text: "stop", about: "choose one to stop" }, { text: "list", about: "all your webhooks" }, { text: "rotate ", about: "a new URL" }]);
     case "mcp":
-      if (terminal) return rows(rest, [{ text: "stop", about: "close the MCP of every session" }]);
-      return rows(rest, [{ text: "start", about: "open it, get the address" }, { text: "stop", about: "close it for every chat app" }]);
+      if (/^stop +/i.test(rest)) return rows(rest.replace(/^stop +/i, ""), list(names.chats).map((a) => ({ text: a.name, about: "chat app" })));
+      if (terminal) return rows(rest, [{ text: "stop ", about: "disconnect a chat app" }]);
+      return rows(rest, [{ text: "start", about: "connect a chat app: get the address" }, { text: "stop ", about: "disconnect a chat app" }]);
     default:
       return null;
   }

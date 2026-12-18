@@ -184,10 +184,6 @@ describe("the status line is a small script", () => {
     };
     expect([await bar(["Ali"], "Ali", "done"), await bar(["Ali"], "Ali", "replied"), await bar(["Ali"], "Ali", "waiting_open"), await bar(["Ali"], "Ali", "refused"), await bar(["Ali"], "Sara", "done")]).toEqual(["Ali · read", "Ali · answered", "Ali · waits", "Ali · not delivered", "Ali · Sara read"]);
     expect([await bar(["Ali", "Sara"], "Ali", "done"), await bar(["Ali", "Sara", "Omar"], "Ali", "done"), await bar(["Ali", "Sara"], "Ali", "done", { notice: "Ali accepted your invite" })]).toEqual(["Sara, Ali · read", "Sara, Ali +1 · read", "Sara, Ali · accepted"]);
-    // An open door for a chat app with no app in it is nothing to say: "peerlink status" has it.
-    await fs.writeFile(path.join(home, "mcp.json"), JSON.stringify({ v: 1, doors: { e1: { url: "https://x/s/1", until: 0, apps: {} } } }));
-    expect(await bar(["Ali"], "Ali", "done")).toBe("Ali · read");
-    await fs.rm(path.join(home, "mcp.json"));
     for (const people of [[], ["Ali"], ["Ali", "Sara"], ["Ali", "Sara", "Omar"]])
       for (const state of ["sent", "delivered", "queued", "started", "done", "replied", "waiting_open", "refused"])
         for (const more of [{}, { notice: "Ali accepted your invite" }, { asks: "Ali" }]) {

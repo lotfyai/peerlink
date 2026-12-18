@@ -6,13 +6,19 @@
 // The first test holds that list exact: nothing new may appear, and an entry that is gone must leave the list. The second
 // test is the goal, "no find at all"; it is marked as failing until the list is empty.
 //
-// Not played yet in this day: a chat app (its tables are read, and are empty here). It comes in with its step. An org join
-// (a checked work mail address) is played: the server keeps keyed hashes of the address and the domain, never their words.
+// A chat app is played too (step 7): it connects one time, a session is shared with it, it asks a question, gets the answer
+// and sends a file. Of all that the server keeps the list of docs/WHAT-THE-SERVER-SEES.md and nothing else: no question, no
+// answer, no file. One value of it is sealed text that the owner decided to keep: a session's name, locked with the app's
+// key (KEPT_LOCKED below names its two columns, and no other column may hold such a value).
+//
+// An org join (a checked work mail address) is played too: the server keeps keyed hashes of the address and the domain,
+// never their words.
 import { env as testEnv, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, utf8 } from "@peerlink/protocol";
+import { CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, lockChatFirst, randomBytes, requestMessage, toB64, toHex, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
+import { Account, CHATGPT, ask, connectApp } from "./chat-helper.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, register, sig, type Client, type Conn } from "./helpers.ts";
 import { company, join } from "./org-helpers.ts";
 
@@ -22,7 +28,7 @@ const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; sp
 /** The company of the day: Ali joins its org with his work mail address. */
 const ORG_DOMAIN = company("daycorp");
 const ORG_ADDRESS = `ali.daywork@${ORG_DOMAIN}`;
-const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY", "DAY-HOOK-FILE", "day-hook-delivery", "day-signing-secret", "DAY-NOTICE-TEXT", ORG_ADDRESS, "ali.daywork", ORG_DOMAIN];
+const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY", "DAY-HOOK-FILE", "day-hook-delivery", "day-signing-secret", "DAY-NOTICE-TEXT", "DAY-CHAT-QUESTION", "DAY-CHAT-ANSWER", "DAY-CHAT-FILE", "DAY-CHAT-SESSION", "DAY-CHAT-CLOSED", ORG_ADDRESS, "ali.daywork", ORG_DOMAIN];
 
 interface Find {
   /** Which kind of object, which table (or "bucket", "kv"), which column. */
@@ -35,8 +41,12 @@ const CODE = /^pl-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 const HASH = /^[0-9a-f]{64}$/;
 /** A short id, name of a limit, state word, day, session id, version: no room for content, and no sealed bytes. */
 const SHORT = /^[A-Za-z0-9 _.:~#@/+=,-]{0,80}$/;
+/** One sealed entry of a share list: the name of a session and a row, for one person (at most 400 characters). */
+const SEALED_NAME = /^[A-Za-z0-9+/]{56,400}={0,2}$/;
 /** A public key (32 bytes in base64). */
 const KEY = /^[A-Za-z0-9+/]{43}=$/;
+/** A few words that a person's computer locked (24 bytes that are random, 16 of the check, at most 100 of the words), in base64. */
+const LOCKED = /^(?=(?:.{4})+$)[A-Za-z0-9+/]{54,188}={0,2}$/;
 const kind = (v: unknown): string => {
   if (v === null || typeof v === "number" || typeof v === "bigint") return "number";
   const s = typeof v === "string" ? v : `<${(v as ArrayBuffer).byteLength} bytes>`;
@@ -44,7 +54,16 @@ const kind = (v: unknown): string => {
   if (CODE.test(s)) return "code";
   if (HASH.test(s)) return "hash";
   if (KEY.test(s)) return "key";
+  // (Before "short": a locked name of a few letters is not longer than a short id, and it is still a locked name.)
+  if (LOCKED.test(s)) return "locked";
   if (SHORT.test(s)) return "short";
+  if (SEALED_NAME.test(s) && s.length <= 400) return "sealed-name";
+  try {
+    const o = JSON.parse(s) as unknown;
+    if (o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length > 0 && Object.entries(o).every(([k, v]) => CODE.test(k) && typeof v === "string" && SEALED_NAME.test(v) && v.length <= 400)) return "sealed-names";
+  } catch {
+    /* not JSON */
+  }
   // Counts and settings as JSON: only numbers, booleans, codes, hashes, keys and short words inside.
   try {
     const walk = (x: unknown): boolean =>
@@ -72,7 +91,9 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   // A person's own object.
   "mailbox.meta": { k: S, v: ANY },
   "mailbox.contacts": { code: "code", state: S, ts: N },
-  "mailbox.shares": { session: S, codes: "plain-json", at: N },
+  // (names: for each code of the list, the session's name and the row, sealed for that one person: sealed-names.)
+  "mailbox.shares": { session: S, codes: "plain-json", at: N, names: "sealed-names|plain-json" },
+  "mailbox.shared_to_me": { code: "code", session: S, name: "sealed-name", at: N },
   "mailbox.sessions": { name: S, instance: S, machine: S, folder: S, last_seen: N, state: S, since: N, wip_next: N, wip_step: N },
   "mailbox.strangers": { code: "code", net: "short|hash", ts: N, blocked: N },
   "mailbox.counters": { k: S, n: N, exp: N },
@@ -84,10 +105,13 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   // column that is not here must be empty: a new one with content fails the test. (Its counts, in `counters`: numbers, under
   // the webhook's name and a daily hash of a sender's network.)
   "mailbox.hooks": { name: S, hash: "hash", prev_hash: "hash", prev_until: N, session: S, signing: S, enabled: N, created: N, last_event: N, any_network: N },
-  "mailbox.mcp_doors": { hash: "hash", session: S, created: N },
-  "mailbox.mcp_apps": { app: S, door: "hash", key_hash: "hash", created: N, last: N },
-  "mailbox.mcp_new": { door: "hash", until: N, label: S },
-  "mailbox.mcp_can": { k: S },
+  // A chat app (chat-apps.ts): its random id, the hash of its address, the hash of its key, times, four counts. While its
+  // address is fresh (10 minutes): the session that typed the start, and for "mcp start <row>" that session's name and the row, locked.
+  "mailbox.chat_apps": { app: S, addr: "hash", key_hash: "hash|short", new_until: N, opener: S, first: "short|locked", created: N, last: N, hour: N, hour_n: N, day: N, day_n: N },
+  // Which session a chat app reaches: the session's random id, a tag of its name, and its name locked with the app's key.
+  "mailbox.chat_shares": { app: S, session: S, tag: "hash", label: "locked", at: N },
+  // A link for one file, for its time: its hash, the session's id, the app's id.
+  "mailbox.chat_links": { hash: "hash", session: S, app: S, dir: S, until: N },
   "mailbox.mail_code": { id: N, exact: "hash", base: "hash", hash: "hash", tries: N, until: N, sent: N },
   // The directory: where an address belongs, names, and the counts of the limits.
   "directory.moved": { epoch: S, until: N },
@@ -110,6 +134,17 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   "directory.org_joined": { org: "hash", base: "hash", day: N },
   "directory.org_mailboxes": { base: "hash", first: N, n: N, answered: N },
 };
+
+/**
+ * The only columns that may hold text that a person's computer locked (see the list of the page): a session's name for
+ * the chat app that reaches it, and for 10 minutes the words of "mcp start <row>". The relay has no key for either.
+ */
+const KEPT_LOCKED = ["mailbox.chat_shares.label", "mailbox.chat_apps.first"];
+/**
+ * What the sign-in of a chat app needs in the KV store of the chat Worker (the records of the OAuth library): the
+ * registration of the chat app, the grant, and the tokens (as hashes; what belongs to a token is encrypted with it).
+ */
+const KV_MAY_STAY = ["client", "grant", "token"];
 
 /** Every table of one object, as finds. */
 async function readObject(ns: DurableObjectNamespace, id: DurableObjectId, label: string): Promise<{ finds: Find[]; text: string; rows: Record<string, number> }> {
@@ -134,7 +169,9 @@ async function readObject(ns: DurableObjectNamespace, id: DurableObjectId, label
       for (const r of all)
         for (const [col, v] of Object.entries(r)) {
           if (v === null) continue;
-          const k = kind(v).replace(/\(\d+\)/, "");
+          let k = kind(v).replace(/\(\d+\)/, "");
+          // (A short name sealed for one person has the same form as a locked name: the column says which of the two it is.)
+          if (k === "locked" && may[col]?.split("|").includes("sealed-name") && typeof v === "string" && SEALED_NAME.test(v)) k = "sealed-name";
           if (!may[col]) bad.set(col, "a column that must be empty");
           else if (!may[col].split("|").includes(k)) bad.set(col, `${k}, not ${may[col]}`);
         }
@@ -170,7 +207,7 @@ async function everything(): Promise<{ finds: Find[]; text: string; rows: Record
   for (const k of kv.keys) {
     const v = (await env.OAUTH_KV.get(k.name)) ?? "";
     text += `${k.name}\n${v}\n`;
-    if (/^other/.test(kind(v))) finds.push({ where: `kv.${k.name.split(":")[0]}`, why: "other" });
+    if (!KV_MAY_STAY.includes(k.name.split(":")[0]!)) finds.push({ where: `kv.${k.name.split(":")[0]}`, why: "a kind of record that the sign-in does not need" });
   }
   const seen = new Set<string>();
   return { finds: finds.filter((f) => !seen.has(f.where) && seen.add(f.where)).sort((a, b) => a.where.localeCompare(b.where)), text, rows, objects };
@@ -206,7 +243,8 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   const [ac, sc] = [await connect(ali, "main", { auto: true }), await connect(sara, "main", { auto: true })];
   for (const [x, o] of [[ac, sara], [sc, ali]] as const) {
     await ok(x, "allow", { code: o.code });
-    await ok(x, "set_shares", { session: "main", codes: [o.code] });
+    // (The session's name, sealed by the helper for that one person: random bytes of that size here.)
+    await ok(x, "set_shares", { session: "main", codes: [o.code], names: { [o.code]: toB64(randomBytes(70)) } });
   }
   // A username.
   expect((await op(ali, "username_claim", { name: `ali-${Date.now().toString(36)}` })).status).toBe(200);
@@ -216,6 +254,10 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   expect((await op(ali, "org_list")).status).toBe(200);
   // A message to an open session: Sara's helper confirms it at once.
   sent.open = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-OPEN", "main") })).data as { status: string }).status;
+  // A message from a stranger while Sara is open: her helper gets it as a request (and keeps it on her computer).
+  const oc = await connect(omar, "main", { auto: true });
+  await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
+  expect((await sc.next((f) => f.t === "env" && f.request === 1)).env).toMatchObject({ from: omar.code });
   // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)
   await ok(ac, "create_invite", { payload: toB64(randomBytes(120)), expires_in_hours: 24 });
   // Two webhooks of Sara: GitHub, and a script of her own that also sends files. Her helper has the signing secrets; an
@@ -241,9 +283,8 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   sent.closed = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-CLOSED", "main") })).data as { status: string }).status;
   // A hidden notice between the two helpers (a share, a rename) for the closed session: the server still keeps it, sealed.
   await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-NOTICE-TEXT", CONTROL_SESSION) });
-  // A message from a stranger.
-  const oc = await connect(omar, "main", { auto: true });
-  await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
+  // The stranger again, now that nobody is there: lost, with the same answer.
+  expect((await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) })).data).toMatchObject({ status: "request_sent" });
   // A file for the closed session (the helper encrypts it; here its bytes stand for that).
   const data = randomBytes(3000);
   const put = await ac.req("file_put_start", { to: sara.code, to_session: "main", size: data.length });
@@ -256,15 +297,45 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   hooked.closed = await github();
   ac.close();
   oc.close();
+  await chatDay();
   await new Promise((r) => setTimeout(r, 300));
   return { ali, sara, omar };
+}
+
+/** What the chat part of the day left in a person's computer, for the checks below. */
+const chat: { answered?: string; closed?: string; file?: number; kv?: string[] } = {};
+/**
+ * Lina connects Claude and ChatGPT one time each, shares one session with both, and Claude asks it a question, gets the
+ * answer and sends a file. A second session is shared and closed: a question for it is refused. A fresh address still waits.
+ */
+async function chatDay(): Promise<void> {
+  const lina = await Account.make();
+  const [one, two] = [await lina.open("e-day-1", "DAY-CHAT-SESSION one"), await lina.open("e-day-2", "DAY-CHAT-SESSION two")];
+  const claude = await connectApp(one);
+  const gpt = await connectApp(two, CHATGPT);
+  await one.share(claude.id);
+  await one.share(gpt.id);
+  await two.share(claude.id);
+  one.onMessage = () => "DAY-CHAT-ANSWER";
+  chat.answered = (await ask(claude, "DAY-CHAT-SESSION one", "DAY-CHAT-QUESTION")).structuredContent.answer;
+  await ask(gpt, "DAY-CHAT-SESSION one", "DAY-CHAT-QUESTION again");
+  const { link } = (await claude.tool("peerlink_send_file", { session: "DAY-CHAT-SESSION one", message: "DAY-CHAT-FILE words" })).structuredContent;
+  await claude.fetch(`${link}/DAY-CHAT-FILE.txt`, { method: "PUT", body: utf8("DAY-CHAT-FILE bytes") });
+  chat.file = one.files.length;
+  // A session that is closed: nothing is sent, and nothing waits.
+  await two.close();
+  chat.closed = (await ask(claude, "DAY-CHAT-SESSION two", "DAY-CHAT-CLOSED")).structuredContent.state;
+  // "peerlink mcp start it's me" a moment ago: a fresh address that still waits, with its locked words.
+  const addr = toB64(randomBytes(16)).replace(/[+/=]/g, "a").slice(0, 22);
+  await ok(one.conn, "mcp_open", { app: toB64(randomBytes(16)).replace(/[+/=]/g, "b").slice(0, 22), hash: toHex(sha256(utf8(addr))), session: "e-day-1", first: lockChatFirst(addr, { session: "DAY-CHAT-SESSION one", row: "me" }), v: 3 });
+  chat.kv = (await env.OAUTH_KV.list()).keys.map((k) => k.name.split(":")[0]!);
+  await one.close();
 }
 
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
-  "mailbox.envelopes": "step 3: a message of a person is not kept any more (see the test below); a receipt, a hidden notice between helpers, a chat question and a notice of the server still are",
-  "mailbox.requests": "step 3: a request of a stranger goes only to an open session",
+  "mailbox.envelopes": "a message of a person, a contact request, the notice 'that session closed', a webhook event (nd-hooks) and a chat question (nd-chat) are not kept any more. Still kept: a receipt and a hidden notice between two helpers for a person who is closed (step 3b), and 'accepted your invite' (step 8)",
   "mailbox.files_out": "step 4: a file goes in pieces through the open connection",
   "mailbox.files_in": "step 4",
   "bucket.object": "step 4: the bucket and its code go away",
@@ -332,6 +403,35 @@ describe("what the server holds after a day", () => {
     // A list of events that came.
     await runInDurableObject(stub, (_i: unknown, state: DurableObjectState) => void state.storage.sql.exec("UPDATE hooks SET signing = 'github'; CREATE TABLE hook_dedupe (k TEXT PRIMARY KEY, exp INTEGER NOT NULL); INSERT INTO hook_dedupe VALUES ('gh:delivery-1', 1)"));
     expect((await readObject(env.MAILBOX as unknown as DurableObjectNamespace, id, "mailbox")).finds.map((f) => f.where)).toContain("mailbox.hook_dedupe");
+  });
+
+  it("a chat app: the question, the answer and the file passed through, and the server keeps only its list for them", async () => {
+    expect(chat).toMatchObject({ answered: "DAY-CHAT-ANSWER", closed: "closed", file: 1 });
+    // What the list of the page names for a chat app has rows; the tables of the version before do not exist.
+    expect([all.rows["mailbox.chat_apps"], all.rows["mailbox.chat_shares"]]).toEqual([3, 3]);
+    for (const gone of ["mailbox.mcp_doors", "mailbox.mcp_apps", "mailbox.mcp_new", "mailbox.mcp_can", "mailbox.mcp_msgs", "mailbox.mcp_answers", "mailbox.mcp_links"]) expect(all.rows[gone], gone).toBeUndefined();
+    // No row for a question or an answer of a chat app, sealed or not, and no object of its file.
+    let kept = 0;
+    let locked: string[] = [];
+    for (const id of await listDurableObjectIds(env.MAILBOX as unknown as DurableObjectNamespace)) {
+      const r = await runInDurableObject((env.MAILBOX as unknown as DurableObjectNamespace).get(id), (_i: unknown, state: DurableObjectState) => {
+        const sql = state.storage.sql;
+        const out: string[] = [];
+        // Every column of every table that holds a locked value: only the two of KEPT_LOCKED may.
+        for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").toArray())
+          for (const row of sql.exec(`SELECT * FROM "${name}"`).toArray() as Array<Record<string, unknown>>) for (const [col, v] of Object.entries(row)) if (typeof v === "string" && kind(v) === "locked") out.push(`mailbox.${name}.${col}`);
+        return { kept: sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes WHERE from_code LIKE 'mcp:%' OR body LIKE '%\"kind\":\"mcp\"%'").one().n, out };
+      });
+      kept += r.kept;
+      locked = [...locked, ...r.out];
+    }
+    expect(kept).toBe(0);
+    // (What is still stored today, and goes with its own step, is in STILL_STORED: sealed values there look the same.)
+    // (A column of names sealed for one person, by its spec, is no locked column: the two have the same form.)
+    const sealedCols = Object.entries(MAY_STAY).flatMap(([t, cols]) => Object.entries(cols).filter(([, k]) => k.split("|").includes("sealed-name") && !k.split("|").includes("locked")).map(([c]) => `${t}.${c}`));
+    expect([...new Set(locked)].filter((c) => !sealedCols.includes(c) && !Object.keys(STILL_STORED).some((k) => c === k || c.startsWith(`${k}.`))).sort()).toEqual([...KEPT_LOCKED].sort());
+    // The KV store of the chat Worker: the sign-in records, and nothing else.
+    expect([...new Set(chat.kv)].sort()).toEqual(KV_MAY_STAY);
   });
 
   // The goal of "nothing stored on the server". It fails today; when the list above is empty, take the ".fails" away.

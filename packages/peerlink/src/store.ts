@@ -179,6 +179,11 @@ export interface StateFile {
   key_notices?: Array<{ code: string; env: Envelope; at: number }>;
   /** Messages that were typed while there was no connection: sealed already, they go out at the next connection (session-app.ts). */
   waiting_out?: Array<{ env: Envelope; code: string; from: string; at: number }>;
+  /**
+   * Contact requests: the newest message of each person who is no contact yet, as it came (sealed). The server keeps none:
+   * a request reaches a helper that is open, and waits here for the person's answer, at most 7 days.
+   */
+  contact_requests?: Array<{ env: Envelope; from: string; at: number }>;
   /** Messages this identity sent (newest last; see updateState for how many), each with its timeline, for message_status. */
   outgoing?: OutgoingRecord[];
   /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */
@@ -203,6 +208,8 @@ export interface StateFile {
    * computer (helper to helper, or a waiting file in run/), never through the relay; the receiver
    * writes its receipts into the sender's outgoing record here. */
   links?: LocalLink[];
+  /** The connected chat apps with no keys (chat-store.ts): the id, the name, and when it connected. The Tab key and the bar read this file, and no key file. */
+  chat_apps?: Array<{ id: string; name: string; at: number }>;
   /** The last numbered list of each session (pick.ts): "peerlink 2: hello" takes a row of it. */
   picks?: Record<string, PickList>;
   /** The verified email (email.ts), in its masked form only ("s···@gmail.com"). `open`: the one that waits for its code. */
@@ -210,6 +217,8 @@ export interface StateFile {
   /** My org (org.ts): its mail domain and the masked form of the address that I checked. `open`: a code waits until then, and I am an individual until it is used. */
   org?: { domain: string; hint: string; since: number; open?: number };
   /** Sessions that contacts shared with this identity (encrypted control messages): who, endpoint id, name. */
+  /** The number of the server's list "what other people share with me" that `reachable` was made from (app.ts, syncShared). */
+  shared_rev?: number;
   reachable?: Array<{ code: string; endpoint: string; name: string; at: number; since?: number; /** The row that its owner chose for me there; none: the owner is asked first. */ access?: "always" | "me" }>;
   /** Access requests from contacts. They never enter a session; the owner answers with /peerlink requests. */
   requests_in?: Array<{ id: string; from: string; name: string; at: number; state: "pending" | "allowed" | "denied"; session_name?: string; /** Asked again within a day after a deny: only status and "requests" list it. */ quiet?: boolean }>;
@@ -339,6 +348,7 @@ export async function updateState(fn: (s: StateFile) => void): Promise<StateFile
     for (const [h, inv] of Object.entries(s.invites)) if (inv.expires < now - WEEK) delete s.invites[h];
     // Nobody answered in 7 days: an access request ends on both sides, and the server deleted a contact request.
     if (s.requests_in) s.requests_in = s.requests_in.filter((r) => r.state !== "pending" || now - r.at < WEEK);
+    if (s.contact_requests) s.contact_requests = s.contact_requests.filter((r) => now - r.at < WEEK);
     for (const r of s.requests_out ?? []) if (r.state === "sent" && now - r.at > WEEK) r.state = "expired";
     for (const o of s.outgoing ?? []) if (o.timeline?.length === 1 && o.timeline[0]!.note === REQUEST_NOTE && now - o.sent_at > WEEK) addToTimeline(o, "expired", now, "they did not accept your contact request in 7 days");
     if (s.outgoing) {

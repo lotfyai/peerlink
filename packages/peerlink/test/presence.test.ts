@@ -257,8 +257,9 @@ describe("liveness", () => {
     await hook(bob.home, "signal.mjs", ["SessionEnd"], { reason: "prompt_input_exit" });
     const n = await alice.p.waitEvent((x) => x.meta.event === "peer_closed", 5000);
     expect(Date.now() - t0).toBeLessThan(3000);
-    // Earlier messages in this file were never "done" (no Stop), so they count too.
-    expect(n.content).toMatch(/^(Your message|\d+ of your messages) to Bob (was|were) not finished: Bob closed session worker\./);
+    // Earlier messages in this file count too: the ones that Bob's agent never read are "not read" (nothing of them is kept
+    // there), and this one had started.
+    expect(n.content).toMatch(/^(Your message|\d+ of your messages) to Bob (was|were) not (finished: Bob closed session worker\.|read: Bob closed session worker before its agent read (it|them)\. Nothing of (it|them) is kept there\. Send (it|them) again when the session is open\.( One more was not finished\.)?)$/);
     expect((await alice.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("closed");
     await new Promise((r) => setTimeout(r, 500));
     expect(carol.p.events.filter((x) => x.meta.event === "peer_closed")).toHaveLength(0);

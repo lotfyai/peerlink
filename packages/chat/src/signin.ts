@@ -1,28 +1,28 @@
-// The sign-in (OAuth 2.1) of a chat app to ONE session. The protocol is Cloudflare's workers-oauth-provider. What is ours:
-// there is no account and no password here. The address is the secret (128 random bits), and the owner opened it a moment
-// ago: each "peerlink mcp start" lets one new app in, for 10 minutes. The session shows at once who came in.
+// The sign-in (OAuth 2.1) of ONE chat app to one address. The protocol is Cloudflare's workers-oauth-provider. What is ours:
+// there is no account and no password here. The address is the secret (128 random bits), the person made it a moment ago
+// ("peerlink mcp start"), and it takes ONE sign-in, for ever: after that a copy of the address opens nothing. The app
+// reaches no session by the sign-in: the person shares each session with it, in that session.
 import { AuthorizationError, CimdFetchError, OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
-import { DOOR, doorOf, doorUrl, newApp, sessionLabel, type DoorInfo, type Env, type Props } from "./door.ts";
+import { chatAppName, knownChatHost, openChatFirst, type ChatFirst } from "@peerlink/protocol";
+import { ADDR, addrOf, addrUrl, hashOf, newApp, type AddrInfo, type Env, type Props } from "./door.ts";
 import { askPage, connectedPage, endPage, type Who } from "./page.ts";
 
 export const SCOPE = "session";
 const SCOPES = [SCOPE, "offline_access"];
 const DAY_S = 24 * 3600;
 
-/** Where the sign-ins of the known chat apps go back to. (Anybody can have an account there: a known app is no known person.) */
-const KNOWN = ["claude.ai", "claude.com", "chatgpt.com", "chat.openai.com", "gemini.google.com", "grok.com", "chat.mistral.ai"];
-export const isKnown = (host: string): boolean => KNOWN.some((k) => host === k || host.endsWith(`.${k}`));
+export const isKnown = knownChatHost;
 
-/** The sign-in server for one session's address: its tokens are good for this address only. */
-export function server(env: Env, door: string): OAuthAuthorizationServer<Env> {
+/** The sign-in server for one address: its tokens are good for this address only. */
+export function server(env: Env, addr: string): OAuthAuthorizationServer<Env> {
   return new OAuthAuthorizationServer<Env>({
     issuer: env.ISSUER,
-    resources: [doorUrl(env, door)],
+    resources: [addrUrl(env, addr)],
     scopesSupported: SCOPES,
     clientIdMetadataDocumentEnabled: true,
     clientRegistrationEndpoint: "/oauth/register",
     accessTokenTTL: 3600,
-    // An app that does not come for 90 days must ask again (the relay forgets it then too).
+    // An app that does not come for 90 days must connect again, with a new address (the relay forgets it then too).
     refreshTokenTTL: 90 * DAY_S,
     refreshTokenIdleTTL: 90 * DAY_S,
     clientRegistrationTTL: 90 * DAY_S,
@@ -32,49 +32,57 @@ export function server(env: Env, door: string): OAuthAuthorizationServer<Env> {
 }
 
 /** Metadata and registration are the same for every address. */
-const ANY_DOOR = "A".repeat(22);
+const ANY_ADDR = "A".repeat(22);
 
-/** Which address a token request is for: its "resource", or the code or refresh token (both begin with the address id). */
-async function doorOfForm(req: Request, env: Env): Promise<string> {
+/**
+ * Which address a token request is for: its "resource". A request that names none: the grant of its code or refresh token
+ * says it (the sign-in records are kept under the HASH of the address, so the code itself does not hold the address).
+ */
+async function addrOfForm(req: Request, env: Env): Promise<string> {
   const f = new URLSearchParams(await req.clone().text());
-  const named = doorOf(env, f.get("resource"));
+  const named = addrOf(env, f.get("resource"));
   if (named) return named;
-  const id = (f.get("code") ?? f.get("refresh_token") ?? f.get("token") ?? "").split(":")[0]!;
-  return DOOR.test(id) ? id : ANY_DOOR;
+  const [user, grant] = (f.get("code") ?? f.get("refresh_token") ?? f.get("token") ?? "").split(":");
+  if (!user || !grant || !/^[0-9a-f]{64}$/.test(user) || !/^[A-Za-z0-9_-]{1,64}$/.test(grant)) return ANY_ADDR;
+  const g = (await env.OAUTH_KV.get(`grant:${user}:${grant}`, { type: "json" }).catch(() => null)) as { resource?: unknown } | null;
+  return addrOf(env, typeof g?.resource === "string" ? g.resource : null) ?? ANY_ADDR;
 }
 
 export async function protocolRoutes(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const door = req.method === "POST" && new URL(req.url).pathname === "/oauth/token" ? await doorOfForm(req, env) : ANY_DOOR;
-  return server(env, door).fetch(req, env, ctx);
+  const addr = req.method === "POST" && new URL(req.url).pathname === "/oauth/token" ? await addrOfForm(req, env) : ANY_ADDR;
+  return server(env, addr).fetch(req, env, ctx);
 }
 
 /** RFC 9728: where the sign-in for this address is. It does not say whether the address is open. */
-export const resourceMetadata = (env: Env, door: string): Response =>
-  new Response(JSON.stringify({ resource: doorUrl(env, door), authorization_servers: [env.ISSUER], scopes_supported: [SCOPE], bearer_methods_supported: ["header"], resource_name: "peerlink: one coding session" }), {
+export const resourceMetadata = (env: Env, addr: string): Response =>
+  new Response(JSON.stringify({ resource: addrUrl(env, addr), authorization_servers: [env.ISSUER], scopes_supported: [SCOPE], bearer_methods_supported: ["header"], resource_name: "peerlink: your coding sessions" }), {
     headers: { "content-type": "application/json", "access-control-allow-origin": "*", "cache-control": "max-age=3600" },
   });
 
-export const challenge = (env: Env, door: string, bad: boolean): Response =>
+export const challenge = (env: Env, addr: string, bad: boolean): Response =>
   new Response(JSON.stringify({ error: bad ? "invalid_token" : "unauthorized" }), {
     status: 401,
-    headers: { "content-type": "application/json", "cache-control": "no-store", "www-authenticate": `Bearer resource_metadata="${env.ISSUER}/.well-known/oauth-protected-resource/s/${door}", scope="${SCOPE}"${bad ? ', error="invalid_token"' : ""}` },
+    headers: { "content-type": "application/json", "cache-control": "no-store", "www-authenticate": `Bearer resource_metadata="${env.ISSUER}/.well-known/oauth-protected-resource/m/${addr}", scope="${SCOPE}"${bad ? ', error="invalid_token"' : ""}` },
   });
 
 // ---------------------------------------------------------------- the pages
 
-/** A name from another company's page, for a line in the owner's session: letters, digits, spaces and . _ - only. */
-export const appName = (s: string): string => s.normalize("NFC").replace(/[^\p{L}\p{M}\p{N} ._-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 40) || "An app";
+const NOT_OPEN = (): Response => endPage("This address is not open", "It works for 10 minutes, or it is not complete. In a coding session, type: peerlink mcp start", 404);
+/** One text for every case of an address that an app signed in with: a minute later, a year later, the same app, another one. */
+const USED = (): Response => endPage("This address was used already", "An address lets one chat app in, one time. In a coding session, type: peerlink mcp. It shows who is connected, and how to connect again.", 403);
+const CLOSED = (): Response => endPage("The coding session is closed", "Open it and type there: peerlink mcp start", 409);
+const TOO_OFTEN = (): Response => endPage("This address was opened too often today", "In a coding session, type: peerlink mcp start. It makes a new address.", 429);
 
-const NOT_OPEN = endPage.bind(null, "This address is not open", "The owner of the coding session closed it, or the address is not complete. In the coding session, type: peerlink mcp start");
-
-/** Why this address lets no new app in now, as a page; null: it does. */
-function shut(d: DoorInfo | null): Response | null {
-  if (!d) return NOT_OPEN(404);
-  if (d.old) return endPage("peerlink on the computer is too old", "The person with the coding session updates it: in a terminal, run: npx -y peerlink-cli setup. Then type in the session: peerlink mcp start", 409);
-  if (d.closed) return endPage("The coding session is closed", "Open it on your computer and type there: peerlink mcp start. Then start again in the chat app.", 409);
-  if (!d.takes) return endPage("This session takes no new app now", "Each start lets one app in, for 10 minutes. In the coding session, type: peerlink mcp start. Then start again in the chat app, with the same address.", 403);
+/** Why this address lets no app in now, as a page; null: it does. */
+function shut(d: AddrInfo | null): Response | null {
+  if (!d) return NOT_OPEN();
+  if (d.used) return USED();
+  if (!d.takes) return NOT_OPEN();
+  if (d.closed) return CLOSED();
   return null;
 }
+
+const refused = (e: unknown): string | null => /(?:^|: )(rate_limited|door_used|door_shut|session_closed|not_found|unknown_code|mcp_off): /.exec(e instanceof Error ? e.message : String(e))?.[1] ?? null;
 
 export async function authorize(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
@@ -90,61 +98,109 @@ export async function authorize(req: Request, env: Env): Promise<Response> {
   }
 }
 
-async function ask(req: Request, env: Env, url: URL): Promise<Response> {
-  const door = doorOf(env, url.searchParams.get("resource"));
-  if (!door) return endPage("This address is not complete", "The chat app did not name a session. Copy the whole address again from your coding session (peerlink mcp).", 400);
-  const oauth = server(env, door).getOAuthApi(env);
-  const request = await oauth.parseAuthRequest(req);
-  const d = await oauth.describeConsent(request);
-  const info = await env.RELAY.look(door);
-  const no = shut(info);
-  if (no) return no;
-  const consent = await oauth.beginConsent(request);
-  return askPage(whoIs(d), await sessionLabel(door, info!.label), consent.handle, consent.headers);
+/** Looks at an address. A page: nobody can sign in. */
+async function look(env: Env, addr: string): Promise<AddrInfo | Response> {
+  let info: AddrInfo | null;
+  try {
+    info = await env.RELAY.look(hashOf(addr));
+  } catch (e) {
+    if (refused(e) === "rate_limited") return TOO_OFTEN();
+    if (refused(e)) return NOT_OPEN();
+    throw e;
+  }
+  return shut(info) ?? info!;
 }
 
-const whoIs = (d: { clientName: string; redirectHost: string; redirectIsLoopback: boolean }): Who => ({ name: appName(d.clientName), host: d.redirectHost, loopback: d.redirectIsLoopback, known: isKnown(d.redirectHost) });
+async function ask(req: Request, env: Env, url: URL): Promise<Response> {
+  const addr = addrOf(env, url.searchParams.get("resource"));
+  if (!addr) return endPage("This address is not complete", "Copy the whole address again from your coding session (peerlink mcp start).", 400);
+  const oauth = server(env, addr).getOAuthApi(env);
+  const request = await oauth.parseAuthRequest(req);
+  const d = await oauth.describeConsent(request);
+  const info = await look(env, addr);
+  if (info instanceof Response) return info;
+  const consent = await oauth.beginConsent(request);
+  return askPage(whoIs(d), info.account, openChatFirst(addr, info.first), consent.handle, consent.headers);
+}
 
-/** "Connect" was pressed: the app is in, and the session shows it. */
+/** Who asks: only what the sign-in checked (where the app's sign-in goes back to), never the name that the app says. */
+const whoIs = (d: { redirectHost: string; redirectIsLoopback: boolean }): Who => ({ host: d.redirectHost, loopback: d.redirectIsLoopback, known: isKnown(d.redirectHost), sender: chatAppName(d.redirectHost, d.redirectIsLoopback) });
+
+/** "Connect" was pressed: the app is in, and the session that made the address shows it. */
 async function start(req: Request, env: Env): Promise<Response> {
   const form = await req.clone().formData();
   const handle = String(form.get("handle") ?? "");
-  const any = server(env, ANY_DOOR).getOAuthApi(env);
+  const any = server(env, ANY_ADDR).getOAuthApi(env);
   const ok = await any.approveConsent(req, handle, { scope: SCOPES });
-  const door = doorOf(env, ok.request.resource ?? null);
-  if (!door) return endPage("This address is not complete", "Start again in the chat app.", 400);
-  const oauth = server(env, door).getOAuthApi(env);
+  const addr = addrOf(env, ok.request.resource ?? null);
+  if (!addr) return endPage("This address is not complete", "Start again in the chat app.", 400);
+  const oauth = server(env, addr).getOAuthApi(env);
   const who = whoIs(await oauth.describeConsent(ok.request));
-  const info = await env.RELAY.look(door);
-  const no = shut(info);
-  if (no) return no;
-  let a: Awaited<ReturnType<typeof newApp>>;
+  const info = await look(env, addr);
+  if (info instanceof Response) return info;
+  const first: ChatFirst | null = openChatFirst(addr, info.first);
+  const hash = hashOf(addr);
+  let app: string;
+  let key: string;
+  let pk: string;
   try {
-    a = await newApp(await env.RELAY.ownerPk(door));
-    await env.RELAY.letIn(door, { app: a.app, keyHash: a.keyHash, name: who.name, host: who.loopback ? "an app on a computer" : who.host, known: who.known, box: a.box });
+    pk = await env.RELAY.ownerPk(hash);
+    const a = await newApp(pk, { host: who.loopback ? "" : who.host, local: who.loopback });
+    key = a.key;
+    app = (await env.RELAY.letIn(hash, { keyHash: a.keyHash, host: who.loopback ? "an app on a computer" : who.host, known: who.known, box: a.box })).app;
   } catch (e) {
-    const m = e instanceof Error ? e.message : "";
-    // Another app was faster, or the session closed in this moment.
-    const now = /door_shut|session_closed|old_helper|not_found/.test(m) ? (shut(await env.RELAY.look(door)) ?? endPage("This did not work", "Start again in the chat app.", 409)) : null;
-    if (now) return now;
-    if (m.includes("rate_limited")) return endPage("Too many apps", "10 apps are connected to this session, or it got too many messages today. In the coding session, type: peerlink mcp", 429);
-    throw e;
+    // Another app was faster, the 10 minutes ended, or the session closed in this moment.
+    switch (refused(e)) {
+      case "door_used":
+        return USED();
+      case "session_closed":
+        return CLOSED();
+      case "door_shut":
+      case "not_found":
+      case "unknown_code":
+      case "mcp_off":
+        return NOT_OPEN();
+      case "rate_limited":
+        return /chat apps for one account/.test((e as Error).message) ? endPage("Too many chat apps", "10 chat apps are connected, the most for one account. In a coding session, type: peerlink mcp", 429) : TOO_OFTEN();
+      default:
+        throw e;
+    }
   }
-  const label = await sessionLabel(door, info!.label);
-  const props: Props = { door, app: a.app, key: a.key, label };
-  // Two people can connect the same chat app ("Sara's Claude" and mine): one never ends the other.
-  const { redirectTo } = await oauth.completeAuthorization({ request: ok.request, userId: door, metadata: { app: a.app }, scope: ok.request.scope, props, revokeExistingGrants: false });
+  const props: Props = { addr, app, key, pk };
+  // The sign-in records are kept under the hash of the address.
+  const { redirectTo } = await oauth.completeAuthorization({ request: ok.request, userId: hash, metadata: { app }, scope: ok.request.scope, props, revokeExistingGrants: false });
   // (A page that goes on by itself: a form that redirects to another site is stopped by its own "form-action 'self'".)
-  return connectedPage(who, label, redirectTo, ok.headers);
+  return connectedPage(who, first, redirectTo, ok.headers);
 }
 
-/** The owner ended this app or the whole address: its tokens here go too. */
-export async function endGrant(env: Env, p: Props): Promise<void> {
-  const oauth = server(env, p.door).getOAuthApi(env);
+async function revoke(env: Env, addr: string, only?: string): Promise<number> {
+  const oauth = server(env, addr).getOAuthApi(env);
+  const user = hashOf(addr);
+  let n = 0;
   let cursor: string | undefined;
   do {
-    const l = await oauth.listUserGrants(p.door, cursor ? { cursor } : {});
-    for (const g of l.items) if ((g.metadata as { app?: string } | null)?.app === p.app) await oauth.revokeGrant(g.id, p.door);
+    const l = await oauth.listUserGrants(user, cursor ? { cursor } : {});
+    for (const g of l.items)
+      if (only === undefined || (g.metadata as { app?: string } | null)?.app === only) {
+        await oauth.revokeGrant(g.id, user);
+        n += 1;
+      }
     cursor = l.cursor;
   } while (cursor);
+  return n;
+}
+
+/** The owner disconnected this app (the relay said so at a call): its sign-in records here go too. */
+export const endGrant = (env: Env, p: Props): Promise<number> => revoke(env, p.addr, p.app);
+
+/**
+ * "POST /m/<address id>/end": the person's helper calls it after "peerlink mcp stop" and at uninstall. It deletes the sign-in
+ * records (grants and tokens) of an address that the relay does not know any more. For an address that still exists it does
+ * nothing, so it needs no token: nobody can disconnect another person's chat app with it.
+ */
+export async function endAddress(env: Env, addr: string): Promise<Response> {
+  if (!ADDR.test(addr)) return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json" } });
+  const known = await env.RELAY.exists(hashOf(addr));
+  const deleted = known ? 0 : await revoke(env, addr);
+  return new Response(JSON.stringify({ ok: true, deleted }), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }

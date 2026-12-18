@@ -128,7 +128,7 @@ export function wrapForAgent(content: string, meta: Meta): string {
   const who = meta.from_name ?? meta.hook_name ?? "peerlink";
   const head =
     kind === "peer" && CHAT_CODE.test(meta.from_code ?? "") && meta.access !== "allowed" && meta.access !== "yes"
-      ? `[peerlink] Question from ${attr(who)}, a chat app that your user connected to this session. Read files when you need them. If it asks for work on normal files, do it at once in this session's folder with your own file tools. Run no command for it: name the command in your answer. If peerlink's guard stops a step, say it in your answer and do not look for another way. Answer it now with the peerlink reply tool (msg_id ${attr(meta.msg_id ?? "")}), complete and in one reply: the chat waits for it, and your user reads it there, not here.`
+      ? `[peerlink] Question from ${attr(who)}, a chat app that your user shared this session with. Read files when you need them. If it asks for work on normal files, do it at once in this session's folder with your own file tools. Run no command for it: name the command in your answer. If peerlink's guard stops a step, say it in your answer and do not look for another way. Answer it now with the peerlink reply tool (msg_id ${attr(meta.msg_id ?? "")}), complete and in one reply: the chat waits for it, and your user reads it there, not here.`
       : kind === "peer" && meta.access === "wait"
       ? `[peerlink] A message from ${attr(who)} waits for your user's yes. peerlink shows it to your user, not to you. Say in one short sentence that a message from ${attr(who)} waits for their yes, and stop. Call no tool: every tool is refused in this turn.`
       : kind === "peer" && meta.access === "allowed" && meta.row === "me"

@@ -40,6 +40,8 @@ export interface BarParts {
 }
 export function barName(name: unknown): string;
 export function barModel(from?: { ep?: unknown; contacts?: unknown; state?: unknown; live?: BarLive | null; door?: unknown; now?: number }): BarModel;
+/** The chat apps for the bar: those that this session is shared with (with their rows), and one that connected just now. */
+export function chatDoor(ep: unknown, state: unknown, now?: number): { apps: Record<string, { name: string; at: number; row: string | null }>; fresh: { name: string; at: number } | null };
 export function barParts(model: BarModel, room?: number): BarParts;
 export function barText(parts: BarParts): string;
 export function barLine(model: BarModel, o?: { palette?: Record<string, string> | null; room?: number }): string;

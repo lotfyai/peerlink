@@ -41,8 +41,7 @@ import { OrgDesk, codeColumns } from "./org.ts";
 import { again, codes, global, keys as addresses, names, nets as networks, stats } from "./shards.ts";
 import { FILE_SIGNING, HookPass, SIGNING_KINDS, answerMs, closedAnswer, helperAnswer, limitAnswer, noAnswer, outsideAnswer, type HookAnswer, type HookHeaders, type SigningKind } from "./hooks.ts";
 import { RANGE_KINDS, WIDE_AFTER, pauseMs, paused as pausedSentence, type Learned, type Verdict } from "./hook-gate.ts";
-import { FileLinks, type LinkInfo } from "./file-links.ts";
-import { McpDoor, type AppAuth, type DoorInfo, type ReadResult } from "./mcp-door.ts";
+import { ChatApps, type AddrInfo, type AppAuth, type LinkInfo, type ReadAnswer, type SendAnswer, type SharedSession } from "./chat-apps.ts";
 import { ALL, FILES, LESS_FOR_ONE, NEW_PEOPLE, STRANGERS, learn, levelNow, modeOf, sentence, stepNow, type Level, type Step } from "./month.ts";
 
 export interface Attachment {
@@ -157,6 +156,7 @@ export const HTTP_OPS = new Set([
   "accept_invite",
   "get_status",
   "set_shares",
+  "shared_list",
   "username_claim",
   "username_get",
   "email_start",
@@ -207,7 +207,7 @@ const DAY_WORDS: Record<DayKind, string> = {
 };
 
 /** Operations that only read: they cost no row and do not count for opsPerDay. (Messages, receipts and changed share lists have their own counts.) */
-const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stats", "get_status", "list_hooks", "file_put_status", "unregister", "_http", "mcp_list", "mcp_state", "mcp_answer", "set_shares"]);
+const READS = new Set(["send", "list_sessions", "list_requests", "whoami", "stats", "get_status", "shared_list", "list_hooks", "file_put_status", "unregister", "_http", "mcp_list", "mcp_state", "mcp_answer", "set_shares"]);
 
 /** Cloudflare takes at most 100 values in one statement: long lists go in parts. */
 export const parts = <T>(list: T[], n = 90): T[][] => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
@@ -277,7 +277,8 @@ export class MailboxBase extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS envelopes (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, session TEXT, instance TEXT,
         from_code TEXT, from_session TEXT, ts INTEGER NOT NULL, pushed_at INTEGER, body TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, from_code TEXT NOT NULL, ts INTEGER NOT NULL, body TEXT NOT NULL);
+      -- (Before 0.3.0 a message of a stranger waited here. It goes to an open helper now, or nowhere: passRequest.)
+      DROP TABLE IF EXISTS requests;
       CREATE TABLE IF NOT EXISTS contacts (code TEXT PRIMARY KEY, state TEXT NOT NULL, ts INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS seen_sigs (h TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
@@ -295,9 +296,14 @@ export class MailboxBase extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS files_in (
         id TEXT PRIMARY KEY, from_code TEXT NOT NULL, session TEXT NOT NULL, obj TEXT NOT NULL, size INTEGER NOT NULL,
         state TEXT NOT NULL, expires INTEGER NOT NULL) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS mcp_links (
-        hash TEXT PRIMARY KEY, id TEXT NOT NULL, door TEXT NOT NULL, app TEXT NOT NULL, msg TEXT NOT NULL, dir TEXT NOT NULL, env TEXT NOT NULL,
-        obj TEXT NOT NULL, size INTEGER NOT NULL, state TEXT NOT NULL, tries INTEGER NOT NULL, until INTEGER NOT NULL) WITHOUT ROWID;
+      DROP TABLE IF EXISTS mcp_doors;
+      DROP TABLE IF EXISTS mcp_apps;
+      DROP TABLE IF EXISTS mcp_new;
+      DROP TABLE IF EXISTS mcp_can;
+      DROP TABLE IF EXISTS mcp_pairs;
+      DROP TABLE IF EXISTS mcp_msgs;
+      DROP TABLE IF EXISTS mcp_answers;
+      DROP TABLE IF EXISTS mcp_links;
       CREATE TABLE IF NOT EXISTS file_tokens (h TEXT PRIMARY KEY, id TEXT NOT NULL, kind TEXT NOT NULL, exp INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS strangers (code TEXT PRIMARY KEY, net TEXT NOT NULL, ts INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS mail_code (
@@ -708,12 +714,16 @@ export class MailboxBase extends DurableObject<Env> {
       return;
     }
     if (f.t === "probe_ok") return;
+    // The answer of a helper to a question of this relay for a chat app (chat-apps.ts): it counts like the answer to a check.
+    if ((f.t === "chat_ok" || f.t === "chat_part") && this.chatApps?.onFrame(ws, f)) return;
     // Confirming goes on over the limit: else the message would come again and again. Far over it, the connection ends for today.
     if (f.t !== "req") {
       if ((this.today().n.frames ?? 0) >= 1.5 * this.limits.framesPerDay) return closeQuietly(ws, CLOSE.RATE_LIMITED, "too many frames today");
       this.spend("frames", 1, Infinity);
     }
     if (f.t === "ack") return this.onAck(ws, att, f);
+    // The background service of this account holds closed sessions for chat apps (chat-apps.ts hold): in memory only.
+    if (f.t === "chat_hold") return void (this.chatUsed() && this.chat.hold(ws, f));
     if (f.t === "req") {
       const rid = typeof f.rid === "string" ? f.rid.slice(0, 64) : "";
       try {
@@ -800,8 +810,9 @@ export class MailboxBase extends DurableObject<Env> {
         session: att.session,
         instance: att.instance,
         online: this.onlineNames(),
-        requests: this.pendingRequestCount(),
         share_status: this.getMeta("share_status") === "off" ? "invisible" : "contacts",
+        // The number of the list "what other people share with me" (presence.ts): a helper with an older number asks for the list.
+        shared_rev: Number(this.getMeta("shared_rev") ?? 0),
         // Absent: this relay has no usernames. null: this person has none yet.
         ...(this.usernamesOn() ? { username: this.myUsername() } : {}),
         // For the next connection (the Worker then knows that this code is registered). None without the relay's secret.
@@ -890,6 +901,7 @@ export class MailboxBase extends DurableObject<Env> {
     ws.serializeAttachment({ ...att, state: "auth", at: 0 });
     for (const done of [...(this.waitingOn.get(ws) ?? [])]) done(false);
     this.hookPass.gone(ws);
+    this.chatApps?.socketGone(ws);
     if (this.open) {
       if (!this.day && att.day) [this.day, this.dayNew] = [att.day, 1];
       this.saveDay();
@@ -962,13 +974,14 @@ export class MailboxBase extends DurableObject<Env> {
         return this.listSessionsOf(codeArg(args.code));
       case "allow":
         this.setContact(codeArg(args.code), "allowed");
+        await this.onAllowed(codeArg(args.code));
         return { ok: true };
       case "block": {
         const c = codeArg(args.code);
         // Somebody who never was a contact goes on as a stranger whose request waits: the same answers as before.
         if (this.contactState(c) === null) this.sql.exec("INSERT INTO strangers (code, net, ts, blocked) VALUES (?, '', ?, 1) ON CONFLICT(code) DO UPDATE SET blocked = 1", c, 0);
         this.setContact(c, "blocked");
-        this.sql.exec("DELETE FROM requests WHERE from_code = ?", c);
+        this.onContactGone(c);
         return { ok: true };
       }
       case "unblock":
@@ -976,13 +989,10 @@ export class MailboxBase extends DurableObject<Env> {
         this.sql.exec("DELETE FROM strangers WHERE code = ?", codeArg(args.code));
         return { ok: true };
       case "list_requests":
-        return {
-          requests: this.sql
-            .exec<{ from_code: string; n: number; first: number }>("SELECT from_code, COUNT(*) AS n, MIN(ts) AS first FROM requests GROUP BY from_code ORDER BY first")
-            .toArray(),
-        };
+        // The server keeps no request: the list is on the person's computer, in the helper that was open when it came.
+        return { requests: [] };
       case "accept_request":
-        return this.acceptRequest(codeArg(args.code), att);
+        return this.acceptRequest(codeArg(args.code));
       case "rotate_keys":
         return this.rotateKeys(args);
       case "whoami": {
@@ -1039,6 +1049,7 @@ export class MailboxBase extends DurableObject<Env> {
    */
   private async unregister(forget = false): Promise<{ deleted: true }> {
     const me = this.requireKeys();
+    await this.onLeaving().catch((e) => console.warn("share entries not taken back", (e as Error).message));
     for (const h of this.sql.exec<{ hash: string; prev_hash: string | null }>("SELECT hash, prev_hash FROM hooks").toArray()) await this.forgetHooks(h.hash, h.prev_hash);
     for (const { hash } of this.sql.exec<{ hash: string }>("SELECT hash FROM invites UNION SELECT hash FROM invites_used").toArray()) await again(async () => addresses(this.env, hash).deleteInvite(hash));
     // The member row of an org goes before the account (org.ts): when its object does not answer, nothing was deleted yet.
@@ -1046,8 +1057,8 @@ export class MailboxBase extends DurableObject<Env> {
     const gone = await keysHash(me);
     await again(async () => codes(this.env, me.code).codeLeft(me.code, gone));
     await again(async () => global(this.env).emailLeft(me.code, forget));
-    await this.mcp.closeAll();
-    this.mcpDoor = this.fileLinks = undefined; // (their tables go with the rest)
+    if (this.chatUsed()) await this.chat.closeAll();
+    this.chatApps = undefined; // (its tables go with the rest)
     // Files: waiting files to me are deleted (their senders learn it); my uploads are aborted.
     for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in").toArray()) await this.fileFinish(f.id, "refused", "the recipient left peerlink").catch(() => {});
     for (const f of this.sql.exec<{ id: string; to_code: string; obj: string; upload_id: string; state: string }>("SELECT id, to_code, obj, upload_id, state FROM files_out").toArray()) {
@@ -1102,11 +1113,9 @@ export class MailboxBase extends DurableObject<Env> {
     await this.month(FILES, "new files");
     const me = this.requireKeys();
     const bucket = this.bucket();
-    // A file for the person of a chat app ("mcp:<app>"), from one session: no other mailbox is asked.
-    const app = typeof args.to === "string" && /^mcp:[A-Za-z0-9_-]{16,64}$/.test(args.to) ? args.to.slice(4) : null;
-    const to = app ? `mcp:${app}` : codeArg(args.to);
+    // (A file for the person of a chat app is not stored here: it goes through the open connection, chat-apps.ts.)
+    const to = codeArg(args.to);
     const toSession = str(args.to_session, "to_session", 64);
-    if (app) this.mcp.appOf(app, toSession);
     const size = Number(args.size);
     if (!Number.isInteger(size) || size <= 0) throw new RelayError(400, "bad_request", "size must be a positive integer");
     if (size > this.maxCipherBytes()) throw new RelayError(413, "file_too_big", `a file can be at most ${Math.round(this.limits.maxFileBytes / 1_000_000)} MB`);
@@ -1117,14 +1126,12 @@ export class MailboxBase extends DurableObject<Env> {
     const id = ulid();
     const obj = `f/${randomToken(128)}`;
     // The recipient's mailbox checks that we are an accepted contact and that the session has room.
-    if (app) await this.roomFor(size, att?.net ?? "");
-    else await this.other(to).fileReserve(me.code, toSession, size, id, obj, att?.net ?? "");
+    await this.other(to).fileReserve(me.code, toSession, size, id, obj, att?.net ?? "");
     let uploadId: string;
     try {
       uploadId = (await bucket.createMultipartUpload(obj)).uploadId;
     } catch (e) {
-      if (app) await this.freeBytes(size);
-      else await this.env.MAILBOX.getByName(to).fileDrop(id);
+      await this.env.MAILBOX.getByName(to).fileDrop(id);
       throw e;
     }
     this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", dayKey, Date.now() + 2 * 24 * 3600 * 1000);
@@ -1185,14 +1192,12 @@ export class MailboxBase extends DurableObject<Env> {
   }
 
   /** Sender: all parts are stored; complete the object and tell the recipient's mailbox it is ready. */
-  private async filePutDone(id: string, link?: unknown): Promise<unknown> {
+  private async filePutDone(id: string): Promise<unknown> {
     const f = this.sql.exec<{ to_code: string; obj: string; upload_id: string; size: number; parts: string; state: string }>(
       "SELECT to_code, obj, upload_id, size, parts, state FROM files_out WHERE id = ?", id,
     ).toArray()[0];
     if (!f) throw new RelayError(404, "not_found", "unknown file");
     if (f.state !== "uploading") return { state: f.state };
-    const chat = f.to_code.startsWith("mcp:");
-    if (chat && !/^[0-9a-f]{64}$/.test(String(link))) throw new RelayError(400, "bad_request", "link is not valid");
     const parts = JSON.parse(f.parts) as Record<string, string>;
     const n = Math.ceil(f.size / this.limits.filePartBytes);
     const list = [];
@@ -1203,20 +1208,12 @@ export class MailboxBase extends DurableObject<Env> {
     const done = await this.bucket().resumeMultipartUpload(f.obj, f.upload_id).complete(list);
     if (done.size !== f.size) {
       await this.bucket().delete(f.obj);
-      if (chat) await this.freeBytes(f.size);
-      else await this.env.MAILBOX.getByName(f.to_code).fileDrop(id);
+      await this.env.MAILBOX.getByName(f.to_code).fileDrop(id);
       this.sql.exec("UPDATE files_out SET state = 'failed' WHERE id = ?", id);
       throw new RelayError(409, "size_mismatch", "the stored file has another size than announced; nothing was sent");
     }
     this.sql.exec("UPDATE files_out SET state = 'uploaded' WHERE id = ?", id);
     this.sql.exec("DELETE FROM file_tokens WHERE id = ? AND kind = 'up'", id);
-    if (chat) {
-      // From here on the link owns the stored file (file-links.ts).
-      const session = this.sql.exec<{ to_session: string }>("SELECT to_session FROM files_out WHERE id = ?", id).one().to_session;
-      this.sql.exec("DELETE FROM files_out WHERE id = ?", id);
-      const app = f.to_code.slice(4);
-      return { state: "uploaded", ...(await this.links.openOut({ hash: String(link), id, door: this.mcp.appOf(app, session), app, obj: f.obj, size: f.size })) };
-    }
     await this.env.MAILBOX.getByName(f.to_code).fileReady(id);
     return { state: "uploaded" };
   }
@@ -1232,11 +1229,9 @@ export class MailboxBase extends DurableObject<Env> {
     return { ok: true };
   }
 
-  /** The other side of a file of mine forgets it. (For a chat app there is no other mailbox: only its space is free again.) */
+  /** The other side of a file of mine forgets it. */
   private async forgetAt(to: string, id: string): Promise<void> {
-    if (!to.startsWith("mcp:")) return void (await this.env.MAILBOX.getByName(to).fileForget(id));
-    const f = this.sql.exec<{ size: number; state: string }>("SELECT size, state FROM files_out WHERE id = ?", id).toArray()[0];
-    if (f?.state === "uploading") await this.freeBytes(f.size);
+    await this.env.MAILBOX.getByName(to).fileForget(id);
   }
 
   private async roomFor(size: number, nets: string): Promise<void> {
@@ -1245,8 +1240,8 @@ export class MailboxBase extends DurableObject<Env> {
     if (room === "full") throw new RelayError(507, "bucket_full", "the peerlink server's file storage is full right now; try again later");
   }
 
-  // Files from outside peerlink: a chat app ("mcp:<app>", file-links.ts) or a webhook ("hook:<name>"). One path for both:
-  // the file is sealed to this person's key before it comes here, waits as one object in the list of received files, and
+  // Files from outside peerlink that are stored: a webhook ("hook:<name>"). (A file of a chat app is not stored: chat-apps.ts.)
+  // The file is sealed to this person's key before it comes here, waits as one object in the list of received files, and
   // the helper takes it like a file of a contact. Nothing is reserved before the sender proved who it is.
 
   private async outsideReserve(from: string, session: string, size: number, id: string): Promise<string> {
@@ -1278,33 +1273,6 @@ export class MailboxBase extends DurableObject<Env> {
     const f = this.sql.exec<{ obj: string }>("SELECT obj FROM files_in WHERE id = ?", id).toArray()[0];
     if (f) await this.env.FILES?.delete(f.obj).catch(() => {});
     await this.fileDrop(id);
-  }
-
-  private fileLinks: FileLinks | undefined;
-  private get links(): FileLinks {
-    return (this.fileLinks ??= new FileLinks({
-      sql: this.sql,
-      limits: this.limits,
-      boxPk: () => this.requireKeys().box_pk,
-      code: () => this.requireKeys().code,
-      sessionOf: (door) => this.mcp.sessionOf(door),
-      closed: (session) => !this.sockets().some((x) => x.a.session === session),
-      reserve: (from, session, size, id) => this.outsideReserve(from, session, size, id),
-      ready: (id) => this.outsideReady(id),
-      drop: (id) => this.outsideDrop(id),
-      free: async (obj, size) => {
-        await this.env.FILES?.delete(obj).catch(() => {});
-        await this.freeBytes(size);
-      },
-      deliver: async (env, session) => {
-        await this.put(env, session, newestOf(this.sockets().filter((x) => x.a.session === session)));
-      },
-      directory: {
-        put: async (hash) => again(async () => addresses(this.env, hash).putMcp(hash, this.requireKeys().code)),
-        del: async (hash) => again(async () => addresses(this.env, hash).deleteMcp(hash)),
-      },
-      wake: () => this.scheduleAlarm(),
-    }));
   }
 
   /** Recipient side (called by the sender's mailbox): room for one more file in this session? */
@@ -1422,11 +1390,10 @@ export class MailboxBase extends DurableObject<Env> {
 
   private async expireFiles(): Promise<void> {
     const now = Date.now();
-    await this.links.expire();
+    if (this.chatUsed()) await this.chat.expire();
     await this.dropUnfinished();
     for (const f of this.sql.exec<{ id: string }>("SELECT id FROM files_in WHERE expires < ?", now).toArray()) await this.fileFinish(f.id, "expired").catch(() => {});
     for (const f of this.sql.exec<{ id: string; to_code: string; obj: string; upload_id: string; state: string }>("SELECT id, to_code, obj, upload_id, state FROM files_out WHERE expires < ?", now - FILE_OUT_GRACE_MS).toArray()) {
-      if (f.to_code.startsWith("mcp:")) await this.forgetAt(f.to_code, f.id);
       if (f.state === "uploading") await this.env.FILES?.resumeMultipartUpload(f.obj, f.upload_id).abort().catch(() => {});
       this.sql.exec("DELETE FROM files_out WHERE id = ?", f.id);
     }
@@ -1440,7 +1407,7 @@ export class MailboxBase extends DurableObject<Env> {
       case "file_put_status":
         return this.filePutStatus(str(args.id, "id", 64));
       case "file_put_done":
-        return this.filePutDone(str(args.id, "id", 64), args.link);
+        return this.filePutDone(str(args.id, "id", 64));
       case "file_put_abort":
         return this.filePutAbort(str(args.id, "id", 64));
       case "file_get":
@@ -1470,7 +1437,11 @@ export class MailboxBase extends DurableObject<Env> {
       case "mcp_app_off":
       case "mcp_state":
       case "mcp_answer":
-        return this.mcp.op(op, args);
+        return this.chat.op(op, args);
+      case "mcp_link":
+        // A file of this session for the person of a chat app: the link's hash, to find the session. The file stays in the helper.
+        if (!att) throw new RelayError(400, "bad_request", "only a session can make this link");
+        return this.chat.openOut(att.session, str(args.app, "app", 64), str(args.link, "link", 64));
       default:
         return this.moreOp(op, args, att);
     }
@@ -1481,91 +1452,125 @@ export class MailboxBase extends DurableObject<Env> {
     throw new RelayError(400, "bad_request", `unknown op ${op}`);
   }
 
-  // ---------------------------------------------------------------- MCP for chat apps (mcp-door.ts)
+  // ---------------------------------------------------------------- chat apps (chat-apps.ts)
 
-  private mcpDoor: McpDoor | undefined;
-  private get mcp(): McpDoor {
-    return (this.mcpDoor ??= new McpDoor({
+  private chatApps: ChatApps | undefined;
+  /**
+   * Did this person ever connect a chat app? Most people never do: then no table is made for it, and nothing of this part
+   * runs at a login, an alarm or a share list (a mailbox with no chat app costs nothing more than before).
+   */
+  private chatUsed(): boolean {
+    return this.chatApps !== undefined || this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_apps'").toArray().length > 0;
+  }
+  private get chat(): ChatApps {
+    const sockOf = (session: string) => newestOf(this.sockets().filter((x) => x.a.session === session));
+    // (A getter: a test, and the end of the month, can give this object other limits.)
+    const limits = () => this.limits;
+    return (this.chatApps ??= new ChatApps({
       sql: this.sql,
-      limits: this.limits,
+      get limits() {
+        return limits();
+      },
       chatUrl: (this.env.CHAT_URL ?? "").replace(/\/+$/, ""),
       code: () => this.requireKeys().code,
       boxPk: () => this.requireKeys().box_pk,
-      live: (session) => {
-        const m = newestOf(this.sockets().filter((x) => x.a.session === session));
-        return m ? (m.a.status === "busy" || m.a.status === "waiting_permission" ? m.a.status : "idle") : null;
+      account: () => this.myUsername(),
+      socket: (session) => {
+        const m = sockOf(session);
+        return m ? { ws: m.ws, state: m.a.status === "busy" || m.a.status === "waiting_permission" ? m.a.status : "idle" } : null;
       },
-      // Questions from chat apps take at most half of the day and half of the mailbox: people can always write.
+      notThere: (session) => (this.sql.exec<{ state: string | null }>("SELECT state FROM sessions WHERE name = ?", session).toArray()[0]?.state === "closed" ? "closed" : "offline"),
+      // Questions from chat apps take at most half of the day: people can always write. Answers count in the whole day.
       spend: (kind, bytes) => {
         const part = kind === "question" ? 2 : 1;
-        if (kind === "state") return this.spend("receipts", 1, this.limits.receiptsPerDay);
-        if (kind === "question" && this.queuedCount() >= this.limits.maxQueued / part) throw new RelayError(429, "rate_limited", "too many messages wait for this person");
         this.spend("bytes", bytes, this.limits.envelopeBytesPerDay / part);
-        this.spend("messages", 1, this.limits.messagesPerDay / part);
+        if (kind === "question") this.spend("messages", 1, this.limits.messagesPerDay / part);
       },
-      deliver: async (env, session) => {
-        await this.put(env, session, newestOf(this.sockets().filter((x) => x.a.session === session)));
+      countFile: (from) => {
+        const day = utcDay();
+        const [one, all] = [`outside:${from}:${day}`, `outside:${day}`];
+        const n = (k: string) => this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", k).toArray()[0]?.n ?? 0;
+        if (n(one) >= this.limits.outsideFilesPerDay || n(all) >= this.limits.outsideFilesPerPersonDay) throw new RelayError(429, "files_limit", `too many files today; the limit resets at ${MailboxBase.nextUtcMidnight()} (midnight UTC)`);
+        for (const k of [one, all]) this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", k, Date.now() + 2 * 24 * 3600 * 1000);
       },
-      notify: (event, text, data, session) => this.notify(event, text, data, session),
-      links: () => this.links,
+      // (A message of a chat app passes or it is refused, like a message of a person: put() stores none of them.)
+      // (`via`: the connection of the background service that holds this closed session for the chat app, frame "chat_hold".)
+      hand: async (env, session, via) => (await this.put(env, session, via ? (this.sockets().find((x) => x.ws === via) ?? null) : sockOf(session))).status as "delivered" | "closed" | "offline" | "unconfirmed",
+      notice: async (event, text, data, session) => {
+        const sock = sockOf(session);
+        if (!sock) return false;
+        const me = this.requireKeys();
+        const id = ulid();
+        const plain: SystemPlain = { t: "system", id, to: me.code, ts: Date.now(), event, text, data };
+        const env: Envelope = { v: 1, id, kind: "system", from: "relay", to: me.code, session, hop: 0, ts: Date.now(), ciphertext: toB64(await sealBox(utf8(JSON.stringify(plain)), fromB64(me.box_pk))) };
+        return this.hand(env, sock.ws, -(1 + Math.floor(Math.random() * 2 ** 46)), this.limits.confirmMs, false);
+      },
       wake: () => this.scheduleAlarm(),
       directory: {
+        owner: async (hash) => again(async () => addresses(this.env, hash).getMcp(hash)),
         put: async (hash) => again(async () => addresses(this.env, hash).putMcp(hash, this.requireKeys().code)),
         del: async (hash) => again(async () => addresses(this.env, hash).deleteMcp(hash)),
       },
     }));
   }
-  // (RPC from ChatDoor only. An address of a person who left is not open.)
-  private mcpRpc(): McpDoor {
-    this.req();
-    if (!this.keys()) throw new RelayError(404, "not_found", "this MCP address is not open");
-    return this.mcp;
+
+  /** The chat apps of one session's share list (presence.ts, "set_shares"). */
+  protected async chatShares(session: string, apps: unknown): Promise<{ unknown: string[]; full: string[]; taken: string[] }> {
+    // (Every login says its lists: a person with no chat app says an empty one, and no table is made for it.)
+    if (Array.isArray(apps) && !apps.length && !this.chatUsed()) return { unknown: [], full: [], taken: [] };
+    return this.chat.setShares(session, apps);
   }
-  mcpLook(hash: string): DoorInfo | null {
-    return this.mcpRpc().look(hash);
+
+  // (RPC from ChatDoor only. An address of a person who left is not open.)
+  private chatRpc(): ChatApps {
+    this.req();
+    if (!this.keys() || !this.chatUsed()) throw new RelayError(404, "not_found", "this address of a chat app is not open");
+    return this.chat;
+  }
+  async mcpLook(hash: string): Promise<AddrInfo | null> {
+    return this.chatRpc().look(hash);
   }
   mcpOwnerPk(hash: string): string {
-    return this.mcpRpc().ownerPk(hash);
+    return this.chatRpc().ownerPk(hash);
   }
-  async mcpConnect(hash: string, a: { app: string; keyHash: string; name: string; host: string; known: boolean; box: string }): Promise<void> {
-    await this.mcpRpc().connect(hash, a);
+  async mcpLetIn(hash: string, a: { keyHash: string; host: string; known: boolean; box: string }): Promise<{ app: string }> {
+    return this.chatRpc().letIn(hash, a);
   }
   mcpBoxPk(hash: string, a: AppAuth): string {
-    return this.mcpRpc().boxPk(hash, a);
+    return this.chatRpc().boxPk(hash, a);
   }
-  async mcpSend(hash: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): Promise<{ id: string; repeated: boolean }> {
-    return this.mcpRpc().send(hash, a, m);
+  mcpSessions(hash: string, a: AppAuth): { account: string | null; sessions: SharedSession[] } {
+    return this.chatRpc().sessions(hash, a);
   }
-  mcpRead(hash: string, a: AppAuth, id: string | null): ReadResult | null {
-    return this.mcpRpc().read(hash, a, id);
+  async mcpSend(hash: string, a: AppAuth, m: { id: string; tag: string; ciphertext: string; link?: { hash: string } }): Promise<SendAnswer & { until?: number; maxBytes?: number }> {
+    return this.awake(() => this.chatRpc().send(hash, a, m));
   }
-  mcpState(hash: string, a: AppAuth): ReadResult["session"] {
-    return this.mcpRpc().state(hash, a);
+  async mcpRead(hash: string, a: AppAuth, msg: { id: string; tag: string } | null, waitMs: number): Promise<ReadAnswer | null> {
+    return this.awake(() => this.chatRpc().read(hash, a, msg, waitMs));
   }
-  async mcpFileOpen(hash: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed: boolean }> {
-    return this.mcpRpc().openFile(hash, a, m);
+  /**
+   * A call of a chat app can wait for its session's helper (up to 45 seconds): this object is awake all that time, and the
+   * month counts that time as object time (audit F-11), not only the 100 ms of a request.
+   */
+  private async awake<T>(run: () => Promise<T>): Promise<T> {
+    const t = Date.now();
+    try {
+      return await run();
+    } finally {
+      this.count("do_ms", Date.now() - t);
+    }
   }
-  private linkRpc(): FileLinks {
-    this.mcpRpc();
-    return this.links;
+  async mcpLinkInfo(hash: string): Promise<LinkInfo | null> {
+    return this.chatRpc().linkInfo(hash);
   }
-  mcpFileInfo(hash: string): LinkInfo | null {
-    return this.linkRpc().info(hash);
+  async mcpFilePut(hash: string, sealed: Uint8Array): Promise<{ ok: true }> {
+    return this.chatRpc().putFile(hash, sealed);
   }
-  async mcpFileStart(hash: string, size: number): Promise<{ obj: string }> {
-    return this.linkRpc().start(hash, size);
-  }
-  mcpFileStored(hash: string): Promise<{ closed: boolean }> {
-    return this.linkRpc().stored(hash);
-  }
-  async mcpFileBack(hash: string): Promise<void> {
-    await this.linkRpc().back(hash);
-  }
-  mcpFileTake(hash: string): { obj: string; size: number } {
-    return this.linkRpc().take(hash);
+  async mcpFileTake(hash: string): Promise<Uint8Array> {
+    return this.chatRpc().takeFile(hash);
   }
   async mcpFileTaken(hash: string): Promise<void> {
-    await this.linkRpc().taken(hash);
+    await this.chatRpc().fileTaken(hash);
   }
 
   // ---------------------------------------------------------------- public webhooks
@@ -1962,8 +1967,8 @@ export class MailboxBase extends DurableObject<Env> {
     if (!(await verifyEd25519(sign_pk, str(args.sig_new, "sig_new"), msg))) throw new RelayError(401, "unauthorized", "new key signature invalid");
     this.setMeta("sign_pk", sign_pk);
     this.setMeta("box_pk", box_pk);
-    // New keys: every chat app needs a new yes.
-    await this.mcp.closeAll();
+    // New keys: every chat app is disconnected (its key was sealed for the old key).
+    if (this.chatUsed()) await this.chat.closeAll();
     this.setMeta("rotated", String(Date.now()));
     this.keyCache = undefined;
     return { ok: true };
@@ -2324,14 +2329,14 @@ export class MailboxBase extends DurableObject<Env> {
     // shared; somebody who never was one gets the answers for a request that waits.
     if (state === "blocked") {
       if (this.sql.exec("SELECT 1 FROM strangers WHERE code = ? AND blocked = 1", env.from).toArray().length)
-        return env.session === CONTROL_SESSION ? { status: "request_sent", id: env.id, session: null } : this.storeRequest(env, opts, true);
+        return env.session === CONTROL_SESSION ? { status: "request_sent", id: env.id, session: null } : this.passRequest(env, opts, true);
       return env.session === CONTROL_SESSION ? MailboxBase.unseen(env) : this.inSameTime(async () => MailboxBase.unseen(env));
     }
     // A hidden notice (share, rename, access) from someone who is not a contact is no contact request. It is dropped, but
     // for a colleague: both are members of one org now. Two ids are compared inside this object and no other object is
     // asked, so the answer and its time are the same for a stranger, for a member of another org and for an individual.
     if (state === null && env.session === CONTROL_SESSION) return opts.org !== undefined && opts.org === this.orgs.activeId() ? this.orgNotice(env) : { status: "request_sent", id: env.id, session: null };
-    if (state === null) return this.storeRequest(env, opts);
+    if (state === null) return this.passRequest(env, opts);
     if (this.queuedCount() >= this.limits.maxQueued) throw new RelayError(429, "rate_limited", "the recipient's mailbox is full");
     // Not shared with the sender (an answer, a hidden notice, no session named): open or closed, the answer is the same.
     if (env.from !== me.code && this.hiddenFrom(env.from, env.session)) {
@@ -2477,7 +2482,7 @@ export class MailboxBase extends DurableObject<Env> {
    * it is refused. The server keeps none, sealed or not.
    */
   private static passesOnly(env: Envelope): boolean {
-    return env.kind === "peer" && env.session !== CONTROL_SESSION;
+    return (env.kind === "peer" && env.session !== CONTROL_SESSION) || env.kind === "mcp";
   }
 
   /** No connection of that session: did it say goodbye (closed), or is it only not reachable now? */
@@ -2523,6 +2528,11 @@ export class MailboxBase extends DurableObject<Env> {
     return r;
   }
 
+  /** Extension points (presence, the list of shared sessions): this person allowed a code, dropped one, or leaves. */
+  protected async onAllowed(_code: string): Promise<void> {}
+  protected onContactGone(_code: string): void {}
+  protected async onLeaving(): Promise<void> {}
+
   /** Extension point (presence): a message was passed to this connection, and its helper did not confirm it. */
   protected onUnconfirmed(_ws: WebSocket, _a: Attachment): void {}
 
@@ -2565,16 +2575,15 @@ export class MailboxBase extends DurableObject<Env> {
     return { status: "queued", id: env.id, session: target };
   }
 
-  protected pendingRequestCount(): number {
-    return this.sql.exec<{ n: number }>("SELECT COUNT(DISTINCT from_code) AS n FROM requests").one().n;
-  }
-
   /**
-   * A message from somebody who is not a contact: a contact request. One message of each stranger waits, the newest. One
-   * network can place few new ones a day, and when the list is full, the network with the most loses its oldest: so
-   * nobody can close this way for honest people. `drop`: the sender is blocked; the answers stay the same, and nothing waits.
+   * A message from somebody who is not a contact: a contact request. It goes to a helper of this person that is open in
+   * this moment, which keeps it on the person's computer. Nobody open: it is lost, and nothing is stored here. The answer
+   * is the same in both cases and comes at once, so a stranger never learns if somebody is there. (What stays here: that
+   * this code asked, with its network group and the time, for the limits. One network can place few new ones a day, and
+   * when the list is full, the network with the most loses its oldest: so nobody can close this way for honest people.)
+   * `drop`: the sender is blocked; the answers stay the same, and nothing is passed on.
    */
-  private async storeRequest(env: Envelope, opts: DeliverOpts, drop = false): Promise<DeliverResult> {
+  private async passRequest(env: Envelope, opts: DeliverOpts, drop = false): Promise<DeliverResult> {
     await this.month(STRANGERS, "messages to people who did not accept you yet");
     const now = Date.now();
     const row = this.sql.exec<{ ts: number }>("SELECT ts FROM strangers WHERE code = ?", env.from).toArray()[0];
@@ -2592,10 +2601,13 @@ export class MailboxBase extends DurableObject<Env> {
       this.dropFullest();
     }
     if (!drop) {
-      this.sql.exec("INSERT INTO requests (from_code, ts, body) VALUES (?, ?, ?)", env.from, now, JSON.stringify(env));
-      this.sql.exec("DELETE FROM requests WHERE from_code = ? AND seq NOT IN (SELECT seq FROM requests WHERE from_code = ? ORDER BY seq DESC LIMIT ?)", env.from, env.from, this.limits.maxRequestsPerSender);
-      this.scheduleAlarm().catch((e) => console.error("alarm", e));
-      if (isNew) this.onNewRequest(env.from);
+      const sock = newestOf(this.sockets());
+      try {
+        // (No wait for a confirmation: the time of the answer must not say if a helper is there.)
+        sock?.ws.send(`{"t":"env","seq":${-(1 + Math.floor(Math.random() * 2 ** 46))},"request":1,"env":${JSON.stringify(env)}}`);
+      } catch {
+        /* closed under us: lost, as with nobody there */
+      }
     }
     return { status: "request_sent", id: env.id, session: null };
   }
@@ -2609,45 +2621,48 @@ export class MailboxBase extends DurableObject<Env> {
           "SELECT code FROM strangers s WHERE ts > 0 ORDER BY blocked DESC, (SELECT COUNT(*) FROM strangers x WHERE x.ts > 0 AND x.net = s.net) DESC, ts LIMIT 1",
         )
         .one().code;
-      this.sql.exec("DELETE FROM requests WHERE from_code = ?", out);
       this.sql.exec("UPDATE strangers SET ts = 0 WHERE code = ? AND blocked = 1", out);
       this.sql.exec("DELETE FROM strangers WHERE code = ? AND blocked = 0", out);
     }
   }
 
-  /**
-   * A new contact request never wakes Claude. Online helpers get a small frame
-   * (no stored envelope) and mention it in their next tool result.
-   */
-  protected onNewRequest(from: string): void {
-    const frame = JSON.stringify({ t: "requests", n: this.pendingRequestCount(), from });
-    for (const s of this.sockets()) {
-      try {
-        s.ws.send(frame);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-
-  private async acceptRequest(code: string, att: Attachment | null): Promise<{ moved: number }> {
+  private async acceptRequest(code: string): Promise<{ moved: number }> {
     this.setContact(code, "allowed");
-    const live = this.sockets();
-    const sock = att ? (live.find((s) => s.a.instance === att.instance) ?? null) : live.length === 1 ? live[0]! : null;
-    const rows = this.sql.exec<{ seq: number; body: string }>("SELECT seq, body FROM requests WHERE from_code = ? ORDER BY seq", code).toArray();
-    for (const r of rows) this.store(JSON.parse(r.body) as Envelope, sock?.a.session ?? null, sock);
-    this.sql.exec("DELETE FROM requests WHERE from_code = ?", code);
+    await this.onAllowed(code);
+    // (The request itself is on the person's computer: the helper gives it to the session now.)
     this.sql.exec("DELETE FROM strangers WHERE code = ?", code);
-    return { moved: rows.length };
+    return { moved: 0 };
   }
 
-  /** Create a sealed "system" envelope for the owner. session null = every online session (or the next one to connect). */
-  protected async notify(event: string, text: string, data: SystemPlain["data"], session: string | null): Promise<void> {
+  /** A sealed "system" envelope for the owner. */
+  private async sealed(event: string, text: string, data: SystemPlain["data"], session: string | null): Promise<Envelope> {
     const me = this.requireKeys();
     const id = ulid();
     const plain: SystemPlain = { t: "system", id, to: me.code, ts: Date.now(), event, text, ...(data ? { data } : {}) };
     const ct = await sealBox(utf8(JSON.stringify(plain)), fromB64(me.box_pk));
-    const env: Envelope = { v: 1, id, kind: "system", from: "relay", to: me.code, session, hop: 0, ts: Date.now(), ciphertext: toB64(ct) };
+    return { v: 1, id, kind: "system", from: "relay", to: me.code, session, hop: 0, ts: Date.now(), ciphertext: toB64(ct) };
+  }
+
+  /**
+   * A notice of the server that is true only in this moment ("that session closed"): it goes to the open session, or to
+   * every open one when none is named, and nothing keeps it. No session open: dropped.
+   */
+  protected async tell(event: string, text: string, data: SystemPlain["data"], session: string | null): Promise<void> {
+    const live = this.sockets().filter((s) => session === null || s.a.session === session);
+    if (!live.length) return;
+    const frame = `{"t":"env","seq":${-(1 + Math.floor(Math.random() * 2 ** 46))},"env":${JSON.stringify(await this.sealed(event, text, data, session))}}`;
+    for (const s of session === null ? live : [newestOf(live)!]) {
+      try {
+        s.ws.send(frame);
+      } catch {
+        /* closed under us */
+      }
+    }
+  }
+
+  /** A notice of the server that waits for the owner. session null = every online session (or the next one to connect). */
+  protected async notify(event: string, text: string, data: SystemPlain["data"], session: string | null): Promise<void> {
+    const env = await this.sealed(event, text, data, session);
     const live = this.sockets();
     if (session !== null) {
       const m = live.filter((s) => s.a.session === session);
@@ -2668,7 +2683,6 @@ export class MailboxBase extends DurableObject<Env> {
     const cutoff = Date.now() - this.limits.envelopeTtlMs;
     this.onExpire(cutoff);
     this.sql.exec("DELETE FROM envelopes WHERE ts < ?", cutoff);
-    this.sql.exec("DELETE FROM requests WHERE ts < ?", cutoff);
     this.sql.exec("DELETE FROM strangers WHERE ts < ? AND blocked = 0", cutoff);
     this.sql.exec("UPDATE strangers SET ts = 0 WHERE ts > 0 AND ts < ?", cutoff);
     this.desk.purge();
@@ -2685,14 +2699,12 @@ export class MailboxBase extends DurableObject<Env> {
 
   /** Next time an alarm is needed, or null. */
   protected nextAlarm(): number | null {
-    const r = this.sql
-      .exec<{ t: number | null }>("SELECT MIN(t) AS t FROM (SELECT MIN(ts) AS t FROM envelopes UNION ALL SELECT MIN(ts) AS t FROM requests)")
-      .one();
+    const r = this.sql.exec<{ t: number | null }>("SELECT MIN(ts) AS t FROM envelopes").one();
     const envExpiry = r.t === null ? null : r.t + this.limits.envelopeTtlMs + 1000;
     const fileT = this.sql.exec<{ t: number | null }>(`SELECT MIN(t) AS t FROM (SELECT MIN(expires) AS t FROM files_in UNION ALL SELECT MIN(expires) - ${this.limits.fileTtlMs - UPLOAD_MS} AS t FROM files_in WHERE state = 'uploading' UNION ALL SELECT MIN(expires) + ${FILE_OUT_GRACE_MS} AS t FROM files_out)`).one().t;
     const fileExpiry = fileT === null ? null : fileT + 1000;
     const codeT = this.desk.nextEnd();
-    const linkT = this.links.nextEnd();
+    const linkT = this.chatUsed() ? this.chat.nextEnd() : null;
     const paused = Number(this.getMeta("paused") ?? 0);
     const all = [envExpiry === null ? null : Math.max(envExpiry, paused + 1000), fileExpiry, linkT === null ? null : linkT + 1000, codeT === null ? null : codeT + 1000, this.nextExtraDeadline()].filter((t): t is number => t !== null);
     return all.length ? Math.min(...all) : null;

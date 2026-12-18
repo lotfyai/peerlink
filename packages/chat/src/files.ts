@@ -1,43 +1,46 @@
-// Files between the person of a chat app and the session. A connector that was added by its address gets no files from
+// Files between the person of a chat app and ONE session. A connector that was added by its address gets no files from
 // Claude (claude.com/docs/connectors/building/files), so a link of this Worker carries the file. ChatGPT gives one itself.
+// A link belongs to the session that the chat app named, from the moment it is made, and never moves to another one: the
+// page says the session's name in its title, and never asks which session.
 //
-//   GET  /f/<link>          the page: choose a file, or save one
-//   PUT  /f/<link>          the file, sealed in the browser (header x-peerlink-sealed: 1)
+//   GET  /f/<link>          the page: choose a file for "shop", or save one from it
+//   PUT  /f/<link>          the file, sealed in the browser for the session's computer (header x-peerlink-sealed: 1)
 //   PUT  /f/<link>/<name>   the plain file, from a program: "curl -T photo.jpg <link>/". It is sealed here at once
 //   POST /f/<link>/get      the locked file of a session; the page opens it with the key after "#"
-//   POST /f/<link>/done     the page has it: the copy at the server goes
+//   POST /f/<link>/done     the page has it: the link ends
 //
-// Nothing is stored or logged here, and no file is ever shown as a page of this address.
-import { FILE_KINDS, FILE_KINDS_TEXT, OUTSIDE_FILE_EXTRA, fromB64, outsideFileName, randomBytes, sealOutsideFile, toB64url, ulid, type McpPlain } from "@peerlink/protocol";
-import { authOf, proofOf, sealFor, type Env, type LinkInfo, type Props } from "./door.ts";
+// Nothing is stored, here or at the relay: the file goes through the session's open connection, with the SHA-256 of the
+// original bytes inside the sealed form, and the receiver checks it. No file is ever shown as a page of this address.
+// The relay gets only the hash of a link.
+import { CHECKED_FILE_EXTRA, FILE_KINDS, FILE_KINDS_TEXT, fromB64, openForPage, outsideFileName, sealCheckedFile } from "@peerlink/protocol";
+import { cleanFolder, hashOf, type Env, type LinkInfo } from "./door.ts";
 import { endPage, savePage, sendPage } from "./page.ts";
 import { limitText } from "./mcp.ts";
 
 export const LINK = /^\/f\/([A-Za-z0-9_-]{22})(?:\/([^/]*))?$/;
 
 const say = (text: string, status = 200): Response => new Response(`${text}\n`, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
-/** A message waits 7 days for a closed session, its file only one. */
-export const CLOSED_FILE = "The coding session is closed now. Open it within 24 hours: after that the file is deleted.";
 const DEAD = "This link does not work any more. Ask in the chat for a new one.";
 const mb = (n: number): string => `${Math.round(n / 1_000_000)} MB`;
 
 /** Why a link refused, in words for a person. Null: a problem of the server. */
 export function linkRefusal(e: unknown): { text: string; status: number } | null {
-  const m = /(?:^|: )(link_used|link_busy|not_found|unknown_code|file_too_big|files_limit|session_full|bucket_full|files_off|server_limit): ([^]*)/.exec(e instanceof Error ? e.message : String(e));
+  const m = /(?:^|: )(link_used|link_busy|not_found|unknown_code|file_too_big|files_limit|file_refused|rate_limited|files_off|server_limit): ([^]*)/.exec(e instanceof Error ? e.message : String(e));
   switch (m?.[1]) {
     case "link_used":
     case "not_found":
     case "unknown_code":
       return { text: DEAD, status: 410 };
     case "link_busy":
-      return { text: "Another upload with this link is running.", status: 409 };
+      return { text: "The coding session did not confirm the file. Try again.", status: 409 };
+    case "file_refused":
+      return { text: /complete/.test(m[2] ?? "") ? "The file did not arrive complete. Try again." : "The coding session did not take this file.", status: 422 };
     case "file_too_big":
       return { text: "The file is too big.", status: 413 };
     case "files_limit":
-      return { text: "Too many files came to this session today. Try again tomorrow.", status: 429 };
-    case "session_full":
-    case "bucket_full":
-      return { text: "There is no room for more files now. Try again later.", status: 429 };
+      return { text: "Too many files came to this person today. Try again tomorrow.", status: 429 };
+    case "rate_limited":
+      return { text: "Too many requests for now. Try again later.", status: 429 };
     case "server_limit":
       return { text: limitText(e), status: 503 };
     case "files_off":
@@ -87,28 +90,32 @@ async function put(req: Request, env: Env, link: string, info: LinkInfo, rawName
     name = outsideFileName(given) ?? "";
     if (!name) return say(`${FILE_KINDS_TEXT}. Nothing was sent.`, 415);
   }
-  const body = await readUpTo(req, info.maxBytes + (sealed ? OUTSIDE_FILE_EXTRA : 0));
+  const body = await readUpTo(req, info.maxBytes + (sealed ? CHECKED_FILE_EXTRA : 0));
   if (!body) return say(`A file can be at most ${mb(info.maxBytes)}. Nothing was sent.`, 413);
-  if (!body.length || (sealed && (body[0] !== 1 || body.length < 51))) return say("The file is empty. Nothing was sent.", 400);
-  const { closed } = await env.RELAY.filePut(link, sealed ? body : await sealOutsideFile({ name, bytes: body }, fromB64(info.boxPk), info.id));
-  return say(`Sent. ${closed ? CLOSED_FILE : "The coding session has the file now."}`);
+  if (!body.length || (sealed && (body[0] !== 3 || body.length < 83))) return say("The file is empty. Nothing was sent.", 400);
+  // (A plain file from a program: this Worker has the original bytes, so it makes the SHA-256 that the session's computer checks.)
+  await env.RELAY.filePut(hashOf(link), sealed ? body : await sealCheckedFile({ name, bytes: body }, fromB64(info.boxPk), info.id));
+  return say("Sent. The coding session has the file now.");
 }
 
 export async function fileRoute(req: Request, env: Env, link: string, rest: string | undefined): Promise<Response> {
   const page = req.method === "GET" || req.method === "HEAD";
   try {
-    const info = await env.RELAY.fileInfo(link);
-    if (!info) return page ? endPage("This link does not work any more", "A link for a file works one time and for a short time. Ask in the chat for a new one.", 410) : say(DEAD, 410);
+    // (The relay gets the hash of the link. A link whose session is closed is gone: it ends with its session.)
+    const info = await env.RELAY.fileInfo(hashOf(link));
+    if (!info) return page ? endPage("This link does not work any more", "A link for a file works one time, for a short time, and while its coding session is open. Ask in the chat for a new one.", 410) : say(DEAD, 410);
     if (page) {
       if (rest) return Response.redirect(`${env.ISSUER}/f/${link}`, 302);
       if (info.state === "used") return endPage("This link was used already", "The file is with the coding session. For another file, ask in the chat for a new link.", 410);
-      return info.dir === "in" ? sendPage({ id: info.id, pk: info.boxPk, max: info.maxBytes, kinds: FILE_KINDS }) : savePage();
+      // The session's name was locked with a key from the plain link: the relay, which has only the hash, can make none. A name that does not open: no name.
+      const session = cleanFolder(openForPage(link, info.name) ?? "", 110) || null;
+      return info.dir === "in" ? sendPage({ id: info.id, pk: info.boxPk, max: info.maxBytes, kinds: FILE_KINDS }, session) : savePage(session);
     }
     if (req.method === "PUT") return await put(req, env, link, info, rest);
     if (req.method === "POST" && info.dir === "out" && rest === "get")
-      return new Response((await env.RELAY.fileTake(link)) as Uint8Array<ArrayBuffer>, { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+      return new Response((await env.RELAY.fileTake(hashOf(link))) as Uint8Array<ArrayBuffer>, { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
     if (req.method === "POST" && info.dir === "out" && rest === "done") {
-      await env.RELAY.fileTaken(link);
+      await env.RELAY.fileTaken(hashOf(link));
       return say("ok");
     }
     return say("not found", 404);
@@ -119,26 +126,7 @@ export async function fileRoute(req: Request, env: Env, link: string, rest: stri
   }
 }
 
-// ---------------------------------------------------------------- for the tool send_file
-
-export interface OpenLink {
-  msg: string;
-  link: string;
-  url: string;
-  info: { id: string; maxBytes: number };
-  boxPk: string;
-  closed: boolean;
-}
-
-/** The message goes to the relay now, and to the session with the file. */
-export async function openLink(env: Env, p: Props, text: string): Promise<OpenLink> {
-  const auth = await authOf(p);
-  const boxPk = await env.RELAY.boxPk(p.door, auth);
-  const [msg, file, link] = [ulid(), ulid(), toB64url(randomBytes(16))];
-  const plain: McpPlain = { t: "mcp", id: msg, app: p.app, text, at: Date.now(), proof: await proofOf(p, msg, text, file), file };
-  const r = await env.RELAY.fileOpen(p.door, auth, { id: msg, file, link, ciphertext: await sealFor(boxPk, JSON.stringify(plain)) });
-  return { msg, link, url: `${env.ISSUER}/f/${link}`, info: { id: file, maxBytes: r.maxBytes }, boxPk, closed: r.closed === true };
-}
+// ---------------------------------------------------------------- for the tool peerlink_send_file
 
 /** ChatGPT gives an address of its own file store. This Worker asks no other server. */
 const STORES = ["oaiusercontent.com", "openai.com", "chatgpt.com"];

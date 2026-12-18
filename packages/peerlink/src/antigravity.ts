@@ -171,10 +171,10 @@ export function openedBefore(conversation: string): boolean {
       return {};
     }
   };
-  const all = Object.entries((read("endpoints.json").byDir ?? {}) as Record<string, { id?: string; shares?: unknown[]; convs?: unknown[] }>);
+  const all = Object.entries((read("endpoints.json").byDir ?? {}) as Record<string, { id?: string; shares?: unknown[]; chats?: unknown[]; convs?: unknown[] }>);
   const e = all.find(([key, x]) => key.includes("#antigravity") && Array.isArray(x.convs) && x.convs.includes(conversation))?.[1];
   if (!e?.id) return false;
-  if (e.shares?.length || Object.hasOwn((read("mcp.json").doors ?? {}) as object, e.id)) return true;
+  if (e.shares?.length || e.chats?.length) return true;
   return Object.values((read("hooks.json").hooks ?? {}) as Record<string, { session?: unknown }>).some((h) => h?.session === e.id);
 }
 

@@ -15,6 +15,9 @@ export function noProjectText(cwd?: string): string;
 export function isOutbound(cmd: unknown): boolean;
 export function isSafeCommand(cmd: unknown, cwd?: string): boolean;
 export function ownTool(tool: unknown): string | null;
+/** One of the four tools of peerlink's server for chat apps, under the name that any MCP server has in any agent. */
+export function isChatTool(tool: unknown): boolean;
+export function chatToolRefusal(from: string): string;
 export function exposes(tool: unknown): boolean;
 export function outgoingOf(tool: string, input: Record<string, unknown> | null | undefined): { text: string; to: string } | null;
 export function textHash(text: string): string;

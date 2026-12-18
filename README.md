@@ -92,7 +92,7 @@ Your agent can send files too. Ask it in your own words: "send design.png to Sar
 
 | Type | What happens |
 | :-- | :-- |
-| `/peer mcp start` | Claude, ChatGPT or another chat app can use this session, also from your phone, and send it files and pictures. You choose the same three rows. `mcp stop` ends it. |
+| `/peer mcp start` | Connect Claude, ChatGPT or another chat app, one time. Then `/peer share claude chat` in each session that it may write to, also from your phone, with one of the same three rows. `mcp stop <name>` disconnects it. |
 | `/peer webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. |
 
 ### See what happens
@@ -121,7 +121,7 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 - **What a strong row gives:** with Always allow or It's me, the other side can do in that session what you can do, commands too. A text that the other side's agent read (a web page, a mail, a file) can reach your session through that agent. Choose a strong row only for a sender whom you trust with that project.
 - **Secrets stay.** Secret files (`.env`, keys, cloud credentials), the settings of coding agents and peerlink's own files are refused for every message, and a text with a secret is not sent.
 - Messages between sessions are end-to-end encrypted. The relay cannot read them.
-- Webhooks of services and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request. It stores nothing of a webhook event and passes it on to your open session; a chat question it seals to your key and stores only ciphertext. An event from peerlink's own sender (its step for GitHub Actions, and its command for your own script) is sealed on the sender's computer: the relay cannot read it.
+- Webhooks of services and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request. It stores nothing of a webhook event and passes it on to your open session; the same holds for a chat app's question and its answer. An event from peerlink's own sender (its step for GitHub Actions, and its command for your own script) is sealed on the sender's computer: the relay cannot read it.
 
 peerlink had no review by an outside security company yet. The complete model, with its limits: [docs/SECURITY.md](docs/SECURITY.md). Did you find a hole? Please report it [in private](https://github.com/lotfyai/peerlink/security/advisories/new).
 

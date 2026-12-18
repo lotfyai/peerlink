@@ -225,8 +225,9 @@ describe("message timeline", () => {
     const s2 = await me.p.send("Bob", "second");
     await bob.p.waitEvent((x) => x.content === "second");
     await hook(bob.home, "SessionEnd", { reason: "prompt_input_exit" });
+    // (Bob's agent did not read it: nothing of it is kept on Bob's computer, and the sender hears it, one time.)
     const n = await me.p.waitEvent((x) => x.meta.event === "peer_closed", 5000);
-    expect(n.content).toContain("was not finished");
+    expect(n.content).toMatch(/^Your message to Bob was not read: Bob closed session \S+ before its agent read it\. Nothing of it is kept there\. Send it again when the session is open\.$/);
     await quiet();
     expect(me.p.events).toHaveLength(0);
     // Bob was in a turn (the reply), so the second message was queued first.
@@ -236,7 +237,8 @@ describe("message timeline", () => {
       await new Promise((r) => setTimeout(r, 200));
       st2 = states(await timeline(me.p, s2.data.msg_id));
     }
-    expect(st2).toEqual(["sent", "delivered", "queued", "closed"]);
+    expect(st2).toEqual(["sent", "delivered", "queued", "refused"]);
+    expect((await timeline(me.p, s2.data.msg_id)).at(-1)).toMatchObject({ state: "refused", note: "not read: the session was closed before it read your message" });
   });
 
   it("a list send: each person has their own timeline", async () => {

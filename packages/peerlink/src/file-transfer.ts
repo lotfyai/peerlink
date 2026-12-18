@@ -51,7 +51,7 @@ export async function uploadFile(f: CheckedFile, o: PutOptions): Promise<{ manif
 interface PutOptions {
   request: Request;
   origin: string;
-  /** A contact's code, or "mcp:<app>" for the person of a chat app (then `done` has the hash of the link). */
+  /** A contact's code. (A file for the person of a chat app is not uploaded: it goes through the open connection, chat-desk.ts.) */
   to: string;
   toSession: string;
   onBytes: (n: number) => void;
@@ -184,6 +184,16 @@ export async function downloadOutsideFile(
   const { kind, type } = classify(name, f.bytes, o.maxBytes);
   // (Byte for byte, as every file: a picture that was changed on the way looks different.)
   return { path: await saveInInbox(o.msgId, name, f.bytes), name, kind, type, size: f.bytes.length };
+}
+
+/**
+ * A file from outside that is here already (a file of a chat app comes through the open connection, checked byte for byte:
+ * chat-desk.ts): the same checks of its name and its kind, and the same place.
+ */
+export async function saveOutsideFile(msgId: string, f: { name: string; bytes: Uint8Array }, maxBytes: number): Promise<{ path: string; name: string; kind: string; type: string; size: number }> {
+  const name = safeName(f.name);
+  const { kind, type } = classify(name, f.bytes, maxBytes);
+  return { path: await saveInInbox(msgId, name, f.bytes), name, kind, type, size: f.bytes.length };
 }
 
 /** The encrypted bytes of a waiting file; a broken download goes on where it stopped. `csize` null: the server says it. */

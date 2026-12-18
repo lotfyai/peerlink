@@ -40,6 +40,10 @@ describe("what an action costs", () => {
     expect(rows, JSON.stringify([x.by, y.by])).toBeLessThanOrEqual(3);
     // One request for the message and one for each receipt; the rest are small frames, 20 for one request.
     expect(x.requests + y.requests).toBe(30);
+    // What Cloudflare bills for one message with its two receipts: 3 calls between the two objects, and the 8 incoming frames
+    // of both connections (20 frames are 1 request). Together 3.4 billed requests. (The base for the later "guest
+    // connection" step: docs/CAPACITY.md.)
+    expect((x.frames + y.frames) / 10).toBe(8);
 
     for (const c of [a, b]) await meter(c.code);
     for (let i = 0; i < 10; i++) for (const s of ["busy", "idle"]) status(ac, s);

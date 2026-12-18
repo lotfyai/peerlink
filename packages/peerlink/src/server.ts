@@ -10,10 +10,9 @@ import { RelayCallError } from "./relay-client.ts";
 import { DEFAULT_GITHUB_INSTRUCTION, createHook, githubRepo, listHooks, revokeHook, rotateHook } from "./hooks.ts";
 import { acceptQuestion, runCommand, webhookQuestion } from "./command.ts";
 import { endpointById } from "./endpoints.ts";
-import { mcpDoorOf } from "./mcp-store.ts";
 import { isPerson, loadContacts, loadState } from "./store.ts";
 import { clearLines, shown } from "../../../plugin/hooks/lib.mjs";
-import { AZURE, BAR_SIGN_COLOR, STATUS_COLORS, barModel, barParts } from "../../../plugin/hooks/colors.mjs";
+import { AZURE, BAR_SIGN_COLOR, STATUS_COLORS, barModel, barParts, chatDoor } from "../../../plugin/hooks/colors.mjs";
 
 /** Who can reach this session: the names for the answer of the status_bar tool. */
 export async function reachText(a: SessionApp): Promise<{ shared: string[]; linked: string[] }> {
@@ -38,7 +37,8 @@ async function codexStatusBar(a: SessionApp, snapshot: unknown): Promise<string>
   const mark = (sign: string, color: string, words: string) => ({ type: "row", props: { gap: 0 }, children: [text(["peer>"]), text([sign], color), text([`${words && " "}${words}<link`])] });
   let nodes: unknown[] = [mark("●", AZURE, "")];
   try {
-    const p = barParts(barModel({ ep: await endpointById(a.session), contacts: await loadContacts(), state: await loadState(), live: a.barLive(), door: await mcpDoorOf(a.session).catch(() => null) }));
+    const [ep, state] = [await endpointById(a.session), await loadState()];
+    const p = barParts(barModel({ ep, contacts: await loadContacts(), state, live: a.barLive(), door: chatDoor(ep, state) }));
     nodes = [mark(p.sign, STATUS_COLORS.dark[BAR_SIGN_COLOR[p.state]], [p.who, p.thing?.text].filter(Boolean).join(" · "))];
     // peerlink's footer replaces Codex's own one: keep the model name when Codex gives it.
     const model = (snapshot as { thread?: { model?: unknown } } | null)?.thread?.model;

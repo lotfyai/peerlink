@@ -20,7 +20,7 @@
 //   rename <new name>                 rename this session
 //   ask <name> [for access]           ask a contact for access to one of their sessions
 //   requests | allow <name> | deny <name>   answer access requests
-//   mcp [start|stop]             this session's own MCP address for a chat app (mcp.ts)
+//   mcp [start|stop <name>]      connect a chat app one time (mcp.ts); then: share with <its name> (chat-share.ts)
 //   webhook [start|stop|<name>]       signed URLs that wake this session (webhook-command.ts)
 // Older short forms for the hidden /peerlink fallback: "<name>" and "<name> <message>" ask first.
 import { mailCodeOf } from "@peerlink/protocol";
@@ -31,7 +31,7 @@ import { allEndpoints, endpointById, folderGone } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { hookTrouble, listHooks } from "./hooks.ts";
 import { mcpCommand } from "./mcp.ts";
-import { mcpDoorOf, openMcps } from "./mcp-store.ts";
+import { chatHint, chatStatusOf, chatWords, chatsBySession, withChatHint } from "./chat-share.ts";
 import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
@@ -73,7 +73,7 @@ const whereOf = (o: OutgoingRecord): string => (o.session_name && o.session_name
 /** The newest state of a sent message, in plain words ("being read", "Sara replied", "refused: ..."). */
 export function stateOf(o: OutgoingRecord): string {
   const last: { state: string; note?: string } = (o.timeline ?? [{ state: "sent" as const, at: o.sent_at }]).at(-1)!;
-  if (last.state === "refused" && last.note) return last.note.startsWith("not sent") || / said no$| before a yes$/.test(last.note) ? last.note : `refused: ${last.note}`;
+  if (last.state === "refused" && last.note) return /^not (sent|read)/.test(last.note) || / said no$| before a yes$/.test(last.note) ? last.note : `refused: ${last.note}`;
   // A note on "sent": why it is not sure (no answer), or what it waits for (they have not accepted yet).
   if (last.state === "sent" && last.note) return `sent (${last.note})`;
   // The owner there is asked first: "waits for sara's yes", "sara said yes".
@@ -319,6 +319,14 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     rest1 = rest1.replace(/^(this\s+)?session\s+(to\s+)?/i, "").replace(/^to\s+/i, "");
   }
   if (first === "ask") rest1 = rest1.replace(/\s+for\s+access$/i, "");
+  // A chat app in the line ("share with claude chat it's me", "unshare claude chat", "message claude chat: ..."): it is a
+  // sender like a person, with its own words (chat-share.ts). Other names of the same line go on below.
+  const chat = await chatWords(app, first, rest1, typed || app.typedCommand(args), rawRest);
+  if (chat) {
+    if (!chat.rest || first !== "share") return chat.result;
+    const people = await run(app, `share ${chat.rest}`, typed, agreed);
+    return { ...people, say: `${String(chat.result.say ?? "")}\n\n${String(people.say ?? "")}` };
+  }
   // The agent called this. What opens something, or changes who may do what, waits for the person: a web page or a
   // README can steer an agent in the person's own turn too.
   if (!agreed && !app.typedCommand(args)) {
@@ -382,48 +390,52 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     }
   }
   if (first === "message" || first === "send" || first === "tell") {
-    // "message sara: hello", "message sara/payments: hello". The colon ends the name.
-    const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
-    if (!m && !rest1 && first !== "send") return whoList(app);
-    // A typed text with no name: it goes to the one this conversation wrote to last (`named`: that name is in the line now).
-    const last = typed && !named && first !== "send" ? await app.lastTarget() : null;
-    // (The last one was a reply: the text answers that person again, as a reply. A person who only wrote to me shares no
-    // session with me, so a message to them would go nowhere.)
-    const toLast = async (): Promise<Record<string, unknown>> => run(app, `${(await app.lastWasReply()) ? "reply" : "message"} ${last}: ${rawRest}`, typed, agreed, true);
-    const nobody = async (w: string): Promise<boolean> => {
-      const r = (await app.findContact(w)) as { exact: unknown[]; similar: unknown[] };
-      return !r.exact.length && !r.similar.length && agentNamed(w) === null;
-    };
-    if (!m) {
-      // "tell sara the build is fixed": a contact and a text, with no colon between them.
-      const s = words.length > 2 ? await splitName(app, words.slice(1), typed) : null;
-      if (s?.contactId && s.rest) return { ask: `Send "${s.rest}" to ${s.name}?`, next: `If the user says yes, call the command tool with: message ${s.name}: <that text>` };
-      if (last && !s?.candidates.length && (await nobody(rest1))) return toLast();
-      // Typed, a text with no name, and this conversation wrote to nobody yet: the list of who can get it.
-      if (typed && first !== "send" && !s?.candidates.length && (await nobody(rest1))) return whoList(app);
-      return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
-    }
-    const [, who, text] = m as unknown as [string, string, string];
-    const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
-    // "message serve it at http://localhost:8080": the colon is in the text, and no name is that long.
-    if (last && !slashed && who.trim().split(/\s+/).length >= 3 && (await nobody(who.trim()))) return toLast();
-    const link = slashed ? null : await ownSession(app, who.trim());
-    if (!link && /^(?:her|him|them|she|he|they|it|me)$/i.test(who.trim())) {
-      const r = (await app.findContact(who.trim())) as { exact: unknown[] };
-      if (!r.exact.length) return { ask: `Who is "${who.trim()}"? Type the person's name.`, next: "Then call the command tool with: message <name>: <text>" };
-    }
-    // The person typed this name (or chose its row), and something went out: the next text with no name goes there too.
-    const kept = async (r: Record<string, unknown>): Promise<Record<string, unknown>> => {
-      if (typed && !named && SENT.test(String(r.status ?? ""))) await app.rememberTarget(who.trim());
-      return r;
-    };
-    if (link) {
-      if (!text.trim()) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
-      return kept(await app.sendLocal(link, text.trim()));
-    }
-    const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
-    if (!text.trim()) return { ask: `What should I send to ${c.name}?`, next: `Then call the command tool with: message ${short(c)}: <text>` };
-    return kept(await app.sendMessage(c.code, typed ? c.code : c.name, text.trim(), slashed ? slashed[2]! : null, {}));
+    // ("message claude: ..." is the own Claude Code session: one line says where the chat app is.)
+    const to = /^([^:\n]+?)\s*:/.exec(rawRest)?.[1];
+    return withChatHint(to ? await chatHint(to, "message") : null, async (): Promise<Record<string, unknown>> => {
+      // "message sara: hello", "message sara/payments: hello". The colon ends the name.
+      const m = /^([^:\n]+?)\s*:\s*([\s\S]*)$/.exec(rawRest);
+      if (!m && !rest1 && first !== "send") return whoList(app);
+      // A typed text with no name: it goes to the one this conversation wrote to last (`named`: that name is in the line now).
+      const last = typed && !named && first !== "send" ? await app.lastTarget() : null;
+      // (The last one was a reply: the text answers that person again, as a reply. A person who only wrote to me shares no
+      // session with me, so a message to them would go nowhere.)
+      const toLast = async (): Promise<Record<string, unknown>> => run(app, `${(await app.lastWasReply()) ? "reply" : "message"} ${last}: ${rawRest}`, typed, agreed, true);
+      const nobody = async (w: string): Promise<boolean> => {
+        const r = (await app.findContact(w)) as { exact: unknown[]; similar: unknown[] };
+        return !r.exact.length && !r.similar.length && agentNamed(w) === null;
+      };
+      if (!m) {
+        // "tell sara the build is fixed": a contact and a text, with no colon between them.
+        const s = words.length > 2 ? await splitName(app, words.slice(1), typed) : null;
+        if (s?.contactId && s.rest) return { ask: `Send "${s.rest}" to ${s.name}?`, next: `If the user says yes, call the command tool with: message ${s.name}: <that text>` };
+        if (last && !s?.candidates.length && (await nobody(rest1))) return toLast();
+        // Typed, a text with no name, and this conversation wrote to nobody yet: the list of who can get it.
+        if (typed && first !== "send" && !s?.candidates.length && (await nobody(rest1))) return whoList(app);
+        return { ask: `What should I send${rest1 ? ` to ${rest1}` : ""}?`, next: "Then call the command tool with: message <name>: <text>" };
+      }
+      const [, who, text] = m as unknown as [string, string, string];
+      const slashed = /^([^/]+)\/(.+)$/.exec(who.trim());
+      // "message serve it at http://localhost:8080": the colon is in the text, and no name is that long.
+      if (last && !slashed && who.trim().split(/\s+/).length >= 3 && (await nobody(who.trim()))) return toLast();
+      const link = slashed ? null : await ownSession(app, who.trim());
+      if (!link && /^(?:her|him|them|she|he|they|it|me)$/i.test(who.trim())) {
+        const r = (await app.findContact(who.trim())) as { exact: unknown[] };
+        if (!r.exact.length) return { ask: `Who is "${who.trim()}"? Type the person's name.`, next: "Then call the command tool with: message <name>: <text>" };
+      }
+      // The person typed this name (or chose its row), and something went out: the next text with no name goes there too.
+      const kept = async (r: Record<string, unknown>): Promise<Record<string, unknown>> => {
+        if (typed && !named && SENT.test(String(r.status ?? ""))) await app.rememberTarget(who.trim());
+        return r;
+      };
+      if (link) {
+        if (!text.trim()) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
+        return kept(await app.sendLocal(link, text.trim()));
+      }
+      const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
+      if (!text.trim()) return { ask: `What should I send to ${c.name}?`, next: `Then call the command tool with: message ${short(c)}: <text>` };
+      return kept(await app.sendMessage(c.code, typed ? c.code : c.name, text.trim(), slashed ? slashed[2]! : null, {}));
+    });
   }
 
   if (first === "reply") {
@@ -480,33 +492,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     const c = await anyContact(who);
     return first === "block" ? app.block(c.code) : first === "unblock" ? app.unblock(c) : app.removeContact(c);
   }
-  // "share with mcp", "share with webhook": the same list has a chat app and a service (a contact with that name wins).
-  if (first === "share" && /^(?:mcp|chat|a chat app|chat app)$/i.test(rest1) && !(await isContact(app, rest1))) return run(app, "mcp start", typed, agreed);
+  // "share with webhook": the same list has a service (a contact with that name wins). ("share with mcp" and a chat app's name: chatWords above.)
   if (first === "share" && /^(?:webhooks?|a service|service)$/i.test(rest1) && !(await isContact(app, rest1))) return run(app, "webhook start", typed, agreed);
-  if (first === "share") return share(app, rest1, typed);
-  if (first === "unshare") {
-    if (!rest1) {
-      const ep = await endpointById(app.session);
-      const with_ = (await loadContacts()).filter((c) => ep?.shares.some((code) => isPerson(c, code)));
-      if (!with_.length) return { say: "This session is shared with nobody" };
-      const question = "Stop sharing this session with whom?";
-      return { say: question, choose: { question, multi: false, options: with_.slice(0, 18).map((c) => ({ label: c.name, then: `unshare ${short(c)}` })) } };
-    }
-    const mineHere = await ownLink(app, rest1);
-    if (mineHere) return { say: (await app.ownRow(mineHere, false)) ? answer(done(`${mineHere.name} cannot give work in this session any more`), { notes: ["It still gets answers, and a command waits for you."] }) : `${mineHere.name} could not give work in this session anyway` };
-    const c = await oneContact(app, rest1);
-    // The owner's own terminal: no session runs this line, so it ends the share of every session with that person.
-    if (app.session === "terminal") {
-      const gone = await app.unshareAll(c);
-      return { say: gone.length ? answer(done(`${c.name} cannot write to ${gone.length === 1 ? `"${gone[0]}"` : `${gone.length} sessions of yours`} any more`), { notes: [later(app, c.name)] }) : `${c.name} could not write to a session of yours anyway` };
-    }
-    const had = await app.unshareWith(c);
-    return {
-      say: had
-        ? answer(done(`${c.name} cannot write to this session any more`), { notes: [later(app, c.name)], next: step("share it again", `peerlink share with ${short(c)}`) })
-        : `${c.name} could not write to this session anyway`,
-    };
-  }
+  // ("claude" alone is the person's own Claude Code session: one line says where the chat app is.)
+  if (first === "share") return withChatHint(await chatHint(rest1), () => share(app, rest1, typed));
+  if (first === "unshare") return withChatHint(rest1 ? await chatHint(rest1, "unshare") : null, () => unshare(app, rest1));
   if (first === "name") {
     if (!rest1) return { say: answer(`This session is called ${app.sessionLabel}`, { next: step("change it", "peerlink rename <new name>") }) };
     const n = await app.renameSession(rest1);
@@ -768,6 +758,31 @@ export function sharedSay(names: string[], row: StrongRow | "ask", one: string, 
   return answer(done(`${who} can write to this session`), { notes: ["Ask first: each message waits for your yes.", more], next: stop });
 }
 
+/** "unshare <name>" for a person or an own session (a chat app's name is handled in chat-share.ts). */
+async function unshare(app: SessionApp, rest1: string): Promise<Record<string, unknown>> {
+  if (!rest1) {
+    const ep = await endpointById(app.session);
+    const with_ = (await loadContacts()).filter((c) => ep?.shares.some((code) => isPerson(c, code)));
+    if (!with_.length) return { say: "This session is shared with nobody" };
+    const question = "Stop sharing this session with whom?";
+    return { say: question, choose: { question, multi: false, options: with_.slice(0, 18).map((c) => ({ label: c.name, then: `unshare ${short(c)}` })) } };
+  }
+  const mineHere = await ownLink(app, rest1);
+  if (mineHere) return { say: (await app.ownRow(mineHere, false)) ? answer(done(`${mineHere.name} cannot give work in this session any more`), { notes: ["It still gets answers, and a command waits for you."] }) : `${mineHere.name} could not give work in this session anyway` };
+  const c = await oneContact(app, rest1);
+  // The owner's own terminal: no session runs this line, so it ends the share of every session with that person.
+  if (app.session === "terminal") {
+    const gone = await app.unshareAll(c);
+    return { say: gone.length ? answer(done(`${c.name} cannot write to ${gone.length === 1 ? `"${gone[0]}"` : `${gone.length} sessions of yours`} any more`), { notes: [later(app, c.name)] }) : `${c.name} could not write to a session of yours anyway` };
+  }
+  const had = await app.unshareWith(c);
+  return {
+    say: had
+      ? answer(done(`${c.name} cannot write to this session any more`), { notes: [later(app, c.name)], next: step("share it again", `peerlink share with ${short(c)}`) })
+      : `${c.name} could not write to this session anyway`,
+  };
+}
+
 async function share(app: SessionApp, names: string, typed = false): Promise<Record<string, unknown>> {
   const ep = await endpointById(app.session);
   // No session (a terminal): shareWith says where to type it.
@@ -923,17 +938,19 @@ async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>>
     }),
   );
   const all = await allEndpoints();
-  const doors = await openMcps();
+  // A chat app stands beside the people that a session is shared with.
+  const chats = await chatsBySession();
   const about = (id: string, agent: string | undefined): string => {
     const e = all.find((x) => x.id === id && !x.parked);
     const open = byRow(e?.shares ?? [], e?.rows, nameOf);
-    const apps = doors.find((d) => d.session === id);
-    return [id === app.session ? "this session" : agent ? agentWord(agent) : null, open.asked.length ? `shared with ${and(open.asked)}` : null, ...open.strong, apps ? `open for ${apps.apps.length ? `${and(apps.apps)} chat` : "a chat app"}` : null].filter(Boolean).join(", ");
+    // (The chat apps of the session stand beside its people, each with its row: chat-share.ts.)
+    const asked = [...open.asked, ...(chats.get(id) ?? [])];
+    return [id === app.session ? "this session" : agent ? agentWord(agent) : null, asked.length ? `shared with ${and(asked)}` : null, ...open.strong].filter(Boolean).join(", ");
   };
   const own = await app.otherSessions();
   const me = all.find((e) => e.id === app.session);
-  // Sessions that are closed, and still shared or open for a chat app: an open door is never forgotten.
-  const rest = all.filter((e) => e.id !== app.session && !own.some((l) => l.to === e.id) && ((e.shares.length && !e.parked) || doors.some((d) => d.session === e.id)));
+  // Sessions that are closed, and still shared with a person or a chat app: an open door is never forgotten.
+  const rest = all.filter((e) => e.id !== app.session && !own.some((l) => l.to === e.id) && !e.parked && (e.shares.length || chats.has(e.id)));
   const mine: Entry[] = [...(me ? [[me.name, about(me.id, undefined)] as const] : []), ...own.map((l): Entry => [l.name, about(l.to, l.agent)]), ...rest.map((e): Entry => [e.name, ["closed", about(e.id, e.agent)].join(", ")])];
   if (!theirs.length && !own.length && !rest.length)
     return { say: answer("No session to write to yet", { notes: [me && `${me.name}: ${about(me.id, undefined)}`], next: contacts.length ? step("ask for one", "peerlink ask <name> for access") : step("invite a person", "peerlink invite") }) };
@@ -977,10 +994,10 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
   if (app.session === "terminal") rows.push(["You share", (await allEndpoints()).filter((x) => x.shares.length && !(x.window && folderGone(x))).map((e) => `${e.name} with ${and(e.shares.map(nameOf))}`)]);
   if (all || !reach.length) rows.push(["Contacts", active.map((c) => c.name)]);
   // The other ways in, beside people (an open door is never forgotten).
-  const door = ep ? (await openMcps()).find((d) => d.session === ep.id) : undefined;
-  rows.push(["Chat app", door ? (door.apps.length ? door.apps : "open, no app connected yet") : null]);
-  // A chat app that connected in the last 10 minutes (the bar: "new: <name>"): its time, and the line that stops it.
-  const fresh = ep ? Object.values((await mcpDoorOf(ep.id))?.apps ?? {}).filter((a) => Date.now() - a.at < 10 * 60_000).at(-1) : undefined;
+  rows.push(["Chat app", ep ? await chatStatusOf(ep.id) : []]);
+  // A chat app that connected in the last 10 minutes (the bar: "new: <name>"): its time, and the line that stops it. (One
+  // connector for the account: somebody else can have been faster with its address, in any session.)
+  const fresh = (Array.isArray(st.chat_apps) ? st.chat_apps : []).filter((a) => a && typeof a.name === "string" && Date.now() - Number(a.at) < 10 * 60_000).at(-1);
   rows.push(["New chat app", fresh ? `${fresh.name}, connected ${ago(fresh.at)}` : null]);
   const hooksHere = app.session !== "terminal" && conn.connected ? (await listHooks(app).catch(() => [])).filter((h) => h.session === app.session) : [];
   rows.push(["Webhooks", hooksHere.filter((h) => h.enabled !== false).map((h) => String(h.name))]);
@@ -1007,7 +1024,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
     : asks.length
     ? step("answer", "peerlink inbox")
     : fresh
-      ? step("stop it, if it is not you", "peerlink mcp stop")
+      ? step("stop it, if it is not you", `peerlink mcp stop ${fresh.name}`)
     : waiting
       ? step(waiting === 1 ? "read it" : "read them", "read my peerlink messages")
       : st.username === null

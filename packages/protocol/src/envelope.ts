@@ -189,10 +189,11 @@ export type ReceiptState = "delivered" | "queued" | "started" | "done" | "waitin
 export const RECEIPT_STATES: readonly ReceiptState[] = ["delivered", "queued", "started", "done", "waiting_approval", "not_shared", "waiting_open", "dropped"];
 
 /**
- * Why a message was dropped: it could not be opened or checked there, or too many unread ones waited. ("time_limit": read
- * only, never sent. An earlier peerlink sent it for a task that ran too long.)
+ * Why a message was dropped: it could not be opened or checked there, too many unread ones waited, or the window of that
+ * session closed before its agent read it ("closed": nothing of it is kept on that computer). ("time_limit": read only,
+ * never sent. An earlier peerlink sent it for a task that ran too long.)
  */
-export type DropReason = "unreadable" | "full" | "time_limit";
+export type DropReason = "unreadable" | "full" | "time_limit" | "closed";
 
 export interface ReceiptPlain extends BoundFields {
   t: "receipt";

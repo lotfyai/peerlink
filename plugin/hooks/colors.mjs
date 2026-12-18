@@ -88,7 +88,8 @@ function sentWord(last, own) {
  *   state     state.json (outgoing, requests_in, sessions[id].inbox)
  *   live      the helper's own word (run/state-<id>.json): { state, waits?: { who }, notice?: { at, who?, short? },
  *             update?: true }, or null: no helper runs for this session (not on yet, or it stopped)
- *   door      this session's record of mcp.json (the chat apps), or null
+ *   door      the chat apps (chatDoor): { apps: { <id>: { name, at, row } } of the apps that this session is shared with,
+ *             fresh: { name, at } of an app that connected in the last 10 minutes, or null }, or null
  * Returns { state: "online" | "lost" | "failed" | "off", senders: [{ name, row }], thing }.
  * thing: { who, word, kind, short? }. kind: "need" (the person must do something), "wrong", "wait", "good", "quiet".
  */
@@ -108,7 +109,8 @@ export function barModel({ ep = null, contacts = [], state = null, live = null, 
   // app that connected in the last 10 minutes.
   let thing = null;
   const apps = door && door.apps && typeof door.apps === "object" ? Object.values(door.apps).filter((a) => a && typeof a.name === "string") : [];
-  const fresh = apps.filter((a) => now - Number(a.at) < BAR_GOOD_MS).at(-1);
+  // (A chat app connects one time for the account: a new one is said in every session, also one that it does not reach yet.)
+  const fresh = door && "fresh" in door ? (door.fresh && typeof door.fresh.name === "string" && now - Number(door.fresh.at) < BAR_GOOD_MS ? door.fresh : null) : apps.filter((a) => now - Number(a.at) < BAR_GOOD_MS).at(-1);
   const asks = (Array.isArray(state?.requests_in) ? state.requests_in : []).filter((r) => r?.state === "pending" && r.quiet !== true && list.some((c) => c?.code === r.from && !c.blocked));
   if (live?.waits && typeof live.waits.who === "string") thing = { who: barName(live.waits.who), word: "waits for your yes", short: "your yes?", kind: "need" };
   else if (asks.length) thing = { who: nameOf(asks.at(-1).from, asks.at(-1).name), word: "asks", kind: "need" };
@@ -145,9 +147,30 @@ export function barModel({ ep = null, contacts = [], state = null, live = null, 
   const senders = [];
   const row = (code) => (ep?.rows && Object.hasOwn(ep.rows, code) && (ep.rows[code]?.row === "always" || ep.rows[code]?.row === "me") ? ep.rows[code].row : null);
   for (const code of Array.isArray(ep?.shares) ? ep.shares : []) if (typeof code === "string" && !contact(code)?.blocked) senders.push({ name: nameOf(code), row: row(code) });
-  const appRow = door?.row === "always" || door?.row === "me" ? door.row : null;
-  for (const name of new Set(apps.map((a) => barName(a.name)))) if (name && name !== thing?.app && !senders.some((x) => x.name === name)) senders.push({ name, row: appRow });
+  const strongRow = (r) => (r === "always" || r === "me" ? r : null);
+  for (const a of apps) {
+    const name = barName(a.name);
+    if (name && name !== thing?.app && !senders.some((x) => x.name === name)) senders.push({ name, row: strongRow(a.row) ?? strongRow(door?.row) });
+  }
   return { state: here, senders, thing };
+}
+
+/**
+ * The chat apps for the bar, from peerlink's records (chat-share.ts, chat-store.ts): one connector for the account
+ * (state.json `chat_apps`: id, name, the time it connected; no key), and this session's list of apps (`ep.chats`) with the
+ * row of each (`ep.rows["mcp:<id>"]`). Nothing is read here.
+ */
+export function chatDoor(ep, state, now = Date.now()) {
+  const known = (Array.isArray(state?.chat_apps) ? state.chat_apps : []).filter((a) => a && typeof a.id === "string" && typeof a.name === "string");
+  const apps = {};
+  for (const id of Array.isArray(ep?.chats) ? ep.chats : []) {
+    const a = known.find((x) => x.id === id);
+    if (a) apps[id] = { name: a.name, at: Number(a.at) || 0, row: ep?.rows?.[`mcp:${id}`]?.row ?? null };
+  }
+  // A new app needs a look (somebody else can have been faster with its address), until the person shared this session
+  // with it: then it stands in the list with its row, as a person does.
+  const fresh = known.filter((a) => now - Number(a.at) < BAR_GOOD_MS && !Object.hasOwn(apps, a.id)).sort((x, y) => Number(x.at) - Number(y.at)).at(-1);
+  return { apps, fresh: fresh ? { name: fresh.name, at: Number(fresh.at) } : null };
 }
 
 /** "5 people (2 always, 1 is you)": the senders as a number, with every strong row counted. */

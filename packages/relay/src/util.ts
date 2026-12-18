@@ -119,6 +119,12 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     not_configured: 503,
     busy: 503,
     server_limit: 503,
+    // Chat apps (chat-apps.ts)
+    mcp_off: 501,
+    door_used: 403,
+    door_shut: 403,
+    session_closed: 409,
+    file_refused: 422,
     // Usernames
     name_unavailable: 409,
     name_final: 409,

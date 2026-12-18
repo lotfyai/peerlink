@@ -7,6 +7,8 @@ export interface Names {
   /** Name of a session of mine -> its agent ("Codex"); an agent word -> "". */
   agents: Record<string, string>;
   hooks: string[];
+  /** The connected chat apps; `shared`: this session (or, with no session, any session) is shared with it. */
+  chats?: Array<{ name: string; shared: boolean }>;
   /** This session and who can write to it; who wrote what waits in it (home screen). */
   me?: { id: string; name: string; shared: string[] } | null;
   waits?: string[];

@@ -19,8 +19,8 @@ export interface BarState {
   live?: Record<string, unknown> | "none" | "gone";
   /** state.json, given the time of now. */
   state?: (now: number) => Record<string, unknown>;
-  /** This session's record of mcp.json. */
-  door?: (now: number) => Record<string, unknown>;
+  /** The connected chat apps (state.json `chat_apps`), and which of them this session is shared with, with its row. */
+  chats?: (now: number) => Array<{ id: string; name: string; at: number; shared?: boolean; row?: string }>;
   text: string;
   signs: number;
   /** The colour of the thing ("amber", "red", "dim"), and of the words before it ("dim"). */
@@ -41,7 +41,7 @@ export const BAR_STATES: BarState[] = [
   { id: "CMD-104", name: "Always allow", senders: ["sara:always"], text: "peer>● sara always<link", signs: 23 },
   { id: "CMD-105", name: "It's me", senders: ["laptop:me"], text: "peer>● laptop is you<link", signs: 25 },
   { id: "CMD-106", name: "Ask first and a strong row together", senders: ["ali", "sara:always"], text: "peer>● ali ask first, sara always<link", signs: 38 },
-  { id: "CMD-107", name: "a chat app", door: (now) => ({ url: "https://chat.example/x", at: now - 60 * min, apps: { a1: { key: "k", name: "claude chat", at: now - 30 * min } }, row: "me", row_since: now - 30 * min }), text: "peer>● claude chat is you<link", signs: 30 },
+  { id: "CMD-107", name: "a chat app", chats: (now) => [{ id: "a1", name: "claude chat", at: now - 30 * min, shared: true, row: "me" }], text: "peer>● claude chat is you<link", signs: 30 },
   { id: "CMD-108", name: "a message waits for your yes", senders: ["sara"], live: { state: "online", waits: { who: "sara", more: 0 } }, text: "peer>● sara · waits for your yes<link", signs: 37, thing: "amber" },
   { id: "CMD-109", name: "a message arrived, your agent works on it", senders: ["sara"], live: { state: "working" }, state: came("sara"), text: "peer>● sara · wrote<link", signs: 24 },
   {
@@ -62,7 +62,7 @@ export const BAR_STATES: BarState[] = [
   { id: "CMD-113", name: "you sent: not delivered", senders: ["sara"], state: sent("sara", { state: "failed" }), text: "peer>● sara · not delivered<link", signs: 32, thing: "red" },
   { id: "CMD-114", name: "you sent to a person who cannot write here", senders: ["sara"], state: sent("ali", { state: "started" }), text: "peer>● sara · ali read<link", signs: 27 },
   { id: "CMD-116", name: "a person asks for a session", senders: ["sara"], state: (now) => ({ requests_in: [{ id: "r1", from: CODES.ali, name: "ali", state: "pending", at: now - 5 * min }] }), text: "peer>● sara · ali asks<link", signs: 27, thing: "amber" },
-  { id: "CMD-117", name: "a new chat app connected", senders: ["sara"], door: (now) => ({ url: "https://chat.example/x", at: now - 5 * min, apps: { a1: { key: "k", name: "claude chat", at: now - 2 * min } } }), text: "peer>● sara · new: claude chat<link", signs: 35, thing: "amber" },
+  { id: "CMD-117", name: "a new chat app connected", senders: ["sara"], chats: (now) => [{ id: "a1", name: "claude chat", at: now - 2 * min }], text: "peer>● sara · new: claude chat<link", signs: 35, thing: "amber" },
   { id: "CMD-118", name: "the connection comes back", senders: ["sara"], live: { state: "lost" }, text: "peer>○ reconnecting<link", signs: 24 },
   { id: "CMD-118", name: "no connection", senders: ["sara"], live: { state: "failed" }, text: "peer>✗ not connected<link", signs: 25 },
   { id: "CMD-119", name: "peerlink does not run in this conversation: not on yet", senders: ["sara"], live: "none", text: "peer>– off<link", signs: 15, quiet: true },
@@ -76,12 +76,13 @@ export async function writeBarState(home: string, dir: string, s: BarState, pid 
   const senders = (s.senders ?? []).map((x) => x.split(":") as [Name, string?]);
   await fs.mkdir(path.join(home, "run"), { recursive: true });
   await fs.writeFile(path.join(home, "contacts.json"), JSON.stringify({ v: 1, contacts: names.map((name) => ({ name, code: CODES[name] })) }));
-  const rows = Object.fromEntries(senders.filter(([, row]) => row).map(([n, row]) => [CODES[n], { row, since: now - 60 * min }]));
-  await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [dir]: { id: SESSION, name: "shop", dir, created: now - 60 * min, shares: senders.map(([n]) => CODES[n]), ...(Object.keys(rows).length ? { rows } : {}) } } }));
-  await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ v: 1, relays: {}, sessions: {}, invites: {}, ...(s.state?.(now) ?? {}) }));
-  const door = s.door?.(now);
-  if (door) await fs.writeFile(path.join(home, "mcp.json"), JSON.stringify({ v: 1, doors: { [SESSION]: door } }));
-  else await fs.rm(path.join(home, "mcp.json"), { force: true });
+  const chats = s.chats?.(now) ?? [];
+  const rows = Object.fromEntries([...senders.filter(([, row]) => row).map(([n, row]) => [CODES[n], { row, since: now - 60 * min }]), ...chats.filter((c) => c.shared && c.row).map((c) => [`mcp:${c.id}`, { row: c.row, since: now - 30 * min }])]);
+  const shared = chats.filter((c) => c.shared).map((c) => c.id);
+  await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: { [dir]: { id: SESSION, name: "shop", dir, created: now - 60 * min, shares: senders.map(([n]) => CODES[n]), ...(shared.length ? { chats: shared } : {}), ...(Object.keys(rows).length ? { rows } : {}) } } }));
+  // (One connector for the account: the apps with no key are in state.json, chat-store.ts.)
+  const apps = chats.length ? { chat_apps: chats.map((c) => ({ id: c.id, name: c.name, at: c.at })) } : {};
+  await fs.writeFile(path.join(home, "state.json"), JSON.stringify({ v: 1, relays: {}, sessions: {}, invites: {}, ...apps, ...(s.state?.(now) ?? {}) }));
   const file = path.join(home, "run", `state-${SESSION}.json`);
   const live = s.live === "none" ? null : s.live === "gone" ? { state: "online" } : (s.live ?? { state: "online" });
   if (live) await fs.writeFile(file, JSON.stringify({ ...live, pid: s.live === "gone" ? 999_999 : pid, at: now }));

@@ -4,9 +4,8 @@
 // status line, and it belongs to the person's own settings.
 // The words are made in one place for every agent (plugin/hooks/colors.mjs: barModel, barLine), from the same records
 // that Claude Code's status line reads.
-import { barLine, barModel, type BarLive } from "../../../plugin/hooks/colors.mjs";
+import { barLine, barModel, chatDoor, type BarLive } from "../../../plugin/hooks/colors.mjs";
 import { endpointById } from "./endpoints.ts";
-import { mcpDoorOf } from "./mcp-store.ts";
 import { loadContacts, loadState } from "./store.ts";
 
 /**
@@ -16,6 +15,7 @@ import { loadContacts, loadState } from "./store.ts";
 export async function codexState(session: string, live: BarLive | null): Promise<string | null> {
   const ep = await endpointById(session);
   if (!ep) return null;
-  const line = barLine(barModel({ ep, contacts: await loadContacts(), state: await loadState(), live, door: await mcpDoorOf(session).catch(() => null) }));
+  const state = await loadState();
+  const line = barLine(barModel({ ep, contacts: await loadContacts(), state, live, door: chatDoor(ep, state) }));
   return live === null ? `${line}\n  Messages wait until Codex starts again.` : line;
 }

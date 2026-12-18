@@ -460,12 +460,14 @@ describe("a colleague is a name in a list, never a permission", () => {
     const ws = await connect(sara, "main");
     const r = await signedPost(omar, "/send", { env: peerEnvelope(omar, sara, "hi", "main") });
     expect(((await r.json()) as { status: string }).status).toBe("request_sent");
-    await sleep(100);
-    // No frame for her session: the message waits as a request, as from every stranger.
-    expect(ws.frames.filter((f) => f.t === "env")).toEqual([]);
-    expect(await boxRows(sara, "SELECT 1 FROM contacts")).toEqual([]);
+    // It comes as a request, as from every stranger (the helper keeps it on the person's computer and gives it to no
+    // session by itself), and the server keeps nothing of it (nothing stored, step 3c).
+    const f = await ws.next((x) => x.t === "env");
+    expect(f).toMatchObject({ request: 1 });
+    expect((f.env as { from: string }).from).toBe(omar.code);
+    expect(await boxRows(sara, "SELECT 1 FROM contacts UNION ALL SELECT 1 FROM envelopes")).toEqual([]);
+    expect((await ws.req("list_requests")).data).toMatchObject({ requests: [] });
     // omar names sara on his own side (his helper allows her code at home): sara's rows do not change.
-    expect((await ws.req("list_requests")).data).toMatchObject({ requests: [{ from_code: omar.code }] });
     expect((await op(omar, "allow", { code: sara.code })).status).toBe(200);
     expect(await boxRows(sara, "SELECT 1 FROM contacts")).toEqual([]);
     expect(before).not.toContain(omar.code);
@@ -498,8 +500,9 @@ describe("a colleague is a name in a list, never a permission", () => {
     for (const r of [a, b, c, e]) expect(strip(r)).toEqual(strip(ok));
     expect(JSON.stringify(ok)).not.toMatch(/org/i);
     expect(ok).toMatchObject({ status: "request_sent", session: null });
-    // Nothing is written at the receiver: no contact, no stored envelope, no request.
-    expect(await boxRows(ali, "SELECT 1 FROM contacts UNION ALL SELECT 1 FROM envelopes UNION ALL SELECT 1 FROM requests")).toEqual([]);
+    // Nothing is written at the receiver: no contact, no stored envelope (and no table of requests: nothing stored, step 3c).
+    expect(await boxRows(ali, "SELECT 1 FROM contacts UNION ALL SELECT 1 FROM envelopes")).toEqual([]);
+    expect(await boxRows(ali, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requests'")).toEqual([]);
     for (const w of [ws, wsI, wsO]) w.close();
   });
 
@@ -507,7 +510,8 @@ describe("a colleague is a name in a list, never a permission", () => {
     const d = company();
     const [omar, ali] = [await member(`omar@${d}`), await member(`ali@${d}`)];
     expect((await notice(omar, ali)).status).toBe("request_sent");
-    expect(await boxRows(ali, "SELECT 1 FROM envelopes UNION ALL SELECT 1 FROM requests")).toEqual([]);
+    expect(await boxRows(ali, "SELECT 1 FROM envelopes")).toEqual([]);
+    expect(await boxRows(ali, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'requests'")).toEqual([]);
     const ws = await connect(ali, "main");
     await sleep(150);
     expect(ws.frames.filter((x) => x.t === "env")).toEqual([]);

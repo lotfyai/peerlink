@@ -154,10 +154,11 @@ describe("every slash command", () => {
       ["/peer webhook start", /^Which service sends the events\?/],
       // The share list has everybody who can get this session: a chat app and a service too.
       ["/peer share with webhook", /^Which service sends the events\?/],
-      ["/peer share with mcp", /^How can your chat app use "/],
-      ["/peer mcp stop", /No chat app can ask this session/],
+      // (No chat app is connected on this computer: the answer says how to connect one. chat-share.test.ts has the rows.)
+      ["/peer share with mcp", /^✗ No chat app is connected yet\n\n {2}You connect a chat app one time\. Then you share any session with it\.\n {2}To connect one: peerlink mcp start$/],
+      ["/peer mcp stop", /^No chat app is connected/],
       ["/peer webhook list", /^You have no webhooks/],
-      ["/peer mcp stop", /No chat app can ask this session/],
+      ["/peer mcp stop", /^No chat app is connected/],
       ["/peer invite omar", /^Send this line to one person/],
       ["/peer uninvite", /does not work any more/],
       ["/peer rename shop two", /^✓ This session is now called shop two/],
@@ -404,7 +405,7 @@ describe("every slash command", () => {
     }
   }, 240_000);
 
-  it("the commands of the parts that joined (org, webhook, hook send) work after the root in every place, and name their lines in the form of the place", async () => {
+  it("the commands of the parts that joined (org, webhook, hook send, chat apps) work after the root in every place, and name their lines in the form of the place", async () => {
     // The words are in the table that `shown` reads: org after the root, hook only in a terminal.
     expect(WORDS).toContain("org");
     expect(WORDS).toContain("webhook");
@@ -412,7 +413,7 @@ describe("every slash command", () => {
     const places: Array<[Where, string]> = [[{ root: "/peer" }, "/peer"], [{ codex: true }, "$peerlink"], [{}, "peerlink"], [{ root: "/peerlink" }, "/peerlink"]];
     for (const [where, root] of places) {
       const first = where.codex ? "$peerlink" : "/peer";
-      const other = root === "peerlink" ? /(?:\/peer|\$peerlink) / : new RegExp(`(?<![\\w$/])peerlink (?:org|invite|webhook)\\b`);
+      const other = root === "peerlink" ? /(?:\/peer|\$peerlink) / : new RegExp(`(?<![\\w$/])peerlink (?:org|invite|webhook|mcp|share)\\b`);
       // The org: this test server sends no mail, so it has no orgs; the answer names its next line in this place's form.
       const org = (await typed(ali, `${first} org`, where))!;
       expect(org, root).toMatch(/^(?:This peerlink server has no orgs|You use peerlink as an individual)/);
@@ -423,14 +424,21 @@ describe("every slash command", () => {
       const hooks = (await typed(ali, `${first} webhook list`, where))!;
       expect(hooks, root).toMatch(/^You have no webhooks/);
       expect(hooks, root).not.toMatch(other);
+      // Chat apps, one connector for the account: with none connected, the answer names the line that connects one.
+      const chat = (await typed(ali, `${first} mcp`, where))!;
+      expect(chat, root).toMatch(/No chat app is connected/);
+      expect(chat, root).toContain(`${root} mcp start`);
+      expect(chat, root).not.toMatch(other);
+      expect(await typed(ali, `${first} share claude chat`, where), root).not.toBeNull();
       // "hook send" is a line for a script or a step of GitHub Actions: a session names the line that gives its lines.
       expect(await typed(ali, `${first} hook send`, where), root).toBe(`✗ Not done\n\n  "hook send" runs where the event happens: in a script, or in a step of GitHub Actions.\n  To get its lines: ${root} webhook start other`);
     }
     // Antigravity reads its typed line with the same function.
     expect(fastCommand(typedCommand("/peer org leave", "antigravity").text)).toEqual({ args: "org leave", prefixed: true });
     expect(fastCommand(typedCommand("/peer webhook list", "antigravity").text)).toEqual({ args: "webhook list", prefixed: true });
+    expect(fastCommand(typedCommand("/peer mcp stop claude chat", "antigravity").text)).toEqual({ args: "mcp stop claude chat", prefixed: true });
     // With no root, none of them is a command (plain lines are removed).
-    for (const line of ["org", "org leave", "webhook list", "hook send"]) {
+    for (const line of ["org", "org leave", "webhook list", "hook send", "mcp start", "mcp stop claude chat"]) {
       for (const where of [{}, { root: "/peer" }, { codex: true }] as Where[]) expect(await typed(ali, line, where), `${JSON.stringify(where)} ${line}`).toBeNull();
       expect(rooted(typedCommand(line).text), line).toBe(false);
     }

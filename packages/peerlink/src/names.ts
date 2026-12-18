@@ -1,28 +1,10 @@
 // Fuzzy matching of contact names, Arabic and English spellings.
 // "Ahmed", "Ahmad", "أحمد" and "احمد" all match the same contact.
 
-const TASHKEEL = /[ً-ٰٟـ]/g;
+import { equalName } from "@peerlink/protocol";
 
-export function normalizeName(s: string): string {
-  const n = s
-    .normalize("NFKC")
-    .replace(TASHKEEL, "")
-    .replace(/[أإآٱ]/g, "ا")
-    .replace(/ة/g, "ه")
-    .replace(/ى/g, "ي")
-    .replace(/ؤ/g, "و")
-    .replace(/ئ/g, "ي")
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    // Invisible characters (joiners, direction marks, emoji style) are no part of a name.
-    .replace(/[\p{Cf}\uFE00-\uFE0F\u20E3]/gu, "")
-    // The vowel signs of Hindi, Thai and others stay: without them two different names are the same.
-    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
-    .trim();
-  // Only emoji or signs: the text itself, or all such names would be one name.
-  return /[\p{L}\p{N}]/u.test(n) ? n : s.normalize("NFKC").trim();
-}
+/** The one rule for "the same name" (shared with the chat Worker: packages/protocol/src/chat.ts). */
+export const normalizeName = equalName;
 
 const AR: Record<string, string> = {
   ا: "a", ب: "b", ت: "t", ث: "th", ج: "j", ح: "h", خ: "kh", د: "d", ذ: "dh", ر: "r", ز: "z", س: "s", ش: "sh",

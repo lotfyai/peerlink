@@ -84,9 +84,15 @@ export interface Limits {
   callsPerDay: number;
   /** Requests with the pass of this code (each new connection is one), counted by the Worker before any mailbox opens. */
   codeRequestsPerDay: number;
-  /** Requests of one sender's network to one webhook URL in a day, also refused ones (other senders go on), and calls for one address of a chat app. */
+  /** Requests of one sender's network to one webhook URL in a day, also refused ones (other senders go on). */
   hookRequestsPerDay: number;
+  /**
+   * Chat apps, counted before any mailbox opens: calls of one chat app (by its address), calls of all chat apps of one
+   * account together, and looks at the sign-in page of one address (a look needs no token, so it has its own small number).
+   */
   chatCallsPerDay: number;
+  chatAccountCallsPerDay: number;
+  chatLooksPerDay: number;
   // One network in one UTC day: an IPv4 address or an IPv6 /64. A /56 has 2 times and a /48 4 times the number.
   /** Bytes of files announced from one network (each upload start counts, also one that never ends). */
   fileBytesPerNetworkDay: number;
@@ -109,9 +115,9 @@ export interface Limits {
   mailsPerCodeDay: number;
   mailsPerIpDay: number;
   mailPowBits: number;
-  /** MCP for chat apps: sessions of one person with an open one (0: this relay has none), apps for each, and messages of one app. */
-  mcpDoors: number;
+  /** Chat apps: how many one account can connect (0: this relay has none), sessions that one of them reaches, and messages of one app over all its sessions. */
   mcpApps: number;
+  chatSessionsPerApp: number;
   mcpMessagesPerHour: number;
   mcpMessagesPerDay: number;
   /** Files from outside (a chat app, a webhook): for each app or webhook in one UTC day, and all of one person together. */
@@ -202,6 +208,8 @@ export const DEFAULT_LIMITS: Limits = {
   codeRequestsPerDay: 1000,
   hookRequestsPerDay: 3000,
   chatCallsPerDay: 3000,
+  chatAccountCallsPerDay: 6000,
+  chatLooksPerDay: 100,
   fileBytesPerNetworkDay: 1_000_000_000,
   // (More than 1,000 active people of one mobile network or company can share one IPv4 address. One person: about 15 and 60.)
   networkRequestsPerDay: 40_000,
@@ -215,8 +223,8 @@ export const DEFAULT_LIMITS: Limits = {
   mailsPerCodeDay: 5,
   mailsPerIpDay: 10,
   mailPowBits: 20,
-  mcpDoors: 20,
   mcpApps: 10,
+  chatSessionsPerApp: 50,
   mcpMessagesPerHour: 30,
   mcpMessagesPerDay: 200,
   outsideFilesPerDay: 50,

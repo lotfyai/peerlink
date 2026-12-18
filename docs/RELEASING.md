@@ -76,10 +76,12 @@ Each time:
 
 3. In `packages/chat`, run `npx wrangler deployments list` and write down the present id. Then run `npx wrangler deploy`.
 4. `curl -s https://chat.peerlink-cli.com/.well-known/oauth-authorization-server` shows the issuer, and `"client_id_metadata_document_supported":true`.
-5. `curl -si -X POST https://chat.peerlink-cli.com/s/AAAAAAAAAAAAAAAAAAAAAA -d '{}'` answers 401 with a `www-authenticate` header.
-6. In a test session type `peerlink mcp start`, open the Claude link that it shows, press Add and Connect, and ask the session something. Then `peerlink mcp stop`.
+5. `curl -si -X POST https://chat.peerlink-cli.com/m/AAAAAAAAAAAAAAAAAAAAAA -d '{}'` answers 401 with a `www-authenticate` header, and `curl -si https://chat.peerlink-cli.com/s/AAAAAAAAAAAAAAAAAAAAAA -H 'accept: text/html'` answers 410 with the page "This address is from an older peerlink".
+6. In a test session type `peerlink mcp start`, open the Claude link that it shows, press Add and Connect. Then type `peerlink share with claude chat ask first` there, and ask the session something from the chat. Then `peerlink mcp stop claude chat`.
 
-Switch off without a deploy: `LIMITS {"mcpDoors": 0}` at the relay closes every address for that time. Roll back: `npx wrangler rollback <id>` in `packages/chat`; the relay is not touched.
+The release with one address for each chat app (0.3.0): **the relay first, then the chat Worker, then the npm release.** The addresses of the version before (`/s/...`, one for each session) end at the deploy of the relay: its new tables replace the old ones, and the chat Worker answers them with one page. For some minutes an old object of the relay can still answer the new chat Worker: the chat app then hears "The peerlink server has a problem; try again." No new Worker, KV namespace, bucket or database is needed: the same two Workers, the one KV namespace and the one rate limit binding.
+
+Switch off without a deploy: `LIMITS {"mcpApps": 0}` at the relay closes every address of a chat app for that time. Roll back: `npx wrangler rollback <id>` in `packages/chat`; the relay is not touched.
 
 ## What the package contains
 

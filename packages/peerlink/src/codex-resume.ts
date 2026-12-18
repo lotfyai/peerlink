@@ -8,7 +8,6 @@ import { asleepAnswer, callElsewhere, conversationOf } from "./codex-sleeper.ts"
 import { allEndpoints } from "./endpoints.ts";
 import { homeFile, readJson } from "./fsutil.ts";
 import { input } from "./keep.ts";
-import { mcpDoorOf } from "./mcp-store.ts";
 import { loadContacts } from "./store.ts";
 
 /**
@@ -79,7 +78,7 @@ export async function reachable(conv: string): Promise<boolean> {
   const e = (await allEndpoints()).find((x) => x.agent === "codex" && x.convs?.includes(conv));
   if (!e) return false;
   const blocked = new Set((await loadContacts()).filter((c) => c.blocked).map((c) => c.code));
-  if (e.shares.some((code) => !blocked.has(code)) || (await mcpDoorOf(e.id))) return true;
+  if (e.shares.some((code) => !blocked.has(code)) || e.chats?.length) return true;
   const hooks = (await readJson<{ hooks?: Record<string, { session?: unknown }> }>(homeFile("hooks.json")))?.hooks ?? {};
   return Object.values(hooks).some((h) => h.session === e.id);
 }

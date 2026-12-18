@@ -8,7 +8,7 @@ import { execFileSync, execSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BAR_ROOM, STATUS_COLORS, barLine, barModel, lightBackground } from "./colors.mjs";
+import { BAR_ROOM, STATUS_COLORS, barLine, barModel, chatDoor, lightBackground } from "./colors.mjs";
 
 const sameFolder = (a, real) => {
   try {
@@ -119,7 +119,8 @@ export async function main() {
     contacts: readJson(path.join(home(), "contacts.json"))?.contacts ?? [],
     state: readJson(path.join(home(), "state.json")),
     live,
-    door: ep?.id ? (readJson(path.join(home(), "mcp.json"))?.doors?.[ep.id] ?? null) : null,
+    // The chat apps (one connector for the account): those that this session is shared with, and one that connected just now.
+    door: chatDoor(ep ?? null, readJson(path.join(home(), "state.json"))),
   });
   // A narrow window gets the shorter forms (colors.mjs barParts); peerlink's part never aims at more than 40 signs.
   const before = own ? `${own} · ` : "";

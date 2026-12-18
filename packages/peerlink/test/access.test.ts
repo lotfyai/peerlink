@@ -253,6 +253,8 @@ describe("contacts vs session access", () => {
     const allow = await cmd(frontend, "allow omar always allow");
     expect(allow.data.say).toBe("✓ Omar is always allowed in this session\n\n  Your agent does at once what comes from Omar. Commands too.\n  It holds until this session ends.\n  To stop it: peerlink unshare omar");
     await until(() => statusOf(omarApp), (s) => /You can write to: +sara\/web-ui/.test(s));
+    // (The share comes through the server's list, the answer to the request from helper to helper: wait for both.)
+    await until(async () => String((await cmd(omarApp, "status all")).data.say), (s) => /You asked: +Sara: allowed/.test(s));
     // A second request, denied.
     await cmd(omarApp, "ask sara");
     await until(() => bar(sara), (s) => s.includes("Omar asks"));
@@ -277,9 +279,23 @@ describe("contacts vs session access", () => {
     const got = asked;
     const entered = () => peerEvents(aliApp).map((e) => e.content);
     // Sara's computer learned the id of Ali's session from his message, and "forgets" that it is not shared.
-    const st = await read();
-    await fs.writeFile(stateFile, JSON.stringify({ ...st, reachable: [{ code: ali.code, endpoint: aliId, name: "ali-app", at: Date.now() }] }));
-    const sneaky = await send(payments, "message ali: let me in");
+    // (Her helper's list of what is shared with her comes from the server (nothing stored, step 3b): a change of that list
+    // that is still on its way replaces the hand-written entry. So first wait until the list is quiet, and write the entry
+    // again if it was replaced before the send read it. Before, this test failed now and then for that reason.)
+    let lastRev = "";
+    for (let i = 0; i < 20; i++) {
+      const now = JSON.stringify((await read()).shared_rev ?? null);
+      if (now === lastRev) break;
+      lastRev = now;
+      await new Promise((r) => setTimeout(r, 750));
+    }
+    let sneaky: Awaited<ReturnType<typeof send>> = { data: {}, isError: false, text: "" };
+    for (let i = 0; i < 3; i++) {
+      const st = await read();
+      await fs.writeFile(stateFile, JSON.stringify({ ...st, reachable: [{ code: ali.code, endpoint: aliId, name: "ali-app", at: Date.now() }] }));
+      sneaky = await send(payments, "message ali: let me in");
+      if (sneaky.data.status !== "not_shared") break;
+    }
     // It never was shared with her: no answer at all, so she does not learn that it is open.
     expect([sneaky.data.status, sneaky.data.say]).toEqual(["queued", expect.stringContaining("so peerlink cannot see if it is open")]);
     await new Promise((r) => setTimeout(r, 1500));
@@ -310,7 +326,7 @@ describe("contacts vs session access", () => {
 });
 
 describe("a person with only a terminal", () => {
-  it("the first command after a share knows it already (what waited at the server is read first)", async () => {
+  it("the first command after a share knows it already (the server's list of what is shared with me is read first)", async () => {
     const nora = await person("nora", "Nora");
     const env = { ...process.env, PEERLINK_HOME: nora.home, PEERLINK_TEST_TTY: "1" };
     delete (env as Record<string, unknown>).PEERLINK_NAME;
@@ -321,5 +337,8 @@ describe("a person with only a terminal", () => {
     expect(await cli("status")).not.toContain("You can write to");
     await cmd(omarApp, "share with nora always allow");
     expect(await cli("status")).toMatch(/You can write to: +omar\/omar-app/);
+    // An unshare while no helper of Nora is open: her next command knows it too. No notice had to wait for her.
+    await cmd(omarApp, "unshare nora");
+    expect(await cli("status")).not.toContain("You can write to");
   }, 60_000);
 });

@@ -7,7 +7,7 @@ import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptS
 import { ADAPTERS, wrapForAgent, type AgentKind } from "./adapters.ts";
 import { WAIT_FOR_MODEL, accessOfMeta, barred, joinAccess, rowOf, shownText, type TurnAccess } from "./access.ts";
 import { Asks, type Asked } from "./ask.ts";
-import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, sendProblem, type AppOptions, type Meta, type Out, type SentInfo, inClosingLine, inOwnClosingLine, inPersonRead } from "./app.ts";
+import { HOOK_NAME, MAX_FILES_IN, PeerApp, UserError, addSources, agentNamed, cleanSources, cleanTurn, dropWords, label, nameMatches, sendProblem, type AppOptions, type Meta, type Out, type SentInfo, inClosingLine, inOwnClosingLine, inPersonRead, NOT_READ } from "./app.ts";
 import { CHAT_CODE, dropOldLevels, type Source } from "../../../plugin/hooks/approval.mjs";
 import { goneAnswer } from "./gone.ts";
 
@@ -46,7 +46,8 @@ import { ANSWER_WORDS, HAS_SESSION_HEAD, and, answer, done, failed, step } from 
 import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
 import { normalizeRelay } from "./identity.ts";
 import { RelayCallError } from "./relay-client.ts";
-import { chatRow, mcpDoorOf, mcpLine, setChatRow } from "./mcp-store.ts";
+import { chatGrant, chatLine, chatNewsLine, chatTagHere } from "./chat-share.ts";
+import { chatApp } from "./chat-store.ts";
 
 import type { AgentWindow } from "./window.ts";
 
@@ -92,6 +93,8 @@ const OWN_HELPERS = new Set(["OtherInFront", "LocalMessage", "LocalQueue", "User
 /** A turn shorter than this sends no "started" (each receipt is a billed request of the relay). Tests do not wait so long. */
 /** A hook waits this long for a new helper (plugin/hooks/lib.mjs, KEPT_WAIT_MS), less the time of a start. */
 const HOOK_WAIT_MS = 2500;
+/** After "not read" from the other helper: how long the server's notice that the session closed can take. */
+const NOT_READ_NOTICE_MS = 4000;
 /** Codex with a background process: how often a helper looks if a window is still there. */
 const WINDOW_LOOK_MS = TEST_BUILD ? 500 : 8000;
 const STARTED_AFTER_MS = process.env.VITEST ? 100 : 8000;
@@ -265,7 +268,8 @@ export class SessionApp extends PeerApp {
     if (!this.asks.size) return;
     const ep = isEndpointId(this.session) ? await endpointById(this.session) : null;
     const contacts = await loadContacts();
-    const door = await mcpDoorOf(this.session).catch(() => null);
+    // (A chat app is a sender of this session while the session is shared with it: chat-share.ts.)
+    const chats = new Set((ep?.chats ?? []).map((id) => `mcp:${id}`));
     for (const code of new Set(this.asks.all().map((m) => m.code))) {
       const c = contacts.find((x) => isPerson(x, code) && !x.blocked);
       const shared = Boolean(c) && (this.openAccess || Boolean(ep?.shares.includes(c!.code)));
@@ -274,7 +278,7 @@ export class SessionApp extends PeerApp {
       // (`byThread` is this helper's own note of how the message came in: a reply_to alone is the sender's word. An
       // unshare after it came ends the thread too.)
       const ended = c ? (ep?.unshared?.[c.code] ?? 0) : 0;
-      const still = (m: Asked): boolean => (CHAT_CODE.test(code) ? door !== null : shared || (Boolean(c) && m.byThread === true && ended < m.at));
+      const still = (m: Asked): boolean => (CHAT_CODE.test(code) ? chats.has(code) : shared || (Boolean(c) && m.byThread === true && ended < m.at));
       for (const m of this.asks.all().filter((x) => x.code === code && !still(x))) {
         this.asks.drop(m.id);
         await updateState((st) => {
@@ -299,7 +303,6 @@ export class SessionApp extends PeerApp {
   /** The session ends, or starts again: its strong rows end, and their senders hear that the owner is asked first again. */
   private async endStrongRows(session = this.session): Promise<void> {
     if (!isEndpointId(session)) return;
-    await setChatRow(session, "ask").catch(() => false);
     const codes = await endRows(session).catch(() => [] as string[]);
     if (!codes.length) return;
     const ep = await endpointById(session);
@@ -417,9 +420,10 @@ export class SessionApp extends PeerApp {
     // The next message that waits gets its screen: now, or when the turn of this one ends.
     if (this.asks.size) this.linesWait = true;
     if (!yes) {
+      // (A chat app: its answer first, so that a call that waits for this message gets it, and not "finished".)
+      if (CHAT_CODE.test(m.code)) await this.reply(m.id, "The person at the computer said no to this message. Nothing was done.").catch(() => {});
       this.sendReceipt(m.id, who, "dropped", { ask: "no" });
       this.endFiles(m, "the person said no");
-      if (CHAT_CODE.test(m.code)) void this.reply(m.id, "The person at the computer said no to this message. Nothing was done.").catch(() => {});
       if (this.status !== "busy" && this.status !== "waiting_permission") this.showWaiting();
       return { say: answer(done(`You said no to ${m.name}`), { notes: [`${m.name} is told. Nothing was done.`] }) };
     }
@@ -689,7 +693,7 @@ export class SessionApp extends PeerApp {
     const news = await this.newsLines();
     // (The terminal can send to a session that it named, but it is no session.)
     const linked: string[] = [];
-    const mcp = await mcpLine(this.session);
+    const mcp = await chatLine(this.session);
     for (const l of await this.localLinks()) if (!(await this.isTerminalEndpoint(l.to))) linked.push(l.name);
     return {
       shared_with: (ep?.shares ?? []).filter((code) => !contacts.find((c) => isPerson(c, code))?.blocked).map((code) => contacts.find((c) => isPerson(c, code))?.name ?? code),
@@ -743,6 +747,10 @@ export class SessionApp extends PeerApp {
 
   protected override onColleagueNotice(line: string): void {
     // (As every notice for the person: the bar in Claude Code, the place for notices in the other agents. Never the model.)
+    this.userNotice(line);
+  }
+
+  protected override onChatNotice(line: string): void {
     this.userNotice(line);
   }
 
@@ -1579,15 +1587,17 @@ export class SessionApp extends PeerApp {
     const who = (n.before ?? []).map((code) => contacts.find((c) => isPerson(c, code) && !c.blocked)).filter((c): c is Contact => Boolean(c));
     const name = who.length === 1 ? typedName(who[0]!) : "<name>";
     const gone = (n.ended ?? []).map((code) => contacts.find((c) => isPerson(c, code) && !c.blocked)).filter((c): c is Contact => Boolean(c));
-    const ended = gone.map((c) => c.name);
-    const one = gone.length === 1 ? typedName(gone[0]!) : "<name>";
+    // (A chat app whose strong row ended is said in the same line as a person.)
+    const goneChats = (await Promise.all((n.ended ?? []).filter((code) => CHAT_CODE.test(code)).map((code) => chatApp(code)))).flatMap((a) => (a ? [a.name] : []));
+    const ended = [...gone.map((c) => c.name), ...goneChats];
+    const one = ended.length === 1 ? (gone[0] ? typedName(gone[0]) : goneChats[0]!) : "<name>";
     const line = (long: string, brief: string): string => (short ? brief : long);
     return [
       ...(who.length ? [line(`This new session is shared with nobody. To share it: peerlink share with ${name}`, `new session. To share it: peerlink share with ${name}`)] : []),
       ...(n.carried ? [line("You shared it just before this start.", "you shared it just before this start")] : []),
       ...(ended.length ? [line(`${and(ended)} ${ended.length === 1 ? "is" : "are"} asked first again: a strong row ends with the session. To allow ${one} always: peerlink share with ${one} always allow`, `${and(ended)}: asked first again`)] : []),
       ...(n.was ? [line(`Another open session has the name "${n.was}", so this one is "${this.sessionLabel}" now.`, `this session is "${this.sessionLabel}" now`)] : []),
-      ...(n.mcp ? [line("The chat link (MCP) of your last session here does not reach this one. To open it here: peerlink mcp start", "the chat link is off here. To open it: peerlink mcp start")] : []),
+      ...(n.chats?.length ? await chatNewsLine(n.chats, short) : []),
       ...(n.hooks ?? []).slice(0, 3).map((h) => line(`The webhook "${h}" belongs to your last session here. To start it here: peerlink webhook start ${h}`, `webhook "${h}" is off here. To start it: peerlink webhook start ${h}`)),
     ];
   }
@@ -1881,7 +1891,11 @@ export class SessionApp extends PeerApp {
 
   /** Does the owner's yes to a message of this sender still hold (see turnInfoNow)? */
   private async yesHolds(code: string): Promise<boolean> {
-    if (CHAT_CODE.test(code)) return (await mcpDoorOf(this.session).catch(() => null)) !== null;
+    // A chat app: while this session is still shared with it, by this computer's own list (an unshare or a stop ends it).
+    if (CHAT_CODE.test(code)) {
+      const a = await chatApp(code).catch(() => null);
+      return !!a && (await chatTagHere(this.session, a).catch(() => null)) !== null;
+    }
     const c = (await loadContacts()).find((x) => isPerson(x, code) && !x.blocked);
     if (!c) return false;
     const ended = (isEndpointId(this.session) ? (await endpointById(this.session))?.unshared?.[c.code] : undefined) ?? 0;
@@ -1890,7 +1904,8 @@ export class SessionApp extends PeerApp {
 
   /** The strong row that this sender has in this session now, or null (asked first, not shared, blocked, other keys). */
   protected async strongRow(code: string): Promise<"always" | "me" | null> {
-    if (CHAT_CODE.test(code)) return (await chatRow(this.session, process.pid))?.row ?? null;
+    // A chat app: the grant of a sender, as for a person (chat-share.ts chatGrant reads it with access.ts grantOf).
+    if (CHAT_CODE.test(code)) return (await chatGrant(this.session, code, process.pid))?.row ?? null;
     // Another session of the owner on this computer: "me" when the owner said so here (app.ts ownRow).
     if (code === this.identity.code) return Object.entries((await endpointById(this.session))?.rows ?? {}).some(([k, v]) => k.startsWith("local:") && v.row === "me" && v.by === process.pid) ? "me" : null;
     const c = (await loadContacts()).find((x) => isPerson(x, code) && !x.blocked);
@@ -2715,11 +2730,13 @@ export class SessionApp extends PeerApp {
   private tellChat(id: string, state: ReceiptState): void {
     let s = ({ started: "working", waiting_approval: "waiting", done: "done", dropped: "done", not_shared: "done" } as Partial<Record<ReceiptState, string>>)[state];
     if (!s) return;
+    // An answer that waits for the person's yes (the turn also had another sender's text): the chat app hears that truth.
     if (s === "done" && this.answerWaits(id)) {
       this.chatWaits.add(id);
-      s = "waiting";
+      s = "held";
     }
-    this.receiptChain = this.receiptChain.then(async () => void (await this.conn?.request("mcp_state", { id, state: s }))).catch((e) => this.log(`state for a chat app not sent: ${(e as Error).message}`));
+    // (Kept in this helper's memory: the chat app hears it when it asks. Nothing of it goes to the server.)
+    this.chat.state(id, s as "working" | "waiting" | "held" | "done");
   }
 
   /** A turn ended: an answer that waited is refused or too old now. */
@@ -3076,18 +3093,70 @@ export class SessionApp extends PeerApp {
   }
   private windowEnd: Promise<void> | null = null;
 
+  /**
+   * The window closes for good. A closed session gets nothing (the owner's rule: "it should stop when the session is closed,
+   * not saved local"): what this session's helper took and its agent did not read is dropped here, and each sender hears
+   * "not read", so they can send it again. The same for a file that was announced and not fetched.
+   * (Not here: a helper that the keeper starts again, a reload of peerlink, a crash. The window is still the same then.
+   * And when a closed session can open by itself, a sender with a strong row wakes it instead: DESIGN-wake.md.)
+   */
+  private async dropUnread(): Promise<void> {
+    if (!this.identity || !isEndpointId(this.session) && !this.session) return;
+    const unread: Array<{ id: string; from: Origin }> = [];
+    const files: string[] = [];
+    await updateState((s) => {
+      const mine = (h: { session?: string; by?: number }): boolean => h.session === this.session && !this.heldByOther(h as Held);
+      for (const h of [...(s.held ?? []), ...(s.shown ?? [])].filter(mine)) if (h.meta.kind === "peer") unread.push({ id: h.id, from: { from: h.key, session: h.meta.session ?? null } });
+      if (s.held) s.held = s.held.filter((h) => !mine(h));
+      if (s.shown) s.shown = s.shown.filter((h) => !mine(h));
+      for (const f of s.files_in ?? [])
+        if (f.session === this.session && f.state === "waiting") {
+          files.push(f.id);
+          f.state = "refused";
+        }
+    });
+    // (Given to the agent, and its turn never started.)
+    for (const [id, from] of this.pendingStart) if (!unread.some((x) => x.id === id)) unread.push({ id, from });
+    this.pendingStart.clear();
+    if (files.length) await this.conn?.request("file_reject", { ids: files.slice(0, 50), reason: "that session was closed before it took the file" }, 3000).catch(() => {});
+    for (const x of unread) this.receiptNow(x.id, x.from, "dropped", { why: "closed" });
+    // The receipts go out before the connection ends (a moment, not more: the window is closing).
+    if (unread.length) await Promise.race([this.receiptChain, new Promise((r) => setTimeout(r, 2500))]);
+  }
+
+  /**
+   * The other helper said it with its goodbye, and the timeline has it now. The person hears it from the server's notice
+   * that the session closed (onSystemEvent, "peer_closed"), which names the same messages: one sentence, not two. If that
+   * notice does not name this message (the server knows only the newest ones of a connection), the person hears it here.
+   */
+  protected override async onNotRead(id: string, from: string | null, where: string): Promise<void> {
+    setTimeout(() => {
+      if (this.notReadTold.delete(id) || this.ended) return;
+      void this.noticeFor(from, `Not read: ${where} was closed before it read your message. Send it again when it is open`).catch(() => {});
+    }, NOT_READ_NOTICE_MS).unref();
+  }
+  /** Messages whose "not read" the person heard with the notice that the session closed. */
+  private notReadTold = new Set<string>();
+
   /** Normal end: say goodbye so the relay marks the session "closed", not "lost". */
   async goodbye(): Promise<void> {
     // (The agent closes this helper right after its SessionEnd hook: the session is ended first.)
     await this.windowEnd;
-    if (this.ended) return;
-    this.ended = true;
-    // A terminal command: finish what arrived while it ran (an accepted invite is saved and shared).
-    if (!this.bridge) await Promise.race([this.queue.catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
-    this.conn?.sendFrame({ t: "bye" });
-    await this.conn?.stop(1000, "bye");
-    this.bridge?.close();
+    // One goodbye, and everybody who asks for it waits for its end: the hook and the closed pipe both ask, and the process
+    // ends right after (a step that is cut in the middle would leave the lock of the state file behind).
+    this.goodbyeDone ??= (async () => {
+      if (this.ended) return;
+      this.ended = true;
+      // A terminal command: finish what arrived while it ran (an accepted invite is saved and shared).
+      if (!this.bridge) await Promise.race([this.queue.catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+      else await this.dropUnread().catch((e) => this.log(`unread messages not dropped: ${(e as Error).message}`));
+      this.conn?.sendFrame({ t: "bye" });
+      await this.conn?.stop(1000, "bye");
+      this.bridge?.close();
+    })();
+    await this.goodbyeDone;
   }
+  private goodbyeDone: Promise<void> | null = null;
 
   // ------------------------------------------------------------------ notices about peers
 
@@ -3125,24 +3194,42 @@ export class SessionApp extends PeerApp {
     const ids = String(d.ids ?? "").split(",").filter(Boolean);
     let open = 0;
     let begun = 0;
+    /** The window closed before its agent read them: nothing of them is kept there (the owner's rule). */
+    let unread = 0;
     // The name its owner gave the session, when known (the relay knows only a random id).
     let where = session;
     await updateState((st) => {
       for (const o of st.outgoing ?? []) {
         if (o.to !== code || !ids.includes(o.id)) continue;
-        if ((o.timeline ?? []).some((e) => e.state === "done" || e.state === "replied" || e.state === "expired" || e.state === "refused")) continue;
+        const tl = o.timeline ?? [];
+        // (The other helper said "not read" already, with its goodbye: this notice is what the person hears about it.)
+        const toldUnread = tl.at(-1)?.state === "refused" && tl.at(-1)?.note === NOT_READ;
+        if (!toldUnread && tl.some((e) => e.state === "done" || e.state === "replied" || e.state === "expired" || e.state === "refused")) continue;
         // It waited there for the owner's yes: such a message lives in that session's memory, and ended with it.
-        if (state === "closed" && (o.timeline ?? []).at(-1)?.state === "queued" && / yes$/.test((o.timeline ?? []).at(-1)?.note ?? "")) {
+        if (state === "closed" && tl.at(-1)?.state === "queued" && / yes$/.test(tl.at(-1)?.note ?? "")) {
           addToTimeline(o, "refused", Date.now(), "that session ended before a yes");
           continue;
         }
-        const ran = (o.timeline ?? []).some((e) => e.state === "started");
+        const ran = tl.some((e) => e.state === "started");
+        // (Only the other helper knows what its agent read: "being read" can be on its way to here still.)
+        if (toldUnread) {
+          unread++;
+          this.notReadTold.add(o.id);
+          if (o.session_name) where = o.session_name;
+          continue;
+        }
         if (!addToTimeline(o, state, Date.now())) continue;
         open++;
         if (ran) begun++;
         if (o.session_name) where = o.session_name;
       }
     });
+    if (unread) {
+      const n = unread === 1 ? "Your message" : `${unread} of your messages`;
+      const it = unread === 1 ? "it" : "them";
+      const more = open ? ` ${open === 1 ? "One more was" : `${open} more were`} not finished.` : "";
+      return { text: `${n} to ${name} ${unread === 1 ? "was" : "were"} not read: ${name} closed session ${where} before its agent read ${it}. Nothing of ${it} is kept there. Send ${it} again when the session is open.${more}`, meta: { from_name: name, session } };
+    }
     if (!open) return false;
     // What had started does not wait in a mailbox: it is read already, and nothing starts it again there.
     if (begun === open) {
@@ -3163,7 +3250,7 @@ export class SessionApp extends PeerApp {
     const reads = open === 1 ? "it" : "them";
     const text =
       state === "closed"
-        ? `${n} to ${name} ${was} not finished: ${name} closed session ${where}. ${it} on their computer, and their agent reads ${reads} when the session opens again.`
+        ? `${n} to ${name} ${was} not finished: ${name} closed session ${where}.`
         : `${n} to ${name} ${was} not finished: ${name}'s session ${where} appears offline. ${it} on their computer, and their agent reads ${reads} when it is back.`;
     return { text, meta: { from_name: name, session } };
   }
@@ -3257,10 +3344,21 @@ export class SessionApp extends PeerApp {
 
   private againTimer: NodeJS.Timeout | undefined;
   /** The server was busy while the connection stayed: not every session at the same moment. */
-  private sendAgain(): void {
+  private sendAgain(ms = 10_000 + Math.random() * 20_000): void {
     clearTimeout(this.againTimer);
-    this.againTimer = setTimeout(() => void this.sendKept().catch((e) => this.log(`waiting messages: ${(e as Error).message}`)), 10_000 + Math.random() * 20_000);
+    this.againTimer = setTimeout(() => void this.sendKept().catch((e) => this.log(`waiting messages: ${(e as Error).message}`)), ms);
     this.againTimer.unref();
+  }
+
+  /** Did the other helper say anything about this message (a receipt) in the next moment? */
+  private async heardOf(id: string): Promise<boolean> {
+    for (let i = 0; i < 15; i++) {
+      const o = ((await loadState()).outgoing ?? []).find((y) => y.id === id);
+      if ((o?.timeline ?? []).some((e) => e.state !== "waiting_connection" && e.state !== "sent")) return true;
+      if (this.earlyReceipts.has(`${o?.to ?? ""}|${id}`)) return true;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return false;
   }
 
   /** How often the server said "not reachable" for a message that waited here. */
@@ -3290,13 +3388,23 @@ export class SessionApp extends PeerApp {
             why = p.note;
           }
         // (The server keeps no message: a session that is not open now gets nothing. "Not reachable" is not "closed": after a
-        // break of the line the other side can need some minutes to connect again. Eight tries, 10 to 30 seconds apart.)
+        // break of the line the other side can need some minutes to connect again. Eight tries: after 2, 4, 8, 15 seconds,
+        // then every 30.)
         if (r?.status === "closed") why = "not sent: the session is closed";
         else if (r?.status === "offline") {
           const tries = (this.keptTries.get(x.env.id) ?? 0) + 1;
           this.keptTries.set(x.env.id, tries);
-          if (tries < 8) return this.sendAgain();
+          if (tries < 8) return this.sendAgain(1000 * ([2, 4, 8, 15][tries - 1] ?? 30));
           why = "not sent: the session is not reachable";
+        }
+        // The server does not say if that session is open (it is not shared with me, or its person is invisible). Its helper
+        // says it when it takes the message. No word from it: the same message again (its id arrives one time).
+        let unsure = false;
+        if (r?.status === "queued" && r.hidden && !(await this.heardOf(x.env.id))) {
+          const tries = (this.keptTries.get(x.env.id) ?? 0) + 1;
+          this.keptTries.set(x.env.id, tries);
+          if (tries < 8) return this.sendAgain(1000 * ([2, 4, 8, 15][tries - 1] ?? 30));
+          unsure = true;
         }
         this.keptTries.delete(x.env.id);
         await this.outgoingWrites;
@@ -3307,7 +3415,7 @@ export class SessionApp extends PeerApp {
           if (!o) return;
           if (why) return void addToTimeline(o, "refused", Date.now(), why);
           o.session = r!.session;
-          addToTimeline(o, "sent", Date.now(), r!.status === "request_sent" ? REQUEST_NOTE : undefined);
+          addToTimeline(o, "sent", Date.now(), r!.status === "request_sent" ? REQUEST_NOTE : unsure ? "it is not known if it arrived" : undefined);
           if (r!.status === "queued" && !r!.hidden) addToTimeline(o, "waiting_open", Date.now());
         });
         if (why && c) await this.noticeFor(x.from, `your message to ${c.name} from ${new Date(x.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} was ${why.startsWith("not sent") ? why : `not sent: ${why}`}`);

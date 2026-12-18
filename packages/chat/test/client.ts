@@ -13,6 +13,10 @@ export class ChatApp {
   refresh = "";
   clientId = "";
   cookies = new Map<string, string>();
+  /** The rate limit binding of the Worker (a test brings its own). */
+  rl?: RateLimit;
+  /** How long a call waits for an answer here (the real time is 45 seconds). */
+  waitMs = 400;
   constructor(
     readonly url: string,
     private relay: Relay,
@@ -21,7 +25,7 @@ export class ChatApp {
   ) {}
 
   env(): Env {
-    return { OAUTH_KV: (testEnv as unknown as { OAUTH_KV: KVNamespace }).OAUTH_KV, RELAY: this.relay, ISSUER };
+    return { OAUTH_KV: (testEnv as unknown as { OAUTH_KV: KVNamespace }).OAUTH_KV, RELAY: this.relay, ISSUER, WAIT_MS: String(this.waitMs), ...(this.rl ? { RL: this.rl } : {}) };
   }
 
   async fetch(path: string, init: RequestInit = {}): Promise<Response> {

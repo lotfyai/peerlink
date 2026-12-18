@@ -306,6 +306,22 @@ describe("the bar: the rules", () => {
     expect(barLine(barModel({ ep, contacts, live: { state: "online" }, now, door: door(11) }))).toBe("peer>● 2 people (1 is you)<link");
   });
 
+  it("the chat apps come from one connector for the account: those shared with this session stand in the list with their rows; a new one that is not shared yet is the amber thing (chatDoor)", async () => {
+    const { chatDoor } = await import("../../../plugin/hooks/colors.mjs");
+    const now = Date.now();
+    const state = { chat_apps: [{ id: "a1", name: "claude chat", at: now - 30 * 60_000 }, { id: "a2", name: "chatgpt chat", at: now - 2 * 60_000 }] };
+    // Shared with this session: a1 with "It's me"; a2 is new and not shared here.
+    const ep = { id: "e1", shares: [], chats: ["a1"], rows: { "mcp:a1": { row: "me" } } };
+    expect(chatDoor(ep, state, now)).toEqual({ apps: { a1: { name: "claude chat", at: now - 30 * 60_000, row: "me" } }, fresh: { name: "chatgpt chat", at: now - 2 * 60_000 } });
+    expect(barLine(barModel({ ep, contacts: [], state, live: { state: "online" }, door: chatDoor(ep, state, now), now }), { room: 99 })).toBe("peer>● claude chat is you · new: chatgpt chat<link");
+    // Once the person shared this session with the new app too, it stands in the list with its row, and nothing is amber.
+    const both = { ...ep, chats: ["a1", "a2"], rows: { ...ep.rows, "mcp:a2": { row: "always" } } };
+    expect(chatDoor(both, state, now).fresh).toBeNull();
+    expect(barLine(barModel({ ep: both, contacts: [], state, live: { state: "online" }, door: chatDoor(both, state, now), now }), { room: 99 })).toBe("peer>● claude chat is you, chatgpt chat always<link");
+    // No app connected: nothing.
+    expect(chatDoor({ id: "e1", shares: [] }, {}, now)).toEqual({ apps: {}, fresh: null });
+  });
+
   it("notices: the bar holds a short form of at most three words, or nothing; the whole line is for the session", () => {
     expect(barShort("sara accepted your invite")).toEqual({ who: "sara", short: "accepted" });
     expect(barShort('sara accepted your invite (it is "sara-2" now)')).toEqual({ who: "sara", short: "accepted" });

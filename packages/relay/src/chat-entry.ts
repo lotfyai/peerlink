@@ -1,19 +1,24 @@
 // What the chat Worker (packages/chat) can do at the relay: a named entrypoint, reached through a service binding
-// inside Cloudflare. It has no public route. Each call names one address by its hash; nothing here lists or looks up.
+// inside Cloudflare. It has no public route. Each call names one address, or one link for a file, BY ITS HASH: the chat
+// Worker never gives the plain value. Nothing here lists or looks up.
+//
+// Every number of one day is counted here, in memory, before any mailbox is asked: what is over a limit, and an address
+// that nobody opened, cost a Worker request and no object.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { countKey, countWorker, levelFor } from "./budget.ts";
 import { FILES, outsideStops, sentence } from "./month.ts";
 import { again, keys as addresses } from "./shards.ts";
-import { limitsFromEnv, sha256Hex, type Env } from "./util.ts";
-import type { LinkInfo } from "./file-links.ts";
-import type { AppAuth, DoorInfo, ReadResult } from "./mcp-door.ts";
+import { limitsFromEnv, type Env } from "./util.ts";
+import type { AddrInfo, AppAuth, LinkInfo, ReadAnswer, SendAnswer, SharedSession } from "./chat-apps.ts";
 
 /**
- * Address -> owner code, for 60 s in each isolate: an app that waits for an answer asks about every 3 seconds. An address that
- * was closed meanwhile opens nothing: the mailbox checks it each time.
+ * Address -> owner code, for 60 s in each isolate: a chat app asks often. An address that was closed meanwhile opens nothing:
+ * the mailbox checks it each time. "No such address" is remembered for the same time, so many tries of one made-up
+ * address ask the Directory one time.
  */
-const known = new Map<string, { code: string; t: number }>();
+const known = new Map<string, { code: string | null; t: number }>();
 const KNOWN_MS = 60_000;
+const HASH = /^[0-9a-f]{64}$/;
 
 /** The person of an address left in the last minute, and this isolate still has it in memory: the same as "no such address". */
 const gone = (e: Error): null => {
@@ -21,37 +26,45 @@ const gone = (e: Error): null => {
   throw e;
 };
 
-const DOOR_ID = /^[A-Za-z0-9_-]{22}$/;
+/** `look`: a page with no token (the sign-in, a link for a file). `call`: a chat app with its token. */
+type Kind = "look" | "call";
 
 export class ChatDoor extends WorkerEntrypoint<Env> {
-  /** The mailbox behind an address, or null. */
-  private async find(id: string) {
-    if (!DOOR_ID.test(id)) return null;
-    const hash = await sha256Hex(id);
+  /** The owner of an address or a link, from memory or from the Directory. No mailbox is asked. */
+  private async owner(hash: string): Promise<string | null> {
+    if (typeof hash !== "string" || !HASH.test(hash)) return null;
     const hit = known.get(hash);
-    let code = hit && Date.now() - hit.t < KNOWN_MS ? hit.code : null;
-    if (!code) {
-      code = await again(async () => addresses(this.env, hash).getMcp(hash));
-      if (known.size > 5000) known.clear();
-      if (code) known.set(hash, { code, t: Date.now() });
-      else known.delete(hash);
-    }
-    // One address in one day: a connected app can ask for ever, and each question is a paid request.
-    if (code && countKey(this.env, this.ctx, "chat", hash, limitsFromEnv(this.env).chatCallsPerDay)) throw new Error("rate_limited: this address got too many questions today");
-    if (code) countWorker(this.env, this.ctx, "outside");
-    return code ? { hash, box: this.env.MAILBOX.getByName(code) } : null;
+    if (hit && Date.now() - hit.t < KNOWN_MS) return hit.code;
+    const code = await again(async () => addresses(this.env, hash).getMcp(hash));
+    if (known.size > 5000) known.clear();
+    known.set(hash, { code, t: Date.now() });
+    return code;
   }
 
-  private async need(id: string) {
-    const d = await this.find(id);
-    if (!d) throw new Error("not_found: this MCP address is not open");
-    return d;
+  /** The mailbox behind an address, or null. Throws when a number of today is used up: before the mailbox. */
+  private async find(hash: string, kind: Kind) {
+    const code = await this.owner(hash);
+    if (!code) return null;
+    const l = limitsFromEnv(this.env);
+    // A look needs no token, so it has its own small number: somebody with a copy of an address cannot use up the calls of the real app.
+    if (kind === "look" ? countKey(this.env, this.ctx, "chat-look", hash, l.chatLooksPerDay) : countKey(this.env, this.ctx, "chat", hash, l.chatCallsPerDay))
+      throw new Error(kind === "look" ? "rate_limited: this address was opened too often today" : "rate_limited: this chat app asked too often today");
+    // All chat apps of one account together.
+    if (countKey(this.env, this.ctx, "chat-account", code, l.chatAccountCallsPerDay)) throw new Error("rate_limited: the chat apps of this account asked too often today");
+    countWorker(this.env, this.ctx, "outside");
+    return this.env.MAILBOX.getByName(code);
   }
 
-  /** What the sign-in page shows. Null: no such address. */
-  async look(id: string): Promise<DoorInfo | null> {
-    const d = await this.find(id);
-    return d ? d.box.mcpLook(d.hash).catch(gone) : null;
+  private async need(hash: string, kind: Kind) {
+    const box = await this.find(hash, kind);
+    if (!box) throw new Error("not_found: this address of a chat app is not open");
+    return box;
+  }
+
+  private async needLink(hash: string) {
+    const box = await this.find(hash, "look");
+    if (!box) throw new Error("link_used: this link does not work any more");
+    return box;
   }
 
   /** Near the end of the month nothing new comes from a chat app; what is there already can still be read. */
@@ -61,80 +74,74 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
     if (stops) throw new Error(`server_limit: ${sentence(what, stops)}`);
   }
 
-  async ownerPk(id: string): Promise<string> {
-    const d = await this.need(id);
-    return d.box.mcpOwnerPk(d.hash);
+  /** Does the relay know this address (or link) at all? Only the Directory is asked. For the route that deletes sign-in records. */
+  async exists(hash: string): Promise<boolean> {
+    if (typeof hash !== "string" || !HASH.test(hash)) return false;
+    // (Not from memory: an address that was stopped a moment ago must be "gone" at once, or its records would stay.)
+    const code = await again(async () => addresses(this.env, hash).getMcp(hash));
+    known.set(hash, { code, t: Date.now() });
+    return code !== null;
   }
 
-  async letIn(id: string, a: { app: string; keyHash: string; name: string; host: string; known: boolean; box: string }): Promise<void> {
-    const d = await this.need(id);
-    await d.box.mcpConnect(d.hash, a);
+  /** What the sign-in page shows. Null: no such address. */
+  async look(hash: string): Promise<AddrInfo | null> {
+    const box = await this.find(hash, "look");
+    return box ? box.mcpLook(hash).catch(gone) : null;
   }
 
-  async boxPk(id: string, a: AppAuth): Promise<string> {
-    const d = await this.need(id);
-    return d.box.mcpBoxPk(d.hash, a);
+  async ownerPk(hash: string): Promise<string> {
+    return (await this.need(hash, "look")).mcpOwnerPk(hash);
   }
 
-  async send(id: string, a: AppAuth, m: { id: string; dedupe: string; ciphertext: string }): Promise<{ id: string; repeated: boolean }> {
+  /** The sign-in of one chat app. Gives the id that the owner's computer made for it. */
+  async letIn(hash: string, a: { keyHash: string; host: string; known: boolean; box: string }): Promise<{ app: string }> {
+    return (await this.need(hash, "look")).mcpLetIn(hash, a);
+  }
+
+  async boxPk(hash: string, a: AppAuth): Promise<string> {
+    return (await this.need(hash, "call")).mcpBoxPk(hash, a);
+  }
+
+  /** The sessions that are shared with this chat app. One request to the person's mailbox. */
+  async sessions(hash: string, a: AppAuth): Promise<{ account: string | null; sessions: SharedSession[] }> {
+    return (await this.need(hash, "call")).mcpSessions(hash, a);
+  }
+
+  async send(hash: string, a: AppAuth, m: { id: string; tag: string; ciphertext: string }): Promise<SendAnswer> {
     await this.monthAllows("messages of chat apps");
-    const d = await this.need(id);
-    return d.box.mcpSend(d.hash, a, m);
+    return (await this.need(hash, "call")).mcpSend(hash, a, m);
   }
 
-  async read(id: string, a: AppAuth, msg: string | null): Promise<ReadResult | null> {
-    const d = await this.need(id);
-    return d.box.mcpRead(d.hash, a, msg);
+  async read(hash: string, a: AppAuth, msg: { id: string; tag: string } | null, waitMs: number): Promise<ReadAnswer | null> {
+    return (await this.need(hash, "call")).mcpRead(hash, a, msg, waitMs);
   }
 
-  async state(id: string, a: AppAuth): Promise<ReadResult["session"]> {
-    const d = await this.need(id);
-    return d.box.mcpState(d.hash, a);
-  }
+  // Links for one file. A link is an id of the same form as an address; it opens nothing but its own file.
 
-  // Links for one file (file-links.ts). A link is an id of the same form; it opens nothing but its own file.
-
-  async fileOpen(id: string, a: AppAuth, m: { id: string; file: string; link: string; ciphertext: string }): Promise<{ until: number; maxBytes: number; closed: boolean }> {
+  /** A message that comes with a file: the session gets the message now, and the link (by its hash) leads to that session. */
+  async fileOpen(hash: string, a: AppAuth, m: { id: string; tag: string; link: string; ciphertext: string }): Promise<SendAnswer & { until?: number; maxBytes?: number }> {
     await this.monthAllows("files");
-    const d = await this.need(id);
-    return d.box.mcpFileOpen(d.hash, a, { ...m, link: await sha256Hex(m.link) });
+    if (!HASH.test(m.link)) throw new Error("bad_request: link is not valid");
+    return (await this.need(hash, "call")).mcpSend(hash, a, { id: m.id, tag: m.tag, ciphertext: m.ciphertext, link: { hash: m.link } });
   }
 
   async fileInfo(link: string): Promise<LinkInfo | null> {
-    const d = await this.find(link);
-    return d ? d.box.mcpFileInfo(d.hash).catch(gone) : null;
+    const box = await this.find(link, "look");
+    return box ? box.mcpLinkInfo(link).catch(gone) : null;
   }
 
-  /** The sealed file. Stored first, then its message goes to the session. */
-  async filePut(link: string, sealed: Uint8Array): Promise<{ closed: boolean }> {
-    const d = await this.needLink(link);
-    const { obj } = await d.box.mcpFileStart(d.hash, sealed.length);
-    try {
-      const r = await this.env.FILES!.put(obj, sealed);
-      if (r?.size !== sealed.length) throw new Error("internal: not stored");
-      return await d.box.mcpFileStored(d.hash);
-    } catch (e) {
-      await d.box.mcpFileBack(d.hash);
-      throw e;
-    }
+  /** The sealed file: it goes to the session's helper through its open connection. Nothing is stored. */
+  async filePut(link: string, sealed: Uint8Array): Promise<{ ok: true }> {
+    await this.monthAllows("files");
+    return (await this.needLink(link)).mcpFilePut(link, sealed);
   }
 
   async fileTake(link: string): Promise<Uint8Array> {
-    const d = await this.needLink(link);
-    const { obj } = await d.box.mcpFileTake(d.hash);
-    const o = await this.env.FILES!.get(obj);
-    if (!o) throw new Error("link_used: the file is not stored any more");
-    return new Uint8Array(await o.arrayBuffer());
+    return (await this.needLink(link)).mcpFileTake(link);
   }
 
   async fileTaken(link: string): Promise<void> {
-    const d = await this.find(link);
-    if (d) await d.box.mcpFileTaken(d.hash);
-  }
-
-  private async needLink(link: string) {
-    const d = await this.find(link);
-    if (!d || !this.env.FILES) throw new Error("link_used: this link does not work any more");
-    return d;
+    const box = await this.find(link, "look").catch(() => null);
+    if (box) await box.mcpFileTaken(link);
   }
 }

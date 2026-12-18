@@ -9,3 +9,4 @@ export * from "./limits.ts";
 export * from "./usernames.ts";
 export * from "./email.ts";
 export * from "./outside-file.ts";
+export * from "./chat.ts";
