@@ -136,6 +136,10 @@ type InviteOwner = Keys & { payload: string; username?: string | null };
 type UsernameAnswer = { username: string | null };
 
 const MAX_INVITE_HOURS = 24 * 7;
+/** The small marks of one person (see mark): how many at most, how many a login works on, and how long one lives. */
+const MAX_MARKS = 200;
+const MARKS_AT_LOGIN = 50;
+const MARK_MS = 7 * 24 * 3600 * 1000;
 /** Files that one request can refuse: the most that one person sends in a day. */
 const MAX_REJECT = 50;
 /** An upload link works for 1 hour: an upload that is still unfinished a little later holds no space. */
@@ -280,6 +284,9 @@ export class MailboxBase extends DurableObject<Env> {
         from_code TEXT, from_session TEXT, ts INTEGER NOT NULL, pushed_at INTEGER, body TEXT NOT NULL);
       -- (Before 0.3.0 a message of a stranger waited here. It goes to an open helper now, or nowhere: passRequest.)
       DROP TABLE IF EXISTS requests;
+      -- The small mark (see mark()): "peer has a notice for this person" (in), or "this person has one for peer" (out). Two
+      -- codes and a time: no content, and not which notice.
+      CREATE TABLE IF NOT EXISTS marks (peer TEXT NOT NULL, dir TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (peer, dir)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS contacts (code TEXT PRIMARY KEY, state TEXT NOT NULL, ts INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS seen_sigs (h TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
@@ -798,6 +805,7 @@ export class MailboxBase extends DurableObject<Env> {
       }),
     );
     this.pushPending(ws, att);
+    this.ctx.waitUntil(this.marksAtLogin(ws).catch((e) => console.warn("marks", (e as Error).message)));
     await this.onSessionOnline(ws, att);
   }
 
@@ -948,6 +956,7 @@ export class MailboxBase extends DurableObject<Env> {
         if (this.contactState(c) === null) this.sql.exec("INSERT INTO strangers (code, net, ts, blocked) VALUES (?, '', ?, 1) ON CONFLICT(code) DO UPDATE SET blocked = 1", c, 0);
         this.setContact(c, "blocked");
         this.onContactGone(c);
+        this.sql.exec("DELETE FROM marks WHERE peer = ?", c);
         return { ok: true };
       }
       case "unblock":
@@ -2234,11 +2243,9 @@ export class MailboxBase extends DurableObject<Env> {
       const { name, instance } = splitTarget(target);
       return live.filter((s) => s.a.session === name && (instance === null || s.a.instance === instance));
     };
-    // A control message between the two people's helpers (never shown in a session): every live session
-    // of this person gets a copy; with none live it waits for the first session that logs in.
-    if (env.session === CONTROL_SESSION) {
-      return { ...this.storeForAll(env, opts.fromSession), session: live.length ? CONTROL_SESSION : null };
-    }
+    // A hidden notice between the two people's helpers (never shown in a session): every open helper of this person gets
+    // it. Nothing keeps it: with nobody there, or nobody who confirms it, only the small mark stays (passNotice).
+    if (env.session === CONTROL_SESSION) return this.passNotice(env);
     if (env.session !== null) {
       const { name, instance } = splitTarget(env.session);
       const m = pick(env.session);
@@ -2267,6 +2274,86 @@ export class MailboxBase extends DurableObject<Env> {
     // Nobody online: queue for the most recently active session.
     const recent = this.sql.exec<{ name: string }>("SELECT name FROM sessions ORDER BY last_seen DESC LIMIT 1").toArray()[0]?.name ?? null;
     return this.put(env, recent, null, null, opts.fromSession, opts.waitMs);
+  }
+
+  // ---------------------------------------------------------------- the small mark
+  //
+  // A hidden notice between two helpers (a request for access and its answer), a notice of new keys and a receipt have no
+  // home at this server: they pass to an open helper, or they are dropped. So that they still arrive, the server keeps one
+  // small fact for a pair of people: "X has something for Y". When a helper of Y logs in, the server tells X's open helpers
+  // to send it again (X's helper keeps its own notices on X's computer, for 7 days). If X is closed in that moment, the
+  // mark turns around and waits for X's login. Two codes and a time; never content, and never which notice.
+
+  /** `peer` has something for this person (in), or this person has something for `peer` (out). */
+  protected mark(peer: string, dir: "in" | "out" = "in"): void {
+    // An invisible person keeps no mark: nobody may learn from it when they log in.
+    if (this.getMeta("share_status") === "off" || !isCode(peer)) return;
+    if (peer !== this.keys()?.code && this.contactState(peer) !== "allowed") return;
+    this.sql.exec("INSERT INTO marks (peer, dir, at) VALUES (?, ?, ?) ON CONFLICT(peer, dir) DO UPDATE SET at = excluded.at", peer, dir, Date.now());
+    this.sql.exec("DELETE FROM marks WHERE (peer, dir) IN (SELECT peer, dir FROM marks ORDER BY at DESC LIMIT -1 OFFSET ?)", MAX_MARKS);
+    this.scheduleAlarm().catch((e) => console.error("alarm", e));
+  }
+
+  private markFor(env: Envelope): DeliverResult {
+    this.mark(env.from);
+    return { status: "queued", id: env.id, session: null };
+  }
+
+  /**
+   * A hidden notice between two helpers: to every open helper of this person, and kept nowhere. Nobody there, or nobody
+   * confirms it in time: the mark. The answer is the same in every case and comes at once (it must not say if a helper is
+   * there, not by its time either).
+   */
+  private passNotice(env: Envelope): DeliverResult {
+    const live = this.sockets();
+    if (!live.length) this.mark(env.from);
+    else {
+      const seq = -(1 + Math.floor(Math.random() * 2 ** 46));
+      this.ctx.waitUntil(
+        Promise.all(live.map((s, i) => this.hand(env, s.ws, seq - i, this.limits.confirmMs, false)))
+          .then((all) => void (all.some(Boolean) || this.mark(env.from)))
+          .catch(() => {}),
+      );
+    }
+    return { status: "queued", id: env.id, session: null };
+  }
+
+  /** A helper of this person logged in: who has something for this person hears it; this helper hears who waits for its own. */
+  private async marksAtLogin(ws: WebSocket): Promise<void> {
+    this.sql.exec("DELETE FROM marks WHERE at < ?", Date.now() - MARK_MS);
+    const rows = this.sql.exec<{ peer: string; dir: string }>("SELECT peer, dir FROM marks ORDER BY at LIMIT ?", MARKS_AT_LOGIN).toArray();
+    if (!rows.length) return;
+    const me = this.requireKeys();
+    // Invisible now: nobody is called (they would learn that this person is online). The marks end.
+    const quiet = this.getMeta("share_status") === "off";
+    for (const r of rows) {
+      this.sql.exec("DELETE FROM marks WHERE peer = ? AND dir = ?", r.peer, r.dir);
+      if (r.dir === "out") this.sayAgain([ws], r.peer);
+      // (My own sessions: their helpers are on this mailbox too.)
+      else if (r.peer === me.code) this.sayAgain(this.sockets().map((s) => s.ws), me.code);
+      else if (!quiet) await again(async () => this.other(r.peer).comeAgain(me.code)).catch((e) => console.warn("mark not passed on", (e as Error).message));
+    }
+  }
+
+  private sayAgain(to: WebSocket[], code: string): void {
+    const frame = JSON.stringify({ t: "again", code });
+    for (const ws of to) {
+      try {
+        ws.send(frame);
+      } catch {
+        /* closed under us */
+      }
+    }
+  }
+
+  /** RPC from the mailbox of `code`, whose helper just logged in: this person's helpers have something for them. It says nothing else. */
+  async comeAgain(code: string): Promise<void> {
+    this.req();
+    const me = this.keys();
+    if (!me || !isCode(code) || this.contactState(code) !== "allowed") return;
+    const live = this.sockets();
+    if (live.length) this.sayAgain(live.map((s) => s.ws), code);
+    else this.mark(code, "out");
   }
 
   /** For whichever session of this person handles it: stored one time, pushed to every live session, gone with the first ack. */
@@ -2338,7 +2425,15 @@ export class MailboxBase extends DurableObject<Env> {
   /** For one session: handed over when it is open. Not open, or no confirmation: a message is refused, everything else is stored. */
   protected async put(env: Envelope, session: string | null, sock: { ws: WebSocket; a: Attachment } | null, instance: string | null = null, fromSession: string | null = null, waitMs = this.limits.confirmMs): Promise<DeliverResult> {
     const only = MailboxBase.passesOnly(env);
-    if (!sock) return only ? this.notThere(env, session) : this.store(env, session, null, instance, fromSession);
+    // A receipt is kept nowhere either: with nobody there it leaves the small mark, and its sender's helper says its last
+    // word again when both are online. The same for a notice with no session named (new keys): the mark, and the refusal.
+    const receipt = env.kind === "receipt";
+    const keysNotice = only && session === null && env.from !== env.to;
+    if (!sock) {
+      if (receipt) return this.markFor(env);
+      if (keysNotice) this.mark(env.from);
+      return only ? this.notThere(env, session) : this.store(env, session, null, instance, fromSession);
+    }
     const target = sock.a.session;
     const seq = -(1 + Math.floor(Math.random() * 2 ** 46));
     // (The sender asks again while the first one is on its way.)
@@ -2352,6 +2447,8 @@ export class MailboxBase extends DurableObject<Env> {
       return { status: "delivered", id: env.id, session: target };
     }
     if (twin) return { status: only ? "unconfirmed" : "queued", id: env.id, session: target };
+    if (receipt) return this.markFor(env);
+    if (keysNotice) this.mark(env.from);
     // The same session can be back on a new connection already: then it goes there.
     const now = newestOf(this.sockets().filter((x) => x.a.session === target));
     if (only) {
@@ -2528,6 +2625,7 @@ export class MailboxBase extends DurableObject<Env> {
     this.onExpire(cutoff);
     this.sql.exec("DELETE FROM envelopes WHERE ts < ?", cutoff);
     this.sql.exec("DELETE FROM strangers WHERE ts < ? AND blocked = 0", cutoff);
+    this.sql.exec("DELETE FROM marks WHERE at < ?", Date.now() - MARK_MS);
     this.sql.exec("UPDATE strangers SET ts = 0 WHERE ts > 0 AND ts < ?", cutoff);
     this.desk.purge();
     const now = Date.now();
@@ -2548,9 +2646,10 @@ export class MailboxBase extends DurableObject<Env> {
     const fileT = this.sql.exec<{ t: number | null }>(`SELECT MIN(t) AS t FROM (SELECT MIN(expires) AS t FROM files_in UNION ALL SELECT MIN(expires) - ${this.limits.fileTtlMs - UPLOAD_MS} AS t FROM files_in WHERE state = 'uploading' UNION ALL SELECT MIN(expires) + ${FILE_OUT_GRACE_MS} AS t FROM files_out)`).one().t;
     const fileExpiry = fileT === null ? null : fileT + 1000;
     const codeT = this.desk.nextEnd();
+    const markT = this.sql.exec<{ t: number | null }>("SELECT MIN(at) AS t FROM marks").one().t;
     const linkT = this.links.nextEnd();
     const paused = Number(this.getMeta("paused") ?? 0);
-    const all = [envExpiry === null ? null : Math.max(envExpiry, paused + 1000), fileExpiry, linkT === null ? null : linkT + 1000, codeT === null ? null : codeT + 1000, this.nextExtraDeadline()].filter((t): t is number => t !== null);
+    const all = [envExpiry === null ? null : Math.max(envExpiry, paused + 1000), fileExpiry, linkT === null ? null : linkT + 1000, codeT === null ? null : codeT + 1000, markT === null ? null : markT + MARK_MS + 1000, this.nextExtraDeadline()].filter((t): t is number => t !== null);
     return all.length ? Math.min(...all) : null;
   }
 

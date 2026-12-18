@@ -33,6 +33,7 @@ import {
   type PeerPlain,
   type ControlPlain,
   CONTROL_SESSION,
+  isCode,
   type DropReason,
   type ReceiptPlain,
   type ReceiptState,
@@ -430,6 +431,8 @@ export const bigText = (text: string): boolean => Buffer.byteLength(text, "utf8"
 /** "80 KB, 1,028 lines", and why when a text under 64 KB is still too big for one message. */
 const bigSize = (text: string): string => `${textSize(text)}${Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS ? "" : ", with many quotes, line breaks or special characters"}`;
 
+/** Notices of the last 7 days that are kept to be sent again (store.ts, notices_out). */
+const MAX_NOTICES_OUT = 100;
 /** Contact requests that wait on this computer (one for each person). */
 const MAX_CONTACT_REQUESTS = 100;
 
@@ -766,9 +769,12 @@ export class PeerApp {
       void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
       void this.sendKept().catch((e) => this.log(`waiting messages: ${(e as Error).message}`));
       void this.tellDownloads().then(() => this.serverTodo()).catch((e) => this.log(`open steps: ${(e as Error).message}`));
-      if (!this.identity.secrets.next) void this.sendKeyNotices().catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
+      // (A notice of new keys that could not go out at all goes now, as before; what went out goes again only when asked.)
+      if (!this.identity.secrets.next) void this.sendKeyNotices(null, true).catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
+      void this.keptAgain().catch((e) => this.log(`kept notices not sent: ${(e as Error).message}`));
     });
     conn.on("frame", (f) => {
+      if (f.t === "again" && isCode(f.code)) void this.onAgain(f.code).catch((e) => this.log(`sending again: ${(e as Error).message}`));
       if (f.t === "shared") void this.inOrder(() => this.onSharedFrame(f)).catch((e) => this.log(`shared session: ${(e as Error).message}`));
       if (f.t === "requests" && typeof f.n === "number") this.requestHint = f.n;
       this.onFrame(f);
@@ -1069,13 +1075,20 @@ export class PeerApp {
    * now. "old": nothing changed. "unknown": the server cannot be reached, so both key pairs stay saved.
    */
   /** Tell the contacts about my new keys (signed with the old ones); who could not be told yet, and why. */
-  private async sendKeyNotices(): Promise<Map<string, string>> {
+  private async sendKeyNotices(only: string | null = null, unsent = false): Promise<Map<string, string>> {
     const failed = new Map<string, string>();
-    for (const n of (await loadState()).key_notices ?? []) {
+    for (const n of ((await loadState()).key_notices ?? []).filter((x) => (only === null || x.code === only) && !(unsent && x.sent))) {
       const c = (await loadContacts()).find((x) => isPerson(x, n.code));
       if (c && !c.blocked && Date.now() - n.at < 7 * 24 * 3_600_000) {
         try {
+          // The server's answer never says if that person's helper took it (it is hidden), and nothing waits at the server:
+          // the notice stays here for 7 days and goes again when that person logs in ("again") or at this computer's login.
           await this.sendEnvelope(n.env, c.relay);
+          if (!n.sent)
+            await updateState((s) => {
+              for (const x of s.key_notices ?? []) if (x.env.id === n.env.id) x.sent = true;
+            });
+          continue;
         } catch (e) {
           failed.set(n.code, (e as Error).message);
           if (!(e instanceof RelayCallError && e.code === "unknown_code")) continue;
@@ -2765,8 +2778,64 @@ export class PeerApp {
     const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), this.sharedKey(c));
     const env: Envelope = { v: 1, id, kind: "peer", from: this.identity.code, to: c.code, session: CONTROL_SESSION, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
     const r = await this.sendEnvelope(env, c.relay);
-    return { id, status: String((r as { status?: unknown } | null)?.status ?? "") };
+    const status = String((r as { status?: unknown } | null)?.status ?? "");
+    // A request for access and its answer are kept here for 7 days (the newest of each kind for one person): the server
+    // keeps no notice, and its answer does not say if a helper of that person took it (see onAgain). ("delivered": a server
+    // before 0.3.0 gave it to an open helper. "request_sent": that person has no contact with this code.)
+    if ((op === "access_request" || op === "access_answer") && status !== "delivered" && status !== "request_sent")
+      await updateState((s) => {
+        s.notices_out = [...(s.notices_out ?? []).filter((x) => !(x.code === c.code && x.op === op)), { code: c.code, op, env, at: created_at }].slice(-MAX_NOTICES_OUT);
+      });
+    return { id, status };
   }
+
+  /**
+   * The server says: a helper of `code` logged in, and something of this person did not reach them while they were closed.
+   * The server keeps none of it (it knows only that there was something), so this computer sends again what it has for
+   * them: the kept notices of the last 7 days, the notices of new keys, and the last word about each of their messages.
+   * (Every open helper of this computer hears the call: one of them does it.)
+   */
+  private async onAgain(code: string): Promise<void> {
+    const c = (await loadContacts()).find((x) => isPerson(x, code));
+    if (!c || c.blocked) return;
+    let mine = false;
+    await updateState((s) => {
+      const now = Date.now();
+      if (now - (s.again_at?.[code] ?? 0) < 5000) return;
+      s.again_at = { ...Object.fromEntries(Object.entries(s.again_at ?? {}).filter(([, at]) => now - at < 60_000)), [code]: now };
+      mine = true;
+    });
+    if (!mine) return;
+    await this.noticesAgain(code);
+    if (!this.identity.secrets.next) await this.sendKeyNotices(code).catch((e) => this.log(`key notices not sent again: ${(e as Error).message}`));
+    await this.receiptsAgain(code).catch((e) => this.log(`receipts not sent again: ${(e as Error).message}`));
+  }
+
+  /** The kept notices for one person (or all), in the order they were made. */
+  private async noticesAgain(code: string | null): Promise<void> {
+    const contacts = await loadContacts();
+    for (const n of ((await loadState()).notices_out ?? []).filter((x) => (code === null || x.code === code) && Date.now() - x.at < 7 * 24 * 3_600_000)) {
+      const c = contacts.find((x) => isPerson(x, n.code));
+      if (!c || c.blocked || c.key_mismatch || c.key_confirm) continue;
+      await this.sendEnvelope(n.env, c.relay).catch((e) => this.log(`notice not sent again: ${(e as Error).message}`));
+    }
+  }
+
+  /** Connected: the kept notices and the notices of new keys go again, at most every 10 minutes for this computer. */
+  private async keptAgain(): Promise<void> {
+    let now = false;
+    await updateState((s) => {
+      if (Date.now() - (s.notices_again_at ?? 0) < 10 * 60_000) return;
+      s.notices_again_at = Date.now();
+      now = true;
+    });
+    if (!now) return;
+    await this.noticesAgain(null);
+    if (!this.identity.secrets.next) await this.sendKeyNotices().catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
+  }
+
+  /** Extension point (session-app.ts): the last word about each message of `code`, again. */
+  protected async receiptsAgain(_code: string): Promise<void> {}
 
   /** A share, unshare or answer could not go out now: it waits (the last tellContact calls). */
   noticeWaits = false;

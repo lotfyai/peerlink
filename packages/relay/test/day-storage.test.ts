@@ -11,14 +11,14 @@
 import { env as testEnv, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, utf8 } from "@peerlink/protocol";
+import { HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, ulid, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
-import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, register, sig, type Client, type Conn } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, type Client, type Conn } from "./helpers.ts";
 
 const env = testEnv as unknown as Env & { OAUTH_KV: KVNamespace };
 const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; split so secret scanners skip it
 /** Words that only the people of this day know: none of them may be readable anywhere at the server. */
-const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY"];
+const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-NOTICE-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY"];
 
 interface Find {
   /** Which kind of object, which table (or "bucket", "kv"), which column. */
@@ -82,6 +82,9 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   "mailbox.shared_to_me": { code: "code", session: S, name: "sealed-name", at: N },
   "mailbox.sessions": { name: S, instance: S, machine: S, folder: S, last_seen: N, state: S, since: N, wip_next: N, wip_step: N },
   "mailbox.strangers": { code: "code", net: "short|hash", ts: N, blocked: N },
+  // The small mark: that this code has a notice (a receipt, a request for access, new keys) for this person, or this person
+  // has one for that code. Two codes and a time, until both are online together, at most 7 days.
+  "mailbox.marks": { peer: "code", dir: S, at: N },
   "mailbox.counters": { k: S, n: N, exp: N },
   "mailbox.seen_sigs": { h: "hash", exp: N },
   "mailbox.invites": { hash: "hash", expires: N },
@@ -222,6 +225,9 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   await new Promise((r) => setTimeout(r, 300));
   // A message to the closed session: Ali hears at once that it is closed.
   sent.closed = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-CLOSED", "main") })).data as { status: string }).status;
+  // A request for access (a notice between the two helpers) and a receipt for Sara, who is closed: only the small mark.
+  await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-NOTICE-TEXT", "x-control") });
+  await ac.req("send", { env: receiptEnvelope(ali, sara, ulid(), "done", "main") });
   // The stranger again, now that nobody is there: lost, with the same answer.
   expect((await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) })).data).toMatchObject({ status: "request_sent" });
   // A file for the closed session (the helper encrypts it; here its bytes stand for that).
@@ -244,7 +250,7 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
-  "mailbox.envelopes": "a message of a person, a contact request and the notice 'that session closed' are not kept any more. Still kept: a receipt and a hidden notice between two helpers for a person who is closed (step 3b), 'accepted your invite' (step 8), a webhook event (nd-hooks), a chat question (nd-chat)",
+  "mailbox.envelopes": "a message of a person, a contact request, the notice 'that session closed', a receipt and a notice between two helpers are not kept any more (the small mark stands for the last two). Still kept: 'accepted your invite' (step 8), a webhook event (nd-hooks), a chat question (nd-chat)",
   "mailbox.files_out": "step 4: a file goes in pieces through the open connection",
   "mailbox.files_in": "step 4",
   "bucket.object": "step 4: the bucket and its code go away",
@@ -268,6 +274,10 @@ describe("what the server holds after a day", () => {
 
   it("holds only what the page names, plus the known list of what is still stored (nothing new, and nothing that is gone)", () => {
     expect(Object.fromEntries(all.finds.map((f) => [f.where, f.why]))).toEqual(Object.fromEntries(Object.keys(STILL_STORED).map((k) => [k, expect.any(String)])));
+  });
+
+  it("a receipt and a notice between helpers for a closed person leave only the mark: two codes and a time", async () => {
+    expect(all.rows["mailbox.marks"]).toBe(1);
   });
 
   it("a message between sessions leaves no row: not for the open session, and not for the closed one", async () => {

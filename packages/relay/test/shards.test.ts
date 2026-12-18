@@ -7,7 +7,7 @@ import { usernameSkeleton } from "@peerlink/protocol";
 import type { Directory } from "../src/directory.ts";
 import { again, codeShard, codes, keyShard, keys, nameShard, netShard } from "../src/shards.ts";
 import { isBusy, parseRelayError, sha256Hex } from "../src/util.ts";
-import { connect, newClient, peerEnvelope, register, signedPost, type Client, type Frame } from "./helpers.ts";
+import { connect, newClient, peerEnvelope, register, serverNotice, signedPost, type Client, type Frame } from "./helpers.ts";
 
 const person = async (): Promise<Client> => {
   const c = newClient();
@@ -193,19 +193,15 @@ describe("an object that is busy, moves or restarts", () => {
 });
 
 describe("a long waiting list", () => {
-  it("450 notices between helpers wait: the login works, they come in parts and in order, each one time, and none stays", async () => {
+  it("450 notices of the server wait: the login works, they come in parts and in order, each one time, and none stays", async () => {
     const [a, b] = [await person(), await person()];
     const first = await connect(b, "main");
     await first.req("allow", { code: a.code });
     first.close();
     const stub = env.MAILBOX.getByName(b.code);
     const ids: string[] = [];
-    for (let i = 0; i < 450; i++) {
-      // (A message between sessions never waits at the server; a hidden notice between the two helpers does.)
-      const e = peerEnvelope(a, b, `m${i}`, "x-control");
-      ids.push(e.id);
-      await stub.deliver(e, { fromSession: "x" });
-    }
+    // (A message between sessions never waits at the server, nor a notice between two helpers; a notice of the server does.)
+    for (let i = 0; i < 450; i++) ids.push(await serverNotice(b, `m${i}`));
     const bc = await connect(b, "main");
     const got: string[] = [];
     let most = 0;

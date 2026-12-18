@@ -162,4 +162,16 @@ describe("an answer that must not say if a session is open", () => {
     }
     for (const c of [ac, bc]) c.close();
   });
+  it("the same time also when the open session's helper is slow: it confirms nothing and answers no probe", async () => {
+    const { a, b, ac, bc } = await two();
+    await bc.req("set_shares", { session: "main", codes: [] });
+    bc.auto = false;
+    bc.frozen = true;
+    const t = Date.now();
+    expect((await ac.req("send", { env: peerEnvelope(a, b, "hi", "main") })).data).toMatchObject({ status: "queued", hidden: true });
+    const slow = Date.now() - t;
+    expect(slow).toBeGreaterThanOrEqual(245);
+    expect(slow).toBeLessThan(330);
+    for (const c of [ac, bc]) c.close();
+  });
 });

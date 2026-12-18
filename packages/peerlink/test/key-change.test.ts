@@ -146,9 +146,18 @@ describe("two windows, and contacts that cannot be told yet", () => {
     expect(r.notified).toEqual([]);
     expect(String(r.failed)).toContain("Sara: no connection (peerlink tries again");
     online = true;
-    await (app as any).sendKeyNotices();
-    await (app as any).sendKeyNotices();
+    // At each connection the notices that never went out go (null, true); one that went does not go again then.
+    await (app as any).sendKeyNotices(null, true);
+    await (app as any).sendKeyNotices(null, true);
     expect(sent.map((e) => e.to)).toEqual([code]);
+    // It stays on this computer for 7 days, marked as sent: the server keeps none and does not say if Sara's helper took
+    // it, so it goes again when Sara logs in ("again", notices-again.test.ts) or at a later login of this computer.
+    expect((await loadState()).key_notices).toEqual([expect.objectContaining({ code, sent: true })]);
+    await (app as any).sendKeyNotices(code);
+    expect(sent.map((e) => e.to)).toEqual([code, code]);
+    await updateState((st) => void (st.key_notices = st.key_notices!.map((n) => ({ ...n, at: Date.now() - 8 * 24 * 3_600_000 }))));
+    await (app as any).sendKeyNotices();
+    expect(sent).toHaveLength(2);
     expect((await loadState()).key_notices).toBeUndefined();
   });
 

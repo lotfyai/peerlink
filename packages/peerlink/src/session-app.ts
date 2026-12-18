@@ -37,7 +37,7 @@ import { agyBin, codexBin, pidAlive } from "./install.ts";
 import { splitPaths } from "./files.ts";
 import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
-import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
+import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type InboxEntry, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { codexState } from "./codex-state.ts";
 import { HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
 import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
@@ -2989,6 +2989,14 @@ export class SessionApp extends PeerApp {
         if (!c || c.blocked || c.key_mismatch || c.key_confirm) return;
         const session = to.session && isSessionTarget(to.session) ? to.session : null;
         const env = this.buildReceipt(c, id, state, session, place);
+        // The last word about this message stays on this computer: the server keeps no receipt, and when its sender was
+        // closed, a helper of this computer says it again at the sender's next login (receiptsAgain).
+        await updateState((s) => {
+          for (const sess of Object.values(s.sessions)) {
+            const e = sess.inbox?.[id];
+            if (e && e.from === to.from) e.last = { state, at: Date.now(), ...(place.why ? { why: place.why } : {}), ...(place.ask ? { ask: place.ask } : {}) };
+          }
+        });
         // Right after a reconnect the relay connection may not be online yet: wait and try again.
         for (let attempt = 1; ; attempt++) {
           try {
@@ -3002,6 +3010,17 @@ export class SessionApp extends PeerApp {
         }
       })
       .catch((e) => this.log(`receipt "${state}" for ${id} not sent: ${(e as Error).message}`));
+  }
+
+  protected override async receiptsAgain(code: string): Promise<void> {
+    const week = Date.now() - 7 * 24 * 3_600_000;
+    const all: Array<{ id: string; session: string | null; last: NonNullable<InboxEntry["last"]> }> = [];
+    for (const sess of Object.values((await loadState()).sessions))
+      for (const [id, e] of Object.entries(sess.inbox ?? {})) if (e.from === code && e.last && e.received_at > week && !all.some((x) => x.id === id)) all.push({ id, session: e.from_session, last: e.last });
+    // (The newest 50: what is older ends in the sender's own timeline after its days.)
+    for (const x of all.sort((a, b) => a.last.at - b.last.at).slice(-50))
+      this.receiptNow(x.id, { from: code, session: x.session }, x.last.state as ReceiptState, { ...(x.last.why ? { why: x.last.why as DropReason } : {}), ...(x.last.ask ? { ask: x.last.ask as Place["ask"] } : {}) });
+    await this.receiptChain;
   }
 
   protected override async deliverToClaude(env: Envelope, out: Out): Promise<void> {

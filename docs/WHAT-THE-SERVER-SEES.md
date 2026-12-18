@@ -6,7 +6,7 @@ repository, table by table. Where the server sees something, the page says so.
 
 **It describes the code of this branch: version 0.3.0-rc.17 plus the first parts of the change "nothing stored on the
 server".** Each part of that change turns one "stores" line below into "nothing", and this page changes with it. Done so
-far: a message between two sessions, what a closed session's helper keeps (nothing), a contact request, and a share or an unshare. A test plays a day and then reads every table of
+far: a message between two sessions, what a closed session's helper keeps (nothing), a contact request, a share or an unshare, and a receipt or a notice between two helpers (the small mark). A test plays a day and then reads every table of
 every object, the bucket and the KV store (`packages/relay/test/day-storage.test.ts`). It holds the list of what may stay,
 column by column, and the list of what is still stored today with the step that removes each entry; anything else fails
 it. A command that lets the operator of any peerlink server run the same check on the real storage comes with the last
@@ -22,7 +22,7 @@ public key; the server cannot open it.
 | --- | --- | --- | --- |
 | **A message between two sessions** (a text, a task, a reply) | **Yes.** Sealed on the sender's computer for the receiver's key (`crypto_box`, long-term keys, no forward secrecy). | Both codes, both session ids, the time, the size, the network address of each side. Never the text, the names or the kind. | **Nothing** (from 0.3.0 on). The server passes it to the session if that is open in this moment, and waits up to 3 seconds for the confirmation of its helper. A closed session gets nothing: the sender hears at once "Not sent: ... is closed", and nothing waits anywhere. When a session closes while it has your message, the server tells your session so if it is open in that moment; that notice is kept nowhere either. |
 | **A share, an unshare, a new name of a session** | The session's name and what the person may do there are sealed by the owner's helper for that one person. Who may reach which session is not sealed: the server needs it to pass a message on. | The owner's code, the session id, the other person's code. Never the name. | The list itself (see `shares` and `shared_to_me` below), as long as the share lasts. No notice waits anywhere: an open helper gets its entry at once, a closed one at its next login. |
-| **A "read" receipt, and a hidden notice between two helpers** (a request for access and its answer, new keys) | **Yes**, the same way. | The same as a message. The server cannot tell these from each other. | **The sealed receipt or notice**, table `envelopes`, when the other person's helper is not there or does not confirm it: until it does, at most 7 days. (Goes with the next part of the work.) |
+| **A "read" receipt, and a hidden notice between two helpers** (a request for access and its answer, new keys) | **Yes**, the same way. | The same as a message. The server cannot tell these from each other. | **Nothing of it.** It goes to an open helper of the other person, or it is dropped. Stored: that X has a notice for Y (two codes, a time), until both are online together or 7 days (table `marks`). When a helper of Y logs in, the server tells X's open helpers to send it again, and says nothing else; if X is closed then, the mark turns around and waits for X's login. X's helper keeps its own notices on X's computer for 7 days (the newest request for access and answer to each person, the notices of new keys, and the last word about each message of the last 7 days). A person who is invisible keeps no mark and turns none around: their notices go again at their own logins. |
 | **A message from a person who is not a contact yet** (a contact request) | **Yes** (sealed). | The same as a message. | **Nothing of the message.** It goes to a helper of yours that is open in this moment, which keeps it on your computer until you answer (7 days at most). If none is open, it is lost; the sender gets the same answer in both cases, so a stranger cannot learn if you are there. Stored, in `strangers`: the sender's code, the group of its network and the time, for the limits (7 days); a blocked code stays until you unblock or uninstall. |
 | **A file between two sessions** | **Yes.** The sender's helper encrypts it with a new key; the key travels in the sealed message. | Both codes, the size, the time, the number of parts. Never the name, the type or the content. | **The encrypted file** in the R2 bucket `peerlink-files`, until the receiver confirms the download, at most 24 hours. The bucket also has two lifecycle rules, read from the live account on 2026-12-18: every object is deleted after 1 day, and an upload that was not finished is ended after 1 day. Rows in `files_out`, `files_in`, `file_tokens` for the same time. |
 | **Your own sessions on one computer** | No server is used. | Nothing. | Nothing. |
@@ -45,6 +45,7 @@ public key; the server cannot open it.
 | Who may reach which session: a session id and codes; for each code the session's name and the row, sealed for that person (at most 400 characters, the server cannot open it) | `shares` | until unshare, or uninstall |
 | The same entries again, in the mailbox of the person that a session is shared with: the owner's code, the session id, the sealed name | `shared_to_me` | until the owner stops the share or leaves, or this person blocks the owner |
 | Each session: its random id, a random id of the running helper, the last time it was seen, its state (online, busy, closed) | `sessions` | 30 days after it was last seen |
+| The small mark: that a code has a notice for this person ("in"), or this person has one for a code ("out"); two codes, a short word and a time, never which notice | `marks` | until both are online together, at most 7 days (at most 200 for one person) |
 | Counts for the limits of one person, with their end time | `counters` | at most one day |
 | A hash of each signed request of the last minutes, against a replay | `seen_sigs` | about 10 minutes |
 | Counts for one network address: a hash of the address that is keyed with the day | `ip_codes` | until the next day |
@@ -97,6 +98,9 @@ uninstall` deletes.
   connection is back. If the other session is closed then, it is not sent, and you are told.
 - **A contact request** (a message of somebody who is no contact yet): sealed, the newest of each person, at most 100,
   for 7 days, until you accept or block.
+- **Your own notices to other people** (the newest request for access and answer to each person, and the notices of your
+  new keys): sealed as they went, for 7 days, so that they can go again when that person is back. And for each message
+  that you got, the last word that your session said to its sender ("read", "not read"), with no text, for 7 days.
 - **Who wrote to this session** (for "reply"): ids and codes of the messages that came, no text.
 - What your agent read is in the agent's own conversation, like everything else that you or it typed there. That file is
   the agent's, not peerlink's.

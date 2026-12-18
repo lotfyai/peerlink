@@ -88,6 +88,8 @@ export interface InboxEntry {
   task?: boolean;
   /** Tasks were off for that contact when it came, so it arrived as a normal message. */
   task_off?: boolean;
+  /** The last word that a session of this computer said to the sender about this message (a receipt): said again when the sender was closed. */
+  last?: { state: string; at: number; why?: string; ask?: string };
 }
 
 export interface SessionState {
@@ -173,7 +175,19 @@ export interface StateFile {
   /** Steps at the server that wait for a connection. */
   server_todo?: Array<{ code: string; op: "block" | "allow" | "forget" }>;
   /** "My keys changed" notices (made with the old keys) that did not go out yet. */
-  key_notices?: Array<{ code: string; env: Envelope; at: number }>;
+  /** (`sent`: it went out one time; it stays for 7 days, see app.ts sendKeyNotices.) */
+  key_notices?: Array<{ code: string; env: Envelope; at: number; sent?: true }>;
+  /**
+   * The newest request for access and the newest answer to one, for each person, of the last 7 days, sealed as they went.
+   * The server keeps no notice and does not say if the other person's helper took it: when that person was closed, the
+   * server tells this computer at their next login ("again"), and the helper sends these again (app.ts, onAgain). The
+   * same id arrives one time.
+   */
+  notices_out?: Array<{ code: string; op: string; env: Envelope; at: number }>;
+  /** When a helper of this computer last sent everything again for a person (all open helpers hear the same call). */
+  again_at?: Record<string, number>;
+  /** When the helpers of this computer last sent their kept notices again at a login (at most every 10 minutes). */
+  notices_again_at?: number;
   /** Messages that were typed while there was no connection: sealed already, they go out at the next connection (session-app.ts). */
   waiting_out?: Array<{ env: Envelope; code: string; from: string; at: number }>;
   /**
@@ -348,6 +362,10 @@ export async function updateState(fn: (s: StateFile) => void): Promise<StateFile
     // Nobody answered in 7 days: an access request ends on both sides, and the server deleted a contact request.
     if (s.requests_in) s.requests_in = s.requests_in.filter((r) => r.state !== "pending" || now - r.at < WEEK);
     if (s.contact_requests) s.contact_requests = s.contact_requests.filter((r) => now - r.at < WEEK);
+    if (s.notices_out) s.notices_out = s.notices_out.filter((r) => now - r.at < WEEK);
+    if (s.key_notices) s.key_notices = s.key_notices.filter((r) => now - r.at < WEEK);
+    if (s.key_notices && !s.key_notices.length) delete s.key_notices;
+    if (s.notices_out && !s.notices_out.length) delete s.notices_out;
     for (const r of s.requests_out ?? []) if (r.state === "sent" && now - r.at > WEEK) r.state = "expired";
     for (const o of s.outgoing ?? []) if (o.timeline?.length === 1 && o.timeline[0]!.note === REQUEST_NOTE && now - o.sent_at > WEEK) addToTimeline(o, "expired", now, "they did not accept your contact request in 7 days");
     if (s.outgoing) {
