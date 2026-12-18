@@ -4196,19 +4196,18 @@ export class SessionApp extends PeerApp {
 
   /** The first receipt says if the session took the message; it comes in a fraction of a second, or we go on. */
   protected override async firstReceipt(id: string): Promise<TimelineState | null> {
-    let got: TimelineState | null = null;
-    for (let i = 0; i < 16; i++) {
+    // "delivered" comes first; what the session does with it (queued, asks first, dropped: full) follows in its own receipt,
+    // and the answer must say that one: wait for it up to 4 s after "delivered" (a busy computer can take seconds), and stop
+    // as soon as it comes. Before "delivered": the same short wait as always (16 rounds).
+    let deliveredAt = 0;
+    for (let i = 0; ; i++) {
       const o = ((await loadState()).outgoing ?? []).find((x) => x.id === id);
       const last = o?.timeline?.at(-1)?.state;
-      if (last && last !== "sent") {
-        // "delivered" comes first; what the session can do with it follows at once.
-        if (last !== "delivered" || got) return last;
-        got = last;
-        await new Promise((r) => setTimeout(r, 150));
-      }
+      if (last && last !== "sent" && last !== "delivered") return last;
+      if (last === "delivered" && !deliveredAt) deliveredAt = Date.now();
+      if (deliveredAt ? Date.now() - deliveredAt > 4_000 : i >= 16) return deliveredAt ? "delivered" : null;
       await new Promise((r) => setTimeout(r, 50));
     }
-    return got;
   }
 
   protected override receiptBeforeRecord(code: string, forId: string, state: ReceiptState, at: number, why?: DropReason, ask?: { state: "queued" | "started" | "refused"; note: string }): void {
