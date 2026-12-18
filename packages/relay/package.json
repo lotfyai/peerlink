@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "types": "wrangler types --env-interface CloudflareEnv src/worker-configuration.d.ts",
     "load": "node --experimental-transform-types --no-warnings load/run.ts",
-    "bench": "node --experimental-transform-types --no-warnings bench/hook-cpu.ts"
+    "bench": "node --experimental-transform-types --no-warnings bench/hook-cpu.ts",
+    "check-storage": "node --experimental-transform-types --no-warnings scripts/check-storage.ts"
   },
   "dependencies": {
     "@peerlink/protocol": "workspace:*",

@@ -14,6 +14,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, ulid, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, signedPost, type Client, type Conn } from "./helpers.ts";
+import { MAY_STAY as OPERATOR_RULES, checkWorker, report, type Api } from "../scripts/storage-check.ts";
 
 const env = testEnv as unknown as Env & { OAUTH_KV: KVNamespace };
 const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; split so secret scanners skip it
@@ -305,7 +306,79 @@ describe("what the server holds after a day", () => {
   it("the list of what may stay names no table that does not exist (a typing mistake would allow nothing, but hide nothing either)", () => {
     for (const t of Object.keys(all.rows).filter((t) => all.rows[t]! > 0 && !/^(bucket|kv)$/.test(t))) expect(Object.keys(MAY_STAY).includes(t) || Object.keys(STILL_STORED).some((k) => k === t || k.startsWith(`${t}.`)), t).toBe(true);
   });
+
+  // Step 9: the same proof for the operator of a deployed relay (scripts/check-storage.ts). It reads through Cloudflare's
+  // API (here: the same calls, answered from this test's objects), not through the relay's code.
+  it("the operator's check uses this same list, reads every object through Cloudflare's API, and finds the same; it shows no value", async () => {
+    expect(OPERATOR_RULES).toEqual(MAY_STAY);
+    const r = await checkWorker({ api: cloudflareApi(), account: "acc", worker: "peerlink-relay" });
+    expect(r.notRead).toEqual([]);
+    expect(Object.values(r.objects).reduce((x, y) => x + y, 0)).toBe(all.objects);
+    expect(r.finds.map((f) => f.where)).toEqual(all.finds.filter((f) => !/^(bucket|kv)\./.test(f.where)).map((f) => f.where));
+    for (const [t, n] of Object.entries(all.rows)) if (/^(mailbox|directory)\./.test(t) && n) expect(r.rows[t], t).toBe(n);
+    const out = report(r);
+    expect(out.code).toBe(all.finds.length ? 1 : 0);
+    for (const w of WORDS) expect(out.text.includes(w)).toBe(false);
+    // A place that it cannot read: nothing is proved, and it says so.
+    const more = await checkWorker({ api: cloudflareApi([{ name: "DB", type: "d1" }]), account: "acc", worker: "peerlink-relay", rules: { ...MAY_STAY, ...Object.fromEntries(Object.keys(STILL_STORED).map((k) => [k.split(".").slice(0, 2).join("."), {}])) } });
+    expect(more.notRead).toEqual(["DB (d1): a place for data that this check cannot read"]);
+  });
 });
+
+/**
+ * Cloudflare's API as the operator's check calls it, answered from the objects of this test: the Worker's bindings, the
+ * namespaces of the account, the objects of a namespace (in pages of 5, with a cursor), and SQL in one object.
+ */
+function cloudflareApi(extra: Array<Record<string, string>> = []): Api {
+  const spaces: Record<string, DurableObjectNamespace> = { "ns-m": env.MAILBOX as unknown as DurableObjectNamespace, "ns-d": env.DIRECTORY as unknown as DurableObjectNamespace };
+  return async (path, body) => {
+    if (path === "/accounts/acc/workers/scripts/peerlink-relay/settings")
+      return {
+        result: {
+          bindings: [
+            { name: "MAILBOX", type: "durable_object_namespace", class_name: "Mailbox" },
+            { name: "DIRECTORY", type: "durable_object_namespace", class_name: "Directory" },
+            ...(env.FILES ? [{ name: "FILES", type: "r2_bucket", bucket_name: "peerlink-files" }] : []),
+            { name: "RL_IP", type: "ratelimit" },
+            { name: "BUDGET", type: "plain_text" },
+            { name: "OPERATOR_CODE", type: "secret_text" },
+            ...extra,
+          ],
+        },
+      };
+    if (/^\/accounts\/acc\/workers\/durable_objects\/namespaces\?page=1&/.test(path))
+      return { result: [{ id: "ns-x", class: "Mailbox", script: "another-worker" }, { id: "ns-m", class: "Mailbox", script: "peerlink-relay" }, { id: "ns-d", class: "Directory", script: "peerlink-relay" }] };
+    let m = /^\/accounts\/acc\/workers\/durable_objects\/namespaces\/(ns-[md])\/objects\?limit=\d+(?:&cursor=(\d+))?$/.exec(path);
+    if (m) {
+      const ids = (await listDurableObjectIds(spaces[m[1]!]!)).map((id) => id.toString()).sort();
+      const at = Number(m[2] ?? 0);
+      return { result: ids.slice(at, at + 5).map((id) => ({ id, hasStoredData: true })), result_info: { cursor: at + 5 < ids.length ? String(at + 5) : "" } };
+    }
+    m = /^\/accounts\/acc\/workers\/durable_objects\/namespaces\/(ns-[md])\/query\/v2$/.exec(path);
+    if (m) {
+      const ns = spaces[m[1]!]!;
+      const q = body as { durable_object_id: string; queries: Array<{ sql: string }> };
+      expect(q.queries.every((x) => /^SELECT /.test(x.sql))).toBe(true);
+      return {
+        result: await runInDurableObject(ns.get(ns.idFromString(q.durable_object_id)), (_i: unknown, state: DurableObjectState) => {
+          try {
+            return {
+              results: q.queries.map((x) => {
+                const c = state.storage.sql.exec(x.sql);
+                const rows = [...c.raw()].map((row) => row.map((v) => (v instanceof ArrayBuffer ? [...new Uint8Array(v)] : v)));
+                return { columns: c.columnNames, rows, meta: { rows_read: rows.length, rows_written: 0 } };
+              }),
+            };
+          } catch (e) {
+            return { results: [], error: (e as Error).message };
+          }
+        }),
+      };
+    }
+    if (path === "/accounts/acc/r2/buckets/peerlink-files/objects?per_page=1000") return { result: (await env.FILES!.list()).objects.map((o) => ({ key: o.key })) };
+    throw new Error(`a call that Cloudflare's API does not have here: ${path}`);
+  };
+}
 
 // ------------------------------------------------------------------- a harder day: restarts, breaks, a hard stop
 // NODATA-098, 099: many messages, receipts and notices for closed people, files in pieces, objects that leave memory

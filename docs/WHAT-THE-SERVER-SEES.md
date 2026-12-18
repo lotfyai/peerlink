@@ -6,11 +6,14 @@ repository, table by table. Where the server sees something, the page says so.
 
 **It describes the code of this branch: version 0.3.0-rc.17 plus the first parts of the change "nothing stored on the
 server".** Each part of that change turns one "stores" line below into "nothing", and this page changes with it. Done so
-far: a message between two sessions, what a closed session's helper keeps (nothing), a contact request, a share or an unshare, and a receipt or a notice between two helpers (the small mark). A test plays a day and then reads every table of
+far: a message between two sessions, what a closed session's helper keeps (nothing), a contact request, a share or an unshare, a receipt or a notice between two helpers (the small mark), a file between two sessions, and an invite. A test plays a day and then reads every table of
 every object, the bucket and the KV store (`packages/relay/test/day-storage.test.ts`). It holds the list of what may stay,
 column by column, and the list of what is still stored today with the step that removes each entry; anything else fails
-it. A command that lets the operator of any peerlink server run the same check on the real storage comes with the last
-step.
+it. The operator of any peerlink server can run the same check on the real storage: `pnpm check-storage` in
+`packages/relay` reads every table of every object, and every bucket or KV namespace of the Worker, through Cloudflare's
+API, and prints only tables, columns, kinds and counts ([SELF-HOSTING.md](SELF-HOSTING.md#check-what-your-relay-stores)).
+From outside, a user cannot read the server's storage: you can read this code, run the day test, and ask the operator for
+the output of the check.
 
 Words: a **code** is a person's address (`pl-XXXX-XXXX`). A **session id** is a random name of one session; the name that
 you see ("shop") travels only inside encrypted messages. **Sealed** means encrypted on a computer for one receiver's
