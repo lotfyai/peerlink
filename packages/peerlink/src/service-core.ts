@@ -120,8 +120,8 @@ export function grantHolds(g: HeldGrant | undefined, c: Contact, createdAt: numb
   if (!g || (g.row !== "always" && g.row !== "me")) return false;
   if (c.blocked || c.key_mismatch || c.key_confirm || c.verified === "unverified") return false;
   if (g.key !== keyMark(c)) return false;
-  // A message from before the row was chosen asks first, so it cannot open a closed session.
-  return createdAt >= g.since;
+  // A message from before the row was chosen asks first, so it cannot open a closed session (access.ts accessOfMessage).
+  return createdAt > g.since;
 }
 
 /** Codex: its own background program has this conversation open (a helper of it lives and names the thread). */

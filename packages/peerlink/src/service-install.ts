@@ -255,7 +255,9 @@ async function startFake(h: ServiceHost, prog: { node: string; script: string })
 }
 
 /** Wait until the service answers on its socket. */
-export async function waitService(ms = 8000): Promise<boolean> {
+export async function waitService(ms = 8000, h?: ServiceHost): Promise<boolean> {
+  // (A stand-in that starts no program: nothing to wait for.)
+  if (h?.fake && !h.fake.start) return false;
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) {
     if (serviceInfo() && (await askService({ event: "Ping" }, 500))) return true;
   }

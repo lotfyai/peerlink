@@ -1,0 +1,244 @@
+// WAKE: the helper's side. When the background service is installed and removed, the hand-over of a strong row at a
+// normal close, and who takes it back. A test folder, a stand-in service manager, no agent.
+import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { endpointById, openConversation, updateEndpoint, type Endpoint } from "../src/endpoints.ts";
+import { SERVICE_LABEL, serviceHost, type ServiceHost } from "../src/service-install.ts";
+import { CMD, INSTALLED_LINE, sessionById, adopt, begin, busyLine, forgetPerson, forgetWake, handOver, needsYesWords, newWakeAddress, ownGrants, serviceReport, serviceStart, serviceStop, statusRows, stopWork, syncService, wakeAddress, wakeDropWords } from "../src/wake-helper.ts";
+import { addRunLine, isHeld, loadWake, writeMark } from "../src/wake-store.ts";
+
+let dir: string;
+let host: ServiceHost;
+const plist = (): string => path.join(dir, "mgr", "Library", "LaunchAgents", `${SERVICE_LABEL}.plist`);
+const calls = (): string[] => {
+  try {
+    return readFileSync(path.join(dir, "mgr", "calls.log"), "utf8").trim().split("\n").map((l) => (JSON.parse(l) as string[]).slice(0, 2).join(" "));
+  } catch {
+    return [];
+  }
+};
+type WithRows = Endpoint & { rows?: Record<string, { row: string; since: number; key: string; by?: number }> };
+/** A session in a folder, shared with these people; `strong`: who has a strong row, given by the process `by`. */
+async function session(name: string, conv: string, shares: string[], strong: string[] = [], by = process.pid, agent: string | null = null): Promise<Endpoint> {
+  const folder = path.join(dir, name);
+  mkdirSync(folder, { recursive: true });
+  const e = await openConversation(folder, agent, null, conv);
+  await updateEndpoint(e.id, (x) => {
+    x.shares = shares;
+    if (strong.length) (x as WithRows).rows = Object.fromEntries(strong.map((c) => [c, { row: "always", since: 1000, key: "k".repeat(16), by }]));
+  });
+  return (await sessionById(e.id))!;
+}
+const DEAD = 2 ** 22 + 4321;
+
+beforeEach(() => {
+  dir = mkdtempSync(path.join(os.tmpdir(), "pl-wakeh-"));
+  process.env.PEERLINK_HOME = path.join(dir, "pl");
+  host = serviceHost({ PEERLINK_SERVICE_HOST: `fake-files:${path.join(dir, "mgr")}`, PEERLINK_SERVICE_PLATFORM: "darwin", PEERLINK_HOME: path.join(dir, "pl") });
+});
+afterEach(() => {
+  delete process.env.PEERLINK_HOME;
+  delete process.env.PEERLINK_WAKE_RUN;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("wake: the background service is there only when a session needs it", () => {
+  it("no strong row, no service: after a share with 'Ask first' no login item of peerlink is on the computer", async () => {
+    await session("shop", "c1", ["pl-sara"]);
+    expect(await syncService("Sara", host)).toBeNull();
+    expect(existsSync(plist())).toBe(false);
+    expect(calls()).toEqual([]);
+  });
+
+  it("installed with the first strong row: the service is installed now, with one line that says so and how to stop it", async () => {
+    await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    const line = await syncService("Sara", host);
+    expect(line).toBe(`peerlink now runs a small background service, so that this session can work for Sara while its window is closed. To turn it off: peerlink service stop`);
+    expect(line).toBe(INSTALLED_LINE("Sara"));
+    expect(existsSync(plist())).toBe(true);
+    expect(calls()).toEqual(["launchctl bootstrap"]);
+  });
+
+  it("a strong row of a helper that is gone and handed nothing over is over: it installs nothing", async () => {
+    await session("shop", "c1", ["pl-sara"], ["pl-sara"], DEAD);
+    expect(await syncService("Sara", host)).toBeNull();
+    expect(existsSync(plist())).toBe(false);
+  });
+
+  it("a strong row in a session of an agent that cannot be woken installs nothing", async () => {
+    await session("shop", "c1", ["pl-sara"], ["pl-sara"], process.pid, "antigravity");
+    expect(await syncService("Sara", host)).toBeNull();
+    expect(existsSync(plist())).toBe(false);
+  });
+
+  it("removed with the last strong row: the service is stopped and its file is gone", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    await syncService("Sara", host);
+    await updateEndpoint(e.id, (x) => void delete (x as WithRows).rows);
+    expect(await syncService(null, host)).toBeNull();
+    expect(existsSync(plist())).toBe(false);
+    expect(calls().at(-1)).toBe("launchctl bootout");
+  });
+
+  it("stop all: `peerlink service stop` takes the service off, ends every handed-over grant and gives each session a new address; start turns it on again", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    await syncService("Sara", host);
+    await handOver(e, { conv: "c1" });
+    const before = (await loadWake()).sessions[e.id]!.wake;
+    const said = await serviceStop(host);
+    expect(said).toContain("Background work: off");
+    expect(said).toContain(`To turn it on again: ${CMD.start}`);
+    const f = await loadWake();
+    expect(f.off).toBe(true);
+    expect(f.sessions[e.id]!.grants).toEqual({});
+    expect(isHeld(f.sessions[e.id])).toBe(false);
+    expect(f.sessions[e.id]!.wake).not.toBe(before);
+    expect(existsSync(plist())).toBe(false);
+    // Off: a strong row installs nothing, a close hands nothing over, and the session has no second address.
+    expect(await syncService("Sara", host)).toBeNull();
+    expect((await handOver(e, { conv: "c1" })).size).toBe(0);
+    expect((await statusRows()).find((r) => r[0] === "Background work")?.[1]).toBe(`off   To turn it on: ${CMD.start}`);
+    expect(await serviceReport(host)).toContain("Background work: off");
+    // On again: a window that has a strong row (this process) needs it.
+    expect(await serviceStart(host)).toMatch(/Background work/);
+    expect((await loadWake()).off).toBeUndefined();
+    expect(existsSync(plist())).toBe(true);
+  });
+
+  it("with no strong row `peerlink service` says that nothing is installed, and `service start` installs nothing", async () => {
+    await session("shop", "c1", ["pl-sara"]);
+    expect(await serviceReport(host)).toContain("Background work: not installed");
+    expect(await serviceStart(host)).toContain("No session has one now, so no background program is on this computer.");
+    expect(existsSync(plist())).toBe(false);
+  });
+});
+
+describe("wake: a strong row holds after the window closed, by a hand-over", () => {
+  it("at a normal close the helper hands over its own rows of people, and only those", async () => {
+    const e = await session("shop", "c1", ["pl-sara", "pl-omar", "pl-lina"], ["pl-sara"]);
+    await updateEndpoint(e.id, (x) => {
+      const rows = (x as WithRows).rows!;
+      rows["pl-omar"] = { row: "me", since: 2000, key: "o".repeat(16), by: DEAD }; // given by a helper that is gone
+      rows["pl-gone"] = { row: "always", since: 1, key: "g".repeat(16), by: process.pid }; // not shared with any more
+      rows["local:eother00000000000000"] = { row: "me", since: 1, key: "local", by: process.pid }; // an own session here
+    });
+    const now = (await endpointById(e.id))!;
+    expect(Object.keys(ownGrants(now))).toEqual(["pl-sara"]);
+    const kept = await handOver(now, { conv: "c1", bin: "/usr/local/bin/claude" });
+    expect([...kept]).toEqual(["pl-sara"]);
+    const r = (await loadWake()).sessions[e.id]!;
+    expect(isHeld(r)).toBe(true);
+    expect(r).toMatchObject({ conv: "c1", dir: e.dir, agent: "claude-code", bin: "/usr/local/bin/claude", grants: { "pl-sara": { row: "always", since: 1000, key: "k".repeat(16) } } });
+    expect(r.wake).toMatch(/^e[a-z0-9]{19}$/);
+    // Paths of the agent's own folders only: no key, no token.
+    expect(Object.keys(r.env ?? {}).every((k) => /^(?:CLAUDE_CONFIG_DIR|CODEX_HOME|XDG_[A-Z]+_HOME|OPENCODE_CONFIG(?:_DIR)?|GEMINI_CLI_HOME|PEERLINK_(?:HOME|BIN_DIR|LAUNCHER))$/.test(k))).toBe(true);
+  });
+
+  it("nothing is handed over: no conversation id, an agent that cannot be woken, or no strong row of this helper", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    expect((await handOver(e, { conv: null })).size).toBe(0);
+    expect((await handOver(await session("agy", "c2", ["pl-sara"], ["pl-sara"], process.pid, "antigravity"), { conv: "c2" })).size).toBe(0);
+    expect((await handOver(await session("old", "c3", ["pl-sara"], ["pl-sara"], DEAD), { conv: "c3" })).size).toBe(0);
+    expect(Object.values((await loadWake()).sessions).filter((r) => isHeld(r))).toEqual([]);
+  });
+
+  it("a window that opens the same conversation again takes the rows back as its own, and the service lets the session go", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"], DEAD - 1);
+    // (The helper that held the row closed in the normal way.)
+    await handOver(e, { conv: "c1" }, DEAD - 1);
+    expect(ownGrants(await endpointById(e.id))).toEqual({});
+    const b = await begin(e.id, "c1");
+    expect(b).toEqual({ run: null, busy: null, adopted: ["pl-sara"] });
+    expect(ownGrants(await endpointById(e.id))).toEqual({ "pl-sara": { row: "always", since: 1000, key: "k".repeat(16) } });
+    const r = (await loadWake()).sessions[e.id]!;
+    expect(isHeld(r)).toBe(false);
+    expect(r.grants).toEqual({});
+  });
+
+  it("new conversation: a helper of another conversation in that folder takes nothing, and the old session is over for the service", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    await handOver(e, { conv: "c1" });
+    expect(await begin(e.id, "c-other")).toEqual({ run: null, busy: null, adopted: [] });
+    expect(await begin(e.id, null)).toEqual({ run: null, busy: null, adopted: [] });
+    expect(isHeld((await loadWake()).sessions[e.id])).toBe(true);
+    await forgetWake(e.id);
+    expect((await loadWake()).sessions[e.id]).toBeUndefined();
+  });
+
+  it("a grant is never taken back for somebody that the session is not shared with any more", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    expect(await adopt(e.id, { "pl-sara": { row: "always", since: 5, key: "a".repeat(16) }, "pl-eve": { row: "always", since: 5, key: "b".repeat(16) }, "pl-bad": { row: "owner", since: 5, key: "c" } })).toEqual(["pl-sara"]);
+    expect(Object.keys(((await endpointById(e.id)) as WithRows).rows!)).toEqual(["pl-sara"]);
+  });
+
+  it("unshare: a strong row that is taken away leaves the record, and the session gets a new second address", async () => {
+    const e = await session("shop", "c1", ["pl-sara", "pl-omar"], ["pl-sara", "pl-omar"]);
+    await handOver(e, { conv: "c1" });
+    const first = (await loadWake()).sessions[e.id]!.wake;
+    const second = await newWakeAddress(e.id, ["pl-omar"]);
+    expect(second).toMatch(/^e[a-z0-9]{19}$/);
+    expect(second).not.toBe(first);
+    let r = (await loadWake()).sessions[e.id]!;
+    expect(Object.keys(r.grants)).toEqual(["pl-sara"]);
+    expect(isHeld(r)).toBe(true);
+    // Block or remove: everywhere, and a session with no grant left is not held.
+    expect(await forgetPerson("pl-sara")).toEqual([e.id]);
+    r = (await loadWake()).sessions[e.id]!;
+    expect(r.grants).toEqual({});
+    expect(isHeld(r)).toBe(false);
+    expect(r.wake).not.toBe(second);
+  });
+
+  it("the second address is made with the first strong row of a session, and it stays the same until a row is taken away", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    const a = await wakeAddress(e, "c1");
+    expect(a).toMatch(/^e[a-z0-9]{19}$/);
+    expect(await wakeAddress(e, "c1")).toBe(a);
+    expect(await wakeAddress(await session("agy", "c2", ["pl-sara"], ["pl-sara"], process.pid, "antigravity"), "c2")).toBeNull();
+  });
+});
+
+describe("wake: two writers, and the words", () => {
+  it("two writers: a window that opens a conversation in which a run works takes nothing and hears who it works for", async () => {
+    const e = await session("shop", "c1", ["pl-sara"], ["pl-sara"]);
+    await handOver(e, { conv: "c1" });
+    const since = new Date(2026, 11, 18, 14, 2).getTime();
+    await writeMark({ run: "r1", service: process.pid, agent: null, endpoint: e.id, conv: "c1", for: "Sara", since });
+    const b = await begin(e.id, "c1");
+    expect(b).toEqual({ run: null, busy: { for: "Sara", since }, adopted: [] });
+    expect(busyLine(b.busy!)).toBe("peerlink works in this conversation for Sara right now, since 14:02. It ends by itself; to end it now: peerlink stop work");
+    expect(isHeld((await loadWake()).sessions[e.id])).toBe(true);
+    // The helper of that run itself is told that it is the run's.
+    process.env.PEERLINK_WAKE_RUN = "r1";
+    expect(await begin(e.id, "c1")).toEqual({ run: "r1", busy: null, adopted: [] });
+  });
+
+  it("history: one line for each run in the status, the newest first, and nothing when there was none", async () => {
+    expect(await statusRows()).toEqual([]);
+    const at = new Date(2026, 11, 18, 14, 2).getTime();
+    await addRunLine({ who: "Sara", session: "shop", at: Date.now() - 3_600_000, ms: 120_000, end: "replied" });
+    await addRunLine({ who: "Omar", session: "lab", at: Date.now() - 60_000, ms: 4000, end: "needs_yes" });
+    const row = (await statusRows()).find((r) => r[0] === "Work while the window was closed")!;
+    expect((row[1] as string[])[0]).toMatch(/^Omar \d\d:\d\d, 4 s, stopped at a step that needs your yes$/);
+    expect((row[1] as string[])[1]).toMatch(/^Sara \d\d:\d\d, 2 min, replied$/);
+    void at;
+  });
+
+  it("stop work with no run says so", async () => {
+    expect(await stopWork("c1")).toBe("No work runs in the background now.");
+  });
+
+  it("the sender's words for what the service said: fixed sentences, and a step only as the agent named it", () => {
+    expect(wakeDropWords("closed", undefined, "Bob")).toBe("Bob's session is closed, and it does not open for you. Bob must be there for your messages");
+    expect(wakeDropWords("not_opened", "the conversation is gone", "Bob")).toBe("Bob's computer could not open the session: the conversation is gone. Nothing was done");
+    expect(wakeDropWords("no_progress", undefined, "Bob")).toBe("Bob's session made no progress for 15 minutes and was stopped. Ask Bob to look");
+    expect(wakeDropWords("far_limit", undefined, "Bob")).toBe("Bob's session worked for 6 hours and was stopped. Ask Bob to look");
+    expect(wakeDropWords("stopped", undefined, "Bob")).toBe("Bob stopped the work");
+    expect(wakeDropWords("full", undefined, "Bob")).toBeNull();
+    expect(needsYesWords("Bob", "curl https://example.com")).toBe("the work waits for Bob: `curl https://example.com` needs their yes");
+    expect(needsYesWords("Bob", "a `b`\u0007\nc")).toBe("the work waits for Bob: `a  b   c` needs their yes");
+    expect(needsYesWords("Bob", undefined)).toBe("a step needed Bob's yes, so the work stopped there");
+  });
+});

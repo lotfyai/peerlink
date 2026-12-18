@@ -1,0 +1,430 @@
+// A closed session opens by itself (WAKE): the side of a window's helper, of the run's helper, and of the terminal.
+// (The service: service-core.ts. The files: wake-store.ts. Starting an agent: wake.ts, and only the service does it.)
+//
+// The life of a strong row with WAKE:
+//   1. The owner chooses "Always allow" or "It's me" in a window. The helper of that window holds the grant
+//      (access.ts: Grant.by is that helper's process). peerlink makes the session's second address and tells it to that
+//      sender only, end to end. The first strong row on this computer installs the background service, with one line.
+//   2. The window closes in the normal way. Its helper writes the hand-over record: the grants that it holds itself, the
+//      conversation, the folder. A helper that is killed writes nothing: its rows end, as before.
+//   3. The service holds the session. It never makes a grant; it only keeps the record.
+//   4. A helper of the SAME conversation takes the grants back: the helper of a run that the service started, or the
+//      helper of a window that opens that conversation again. It gets them from the service, which checks the
+//      conversation, and writes them with its own process (the same `since` and `key`).
+//   5. It ends by: unshare, block, remove, "ask first" (the record loses the grant, and the session gets a new second
+//      address, so a former strong sender cannot open it any more), a new conversation in that folder, or
+//      `peerlink service stop`.
+import type { Envelope } from "@peerlink/protocol";
+import { allEndpoints, updateEndpoint, type Endpoint } from "./endpoints.ts";
+import { pidAlive } from "./fsutil.ts";
+import { answer, done, failed, step, type Row } from "./say.ts";
+import { installService, removeService, serviceHost, serviceState, waitService, type ServiceHost } from "./service-install.ts";
+import { CAN_WAKE, WAKE_PROMPT, canWake } from "./wake.ts";
+import { RUN_ENV, askService, clock, isHeld, loadWake, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, updateWake, type HeldGrant, type RunMark, type WakeAgent, type WakeRecord } from "./wake-store.ts";
+
+/** The commands of this part, in one place (their final form comes from the command names of the release). */
+export const CMD = {
+  service: "peerlink service",
+  stop: "peerlink service stop",
+  start: "peerlink service start",
+  stopWork: "peerlink stop work",
+} as const;
+
+type Rows = Record<string, { row?: unknown; since?: unknown; key?: unknown; by?: unknown }>;
+const rowsOf = (e: Endpoint | null | undefined): Rows => ((e as (Endpoint & { rows?: Rows }) | null | undefined)?.rows ?? {}) as Rows;
+const isStrong = (r: Rows[string] | undefined): r is { row: "always" | "me"; since: number; key: string; by?: number } =>
+  Boolean(r && (r.row === "always" || r.row === "me") && typeof r.since === "number" && typeof r.key === "string");
+
+/** The grants of people that this helper process holds in this session now (not an own session, not a chat app). */
+export function ownGrants(e: Endpoint | null | undefined, helper = process.pid): Record<string, HeldGrant> {
+  const out: Record<string, HeldGrant> = {};
+  if (!e) return out;
+  for (const [code, r] of Object.entries(rowsOf(e))) {
+    if (code.startsWith("local:") || !e.shares.includes(code) || !isStrong(r) || r.by !== helper) continue;
+    out[code] = { row: r.row, since: r.since, key: r.key };
+  }
+  return out;
+}
+
+/** A session with its agent (endpointById does not give the agent: it is in the file's key). */
+export const sessionById = async (id: string): Promise<Endpoint | null> => (await allEndpoints()).find((e) => e.id === id) ?? null;
+
+/** The agent of a session, as wake.ts names it. */
+export const wakeAgentOf = (agent: string | null | undefined): WakeAgent | null =>
+  agent === "claude-code" || agent === "claude" || agent === null || agent === undefined ? "claude-code" : agent === "codex" || agent === "opencode" || agent === "antigravity" ? agent : null;
+
+// ------------------------------------------------------------------ the background service: there only when needed
+
+/** Does any session of this computer need the service now? A strong row that a living helper holds, or a held record. */
+async function needed(): Promise<{ needed: boolean; off: boolean }> {
+  const f = await loadWake();
+  if (f.off) return { needed: false, off: true };
+  if (Object.values(f.sessions).some((r) => isHeld(r))) return { needed: true, off: false };
+  for (const e of await allEndpoints()) {
+    const agent = wakeAgentOf(e.agent);
+    if (!agent || !canWake(agent)) continue;
+    for (const [code, r] of Object.entries(rowsOf(e))) if (!code.startsWith("local:") && e.shares.includes(code) && isStrong(r) && typeof r.by === "number" && pidAlive(r.by)) return { needed: true, off: false };
+  }
+  return { needed: false, off: false };
+}
+
+/** The one line that says that peerlink put a background program on this computer, and how to stop it. */
+export const INSTALLED_LINE = (name: string | null): string =>
+  `peerlink now runs a small background service, so that this session can work for ${name ?? "them"} while its window is closed. To turn it off: ${CMD.stop}`;
+
+let syncing: Promise<string | null> | null = null;
+/**
+ * Put the service on this computer when the first strong row is there, and take it off when none is left. Returns the
+ * one line for the person when it was installed in this call, or a sentence that says why it could not be installed.
+ */
+export function syncService(forName: string | null = null, host: ServiceHost = serviceHost()): Promise<string | null> {
+  syncing = (syncing ?? Promise.resolve(null))
+    .catch(() => null)
+    .then(async () => {
+      const n = await needed();
+      const st = await serviceState(host);
+      if (n.needed) {
+        if (st.installed && st.pid) return null;
+        const r = await installService(host);
+        if (!r.ok) return `peerlink cannot work in the background on this computer: ${r.why} A strong row works while the window is open.`;
+        await waitService(6000, host);
+        return r.fresh ? INSTALLED_LINE(forName) : null;
+      }
+      if (st.installed || st.pid) await removeService(host);
+      return null;
+    });
+  return syncing;
+}
+
+// ------------------------------------------------------------------ the second address of a session
+
+/**
+ * The second address of this session, made when the first strong row is given in it. Only senders with a strong row get it
+ * (app.ts tells them, end to end). null: this agent cannot be woken, or the background work is off.
+ */
+export async function wakeAddress(e: Endpoint, conv: string | null): Promise<string | null> {
+  const agent = wakeAgentOf(e.agent);
+  if (!agent || !canWake(agent)) return null;
+  let address: string | null = null;
+  await updateWake((f) => {
+    if (f.off) return;
+    const r = (f.sessions[e.id] ??= { endpoint: e.id, name: e.name, conv: conv ?? "", dir: e.dir, agent, wake: newWakeId(), grants: {} });
+    r.name = e.name;
+    if (conv) r.conv = conv;
+    address = r.wake;
+  });
+  return address;
+}
+
+/**
+ * A strong row was taken away from somebody in this session: the session gets a new second address, so the old one opens
+ * nothing. Returns the new address for the senders that still have a strong row, or null when the session has no record.
+ */
+export async function newWakeAddress(endpoint: string, lost: string[] = []): Promise<string | null> {
+  let address: string | null = null;
+  await updateWake((f) => {
+    const r = f.sessions[endpoint];
+    if (!r) return;
+    for (const code of lost) delete r.grants[code];
+    r.wake = address = newWakeId();
+    if (r.held && !Object.keys(r.grants).length) delete r.held;
+  });
+  void askService({ event: "Sync", endpoint }, 1500);
+  return address;
+}
+
+/** This session is over for the service: a new conversation in its folder, or the session was removed. */
+export async function forgetWake(endpoint: string): Promise<void> {
+  let had = false;
+  await updateWake((f) => {
+    had = Boolean(f.sessions[endpoint]);
+    delete f.sessions[endpoint];
+  });
+  if (had) void askService({ event: "Sync", endpoint }, 1500);
+}
+
+/** A person lost every session here (block, remove): no record keeps a grant of them, and each such session moves. */
+export async function forgetPerson(code: string): Promise<string[]> {
+  const moved: string[] = [];
+  await updateWake((f) => {
+    for (const r of Object.values(f.sessions)) {
+      if (!Object.hasOwn(r.grants, code)) continue;
+      delete r.grants[code];
+      r.wake = newWakeId();
+      if (r.held && !Object.keys(r.grants).length) delete r.held;
+      moved.push(r.endpoint);
+    }
+  });
+  if (moved.length) void askService({ event: "Sync" }, 1500);
+  return moved;
+}
+
+// ------------------------------------------------------------------ hand-over and take-back
+
+export interface CloseFacts {
+  conv: string | null;
+  /** The agent's program, as this helper found it (a full path), and peerlink's own launcher. */
+  bin?: string | null;
+  launcher?: string | null;
+  app?: string | null;
+}
+
+/**
+ * The window closes in the normal way: this helper hands its own strong rows of people over to the service. Returns the
+ * codes that were handed over (their senders are not told "asked first again"). Nothing is handed over when the
+ * background work is off, the agent cannot be woken, or the conversation is not known.
+ */
+export async function handOver(e: Endpoint | null, facts: CloseFacts, helper = process.pid): Promise<Set<string>> {
+  const kept = new Set<string>();
+  const agent = wakeAgentOf(e?.agent);
+  if (!e || !agent || !canWake(agent) || !facts.conv) return kept;
+  const grants = ownGrants(e, helper);
+  if (!Object.keys(grants).length) return kept;
+  const env: Record<string, string> = {};
+  for (const k of RUN_ENV) if (process.env[k]) env[k] = process.env[k]!;
+  if (facts.launcher) env.PEERLINK_LAUNCHER = facts.launcher;
+  await updateWake((f) => {
+    if (f.off) return;
+    const r = (f.sessions[e.id] ??= { endpoint: e.id, name: e.name, conv: facts.conv!, dir: e.dir, agent, wake: newWakeId(), grants: {} });
+    Object.assign(r, { name: e.name, conv: facts.conv!, dir: e.dir, agent, grants, held: Date.now(), env, ...(facts.bin ? { bin: facts.bin } : {}), ...(facts.app ? { app: facts.app } : {}) });
+    for (const code of Object.keys(grants)) kept.add(code);
+  });
+  if (!kept.size) return kept;
+  // The service must run to hold it. It reads the file by itself; the call only makes it faster.
+  if (!serviceInfo()) await syncService().catch(() => null);
+  await askService({ event: "Sync", endpoint: e.id }, 2000);
+  return kept;
+}
+
+/** Write grants that the service gave back into the session, as this helper's own (the same `since` and `key`). */
+export async function adopt(endpoint: string, grants: unknown, helper = process.pid): Promise<string[]> {
+  const got: string[] = [];
+  if (!grants || typeof grants !== "object") return got;
+  await updateEndpoint(endpoint, (e) => {
+    const rows: Rows = { ...rowsOf(e) };
+    for (const [code, g] of Object.entries(grants as Record<string, HeldGrant>)) {
+      if (!e.shares.includes(code) || !isStrong(g)) continue;
+      rows[code] = { row: g.row, since: g.since, key: g.key, by: helper };
+      got.push(code);
+    }
+    if (got.length) (e as Endpoint & { rows?: Rows }).rows = rows;
+  });
+  return got;
+}
+
+export interface Begin {
+  /** This helper serves a run that the service started. */
+  run: string | null;
+  /** A run works in this conversation now, and this helper is a window's: who it works for, since when. */
+  busy: { for: string; since: number } | null;
+  /** The codes whose strong rows this helper took back. */
+  adopted: string[];
+}
+
+/**
+ * A helper starts for a session. The run's own helper (the service gave the run's id to the agent) is told so. A window
+ * that opens the conversation of a held session again takes the grants back, and the service lets the session go. A
+ * window that opens it while a run works takes nothing: it waits for the run's end.
+ */
+export async function begin(endpoint: string, conv: string | null): Promise<Begin> {
+  const none: Begin = { run: null, busy: null, adopted: [] };
+  const rec = (await loadWake()).sessions[endpoint];
+  if (!rec) return none;
+  const mark = runIn(rec.conv);
+  const mine = process.env.PEERLINK_WAKE_RUN;
+  if (mark && mine && mark.run === mine) return { run: mine, busy: null, adopted: [] };
+  if (mark && (!conv || conv === rec.conv)) return { run: null, busy: { for: mark.for, since: mark.since }, adopted: [] };
+  if (!isHeld(rec) || !conv || conv !== rec.conv) return none;
+  // A window has the conversation again: its helper holds the rows from now on.
+  const adopted = await adopt(endpoint, rec.grants);
+  await updateWake((f) => {
+    const r = f.sessions[endpoint];
+    if (!r) return;
+    delete r.held;
+    r.grants = {};
+  });
+  void askService({ event: "Sync", endpoint }, 1500);
+  return { run: null, busy: null, adopted };
+}
+
+/** The line of a window that opens a conversation in which a run works. */
+export const busyLine = (b: { for: string; since: number }): string => `peerlink works in this conversation for ${b.for} right now, since ${clock(b.since)}. It ends by itself; to end it now: ${CMD.stopWork}`;
+
+/** The same, for a prompt that the person typed in that time: it waits. */
+export const waitLine = (b: { for: string; since: number }): string =>
+  `peerlink works in this conversation for ${b.for} right now, since ${clock(b.since)}, so your prompt did not start.\n\n  Your text is still in the input box: press Enter when the work ended.\n  To end the work now: ${CMD.stopWork}`;
+
+/** The run ended, and this window read the conversation before that. */
+export const staleLine = (who: string): string =>
+  `peerlink finished its work for ${who} in this conversation. This window opened before that, so it does not show the end of it.\n\n  To go on here: type /resume and choose this conversation again. Your text is still in the input box.`;
+
+/** The run's helper: everything it needs from the service. */
+export class RunSide {
+  /** The session's second address: a message for it is a message for this session. Never in a text or a log. */
+  address: string | null = null;
+  took = false;
+  private lastProgress = 0;
+  constructor(
+    readonly endpoint: string,
+    readonly conv: string | null,
+    public run: string | null,
+  ) {}
+
+  static isPrompt(said: unknown): boolean {
+    return typeof said === "string" && said.trim() === WAKE_PROMPT;
+  }
+
+  /** The messages that the run was started for, and the grants (taken back at once). */
+  async take(): Promise<{ envelopes: Envelope[]; for: string } | null> {
+    const r = await askService({ event: "Take", endpoint: this.endpoint, ...(this.run ? { run: this.run } : {}), ...(this.conv ? { conv: this.conv } : {}) }, 4000);
+    if (!r || typeof r.run !== "string") return null;
+    this.run = r.run;
+    this.took = true;
+    this.address = typeof r.address === "string" ? r.address : null;
+    await adopt(this.endpoint, r.grants);
+    return { envelopes: Array.isArray(r.envelopes) ? (r.envelopes as Envelope[]) : [], for: typeof r.for === "string" ? r.for : "" };
+  }
+
+  /** A message that came to this session after the run took its own: does it wait at the service for the next run? */
+  async later(env: Envelope): Promise<boolean> {
+    if (!this.took || env.kind !== "peer") return false;
+    const r = await askService({ event: "Later", endpoint: this.endpoint, env }, 4000);
+    return r?.mine === true;
+  }
+
+  /** The agent did something (a tool call, a reply): the run is not stuck. At most one call in 5 seconds. */
+  progress(replied = false): void {
+    if (!this.run) return;
+    const now = Date.now();
+    if (!replied && now - this.lastProgress < 5000) return;
+    this.lastProgress = now;
+    void askService({ event: "Progress", endpoint: this.endpoint, ...(replied ? { replied: true } : {}) }, 1000);
+  }
+}
+
+// ------------------------------------------------------------------ the terminal and the status
+
+const mb = (n: number | null | undefined): string => (typeof n === "number" ? `${n} MB` : "");
+
+/** "Background work: on, 71 MB, 2 sessions" for the status, or null when there is nothing to say. */
+export async function statusRows(all = false): Promise<Row[]> {
+  const f = await loadWake();
+  const info = serviceInfo();
+  const st = info ? await askService({ event: "State" }, 1500) : null;
+  const rows: Row[] = [];
+  const held = Object.values(f.sessions).filter((r) => isHeld(r));
+  if (f.off) rows.push(["Background work", `off   To turn it on: ${CMD.start}`]);
+  else if (info) {
+    const names = ((st?.sessions as Array<{ name: string }> | undefined) ?? []).map((s) => s.name);
+    rows.push(["Background work", [`on, ${mb(typeof st?.rss_mb === "number" ? st.rss_mb : null) || "memory not known"}`, names.length ? `closed sessions that can open: ${names.join(", ")}` : "no closed session to open now"].join("   ")]);
+  } else if (held.length) rows.push(["Background work", `not running   To start it: ${CMD.start}`]);
+  const now = runsNow();
+  if (now.length) rows.push(["Works now", now.map((m: RunMark) => `for ${m.for} since ${clock(m.since)}   To end it: ${CMD.stopWork}`)]);
+  const lines = await runLines();
+  const since = Date.now() - (all ? 7 * 86_400_000 : 86_400_000);
+  const shown = lines.filter((l) => l.at > since).slice(all ? -20 : -3);
+  if (shown.length) rows.push(["Work while the window was closed", shown.map(runLineText).reverse()]);
+  return rows;
+}
+
+/** `peerlink service`: what runs in the background now. */
+export async function serviceReport(host: ServiceHost = serviceHost()): Promise<string> {
+  const f = await loadWake();
+  const s = await serviceState(host);
+  const st = s.pid ? await askService({ event: "State" }, 1500) : null;
+  const sessions = (st?.sessions as Array<{ name: string; online: boolean; waiting: number }> | undefined) ?? [];
+  const lines = await runLines();
+  if (f.off) return answer("Background work: off", { notes: ["A closed session stays closed for everybody.", "No background program of peerlink is on this computer."], next: step("turn it on", CMD.start) });
+  if (!s.pid && !s.installed)
+    return answer("Background work: not installed", {
+      notes: ['peerlink puts a small background program on this computer only when a session has "Always allow" or "It\'s me".', "No session has one now."],
+    });
+  if (!s.pid) return answer(failed("Background work: installed, and it does not run now"), { next: step("start it", CMD.start) });
+  return answer(`Background work: on, ${mb(typeof st?.rss_mb === "number" ? st.rss_mb : s.rssMb) || "memory not known"}`, {
+    notes: [
+      sessions.length ? `Closed sessions that can open: ${sessions.map((x) => `${x.name}${x.online ? "" : " (not connected)"}`).join(", ")}` : "No closed session to open now.",
+      ...runsNow().map((m) => `Works now for ${m.for}, since ${clock(m.since)}.`),
+      ...lines.slice(-5).reverse().map((l) => `${l.session}: ${runLineText(l)}`),
+      ((st?.over as string[] | undefined) ?? []).length ? `Not held (4 at most): ${(st!.over as string[]).join(", ")}` : null,
+      "It never keeps this computer awake.",
+    ],
+    next: step("turn it off", CMD.stop),
+  });
+}
+
+/** `peerlink service stop`: every run ends, no closed session opens, the background program leaves this computer. */
+export async function serviceStop(host: ServiceHost = serviceHost()): Promise<string> {
+  const runs = runsNow().length;
+  await updateWake((f) => {
+    f.off = true;
+    // The grants of closed windows were only in these records: they end here. Each session gets a new second address.
+    for (const r of Object.values(f.sessions)) {
+      r.grants = {};
+      delete r.held;
+      r.wake = newWakeId();
+    }
+  });
+  await removeService(host);
+  return answer(done("Background work: off"), {
+    notes: [runs ? `${runs === 1 ? "1 run was" : `${runs} runs were`} ended.` : null, "A closed session stays closed for everybody now.", '"Always allow" and "It\'s me" work while a window is open.'],
+    next: step("turn it on again", CMD.start),
+  });
+}
+
+/** `peerlink service start`. */
+export async function serviceStart(host: ServiceHost = serviceHost()): Promise<string> {
+  await updateWake((f) => void delete f.off);
+  const n = await needed();
+  if (!n.needed)
+    return answer(done("Background work: on"), { notes: ['It starts by itself when a session has "Always allow" or "It\'s me".', "No session has one now, so no background program is on this computer."] });
+  const r = await installService(host);
+  if (!r.ok) return answer(failed("Background work did not start"), { notes: [r.why] });
+  const up = await waitService(8000, host);
+  return up ? answer(done("Background work: on"), { notes: ["A closed session with a strong row can open again."], next: step("turn it off", CMD.stop) }) : answer(failed("Background work is installed, and it did not answer"), { next: step("see it", CMD.service) });
+}
+
+/** `peerlink stop work`: end the run in this conversation (or the only run of the computer). */
+export async function stopWork(conv: string | null): Promise<string> {
+  const now = runsNow();
+  if (!now.length) return answer("No work runs in the background now.");
+  const mine = conv ? now.find((m) => m.conv === conv) : null;
+  if (!mine && now.length > 1 && conv) return answer(failed("No background work runs in this conversation"), { notes: now.map((m) => `Another one works for ${m.for}, since ${clock(m.since)}.`), next: step("end all of them", CMD.stop) });
+  const r = await askService({ event: "StopWork", ...(mine ? { conv: mine.conv } : { all: true }) }, 4000);
+  if (r?.stopped !== true) return answer(failed("The work did not stop"), { next: step("turn the background work off", CMD.stop) });
+  return answer(done(`Stopped the work for ${String(r.for || "them")}`), { notes: [`${String(r.for || "They")} will read that you stopped it.`, "What the agent changed before that stays as it is."] });
+}
+
+/** The agents that cannot be woken, for the documents and for a status line. */
+export const NO_WAKE = Object.entries(CAN_WAKE)
+  .filter(([, v]) => !v.ok)
+  .map(([k, v]) => ({ agent: k, why: v.why ?? "" }));
+
+// ------------------------------------------------------------------ the sender's side: the words for what the service said
+
+/** The note of a timeline entry for a receipt that the service of a closed session sent. null: not one of them. */
+export function wakeDropWords(why: unknown, note: unknown, name: string): string | null {
+  const n = typeof note === "string" ? note.replace(/[\u0000-\u001f\u007f-\u009f`]/g, " ").trim().slice(0, 160) : "";
+  switch (why) {
+    case "closed":
+      return `${name}'s session is closed, and it does not open for you. ${name} must be there for your messages`;
+    case "not_opened":
+      return `${name}'s computer could not open the session: ${n || "the agent did not start"}. Nothing was done`;
+    case "no_progress":
+      return `${name}'s session made no progress for 15 minutes and was stopped. Ask ${name} to look`;
+    case "far_limit":
+      return `${name}'s session worked for 6 hours and was stopped. Ask ${name} to look`;
+    case "stopped":
+      return `${name} stopped the work`;
+    default:
+      return null;
+  }
+}
+
+/** A step of the run needed the person's yes. With the agent's own name of the step, or without one. */
+export const needsYesWords = (name: string, note: unknown): string => {
+  const n = typeof note === "string" ? note.replace(/[\u0000-\u001f\u007f-\u009f`]/g, " ").trim().slice(0, 120) : "";
+  return n ? `the work waits for ${name}: \`${n}\` needs their yes` : `a step needed ${name}'s yes, so the work stopped there`;
+};
+
+/** The answer to a send that went to a closed session's second address. */
+export const OPENING_NOTE = (name: string): string => `Its window is closed: the session is opening for you on ${name}'s computer.`;
