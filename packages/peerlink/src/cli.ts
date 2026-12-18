@@ -1,7 +1,8 @@
 // peerlink CLI. With no command (or "serve") it runs the MCP channel server
 // on stdio; Claude Code starts one per session.
-import { again, agentPpid, kept, windowPid } from "./parent.ts";
-import { behindKeeper } from "./kept.ts";
+import { agentPpid, kept, windowPid } from "./parent.ts";
+import * as keep from "./keep.ts";
+import { behindKeeper, noteOfOlder } from "./kept.ts";
 import "./complete-first.ts"; // stays the first import: "peerlink __complete" (the Tab key) ends there
 import { fetchUsername } from "./usernames.ts";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -115,19 +116,32 @@ async function serve(): Promise<void> {
     }
   };
   // Connect stdio first so Claude Code sees the server quickly. (Codex and agy said hello already, when this helper slept.)
-  // (Behind the keeper: the keeper took what the sleeping server left, and its note has the rest.)
-  const before = (again?.note ?? null) as { woken?: boolean; thread?: string | null; agy?: { pid: number; dataDir: string | null; conversation: string | null; again?: boolean } | null } | null;
-  const woken = kept() ? (before && codexOwnWindow() ? { thread: before.thread ?? null, lines: [] } : null) : takeWake();
-  if (woken && kept()) wokenIn(woken.thread);
-  const agy = kept() ? (before?.agy ? { hello: "", agyPid: before.agy.pid, dataDir: before.agy.dataDir, conversation: before.agy.conversation, again: before.woken === true && before.agy.again === true } : null) : agyWake();
-  const stdio = agy && agy.hello ? new WokenTransport(agy.hello) : codexOwnWindow() ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null, () => app?.notInFront === true) : new StdioServerTransport();
+  // Behind a keeper, after a helper that died: what that one wrote down (keep.ts) says which window this is.
+  const past = (keep.before?.note ?? null) as { thread?: string | null; agy?: { pid: number; dataDir: string | null; conversation: string | null } | null } | null;
+  const again = keep.replay();
+  const woken = keep.before ? (codexOwnWindow() ? { thread: past?.thread ?? null, lines: again ? [again.hello] : [] } : null) : takeWake();
+  if (woken && keep.before) wokenIn(woken.thread);
+  const agy = keep.before ? (past?.agy && again ? { hello: again.hello, agyPid: past.agy.pid, dataDir: past.agy.dataDir, conversation: past.agy.conversation, again: false } : null) : agyWake();
+  // The first helper of a window where peerlink slept: the sleeping server answered the hello.
+  keep.slept(agy ? agy.hello : (woken?.lines.find((l) => /"method":\s*"initialize"/.test(l)) ?? null));
+  const [swallow, said] = [again?.swallow ?? true, again?.initialized ?? true];
+  const stdio = agy
+    ? new WokenTransport(agy.hello, swallow, said)
+    : codexOwnWindow()
+      ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null, () => app?.notInFront === true, swallow, said)
+      : again
+        ? new WokenTransport(again.hello, swallow, said)
+        : new StdioServerTransport(keep.input());
+  keep.watch();
+  keep.answers(stdio);
   await mcp.connect(stdio);
+  await keep.afterStart(stdio);
   app = new SessionApp({ notify: (content, meta) => pushChannel(mcp, content, meta) });
   if (woken) {
     app.codexThread = woken.thread;
     app.rules = WOKEN_RULES;
   }
-  if (again) app.takeNote(again.note);
+  if (keep.before) app.takeNote(keep.before.note, keep.gapMs);
   app.forwardedCall = callsFromOtherWindow(() => createServer(() => app!));
   if (agy) {
     app.rules = WOKEN_RULES;
@@ -150,6 +164,9 @@ async function serve(): Promise<void> {
     const v = mcp.server.getClientVersion();
     return v?.name === "claude-code" ? (v.version ?? null) : null;
   };
+  // A new keeper in a window that had one: the agent loaded peerlink again (/reload-plugins, /mcp reconnect). The old helper
+  // gives what it knows, the turn and its guard, and ends without a goodbye.
+  if (kept() && !keep.before) app.olderNote = (session) => noteOfOlder(session, app!.agentProcess() ?? agentPpid());
   await app.start();
 
   let closing = false;
@@ -160,18 +177,21 @@ async function serve(): Promise<void> {
     // Claude Code exited without a SessionEnd signal: say "closed" if we still can. (agy has no such signal at all.)
     await (agy ? app?.windowCloses() : app?.goodbye())?.catch(() => {});
     await app?.stop().catch(() => {});
-    // (The keeper starts a helper again that ends without this word.)
-    if (kept()) await new Promise<void>((r) => process.send!({ t: "bye" }, () => r()));
+    // (With 0: a keeper ends too. Every other end is a death, and the keeper starts a helper again.)
     process.exit(0);
   };
-  if (kept()) behindKeeper(() => app, shutdown);
+  // Behind a keeper a closed pipe has two meanings (kept.ts). Without one it is the end.
+  const closed = kept() ? behindKeeper(() => app, shutdown).closed : () => void shutdown("stdin closed");
   // Claude Code closes our stdin when it exits.
-  process.stdin.on("end", () => void shutdown("stdin closed"));
-  process.stdin.on("close", () => void shutdown("stdin closed"));
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
-  process.on("SIGINT", () => void shutdown("SIGINT"));
+  keep.input().on("end", closed);
+  keep.input().on("close", closed);
+  // Behind a keeper these signals mean what a closed pipe means: the helper finds out if the window closed. (A closed
+  // terminal sends HUP to everything in it; without a word here the helper would die with no goodbye.)
+  process.on("SIGTERM", kept() ? closed : () => void shutdown("SIGTERM"));
+  process.on("SIGINT", kept() ? closed : () => void shutdown("SIGINT"));
+  if (process.platform !== "win32" && kept()) process.on("SIGHUP", closed);
   // The agent closed it while this helper was still starting: the two events above are over.
-  if (process.stdin.readableEnded || process.stdin.destroyed) void shutdown("stdin closed");
+  if (keep.input().readableEnded || keep.input().destroyed) closed();
 }
 
 async function init(args: string[]): Promise<void> {

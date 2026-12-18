@@ -7,6 +7,7 @@ import { CallToolResultSchema, type JSONRPCMessage, type RequestId } from "@mode
 import { asleepAnswer, callElsewhere, conversationOf } from "./codex-sleeper.ts";
 import { allEndpoints } from "./endpoints.ts";
 import { homeFile, readJson } from "./fsutil.ts";
+import { input } from "./keep.ts";
 import { mcpDoorOf } from "./mcp-store.ts";
 import { loadContacts } from "./store.ts";
 
@@ -22,8 +23,11 @@ export class ResumedTransport extends StdioServerTransport {
     private mine: () => string | null,
     /** Another conversation is in front in this window: a turn that still runs here reaches nobody through peerlink. */
     private away: () => boolean = () => false,
+    /** false: the agent has no answer to its hello yet (a helper died before it answered). */
+    private swallow = true,
+    private initialized = true,
   ) {
-    super();
+    super(input());
   }
   override async start(): Promise<void> {
     // One Codex process with several windows: a call of another window's conversation goes to the helper that has it.
@@ -38,12 +42,13 @@ export class ResumedTransport extends StdioServerTransport {
     const first = this.lines[0];
     // Woken before Codex said hello: then it comes as usual.
     if (!first) return super.start();
-    this.hello = JSON.parse(first) as { id?: unknown };
-    this.onmessage?.(this.hello as JSONRPCMessage);
-    this.onmessage?.({ jsonrpc: "2.0", method: "notifications/initialized" });
+    const hello = JSON.parse(first) as { id?: unknown };
+    this.hello = this.swallow ? hello : null;
+    this.onmessage?.(hello as JSONRPCMessage);
+    if (this.initialized) this.onmessage?.({ jsonrpc: "2.0", method: "notifications/initialized" });
     await super.start();
     // The Node.js loop paused it while this server loaded.
-    process.stdin.resume();
+    input().resume();
   }
   override async send(m: JSONRPCMessage): Promise<void> {
     if (this.hello && !("method" in m) && "id" in m && m.id === this.hello.id) return void (this.hello = null);

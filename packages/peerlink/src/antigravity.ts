@@ -9,7 +9,7 @@
 // "agentapi send-message", which starts a turn. The line has no word of another person, because Antigravity gives it to
 // the model as a system message. Then peerlink's hook, which runs before the model, turns the guard on, shows the message
 // to the person, and gives it to the model as another person's text (antigravity-hook.ts).
-import { agentPpid } from "./parent.ts";
+import { agentPpid, windowPid } from "./parent.ts";
 import { existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -220,8 +220,8 @@ export function agyWake(): AgyWake | null {
     return t;
   };
   try {
-    const hello = take(helloFile(process.pid)).trim();
-    const c = JSON.parse(take(callFile(process.pid))) as WakeCall;
+    const hello = take(helloFile(windowPid())).trim();
+    const c = JSON.parse(take(callFile(windowPid()))) as WakeCall;
     const agy = agyAbove();
     if (!agy || !hello) return woken;
     process.chdir(c.cwd);

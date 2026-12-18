@@ -1,9 +1,11 @@
+import { writeFileSync } from "node:fs";
 import { defineConfig } from "tsup";
+import { KEEPER_SH } from "./src/keeper-sh";
 
 export default defineConfig({
   // The OpenCode plugin is loaded by OpenCode itself; it finds cli.js next to it. opencode-tui is its part
   // of OpenCode's screen (package.json "exports"["./tui"]).
-  entry: { cli: "src/entry.ts", main: "src/cli.ts", keeper: "src/keeper.ts", "keeper-start": "src/keeper-start.ts", "codex-sleep": "src/codex-sleep.ts", "opencode-plugin": "src/opencode-plugin.ts", "opencode-tui": "src/opencode-tui.ts", "antigravity-hook": "src/antigravity-hook.ts", "antigravity-sleep": "src/antigravity-sleep.ts" },
+  entry: { cli: "src/entry.ts", main: "src/cli.ts", keeper: "src/keeper.ts", "codex-sleep": "src/codex-sleep.ts", "opencode-plugin": "src/opencode-plugin.ts", "opencode-tui": "src/opencode-tui.ts", "antigravity-hook": "src/antigravity-hook.ts", "antigravity-sleep": "src/antigravity-sleep.ts" },
   format: ["esm"],
   platform: "node",
   target: "node20",
@@ -17,6 +19,8 @@ export default defineConfig({
   // @opentui/solid and solid-js: OpenCode's TUI maps these bare imports to its own copies (opencode-tui).
   external: ["@napi-rs/keyring", "bufferutil", "utf-8-validate", /^@opentui\//, /^solid-js(\/|$)/],
   clean: true,
+  // The keeper as a shell script (src/keeper-sh.ts has its text): setup and the agents start this file.
+  onSuccess: async () => writeFileSync("dist/keeper.sh", KEEPER_SH, { mode: 0o755 }),
   splitting: false,
   sourcemap: false,
   metafile: true,

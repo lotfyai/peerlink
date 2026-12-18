@@ -71,11 +71,15 @@ interface Place {
 type Held = NonNullable<StateFile["held"]>[number];
 
 /** Signals from another helper of this person: they say nothing about the conversation of this session. */
-const OWN_HELPERS = new Set(["OtherInFront", "LocalMessage", "LocalQueue", "UserNotice", "ReleaseThread", "TakeHeld", "ShellCommand"]);
+const OWN_HELPERS = new Set(["OtherInFront", "LocalMessage", "LocalQueue", "UserNotice", "ReleaseThread", "TakeHeld", "ShellCommand", "HandOver"]);
 
 /** The sender's watcher shows a task's result within seconds; else the session gets the normal line after this time. */
 const WATCH_SHOWS_MS = 20_000;
 /** A turn shorter than this sends no "started" (each receipt is a billed request of the relay). Tests do not wait so long. */
+/** A hook waits this long for a new helper (plugin/hooks/lib.mjs, KEPT_WAIT_MS), less the time of a start. */
+const HOOK_WAIT_MS = 2500;
+/** Codex with a background process: how often a helper looks if a window is still there. */
+const WINDOW_LOOK_MS = process.env.VITEST ? 500 : 8000;
 const STARTED_AFTER_MS = process.env.VITEST ? 100 : 8000;
 
 type Status = "idle" | "busy" | "waiting_permission";
@@ -1363,6 +1367,18 @@ export class SessionApp extends PeerApp {
     for (const x of late) found({ pids: [x.pid], dir: x.dir, starts: true });
     // This conversation came to the front with its first command, or with "codex resume".
     await nowInFront(agentPpid(), dir, [windowPid()]);
+    // Codex's background process keeps a conversation (and this helper) for a minute and more after its window closed, and
+    // has no hook for it. So this helper looks: no window two times in a row, and the people who can reach it hear "closed".
+    let none = 0;
+    setInterval(() => {
+      if (this.ended || this.away) return void (none = 0);
+      void codexWindows()
+        .catch(() => null)
+        .then((w) => {
+          none = w?.length === 0 ? none + 1 : 0;
+          if (none >= 2 && !this.away) void this.leaveFront();
+        });
+    }, WINDOW_LOOK_MS).unref();
   }
 
   private async otherInFront(o: Other): Promise<{ ok: true }> {
@@ -1473,6 +1489,12 @@ export class SessionApp extends PeerApp {
     if (process.env.PEERLINK_DELIVERY === "channel") this.channelOn = true;
     await super.start();
     await this.readConversation();
+    // (Before this helper is in the list of helpers: the old one of this window ends when it sees a new one there.)
+    const older = await this.olderNote?.(this.session).catch(() => null);
+    if (older) {
+      this.log("peerlink was loaded again in this window: the helper before this one gave what it knew");
+      this.takeNote(older);
+    }
     // Lines about messages wait until the process of Claude Code is known (the guard's file has its id).
     let known = (): void => {};
     this.processKnown = new Promise((r) => (known = r));
@@ -1509,6 +1531,12 @@ export class SessionApp extends PeerApp {
     this.guardFromFile();
     // (A turn ran when the helper before this one was killed: the look for a stopped turn goes on.)
     if (this.startedAgain) this.watchForStop();
+    if (this.missedEnd) {
+      const guard = this.turn;
+      this.endTurn();
+      this.turn = guard;
+      if (this.agy) void this.wakeAgy().catch((e) => this.log(`not woken: ${(e as Error).message}`));
+    }
     this.printMode = args !== null && withoutScreen(args, "claude");
     this.claudeCommandLine = args;
     this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
@@ -2014,6 +2042,9 @@ export class SessionApp extends PeerApp {
 
   private onSessionSignal(s: HookSignal): unknown {
     // Another helper of this person (a linked session), not a hook of this session: hookSeen stays as it is.
+    // The agent loaded peerlink again (/reload-plugins, /mcp reconnect): the new helper of this window asks the old one for
+    // what it knows (the turn and its guard), and the old one ends without a goodbye when its pipe closes (kept.ts).
+    if ((s.event as string) === "HandOver") return (this.handed = true), { ok: true, note: this.noteForNext() };
     if (s.event === "LocalMessage") return this.onLocalMessage(s);
     if (s.event === "LocalQueue") return this.drainLocalQueue();
     if ((s.event as string) === "OtherInFront") return this.otherInFront((s as unknown as { other: Other }).other);
@@ -2623,7 +2654,7 @@ export class SessionApp extends PeerApp {
   }
 
   /** Started again in the middle of a window's life. The guard never gets weaker by that: see guardFromFile. */
-  takeNote(n: unknown): void {
+  takeNote(n: unknown, gapMs = 0): void {
     const x = (n && typeof n === "object" ? n : {}) as { v?: unknown; thread?: string | null; sure?: boolean; agy?: SessionApp["agy"]; claudePid?: number | null; hooks?: boolean; status?: Status; turn?: SessionApp["turn"] | null; reading?: Array<[string, Origin]>; waiting?: Array<[string, Origin]>; sources?: Array<[string, Source]> };
     this.startedAgain = true;
     if (x.v !== 1) return;
@@ -2637,8 +2668,15 @@ export class SessionApp extends PeerApp {
     for (const [id, o] of x.reading ?? []) this.startedThisTurn.set(id, o);
     for (const [id, o] of x.waiting ?? []) this.pendingStart.set(id, o);
     for (const [id, o] of x.sources ?? []) this.announced.set(id, o);
+    // Nobody listened for longer than a hook waits (plugin/hooks/lib.mjs): the end of the turn can be lost. A helper must
+    // never think that a turn still runs when it may be over, because then no message wakes the window. So the turn counts
+    // as ended: its messages are "read". Its guard stays until the person's next prompt, in the helper and in the guard's file.
+    if (gapMs > HOOK_WAIT_MS && this.status !== "idle") this.missedEnd = true;
   }
+  /** Set by the start of a helper behind a new keeper: asks an older helper of this window for its note (kept.ts). */
+  olderNote: ((session: string) => Promise<unknown>) | null = null;
   private startedAgain = false;
+  private missedEnd = false;
 
   /** The helper before this one was killed in a turn, perhaps before its note went out: the guard's own file decides. */
   private guardFromFile(): void {
@@ -2650,6 +2688,17 @@ export class SessionApp extends PeerApp {
     } catch {
       /* no guarded turn runs */
     }
+  }
+
+  /** The agent's own process, when a hook named it (kept.ts). */
+  agentProcess(): number | null {
+    return this.claudePid;
+  }
+
+  private handed = false;
+  /** Another helper of this window took what this one knows (kept.ts). */
+  handedOver(): boolean {
+    return this.handed;
   }
 
   /** The agent's SessionEnd hook came (kept.ts). */

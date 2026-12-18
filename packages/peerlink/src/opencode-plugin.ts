@@ -239,11 +239,13 @@ export async function setup(ctx: OcContext): Promise<() => void> {
   // The helper for this folder, unless the user configured one already.
   if (opt.mcp !== false && ctx.mcp) {
     const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "cli.js");
+    const node = typeof opt.node === "string" ? opt.node : setupNode(home);
     await ctx.mcp.transform((ed) => {
       if (ed.get("peerlink")) return;
       ed.set("peerlink", {
         type: "local",
-        command: [typeof opt.node === "string" ? opt.node : setupNode(home), cli, "serve"],
+        // (Behind the keeper, which starts the helper again when it ends: keeper-sh.ts. On Windows, cli.js becomes the keeper.)
+        command: process.platform === "win32" ? [node, cli, "serve"] : ["/bin/sh", path.join(path.dirname(cli), "keeper.sh"), node, cli],
         environment: { PEERLINK_AGENT: "opencode", ...(typeof opt.home === "string" ? { PEERLINK_HOME: opt.home } : {}) },
         protocol: "legacy",
       });
@@ -252,6 +254,8 @@ export async function setup(ctx: OcContext): Promise<() => void> {
 
   const known = new Set<string>();
   const busy = new Set<string>();
+  /** This plugin had a link to a helper before (the next link is to a helper that started again, or the same one). */
+  let attached = false;
   /** Sessions whose guarded turn already edited a file (no webhook commands after that). */
   const wrote = new Set<string>();
   let lastSession: string | null = null;
@@ -376,8 +380,11 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         shown = null;
         void opened(again);
       }
-      // Status the helper missed while it was not attached.
+      // Status the helper missed while it was not attached. Also the end of a turn: a helper that started again (the keeper)
+      // took over "a turn runs" from the one before it, and nobody else tells it that the turn is over.
       if (busy.size) send({ event: "UserPromptSubmit", exact: true, msg_ids: [] });
+      else if (attached) send({ event: "Stop" });
+      attached = true;
     });
     c.on("data", (d) => {
       buf += d;

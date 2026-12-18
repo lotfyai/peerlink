@@ -141,7 +141,7 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
       echo "$id" > "$h/run/w-$$"
       echo $$ > "$h/run/t-$id"
       : > "$h/run/i-$$"
-      exec "$node" "$app/dist/cli.js" serve
+      exec /bin/sh "$app/dist/keeper.sh" "$node" "$app/dist/cli.js"
     done
     set +f
     # It wakes: what Codex said already goes on in a file, and this process becomes the helper.
@@ -149,7 +149,7 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
       rm -f "$z"
       { printf '%s\\n' "$init"; [ -n "$l" ] && printf '%s\\n' "$l"; } > "$h/run/i-$$"
       # A typed command woke it (w-<pid>). Else it goes on asleep, in a loop that can give a call to another helper.
-      [ -f "$h/run/w-$$" ] && exec "$node" "$app/dist/cli.js" serve
+      [ -f "$h/run/w-$$" ] && exec /bin/sh "$app/dist/keeper.sh" "$node" "$app/dist/cli.js"
       exec "$node" "$app/dist/codex-sleep.js"
     }
     # (Never in the middle of an answer: then after it.)
@@ -265,8 +265,8 @@ export function takeWake(): { thread: string | null; lines: string[] } | null {
       return null;
     }
   };
-  const said = take(runFile(`i-${process.pid}`));
-  const thread = take(runFile(`w-${process.pid}`))?.trim() || null;
+  const said = take(runFile(`i-${windowPid()}`));
+  const thread = take(runFile(`w-${windowPid()}`))?.trim() || null;
   wokenBy = said === null ? null : thread;
   return said === null ? null : { thread, lines: said.split("\n").filter(Boolean) };
 }

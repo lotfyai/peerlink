@@ -2,7 +2,7 @@
 // MCP over stdio, tool calls, and notifications/claude/channel events.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import os from "node:os";
 import net from "node:net";
 import path from "node:path";
@@ -12,7 +12,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { z } from "zod";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const KEEPER = path.resolve(here, "../../dist/keeper.js");
+export const KEEPER = path.resolve(here, "../../dist/keeper.sh");
 export const CLI = path.resolve(here, "../../dist/cli.js");
 
 export const ChannelEvent = z.object({
@@ -212,8 +212,9 @@ export async function startPeer(home: string, session: string, extraEnv: Record<
   // As Claude Code does: each conversation has its id, and the same one again means that it was opened again.
   const conv = extraEnv.CLAUDE_CODE_SESSION_ID ?? randomUUID();
   const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [CLI, "serve"],
+    // As setup starts it: behind the keeper (src/keeper-sh.ts).
+    command: process.platform === "win32" ? process.execPath : "/bin/sh",
+    args: process.platform === "win32" ? [CLI, "serve"] : [KEEPER, process.execPath, CLI],
     env: { ...(process.env as Record<string, string>), PEERLINK_HOME: home, PEERLINK_NAME: session, CLAUDE_CODE_SESSION_ID: conv, PEERLINK_AGENT: "claude-code", PEERLINK_DELIVERY: "channel", PEERLINK_TEST_OPEN_ACCESS: "1", PEERLINK_TEST_CLAUDE_ARGS: "", ...extraEnv },
     stderr: "pipe",
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
@@ -305,4 +306,4 @@ export async function shareBoth(a: Peer, bName: string, b: Peer, aName: string):
 }
 
 /** The real helper of a window: the child of its keeper (src/keeper.ts). */
-export const helperOf = (p: Peer): number => Number(execFileSync("pgrep", ["-P", String(p.pid)], { encoding: "utf8" }).trim().split("\n")[0]);
+export const helperOf = (p: Peer): number => (JSON.parse(readFileSync(path.join(p.home, "run", `h-${p.pid}.json`), "utf8")) as { helper: number }).helper;

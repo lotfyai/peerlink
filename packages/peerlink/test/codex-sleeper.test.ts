@@ -447,6 +447,21 @@ it("one background process, two windows: a new window leaves the shared conversa
   await windows(null);
 }, 60_000);
 
+it("one background process: its last window closes, and the conversation closes soon (Codex itself keeps the helper for a minute and more)", async () => {
+  const dir = await folder("w-gone");
+  await windows([dir]);
+  const a = new Codex("01a2837a-2bfe-7ea3-8526-0000000000f1", dir);
+  await a.hello();
+  await asleep();
+  expect(a.wake()).toBe(true);
+  await new Promise((r) => setTimeout(r, 1500));
+  expect(await away(a)).toBe(false);
+  // The window is gone. Nothing tells the helper: it looks.
+  await windows([]);
+  await wait("closed", () => away(a));
+  await windows(null);
+}, 60_000);
+
 describe("which conversation is in front (one Codex process)", () => {
   const w = (pid: number, cwd: string | null) => ({ pid, cwd });
   const mine = { pid: 1, dir: "/a" };

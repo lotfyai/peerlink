@@ -11,7 +11,7 @@ import { SessionApp } from "../src/session-app.ts";
 import { endpointForDir, updateEndpoint } from "../src/endpoints.ts";
 import { MIN_CODEX } from "../src/setup.ts";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { CLI, initIdentity, newHome, nextBarNotice, shareBoth, startPeer, type Peer } from "./fixtures/peer.ts";
+import { CLI, initIdentity, newHome, nextBarNotice, shareBoth, startPeer, type Peer, helperOf } from "./fixtures/peer.ts";
 
 const TTY = new URL("fixtures/tty.mjs", import.meta.url).href;
 let relay: LocalRelay;
@@ -248,7 +248,9 @@ describe("the server answers about a session only to the people it is shared wit
     const raw = async () => ((await b.call("get_status", { contact: "cleo-c", session: id })).data.sessions as Array<{ status: string }>)[0]!.status;
     expect(await raw()).toBe("idle");
     // The window and its helper are killed: nobody said goodbye.
+    // (The helper first: one that outlives its keeper sees that the window is gone, and says goodbye.)
     await new Promise((r) => (w2.once("exit", r), w2.kill("SIGKILL")));
+    process.kill(helperOf(second), "SIGKILL");
     process.kill(second.pid!, "SIGKILL");
     await until(raw, (s) => s === "lost");
     // The next start of any session of this person tells the server.

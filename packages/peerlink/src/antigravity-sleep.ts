@@ -10,7 +10,7 @@ import { lstatSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync }
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { agyAbove, giveWake, sleepFile } from "./antigravity.ts";
+import { AGY_SLEPT, agyAbove, callFile, sleepFile } from "./antigravity.ts";
 import { privateSockDir } from "./bridge.ts";
 import { ASLEEP, CODEX_TOOLS } from "./codex-sleeper.ts";
 import { homeFile } from "./fsutil.ts";
@@ -99,8 +99,13 @@ async function wake(m: { cwd?: unknown; conversation?: unknown; data_dir?: unkno
   process.stdin.pause();
   server.close();
   gone();
+  // This process becomes the keeper (keeper.ts), and the helper is its child: it gets what agy said through the same files
+  // as from the shell loop. (What came after it goes back into the input, for the keeper.)
   if (buf.length) process.stdin.unshift(buf);
-  giveWake({ hello, agyPid: agy.pid, conversation: text(m.conversation), dataDir: text(m.data_dir), again: m.again === true });
+  writeFileSync(path.join(homeFile("run"), `i-${process.pid}`), `${hello}\n`, { mode: 0o600 });
+  writeFileSync(callFile(process.pid), JSON.stringify({ cwd, conversation: text(m.conversation), data_dir: text(m.data_dir), again: m.again === true }), { mode: 0o600 });
+  process.env[AGY_SLEPT] = "1";
+  process.env.PEERLINK_KEEPER_AGENT_PID = String(agy.pid);
   process.env.PEERLINK_AGENT = "antigravity";
   const cli = new URL("./cli.js", import.meta.url);
   process.argv = [process.execPath, fileURLToPath(cli), "serve"];

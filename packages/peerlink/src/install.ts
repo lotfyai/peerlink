@@ -227,7 +227,8 @@ fi
 # --serve: peerlink's helper (an MCP server) for a project that names this path (Codex .codex/config.toml).
 if [ "$1" = "--serve" ]; then
   [ -n "$node" ] && [ -x "$node" ] && [ -f "$app/dist/cli.js" ] || exit 1
-  shift
+  # (Behind the keeper, which starts the helper again when it ends: src/keeper-sh.ts.)
+  [ -f "$app/dist/keeper.sh" ] && exec /bin/sh "$app/dist/keeper.sh" "$node" "$app/dist/cli.js" "$@"
   exec "$node" "$app/dist/cli.js" serve "$@"
 fi
 script=$1
@@ -434,7 +435,7 @@ export async function installApp(version: string): Promise<string> {
     // launcher passes it any more, and the plugin must never fall back to another person's ~/.peerlink.
     const home = process.env.PEERLINK_HOME;
     const win = process.platform === "win32";
-    await fs.writeFile(path.join(plugin, ".mcp.json"), `${JSON.stringify({ mcpServers: { peerlink: { command: node, args: [cli, "serve"], env: { PEERLINK_AGENT: "claude-code", ...(home ? { PEERLINK_HOME: home } : {}) } } } }, null, 2)}\n`);
+    await fs.writeFile(path.join(plugin, ".mcp.json"), `${JSON.stringify({ mcpServers: { peerlink: { ...(win ? { command: node, args: [cli, "serve"] } : { command: "/bin/sh", args: [path.join(dst, "dist", "keeper.sh"), node, cli] }), env: { PEERLINK_AGENT: "claude-code", ...(home ? { PEERLINK_HOME: home } : {}) } } } }, null, 2)}\n`);
     // Hooks and the monitor run with this Node.js, not whatever `node` a session's PATH has.
     const hooksFile = path.join(plugin, "hooks", "hooks.json");
     const hooks = JSON.parse(await fs.readFile(hooksFile, "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string; args?: string[] }> }>> };

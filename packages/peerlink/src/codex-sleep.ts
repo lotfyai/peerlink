@@ -82,6 +82,7 @@ async function wake(): Promise<void> {
   process.stdin.pause();
   pipe.close();
   gone();
+  // (This process becomes the keeper, keeper.ts: what came after the hello goes back into the input, for the keeper.)
   if (buf.length) process.stdin.unshift(buf);
   await fs.writeFile(runFile(`i-${me}`), `${init}\n`, { mode: 0o600 });
   process.argv = [process.execPath, fileURLToPath(new URL("./cli.js", import.meta.url)), "serve"];

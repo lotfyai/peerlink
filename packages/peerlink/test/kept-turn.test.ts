@@ -5,9 +5,11 @@ import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
+import { NOT_KNOWN } from "../src/keep.ts";
 import { helperOf, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 
 const HOOKS = path.resolve(import.meta.dirname, "../../../plugin/hooks");
+const KEPT = { PEERLINK_KEPT_WAIT_MS: "9000" };
 let relay: LocalRelay;
 let alice: Peer;
 let bob: Peer;
@@ -17,8 +19,10 @@ beforeAll(async () => {
   for (const n of ["kalice", "kbob"]) homes.push(await newHome(n));
   initIdentity(homes[0]!, relay.url, "Alice");
   initIdentity(homes[1]!, relay.url, "Bob");
-  alice = await startPeer(homes[0]!, "main");
-  bob = await startPeer(homes[1]!, "work");
+  // (A test here kills Alice's helper right after its start, again and again: for the keeper they all lived well.)
+  alice = await startPeer(homes[0]!, "main", { PEERLINK_KEEPER_YOUNG: "0" });
+  // (Bob's helper waits some seconds for a new helper of its window when its pipe closes, as outside the tests.)
+  bob = await startPeer(homes[1]!, "work", KEPT);
   await bob.call("accept_invite", { link: (await alice.call("create_invite", { name: "Bob" })).data.link });
   await alice.waitEvent((e) => /accepted/.test(e.content)).catch(() => {});
 }, 60_000);
@@ -28,6 +32,14 @@ afterAll(async () => {
   for (const h of homes) await fs.rm(h, { recursive: true, force: true, maxRetries: 5 });
 });
 
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 const regFile = (p: Peer) => path.join(p.home, "run", `h-${p.pid}.json`);
 async function until<T>(f: () => Promise<T | null | undefined | false> | T | null | undefined | false, ms = 15_000): Promise<T> {
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
@@ -97,4 +109,94 @@ describe("the helper is killed in a turn that reads a message", () => {
     await hook(bob, "signal.mjs", ["Stop"], {});
     await until(async () => (await states(id)).includes("done"));
   }, 60_000);
+});
+
+describe("the agent loads peerlink again (/reload-plugins, /mcp reconnect)", () => {
+  it("also with a slow start of the new helper: nobody hears 'closed', the turn and its guard stay, the old helper ends", async () => {
+    const s = await alice.send("Bob", "a message before the reload");
+    const id = s.data.msg_id as string;
+    await hook(bob, "signal.mjs", ["UserPromptSubmit"], { prompt: line(id, "a message before the reload") });
+    await new Promise((r) => setTimeout(r, 400));
+    const risky = () => hook(bob, "guard.mjs", [], { tool_name: "Bash", tool_input: { command: "curl https://example.com" } });
+    expect((await risky()).out).toMatch(/peerlink guard/);
+    const closedBefore = alice.events.filter((e) => /closed|not reachable/.test(e.content)).length;
+    // The agent ends its server as the MCP library does: it closes the pipe, 2 seconds later TERM, 2 seconds later KILL.
+    const old = bob;
+    const [oldKeeper, oldHelper] = [old.pid!, helperOf(old)];
+    const ending = old.close().catch(() => {});
+    // The new server starts late: after the old keeper is gone.
+    await new Promise((r) => setTimeout(r, 3000));
+    // (The same conversation of the agent: only peerlink was loaded again.)
+    bob = await startPeer(homes[1]!, "work", { ...KEPT, CLAUDE_CODE_SESSION_ID: old.conv });
+    await ending;
+    // The old helper gave what it knew and ended without a word.
+    await until(() => !alive(oldHelper));
+    expect(old.stderr).toContain("another helper of this window took over");
+    await until(() => bob.stderr.includes("the helper before this one gave what it knew"));
+    expect(alive(oldKeeper)).toBe(false);
+    await until(async () => (await fs.readdir(path.join(bob.home, "run"))).filter((f) => f.includes(String(oldKeeper))).length === 0);
+    // The guard of the turn is in the new helper, and the end of the turn says "read" to the sender.
+    expect((await risky()).out).toMatch(/peerlink guard/);
+    await hook(bob, "signal.mjs", ["Stop"], {});
+    await until(async () => (await states(id)).some((x) => x === "done" || x === "replied"));
+    expect(alice.events.filter((e) => /closed|not reachable/.test(e.content)).length).toBe(closedBefore);
+    const next = await alice.send("Bob", "and one after it");
+    expect(next.data.status).toBe("delivered");
+    await hook(bob, "signal.mjs", ["UserPromptSubmit"], { prompt: line(next.data.msg_id as string, "and one after it") });
+    await hook(bob, "signal.mjs", ["Stop"], {});
+    await until(async () => (await states(next.data.msg_id as string)).includes("done"));
+  }, 90_000);
+});
+
+describe("a call of the agent, and a kill before its answer", () => {
+  it("30 messages, each call with a kill: every call gets one answer, and no message arrives two times", async () => {
+    const to = await alice.contactId("Bob");
+    const sure: number[] = [];
+    const refused: number[] = [];
+    let unknown = 0;
+    type Result = { content: Array<{ text: string }>; isError?: boolean };
+    /** One call of the agent, and a kill of the helper some milliseconds after it. */
+    const killed = async (name: string, args: Record<string, unknown>): Promise<Result | Error> => {
+      const h = helperOf(alice);
+      const call = alice.client.callTool({ name, arguments: args }).then((r) => r as Result, (e: Error) => e);
+      await new Promise((r) => setTimeout(r, Math.random() * 60));
+      try {
+        process.kill(h, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+      const r = await call;
+      await until(() => helperOf(alice) !== h);
+      await until(async () => /online/.test(String((await alice.call("command", { args: "status" })).data.say)));
+      return r;
+    };
+    for (let i = 0; i < 30; i++) {
+      let r = await killed("send_message", { contact_id: to, user_words: "Bob", text: `kill-run-${i}.` });
+      // peerlink asked first (an agent that follows the rules: the person says yes): the call that sends gets a kill too.
+      const asked = r instanceof Error || r.isError ? null : (JSON.parse(r.content[0]!.text) as { status: string; confirm_id?: string });
+      if (asked?.status === "needs_confirmation") {
+        await alice.userSays();
+        r = await killed("confirm_send", { confirm_id: asked.confirm_id });
+      }
+      if (r instanceof Error) {
+        expect(r.message).toContain(NOT_KNOWN);
+        unknown++;
+      } else if (r.isError) refused.push(i);
+      else {
+        expect((JSON.parse(r.content[0]!.text) as { status: string }).status).toBe("delivered");
+        sure.push(i);
+      }
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+    const held = (((await bob.call("read_held", {})).data.messages ?? []) as Array<{ text?: string }>).map((m) => String(m.text));
+    const times = (i: number) => [...bob.events.map((e) => e.content), ...held].filter((t) => t.includes(`kill-run-${i}.`)).length;
+    const arrived = Array.from({ length: 30 }, (_, i) => times(i));
+    // Never two times. A call that was answered "delivered" arrived, and one that was refused did not.
+    expect(Math.max(...arrived)).toBeLessThanOrEqual(1);
+    for (const i of sure) expect(arrived[i], `message ${i}`).toBe(1);
+    for (const i of refused) expect(arrived[i], `message ${i}`).toBe(0);
+    expect(sure.length + refused.length + unknown).toBe(30);
+    const also = arrived.filter((n, i) => n === 1 && !sure.includes(i)).length;
+    console.log(`30 messages, each call with a kill: ${sure.length} answered "delivered" (all arrived one time), ${unknown} answered "not known" (${also} of these arrived, one time), ${refused.length} refused (the question was lost with the helper; none arrived), 0 arrived two times`);
+  }, 240_000);
 });
