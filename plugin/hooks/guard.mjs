@@ -717,6 +717,15 @@ const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|[\\/])(claude|claude-code|codex|open
 /** Shell commands that make the computer run something later, after the guard ended. */
 const LATER_COMMANDS = /(^|[;&|(`\n]|\b(?:sudo|nohup|env|exec)\s)\s*(?:\S*\/)?(?:crontab\b(?!\s+-l\s*$)|at\s+(?:-|now|noon|midnight|\d)|batch\s*(?:$|<)|systemd-run\b|launchctl\s+(?:load|bootstrap|submit|start|kickstart)\b|schtasks\b)/i;
 
+/**
+ * Programs that go on after the turn, detached, with a terminal of their own or none (tmux, screen, nohup, setsid, at,
+ * launchctl, schtasks): such a program could later type peerlink's commands as the person (N1 of the fourth review).
+ */
+const DETACHED = /(?:^|[;&|(`\n]|\b(?:sudo|env|exec|command)\s)\s*(?:\S*[\\/])?(?:tmux|screen|nohup|setsid|disown|at|batch|launchctl|schtasks|systemd-run|start-process|dtach|abduco|daemonize)(?:\.exe)?(?=$|[\s;&|)`'"<>])/i;
+export function startsDetached(command) {
+  return typeof command === "string" && shellForms(command).some((t) => DETACHED.test(t));
+}
+
 /** Does this shell command start a coding agent or peerlink (claude -p, codex exec, npx peerlink-cli, ...)? */
 export function startsAgent(command) {
   return typeof command === "string" && shellForms(command).some((t) => AGENT_PROGRAMS.test(t));
@@ -1021,6 +1030,7 @@ function strongRow(tool, i, from, cwd, shell) {
     if (mentionsSecret(i.command) || shellTouchesSecret(i.command, cwd) || (WINDOWS && shellTouchesSecret(i.command.replaceAll("\\", "/"), cwd))) return secret;
     if (schedulesLater(i.command)) return reason("a message cannot schedule commands for later.");
     if (startsAgent(i.command) || runsPeerlink(i.command)) return reason("a message cannot start a coding agent or peerlink.");
+    if (startsDetached(i.command)) return reason("a message cannot start a program that goes on after this turn (tmux, screen, nohup, setsid, at, launchctl, schtasks).");
     const danger = tool === "PowerShell" || WINDOWS ? windowsDanger(i.command) : null;
     if (danger === "secret") return secret;
     if (danger === "always" || shellTouchesAlways(i.command, cwd)) return always;

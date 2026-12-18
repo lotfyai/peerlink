@@ -41,5 +41,7 @@ export function runsPeerlink(command: unknown): boolean;
 export function shellTouchesSecret(cmd: string, cwd?: string): boolean;
 export function isInboxPath(p: string, cwd?: string): boolean;
 export function startsAgent(command: unknown): boolean;
+/** Does this shell command start a program that goes on after the turn (tmux, screen, nohup, setsid, at, launchctl)? */
+export function startsDetached(command: unknown): boolean;
 /** A shell command that publishes (push, release, deploy): never from a peer task. */
 export function publishes(cmd: unknown): boolean;

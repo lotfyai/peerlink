@@ -695,6 +695,12 @@ describe("the third pass of the review", () => {
     await stop(shop);
   }, 120_000);
 
+  it("N1 (fourth pass): a strong-row turn starts no program that goes on after the turn (tmux, screen, nohup, setsid)", async () => {
+    await saraTurn();
+    for (const c of ["tmux new-session -d 'sh run.sh'", "nohup sh run.sh &", "setsid sh run.sh", "screen -dmS x sh run.sh", "cd /tmp && /usr/bin/tmux new -d"]) expect(guardSays("Bash", { command: c }), c).toBe("deny");
+    expect(guardSays("Bash", { command: "npm test" })).toBe("allow");
+    await stop(shop);
+  }, 120_000);
 
 });
 
