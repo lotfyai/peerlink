@@ -46,18 +46,12 @@ describe("the row of a sender (access.ts)", () => {
   });
 
   it("ACCESSKIND-040, 043: a strong row counts for everything that was sent after it was chosen; a message from before asks first", () => {
-    const before = process.env.PEERLINK_TEST_KIND;
-    process.env.PEERLINK_TEST_KIND = "";
-    try {
-      expect(accessOfMessage(strong("always", 1000), keys, { created_at: 2000 })).toEqual({ access: "allowed", row: "always" });
-      expect(accessOfMessage(strong("me", 1000), keys, { created_at: 2000 })).toEqual({ access: "allowed", row: "me" });
-      expect(accessOfMessage(strong("always", 1000), keys, { created_at: 1000 })).toEqual({ access: "wait", late: true });
-      expect(accessOfMessage(strong("me", 1000), keys, { created_at: 5 })).toEqual({ access: "wait", late: true });
-      expect(accessOfMessage({ shares: [keys.code] }, keys, { created_at: 2000 })).toEqual({ access: "wait" });
-      expect(accessOfMessage(strong("always", 1000), { ...keys, sign_pk: "x" }, { created_at: 2000 })).toEqual({ access: "wait" });
-    } finally {
-      process.env.PEERLINK_TEST_KIND = before;
-    }
+    expect(accessOfMessage(strong("always", 1000), keys, { created_at: 2000 })).toEqual({ access: "allowed", row: "always" });
+    expect(accessOfMessage(strong("me", 1000), keys, { created_at: 2000 })).toEqual({ access: "allowed", row: "me" });
+    expect(accessOfMessage(strong("always", 1000), keys, { created_at: 1000 })).toEqual({ access: "wait", late: true });
+    expect(accessOfMessage(strong("me", 1000), keys, { created_at: 5 })).toEqual({ access: "wait", late: true });
+    expect(accessOfMessage({ shares: [keys.code] }, keys, { created_at: 2000 })).toEqual({ access: "wait" });
+    expect(accessOfMessage(strong("always", 1000), { ...keys, sign_pk: "x" }, { created_at: 2000 })).toEqual({ access: "wait" });
   });
 
   it("ACCESSKIND-048: a turn: a waiting message brings no text; a strong row holds for one sender alone", () => {
@@ -304,7 +298,7 @@ async function person(label: string, display: string): Promise<{ home: string; c
 async function session(who: { home: string }, project: string, more: Record<string, string> = {}, opts: { waitOnline?: boolean } = {}): Promise<Peer> {
   const dir = path.join(who.home, "projects", project);
   await fs.mkdir(dir, { recursive: true });
-  const p = await startPeer(who.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", PEERLINK_TEST_KIND: "", CLAUDE_PROJECT_DIR: dir, ...more }, opts);
+  const p = await startPeer(who.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, ...more }, opts);
   peers.push(p);
   p.userTurns = false;
   return p;
@@ -732,7 +726,7 @@ describe("three people, one shared session", () => {
     }
     // The person's own terminal (no session runs the line): unshare ends the share of every session with that person.
     const terminal = (args: string[]) =>
-      promisify(execFile)(process.execPath, [CLI, ...args], { cwd: omar.home, timeout: 60_000, env: { ...process.env, PEERLINK_HOME: omar.home, CLAUDE_CONFIG_DIR: path.join(omar.home, "cc"), CODEX_HOME: path.join(omar.home, "cx"), PEERLINK_TEST_TTY: "1", PEERLINK_TEST_KIND: "", PEERLINK_TEST_OPEN_ACCESS: "0" } }).then(
+      promisify(execFile)(process.execPath, [CLI, ...args], { cwd: omar.home, timeout: 60_000, env: { ...process.env, PEERLINK_HOME: omar.home, CLAUDE_CONFIG_DIR: path.join(omar.home, "cc"), CODEX_HOME: path.join(omar.home, "cx"), PEERLINK_TEST_TTY: "1", PEERLINK_TEST_OPEN_ACCESS: "0" } }).then(
         (r) => r.stdout + r.stderr,
         (e: { stdout: string; stderr: string }) => e.stdout + e.stderr,
       );
@@ -779,7 +773,7 @@ describe("three people, one shared session", () => {
     const dir = `${eve.home}-projects/files`;
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, "notes.md"), "# Notes\nFILESECRET in the file\n");
-    const eveFiles = await startPeer(eve.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", PEERLINK_TEST_KIND: "", CLAUDE_PROJECT_DIR: dir });
+    const eveFiles = await startPeer(eve.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir });
     peers.push(eveFiles);
     const sent = await until(() => eveFiles.call("command", { args: "file omar: notes.md" }), (r) => /sent to Omar/.test(String(r.data?.say ?? r.text)), 15_000);
     expect(String(sent.data.say)).toContain("sent to Omar, ");
@@ -872,7 +866,7 @@ describe("three people, one shared session", () => {
     // share of that person ends at once.
     await starts(shop, last);
     const terminal = (args: string[]) =>
-      promisify(execFile)(process.execPath, [CLI, ...args], { cwd: omar.home, timeout: 60_000, env: { ...process.env, PEERLINK_HOME: omar.home, CLAUDE_CONFIG_DIR: path.join(omar.home, "cc"), CODEX_HOME: path.join(omar.home, "cx"), PEERLINK_TEST_TTY: "1", PEERLINK_TEST_KIND: "", PEERLINK_TEST_OPEN_ACCESS: "0" } }).then(
+      promisify(execFile)(process.execPath, [CLI, ...args], { cwd: omar.home, timeout: 60_000, env: { ...process.env, PEERLINK_HOME: omar.home, CLAUDE_CONFIG_DIR: path.join(omar.home, "cc"), CODEX_HOME: path.join(omar.home, "cx"), PEERLINK_TEST_TTY: "1", PEERLINK_TEST_OPEN_ACCESS: "0" } }).then(
         (r) => r.stdout + r.stderr,
         (e: { stdout: string; stderr: string }) => e.stdout + e.stderr,
       );
@@ -941,7 +935,7 @@ describe("monitor mode (Claude Code's default, and Codex): the line of each row"
     const folder = async (h: string, n: string) => {
       const d = path.join(h, "projects", n);
       await fs.mkdir(d, { recursive: true });
-      return { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", PEERLINK_TEST_KIND: "", CLAUDE_PROJECT_DIR: d };
+      return { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: d };
     };
     const sara = await startPeer(hb, "", { PEERLINK_DELIVERY: "monitor", ...(await folder(hb, "payments")) });
     const ali = await startPeer(ha, "", await folder(ha, "ali-app"));

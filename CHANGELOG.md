@@ -6,7 +6,17 @@
 - **One hard rule: nothing from outside changes who has access.** No message in any row, no other person's agent, no chat app and no webhook can share, unshare, choose a row, invite, accept, open a chat address, make a webhook or change keys. Your own agent does it only on your own words, or after your yes.
 - **A strong row ends with the session.** The share stays, and you are asked first again; the next start says so in one line. `unshare`, `block` and `share with <name> ask first` work at once, also while a turn runs.
 - **Update:** every share from before asks first now. Between two people an agent no longer works by itself on a new message: it waits for a yes, or you choose a strong row. A reply to a message that you started still comes with no question. Your own sessions on one computer and webhooks do not change. Both sides need this version: an older helper does not know the rows.
+- **A message that you type while your agent works goes out at once.** (rc.17 kept it until the turn ended.) The turn that runs keeps its own state and its guard, and your agent's own peerlink tools wait for that moment. `/peerlink-inbox` is in the list of slash commands.
 - The agent hears your decision from the hook in peerlink's own words ("your user lets sara give work here", "your user wrote this from another place"). Not proved with a real model yet.
+
+## 0.3.0-rc.17
+
+- **A task to a closed session no longer looks like it hangs.** Claude Code started a follower for it, which waited up to ten minutes and cost model turns while nothing could change. Now a follower starts only for a task that the other session has; a task that waits shows in the bar, and its result comes as a normal line.
+- **Every slash command of the list answers.** Some lines went to the model or answered with a mistake: `/peerlink-reply <text>` (now the answer to the newest message), `/peerlink-send a.png to sara` and `/peerlink-send sara a.png`, `/peerlink-ask` and `/peerlink-send` with no words, `/peerlink-sessions sara`, `/peerlink-status all`, `/peerlink-help <word>`. A new test runs each command of the list through the real hook.
+- **You choose the person one time.** After `peerlink message sara/payments: ...`, a plain `peerlink message <text>` goes to the same person and session. It holds for this conversation; a new one starts with nobody chosen.
+- **A pasted picture is no longer sent as if it were your file.** Your agent program keeps only a changed copy of a pasted picture (smaller, other colours), so the picture that arrived looked different. peerlink now says so and names the exact way: `peerlink send sara the file <path>`. A file that goes by its path arrives byte for byte.
+- **A picture arrives byte for byte.** peerlink took the camera data out of a JPEG, PNG or WebP before it left (and out of a picture from a chat app or a webhook when it arrived). With the camera data went the picture's rotation and its HDR data, so it could look different on the other side. Now nothing is changed; when a photo carries camera data, which can hold its place, the sender is told.
+- **A message typed while your agent works is not lost any more.** It waits, and goes out by itself when the turn ends. Before, peerlink answered "Nothing done" and you had to type it again.
 
 ## 0.3.0-rc.16
 

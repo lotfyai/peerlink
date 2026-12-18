@@ -7,7 +7,7 @@ import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { OUTSIDE_FILE_EXTRA, ULID_RE, fileSignMessage, fromB64, toB64, type FileManifest } from "@peerlink/protocol";
 import { fileCipherSize, fileDecrypt, fileEncrypt, randomBuf, sign, verify } from "@peerlink/protocol/sodium";
-import { classify, safeName, sizeText, stripImageMetadata, type CheckedFile } from "./files.ts";
+import { classify, safeName, sizeText, type CheckedFile } from "./files.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
 
 export interface Progress {
@@ -173,9 +173,8 @@ export async function downloadOutsideFile(
   if (!f) throw new FileCheckError("the file could not be decrypted or was changed");
   const name = safeName(f.name);
   const { kind, type } = classify(name, f.bytes, o.maxBytes);
-  // (A photo can carry its place: it must not land in a project by accident.)
-  const bytes = kind === "image" ? stripImageMetadata(f.bytes, type).bytes : f.bytes;
-  return { path: await saveInInbox(o.msgId, name, bytes), name, kind, type, size: bytes.length };
+  // (Byte for byte, as every file: a picture that was changed on the way looks different.)
+  return { path: await saveInInbox(o.msgId, name, f.bytes), name, kind, type, size: f.bytes.length };
 }
 
 /** The encrypted bytes of a waiting file; a broken download goes on where it stopped. `csize` null: the server says it. */

@@ -42,7 +42,7 @@ import { HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
 import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
 import { normalizeRelay } from "./identity.ts";
 import { RelayCallError } from "./relay-client.ts";
-import { chatRow, mcpLine, setChatRow } from "./mcp-store.ts";
+import { chatRow, mcpDoorOf, mcpLine, setChatRow } from "./mcp-store.ts";
 
 import type { AgentWindow } from "./window.ts";
 
@@ -242,6 +242,29 @@ export class SessionApp extends PeerApp {
     this.pendingStart.delete(id);
     if (who) this.askEnded(id, who);
   }
+  /**
+   * A sender who lost access here (unshare, block, remove, also from the person's terminal; a chat address that was
+   * closed): their messages that wait end, and they hear a no. Looked at before a screen is shown and before a yes.
+   */
+  private async pruneAsks(): Promise<void> {
+    if (!this.asks.size) return;
+    const ep = isEndpointId(this.session) ? await endpointById(this.session) : null;
+    const contacts = await loadContacts();
+    const door = await mcpDoorOf(this.session).catch(() => null);
+    for (const code of new Set(this.asks.all().map((m) => m.code))) {
+      const c = contacts.find((x) => isPerson(x, code) && !x.blocked);
+      const still = CHAT_CODE.test(code) ? door !== null : Boolean(c) && (this.openAccess || Boolean(ep?.shares.includes(c!.code)));
+      if (still) continue;
+      for (const m of this.asks.dropFrom(code)) {
+        await updateState((st) => {
+          st.held = (st.held ?? []).filter((h) => h.id !== m.id);
+          st.shown = st.shown?.filter((h) => h.id !== m.id);
+        });
+        this.pendingStart.delete(m.id);
+        this.sendReceipt(m.id, { from: m.code, session: m.session }, "dropped", { ask: "no" });
+      }
+    }
+  }
   /** "Not done: the session ended before a yes." */
   private askEnded(id: string, who: Origin): void {
     this.sendReceipt(id, who, "dropped", { ask: "ended" });
@@ -270,6 +293,7 @@ export class SessionApp extends PeerApp {
   }
   /** The screen of the message that waits for the owner's yes now (ask.ts); its two rows are remembered for this session. */
   async askScreen(whole: boolean): Promise<string | null> {
+    await this.pruneAsks();
     const sc = this.asks.screen((await endpointById(this.session))?.name ?? this.sessionLabel, whole);
     if (!sc) return null;
     if (sc.rows.length) await savePicks(this.session, sc.rows);
@@ -299,6 +323,7 @@ export class SessionApp extends PeerApp {
    * `ref`: the end of the id from the row; none: the message that is shown.
    */
   async answerAsk(yes: boolean, ref: string | null): Promise<Record<string, unknown>> {
+    await this.pruneAsks();
     const m = this.asks.answer(ref);
     if (m === null) return { say: "No message waits for your yes." };
     if (m === "not_shown") return { status: "not_done", say: answer(failed("Not answered"), { notes: ["Your yes is only for a message that you saw completely."], next: step("see it", "peerlink inbox") }) };
@@ -894,7 +919,18 @@ export class SessionApp extends PeerApp {
       const dir = path.join(peerlinkHome(), "run");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const notice = this.barNotice && Date.now() - this.barNotice.at < 10 * 60_000 ? { notice: this.barNotice } : {};
-      writeFileSync(path.join(dir, `state-${this.session}.json`), JSON.stringify({ state, pid: process.pid, at: Date.now(), ...notice }), { mode: 0o600 });
+      const file = path.join(dir, `state-${this.session}.json`);
+      const text = JSON.stringify({ state, pid: process.pid, at: Date.now(), ...notice });
+      // In one step (a temp file, then a rename): the bar and the hooks read this file at any moment, and a file that is
+      // open for writing is empty for that moment. (Windows refuses a rename over a file that a reader has open: then the plain write.)
+      const tmp = path.join(dir, `.tmp-state-${process.pid}`);
+      try {
+        writeFileSync(tmp, text, { mode: 0o600 });
+        renameSync(tmp, file);
+      } catch {
+        rmSync(tmp, { force: true });
+        writeFileSync(file, text, { mode: 0o600 });
+      }
       this.writtenState = state;
     } catch {
       /* the bar shows no status */
@@ -2049,6 +2085,12 @@ export class SessionApp extends PeerApp {
     // message" (the word peerlink makes it clear); a typed line break may start a coding request.
     const isMessage = /^(?:(?:message|reply|task)\b|\d{1,2}\s*:)/i.test(a);
     const longOk = isMessage && (u.pastes > 0 ? !u.typed.trim().includes("\n") && u.typed.length <= 4000 : opts.prefixed === true);
+    // A pasted picture is the agent program's changed copy (smaller, other colours), never the file: it does not go out as "the picture".
+    if (/\[Image #\d+\]/.test(a) && /^(?:message|tell|reply|task|send|file)\b/i.test(a) && (opts.prefixed === true || isMessage)) {
+      const named = /^(?:message|tell|task|file)\s+([^:/\n]{1,40}?)\s*[:/]/i.exec(a)?.[1]?.trim() ?? /^send\s+(\S{1,40})\s+the\s+file/i.exec(a)?.[1];
+      const who = (named && (await this.findContact(named).then((r) => (r as { exact: unknown[] }).exact.length === 1, () => false)) ? named : (await this.lastTarget())?.split("/")[0]) ?? "<name>";
+      return { handled: true, say: `✗ Not sent\n\n  A pasted picture is only a changed copy of your file (smaller,\n  other colours). peerlink sends a file exactly as it is.\n  To send it: peerlink send ${who} the file <path>` };
+    }
     if (!a || (!longOk && (a.includes("\n") || a.length > 4000))) return { handled: false };
     // "message sara: tell her the plan we discussed": an order to the agent, which must write the text itself.
     if (!u.pastes && /^(?:message|reply)\b[^:]*:\s*(?:please\s+)?(?:tell|ask|remind|let)\s+(?:her|him|them)\b/i.test(a)) return { handled: false };
@@ -2059,8 +2101,16 @@ export class SessionApp extends PeerApp {
     // A pasted message says so (it must not go to the model, which would have to copy all of it).
     // What takes access away works at once, also while a turn runs: closing is never harder than opening.
     const closing = /^(?:unshare|block|remove)\s+\S|^share\s+(?:with\s+)?\S.*\sask first$|^mcp\s+(?:stop|ask first)$/i.test(a);
+    // The person's own message, typed while the agent works, goes out at once too (`longOk`: a message, a reply or a
+    // task, after the word peerlink or pasted). The turn that runs is parked for that moment and goes on with its own
+    // state (below), so its guard stays.
     const midTurn = this.status === "busy";
-    if (midTurn && !closing) return longOk ? { handled: true, say: "✗ Not sent\n\n  A turn is running. When it ends,\n  press Enter again (your text is still in the input box)." } : { handled: false };
+    if (midTurn && !closing && !longOk) return { handled: false };
+    if (midTurn && !closing && /^(?:message|tell)\b/i.test(a)) {
+      // Nobody to send it to yet: the list of people cannot be answered inside a turn that runs, so the person sends it again.
+      const named = /^(?:message|tell)\s+([^:\n]{1,80}?)\s*:\s*\S/i.exec(a)?.[1]?.trim();
+      if ((!named || named.split(/\s+/).length >= 3) && !(await this.lastTarget())) return { handled: true, say: "✗ Not sent\n\n  A turn is running. When it ends,\n  press Enter again (your text is still in the input box)." };
+    }
     if (this.lastHookRun && Date.now() - this.lastHookRun.at > 30_000) this.lastHookRun = null;
     // A question that came after the last fast command: a yes/no to it is new, not a second Enter.
     const freshQuestion = /^(yes|no)$/i.test(a) && this.hookQuestion !== null && (!this.lastHookRun || this.hookQuestion.at > this.lastHookRun.at);
@@ -2089,9 +2139,14 @@ export class SessionApp extends PeerApp {
     // A message or task to a name that is not exactly one contact: the command says why (blocked, unknown, a
     // similar name, an own session). The model would have to copy the whole text to do the same.
     else if (longOk && /^(?:message|task)\s+[^:/]{1,40}?(?:\/[^:]{1,40})?\s*:/is.test(a)) args = a;
+    // "peerlink message <text>" with no name: this conversation wrote to somebody before, and the text goes there.
+    else if (opts.prefixed && /^(?:message|tell)\s+\S/i.test(a) && (await this.lastTarget())) args = a;
     // A row of the list that peerlink showed here, and the commands that show one.
     else if (opts.prefixed && (NUMBER.test(a) || /^(?:message|tell|task)$/i.test(a))) args = a;
-    else if (longOk && /^reply\b/i.test(a)) return { handled: true, say: "This session has no message to answer from that name, so nothing was sent. To write to someone: peerlink message <name>: <text>" };
+    // "peerlink reply <text>" with no colon: the answer to the newest message. (A name alone is no answer.)
+    else if (opts.prefixed && (m = /^reply\s+(?![^:\n]{0,40}:)(\S[\s\S]*)$/i.exec(a)) && !(await contact(m[1]!.trim())) && (await this.replyTarget("", true))) args = `reply: ${m[1]!}`;
+    else if (longOk && /^reply\b/i.test(a))
+      return { handled: true, say: /^reply\s+[^:\n]{1,40}:/i.test(a) ? "This session has no message to answer from that name, so nothing was sent. To write to someone: peerlink message <name>: <text>" : "✗ Nothing to answer\n\n  This session has no message that waits for an answer.\n  To write to someone: peerlink message <name>: <text>" };
     // "invite" always; "add sara" only when the word reads as a name (not "add tests", not a file here).
     else if (opts.prefixed && (/^email$/i.test(a) || PRIVATE_LINE.test(a))) args = a;
     else if (opts.prefixed && /^(?:invite|username(?:\s+\S{1,60}(?:\s+yes)?)?)$/i.test(a)) args = a;
@@ -2113,7 +2168,7 @@ export class SessionApp extends PeerApp {
     else if ((m = /^(?:share with|unshare)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if ((m = /^block\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
     else if ((m = /^unblock\s+(\S{1,40})$/i.exec(a)) && nameMatches((await loadContacts()).filter((c) => c.blocked), m[1]!).exact.length === 1) args = a;
-    else if (/^peerlink (status(?: all)?|help|doctor)$/i.test(a)) args = a.slice("peerlink ".length);
+    else if (/^peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)$/i.test(a)) args = a.slice("peerlink ".length).replace(/^(help)\b.*$/i, "$1");
     // Files: a saved contact and files that exist here; "stop files from sara"; "files on/off sara"; "files".
     else if ((m = /^send\s+(\S{1,40})\s+the\s+files?\s+(.+)$/i.exec(a) ?? /^file\s+([^:/\s]{1,40})\s*:\s*(.+)$/i.exec(a)) && (await contact(m[1]!)) && filesHere(m[2]!)) args = a;
     else if ((m = /^(?:stop|allow)\s+files\s+from\s+(\S{1,40})$/i.exec(a) ?? /^files\s+(?:on|off)\s+(\S{1,40})$/i.exec(a)) && (await contact(m[1]!))) args = a;
@@ -2128,10 +2183,11 @@ export class SessionApp extends PeerApp {
     // "get <file>": only a file that someone sent to this session and that waits here.
     else if ((m = /^get\s+(.{1,120})$/i.exec(a)) && (await this.waitingFile(m[1]!.replace(/^the\s+file\s+/i, "")))) args = a;
     // After the word peerlink, every command of the help runs here: nothing is left for the model to guess.
-    if (!args && opts.prefixed && !a.includes("\n") && a.split(/\s+/).length <= 8 && PREFIXED_COMMAND.test(a)) args = a;
+    if (!args && opts.prefixed && !a.includes("\n") && a.split(/\s+/).length <= 8 && PREFIXED_COMMAND.test(a) && !/^reply\s/i.test(a)) args = a;
     if (!args) return { handled: false };
     // Claude Code puts a blocked prompt back into the input box: Enter again must not send twice.
-    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink )?(?:status(?: all)?|help|tasks|sessions|message|tell|task|mcp|webhooks?|webhook list|files|requests|username|unshare)$/i.test(a) && !PRIVATE_LINE.test(a);
+    // (The list of waiting messages is read anew each time, and a yes or no is for the message that waits now.)
+    const again = !freshQuestion && this.lastHookRun && this.lastHookRun.args === a && Date.now() - this.lastHookRun.at < 30_000 && !/^(?:peerlink )?(?:status(?: all)?|help|tasks|sessions|message|tell|task|mcp|webhooks?|webhook list|files|requests|inbox|username|unshare)$/i.test(a) && !PRIVATE_LINE.test(a) && !(this.asks.size > 0 && /^(?:yes|no|\d{1,2})\b/i.test(a));
     if (again) return { handled: true, say: `${clearLines(this.lastHookRun!.say)}\n\n  This is the answer from a moment ago. To do it again, wait 30 seconds.` };
     // The user typed it: a new user turn, as UserPromptSubmit would make (no model turn follows). (In a turn that runs,
     // the turn's own state comes back after the command: it goes on, and its guard with it.)
@@ -2189,9 +2245,11 @@ export class SessionApp extends PeerApp {
     // Only something that was done counts as "already done": a question, a choice or a refusal can be typed again at once.
     const done = !list.listed && typeof r.ask !== "string" && !/^(not_|no_|needs_choice)/.test(String(r.status ?? "")) && !/doctor$/i.test(a);
     this.lastHookRun = done ? { args: a, at: Date.now(), say } : null;
-    // A task went out: Claude Code follows it with a task-watch subagent (the hook hands the model that one step).
-    const sentLike = ["delivered", "queued", "waiting_open", "sent"].includes(String(r.status ?? ""));
-    if (/^task\b/i.test(args) && sentLike && typeof r.msg_id === "string" && (await this.agentKind) === "claude-code") return { handled: true, say, watch: r.msg_id };
+    // A task that the other session HAS: Claude Code follows it with a task-watch subagent (the hook hands the model that
+    // one step). A task that waits for a closed session gets none: nothing would change for a long time, the follower
+    // would only wait and cost model turns; the bar says that it waits, and the result comes as a normal line.
+    // (Typed inside a turn that runs: no follower either. That step would land in the running turn, which is not the person's own prompt.)
+    if (/^task\b/i.test(args) && r.status === "delivered" && typeof r.msg_id === "string" && !midTurn && (await this.agentKind) === "claude-code") return { handled: true, say, watch: r.msg_id };
     return { handled: true, say };
   }
 
@@ -2411,7 +2469,9 @@ export class SessionApp extends PeerApp {
         const rules = this.rulesOnce();
         // The owner's yes to a message came with this prompt (the fast path took the typed line): the message is their own
         // prompt now, and the hook hands it to the model with peerlink's words.
-        const over = s.user_typed && s.tainted !== true ? this.takeHandover() : null;
+        // (The hook calls a typed prompt "tainted" when any line was pushed in the 5 s before it, for example the fixed
+        // line of the next message that waits. That prompt names no sender and no message, and it is still the typed yes.)
+        const over = s.user_typed && (s.tainted !== true || (!(s.sources ?? []).length && !(s.msg_ids ?? []).length && s.monitor !== true)) ? this.takeHandover() : null;
         if (over) this.yesTurn(over);
         const state = over ? this.turnInfo() : turn;
         const answer = (context: string | null, screen: string | null = null): unknown => {

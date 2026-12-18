@@ -2128,7 +2128,7 @@ export class PeerApp {
     return {
       status: r.status,
       say: answer(done(`${names} sent to ${c.name}, ${sizeText(total)}`), {
-        notes: [`${c.name} decides when to download ${manifests.length === 1 ? "it" : "them"}.`, ...notes.map((n) => `${n.charAt(0).toUpperCase()}${n.slice(1)}, in the copy only.`), refused.length ? `Not sent: ${refused.join("; ")}.` : null],
+        notes: [`${c.name} decides when to download ${manifests.length === 1 ? "it" : "them"}.`, ...notes.map((n) => `${n.charAt(0).toUpperCase()}${n.slice(1)}.`), refused.length ? `Not sent: ${refused.join("; ")}.` : null],
       }),
       msg_id: env.id,
     };
@@ -2861,7 +2861,7 @@ export class PeerApp {
       for (const c of contacts) {
         await this.assertKeysConfirmed(c);
         if (c.verified === "unverified")
-          throw new UserError(`${c.name} was added by a code, so nobody checked their keys, and a strong row was not given. Connect with an invite link first: peerlink invite ${shortName(c)}. "Ask first" works now: peerlink share with ${shortName(c)} ask first`);
+          throw new UserError(answer(failed(`${c.name} got no strong row`), { notes: [`${c.name} was added by a code, so nobody checked their keys.`, `"Ask first" works for ${c.name} now.`], next: step("check the keys, connect with a link", `peerlink invite ${shortName(c)}`) }));
       }
     const ep = await updateEndpoint(endpointId, (e) => {
       for (const c of contacts) {
@@ -3616,6 +3616,22 @@ export class PeerApp {
   }
 
   /** Contacts that match the user's words: what find_contact returns. */
+  /**
+   * Who the person wrote to last from this conversation, as they typed it ("sara", "sara/payments", the name of an own
+   * session): "peerlink message <text>" with no name goes there. It belongs to the conversation: a new one has none.
+   */
+  async lastTarget(): Promise<string | null> {
+    if (!isEndpointId(this.session)) return null;
+    const ep = await endpointById(this.session);
+    return ep?.last_to && ep.last_to.conv === (ep.convs?.[0] ?? null) ? ep.last_to.to : null;
+  }
+
+  async rememberTarget(to: string): Promise<void> {
+    const words = oneLine(to, 90);
+    if (!words || !isEndpointId(this.session)) return;
+    await updateEndpoint(this.session, (e) => void (e.last_to = { to: words, conv: e.convs?.[0] ?? null })).catch(() => {});
+  }
+
   async findContact(words: string): Promise<Record<string, unknown>> {
     const list = (await loadContacts()).filter((c) => !c.blocked);
     const m = nameMatches(list, words);
@@ -4048,6 +4064,12 @@ export class PeerApp {
    * "yes" or "no" in plain words: the answer to peerlink's newest open question in this session, as in a
    * conversation. Older open questions close: the user moved on from them.
    */
+  /** Does a question of peerlink wait for a yes or no now ("Send it?", "Share with Sara?")? */
+  hasOpenQuestion(): boolean {
+    const now = Date.now();
+    return [...this.pending.values(), ...this.pendingActs.values()].some((v) => !questionOver(v, now));
+  }
+
   async answerOpenQuestion(yes: boolean, typed = false): Promise<Record<string, unknown>> {
     const now = Date.now();
     const open: Array<{ id: string }> = [];

@@ -156,7 +156,10 @@ describe("monitor delivery", () => {
     await dina.call("save_contact", { name: "Omar", code: cCode });
     await omar.call("save_contact", { name: "Dina", code: (await dina.call("my_code")).data.code as string });
     // A strong row is not given for such keys; with "Ask first" the message waits for the person.
-    expect((await dina.call("command", { args: "share with Omar always allow" })).text).toContain("was added by a code, so nobody checked their keys, and a strong row was not given");
+    const refused = (await dina.call("command", { args: "share with Omar always allow" })).text;
+    expect(refused).toContain("✗ Omar got no strong row");
+    expect(refused).toContain("Omar was added by a code, so nobody checked their keys.");
+    expect(refused).toContain("To check the keys, connect with a link: peerlink invite omar");
     await shareBoth(dina, "Omar", omar, "Dina", "ask first");
     await omar.send("Dina", "please make a simple landing page", { session: "shop" });
     for (let i = 0; i < 100 && !mon2.lines.length; i++) await new Promise((x) => setTimeout(x, 50));

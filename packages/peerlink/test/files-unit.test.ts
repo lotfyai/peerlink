@@ -6,7 +6,7 @@ import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { sodiumReady, randomBuf, genSignKeyPair } from "@peerlink/protocol/sodium";
 import { toB64 } from "@peerlink/protocol";
-import { FileRefused, IMAGE_EXT, TEXT_EXT, agentInstructionLines, classify, pdfText, prepareFile, safeName, splitPaths, stripImageMetadata, textSummary } from "../src/files.ts";
+import { FileRefused, IMAGE_EXT, TEXT_EXT, agentInstructionLines, classify, pdfText, prepareFile, safeName, splitPaths, carriesCameraData, textSummary } from "../src/files.ts";
 import { checkManifest, cleanInbox, inboxDir, signManifest } from "../src/file-transfer.ts";
 
 const MAX = 10_000_000;
@@ -139,29 +139,37 @@ describe("names and metadata", () => {
     expect(safeName(`${"x".repeat(300)}.md`)).toHaveLength(120);
     expect(safeName(`${"x".repeat(300)}.md`).endsWith(".md")).toBe(true);
   });
-  it("a photo with GPS data: Exif is removed before upload, and the sender is told", async () => {
+  it("a photo with camera data goes byte for byte: nothing is taken out (its rotation and HDR data are in there too), and the sender is told", async () => {
     // JPEG: SOI, APP0 (JFIF), APP1 (Exif with a GPS tag), then the image data.
     const exif = Buffer.concat([Buffer.from([0xff, 0xe1, 0x00, 0x20]), Buffer.from("Exif\0\0GPSLatitude=30.04N;GPSLon=31.2")]);
     const jfif = Buffer.from([0xff, 0xe0, 0x00, 0x10, ...Buffer.from("JFIF\0"), 1, 1, 0, 0, 1, 0, 1, 0, 0]);
-    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), jfif, exif.subarray(0, 0x22), Buffer.from([0xff, 0xda, 0x00, 0x02, 1, 2, 3, 0xff, 0xd9])]);
-    const r = stripImageMetadata(new Uint8Array(jpeg), "image/jpeg");
-    expect(r.removed).toBe(true);
-    expect(Buffer.from(r.bytes).includes("GPS")).toBe(false);
-    expect(Buffer.from(r.bytes).includes("JFIF")).toBe(true);
+    const scan = Buffer.from([0xff, 0xda, 0x00, 0x02, 1, 2, 3, 0xff, 0xd9]);
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), jfif, exif.subarray(0, 0x22), scan]);
+    expect(carriesCameraData(new Uint8Array(jpeg), "image/jpeg")).toBe(true);
+    expect(carriesCameraData(new Uint8Array(Buffer.concat([Buffer.from([0xff, 0xd8]), jfif, scan])), "image/jpeg")).toBe(false);
     const photo = path.join(dir, "photo.jpg");
     await fs.writeFile(photo, jpeg);
     const f = await prepareFile(photo, MAX, dir);
-    expect(f.notes).toEqual(["location and camera data were removed from photo.jpg"]);
-    // PNG with an eXIf chunk.
+    expect(Buffer.from(f.bytes).equals(jpeg)).toBe(true);
+    expect(f.notes).toEqual(["photo.jpg keeps its camera data, which can hold the place of the photo: it goes exactly as it is"]);
+    // PNG with an eXIf chunk, and one with none.
     const chunk = (type: string, data: Buffer) => {
       const len = Buffer.alloc(4);
       len.writeUInt32BE(data.length);
       return Buffer.concat([len, Buffer.from(type), data, Buffer.alloc(4)]);
     };
-    const png = Buffer.concat([Buffer.from(PNG), chunk("IHDR", Buffer.alloc(13)), chunk("eXIf", Buffer.from("GPS 30N")), chunk("IDAT", Buffer.alloc(8)), chunk("IEND", Buffer.alloc(0))]);
-    const p = stripImageMetadata(new Uint8Array(png), "image/png");
-    expect(p.removed).toBe(true);
-    expect(Buffer.from(p.bytes).includes("GPS")).toBe(false);
+    const png = (more: Buffer[]) => Buffer.concat([Buffer.from(PNG), chunk("IHDR", Buffer.alloc(13)), ...more, chunk("IDAT", Buffer.alloc(8)), chunk("IEND", Buffer.alloc(0))]);
+    expect(carriesCameraData(new Uint8Array(png([chunk("eXIf", Buffer.from("GPS 30N"))])), "image/png")).toBe(true);
+    expect(carriesCameraData(new Uint8Array(png([])), "image/png")).toBe(false);
+    // WebP: RIFF header, VP8X, then an EXIF chunk.
+    const riff = (kind: string, data: Buffer) => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32LE(data.length);
+      return Buffer.concat([Buffer.from(kind), len, data, Buffer.alloc(data.length & 1)]);
+    };
+    const webp = (more: Buffer[]) => Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP"), riff("VP8X", Buffer.alloc(10)), ...more, riff("VP8 ", Buffer.alloc(6))]);
+    expect(carriesCameraData(new Uint8Array(webp([riff("EXIF", Buffer.from("GPS"))])), "image/webp")).toBe(true);
+    expect(carriesCameraData(new Uint8Array(webp([])), "image/webp")).toBe(false);
   });
 });
 
