@@ -115,6 +115,7 @@ async function main() {
     case "SessionStart": {
       // A run with no window works in this conversation (the person opened its window meanwhile): the window says so. The
       // helper of this window starts after the run. (Codex locks such a window itself.)
+      // (Codex: its helper needs this start; the hold of the prompt says it there.)
       const beside = isCodexHook() ? null : runBeside(input.session_id);
       if (beside) {
         markStale(input.session_id, beside.for);
@@ -220,17 +221,22 @@ async function main() {
       // Two writers: while a run with no window works in this conversation, no prompt of this window starts (it stays in
       // the input box). After the run a window that opened before its end must read the conversation again first: Claude
       // Code keeps the conversation in the window's memory, and the end of the run is not in it.
-      if (!isCodexHook()) {
-        const beside = runBeside(input.session_id);
-        const old = beside ? null : staleFor(input.session_id);
+      // Codex: a run goes through Codex's own background program, which also serves the window, so the window shows the run's
+      // end by itself (no /resume), but its prompt would join the run's turn: it is held the same way. (The run's own prompt is
+      // peerlink's fixed line: never held.)
+      {
+        const codexHook = isCodexHook();
+        const runPrompt = typeof input.prompt === "string" && input.prompt.trim() === WAKE_PROMPT;
+        const beside = runPrompt ? null : runBeside(input.session_id);
+        const old = beside || codexHook ? null : staleFor(input.session_id);
         if (beside || old) {
-          if (/^peerlink\s+stop\s+work$/i.test(said.trim())) {
+          if (/^[/$]?peerlink\s+stop\s+work$/i.test(said.trim())) {
             const r = beside ? await stopRunBeside(input.session_id) : null;
-            block(r && r.stopped === true ? `Stopped the work for ${beside.for}\n\n  ${beside.for} will read that you stopped it.\n  To go on here: type /resume and choose this conversation again.` : "No work runs in this conversation now.", true);
-            if (beside) markStale(input.session_id, beside.for);
+            block(r && r.stopped === true ? `Stopped the work for ${beside.for}\n\n  ${beside.for} will read that you stopped it.${codexHook ? "" : "\n  To go on here: type /resume and choose this conversation again."}` : "No work runs in this conversation now.", true);
+            if (beside && !codexHook) markStale(input.session_id, beside.for);
             return;
           }
-          if (beside) markStale(input.session_id, beside.for);
+          if (beside && !codexHook) markStale(input.session_id, beside.for);
           block(beside ? besideWait(beside) : besideOld(old));
           return;
         }
