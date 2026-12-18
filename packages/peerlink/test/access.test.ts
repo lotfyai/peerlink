@@ -223,14 +223,13 @@ describe("contacts vs session access", () => {
     await new Promise((r2) => setTimeout(r2, 1000));
     expect(peerEvents(payments).filter((x) => x.meta.kind === "peer")).toEqual([]);
     // Ali sends it again now that the session is open.
-    // (The strong row ended with the session: the message asks first, and the person reads it.)
+    // (The strong row holds when the same conversation opens again: fix-row-kept, the owner's rule of 0.3.0. The message
+    // goes in at once.)
     await until(() => send(aliApp, "sara/payments one more thing"), (x) => x.data.status !== "closed" && x.data.status !== "not_reachable", 15_000);
-    const waited = await payments.waitEvent((x) => x.meta.kind === "peer");
-    expect(waited.meta.access).toBe("wait");
-    expect(String(((await payments.signal({ event: "RunCommand", args: "inbox", prefixed: true })) as { say?: string }).say)).toContain("  │ one more thing\n");
-    await payments.signal({ event: "RunCommand", args: "no", prefixed: true });
+    const came = await payments.waitEvent((x) => x.meta.kind === "peer");
+    expect(came.meta.access).toBe("allowed");
+    expect(came.content).toContain("one more thing");
     expect(await payments.signal({ event: "SessionStart", source: "resume" })).toMatchObject({ shared_with: ["Ali"] });
-    await cmd(payments, "share with ali always allow");
   }, 60_000);
 
   it("access requests: a notification only (never a session); allowed shares one session; denied says only denied", async () => {

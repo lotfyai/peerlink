@@ -125,7 +125,8 @@ describe("two windows of Claude Code in one folder", () => {
     await two.close();
     two = again;
     const first = await peer(me, dir(), w1.pid, "claude", one);
-    expect(await statusOf(first)).toMatch(/^shop {3}.*shared with Sara/);
+    // (The share stays, and so does its row: fix-row-kept, a new helper in the same window takes the strong rows over.)
+    expect(await statusOf(first)).toMatch(/^shop {3}.*(?:shared with Sara|Sara always allowed)/);
     await one.close();
     one = first;
     expect(await mine()).toHaveLength(2);

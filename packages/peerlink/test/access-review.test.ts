@@ -638,7 +638,7 @@ describe("the second pass of the review", () => {
 });
 
 describe("S5: a strong row after a helper that ended with no goodbye", () => {
-  it("the helper is killed; a message that is sent meanwhile is not sent (nothing waits anywhere), and one for the next helper of the same conversation asks first", async () => {
+  it("the helper is killed; a message that is sent meanwhile is not sent (nothing waits anywhere); the next helper of the same conversation keeps the row", async () => {
     const dir = path.join(omar.home, "projects", "crash");
     await fs.mkdir(dir, { recursive: true });
     const first = await startPeer(omar.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir });
@@ -664,12 +664,11 @@ describe("S5: a strong row after a helper that ended with no goodbye", () => {
     next.userTurns = false;
     await new Promise((r) => setTimeout(r, 1000));
     expect(peerEvents(next)).toEqual([]);
-    // She sends it again now that the session is open. The next helper has no strong row: the message asks first.
+    // She sends it again now that the session is open. The next helper of the same conversation took the strong row over
+    // (fix-row-kept, the owner's rule of 0.3.0: a row holds until the person takes it away or starts a new conversation).
     await until(() => run(saraApp, "message omar/crash: CRASHSECRET do the work"), (r) => !/^✗ Not (sent|delivered)/.test(String(r.say)), 15_000);
     const e = await next.waitEvent((x) => x.meta.kind === "peer", 20_000);
-    expect(e.meta.access).toBe("wait");
-    expect(JSON.stringify(e)).not.toContain("CRASHSECRET");
-    expect(await turn(next)).not.toMatchObject({ access: "allowed" });
+    expect(e.meta.access).toBe("allowed");
   }, 90_000);
 });
 
