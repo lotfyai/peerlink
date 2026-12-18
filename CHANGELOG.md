@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.0-rc.16
+
+- A person with access asks for work, and the agent now does it. In rc.15 it could still answer "the request comes from sara, not from you": peerlink told it two opposite things, and it never heard that you gave this person access. Now peerlink's hook tells the agent what you decided for that person.
+
 ## 0.3.0-rc.15
 
 - **A person with access can ask for work.** When somebody whom you shared a session with asks for a page or a change, your agent does it in that session's folder and says what it made. Before, it stopped and asked you. Commands still wait for you, and a contact whose keys nobody checked gets no work done.

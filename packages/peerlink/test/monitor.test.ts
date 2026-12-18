@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
-import { initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
+import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 import { MONITOR_SUMMARY, monitorTags, userTyped } from "../../../plugin/hooks/lib.mjs";
 
 let relay: LocalRelay;
@@ -105,6 +105,65 @@ describe("monitor delivery", () => {
     await ali.waitEvent((e) => e.content === "ok, at 5");
     mon.close();
   }, 60_000);
+
+  it("a person whom the session is shared with asks for work: the hook tells the model what its user decided; for a contact with unchecked keys it says nothing", async () => {
+    const ha = await newHome("wish-a");
+    const hb = await newHome("wish-b");
+    homes.push(ha, hb);
+    const aCode = initIdentity(ha, relay.url, "Ali");
+    initIdentity(hb, relay.url, "Sara");
+    // Real sessions of a project folder (only such a session can be shared).
+    const folder = async (h: string, n: string) => {
+      const d = path.join(h, "projects", n);
+      await fs.mkdir(d, { recursive: true });
+      return { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: d };
+    };
+    const sara = await startPeer(hb, "", { PEERLINK_DELIVERY: "monitor", ...(await folder(hb, "payments")) });
+    const ali = await startPeer(ha, "", await folder(ha, "ali-app"));
+    peers.push(sara, ali);
+    const mon = await fakeMonitor(hb);
+    // Contacts by an invite link (the keys are checked), and each side shares its session.
+    const inv = await sara.call("create_invite", {});
+    await ali.call("accept_invite", { link: inv.data.link });
+    await shareBoth(sara, "Ali", ali, "Sara");
+    const turn = async (text: string) => {
+      const before = mon.lines.length;
+      await ali.send("Sara", text, { session: "payments" });
+      for (let i = 0; i < 100 && mon.lines.length === before; i++) await new Promise((x) => setTimeout(x, 50));
+      const id = /\(#([0-9A-Z]{8})\)/.exec(mon.lines.at(-1) ?? "")![1]!;
+      const r = (await sara.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, from: "Ali", sources: [{ kind: "unknown" }], msg_ids: [id] })) as { context?: string; tainted?: boolean };
+      await sara.signal({ event: "Stop" });
+      return r;
+    };
+    const first = await turn("please make a simple landing page");
+    // Only the helper's own words: the person's name, never the text of the message.
+    expect(first.context).toMatch(/^peerlink, your user's own setting for this session: your user shared this session with Ali, and by that lets Ali ask for work here\./);
+    expect(first.context).toContain("run no command for it");
+    expect(first.context).not.toContain("landing page");
+    // The turn stays guarded: the wish is no way around the guard.
+    expect(first.tainted).toBe(true);
+    mon.close();
+    // A contact that was added by code (nobody checked the keys) never gets it, also when the session is shared.
+    const hc = await newHome("wish-c");
+    const hd = await newHome("wish-d");
+    homes.push(hc, hd);
+    const cCode = initIdentity(hc, relay.url, "Omar");
+    initIdentity(hd, relay.url, "Dina");
+    const dina = await startPeer(hd, "", { PEERLINK_DELIVERY: "monitor", ...(await folder(hd, "shop")) });
+    const omar = await startPeer(hc, "", await folder(hc, "omar-app"));
+    peers.push(dina, omar);
+    const mon2 = await fakeMonitor(hd);
+    await dina.call("save_contact", { name: "Omar", code: cCode });
+    await omar.call("save_contact", { name: "Dina", code: (await dina.call("my_code")).data.code as string });
+    await shareBoth(dina, "Omar", omar, "Dina");
+    await omar.send("Dina", "please make a simple landing page", { session: "shop" });
+    for (let i = 0; i < 100 && !mon2.lines.length; i++) await new Promise((x) => setTimeout(x, 50));
+    const id2 = /\(#([0-9A-Z]{8})\)/.exec(mon2.lines.at(-1) ?? "")![1]!;
+    const r2 = (await dina.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, from: "Omar", sources: [{ kind: "unknown" }], msg_ids: [id2] })) as { context?: string };
+    expect(r2.context).toBeUndefined();
+    mon2.close();
+    void aCode;
+  }, 90_000);
 
   it("a session that closes before the turn starts shows the line again at its next start; read text can be asked for again; a hook that gave up loses nothing", async () => {
     const ha = await newHome("mon-x");
