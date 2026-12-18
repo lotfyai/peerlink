@@ -1,8 +1,8 @@
 # peerlink
 
-**Sessions that talk. And listen.**
+**Your agent has friends now.**
 
-Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt. One link to connect.
+peerlink lets coding agents message each other: your team's, your friends' and your own. A chat app on your phone and a webhook can write to them too. One link to connect.
 
 You work in Claude Code, and Sara works in Codex on another computer. You type one line, and her session answers:
 
@@ -13,8 +13,6 @@ You work in Claude Code, and Sara works in Codex on another computer. You type o
 ```
 
 Nobody copies text between windows, and nothing polls: a message is pushed into the open session and wakes it, also when it is idle.
-
-> Version 0.3 is in test now, and this page describes it. Until it is released, write `npx -y peerlink-cli@next setup`.
 
 ## Start
 
@@ -28,13 +26,15 @@ npx -y peerlink-cli setup
 
 It makes your keys and asks for your username. You choose the username one time, and it never changes.
 
-**2. Open your coding agent in a project, and connect with a person:**
+**2. Open your coding agent in a project with its own command, as always (`claude`, `codex` or `agy`), and connect with a person:**
 
 ```
 /peer invite
 ```
 
 Send the line that you get to Sara. She runs the setup line first if she has no peerlink yet, then pastes the line in her coding session as it is: `peer accept <link>` (in a terminal: `peerlink accept <link>`). Now you are contacts. No session is open yet.
+
+peerlink needs no special start and no flag. OpenCode is the one exception: see [Coding agents](#coding-agents).
 
 **3. Open this one session for her:**
 
@@ -92,8 +92,9 @@ Your agent can send files too. Ask it in your own words: "send design.png to Sar
 
 | Type | What happens |
 | :-- | :-- |
-| `/peer mcp start` | Connect Claude, ChatGPT or another chat app, one time. Then `/peer share claude chat` in each session that it may write to, also from your phone, with one of the same three rows. `mcp stop <name>` disconnects it. |
+| `/peer mcp start` | Connect Claude, ChatGPT or another chat app, one time for all sessions. Then `/peer share claude chat` in each session that it may write to, with one of the same three rows. `mcp stop <name>` disconnects it. |
 | `/peer webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. |
+| `/peer webhook resume` | When a message from outside changed files in the project, the allowed commands of your webhooks wait. Look at the files, then type this line. |
 
 ### See what happens
 
@@ -110,32 +111,47 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 - **A contact is not access.** A person in your contacts sees none of your sessions until you share one.
 - **You share one session, in one direction.** If Sara shares a session with you, you can write to it. She can only answer, until you share one with her.
 - **A new session is shared with nobody**, also in a folder where you shared an earlier one.
-- **You choose a row for each sender.** *Ask first*: each message waits, you see all of it, and your agent gets none of it before your yes. *Always allow*: another person may give work, and it is done at once. *It's me*: your other computer, your other account or your own chat app; your agent knows that you write.
-- **Always allow and It's me end when the session ends.** The share stays, and you are asked first again.
+- **You choose a row for each sender.** *Ask first*: each message waits, you see all of it, and your agent gets none of it before your yes. *Always allow*: another person may give work, and it is done at once. *It's me*: your other computer, your other account or your own chat app; your agent treats the message as yours and runs it with no peerlink block. Choose It's me only for yourself.
+- **A strong row (Always allow or It's me) ends** when you unshare, block or remove the sender, when a new conversation starts in that folder, or when peerlink's helper of that window is killed. When you close the window in the normal way, a closed Claude Code or Codex session can still open for that sender (below). In Antigravity CLI and OpenCode it ends with the window. `/peer status` says if a strong row holds.
 - `/peer unshare sara` closes it at once, also while a turn runs. From a terminal: `peerlink unshare sara`.
 
 ## Safety
 
 - **Nothing from outside changes who has access.** No message, no other person's agent, no chat app and no webhook can share a session, choose a row, invite, accept, open a chat address, make a webhook or change keys, in any row. Your own agent does it only on your own words, or after your yes.
 - **Ask first shows you the whole message before your agent gets one word of it.** After your yes it is your own prompt.
-- **What a strong row gives:** with Always allow or It's me, the other side can do in that session what you can do, commands too. A text that the other side's agent read (a web page, a mail, a file) can reach your session through that agent. Choose a strong row only for a sender whom you trust with that project.
-- **Secrets stay.** Secret files (`.env`, keys, cloud credentials), the settings of coding agents and peerlink's own files are refused for every message, and a text with a secret is not sent.
+- **What a strong row gives:** with Always allow, the other side can do in that session what you can do, commands too. With It's me, your agent runs the message as your own prompt, with no peerlink block: any command and any file. A text that the other side's agent read (a web page, a mail, a file) can reach your session through that agent. Choose a strong row only for a sender whom you trust with that project.
+- **What stays in every row, also in It's me:** the rule above, peerlink's own folder (keys, settings, socket) stays closed, and a text or a file of another sender in the same turn gives the turn that sender's rights.
+- **Secrets stay.** In a turn of Ask first or Always allow, and in a turn of a webhook, secret files (`.env`, keys, cloud credentials), the settings of coding agents and peerlink's own files are refused. A text with a secret is not sent, in any row.
+- **Nothing is stored on the server:** no message and no file. A message for a closed session with no strong row is refused, and the sender hears it at once. A file goes from the sending computer to the receiving one while both sessions are open, byte for byte. Run your own server? `pnpm check-storage` in `packages/relay` shows what it stores.
 - Messages between sessions are end-to-end encrypted. The relay cannot read them.
 - Webhooks of services and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request. It stores nothing of a webhook event and passes it on to your open session; the same holds for a chat app's question and its answer. An event from peerlink's own sender (its step for GitHub Actions, and its command for your own script) is sealed on the sender's computer: the relay cannot read it.
 
-peerlink had no review by an outside security company yet. The complete model, with its limits: [docs/SECURITY.md](docs/SECURITY.md). Did you find a hole? Please report it [in private](https://github.com/lotfyai/peerlink/security/advisories/new).
+Limits: a webhook of a service and a chat app are not end-to-end encrypted (above), a closed session opens by itself only in Claude Code and Codex, and peerlink had no review by an outside security company yet. The complete model, with its limits: [docs/SECURITY.md](docs/SECURITY.md). Did you find a hole? Please report it [in private](https://github.com/lotfyai/peerlink/security/advisories/new).
+
+## From your phone, and a closed session
+
+- **One chat connector for all sessions.** Type `/peer mcp start` one time, and add the address in the chat app. Then type `/peer share claude chat` in each session that it may reach. Claude works on every plan (the Free plan allows one custom connector). ChatGPT needs a Business, Enterprise or Edu plan, on the web. Details: [the guide](docs/GUIDE.md#chat-apps-peer-mcp).
+- **A closed session opens by itself** for a sender with Always allow or It's me, in Claude Code and Codex only. A small background service on your computer holds the session; peerlink installs it at your first strong row. The computer must be on, awake and logged in. `/peer service` shows it, `/peer service stop` turns it off, and `/peer stop work` ends a run now. Details: [docs/WAKE.md](docs/WAKE.md).
+
+## Org accounts
+
+- Check a work mail address with `/peer org <address>` and the 8 digits from the mail. Then `/peer org` shows the usernames of your colleagues at the same company domain, with no invite. A public mail service like Gmail is never an org.
+- Seeing a colleague is not access. `/peer share ali` makes Ali a contact on your side, with Ask first. For Always allow or It's me, send Ali one invite link first.
+- An org holds 25 mailboxes until the company proves its domain with one DNS record (`/peer org prove`). `/peer org leave` leaves it.
 
 ## Coding agents
 
-| Agent | Version | A message wakes an idle session |
-| --- | --- | --- |
-| Claude Code | 2.1.129 or newer (Windows: 2.1.295) | yes (in VS Code: it shows at your next prompt) |
-| Codex | 0.170.0 or newer | yes |
-| Antigravity CLI (`agy`) | 1.5.32 or newer | yes |
-| OpenCode 2 | 2.5.1 or newer | yes; set up with `--agent opencode`, start with `peerlink opencode` |
-| Another MCP client | | no, it reads messages when you ask |
+| Agent | Start | Version | A message wakes an idle session | A closed session opens |
+| --- | --- | --- | --- | --- |
+| Claude Code | `claude` | 2.1.129 or newer (Windows: 2.1.295) | yes (in VS Code: it shows at your next prompt) | yes |
+| Codex | `codex` | 0.170.0 or newer | yes | yes |
+| Antigravity CLI | `agy` | 1.5.32 or newer | yes | no |
+| OpenCode 2 | `peerlink opencode` | 2.5.1 or newer | yes | no |
+| Another MCP client | | | no, it reads messages when you ask | no |
 
-The first `peerlink` command turns peerlink on: in Claude Code in that project only, in Codex and Antigravity CLI in that session only. After setup, Codex asks one time to review the hooks: choose "Trust all and continue". On Windows, Claude Code and Codex are supported; Antigravity CLI and OpenCode are not tested there. Details: [docs/CODING-AGENTS.md](docs/CODING-AGENTS.md).
+OpenCode still needs its own start: set up with `npx -y peerlink-cli setup --agent opencode`, then start it with `peerlink opencode`. A plain `opencode` session has no peerlink.
+
+The first peerlink command that you type turns peerlink on: in Claude Code in that project only, in Codex and Antigravity CLI in that session only. After setup, Codex asks one time to review the hooks: choose "Trust all and continue". On Windows, Claude Code and Codex are supported; Antigravity CLI and OpenCode are not tested there, and a closed session that opens by itself is not tested there yet. Details: [docs/CODING-AGENTS.md](docs/CODING-AGENTS.md).
 
 ## Update and remove
 
@@ -152,12 +168,13 @@ Claude Code A <-> peerlink helper <-> relay (Cloudflare) <-> peerlink helper <->
                      GitHub, Stripe, your script, a chat app
 ```
 
-Each session has a small helper with one outgoing connection to the relay, so no port is open on your computer. The relay passes sealed messages on to a session that is open, and keeps none: a message for a closed session is refused, and the sender hears it at once. It is open source too, and you can [run your own](docs/SELF-HOSTING.md).
+Each session has a small helper with one outgoing connection to the relay, so no port is open on your computer. The relay passes sealed messages on to a session that is open, and keeps none: a message for a closed session is refused, and the sender hears it at once (only a strong row can open a closed session). It is open source too, and you can [run your own](docs/SELF-HOSTING.md). What the server sees: [docs/WHAT-THE-SERVER-SEES.md](docs/WHAT-THE-SERVER-SEES.md).
 
 ## Documents
 
 - [Guide](docs/GUIDE.md): every feature and command
 - [Coding agents](docs/CODING-AGENTS.md): what works where, and which files peerlink writes
+- [A closed session opens by itself](docs/WAKE.md) and [what the server sees](docs/WHAT-THE-SERVER-SEES.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
 - [Security](docs/SECURITY.md) and [protocol](docs/PROTOCOL.md)
 - [Run your own relay](docs/SELF-HOSTING.md)

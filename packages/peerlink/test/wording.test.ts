@@ -1,4 +1,5 @@
-// The tagline, the one-line description and the security wording stay the same everywhere.
+// The tagline, the one-line description and the security wording stay the same everywhere. (The READMEs have the slogan of
+// the launch; the CLI help still shows the tagline.)
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -9,6 +10,7 @@ import { CLI } from "./fixtures/peer.ts";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const read = (f: string) => readFileSync(path.join(ROOT, f), "utf8");
 const TAGLINE = "Sessions that talk. And listen.";
+const SLOGAN = "Your agent has friends now.";
 const ONE_LINE = "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.";
 
 describe("wording", () => {
@@ -23,8 +25,10 @@ describe("wording", () => {
       expect(JSON.parse(read(f)).description, f).toBe(ONE_LINE);
     }
     for (const f of ["packages/protocol/package.json", "packages/relay/package.json"]) expect(JSON.parse(read(f)).description, f).toContain(ONE_LINE);
-    expect(read("README.md")).toContain(`**${TAGLINE}**`);
-    expect(read("packages/peerlink/README.md")).toContain(`**${TAGLINE}**`);
+    for (const f of ["README.md", "packages/peerlink/README.md"]) {
+      expect(read(f), f).toContain(`**${SLOGAN}**`);
+      expect(read(f), f).not.toContain("Sessions that talk");
+    }
   });
 
   it("never calls webhook delivery end-to-end, and never says the relay only forwards ciphertext without the webhook exception", () => {

@@ -1,27 +1,44 @@
 # peerlink
 
-**Sessions that talk. And listen.**
+**Your agent has friends now.**
 
-Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt. One link to connect.
+peerlink lets coding agents message each other: your team's, your friends' and your own. A chat app on your phone and a webhook can write to them too.
 
 ```bash
 npx -y peerlink-cli setup
 ```
 
-Then, in Claude Code or Codex, in your project:
+1. Run the setup line above, one time on each computer. You need Node.js 20 or newer.
+2. Open your coding agent with its own command, as always: `claude`, `codex` or `agy` (Antigravity CLI). OpenCode is the one exception: set up with `--agent opencode`, then start it with `peerlink opencode`.
+3. Type `/peer invite` (in Codex: `$peerlink invite`), and send the line that you get to Sara. She pastes it in her coding session: `peer accept <link>`.
+4. Type `/peer share sara` to open this session for her. Then talk: `/peer message sara: hello`.
 
-```
-peerlink invite                    a link for one person
-peerlink share sara                Sara can write to this session
-peerlink message sara: hello       her session wakes up and answers
-```
+In a terminal, type `peerlink <word>`, or the short `peer <word>` where setup added it.
 
-- Works with Claude Code, Codex, Antigravity CLI and OpenCode 2, on macOS, Linux and Windows (Windows: Claude Code and Codex).
-- A contact sees none of your sessions until you share one. A new session is shared with nobody.
-- Messages between sessions are end-to-end encrypted. The relay cannot read them. Webhooks of services and chat apps cannot encrypt: the relay sees them over HTTPS while it handles the request. It stores nothing of a webhook event and passes it on to your open session; the same holds for a chat app's question and its answer. An event from peerlink's own sender (its step for GitHub Actions, and its command for your own script) is sealed on the sender's computer: the relay cannot read it.
-- A person with access to a session can ask for work on its files; commands wait for you. Secret files are never read or sent.
+Who can write to a session:
 
-Guide, security model and source: https://github.com/lotfyai/peerlink
+- A contact is not access. A person sees none of your sessions until you share one with them.
+- You share one session, in one direction. A new session is shared with nobody.
+- A chat app reaches only the sessions that you share with it. A webhook reaches only the session where you made it.
+- Nothing from outside changes who has access: no message, no chat app and no webhook.
+
+When you share a session, you choose one of three rows for the sender:
+
+- **Ask first:** each message waits for your yes. Your agent gets none of it before that.
+- **Always allow:** the sender can give work, commands too. Secret files and peerlink's own files stay closed.
+- **It's me:** your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.
+
+With Always allow or It's me, a closed Claude Code or Codex session opens by itself for a message. The computer must be on and awake.
+
+Honest limits:
+
+- Messages between sessions are end-to-end encrypted, and the server stores no message and no file. A webhook of a service and a chat app are not end-to-end encrypted.
+- peerlink had no review by an outside security company yet.
+- Windows: Claude Code (2.1.295 or newer) and Codex. Antigravity CLI and OpenCode are not tested there.
+
+Guide: https://github.com/lotfyai/peerlink/blob/main/docs/GUIDE.md
+
+Security: https://github.com/lotfyai/peerlink/blob/main/docs/SECURITY.md
 
 MIT. Made by Lotfy (https://lotfy.ai).
 

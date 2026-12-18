@@ -34,7 +34,7 @@ At the first start after setup, Codex asks to review the five hooks: choose **Tr
 
 If `config.toml` has `mcp_servers = { … }` in one line, or a peerlink server of your own, peerlink does not change it and says so; then you can send from Codex, but messages cannot come in. `peerlink uninstall` takes out only peerlink's parts. Setup also takes out what older versions wrote in your projects (`.codex/config.toml`, `.codex/hooks.json`) and the 0.2.x profile `$CODEX_HOME/peerlink.config.toml`. One Codex process can have several windows; peerlink tells them apart by the conversation, so a command, a message and the guard belong to one window.
 
-A new message is queued into the session with Codex's own `codex queue` command, as one line (`peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"`); the session wakes up, and its turn is guarded. A longer text ends with "…", and Codex reads the rest with `read_held`, as untrusted data. If Codex does not take the line, peerlink tries again for about 5 minutes and then tells you that a message waits. peerlink never starts, opens or resumes a Codex session (rule 1 in SECURITY.md). A message to a shared session that is not open yet waits, and the sender sees "waiting for the session to open"; it arrives when you open that session (rule 2: a session is reachable only after you act in it).
+A new message is queued into the session with Codex's own `codex queue` command, as one line (`peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"`); the session wakes up, and its turn is guarded. A longer text ends with "…", and Codex reads the rest with `read_held`, as untrusted data. If Codex does not take the line, peerlink tries again for about 5 minutes and then tells you that a message waits. A message to a Codex session that is closed is refused at once, and the sender reads that it is closed; nothing waits at the server. Only for a sender with Always allow or It's me can a closed Codex session open by itself, with no window ([WAKE.md](WAKE.md)).
 
 **Antigravity CLI** (`agy`, 1.5.32 or newer):
 
@@ -75,17 +75,9 @@ These files stay local to your clone (`.git/info/exclude`), so peerlink never ch
 
 ## How messages reach Claude Code
 
-By default peerlink uses a Claude Code **plugin monitor**: when a message arrives, the monitor prints one short line ("peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"") and that line wakes the session. The line carries the message text, cleaned and cut at 200 characters; a longer text, or a message with files, ends with "…" and the session reads it with the `read_held` tool. Either way the text is untrusted data, under the same guard. No development flag and no warning dialog are needed.
+peerlink uses a Claude Code **plugin monitor**: when a message arrives, the monitor prints one short line ("peerlink: new message from Sara · payments (#AB12CD34): "the tests are green"") and that line wakes the session. The line carries the message text, cleaned and cut at 200 characters; a longer text, or a message with files, ends with "…" and the session reads it with the `read_held` tool. Either way the text is untrusted data, under the same guard. No development flag and no warning dialog are needed.
 
-Advanced: Claude Code **channels** (a research preview) also work. Install the plugin from the marketplace (`claude plugin marketplace add lotfyai/peerlink#v0.3.0-rc.18 && claude plugin install peerlink@peerlink`) and start `claude --dangerously-load-development-channels plugin:peerlink@peerlink`. Messages then arrive as channel tags.
-
-### MCP protocol version (advanced mode only)
-
-In the advanced mode above, Claude Code's v2 MCP client asks stdio servers for protocol revision 2026-07-28 and does **not** register a channel server that accepts it. peerlink uses MCP SDK 1.x, which answers with 2025-11-25, so it registers as a channel (a test checks this). If a future change ever breaks this, start Claude Code with:
-
-```bash
-MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels plugin:peerlink@peerlink
-```
+You start Claude Code as always (`claude`): peerlink needs no flag. Setup removes the old marketplace plugin `peerlink@peerlink` of 0.1.0, and `peerlink doctor` says so if it is back, because two peerlink copies in one session do not work.
 
 ## What your coding agent can do with peerlink
 
