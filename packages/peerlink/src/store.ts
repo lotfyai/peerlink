@@ -268,6 +268,8 @@ export interface OutgoingRecord {
   session_name?: string;
   /** The sending session (endpoint id): a reply to this message may reach that session. */
   from?: string;
+  /** WAKE: it went to the second address of a closed session (the owner's background service took it). */
+  via_wake?: true;
   sent_at: number;
   /** Several recipients from one send share this id; each has its own record and timeline. */
   group?: string;

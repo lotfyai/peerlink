@@ -3613,6 +3613,8 @@ export class SessionApp extends PeerApp {
       session: r.session,
       from: this.session,
       ...(this.targetNames.get(env.id) ? { session_name: this.targetNames.get(env.id) } : {}),
+      // (WAKE: the message went to the session's second address: app.ts send.)
+      ...(env.session && r.session && env.session !== r.session ? { via_wake: true as const } : {}),
       sent_at: env.ts,
       ...sentFields(info),
       timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : r.status === "unconfirmed" ? { note: "it is not known if it arrived" } : {}) }, ...waiting],

@@ -448,6 +448,26 @@ describe("wake: how a run ends", () => {
     expect(files(home).filter((f) => readFileSync(f, "utf8").includes("LOCKED-ANSWER"))).toEqual([]);
   }, 20_000);
 
+  it("the server's limit of connections (W-09): a window that cannot connect makes the service give one held session back, the one with no run that waits longest, and it is not held again for 10 minutes", async () => {
+    const shop = record("shop", { s: sara.contact }, { held: Date.now() - 60_000 });
+    const lab = record("lab", { s: sara.contact }, { held: Date.now() });
+    await hold(shop, lab);
+    await service();
+    expect(connOf(shop)).toBeTruthy();
+    expect(connOf(lab)).toBeTruthy();
+    expect(await svc!.handle({ event: "Yield" })).toEqual({ yielded: true, session: "shop" });
+    expect(await until(() => conns.find((c) => c.address === shop.wake)!.stopped)).toBe(true);
+    expect((svc!.state().sessions as Array<{ name: string }>).map((x) => x.name)).toEqual(["lab"]);
+    expect(svc!.state().over).toContain("shop");
+    // The next look at the file does not take it back.
+    await svc!.handle({ event: "Sync" });
+    expect((svc!.state().sessions as Array<{ name: string }>).map((x) => x.name)).toEqual(["lab"]);
+    // A session whose run works is never given back.
+    connOf(lab).give(1, message(sara, bob, lab.wake, "x"));
+    await until(() => runs.length === 1);
+    expect(await svc!.handle({ event: "Yield" })).toEqual({ yielded: false });
+  });
+
   it("a chat app with no strong row in the closed session: its message is confirmed and dropped, nothing starts, and the app is not named to the server", async () => {
     const shop = record("shop", { s: sara.contact });
     await hold(shop);

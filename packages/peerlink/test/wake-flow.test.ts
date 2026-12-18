@@ -41,6 +41,8 @@ let session = "";
 let script: (run: { peer: Peer; context: string; hook: Record<string, unknown> | null; out: (stream: "out" | "err", chunk: string) => void }) => Promise<void> = async () => {};
 const runs: Array<{ cmd: WakeCommand; context: string; hook: Record<string, unknown> | null; peer: Peer; out: (stream: "out" | "err", chunk: string) => void }> = [];
 let agentEnds: Array<() => void> = [];
+/** The agent of a run never starts peerlink's helper (as when the background service dies with the message). */
+let silent = false;
 
 const env = (more: Record<string, string> = {}) => ({ PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dirB, PEERLINK_SERVICE_HOST: `fake-files:${mgr}`, PEERLINK_SERVICE_PLATFORM: "darwin", ...more });
 const openBob = async (): Promise<Peer> => startPeer(homeB, "", env(conv ? { CLAUDE_CODE_SESSION_ID: conv } : {}));
@@ -74,9 +76,9 @@ const filesWith = (dir: string, text: string): string[] => {
 };
 
 /** A hook of Claude Code in Bob's window, as Claude Code runs it; gives back what it printed. */
-const hook = (event: string, input: object): Promise<string> =>
+const hook = (event: string, input: object, codex = false): Promise<string> =>
   new Promise((done) => {
-    const c = execFile(process.execPath, [path.resolve(here, "../../../plugin/hooks/signal.mjs"), event], { env: { ...process.env, PEERLINK_HOME: homeB, CLAUDE_PID: String(process.pid), PEERLINK_WAKE_RUN: "" } }, (_e, out) => done(out.trim() || "{}"));
+    const c = execFile(process.execPath, [path.resolve(here, "../../../plugin/hooks/signal.mjs"), event, ...(codex ? ["--codex"] : [])], { env: { ...process.env, PEERLINK_HOME: homeB, CLAUDE_PID: String(process.pid), PEERLINK_WAKE_RUN: "" } }, (_e, out) => done(out.trim() || "{}"));
     c.stdin!.end(JSON.stringify(input));
   });
 
@@ -93,6 +95,7 @@ async function startService(limits: Deps["limits"] = {}): Promise<void> {
     startRun: (cmd, o) => {
       let peer: Peer | null = null;
       let over = false;
+      if (silent) return { pid: 1, kill: () => void (over || ((over = true), o.onExit(143, null))) };
       const end = (code: number): void => {
         if (over) return;
         over = true;
@@ -144,7 +147,7 @@ beforeAll(async () => {
   mgr = await fs.mkdtemp(path.join(os.tmpdir(), "pl-wmgr-"));
   initIdentity(homeA, relay.url, "Alice");
   initIdentity(homeB, relay.url, "Bob");
-  alice = await startPeer(homeA, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: await fs.mkdtemp(path.join(os.tmpdir(), "pl-wa-")) });
+  alice = await startPeer(homeA, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", PEERLINK_WAKE_NOT_KNOWN_MS: "20000", CLAUDE_PROJECT_DIR: await fs.mkdtemp(path.join(os.tmpdir(), "pl-wa-")) });
   bob = await openBob();
   conv = bob.conv;
   await bob.call("accept_invite", { link: (await alice.call("create_invite", { name: "Bob" })).data.link });
@@ -157,6 +160,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   script = async () => {};
+  silent = false;
 });
 
 afterAll(async () => {
@@ -167,6 +171,12 @@ afterAll(async () => {
   await relay?.dispose();
   for (const d of [homeA, homeB, dirB, mgr]) await fs.rm(d, { recursive: true, force: true }).catch(() => {});
 });
+
+/** The helper of a run that a test stopped ends a moment later: until then it is the session's own connection. */
+const afterStoppedRun = async (): Promise<void> => {
+  await until(() => readdirSync(path.join(homeB, "run")).filter((f) => /^h-\d+\.json$/.test(f)).length === 0);
+  await sleep(1500);
+};
 
 /** The service holds Bob's closed session and is connected at its second address (a moment after the window closed). */
 const heldOnline = (): Promise<boolean> => until(() => ((svc?.state() as { sessions?: Array<{ online: boolean }> } | undefined)?.sessions ?? []).some((x) => x.online), 15_000);
@@ -317,6 +327,12 @@ describe("wake: the whole way with real helpers", () => {
     expect(held.decision).toBe("block");
     expect(held.reason).toMatch(/^peerlink works in this conversation for Alice right now, since \d\d:\d\d, so your prompt did not start\./);
     expect(held.reason).toContain("To end the work now: peerlink stop work");
+    // Codex: the run goes through Codex's own background program, which serves the window too: its prompt is held the same way.
+    const heldCodex = JSON.parse(await hook("UserPromptSubmit", { session_id: conv, prompt: "go on with my work" }, true));
+    expect(heldCodex.decision).toBe("block");
+    expect(heldCodex.reason).toMatch(/^peerlink works in this conversation for Alice right now/);
+    // (The run's own prompt is never held: it is peerlink's fixed line.)
+    expect(await hook("UserPromptSubmit", { session_id: conv, prompt: HOOK_PROMPT }, true)).not.toContain('"block"');
     release();
     await until(async () => (await runLines()).length === 4);
     // After the run the window's helper is the session's helper: the same session, with its row taken back.
@@ -347,6 +363,35 @@ describe("wake: the whole way with real helpers", () => {
     expect((await until(async () => (await runLines())[4]))?.end).toBe("stopped");
     expect(runsNow()).toEqual([]);
     await hook("SessionStart", { session_id: conv, source: "resume" });
+  }, 60_000);
+
+  it("stop work, Codex: the person ends the run with `$peerlink stop work` in a Codex window, and the sender reads that it was stopped", async () => {
+    script = () => new Promise<void>(() => {});
+    await hook("SessionStart", { session_id: conv, source: "resume" });
+    await afterStoppedRun();
+    expect(await heldOnline()).toBe(true);
+    const r = await alice.send("Bob", "a job that is stopped from Codex");
+    const id = String(r.data.msg_id);
+    await until(() => runsNow().length === 1);
+    const said = JSON.parse(await hook("UserPromptSubmit", { session_id: conv, prompt: "$peerlink stop work" }, true));
+    expect(said.stopReason ?? said.reason).toMatch(/^Stopped the work for Alice/);
+    expect(said.stopReason ?? said.reason).not.toContain("/resume");
+    await until(async () => (await states(id)).some((x) => /Bob stopped the work/.test(x)));
+    expect(runsNow()).toEqual([]);
+  }, 60_000);
+
+  it("service killed (WAKE-006): the background service took the message and then nothing came: the sender reads that it is not known if it was read", async () => {
+    silent = true;
+    await afterStoppedRun();
+    expect(await heldOnline()).toBe(true);
+    const r = await alice.send("Bob", "SILENT-5521 the service dies with this in its memory");
+    const id = String(r.data.msg_id);
+    await until(async () => (await states(id)).includes("delivered"));
+    // (The test's time: 20 s; the product's: 5 minutes. A run says "started" or why not within about two minutes.)
+    await sleep(21_000);
+    expect(await states(id)).toContain("delivered: It is not known if Bob read it.");
+    await svc!.handle({ event: "StopWork", all: true });
+    await until(() => runsNow().length === 0);
   }, 60_000);
 
   it("unshare while the window is closed: the session is dropped at once, the address is new, and the next message is 'closed'", async () => {

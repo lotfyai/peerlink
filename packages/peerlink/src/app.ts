@@ -79,7 +79,7 @@ import { windowOf } from "./window.ts";
 import { emailCommand } from "./email.ts";
 import { CHOOSE_USERNAME, FOR_EVER, NO_USERNAMES, claimUsername, fetchUsername, neverChanges, saveUsername, usernameProblem, type Username } from "./usernames.ts";
 import { OPENING_NOTE, hasWake, needsYesWords, newWakeAddress, strongIn, syncService, wakeDropWords, wakeFor } from "./wake-helper.ts";
-import { isWakeId } from "./wake-store.ts";
+import { askService, isWakeId } from "./wake-store.ts";
 import { isPerson } from "./store.ts";
 import { chatApp, chatRow, forgetAllMcp } from "./mcp-store.ts";
 import { checkQuestion, fileForChat, onConnected, sendAnswer, syncMcp } from "./mcp.ts";
@@ -778,6 +778,9 @@ export class PeerApp {
       this.onFrame(f);
     });
     conn.on("state", (s, d) => this.log(`relay ${s}${d ? `: ${d}` : ""}`));
+    // (WAKE, W-09: the account has the most connections: the background service gives one of its held sessions back, so a
+    // window never fails because of it. This connection tries again by itself.)
+    conn.on("full", () => void askService({ event: "Yield" }, 1500));
     this.conn = conn;
     conn.start();
   }

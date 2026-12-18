@@ -30,7 +30,9 @@ agent with a switch that allows more than your own setting of that conversation.
 **A step that needs your yes is refused.** Nobody is there to answer, so the agent itself refuses what a window would ask
 you, and nothing waits for you afterwards. The sender reads "`npm publish` needed Bob's yes, so it was not done" when the
 agent names the step; Codex names no step, so its sender reads "a step needed Bob's yes, so it was not done". The agent's
-reply, if it wrote one, says what was done.
+reply, if it wrote one, says what was done. **In Codex a command that Codex's own sandbox stops (for example: no network)
+is not named either: the sender can read "done" although a command inside failed. The agent's reply is the truth to
+read.**
 
 ## Which agents
 

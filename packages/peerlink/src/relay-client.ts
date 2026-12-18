@@ -260,6 +260,8 @@ export interface RelayConnectionEvents {
   ready: [info: { online: string[]; requests: number; share_status: "contacts" | "invisible" | null; username: string | null | undefined; shared_rev?: number }];
   state: [state: ConnState, detail?: string];
   frame: [frame: Record<string, unknown>];
+  /** The server refused this login: this account has the most connections (WAKE: the background service gives one back). */
+  full: [];
 }
 
 /**
@@ -425,6 +427,8 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
         delay = REFUSED_WAIT.sessions(++this.taken);
         // The only SESSION_TAKEN today: this identity already has the most open sessions the relay allows.
         const max = /\((\d+)\)/.exec(reason)?.[1] ?? "10";
+        // (WAKE, W-09: a helper asks peerlink's background service to give a held session's connection back.)
+        this.emit("full");
         this.setState("offline", `you already have ${max} peerlink sessions open, the most for one person. Close a peerlink session you do not use; this one tries again by itself.`);
       } else if (code === CLOSE.RATE_LIMITED && limitEnd(reason)) {
         const end = limitEnd(reason)!;

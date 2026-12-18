@@ -14,7 +14,7 @@ import { WINDOWS, parentsIn, processes } from "./windows.mjs";
  * Codex: the box is empty both ways, and the model sees neither. A stopped prompt has the plain label "Hook stopped", a
  * blocked one the red "Blocked by hook": that is for what went wrong.
  */
-const block = (say, done = false, reason = clearLines(isCodexHook() ? say.replace("Your text is still in the input box: press Enter to try again", "To try again, press the up arrow, then Enter").replace("press Enter again (your text is still in the input box)", "press the up arrow, then Enter") : say)) =>
+const block = (say, done = false, reason = clearLines(isCodexHook() ? say.replace("Your text is still in the input box: press Enter to try again", "To try again, press the up arrow, then Enter").replace("press Enter again (your text is still in the input box)", "press the up arrow, then Enter").replace("Your text is still in the input box: press Enter when the work ended.", "When the work ended: press the up arrow, then Enter.") : say)) =>
   out(isCodexHook() && !done ? { decision: "block", reason } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
 
 /**

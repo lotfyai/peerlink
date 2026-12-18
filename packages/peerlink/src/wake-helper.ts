@@ -18,7 +18,8 @@ import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { Envelope } from "@peerlink/protocol";
 import { allEndpoints, updateEndpoint, type Endpoint } from "./endpoints.ts";
-import { pidAlive } from "./fsutil.ts";
+import { envNumber, pidAlive } from "./fsutil.ts";
+import { loadState, updateState, type OutgoingRecord } from "./store.ts";
 import * as parent from "./parent.ts";
 import { windowPid } from "./parent.ts";
 import { startedAt } from "./window.ts";
@@ -357,6 +358,8 @@ export interface Begin {
   busy: { for: string; since: number } | null;
   /** The codes whose strong rows this helper took back. */
   adopted: string[];
+  /** This helper was started for a run that is over (its keeper started it again): it has nothing to do. */
+  over?: true;
 }
 
 /**
@@ -380,9 +383,14 @@ export async function begin(endpoint: string, conv: string | null): Promise<Begi
     }
     return none;
   }
-  const mark = runIn(rec.conv);
   const mine = process.env.PEERLINK_WAKE_RUN;
+  // (The service writes the mark as it starts the run: a moment for it.)
+  for (let i = 0; mine && i < 30 && runIn(rec.conv)?.run !== mine; i++) await new Promise((r) => setTimeout(r, 100));
+  const mark = runIn(rec.conv);
   if (mark && mine && mark.run === mine) return { run: mine, busy: null, adopted: [] };
+  // A helper that was started for a run that is over (its keeper started it again after the run ended) is no window: it
+  // takes nothing, and the background service keeps the session.
+  if (mine) return { ...none, over: true };
   if (mark && (!conv || conv === rec.conv)) return { run: null, busy: { for: mark.for, since: mark.since }, adopted: [] };
   // A keeper restart inside an open window: this helper's keeper is the keeper of the helper that held the grants, and that
   // helper is gone. The rows do not end: this helper takes them over (the same `since` and key), by the same record.
@@ -482,8 +490,29 @@ export class RunSide {
 
 const mb = (n: number | null | undefined): string => (typeof n === "number" ? `${n} MB` : "");
 
+/** How long a message to a closed session may stay at "delivered" with no word of a run (a run says "started" or why not). */
+const NOT_KNOWN_MS = envNumber("PEERLINK_WAKE_NOT_KNOWN_MS", 5 * 60_000);
+
+/**
+ * The sender's side of WAKE-006: a message that the background service of a closed session took ("delivered"), and after
+ * that nothing came: no "waiting", no "started", no answer, no refusal. A run always says one of them within about two
+ * minutes, so that service stopped with the message in its memory. The sender reads it on the delivered line.
+ */
+export async function notKnownLines(now = Date.now()): Promise<void> {
+  const later = ["queued", "started", "done", "replied", "refused", "waiting_approval", "dropped"];
+  const due = (o: OutgoingRecord): boolean => {
+    const got = o.via_wake ? (o.timeline ?? []).find((e) => e.state === "delivered") : undefined;
+    return Boolean(got && !got.note && now - got.at > NOT_KNOWN_MS && !(o.timeline ?? []).some((e) => later.includes(e.state)));
+  };
+  if (!((await loadState()).outgoing ?? []).some(due)) return;
+  await updateState((s) => {
+    for (const o of s.outgoing ?? []) if (due(o)) (o.timeline ?? []).find((e) => e.state === "delivered")!.note = `It is not known if ${o.name} read it.`;
+  });
+}
+
 /** "Background work: on, 71 MB, 2 sessions" for the status, or null when there is nothing to say. */
 export async function statusRows(all = false): Promise<Row[]> {
+  await notKnownLines().catch(() => {});
   const f = await loadWake();
   const info = serviceInfo();
   const st = info ? await askService({ event: "State" }, 1500) : null;

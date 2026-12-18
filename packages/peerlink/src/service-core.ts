@@ -196,6 +196,8 @@ export class WakeService {
   readonly startedAt: number;
   /** Sessions that could not be held: more than the limit. Their names, for the status. */
   private over: string[] = [];
+  /** Held sessions that gave their connection back to a window (W-09), until then. */
+  private yielded = new Map<string, number>();
   /** Chat apps' messages and answers of held sessions, by message id (memory only). */
   private chat = new Map<string, ChatMsg>();
   private chatWaiters = new Map<string, Set<() => void>>();
@@ -290,8 +292,12 @@ export class WakeService {
     const want = Object.values(f.sessions)
       .filter((r) => isHeld(r) && canWake(r.agent))
       .sort((a, b) => (b.held ?? 0) - (a.held ?? 0));
-    this.over = want.slice(this.lim.held).map((r) => r.name);
-    const keep = new Map(want.slice(0, this.lim.held).map((r) => [r.endpoint, r]));
+    // (A session that gave its connection back to a window waits 10 minutes, then the service tries again.)
+    const now = this.d.now();
+    for (const [id, until] of this.yielded) if (until <= now) this.yielded.delete(id);
+    const free = want.filter((r) => !this.yielded.has(r.endpoint));
+    this.over = [...free.slice(this.lim.held), ...want.filter((r) => this.yielded.has(r.endpoint))].map((r) => r.name);
+    const keep = new Map(free.slice(0, this.lim.held).map((r) => [r.endpoint, r]));
     for (const [id, h] of this.held) {
       const r = keep.get(id);
       // Gone (unshare, block, remove, a new conversation, the window is open again), or it has another address now.
@@ -809,6 +815,19 @@ export class WakeService {
         const who = hit.run.batch[0]?.who ?? "";
         this.endRun(hit, "stopped");
         return { stopped: true, for: who };
+      }
+      case "Yield": {
+        // A window could not connect: this account has the most connections that the server allows (10). The held session
+        // that waits longest with no run and no message gives its connection back for 10 minutes: a window never fails
+        // because of the background work. (Its strong senders read "not reachable" in that time.)
+        const h = [...this.held.values()].filter((x) => !x.run && !x.waiting.length).sort((a, b) => (a.rec.held ?? 0) - (b.rec.held ?? 0))[0];
+        if (!h) return { yielded: false };
+        this.yielded.set(h.rec.endpoint, this.d.now() + 10 * 60_000);
+        this.drop(h, "moved");
+        this.held.delete(h.rec.endpoint);
+        this.over = [...new Set([...this.over, h.rec.name])];
+        this.d.log("a held session gave its connection back to a window");
+        return { yielded: true, session: h.rec.name };
       }
       case "State":
         return this.state();

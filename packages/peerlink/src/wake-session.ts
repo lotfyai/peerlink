@@ -61,6 +61,11 @@ export class WakeSession {
     this.conv = (await endpointById(session))?.convs?.[0] ?? null;
     const b = await begin(session, this.conv).catch((e) => (this.h.log(`wake: ${(e as Error).message}`), null));
     if (!b) return;
+    if (b.over) {
+      // (Started for a run that is over: it would connect as the session with no window and no run. 0: its keeper ends too.)
+      this.h.log("wake: the run of this helper is over, so it ends");
+      process.exit(0);
+    }
     if (b.run) {
       this.side = new RunSide(session, this.conv, b.run);
       this.held = [];
