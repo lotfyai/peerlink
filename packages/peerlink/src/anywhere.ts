@@ -31,6 +31,7 @@ import { confirm, line, red, step, wrap } from "./ui.ts";
 import type { SessionApp } from "./session-app.ts";
 import { NUMBER, OPEN_QUESTION, withNumbers } from "./pick.ts";
 import { runProgram as run } from "./program.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 
 /** One marketplace folder on this computer holds both of peerlink's Claude Code plugins. */
@@ -198,7 +199,7 @@ export function anywhereForm(input: unknown): { kind: AnywhereKind; words: strin
 const CLAUDE_PROC = /(^|\/)claude(\s|$)|\/claude\/versions\/|claude-code|@anthropic-ai\//;
 const CODEX_PROC = /(^|\/)codex(-[A-Za-z0-9_.-]+)?(\s|$)/;
 
-const testArgs = (): string | undefined => (process.env.VITEST ? process.env.PEERLINK_TEST_CLAUDE_ARGS : undefined);
+const testArgs = (): string | undefined => (TEST_BUILD ? process.env.PEERLINK_TEST_CLAUDE_ARGS : undefined);
 
 /** The command line of the coding agent among this process's parents (up to 6), or null. */
 /** The coding agent process among the parents (Claude Code or Codex), found by agentCommandLine. */

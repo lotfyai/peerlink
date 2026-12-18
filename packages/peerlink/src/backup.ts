@@ -10,6 +10,7 @@ import { Identity, identityPath, loadIdentity, saveIdentity, type IdentityFile }
 import { KEYCHAIN_SERVICE, keychainAccount, openKeyStore, removeKeychainItem, type Secrets } from "./keystore.ts";
 import { homeFile, readJson, writeFileAtomic } from "./fsutil.ts";
 import { recordKeychain } from "./install.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 interface BackupFile {
   kind: "peerlink-backup";
@@ -39,7 +40,7 @@ export async function backup(file: string, passphrase: string): Promise<string> 
   const id = await loadIdentity();
   if (!id) throw new Error("No identity to back up yet.");
   const body: BackupBody = { identity: id.file, secrets: id.secrets, contacts: await readJson(homeFile("contacts.json")), shares: (await allEndpoints()).filter((e) => e.shares.length).map((e) => ({ id: e.id, codes: e.shares })) };
-  const fast = process.env.VITEST && process.env.PEERLINK_TEST_FAST_KDF === "1" ? { ops: 1, mem: 8 * 1024 * 1024 } : {};
+  const fast = TEST_BUILD && process.env.PEERLINK_TEST_FAST_KDF === "1" ? { ops: 1, mem: 8 * 1024 * 1024 } : {};
   const { key, params } = pwhashKey(passphrase, fast);
   const out: BackupFile = {
     kind: "peerlink-backup",

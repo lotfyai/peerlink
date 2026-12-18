@@ -6,6 +6,7 @@ import { pidSpace, processInfo, withoutScreen } from "../../../plugin/hooks/lib.
 import { WINDOWS, processes } from "../../../plugin/hooks/windows.mjs";
 import { AGY_PROCESS, agyWithoutScreen } from "./antigravity.ts";
 import { pidAlive } from "./fsutil.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 /** The window that has a session now (saved in endpoints.json). */
 export interface Holder {
@@ -67,7 +68,7 @@ const AGENTS: Record<string, { proc: RegExp; noScreen: (args: string) => boolean
 export function thisWindow(agent = process.env.PEERLINK_AGENT?.trim().toLowerCase()): AgentWindow | null {
   const kind = AGENTS[agent === "claude" ? "claude-code" : (agent ?? "")];
   if (!kind) return null;
-  if (process.env.VITEST) {
+  if (TEST_BUILD) {
     const pid = Number(process.env.PEERLINK_TEST_AGENT_PID);
     return pid > 1 ? windowOf(pid, !kind.noScreen(process.env.PEERLINK_TEST_CLAUDE_ARGS ?? "")) : null;
   }

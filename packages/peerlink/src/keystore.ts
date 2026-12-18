@@ -7,6 +7,7 @@ import { promises as fs } from "node:fs";
 import { fromB64, fromUtf8, toB64, utf8 } from "@peerlink/protocol";
 import { pwhashKey, secretOpen, secretSeal, sodiumReady } from "@peerlink/protocol/sodium";
 import { homeFile, peerlinkHome, readJson, writeFileAtomic } from "./fsutil.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 export interface Secrets {
   sign_sk: string;
@@ -186,7 +187,7 @@ export class FileKeyStore implements KeyStore {
   }
   private params(): { ops?: number; mem?: number } {
     // Tests only: a cheap KDF so many short-lived helpers start fast.
-    return process.env.VITEST && process.env.PEERLINK_TEST_FAST_KDF === "1" ? { ops: 1, mem: 8 * 1024 * 1024 } : {};
+    return TEST_BUILD && process.env.PEERLINK_TEST_FAST_KDF === "1" ? { ops: 1, mem: 8 * 1024 * 1024 } : {};
   }
   async load(): Promise<Secrets | null> {
     await sodiumReady();

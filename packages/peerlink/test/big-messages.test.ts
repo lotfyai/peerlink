@@ -167,7 +167,7 @@ describe("big messages through the fast path", () => {
     await ali.signal({ event: "UserPromptSubmit", user_typed: true }); // a turn runs
     // (Another text than a moment ago: the same line again within 30 seconds is taken as a second Enter.)
     const busy = (await ali.signal({ event: "RunCommand", args: `message sara/payments: ${wrap(lines(7))}` })) as { handled: boolean; say?: string };
-    expect(busy).toEqual({ handled: true, say: "✓ It goes out when this turn ends\n\n  Then it goes to sara/payments. Nothing more to do." });
+    expect(busy).toEqual({ handled: true, mid: true, say: "✓ It goes out when this turn ends\n\n  Then it goes to sara/payments. Nothing more to do." });
     await new Promise((r) => setTimeout(r, 300));
     expect(payments.events.some((x) => x.content === lines(7))).toBe(false);
     await ali.signal({ event: "Stop" });

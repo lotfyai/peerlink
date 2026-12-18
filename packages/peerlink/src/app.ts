@@ -62,7 +62,7 @@ import { findSecret, findSecretPattern, neutralize, relaySafe } from "./safety.t
 import { FileRefused, agentInstructionLines, classify, pdfText, prepareFile, sizeText, textAsFile, textSummary, type CheckedFile } from "./files.ts";
 import { textSize } from "./paste.ts";
 import { wishes, type Wish } from "./wish.ts";
-import { accessOfMessage, keyMark, type StrongRow, type TurnAccess } from "./access.ts";
+import { accessOfMessage, keyMark, shownText, type StrongRow, type TurnAccess } from "./access.ts";
 import { FileCheckError, checkManifest, cleanInbox, downloadFile, downloadFileBytes, downloadOutsideFile, saveInInbox, signManifest, uploadFile } from "./file-transfer.ts";
 import { inProject, isSecretPath, noProject, noProjectText, outsideProject, persistentKind } from "../../../plugin/hooks/guard.mjs";
 import type { FileIn, LocalLink } from "./store.ts";
@@ -286,7 +286,7 @@ export function tasksOffLine(c: { name: string }): string {
 export type SendKind = "message" | "task";
 
 /** What the outgoing record of a sent message needs to know besides the envelope. */
-const LIST_KEEP_MS = process.env.VITEST ? 0 : 30_000;
+const LIST_KEEP_MS = TEST_BUILD ? 0 : 30_000;
 
 export interface SentInfo {
   /** Several recipients from one send share this id. */
@@ -2382,7 +2382,9 @@ export class PeerApp {
   protected async releaseFiles(files: FileIn[], long: Uint8Array | null): Promise<string[]> {
     const now = files.map((f) => ({ ...f, received_at: Date.now() }));
     if (long && now[0]) {
-      now[0].path = await saveInInbox(now[0].msg_id, now[0].name, long);
+      // Exactly what the owner saw on the screen (signs that cannot be seen taken out: access.ts shownText), not the raw
+      // bytes: the yes is for that text (note n1 of the third review).
+      now[0].path = await saveInInbox(now[0].msg_id, now[0].name, new TextEncoder().encode(shownText(new TextDecoder().decode(long)).text));
       now[0].state = "downloaded";
       now[0].told = false;
     }

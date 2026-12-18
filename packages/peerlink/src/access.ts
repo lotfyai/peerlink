@@ -88,7 +88,9 @@ export function joinAccess(turn: { access: TurnAccess; code: string | null } | n
   if (next.access === "wait") return turn.access;
   if (turn.access === "wait") return next.access;
   // The owner's own prompt with a message that they said yes to: what comes in later does not make it more.
-  if (turn.access === "yes") return next.access === "yes" || next.access === "allowed" ? "yes" : null;
+  // (Only for the same sender: the rights of a yes end when its sender loses access, and a turn knows one sender: note
+  // n2 of the third review. A yes of another sender beside it gives the data guard.)
+  if (turn.access === "yes") return (next.access === "yes" || next.access === "allowed") && turn.code !== null && turn.code === next.code ? "yes" : null;
   if (turn.access === "allowed" && next.access === "allowed" && turn.code !== null && turn.code === next.code) return "allowed";
   return null;
 }

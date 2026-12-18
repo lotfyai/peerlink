@@ -40,6 +40,7 @@ import { sign } from "@peerlink/protocol/sodium";
 import type { Identity } from "./identity.ts";
 import { keepPass, passOf } from "./pass.ts";
 import { relayText } from "./safety.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 /** About 1 s at 20 bits on a laptop; every extra bit doubles the time. */
 export const MAX_POW_BITS = 24;
@@ -59,7 +60,7 @@ export class RelayCallError extends Error {
 
 const UA = "peerlink/0.1";
 /** A server that takes a request but never answers must not hang a command. */
-const httpMs = (): number => (process.env.VITEST && Number(process.env.PEERLINK_TEST_HTTP_MS)) || 30_000;
+const httpMs = (): number => (TEST_BUILD && Number(process.env.PEERLINK_TEST_HTTP_MS)) || 30_000;
 
 /** A server that does not know a request is older than this peerlink: say who can fix it. */
 const serverText = (host: string, message: string): string =>

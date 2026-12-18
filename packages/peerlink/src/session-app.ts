@@ -46,6 +46,7 @@ import { RelayCallError } from "./relay-client.ts";
 import { chatRow, mcpDoorOf, mcpLine, setChatRow } from "./mcp-store.ts";
 
 import type { AgentWindow } from "./window.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 /** Messages that wait for a connection: how many, how long, and from when another session may send those of a closed one. */
 const MAX_WAITING_OUT = 50;
@@ -111,7 +112,7 @@ const OWN_HELPERS = new Set(["OtherInFront", "LocalMessage", "LocalQueue", "User
 /** The sender's watcher shows a task's result within seconds; else the session gets the normal line after this time. */
 const WATCH_SHOWS_MS = 20_000;
 /** A turn shorter than this sends no "started" (each receipt is a billed request of the relay). Tests do not wait so long. */
-const STARTED_AFTER_MS = process.env.VITEST ? 100 : 8000;
+const STARTED_AFTER_MS = TEST_BUILD ? 100 : 8000;
 
 type Status = "idle" | "busy" | "waiting_permission";
 
@@ -197,9 +198,9 @@ export function addLooksLikeName(word: string, dir = projectDir()): boolean {
 const STATUS_DEBOUNCE_MS = 2000;
 const NEWS_WAIT_MS = 4000;
 /** How often a running turn is checked for a stop with Esc. */
-const STOP_LOOK_MS = process.env.VITEST ? 100 : 2000;
+const STOP_LOOK_MS = TEST_BUILD ? 100 : 2000;
 /** Antigravity CLI: after this time with no hook, a running turn can be one that the person stopped. */
-const AGY_QUIET_MS = process.env.VITEST ? 2000 : 60_000;
+const AGY_QUIET_MS = TEST_BUILD ? 2000 : 60_000;
 /** Receiver-side budgets per contact and per hook, independent of the relay and of hop. */
 export const BUDGET = { perHour: envNumber("PEERLINK_BUDGET_HOUR", 20), perDay: envNumber("PEERLINK_BUDGET_DAY", 100) };
 
@@ -1866,7 +1867,7 @@ export class SessionApp extends PeerApp {
       this.claudePid ??= pid;
       void this.bridge?.setAgentPid(this.claudePid);
     };
-    const test = process.env.VITEST ? process.env.PEERLINK_TEST_CLAUDE_ARGS : undefined;
+    const test = TEST_BUILD ? process.env.PEERLINK_TEST_CLAUDE_ARGS : undefined;
     const args = test !== undefined ? test : await claudeArgs(this.ancestors, claudeFound);
     if (test !== undefined && Number(process.env.PEERLINK_TEST_AGENT_PID) > 1) claudeFound(Number(process.env.PEERLINK_TEST_AGENT_PID));
     known();
@@ -2193,14 +2194,18 @@ export class SessionApp extends PeerApp {
    * and yes/no to a question the user saw. "add <name>" asks first ("add stripe" may be a coding task); "invite" runs.
    * Checks first, then runs: { handled: false } means nothing was done.
    */
-  async runFromHook(raw: string, opts: { prefixed?: boolean; queued?: boolean } = {}): Promise<{ handled: boolean; say?: string; watch?: string; status?: string }> {
+  async runFromHook(raw: string, opts: { prefixed?: boolean; queued?: boolean } = {}): Promise<{ handled: boolean; say?: string; watch?: string; status?: string; mid?: boolean }> {
     const key = raw.trim();
     // Enter again while the same words still run: never a second send.
     if (this.hookRuns.has(key)) return { handled: true, say: "peerlink still works on this\n\n  To see the result in a moment: peerlink status" };
     this.hookRuns.add(key);
     const t0 = Date.now();
+    // A turn runs: the hook answers with a form that rejects only this prompt and never ends the running turn
+    // (signal.mjs; Claude Code: "continue": false "ends its turn". Note n3 of the third review.)
+    const mid = !opts.queued && (this.turnRuns() || (this.turn.tainted && this.turn.access !== "wait" && !this.turnOver()));
     try {
-      const r = await this.runFastCommand(raw, opts);
+      const r: { handled: boolean; say?: string; watch?: string; status?: string; mid?: boolean } = await this.runFastCommand(raw, opts);
+      if (mid) r.mid = true;
       // The hook stopped waiting after 20 s (signal.mjs), so nobody saw this answer: show it as a notice.
       if (r.handled && r.say && Date.now() - t0 > 19_500) this.userNotice((r.say.split("\n")[0] ?? "").replace(/\.$/, "").slice(0, 160));
       return r;

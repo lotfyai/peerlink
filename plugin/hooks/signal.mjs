@@ -197,7 +197,8 @@ async function main() {
           // Other people's messages (a window without the monitor) never go in a stopped prompt's text: the model can
           // read that later. A blocked prompt's text is only for the person.
           const waiting = isCodexHook() ? [] : await personNotices(helper);
-          block([r.say, ...waiting].join("\n"), isCodexHook() ? !PRIVATE_LINE.test(fastArgs) : (!waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say)));
+          // (While a turn runs, always the form that rejects only this prompt: "continue": false would end the running turn.)
+          block([r.say, ...waiting].join("\n"), r.mid !== true && (isCodexHook() ? !PRIVATE_LINE.test(fastArgs) : (!waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say))));
           return;
         }
         if (pastedMessage && !(r && typeof r === "object" && r.handled === false)) {

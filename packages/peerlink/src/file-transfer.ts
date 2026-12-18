@@ -9,6 +9,7 @@ import { OUTSIDE_FILE_EXTRA, ULID_RE, fileSignMessage, fromB64, toB64, type File
 import { fileCipherSize, fileDecrypt, fileEncrypt, randomBuf, sign, verify } from "@peerlink/protocol/sodium";
 import { classify, safeName, sizeText, type CheckedFile } from "./files.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
+import { TEST_BUILD } from "./test-build.ts";
 
 export interface Progress {
   (p: { files_done: number; files_total: number; bytes_done: number; bytes_total: number; file: string; phase: "upload" | "download" }): void;
@@ -34,7 +35,7 @@ const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Tests can make one part or one download fail once (a dropped connection). */
-const TESTS = Boolean(process.env.VITEST); // test switches work only inside the test runner
+const TESTS = TEST_BUILD; // test switches work only in the build that the tests make (test-build.ts)
 let dropOnce = { part: TESTS ? Number(process.env.PEERLINK_TEST_DROP_PART ?? 0) : 0, download: TESTS && process.env.PEERLINK_TEST_DROP_DOWNLOAD === "1" };
 
 /** Upload one checked file. Returns its manifest (without the signature) and the key. */
