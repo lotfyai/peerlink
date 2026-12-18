@@ -1,6 +1,8 @@
 // peerlink relay: Cloudflare Worker entry. Routes HTTP requests to the
 // Mailbox (one per code) and Directory (global index) Durable Objects.
 import {
+  CLIENT_PROTOCOL,
+  OLD_CLIENT_REASON,
   CHALLENGE_TTL_MS,
   HDR_CODE,
   HDR_PASS,
@@ -215,6 +217,9 @@ export default {
       if (req.method === "GET" && p === "/ws") {
         const code = normalizeCode(url.searchParams.get("code") ?? "");
         if (!code) return json({ ok: false, error: "bad_request", message: "need ?code=" }, 400);
+        // A helper before 0.3.0 (no protocol number): refused here, at no cost of an object, with the one sentence that it
+        // shows. Nothing of it is taken: it believes that the server keeps messages, and this one keeps none.
+        if (!(Number(url.searchParams.get("p") ?? 0) >= CLIENT_PROTOCOL)) return refuseSocket(OLD_CLIENT_REASON);
         // The mailbox learns the network as a daily hash (for contact requests) and gives the pass at the login.
         const headers = new Headers(req.headers);
         headers.set("x-relay-net", await ipHash(env, ip).catch(() => ""));

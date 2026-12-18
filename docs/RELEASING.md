@@ -61,6 +61,24 @@ Switch it off, with no change of code: `"LIMITS": "{\"mailsPerDay\": 0}"` in `wr
 
 The stored data does not go back, and secrets stay as they are. After a rollback to 0.2.5, webhooks made for GitLab, Slack or Linear answer 401 for every event, with no notice: tell their owners. A message can be lost if it was on its way at the moment of the rollback.
 
+## The 0.3.0 deploy ("nothing stored"): one way, in this order
+
+This deploy changes what the server stores, and it is one way: the new relay drops tables and columns at the first start
+of each mailbox (`requests`; with the webhook branch also columns of `hooks`). A rollback to an older relay does not get
+them back. What waits in the old storage at that moment is dropped, with no word to anybody: messages and notices in
+`envelopes` of a helper before 0.3.0, contact requests in `requests`, and files in the bucket (they end by the bucket's
+1-day rule). There are no users yet, so nothing is moved over; say it in the release notes.
+
+1. Publish the client (`latest`) first. A 0.3.0 client works with the old relay for messages (the audit tried it), so the
+   owner's computers update first: `npx -y peerlink-cli setup`, then close and open every agent window.
+2. Then deploy the relay. Every helper reconnects within seconds. A helper before 0.3.0 is refused at its login with
+   "update peerlink today: ... In a terminal run: npx -y peerlink-cli setup" (`OLD_CLIENT_REASON`); it tries again every
+   20 minutes, and nothing that it sends goes anywhere.
+3. Then the chat Worker, then the invite page.
+4. A rollback needs the old relay code AND the data of before the deploy, which a Durable Object does not give back from
+   outside (Cloudflare can set one object back for 30 days, object by object). So: test the merged build against a local
+   relay with old data first (the audit's drivers `up.ts`, `up2.ts`), and roll forward, not back.
+
 ## Deploy the chat Worker (MCP for chat apps)
 
 `packages/chat` is a Worker of its own at `https://chat.peerlink-cli.com`. It talks to the relay through a service binding (`ChatDoor`), so **deploy the relay first**: without that entrypoint the deploy of the chat Worker fails.

@@ -155,7 +155,7 @@ describe("a username reaches the other person only through an invite", () => {
     const a = await person();
     const ready = async () => {
       const inst = newInstance();
-      const ws = (await call(`/ws?${new URLSearchParams({ code: a.code, session: "main", instance: inst, folder: "m", machine: "m" })}`, { headers: { Upgrade: "websocket" } })).webSocket!;
+      const ws = (await call(`/ws?${new URLSearchParams({ code: a.code, session: "main", instance: inst, folder: "m", machine: "m", p: "3" })}`, { headers: { Upgrade: "websocket" } })).webSocket!;
       ws.accept();
       const got: Array<Record<string, unknown>> = [];
       ws.addEventListener("message", (e) => {

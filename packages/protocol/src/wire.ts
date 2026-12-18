@@ -19,6 +19,17 @@ export type ClientFrame =
   | { t: "req"; rid: string; op: string; args: Record<string, unknown> };
 
 /** WebSocket close codes used by the relay (4000-4999 are application codes). */
+/**
+ * The protocol of a helper (the `p` of its login). 3: nothing is stored at the server (0.3.0). A helper with an older one, or
+ * none, is refused at the login: nothing it sends could go the way it believes.
+ */
+export const CLIENT_PROTOCOL = 3;
+/**
+ * The close reason for such a helper (at most 123 bytes). The word "today" makes a helper of 0.2 and 0.3.0-rc show it as
+ * "the peerlink server says: ..." and try again only every 20 minutes (relay-client.ts of those versions).
+ */
+export const OLD_CLIENT_REASON = "update peerlink today: this peerlink is older than the server. In a terminal run: npx -y peerlink-cli setup";
+
 export const CLOSE = {
   AUTH_FAILED: 4001,
   SESSION_TAKEN: 4009,

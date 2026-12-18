@@ -23,6 +23,7 @@ export function solvePow(challenge: string, bits: number): string {
 }
 import WebSocket from "ws";
 import {
+  CLIENT_PROTOCOL,
   CLOSE,
   HDR_CODE,
   HDR_PASS,
@@ -334,7 +335,7 @@ export class RelayConnection extends EventEmitter<RelayConnectionEvents> {
     const url = new URL(this.base);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.pathname = "/ws";
-    url.search = `?${new URLSearchParams({ code: this.id.code, session: this.session, instance: this.instance, machine: this.meta.machine, folder: this.meta.folder })}`;
+    url.search = `?${new URLSearchParams({ code: this.id.code, session: this.session, instance: this.instance, machine: this.meta.machine, folder: this.meta.folder, p: String(CLIENT_PROTOCOL) })}`;
     this.setState("connecting");
     const origin = originOf(this.base);
     const pass = passOf(origin, this.id.code);

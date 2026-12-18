@@ -32,7 +32,7 @@ function relay(limits: Partial<Limits>) {
   };
   /** Opens a connection and never logs in. Returns the close code, or 0 when it stayed open. */
   const open = async (c: Client, pass?: string): Promise<{ code: number; reason: string }> => {
-    const r = await call(`/ws?code=${c.code}&session=main&instance=${newInstance()}`, { headers: { upgrade: "websocket", ...(pass ? { [HDR_PASS]: pass } : {}) } });
+    const r = await call(`/ws?code=${c.code}&session=main&instance=${newInstance()}&p=3`, { headers: { upgrade: "websocket", ...(pass ? { [HDR_PASS]: pass } : {}) } });
     const ws = r.webSocket!;
     return new Promise((done) => {
       ws.addEventListener("close", (ev) => done({ code: ev.code, reason: ev.reason }));
