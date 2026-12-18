@@ -259,6 +259,38 @@ it("a /peer word with something missing says what the box needs: a row only wher
   expect(box.text).toBe("/peer share ");
 });
 
+describe("a row whose line needs one more value (the owner's webhook finding)", () => {
+  it("github-actions in the list of services: the box holds the line, nothing ran, and the line over the box says what to type", async () => {
+    expect((await typed("/peer webhook start "))[0]).toBe("Choose one:");
+    expect(await key("down")).toBe(false);
+    expect(await key("return")).toBe(false);
+    expect(box.text).toBe("/peer webhook start github-actions ");
+    expect(ran).toEqual([]);
+    expect(await shown()).toEqual(["Type the repository: owner/name. Enter alone: the one of this folder."]);
+    // The person types the value: the line stays.
+    expect(await typed("/peer webhook start github-actions sara/shop")).toEqual(["Type the repository: owner/name. Enter alone: the one of this folder."]);
+    // Another line: the hint goes.
+    expect(await typed("/peer status")).toEqual([]);
+  });
+
+  it("an answer that asks for one more value puts the line so far back into the box; a step of another command does not", async () => {
+    helper = () => ({ say: "Which GitHub repository?\n\n  This folder has no GitHub remote that peerlink can see.\n  To make the webhook for one: /peer webhook start github-actions <owner>/<name>", list: null });
+    await enter("webhook start github-actions");
+    expect(box.text).toBe("/peer webhook start github-actions ");
+    helper = () => ({ say: "shop   ● online   not shared\n\n  To share it: /peer share <name>", list: null });
+    await enter("status");
+    expect(box.text).toBe("");
+  });
+
+  it("refillOf: only the line that the person ran, up to its first missing value", async () => {
+    const { refillOf } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { refillOf: (w: string, t: string) => string | null };
+    expect(refillOf("webhook start stripe", "Stripe makes the signing secret itself\n\n  ...\n  To make the webhook with it: peerlink webhook start stripe <the secret>")).toBe("webhook start stripe ");
+    expect(refillOf("message sara", "What should I send to Sara?\n\n  To send it: /peer message sara: <text>")).toBe("message sara: ");
+    expect(refillOf("status", "To share it: /peer share <name>")).toBeNull();
+    expect(refillOf("webhook start github-actions", "✓ Webhook github-actions is ready\n\n  To stop it: /peer webhook stop github-actions")).toBeNull();
+  });
+});
+
 it("the module and the helper know one form of the list: the hint line of pick.ts is the one that the module replaces", async () => {
   const pick = await fs.readFile(path.join(__dirname, "../src/pick.ts"), "utf8");
   expect(pick).toContain("Type the number: peerlink 1${text}");

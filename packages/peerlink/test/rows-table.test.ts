@@ -28,6 +28,82 @@ const table = (before: string, n = names()) => {
   return (f?.rows ?? []).map((r: Row): [string, string] => [r.text.trim(), lineOf(before, f!.start, r)]);
 };
 
+type Next = "runs" | "list" | "ready" | "agent" | `needs: ${string}` | "box with nothing said";
+/**
+ * What Enter on a row does, as register.js take() does it: the line runs; a further list opens; the line waits in the box
+ * for one more value (and the row says which); a complete line waits in the box for a deliberate Enter (block, remove, a
+ * line of another command); a request for the agent goes into the box.
+ */
+function nextOf(before: string, start: number, r: Row & { need?: string }, n = names()): Next {
+  if (r.say) return "agent";
+  if (r.all) return "list";
+  const full = `peerlink ${r.go ?? r.line ?? `${before.slice(0, start)}${r.text}`.replace(/^peerlink /, "")}`;
+  const runs = r.go ? !/\s$/.test(r.go) : !r.line && !/\s$/.test(full) && !/^peerlink (?:block|remove)\b/.test(full);
+  if (runs) return r.need ? "box with nothing said" : "runs";
+  if (r.line && !/\s$/.test(r.line)) return "ready";
+  if (!/\s$/.test(full)) return "ready";
+  if (complete(full, n)) return "list";
+  return r.need ? `needs: ${r.need}` : "box with nothing said";
+}
+const nexts = (before: string, n = names()) => {
+  const f = complete(before, n);
+  return (f?.rows ?? []).map((r: Row): [string, string, Next] => [r.text.trim(), lineOf(before, f!.start, r), nextOf(before, f!.start, r, n)]);
+};
+
+describe("a row whose line needs one more value never runs: it fills the box and says what is missing", () => {
+  it('the owner\'s case: "github-actions" in the list of services fills the box, runs nothing, and says to type the repository', () => {
+    expect(nexts("peerlink webhook start ")).toEqual([
+      ["github", "webhook start github", "runs"],
+      ["github-actions", "webhook start github-actions", "needs: Type the repository: owner/name. Enter alone: the one of this folder."],
+      ["stripe", "webhook start stripe", "needs: Paste the signing secret, then press Enter. Enter alone: where to find it."],
+      ["gitlab", "webhook start gitlab", "needs: Paste the signing token, then press Enter. Enter alone: where to find it."],
+      ["gitlab-server", "webhook start gitlab-server", "runs"],
+      ["slack", "webhook start slack", "needs: Paste the signing secret, then press Enter. Enter alone: where to find it."],
+      ["linear", "webhook start linear", "needs: Paste the signing secret, then press Enter. Enter alone: where to find it."],
+      ["other", "webhook start other", "runs"],
+    ]);
+  });
+
+  it("the list of all commands: each row runs, opens its list, or says what to type", () => {
+    expect(Object.fromEntries(nexts("peerlink ").map(([t, , x]) => [t, x]))).toEqual({
+      message: "list",
+      reply: "list",
+      send: "list",
+      share: "list",
+      unshare: "list",
+      inbox: "runs",
+      status: "runs",
+      invite: "runs",
+      accept: "needs: Paste the invite link, then press Enter.",
+      ask: "list",
+      files: "runs",
+      save: "needs: Type the name of the file, then press Enter. Enter alone: the list.",
+      rename: "needs: Type the new name, then press Enter.",
+      username: "needs: Type a username to choose it. Enter alone: yours.",
+      email: "needs: Type the mail address, then press Enter.",
+      org: "needs: Type your work mail address. Enter alone: your org.",
+      mcp: "list",
+      webhook: "list",
+      block: "list",
+      unblock: "needs: Type a name, then press Enter.",
+      remove: "list",
+      help: "runs",
+    });
+  });
+
+  it("every row of every list and of the home screen: no row runs while it needs a value, and none leaves the box silent", () => {
+    const n = names();
+    const lists = ["peerlink ", ...COMMANDS_FOR_TEST.map(([w]) => `peerlink ${w.trim()} `), "peerlink webhook start ", "peerlink mcp stop ", "peerlink files on "];
+    const silent: string[] = [];
+    for (const before of lists) for (const [t, line, x] of nexts(before, n)) if (x === "box with nothing said") silent.push(`${before}-> ${t} (${line})`);
+    for (const r of homeRows(n) as Array<Row & { need?: string }>) if (nextOf("peerlink ", 0, r, n) === "box with nothing said") silent.push(`home -> ${r.text}`);
+    expect(silent).toEqual([]);
+    expect(nexts("peerlink message ").map(([, , x]) => x)).toEqual([...Array(4).fill("needs: Type your message, then press Enter."), "ready"]);
+    expect(nexts("peerlink send ").map(([, , x]) => x)).toEqual(Array(3).fill("needs: Type the path of the file, then press Enter."));
+    expect(homeRows(n).map((r: Row) => nextOf("peerlink ", 0, r, n))).toEqual([...Array(4).fill("needs: Type your message, then press Enter."), "agent", "list", "list", "runs", "needs: Paste the invite link, then press Enter.", "list"]);
+  });
+});
+
 describe("each row gives the line that its words say", () => {
   it('"share": a contact, a connected chat app, a new chat app (connect and share), a service', () => {
     expect(table("peerlink share ")).toEqual([

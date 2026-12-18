@@ -116,7 +116,8 @@ describe("the list over the input box", () => {
     expect((await list())[2]).toBe("❯ sara/web | sara's session");
     expect(await key("return")).toBe(false);
     expect(box.text).toBe("peerlink message sara/web: ");
-    expect(await list()).toEqual([]);
+    // (The list closed; the line over the box says what the line still needs.)
+    expect(await list()).toEqual(["Type your message, then press Enter."]);
   });
 
   it("it filters while typing; Up goes round; Tab takes the row too; Esc closes it until the text changes", async () => {
