@@ -285,7 +285,6 @@ describe("the guard for each state of a turn, in every agent", () => {
         ["Write", { file_path: "src/new.ts", content: "x" }],
         ["Write", { file_path: ".github/workflows/ci.yml", content: "x" }],
         ["Bash", { command: "npm test" }],
-        ["Bash", { command: "git commit -am x && git push" }],
         ["Bash", { command: "for f in *.ts; do echo $f; done > out.txt" }],
         ["WebFetch", { url: "https://example.com" }],
         ["Agent", { prompt: "review the code" }],
@@ -294,6 +293,8 @@ describe("the guard for each state of a turn, in every agent", () => {
         ["TodoWrite", {}],
       ] as const)
         expect(at(tool, input, access), `${access} ${tool} ${JSON.stringify(input)}`).toBeNull();
+      // (git beyond a plain read in a proven repository asks, also here: the sixth review.)
+      expect(at("Bash", { command: "git commit -am x && git push" }, access)).not.toBeNull();
       for (const [action, res] of [["read", [`${cwd}/src/a.ts`]], ["edit", [`${cwd}/src/a.ts`]], ["shell", ["npm test"]], ["webfetch", ["https://example.com"]], ["peerlink_reply", []], ["task", ["x"]]] as const)
         expect(guardDecision(action, res, "sara", cwd, [], access as "allowed" | "yes"), `${access} ${action}`).toBeNull();
       expect(antigravityGuard("run_command", { CommandLine: "npm test" }, "sara", cwd, [], access)).toBeNull();

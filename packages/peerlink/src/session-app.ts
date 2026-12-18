@@ -3007,10 +3007,12 @@ export class SessionApp extends PeerApp {
           // turn before neither proves nor changes anything of a turn that started after it.
           if (s.checked === true) this.modSeen = true;
           const at = typeof s.at === "number" && Number.isFinite(s.at) ? s.at : 0;
-          if (s.checked === true && at > 0 ? at > this.turnStartTime : this.stopAt > this.turnStartAt && this.toolAt <= this.stopAt) {
+          // (The person's Esc, by the agent's own record after this turn's start: the turn ended with no Stop hook.)
+          const esc = this.transcript !== null && lastTurnStopped(this.transcript, this.turnStartTime);
+          if ((s.checked === true && at > 0 ? at > this.turnStartTime : this.stopAt > this.turnStartAt && this.toolAt <= this.stopAt) || esc) {
             this.endSeenAt = ++this.eventNo;
             this.endTurn(false);
-          }
+          } else if (this.transcript === null) this.endTurn(false); // (no record to read: the status only, never a proof)
         }
         break;
       case "PromptIdle":
