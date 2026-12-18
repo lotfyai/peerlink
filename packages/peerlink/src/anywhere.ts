@@ -10,11 +10,11 @@
 // A plain session has no session id: an invite or an accept made there never shares a peerlink session,
 // and it cannot receive messages. Every answer that needs it says: start a session with peerlink.
 import { agentPpid } from "./parent.ts";
-import { PRIVATE_LINE, typedCommand, clearLines, codexFit, hookJson, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
+import { PRIVATE_LINE, typedCommand, clearLines, codexFit, hookJson, personLine, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { onlyCode, waitsForCode } from "./org.ts";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { anyShell, hookShimPath, shimCommand } from "./install.ts";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
@@ -23,6 +23,7 @@ import { INVITE_BASE } from "./app.ts";
 import { goneAnswer } from "./gone.ts";
 import { unwrapPastes } from "./paste.ts";
 import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic, oneSpelling, renameOver } from "./fsutil.ts";
+import { loadState, updateState } from "./store.ts";
 import { toolsFile, wakeCodex, writeToolsFile } from "./codex-sleeper.ts";
 import { hooksTrusted, userHooks, withServer, withoutServer } from "./codex-user.ts";
 import { installCodexSkills, removeCodexSkills, syncCodexSkills } from "./codex-skills.ts";
@@ -81,6 +82,14 @@ export const ACTIVATED_LINE = "peerlink is on in this project now.\nTo receive m
 /** The filter ran this with another Node.js, because the one of setup is gone (filter.sh). */
 const REPAIR_LINE = "peerlink needs a repair: the Node.js that it used is gone (an update or a version switch). In a terminal, run: npx -y peerlink-cli setup. Then type the command again.";
 export const STILL_WORKING = "peerlink did not finish in 20 seconds, so it stopped. Check your internet connection, then type the command again. For a message, first type: peerlink status (it shows if the message went out).";
+/** The worker of a hook (anywhereHookMain): it may work this long, and the hook waits for it this long. */
+const WORKER_MS = 5 * 60_000;
+// (A little over the 20 s of the plugin's hook, which an awake Codex session answers with (throughHelper), and under the 25 s.)
+const WAIT_MS = 22_000;
+/** The hook's answer when its worker needs longer: the worker goes on, and its answer comes at the next chance, whole. */
+export const TAKES_LONGER = "○ This takes longer than usual\n\n  The result comes with your next peerlink command here.";
+/** Answers that a worker finished after its hook had answered (they wait in state.json as notices): shown with this answer. */
+let laterNotes: string[] = [];
 
 
 // ------------------------------------------------------------------ paths
@@ -332,6 +341,8 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }, project
     // The person typed this line in that conversation (for the code of a mail: org-command.ts).
     held.app.hookLine = line;
     const say = await runForm(held.app, runCommand, form);
+    // (The answers of commands that were slower than an earlier hook: they come with this answer, each one whole.)
+    laterNotes = await takeLater().catch(() => []);
     // The next step that peerlink names is a new conversation, or the id of this one is not known: then the next start
     // in this folder has this session, one time. (Else the same conversation, opened again, finds it.)
     if (project && (project.conv === null || (!project.agent && noTerminal()))) await carryToNextStart(held.app.session);
@@ -341,7 +352,8 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }, project
     return String((e as Error)?.message ?? e);
   });
   let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), LIMIT_MS)));
+  const worker = process.env.PEERLINK_ANYWHERE_WORKER === "1";
+  const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), worker ? WORKER_MS : LIMIT_MS)));
   const text = await Promise.race([work, late]);
   clearTimeout(timer);
   const app = held.app as SessionApp | null;
@@ -354,9 +366,24 @@ async function runWithLimit(form: { kind: AnywhereKind; words: string }, project
   }
   if (text === null) {
     await fs.rm(lastFile(), { force: true }).catch(() => {});
-    return STILL_WORKING;
+    return worker ? STILL_WORKING.replace("20 seconds", "5 minutes") : STILL_WORKING;
   }
   return text;
+}
+
+/**
+ * The notices that wait in state.json for the next session (session-app.ts takeSavedNotices): the answer of a command that
+ * was slower than its hook (anywhereHookMain), and what came while only a terminal ran. A session where peerlink is not
+ * loaded yet has no helper to show them: this answer shows them, each one whole, and takes them out.
+ */
+async function takeLater(): Promise<string[]> {
+  if (!(await loadState()).notices?.length) return [];
+  let out: string[] = [];
+  await updateState((st) => {
+    out = (st.notices ?? []).filter((n) => Date.now() - n.at < 7 * 24 * 3_600_000).map((n) => n.text);
+    delete st.notices;
+  });
+  return out;
 }
 
 /** A command that needs peerlink loaded in this session (the project is on already): the two steps. */
@@ -433,14 +460,19 @@ export async function anywhereHook(raw: string, argv: string[] = []): Promise<st
   // the command; it must never run twice.
   const codex = argv.includes("--codex") || typeof input.turn_id === "string";
   if (await helperOfThisSession(input, codex)) return null;
-  // Codex: a stopped prompt, always: the label is then "Hook stopped", not the red "Blocked by hook", and the model sees
-  // neither the prompt nor the answer (no additionalContext: that would stay in its history). Only a line with a mail
-  // address or a mail code is blocked in both agents: then nothing depends on how the agent treats a stopped prompt.
+  // Codex: a stopped prompt, always, also for a line with a mail address or a mail code: the label is then "Hook stopped",
+  // not "Blocked by hook", and the model sees neither the prompt nor the answer (no additionalContext: that would stay in
+  // its history). Codex keeps a stopped prompt out of the model's history and the session's record as it does a blocked
+  // one (codex-rs core turn.rs, 0.170 to 0.178: only should_stop counts). Claude Code: a line with a mail address or a
+  // mail code is blocked.
   // (The lines to type have the form of this window: "/peer status", "$peerlink status"; root.mjs.)
+  // (Notices that waited, laterNotes: Codex draws them as an entry of their own above the answer, systemMessage, only for the
+  // person; Claude Code reads them under the answer.)
+  const notes = (): string => laterNotes.map((n) => shown(personLine(n), rootHere(input, codex))).join("\n");
   const block = (say: string, reason = shown(clearLines(say), rootHere(input, codex))): string =>
     // Claude Code: a stopped prompt leaves the input box empty (a blocked one comes back into it). A long text
     // is blocked: a stopped prompt stays in the model's history.
-    hookJson((codex || String(input.prompt).length <= 2000) && !(form?.kind === "email" && PRIVATE_LINE.test(form.words)) ? { continue: false, stopReason: reason } : codex ? { decision: "block", reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+    hookJson(codex || (String(input.prompt).length <= 2000 && !(form?.kind === "email" && PRIVATE_LINE.test(form.words))) ? { continue: false, stopReason: codex || !notes() ? reason : `${reason}\n\n${notes()}`, ...(codex && notes() ? { systemMessage: notes() } : {}) } : { decision: "block", reason: notes() ? `${reason}\n\n${notes()}` : reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
   if (process.env.PEERLINK_REPAIR === "1") return block(REPAIR_LINE);
   if (!form || cannot) return block(cannot!);
   if (form.kind === "hint") return block(hintFor(form.words)!);
@@ -498,14 +530,111 @@ function readStdin(max: number, ms: number): Promise<string> {
   });
 }
 
+/**
+ * A command that is slower than the hook may wait must never be lost (FORM-007 where peerlink is not loaded yet, or
+ * asleep: Codex before it trusted the hooks, Claude Code before /reload-plugins). So the hook runs the work in a worker
+ * process of its own (`--worker <id>`, its own process group: the agent ends only the hook's group) and waits up to 20 s
+ * for its answer. Later than that, the hook answers TAKES_LONGER; the worker goes on (at most 5 minutes) and puts its
+ * answer, whole, in state.json's notices: the next peerlink command here shows it (takeLater), and a helper that starts
+ * shows it too. Files: run/aw-<id>.in (the hook input), .out (the answer), .late (the hook answered already). Windows:
+ * the agents end every process of a hook there (a job object), so the work stays in the hook, as before.
+ */
+async function viaWorker(raw: string, argv: string[]): Promise<string | null> {
+  const id = randomBytes(12).toString("hex");
+  const run = path.join(peerlinkHome(), "run");
+  const base = path.join(run, `aw-${id}`);
+  try {
+    await fs.mkdir(run, { recursive: true, mode: 0o700 });
+    await fs.writeFile(`${base}.in`, raw, { mode: 0o600, flag: "wx" });
+  } catch {
+    return anywhereHook(raw, argv);
+  }
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, "anywhere-hook", ...argv, "--worker", id], { detached: true, stdio: "ignore", env: { ...process.env, PEERLINK_ANYWHERE_WORKER: "1" } });
+  let gone = false;
+  child.on("exit", () => (gone = true));
+  child.on("error", () => (gone = true));
+  child.unref();
+  const take = async (): Promise<string | null> => {
+    const out = await fs.readFile(`${base}.out`, "utf8").catch(() => null);
+    if (out !== null) await fs.rm(`${base}.out`, { force: true }).catch(() => {});
+    return out;
+  };
+  for (const end = Date.now() + ((TEST_BUILD && Number(process.env.PEERLINK_TEST_AW_WAIT_MS)) || WAIT_MS); Date.now() < end; await new Promise((r) => setTimeout(r, 40))) {
+    const out = await take();
+    if (out !== null) return out || null;
+    // The worker ended with no answer (it failed): nothing for the agent, as when the hook itself fails.
+    if (gone && !existsSync(`${base}.out`)) {
+      await fs.rm(`${base}.in`, { force: true }).catch(() => {});
+      return null;
+    }
+  }
+  await fs.writeFile(`${base}.late`, "", { mode: 0o600 }).catch(() => {});
+  const last = await take();
+  if (last !== null) {
+    await fs.rm(`${base}.late`, { force: true }).catch(() => {});
+    return last || null;
+  }
+  let input: Record<string, unknown> = {};
+  try {
+    input = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    /* (the worker answers nothing then) */
+  }
+  const codex = argv.includes("--codex") || typeof input.turn_id === "string";
+  const reason = shown(TAKES_LONGER, rootHere(input, codex));
+  // (Claude Code: blocked, the line never stays in the model's history; Codex: stopped, "Hook stopped".)
+  return hookJson(codex ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+}
+
+/** The worker of viaWorker: the whole hook, with the longer limit; its answer goes to the hook, or (late) to state.json. */
+async function workerMain(id: string, argv: string[]): Promise<void> {
+  if (!/^[0-9a-f]{24}$/.test(id)) return;
+  const base = path.join(peerlinkHome(), "run", `aw-${id}`);
+  const raw = await fs.readFile(`${base}.in`, "utf8").catch(() => "");
+  await fs.rm(`${base}.in`, { force: true }).catch(() => {});
+  let out: string | null = null;
+  try {
+    out = await anywhereHook(raw, argv);
+  } catch {
+    out = null;
+  }
+  const save = async (): Promise<void> => {
+    let text = "";
+    try {
+      const v = JSON.parse(out ?? "") as { stopReason?: unknown; reason?: unknown; systemMessage?: unknown };
+      text = [v.systemMessage, typeof v.stopReason === "string" ? v.stopReason : v.reason].filter((x): x is string => typeof x === "string" && x.trim() !== "").join("\n\n");
+    } catch {
+      /* no answer */
+    }
+    if (text) await updateState((st) => void (st.notices = [...(st.notices ?? []), { text, at: Date.now() }].slice(-20)));
+    await fs.rm(`${base}.late`, { force: true }).catch(() => {});
+  };
+  if (existsSync(`${base}.late`)) return save();
+  await writeFileAtomic(`${base}.out`, out ?? "");
+  // The hook can have given up between the look above and this write: then the answer is taken back here and saved.
+  if (existsSync(`${base}.late`)) {
+    const mine = `${base}.mine`;
+    if (await fs.rename(`${base}.out`, mine).then(() => true, () => false)) {
+      await fs.rm(mine, { force: true }).catch(() => {});
+      await save();
+    }
+  }
+}
+
 /** `peerlink anywhere-hook [--codex]`: always exit 0; print at most one JSON line. */
 export async function anywhereHookMain(argv: string[]): Promise<void> {
   // Only the one JSON line may reach the agent: the one-shot app's log lines would show up there.
   if (process.env.PEERLINK_ANYWHERE_DEBUG !== "1") process.stderr.write = (() => true) as typeof process.stderr.write;
+  const w = argv.indexOf("--worker");
+  if (w >= 0) {
+    await workerMain(argv[w + 1] ?? "", argv.filter((_, i) => i !== w && i !== w + 1)).catch(() => {});
+    process.exit(0);
+  }
   let out: string | null = null;
   try {
     // A big paste reaches the hook whole (seen: 1.2 MB); a message file can be 10 MB.
-    out = await anywhereHook(await readStdin(16_000_000, 5000), argv);
+    const raw = await readStdin(16_000_000, 5000);
+    out = WINDOWS ? await anywhereHook(raw, argv) : await viaWorker(raw, argv);
   } catch {
     out = null;
   }

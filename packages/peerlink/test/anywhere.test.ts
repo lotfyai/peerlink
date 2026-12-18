@@ -54,7 +54,7 @@ afterAll(async () => {
 
 const peers: Peer[] = [];
 
-/** The hook's answer as the person sees it: Claude Code stops the prompt (stopReason), Codex blocks it (reason). */
+/** The hook's answer as the person sees it: a stopped prompt (stopReason; Codex always), or a blocked one (reason). */
 const answer = (out: string): Record<string, any> => {
   const v = JSON.parse(out) as Record<string, unknown>;
   return v.continue === false ? { ...v, reason: v.stopReason } : v;
@@ -762,6 +762,30 @@ describe("the runner (peerlink anywhere-hook)", () => {
     expect(await say("peerlink message sara hi")).toBe("Type a name, then a colon, then the text: peerlink message <name>: <text>");
     expect(await say("peerlink")).toMatch(/\n {4}invite +a link/);
   }, 60_000);
+
+  it("FORM-007/010, a command slower than the hook may wait: the hook says so, the work goes on, and its answer comes whole with the next command (Codex: an entry of its own)", async () => {
+    const codexHome = await tmpDir("aw-codex");
+    const env = { PEERLINK_TEST_CLAUDE_ARGS: "codex", CODEX_HOME: codexHome };
+    const input = hookInput("$peerlink status", { turn_id: "t-1" });
+    // (The hook waits 1 ms here: every command is "slower".)
+    const first = answer((await hook(sara, input, ["--codex"], { ...env, PEERLINK_TEST_AW_WAIT_MS: "1" })).out);
+    expect(first).toMatchObject({ continue: false, stopReason: "○ This takes longer than usual\n\n  The result comes with your next peerlink command here." });
+    expect(first.decision).toBeUndefined();
+    // The worker finished after the hook: its answer waits, whole, as a notice for the next chance.
+    const state = path.join(sara, "state.json");
+    let saved: Array<{ text: string }> = [];
+    for (const end = Date.now() + 30_000; !saved.length && Date.now() < end; await new Promise((r) => setTimeout(r, 100)))
+      saved = ((JSON.parse(await fs.readFile(state, "utf8").catch(() => "{}")) as { notices?: Array<{ text: string }> }).notices ?? []);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.text).toMatch(/^\S+ {3}/);
+    expect(await fs.readdir(path.join(sara, "run")).then((f) => f.filter((x) => x.startsWith("aw-")))).toEqual([]);
+    // The next command: its own answer, and the one that waited above it, never cut, with peerlink: in front.
+    const next = answer((await hook(sara, hookInput("$peerlink status", { turn_id: "t-2" }), ["--codex"], env)).out);
+    expect([next.continue, next.decision]).toEqual([false, undefined]);
+    expect(next.systemMessage.startsWith(`peerlink: ${saved[0]!.text.split("\n")[0]}`)).toBe(true);
+    for (const l of saved[0]!.text.split("\n").filter((x) => x.trim())) expect(next.systemMessage).toContain(l.trim());
+    expect(JSON.parse(await fs.readFile(state, "utf8")).notices).toBeUndefined();
+  }, 90_000);
 
   it("a task word of an earlier version: the runner answers it itself, in Claude Code and in Codex, and turns nothing on in the project", async () => {
     const dir = await tmpDir("gone");

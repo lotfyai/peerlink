@@ -1013,6 +1013,24 @@ export function launchedWithChannel() {
 export function out(obj) {
   process.stdout.write(hookJson(obj));
 }
+/**
+ * One notice as the person reads it where peerlink has no bar (Codex, Antigravity CLI): its first line starts with
+ * "peerlink: ", so that every notice belongs visibly to peerlink, and its other lines stand indented under it. Never cut.
+ * A "." ends it only where its last sentence has no end sign and does not end with a line to type: a "." after a command
+ * would be typed with it.
+ */
+export function personLine(text) {
+  const lines = String(text).replace(/\r/g, "").split("\n").map((l) => l.trimEnd());
+  while (lines.length && !lines.at(-1).trim()) lines.pop();
+  if (!lines.length) return "";
+  const first = lines[0].replace(/^peerlink: /, "");
+  const typed = /(?:^|[\s:(])(?:\$peerlink|\/peer(?:link)?|peerlink|npx|agy|codex|opencode)\b[^.!?]*$/.test(first.replace(/^.*[.!?] (?=[A-Z])/, ""));
+  // (A notice of several lines is a block: its lines are its own, also the last.)
+  const dot = lines.length > 1 || /[.!?…:"')\]>]$/.test(first) || typed ? "" : ".";
+  const rest = lines.slice(1).map((l) => (!l.trim() || /^\s/.test(l) ? l : `  ${l}`));
+  return [`peerlink: ${first}`, ...rest].join("\n") + dot;
+}
+
 export const hookJson = (obj) => (WINDOWS ? JSON.stringify(obj).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) : JSON.stringify(obj));
 
 /**

@@ -5,17 +5,22 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, bareCode, codeWaits, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint, waitForHelpers, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, ROOT_TAKEN, personLine, bareCode, codeWaits, goneLine, knownFirstWord, unknownWord, holdsPeerlinkLine, rooted, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint, waitForHelpers, WAKE_PROMPT, askService, noteEnded, besideLine, besideOld, besideWait, clearStale, markStale, runBeside, staleFor, stopRunBeside } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
  * Stop the prompt with peerlink's answer. `done`: the input box is empty after it. Else the prompt is blocked: in Claude
  * Code it comes back into the input box, and the model never sees it.
- * Codex: the box is empty both ways, and the model sees neither. A stopped prompt has the plain label "Hook stopped", a
- * blocked one the red "Blocked by hook": that is for what went wrong.
+ * Codex: always a stopped prompt, "Hook stopped" (FORM-009). Codex treats a stopped and a blocked prompt the same way: the
+ * box is empty, the prompt is in neither the model's history nor the session's record (codex-rs core turn.rs: only
+ * should_stop counts), also while a turn runs. Only the label differs, and "Blocked by hook" reads as a refusal: a
+ * success must never look like one. `notes`: notices that waited (Codex): an entry of their own in the same item, above
+ * the answer, so the answer and its one next step stay the last lines.
  */
-const block = (say, done = false, reason = clearLines(isCodexHook() ? say.replace("Your text is still in the input box: press Enter to try again", "To try again, press the up arrow, then Enter").replace("press Enter again (your text is still in the input box)", "press the up arrow, then Enter").replace("Your text is still in the input box: press Enter when the work ended.", "When the work ended: press the up arrow, then Enter.") : say)) =>
-  show(isCodexHook() && !done ? { decision: "block", reason } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+const block = (say, done = false, notes = []) => {
+  const reason = clearLines(isCodexHook() ? say.replace("Your text is still in the input box: press Enter to try again", "To try again, press the up arrow, then Enter").replace("press Enter again (your text is still in the input box)", "press the up arrow, then Enter").replace("Your text is still in the input box: press Enter when the work ended.", "When the work ended: press the up arrow, then Enter.") : say);
+  show(isCodexHook() ? { continue: false, stopReason: reason, ...(notes.length ? { systemMessage: notes.join("\n") } : {}) } : done ? { continue: false, stopReason: reason } : { decision: "block", reason, hookSpecificOutput: { hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true } });
+};
 
 /**
  * Lines for the person at the next hook, never for the model: in Codex the notices (it has no bar), in a Claude
@@ -25,8 +30,9 @@ async function personNotices(helper) {
   if (!helper) return [];
   const r = await request(helper, { event: "TakeNotices" }, 1000);
   const list = r && typeof r === "object" && Array.isArray(r.notices) ? r.notices : [];
-  // (Claude Code: up to 4000 signs, so a line that the person typed and that did not go out comes back whole: session-app.ts unsent.)
-  return list.filter((x) => typeof x === "string").map((x) => (isCodexHook() ? `peerlink: ${x.slice(0, 200)}.` : `peerlink: ${x.slice(0, 4000)}`));
+  // (Claude Code: up to 4000 signs, so a line that the person typed and that did not go out comes back whole: session-app.ts unsent.
+  // Codex draws every line of a hook's text, never cut: each notice whole, with peerlink: in front (FORM-010, lib.mjs personLine).)
+  return list.filter((x) => typeof x === "string").map((x) => (isCodexHook() ? personLine(x) : `peerlink: ${x.slice(0, 4000)}`));
 }
 
 /** The RunCommand request: big text (a paste) goes in a private file in the run folder, not in the socket line. */
@@ -156,7 +162,8 @@ async function main() {
       const first = input.source === "startup" || input.source === undefined;
       // What is new: "This new session is shared with nobody", or a name that another session has now.
       const news = (Array.isArray(reach?.news) ? reach.news : []).filter((x) => typeof x === "string").slice(0, 6).map((x) => x.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 300));
-      const message = [sharedLine, mcp, ...news].filter(Boolean).map((x, i) => (i || x.startsWith("peerlink: ") ? x : `peerlink: ${x}`)).join("\n") || (first ? "peerlink is on in this session. To connect with a person: peerlink invite" : null);
+      // (Each line is one item: each one starts with peerlink:, FORM-010.)
+      const message = [sharedLine, mcp, ...news].filter(Boolean).map((x) => (x.startsWith("peerlink: ") ? x : `peerlink: ${x}`)).join("\n") || (first ? "peerlink is on in this session. To connect with a person: peerlink invite" : null);
       show({ ...(message ? { systemMessage: message } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: ctx } });
       return;
     }
@@ -242,9 +249,11 @@ async function main() {
           // was not sent, take the other way: Claude Code puts the prompt back in the input box.
           // Other people's messages (a window without the monitor) never go in a stopped prompt's text: the model can
           // read that later. A blocked prompt's text is only for the person.
-          const waiting = isCodexHook() ? [] : await personNotices(helper);
-          // (While a turn runs, always the form that rejects only this prompt: "continue": false would end the running turn.)
-          block([r.say, ...waiting].join("\n"), r.mid !== true && (isCodexHook() ? !PRIVATE_LINE.test(fastArgs) : (!waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say))));
+          // (Codex: the notices that wait come with the answer, as an entry of their own: FORM-010.)
+          const waiting = await personNotices(helper);
+          // (Claude Code, while a turn runs: always the form that rejects only this prompt: "continue": false would end the running turn.)
+          if (isCodexHook()) block(r.say, true, waiting);
+          else block([r.say, ...waiting].join("\n"), r.mid !== true && !waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say));
           return;
         }
         // The digits while a code waits: never given to the model, also when the helper did not answer.
