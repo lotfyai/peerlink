@@ -68,17 +68,15 @@ beforeAll(async () => {
   peers.push(shop, always, asks, me);
   const inv = await always.call("create_invite", { name: "omar" });
   expect((await shop.call("accept_invite", { link: inv.data.link })).isError).toBe(false);
-  // "It's me": Sara's own choice for Omar in the session "docs".
+  // "It's me": Sara's own choice for Omar in the session "docs": her own typed line, the plain question, and her own yes
+  // (the agent's call cannot give "It's me": access-rows a781767 and M4 of the sixth review).
+  const typed = async (line: string): Promise<string> => String(((await me.signal({ event: "RunCommand", args: line, prefixed: true })) as { say?: string } | null)?.say ?? "");
   for (const end = Date.now() + 15_000; ; await quiet(200)) {
-    let r = await me.call("command", { args: "share with omar it's me" });
-    if (r.data?.opens === true) {
-      await me.userSays();
-      r = await me.call("confirm_send", { confirm_id: r.data.confirm_id });
-      await me.signal({ event: "Stop" });
-    }
-    if (/is you in this session/.test(`${r.text}\n${String(r.data?.say)}`)) break;
-    if (Date.now() > end) throw new Error(`share with omar it's me: ${r.text}`);
+    const q = await typed("share with omar it's me");
+    if (/^Is Omar you\?/.test(q) && /is you in this session/.test(await typed("yes"))) break;
+    if (Date.now() > end) throw new Error(`share with omar it's me: ${q}`);
   }
+  await me.signal({ event: "Stop" });
   const ends = Object.values(JSON.parse(await fs.readFile(path.join(saraHome, "endpoints.json"), "utf8")).byDir) as Array<{ id: string; name: string }>;
   meSession = ends.find((e) => e.name === "docs")!.id;
   saraBoxPk = fromB64(((await (await fetch(`${relay.url}/keys/${saraCode}`)).json()) as { box_pk: string }).box_pk);
