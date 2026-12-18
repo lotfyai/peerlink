@@ -900,7 +900,12 @@ describe("the runner (peerlink anywhere-hook)", () => {
     // Sara writes from the session where peerlink is not loaded yet; the answer reaches that project's session.
     const sent = answer((await hook(sara, hookInput("peerlink message ali: hi from sara", { session_id: "plain-2" }))).out);
     expect(sent.reason).not.toContain("has not shared");
-    const got = await a.waitEvent((x) => x.content === "hi from sara", 15_000);
+    // (Right after the share: the one-shot helper reads the server's list again before it says that nothing is shared.)
+    expect(sent.reason).toMatch(/^✓ Sent to ali/i);
+    // (On a failure: what Ali's helper logged, and what the sender read.)
+    const got = await a.waitEvent((x) => x.content === "hi from sara", 15_000).catch((e: Error) => {
+      throw new Error(`${e.message}\nSara read: ${String(sent.reason).slice(0, 300)}`);
+    });
     await a.signal({ event: "Stop" });
     await a.userSays();
     // peerlink is not loaded in Sara's session: no helper is there for an answer, and nothing waits for it.

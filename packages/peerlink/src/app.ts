@@ -3847,7 +3847,14 @@ export class PeerApp {
    * user typed. Returns the endpoint and its name, or the result to give back (nothing was sent).
    */
   protected async reachableTarget(c: Contact, want: string | null, again?: (target: string) => string): Promise<{ endpoint: string; name: string } | { result: Record<string, unknown> }> {
-    const list = ((await loadState()).reachable ?? []).filter((r) => isPerson(r, c.code));
+    let list = ((await loadState()).reachable ?? []).filter((r) => isPerson(r, c.code));
+    // A session that this person shared a moment ago can be newer than the list that this helper read at its login (a
+    // one-shot helper of a window where peerlink is not loaded yet reads it once): before "nothing is shared", the
+    // server's list is read again, one time.
+    if (!list.length && this.listsShares) {
+      await this.syncShared(-1, true).catch(() => {});
+      list = ((await loadState()).reachable ?? []).filter((r) => isPerson(r, c.code));
+    }
     const lower = shortName(c);
     if (want) {
       const hit = list.find((r) => r.endpoint === want || r.name.toLowerCase() === want.toLowerCase());
