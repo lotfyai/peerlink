@@ -242,6 +242,31 @@ describe("liveness", () => {
     expect(alice.p.events.filter((x) => x.meta.event === "peer_back")).toHaveLength(0);
   }, 90_000);
 
+  it("a session whose computer sleeps (SIGSTOP) with a message on its way: the sender never reads 'nothing was sent', and the message arrives one time when it wakes", async () => {
+    // (Two people of their own: the notices about a lost session are counted for each pair of sessions.)
+    const dora = await person("dora", "Dora", "main");
+    const eli = await person("eli", "Eli", "desk");
+    await connect(dora, eli, "Eli");
+    const pid = helperOf(eli.p);
+    process.kill(pid, "SIGSTOP");
+    try {
+      const s = await dora.p.send("Eli", "sent while asleep", { session: "desk" });
+      // A copy reached the frozen helper's connection: it is not known if it has it, and it must not be sent again.
+      expect(s.data.status, s.text).toBe("unknown");
+      expect(s.data.say).toContain("It is not known if");
+      expect(s.data.say).not.toMatch(/Nothing was sent|Send it again/);
+      // The person sends the same text again: not as a new message (it could arrive two times, and run two times).
+      const again = await dora.p.send("Eli", "sent while asleep", { session: "desk" });
+      expect(again.data.status).toBe("already_sent");
+      expect(again.data.say).toContain("It is not known yet if Eli got this text");
+    } finally {
+      process.kill(pid, "SIGCONT");
+    }
+    await eli.p.waitEvent((x) => x.content === "sent while asleep", 30_000);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(eli.p.events.filter((x) => x.content === "sent while asleep")).toHaveLength(0);
+  }, 90_000);
+
   it("get_status says lost for a stopped helper, within about 3 s", async () => {
     const pid = helperOf(bob.p);
     process.kill(pid, "SIGSTOP");

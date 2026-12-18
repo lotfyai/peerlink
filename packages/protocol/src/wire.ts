@@ -110,4 +110,6 @@ export interface SendResult {
   sessions?: string[];
   /** The session is not shared with the sender, so the answer does not say if it is open ("queued" in any case). */
   hidden?: true;
+  /** `offline`: how long ago the session's connection ended with no goodbye (a short gap: the server restarted, a moment of no network). */
+  gone_ms?: number;
 }

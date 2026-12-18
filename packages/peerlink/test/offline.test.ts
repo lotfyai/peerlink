@@ -64,3 +64,34 @@ it("a message typed while the connection is down waits, and arrives one time whe
   await new Promise((x) => setTimeout(x, 3000));
   expect(b!.events.filter((e) => e.content.includes("typed in the train")).length).toBeLessThanOrEqual(1);
 }, 120_000);
+
+it("every connection breaks for a few seconds (the server restarts): a send in that moment tries again by itself and arrives, one time", async () => {
+  const url = `http://127.0.0.1:${(line.address() as net.AddressInfo).port}`;
+  const [a, b] = await Promise.all(
+    [["cid", url], ["dan", url]].map(async ([n, r]) => {
+      const home = await newHome(`gap-${n}`);
+      homes.push(home);
+      await promisify(execFile)(process.execPath, [CLI, "init", "--relay", r!, "--name", n!], { env: { ...process.env, PEERLINK_HOME: home } });
+      const p = await startPeer(home, n!);
+      peers.push(p);
+      return p;
+    }),
+  );
+  const inv = await a!.call("create_invite", { name: "dan" });
+  await b!.call("accept_invite", { link: inv.data.link });
+  await nextBarNotice(a!.home);
+  const first = await a!.call("command", { args: "message dan/dan: before the gap" });
+  expect(first.data.status, first.text).toBe("delivered");
+  await b!.waitEvent((e) => e.content === "before the gap", 20_000);
+  // Every line breaks with no goodbye, and the server is back after 3 s.
+  up = false;
+  for (const s of sockets) s.destroy();
+  setTimeout(() => (up = true), 2000);
+  const t0 = Date.now();
+  const r = await a!.call("command", { args: "message dan/dan: in the gap" });
+  expect(r.data.status, r.text).toBe("delivered");
+  expect(Date.now() - t0).toBeLessThan(15_000);
+  await b!.waitEvent((e) => e.content === "in the gap", 20_000);
+  await new Promise((x) => setTimeout(x, 1500));
+  expect(b!.events.filter((e) => e.content === "in the gap")).toHaveLength(0);
+}, 120_000);

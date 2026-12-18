@@ -17,7 +17,7 @@ import { checkBinding, fromB64, fromUtf8, originOf, randomInstanceId, toB64, uli
 import { boxBeforeNm, boxDecryptAfterNm, boxEncryptAfterNm } from "@peerlink/protocol/sodium";
 import { testNumber, homeFile, pidAlive } from "./fsutil.ts";
 import type { Identity } from "./identity.ts";
-import type { Contact } from "./store.ts";
+import { loadState, sessionState, type Contact } from "./store.ts";
 import { CAN_WAKE, canWake, failWords, newSigns, readOutput, startRun, wakeCommand, type RunHandle, type RunSigns, type WakeCommand } from "./wake.ts";
 import { addRunLine, clearMark, clearServiceInfo, isHeld, loadWake, markEnded, runDir, serviceSocket, soonHeld, takeEnded, writeMark, writeServiceInfo, type HeldGrant, type RunEnd, type WakeFile, type WakeRecord } from "./wake-store.ts";
 
@@ -182,6 +182,15 @@ export function codexHasConversation(conv: string): boolean {
     }
   }
   return false;
+}
+
+/** Did a helper of this session take this message id already (state.json, the list of seen ids)? Only read here. */
+async function seenHere(endpoint: string, id: string): Promise<boolean> {
+  try {
+    return Boolean(sessionState(await loadState(), endpoint).seen[id]);
+  } catch {
+    return false;
+  }
 }
 
 export class WakeService {
@@ -390,6 +399,13 @@ export class WakeService {
     // not this process's: it is not confirmed, so the server keeps it for the person's own sessions.
     if (this.stopping || env?.kind !== "peer" || (env.session !== h.rec.wake && !(later && env.session === h.rec.endpoint))) return false;
     if (h.waiting.some((w) => w.env.id === env.id) || h.run?.batch.some((w) => w.env.id === env.id)) {
+      if (seq !== null) h.conn.ack([seq]);
+      return true;
+    }
+    // One message id is taken one time on this computer: a window of the session that took it already (its helper's list of
+    // seen ids, state.json; nothing of a message, only its id) means it is not taken again here, so a retry of the sender
+    // (the same id, after "not known") never gives a second run. (A run's helper writes the id there when it takes it.)
+    if (await seenHere(h.rec.endpoint, env.id)) {
       if (seq !== null) h.conn.ack([seq]);
       return true;
     }

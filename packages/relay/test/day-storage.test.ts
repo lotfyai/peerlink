@@ -338,7 +338,6 @@ async function chatDay(): Promise<void> {
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
-  "mailbox.envelopes": "a message of a person, a contact request, the notice 'that session closed', a webhook event (nd-hooks), a chat question (nd-chat), a receipt and a notice between two helpers (the small mark stands for the last two) are not kept any more. Still kept: 'accepted your invite' (step 8)",
   "mailbox.invites.payload": "step 8: the words of an invite move into the secret part of the link",
 };
 
