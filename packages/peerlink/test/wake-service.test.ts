@@ -10,7 +10,7 @@ import { Identity } from "../src/identity.ts";
 import { WakeService, grantHolds, keyMark, type WakeConn } from "../src/service-core.ts";
 import { sessionState, updateState, type Contact } from "../src/store.ts";
 import { RunSide } from "../src/wake-helper.ts";
-import { STRONGER_SWITCH, WAKE_PROMPT, processesBelow, wakeCommand, type WakeCommand } from "../src/wake.ts";
+import { STRONGER_SWITCH, WAKE_PROMPT, codexTrusts, processesBelow, wakeCommand, type WakeCommand } from "../src/wake.ts";
 import { WAKE_LINE } from "../src/antigravity.ts";
 import { askService, loadWake, newServiceSocket, newWakeId, runIn, runLineText, runLines, runsNow, serviceInfo, updateWake, type WakeRecord } from "../src/wake-store.ts";
 
@@ -856,6 +856,30 @@ describe("wake: only this user can be the background service (security pass 6, S
     expect(await raw(JSON.stringify({ event: "State", n: "0".repeat(32), mac: "1".repeat(64) }))).toBe("{}");
     // With the key (askService): the answer, and the proof was checked.
     expect((await askService({ event: "State" }))?.pid).toBe(process.pid);
+  });
+});
+
+describe("wake: Codex's own check of a folder that is no git repository", () => {
+  it("plain `codex exec` skips its git-repository check only where the person trusted the folder in Codex's own settings; through Codex's own background program it is never needed", () => {
+    const cx = mkdtempSync(path.join(os.tmpdir(), "pl-cx-"));
+    const shop = mkdtempSync(path.join(os.tmpdir(), "pl-shop-"));
+    const other = mkdtempSync(path.join(os.tmpdir(), "pl-other-"));
+    try {
+      expect(codexTrusts(cx, shop)).toBe(false);
+      writeFileSync(path.join(cx, "config.toml"), `model = "x"\n[projects.${JSON.stringify(shop)}]\ntrust_level = "trusted"\n[projects.${JSON.stringify(other)}]\ntrust_level = "untrusted"\n[tui]\ntrust_level = "trusted"\n`);
+      expect(codexTrusts(cx, shop)).toBe(true);
+      expect(codexTrusts(cx, other)).toBe(false);
+      expect(codexTrusts(cx, path.join(os.tmpdir(), "pl-nowhere"))).toBe(false);
+      const trusted = wakeCommand("codex", "c-1", { bin: "codex", codexTrusted: true });
+      expect(trusted.args).toContain("--skip-git-repo-check");
+      expect(trusted.args.filter((a) => STRONGER_SWITCH.test(a))).toEqual([]);
+      expect(wakeCommand("codex", "c-1", { bin: "codex" }).args).not.toContain("--skip-git-repo-check");
+      const remote = wakeCommand("codex", "c-1", { bin: "codex", codexHasIt: true, codexTrusted: true });
+      expect(remote.args).not.toContain("--skip-git-repo-check");
+      expect(remote.args.slice(-2)).toEqual(["--remote", "unix://"]);
+    } finally {
+      for (const d of [cx, shop, other]) rmSync(d, { recursive: true, force: true });
+    }
   });
 });
 

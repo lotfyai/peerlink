@@ -12,13 +12,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs, readdirSync, readFileSync, statSync } from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { checkBinding, fromB64, fromUtf8, originOf, randomInstanceId, toB64, ulid, utf8, type DropReason, type Envelope, type PeerMsgPlain, type ReceiptPlain, type ReceiptState } from "@peerlink/protocol";
 import { boxBeforeNm, boxDecryptAfterNm, boxEncryptAfterNm } from "@peerlink/protocol/sodium";
 import { testNumber, homeFile, pidAlive } from "./fsutil.ts";
 import type { Identity } from "./identity.ts";
 import { loadState, sessionState, type Contact } from "./store.ts";
-import { CAN_WAKE, canWake, failWords, newSigns, readOutput, startRun, wakeCommand, type RunHandle, type RunSigns, type WakeCommand } from "./wake.ts";
+import { CAN_WAKE, canWake, codexTrusts, failWords, newSigns, readOutput, startRun, wakeCommand, type RunHandle, type RunSigns, type WakeCommand } from "./wake.ts";
 import { addRunLine, clearMark, clearServiceInfo, isHeld, loadWake, markEnded, newServiceSocket, runDir, sameProof, serviceProof, soonHeld, takeEnded, writeMark, writeServiceInfo, type HeldGrant, type RunEnd, type WakeFile, type WakeRecord } from "./wake-store.ts";
 
 /** The connection of one wake id, as the service needs it (relay-client.ts gives the real one). */
@@ -612,7 +613,7 @@ export class WakeService {
     let cmd: WakeCommand;
     try {
       const launcher = rec.agent === "opencode" && rec.app ? (process.platform === "win32" ? [process.execPath, path.join(rec.app, "dist", "cli.js"), "opencode"] : rec.env?.PEERLINK_LAUNCHER ? [rec.env.PEERLINK_LAUNCHER, "opencode"] : undefined) : undefined;
-      cmd = wakeCommand(rec.agent, rec.conv, { bin: rec.bin ?? { "claude-code": "claude", codex: "codex", opencode: "opencode", antigravity: "agy" }[rec.agent], codexHasIt: rec.agent === "codex" && codexHasConversation(rec.conv), ...(launcher ? { launcher } : {}) });
+      cmd = wakeCommand(rec.agent, rec.conv, { bin: rec.bin ?? { "claude-code": "claude", codex: "codex", opencode: "opencode", antigravity: "agy" }[rec.agent], codexHasIt: rec.agent === "codex" && codexHasConversation(rec.conv), codexTrusted: rec.agent === "codex" && codexTrusts(rec.env?.CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), rec.dir), ...(launcher ? { launcher } : {}) });
       if (!existsSync(rec.dir)) throw new Error("the folder of the session is gone");
     } catch (e) {
       run.failed = /folder/.test((e as Error).message) ? "the folder of the session is gone" : (CAN_WAKE[rec.agent]?.why ?? "this agent cannot open a closed session");

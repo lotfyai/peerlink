@@ -16,6 +16,8 @@
 //   Antigravity CLI       peerlink's helper does not start in print mode, and peerlink's own tools are refused there. So
 //                         the guard would be off: NO wake. Its senders hear "closed".
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
 import { processesSoon } from "../../../plugin/hooks/windows.mjs";
 import type { WakeAgent } from "./wake-store.ts";
 
@@ -52,6 +54,12 @@ export interface CommandFacts {
   bin: string;
   /** Codex: its own background program has this conversation open now (a helper of it lives). */
   codexHasIt?: boolean;
+  /**
+   * Codex: the person trusted this folder in Codex's own settings (projects."<folder>".trust_level = "trusted"). Codex's
+   * plain `exec` refuses a folder that is no git repository even then, unless it is told to skip that check; a window does
+   * not ask. So the run skips it only where the person's own setting trusts the folder (codexTrusts).
+   */
+  codexTrusted?: boolean;
   /** OpenCode: peerlink's own launcher (it adds peerlink's plugin for that run only), as program and first arguments. */
   launcher?: string[];
 }
@@ -69,7 +77,7 @@ export function wakeCommand(agent: WakeAgent, conv: string, f: CommandFacts): Wa
       break;
     case "codex":
       // (The session's own folder, roots and sandbox are used again. exec asks nobody: a request for approval is refused.)
-      c = { file: f.bin, args: ["exec", "resume", conv, WAKE_PROMPT, "--json", ...(f.codexHasIt ? ["--remote", "unix://"] : [])] };
+      c = { file: f.bin, args: ["exec", "resume", conv, WAKE_PROMPT, "--json", ...(f.codexHasIt ? ["--remote", "unix://"] : f.codexTrusted ? ["--skip-git-repo-check"] : [])] };
       break;
     case "opencode": {
       const [file, ...first] = f.launcher?.length ? f.launcher : [f.bin, "--standalone"];
@@ -247,4 +255,36 @@ export async function processesBelow(root: number): Promise<Set<number>> {
   const below = new Set<number>();
   for (const todo = [root]; todo.length && below.size < 2000; ) for (const k of kids.get(todo.pop()!) ?? []) if (!below.has(k)) below.add(k), todo.push(k);
   return below;
+}
+
+/**
+ * Codex: does the person's own Codex settings file trust this folder? (`[projects."<folder>"]` with `trust_level =
+ * "trusted"`, as Codex writes it when the person trusts a folder in its window.) Read only; any doubt is "no".
+ */
+export function codexTrusts(codexHome: string, dir: string): boolean {
+  let toml = "";
+  try {
+    toml = readFileSync(path.join(codexHome, "config.toml"), "utf8");
+  } catch {
+    return false;
+  }
+  const want = new Set([path.resolve(dir)]);
+  try {
+    want.add(realpathSync(dir));
+  } catch {
+    /* gone: the run will say so */
+  }
+  let inside = false;
+  for (const raw of toml.split("\n")) {
+    const line = raw.trim();
+    const head = /^\[projects\.(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\]$/.exec(line);
+    if (head) {
+      const key = head[1] !== undefined ? (JSON.parse(`"${head[1]}"`) as string) : head[2]!;
+      inside = want.has(path.resolve(key));
+      continue;
+    }
+    if (line.startsWith("[")) inside = false;
+    else if (inside && /^trust_level\s*=\s*"trusted"\s*$/.test(line)) return true;
+  }
+  return false;
 }

@@ -62,7 +62,9 @@ export class WakeSession {
     const b = await begin(session, this.conv).catch((e) => (this.h.log(`wake: ${(e as Error).message}`), null));
     if (!b) return;
     if (b.over) {
-      // (Started for a run that is over: it would connect as the session with no window and no run. 0: its keeper ends too.)
+      // (Started for a run that is over: it would connect as the session with no window and no run. 0: its keeper ends too.
+      // Not in Codex: its own background program keeps this helper for its windows and serves the next run through it.)
+      if ((await this.h.agent()) === "codex") return;
       this.h.log("wake: the run of this helper is over, so it ends");
       process.exit(0);
     }
