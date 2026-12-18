@@ -156,7 +156,7 @@ describe("the same words in the terminal", () => {
   it("a person at a terminal: peerlink message sara: <text> sends with the session's checks", async () => {
     const r = await cli(["message", "sara:", "from", "the", "terminal"], { PEERLINK_TEST_TTY: "1" });
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toMatch(/Sent|To answer: peerlink yes|Type the number|shared/);
+    expect(r.out).toMatch(/Sent|To answer: peerlink yes|Type its number|shared/);
   }, 60_000);
 
   it("a closed session: the terminal says that nothing was sent, and the command ends with 1 (a script can see it)", async () => {

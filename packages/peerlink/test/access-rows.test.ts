@@ -504,7 +504,7 @@ describe("three people, one shared session", () => {
   it("ACCESSKIND-001, 002, 013: share with no row asks one question with the three rows; row 1 is Ask first; the lists say the row", async () => {
     const list = await types(shop, "share with eve");
     expect(list).toBe(
-      'How can Eve use "shop"?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands run at once.\n    4  It\'s me: runs as your own prompt.\n\n  Type the number: peerlink 1',
+      'How can Eve use "shop"?\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands run at once.\n    4  It\'s me: runs as your own prompt.\n\n  Type its number: peerlink 2',
     );
     expect((await endpoint(omar, "shop")).shares).toEqual([]);
     expect(await types(shop, "2")).toBe("✓ Eve can write to this session\n\n  Ask first: each message waits for your yes.\n  To stop it: peerlink unshare eve");

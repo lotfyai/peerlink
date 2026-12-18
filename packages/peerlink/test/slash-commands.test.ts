@@ -394,7 +394,7 @@ describe("every slash command", () => {
     for (const [where, root] of places) {
       const first = where.codex ? "$peerlink" : "/peer";
       // A list with numbers, a next step, a help head and an unknown word.
-      expect(await typed(ali, `${first} share`, where), root).toContain(`Type the number: ${root} 1`);
+      expect(await typed(ali, `${first} share`, where), root).toContain(`Type its number: ${root} 2`);
       expect(await typed(ali, `${first} send`, where), root).toContain(`To send one: ${root} send <name> <path>`);
       expect(await typed(ali, `${first} help all`, where), root).toMatch(root === "peerlink" ? /^All commands, with the word peerlink before them/ : new RegExp(`^All commands, with ${root.replace("$", "\\$")} before them`));
       // What is for a terminal stays the program's own line, in every place. (Codex: its own list in that place.)
@@ -406,9 +406,9 @@ describe("every slash command", () => {
     const mark = path.join(ali.home, "run", `mod-${process.pid}`);
     try {
       await fs.writeFile(mark, "/peer");
-      expect(await typed(ali, "peerlink share")).toContain("Type the number: /peer 1");
+      expect(await typed(ali, "peerlink share")).toContain("Type its number: /peer 2");
       await fs.writeFile(mark, "/something else");
-      expect(await typed(ali, "peerlink share")).toContain("Type the number: peerlink 1");
+      expect(await typed(ali, "peerlink share")).toContain("Type its number: peerlink 2");
     } finally {
       await fs.rm(mark, { force: true });
     }

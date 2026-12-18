@@ -19,10 +19,8 @@ const OPEN_MS = 10 * 60_000;
 /** A row is at most this long: with the list's marks and indent it stays within 76 columns. */
 export const ROW_MAX = 70;
 
-/** The hint line where the list opens. register.js has the same words (a test compares them). */
-export const CHOOSE_ANSWER = "Choose a row with the arrow keys and Enter, or type: peerlink yes   or   peerlink no";
 /** The last line of a yes/no question, in every form that peerlink writes it. */
-const LAST_LINE = new RegExp(`\\n {2}(?:${ANSWER_WORDS}|${CHOOSE_ANSWER})\\s*$`);
+const LAST_LINE = new RegExp(`\\n {2}${ANSWER_WORDS}\\s*$`);
 
 /** One row: its words in the list, and the words that it sends ("yes", "no #AB12CD34"). */
 export interface Answer {
@@ -86,12 +84,11 @@ async function save(session: string, entry: Omit<PickList, "at">, byAgent: boole
 }
 
 /**
- * The answer is a yes/no question: its rows are kept for the module, and the text comes back (with the hint of the list
- * when `module`: the person reads it in Claude Code with peerlink's module, where the list opens). null: the answer is
+ * The answer is a yes/no question: its rows are kept for the module, and the text comes back as it is. null: the answer is
  * no yes/no question. `byAgent`: the agent's own call made it; the module never offers that list, and a number never
  * chooses a row of it (pick.ts).
  */
-export async function withAnswers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false, module = false): Promise<string | null> {
+export async function withAnswers(app: SessionApp, r: Record<string, unknown>, say: string, byAgent = false): Promise<string | null> {
   if (!LAST_LINE.test(say)) return null;
   const first = say.trim().split("\n")[0]!.trim();
   const m = app.asks?.first() ?? null;
@@ -104,7 +101,8 @@ export async function withAnswers(app: SessionApp, r: Record<string, unknown>, s
     const id = typeof r.confirm_id === "string" ? idOf(r.confirm_id) : idOf(first);
     await save(app.session, { id, question: fit(first, 76), then: ["no", "yes"], labels: [safe, yes] }, byAgent);
   }
-  return module && !byAgent ? say.replace(LAST_LINE, `\n  ${CHOOSE_ANSWER}`) : say;
+  // (The text keeps "To answer: ...": the arrow keys are said only by a list that is really there, register.js.)
+  return say;
 }
 
 /**

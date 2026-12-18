@@ -217,10 +217,10 @@ describe("Codex: the rows of a typed line open as Codex's own form", () => {
     expect(saraSide.events.filter((x) => x.meta.kind === "peer")).toEqual([]);
   });
 
-  it("a Codex that draws no forms: the whole text with the numbered rows, and no form is sent", async () => {
+  it("a Codex that draws no forms: the whole text with the numbered rows and 'Type its number', and no form is sent", async () => {
     const say = await type(plain, "share with sara");
     expect(say).toMatch(/^How can Sara use "plain[^"]*"\?\n\n {4}1 {2}/);
-    expect(say).toMatch(/\n {2}Type the number: peerlink 1$/);
+    expect(say).toMatch(/\n {2}Type its number: peerlink 2$/);
   });
 });
 

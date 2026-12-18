@@ -930,6 +930,8 @@ function notNow(what: string): Record<string, unknown> {
   const save = /^save\s+(.+)$/i.exec(what);
   if (save) return { say: answer("Nothing was saved", { notes: ["The file waits in your received files."], next: step("save it later", `peerlink save ${save[1]}`) }) };
   if (/^inbox$/i.test(what)) return { say: answer("Nothing was changed", { notes: ["The request still waits for your answer."], next: step("answer it later", "peerlink inbox") }) };
+  // (The row "Not now" of a list whose rows send: pick.ts withNotNow.)
+  if (/^send$/i.test(what)) return { say: notNowAnswer(["send"]) };
   return { say: notNowAnswer([]) };
 }
 

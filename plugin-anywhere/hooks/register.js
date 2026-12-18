@@ -63,10 +63,6 @@ let mailWait = null;
 let other = null;
 let endedAt = 0;
 let dismissedAt = 0;
-/** The words that replace "Type the number: /peer 1" where the list is open (a test reads them). */
-export const CHOOSE_LINE = "Choose a row with the arrow keys and Enter, or type its number.";
-/** The same for a question with yes or no (yesno.ts CHOOSE_ANSWER): its rows have no numbers. */
-export const CHOOSE_ANSWER = "Choose a row with the arrow keys and Enter, or type:";
 
 /** No sign of a terminal in a text that another person can have written (a name of a session). */
 const clean = (t) =>
@@ -165,7 +161,12 @@ async function refresh($) {
   if (!found) menu = null;
   else if (!had || had.text !== text) {
     const word = new RegExp(`^${R}\\s+([a-z]+)\\s`, "i").exec(text)?.[1]?.toLowerCase();
-    menu = { text, head: text.slice(0, found.start), rows: found.rows, exact: found.exact, i: 0, moved: false, title: ASKS[word] ?? (word ? "Choose one:" : "All commands"), front, state: front ? await stateOfThis($) : null };
+    const head = text.slice(0, found.start);
+    // A list whose rows run at once ("unshare sara", "allow sara") gets a first row that does nothing: the marked one, so
+    // Enter at once changes nothing. Not a list that the person narrowed with letters ("/peer stat": Enter is meant for its
+    // row), and not a list whose rows only write into the box (the home rows, "message sara:").
+    const rows = !front && found.start >= text.length && found.rows.some((x) => runsAtOnce(x, head)) ? [{ text: "Not now", about: "", none: true }, ...found.rows] : found.rows;
+    menu = { text, head, rows, exact: found.exact, i: 0, moved: false, title: ASKS[word] ?? (word ? "Choose one:" : "All commands"), front, state: front ? await stateOfThis($) : null };
     if (front) void ask4states($);
   }
   if (menu !== had) $.ui.invalidate("ui.render");
@@ -272,6 +273,13 @@ async function take($) {
     await refresh($);
     return null;
   }
+  // "Not now": the list closes, the box keeps what the person typed, and nothing runs.
+  if (row.none) {
+    closed = menu.text;
+    menu = null;
+    $.ui.invalidate("ui.render");
+    return null;
+  }
   const text = row.say ?? (row.go ? `${box()}${row.go}` : row.line ? `${box()}${row.line}` : menu.head + row.text);
   const runs = row.go && !/\s$/.test(row.go);
   menu = null;
@@ -283,6 +291,14 @@ async function take($) {
   // Complete, and easy to undo: Enter on the row also runs it ("status", "share with ali").
   if (row.go || row.say) return runs ? text : null;
   return !row.line && !/\s$/.test(text) && !new RegExp(`^${R}\\s+(?:block|remove)\\b`, "i").test(text) ? text : null;
+}
+
+/** Does Enter on this row of a completion list run a line at once (take), not only write into the box? */
+function runsAtOnce(row, head) {
+  if (row.all || row.none) return false;
+  if (row.go || row.say) return Boolean(row.go && !/\s$/.test(row.go));
+  const text = row.line ? `${box()}${row.line}` : head + row.text;
+  return !row.line && !/\s$/.test(text) && !new RegExp(`^${R}\\s+(?:block|remove)\\b`, "i").test(text);
 }
 
 /** The moving dot: how many steps are left, and which way it goes. Two passes, then the mark is still again. */
@@ -532,13 +548,9 @@ async function names4list($) {
  * still come.
  */
 async function withList($, text, t0) {
-  let out = text
-    .replace(/^( *)Type the number: \S+ 1(?:: <text>)?$/m, `$1${CHOOSE_LINE}`)
-    .replace(/^( *)To use the code: \S+ <the 8 digits>$/m, "$1Type the 8 digits and press Enter.")
-    // (yes or no: the list has the rows; "Press Enter again" is no answer here, the box is empty.)
-    .replace(/^( *)To answer: (\S+ yes {3}or {3}\S+ no)$/m, `$1${CHOOSE_ANSWER} $2`)
-    .replace(/\n {2}A coding task\? Press Enter again\.(?=\n)/, "")
-    .replace("Your yes counts after you read it here: type it again.", "Your yes counts after you read it here: choose Yes again.");
+  // (The text says the arrow keys nowhere: only the list says them, in its own key line, where it is really there. Until
+  // the list opens, the answer keeps its one true next step: "Type its number: /peer 2", "To answer: /peer yes ...".)
+  const out = text;
   const q = await waiting($).catch(() => null);
   // (Only the list of a question that this answer made: an older one that still waits leaves this answer whole.)
   if (!q || q.at < t0 - 1000) {
@@ -550,11 +562,13 @@ async function withList($, text, t0) {
     void offer($);
     return out;
   }
-  return q.words ? withoutHint(out) : questionOnly(out);
+  // (The list is there: the rows and the key line are in it. "Press Enter again" is no answer here, the box is empty.)
+  const shown = out.replace(/\n {2}A coding task\? Press Enter again\.(?=\n)/, "").replace("Your yes counts after you read it here: type it again.", "Your yes counts after you read it here: choose Yes again.");
+  return q.words ? withoutHint(shown) : questionOnly(shown);
 }
 
 /** The key hint of a list, said in the answer: the list itself says it. */
-const HINT_LINE = /^ {2}(?:Type the number|Choose a row|To answer: |To use the code|Type the 8 digits|To choose one)/;
+const HINT_LINE = /^ {2}(?:Type its number|Choose a row|To answer: |To use the code|Type the 8 digits|To choose one)/;
 
 /** The answer of a list's question as one row: the question, and at most one short note. */
 export function questionOnly(text) {

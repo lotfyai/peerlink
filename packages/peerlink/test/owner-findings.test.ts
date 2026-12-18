@@ -146,7 +146,7 @@ describe("item 7: the session is found by itself", () => {
 
   it("nothing tells which session (all three open, no message yet): the list, the open sessions marked", async () => {
     const say = await typed(lotfy, `/peer send nogli the file lotfy/Downloads/${AVATAR}`);
-    expect(say).toMatch(/^Which of nogli's sessions should get it\?\n\n +1 {2}nogli\/(session|session-codex|nogli) {3}● open\n +2 {2}nogli\/\S+ {3}● open\n +3 {2}nogli\/\S+ {3}● open/);
+    expect(say).toMatch(/^Which of nogli's sessions should get it\?\n\n +1 {2}Not now\n +2 {2}nogli\/(session|session-codex|nogli) {3}● open\n +3 {2}nogli\/\S+ {3}● open\n +4 {2}nogli\/\S+ {3}● open/);
   }, 60_000);
 
   it("a session named once: his line with the whole path goes there, and the next line with no session goes there too", async () => {

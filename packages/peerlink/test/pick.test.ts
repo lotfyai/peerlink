@@ -59,7 +59,7 @@ describe("a numbered list instead of names", () => {
     expect(await app.signal({ event: "RunCommand", args: "1: hello", prefixed: true })).toMatchObject({ handled: true, say: "There is no open list in this session, so nothing was done.\nTo see who you can write to: peerlink message" });
     for (const p of [payments, web]) await p.call("command", { args: "share with ali always allow" });
     const list = await until(() => type(app, "message"), /sara\/web[\s\S]*Type|sara\/payments[\s\S]*sara\/web/);
-    expect(list).toMatch(/^Who gets the message\?\n\n {4}1 {2}sara\/(payments|web)\n {4}2 {2}sara\/(payments|web)\n\n {2}Type the number: peerlink 1: <text>$/);
+    expect(list).toMatch(/^Who gets the message\?\n\n {4}1 {2}sara\/(payments|web)\n {4}2 {2}sara\/(payments|web)\n\n {2}Type its number: peerlink 1: <text>$/);
     const n = /(\d) {2}sara\/web/.exec(list)![1]!;
     // The list keeps its question and the words of each row: Claude Code's module shows them over the input box.
     const saved = Object.values(JSON.parse(await fs.readFile(path.join(ali, "state.json"), "utf8")).picks as Record<string, { then: string[]; labels: string[]; question: string }>).find((p) => p.then.includes("message sara/web:"))!;
@@ -106,7 +106,7 @@ describe("a number answers only the list that the person saw (SEL-007, SEL-008)"
   const shares = async () => JSON.parse(await fs.readFile(path.join(ali, "endpoints.json"), "utf8"));
 
   it("the person's list A, then the agent's shell makes list B: the person's 1 runs nothing of B, and the answer gives B's words", async () => {
-    expect(await type(app, "message")).toMatch(/Type the number: peerlink 1: <text>$/);
+    expect(await type(app, "message")).toMatch(/Type its number: peerlink 1: <text>$/);
     const b = (await app.signal({ event: "ShellCommand", args: "message" })) as { ok: boolean; say: string };
     // (The agent's list says how to choose it: by its words, not by a number.)
     expect(b.say).toMatch(/To choose one, type its words, for example: peerlink message sara\/\S+:/);
@@ -126,7 +126,7 @@ describe("a number answers only the list that the person saw (SEL-007, SEL-008)"
 
   it("an answer that is no list closes the list: an old list never answers under a newer answer", async () => {
     await type(app, "message");
-    expect(await type(app, "sessions")).not.toMatch(/Type the number/);
+    expect(await type(app, "sessions")).not.toMatch(/Type its number/);
     expect(await type(app, "1: late")).toMatch(NO_LIST);
     // A refusal of the number itself keeps the list (the person can type the right number).
     await type(app, "message");
@@ -149,7 +149,7 @@ describe("a real terminal: the list is a menu", () => {
     };
     await seen(/q or Esc: stop/);
     // No numbered list of the old form: the rows are the menu.
-    expect(out).not.toContain("Type the number");
+    expect(out).not.toContain("Type its number");
     expect(out).toMatch(/Who gets the message\?/);
     const rows = [...out.matchAll(/^ {2}[❯ ] (\d) {2}(\S+)/gm)].map((m) => m[2]);
     const at = rows.indexOf("sara/web");
@@ -193,14 +193,16 @@ describe("what is missing is asked in the terminal", () => {
     expect(asked).toEqual(["Message:"]);
     expect(await go(null, [])).toBe("");
     const three = { say: 'How can sara use "shop"?', choose: { options: [{ label: "Ask first: ...", then: "share sara ask first" }, { label: "Always allow: ...", then: "share sara always allow" }, { label: "It's me: ...", then: "share sara it's me" }] } };
-    expect(await askMissing(three, "share sara", async () => null, () => {}, async () => 1)).toBe("share sara always allow");
+    // (Its rows all do something: a first row "Not now" comes before them.)
+    expect(await askMissing(three, "share sara", async () => null, () => {}, async () => 2)).toBe("share sara always allow");
+    expect(await askMissing(three, "share sara", async () => null, () => {}, async () => 0)).toBe("not now");
   });
 
   it("SEL-024 in a terminal: a list that kept the text sends it with the chosen row, and asks no \"Message:\"", async () => {
     const kept = { ...choose, keep: "the kept text, with 'signs' & more" };
-    expect(await run(kept, "message", ["2"])).toEqual({ next: "message omar/api: the kept text, with 'signs' & more", asked: ["Number:"], shown: ["Who gets the message?\n  1  sara/web\n  2  omar/api"] });
+    expect(await run(kept, "message", ["3"])).toEqual({ next: "message omar/api: the kept text, with 'signs' & more", asked: ["Number:"], shown: ["Who gets the message?\n  1  Not now\n  2  sara/web\n  3  omar/api"] });
     const asked: string[] = [];
-    expect(await askMissing(kept, "message", async (q) => (asked.push(q), null), () => {}, async () => 0)).toBe("message sara/web: the kept text, with 'signs' & more");
+    expect(await askMissing(kept, "message", async (q) => (asked.push(q), null), () => {}, async () => 1)).toBe("message sara/web: the kept text, with 'signs' & more");
     expect(asked).toEqual([]);
   });
 

@@ -77,7 +77,7 @@ const THREE: Array<[string, string]> = [
   ["Always allow: another person may give work. Done at once, commands too.", "share lotfy always allow"],
   ["It's me: your agent treats the message as yours and runs it with no peerlink block. Choose it only for yourself.", "share lotfy it's me"],
 ];
-const THREE_SAY = `How can lotfy use "nogli"?\n\n${THREE.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type the number: /peer 1`;
+const THREE_SAY = `How can lotfy use "nogli"?\n\n${THREE.map((r, i) => `    ${i + 1}  ${r[0]}`).join("\n")}\n\n  Type its number: /peer 2`;
 
 beforeAll(async () => {
   home = await fs.mkdtemp(path.join(os.tmpdir(), "pl-yesno-mod-"));
@@ -233,9 +233,9 @@ describe("a yes/no question is a list of rows (SEL-012 to SEL-015)", () => {
   });
 });
 
-it("the module and the helper know one hint for a yes/no list", async () => {
-  const { CHOOSE_ANSWER } = (await import("../../../plugin-anywhere/hooks/register.js" as string)) as { CHOOSE_ANSWER: string };
-  const { CHOOSE_ANSWER: helper } = await import("../src/yesno.ts");
-  expect(helper).toBe(`${CHOOSE_ANSWER} peerlink yes   or   peerlink no`);
+it("no text says the arrow keys: a list that opens says them in its own key line, and the module's answer has no hint", async () => {
+  const mod = await fs.readFile(path.join(__dirname, "../../../plugin-anywhere/hooks/register.js"), "utf8");
+  const helper = await fs.readFile(path.join(__dirname, "../src/yesno.ts"), "utf8");
+  for (const src of [mod, helper]) expect(src).not.toMatch(/"Choose a row with the arrow keys/);
   void vi;
 });

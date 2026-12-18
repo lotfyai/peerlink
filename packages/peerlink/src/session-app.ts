@@ -443,11 +443,11 @@ export class SessionApp extends PeerApp {
       this.asks.hide();
       return this.asks.screen(name, false, 0, "type: peerlink inbox")?.say ?? null;
     }
-    // (Its rows for the list of Claude Code's module, yesno.ts; with the module here, the hint of that list. At its arrival,
+    // (Its rows for the list of Claude Code's module, yesno.ts; the text keeps "To answer: ...". At its arrival,
     // when the person did not ask for it, the screen leaves a list of rows that the person has open: their number is for
     // that list, and the message keeps its own words (slash-commands "a number, a yes and a message that waits never meet").)
     if (terminal || (!whole && (await personListOpen(this.session)))) return sc.say;
-    return (await withAnswers(this, {}, sc.say, false, this.agentNow === "claude-code" && this.rootHere() !== "peerlink")) ?? sc.say;
+    return (await withAnswers(this, {}, sc.say)) ?? sc.say;
   }
 
   /**

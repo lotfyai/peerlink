@@ -200,7 +200,7 @@ describe("share a session with the chat app", () => {
   it("share: the three rows", async () => {
     const say = await typed(shop, "share with claude chat");
     expect(say).toBe(
-      'How can claude chat use "shop"?\n\n  Always allow and It\'s me also run what the chat\'s model sends by itself.\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands run at once.\n    4  It\'s me: your own chat app, runs as your prompt.\n\n  Type the number: peerlink 1',
+      'How can claude chat use "shop"?\n\n  Always allow and It\'s me also run what the chat\'s model sends by itself.\n\n    1  Not now\n    2  Ask first: you say yes or no to each message.\n    3  Always allow: work and commands run at once.\n    4  It\'s me: your own chat app, runs as your prompt.\n\n  Type its number: peerlink 2',
     );
     // Nothing is shared before the number.
     expect((await endpoint("shop")).chats).toBeUndefined();
@@ -329,9 +329,9 @@ describe("share a session with the chat app", () => {
     const share = (await third.signal({ event: "RunCommand", args: "share", prefixed: true })) as { say?: string };
     // The connected chat app (its row shares this session with it: the three rows next), another chat app (its row
     // says that it connects one first), a webhook (SEL-006).
-    expect(share.say).toMatch(/^Share "api" with whom\?\n\n {4}1 {2}claude chat {3}chat app\n {4}2 {2}Another chat app \(Claude, ChatGPT\): connect it first\n {4}3 {2}A webhook \(GitHub, Stripe, a script\)\n\n {2}Type the number: peerlink 1$/);
-    expect(((await third.signal({ event: "RunCommand", args: "1", prefixed: true })) as { say?: string }).say).toMatch(/^How can claude chat use "api"\?/);
-    expect(await typed(shop, "unshare")).toMatch(/^Stop sharing this session with whom\?\n\n {4}1 {2}claude chat {3}chat app\n/);
+    expect(share.say).toMatch(/^Share "api" with whom\?\n\n {4}1 {2}Not now\n {4}2 {2}claude chat {3}chat app\n {4}3 {2}Another chat app \(Claude, ChatGPT\): connect it first\n {4}4 {2}A service \(GitHub, Stripe, a script\)\n\n {2}Type its number: peerlink 2$/);
+    expect(((await third.signal({ event: "RunCommand", args: "2", prefixed: true })) as { say?: string }).say).toMatch(/^How can claude chat use "api"\?/);
+    expect(await typed(shop, "unshare")).toMatch(/^Stop sharing this session with whom\?\n\n {4}1 {2}Not now\n {4}2 {2}claude chat {3}chat app\n/);
     await third.close();
   });
 
@@ -638,7 +638,7 @@ describe("more than one chat app, and the end", () => {
 
   it("stop with no name", async () => {
     // Rows to choose from (SEL-019); the first one changes nothing.
-    expect(await typed(shop, "mcp stop")).toBe("2 chat apps are connected. Disconnect which one?\n\n    1  None: keep them all\n    2  Disconnect claude chat\n    3  Disconnect chatgpt chat\n\n  Type the number: peerlink 1");
+    expect(await typed(shop, "mcp stop")).toBe("2 chat apps are connected. Disconnect which one?\n\n    1  None: keep them all\n    2  Disconnect claude chat\n    3  Disconnect chatgpt chat\n\n  Type its number: peerlink 2");
     expect(await typed(shop, "1")).toBe("Nothing was done\n\n  You chose to change nothing.");
     expect(await connected()).toHaveLength(2);
   });

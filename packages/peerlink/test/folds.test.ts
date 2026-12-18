@@ -95,7 +95,7 @@ describe("message: the rules inside a line (DESIGN-commands 5.4)", () => {
     expect(list).toMatch(/^Who gets the message\?\n\n/);
     expect(list).toMatch(/^ +\d {2}sara\/payments$/m);
     expect(list).toMatch(/^ +\d {2}eve\/notes$/m);
-    expect(list).toMatch(/\n\n {2}Type the number: peerlink 1: <text>$/);
+    expect(list).toMatch(/\n\n {2}Type its number: peerlink 1: <text>$/);
     expect(await typed(ali, "/peer message sara")).toBe("What do you want to write to Sara?\n\n  To write it: peerlink message sara: <text>");
     for (const s of [list, await typed(ali, "/peer message sara")]) expect(s).not.toMatch(MISTAKES);
   });
@@ -103,7 +103,7 @@ describe("message: the rules inside a line (DESIGN-commands 5.4)", () => {
   it("CMD-042, 041, 045: a text with nobody before it is kept, and the number sends it; then a text goes to the last one", async () => {
     const rows = await typed(ali, "/peer message hi there, the build is green");
     expect(rows).toMatch(/^Who gets "hi there, the build is green"\?\n\n/);
-    expect(rows).toMatch(/\n\n {2}Type the number: peerlink 1$/);
+    expect(rows).toMatch(/\n\n {2}Type its number: peerlink 2$/);
     expect(rows).not.toMatch(MISTAKES);
     expect(await typed(ali, `/peer ${rowOf(rows, "sara/payments")}`)).toMatch(/^✓ Sent to sara\/payments/);
     await got(sara, "hi there, the build is green");
@@ -123,16 +123,17 @@ describe("message: the rules inside a line (DESIGN-commands 5.4)", () => {
     await got(sara, "the build is green: pushed to main");
     // One or two words can be a name that is no contact ("omar: the keys"): the rows, with the last one first.
     const rows = await typed(ali, "/peer message done: pushed to main");
-    expect(rows).toMatch(/^Who gets "done: pushed to main"\?\n\n {2}No contact is named "done"\.\n\n {4}1 {2}sara\/payments {3}\(the last one\)\n/);
+    // (Its rows send: "Not now" comes first and does nothing.)
+    expect(rows).toMatch(/^Who gets "done: pushed to main"\?\n\n {2}No contact is named "done"\.\n\n {4}1 {2}Not now\n {4}2 {2}sara\/payments {3}\(the last one\)\n/);
     expect(rows).not.toMatch(MISTAKES);
-    expect(await typed(ali, "/peer 1")).toMatch(/^✓ Sent to sara\/payments/);
+    expect(await typed(ali, "/peer 2")).toMatch(/^✓ Sent to sara\/payments/);
     await got(sara, "done: pushed to main");
   });
 
   it("CMD-043: a name as the first word and no colon: never a guess, one row for each reading", async () => {
     const rows = await typed(ali, "/peer message eve said the tests fail");
-    expect(rows).toBe('Who gets it?\n\n    1  sara/payments: "eve said the tests fail"\n    2  eve/notes: "said the tests fail"\n\n  Type the number: peerlink 1');
-    expect(await typed(ali, "/peer 2")).toMatch(/^✓ Sent to eve\/notes/);
+    expect(rows).toBe('Who gets it?\n\n    1  Not now\n    2  sara/payments: "eve said the tests fail"\n    3  eve/notes: "said the tests fail"\n\n  Type its number: peerlink 2');
+    expect(await typed(ali, "/peer 3")).toMatch(/^✓ Sent to eve\/notes/);
     await got(eve, "said the tests fail");
   });
 
@@ -143,8 +144,8 @@ describe("message: the rules inside a line (DESIGN-commands 5.4)", () => {
     for (const e of Object.values(f.byDir)) if (e.last_to) e.last_to.at = Date.now() - 9 * 3_600_000;
     await fs.writeFile(file, JSON.stringify(f));
     const rows = await typed(ali, "/peer message are you there?");
-    expect(rows).toMatch(/^Who gets "are you there\?"\?\n\n {4}1 {2}eve\/notes {3}\(the last one\)\n/);
-    expect(await typed(ali, "/peer 1")).toMatch(/^✓ Sent to eve\/notes/);
+    expect(rows).toMatch(/^Who gets "are you there\?"\?\n\n {4}1 {2}Not now\n {4}2 {2}eve\/notes {3}\(the last one\)\n/);
+    expect(await typed(ali, "/peer 2")).toMatch(/^✓ Sent to eve\/notes/);
     await got(eve, "are you there?");
     // One time: the next text goes there at once.
     expect(await typed(ali, "/peer message one more")).toMatch(/^✓ Sent to eve\/notes/);
@@ -155,8 +156,8 @@ describe("message: the rules inside a line (DESIGN-commands 5.4)", () => {
     const win = await windowOf(ali.home, "second");
     const rows = await typedTo(win, "message sara hi");
     // (Then this person's other sessions, with the whole text too.)
-    expect(rows).toMatch(/^Who gets it\?\n\n {4}1 {2}sara\/payments: "hi"\n {4}2 {2}eve\/notes: "sara hi"\n[\s\S]*\n\n {2}Type the number: peerlink 1$/);
-    expect(await typedTo(win, "1")).toMatch(/^✓ Sent to sara\/payments/);
+    expect(rows).toMatch(/^Who gets it\?\n\n {4}1 {2}Not now\n {4}2 {2}sara\/payments: "hi"\n {4}3 {2}eve\/notes: "sara hi"\n[\s\S]*\n\n {2}Type its number: peerlink 2$/);
+    expect(await typedTo(win, "2")).toMatch(/^✓ Sent to sara\/payments/);
     await got(sara, "hi");
     // (The hook finds the newest helper of this person: the other tests type in "ali-app" again.)
     const pid = win.pid;
@@ -178,8 +179,8 @@ describe("send: a file, never a text and never on a guess (DESIGN-commands 5.1)"
     await fs.writeFile(path.join(dirs.get(ali)!, "a.md"), "# hello\n");
     // (The last one of this conversation: eve/notes.)
     const rows = await typed(ali, "/peer send a.md");
-    expect(rows).toMatch(/^Who gets a\.md\?\n\n {4}1 {2}eve\/notes {3}\(the last one\)\n {4}2 {2}sara\/payments\n\n {2}Type the number: peerlink 1$/);
-    expect(await typed(ali, "/peer 2")).toMatch(/^✓ a\.md sent to sara\/\S+, /);
+    expect(rows).toMatch(/^Who gets a\.md\?\n\n {4}1 {2}Not now\n {4}2 {2}eve\/notes {3}\(the last one\)\n {4}3 {2}sara\/payments\n\n {2}Type its number: peerlink 2$/);
+    expect(await typed(ali, "/peer 3")).toMatch(/^✓ a\.md sent to sara\/\S+, /);
     for (const line of ["/peer send sara a.md", "/peer send a.md to sara", "/peer send sara the file a.md"]) expect(await typed(ali, line), line).toMatch(/^✓ a\.md sent to sara\/\S+, /);
   });
 });
@@ -189,8 +190,8 @@ describe("files: a number for each file that waits; get is a row of it; save int
     await fs.writeFile(path.join(dirs.get(sara)!, "b.md"), "# notes from sara\n");
     expect(await typed(sara, "/peer send ali b.md")).toMatch(/^✓ b\.md sent to ali\/\S+, /);
     const list = String(await until(() => typed(ali, "/peer files"), (s) => /b\.md/.test(String(s))));
-    expect(list).toMatch(/^Files\n\n[\s\S]*Not downloaded yet: 1 file\.\n\nDownload which file\? It goes to peerlink's folder, not into the project\.\n\n {4}1 {2}b\.md {3}\S+ \S+, from Sara\n\n {2}Type the number: peerlink 1$/);
-    const got1 = String(await typed(ali, "/peer 1"));
+    expect(list).toMatch(/^Files\n\n[\s\S]*Not downloaded yet: 1 file\.\n\nDownload which file\? It goes to peerlink's folder, not into the project\.\n\n {4}1 {2}Not now\n {4}2 {2}b\.md {3}\S+ \S+, from Sara\n\n {2}Type its number: peerlink 2$/);
+    const got1 = String(await typed(ali, "/peer 2"));
     expect(got1).toMatch(/^✓ b\.md is saved, /);
     expect(got1).not.toContain(dirs.get(ali)!);
     expect(got1).not.toMatch(/New name/);
@@ -203,18 +204,18 @@ describe("files: a number for each file that waits; get is a row of it; save int
     // again within 30 seconds is a second Enter: other spellings.)
     const three = await typed(ali, "/peer save the file b.md");
     // (The one order of every list: the row that changes nothing first.)
-    expect(three).toBe("b.md is in this project already\n\n    1  Not now\n    2  Keep both: save it as b-2.md\n    3  Replace b.md\n\n  Type the number: peerlink 1");
+    expect(three).toBe("b.md is in this project already\n\n    1  Not now\n    2  Keep both: save it as b-2.md\n    3  Replace b.md\n\n  Type its number: peerlink 2");
     expect(String(await typed(ali, "/peer 2"))).toContain(path.join(dirs.get(ali)!, "b-2.md"));
     await fs.writeFile(path.join(dirs.get(ali)!, "b.md"), "changed\n");
     // "Not now": nothing is saved, and the line to save it later.
     expect(await typed(ali, "/peer save B.md")).toMatch(/^b\.md is in this project already\n/);
     expect(await typed(ali, "/peer 1")).toBe("Nothing was saved\n\n  The file waits in your received files.\n  To save it later: peerlink save B.md");
     expect(await fs.readFile(path.join(dirs.get(ali)!, "b.md"), "utf8")).toBe("changed\n");
-    expect(await typed(ali, "/peer save b.md")).toBe("b.md is in this project already\n\n    1  Not now\n    2  Keep both: save it as b-3.md\n    3  Replace b.md\n\n  Type the number: peerlink 1");
+    expect(await typed(ali, "/peer save b.md")).toBe("b.md is in this project already\n\n    1  Not now\n    2  Keep both: save it as b-3.md\n    3  Replace b.md\n\n  Type its number: peerlink 2");
     expect(String(await typed(ali, "/peer 3"))).toMatch(/^✓ b\.md is saved, /);
     expect(await fs.readFile(path.join(dirs.get(ali)!, "b.md"), "utf8")).toBe("# notes from sara\n");
     // "save" alone: the rows; "get" typed: it works, and names the new word.
-    expect(await typed(ali, "/peer save")).toMatch(/^Save which file\?\n\n {4}1 {2}b\.md {3}from Sara\n/);
+    expect(await typed(ali, "/peer save")).toMatch(/^Save which file\?\n\n {4}1 {2}Not now\n {4}2 {2}b\.md {3}from Sara\n/);
     expect(await typed(ali, "/peer get b.md")).toMatch(/^b\.md is already saved: [\s\S]*\n\n {2}New name: peerlink files$/);
   });
 });
@@ -267,7 +268,7 @@ describe("reply: a name as the first word, a colon in the text (DESIGN-commands 
     await got(ali, "can you look at the log?");
     for (const p of [sara, eve]) p.events.length = 0;
     const rows = await typed(ali, "/peer reply sara thanks");
-    expect(rows).toBe('Who gets it?\n\n    1  eve/notes: "sara thanks"\n    2  sara/payments: "thanks"\n\n  Type the number: peerlink 1');
+    expect(rows).toBe('Who gets it?\n\n    1  Not now\n    2  eve/notes: "sara thanks"\n    3  sara/payments: "thanks"\n\n  Type its number: peerlink 2');
     // Nothing went out on a guess.
     await new Promise((r) => setTimeout(r, 1500));
     expect([...sara.events, ...eve.events].map((e) => e.content)).toEqual([]);
@@ -289,8 +290,8 @@ describe("reply: a name as the first word, a colon in the text (DESIGN-commands 
     expect(await typed(eve, "/peer message ali: and the screenshots?")).toMatch(/^✓ Sent to /);
     await got(ali, "and the screenshots?");
     const rows = await typed(ali, "/peer reply sure: here they are");
-    expect(rows).toBe('Who gets it?\n\n    1  eve/notes: "sure: here they are"\n    2  sara/payments: "here they are"\n\n  Type the number: peerlink 1');
-    expect(await typed(ali, "/peer 1")).toMatch(/^✓ /);
+    expect(rows).toBe('Who gets it?\n\n    1  Not now\n    2  eve/notes: "sure: here they are"\n    3  sara/payments: "here they are"\n\n  Type its number: peerlink 2');
+    expect(await typed(ali, "/peer 2")).toMatch(/^✓ /);
     await got(eve, "sure: here they are");
   });
 });

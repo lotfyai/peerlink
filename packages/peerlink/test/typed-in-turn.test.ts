@@ -304,7 +304,7 @@ describe("a notice of another topic", () => {
     await ali.signal({ event: "UserNotice", text: "Your chat apps must connect one time again: peerlink mcp start" });
     const q = await typed("/peer share nogli");
     expect(q).toMatch(/^How can Nogli use /);
-    expect(q.trimEnd().split("\n").at(-1)).toMatch(/^ *Type the number: (?:\/peer|peerlink) 1$/);
+    expect(q.trimEnd().split("\n").at(-1)).toMatch(/^ *Type its number: (?:\/peer|peerlink) 2$/);
     expect(q).not.toContain("chat apps");
     expect(q).not.toMatch(/^peerlink: /m);
     // The answer to the question: no notice under it either.
@@ -372,7 +372,7 @@ describe("SEL-017: the person shares several sessions, and the line names none",
     expect(rows[0]).toBe("1 | Not now");
     expect(rows.slice(1, 3).map((r) => r.replace(/^\d \| /, "")).sort()).toEqual(["nogli/nogli | ● open", "nogli/session-codex | ● open"]);
     expect(rows.slice(3)).toEqual(["4 | nogli/session"]);
-    expect(lines.at(-1)).toMatch(/^ {2}Type the number: (?:\/peer|peerlink) 1$/);
+    expect(lines.at(-1)).toMatch(/^ {2}Type its number: (?:\/peer|peerlink) 2$/);
     const pick = rows.findIndex((r) => r.includes("nogli/session-codex")) + 1;
     expect(await typed(`/peer ${pick}`)).toBe("✓ Kept: it goes to nogli/session-codex when this turn ends\n\n  Nothing more to do.");
     await stop();
