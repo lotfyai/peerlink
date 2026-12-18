@@ -24,7 +24,9 @@ import { again, global, orgs } from "./shards.ts";
 import { RelayError, hmacSha256, timingSafeEqual, utcDay, type Env } from "./util.ts";
 
 const WORK_MS = 10 * 60_000;
-const DAY_MS = 24 * 3600 * 1000;
+const HOUR_MS = 3600 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const WEEK_MS = 7 * DAY_MS;
 /** Requests that the operator's sweep makes in one step. */
 const SWEEP_SHARDS = 8;
 
@@ -52,6 +54,20 @@ export interface OrgHost {
 }
 
 type Args = Record<string, unknown>;
+/**
+ * The org mails of this account that nobody answered (DESIGN-org, "after the audit"): how many, the last one, and what the
+ * right code gives back (the keyed hash of the mailbox for the count of mails, the hashed networks of that day). Keyed
+ * hashes and numbers only; gone after a right code, and 7 days after the last mail.
+ */
+interface Unanswered {
+  n: number;
+  last: number;
+  /** The keyed hash (exact) of the address of the last one: a "new" for it is no new unanswered mail. */
+  addr: string;
+  to: string;
+  net: string;
+  day: string;
+}
 interface CodeRow extends Record<string, SqlStorageValue> {
   exact: string;
   base: string;
@@ -236,15 +252,23 @@ export class OrgDesk {
     if (mine?.state === "active") throw mine.id === id ? new RelayError(409, "org_same", "you are in this org already") : new RelayError(409, "org_other", "leave your org first");
     const ts = Number(args.ts);
     const now = Date.now();
-    const worked = async (): Promise<boolean> => {
-      if (!Number.isFinite(ts) || Math.abs(now - ts) > WORK_MS || typeof args.nonce !== "string" || args.nonce.length > 64) return false;
-      return leadingZeroBits(new Uint8Array(await crypto.subtle.digest("SHA-256", ab(powInput(orgWork(me, a.exact, ts), args.nonce))))) >= this.limits.mailPowBits;
-    };
-    if (!(await worked())) throw new RelayError(400, "work_needed", String(this.limits.mailPowBits));
+    const l = this.limits;
+    // The work of the request, in bits (-1: none, or not for this address and moment).
+    const bits = await this.workOf(me, a.exact, ts, args.nonce, now);
+    if (bits < l.mailPowBits) throw new RelayError(400, "work_needed", String(l.mailPowBits));
     const last = this.sql.exec<{ sent: number }>("SELECT sent FROM mail_code WHERE id = 1").toArray()[0];
     if (last && now - last.sent < AGAIN_MS) throw new RelayError(429, "code_wait", String(Math.ceil((last.sent + AGAIN_MS - now) / 1000)));
+    // The org mails of this account that nobody answered: more work for each, a wait of an hour before the last one, then no
+    // org mail for 7 days. A "new" for the same address is no new one. (In its own mailbox: no other object is asked.)
+    const exact = await this.hash("exact", a.exact);
+    const u = this.unanswered(now);
+    const prior = !u ? 0 : u.addr === exact ? u.n - 1 : u.n;
+    if (u && prior >= l.orgUnansweredPerCode) throw new RelayError(429, "org_wait", String(u.last + WEEK_MS));
+    if (u && u.addr !== exact && prior >= l.orgUnansweredPerCode - 1 && now - u.last < HOUR_MS) throw new RelayError(429, "org_wait", String(u.last + HOUR_MS));
+    const need = l.mailPowBits + Math.min(prior, 2);
+    if (bits < need) throw new RelayError(400, "work_needed", String(need));
     // From here on other objects and the DNS are asked: this account has a number for that, counted in its own mailbox.
-    if (!this.today("org-start", this.limits.mailsPerCodeDay * 2)) throw new RelayError(429, "mail_limit", "you asked for many codes today");
+    if (!this.today("org-start", l.mailsPerCodeDay * 2)) throw new RelayError(429, "mail_limit", "you asked for many codes today");
     await this.need();
     // Filter 2: the mail server. No answer: no join now (for the mail of a username no answer counts as yes; here that
     // would skip this filter).
@@ -252,29 +276,36 @@ export class OrgDesk {
     if (dns === null) throw new RelayError(502, "mail_down", "the DNS gave no answer");
     if (!dns.takes) throw new RelayError(400, "no_mail_there", "this domain gets no mail");
     if (dns.consumer) throw new RelayError(400, "org_public", "a public mail service is never an org");
-    // The day's mails to this domain, then the limits that every mail has. (The mailbox hash of the username's mail: so
-    // "peerlink email" and "peerlink org" share the number of mails to one mailbox.)
-    if ((await this.ask(id, { op: "mail", org: id })) === "limit") throw new RelayError(429, "org_domain_limit", "many mails went to this domain today");
+    // The limits of the relay, of the network and of the mailbox (org-mail.ts), then the day's mails to this domain. (The
+    // mailbox hash of the username's mail: so "peerlink email" and "peerlink org" share the number of mails to one mailbox.)
     const to = toHex(await hmacSha256(this.env.EMAIL_KEY!, emailHashInput("base", a.base)));
     const dir = global(this.env);
-    const giveBack = () => this.ask(id, { op: "mail_back", org: id }).catch(() => {});
-    const may = await Promise.resolve(dir.mailReserve("org", me, to, net)).catch(async (e: unknown) => {
-      await giveBack();
+    const may = await dir.orgMailReserve(me, to, net, { work: bits, need, cleanAccount: !u });
+    if (may.r === "work") throw new RelayError(400, "work_needed", String(may.bits));
+    if (may.r === "budget") throw new RelayError(429, "mail_budget", "this server cannot send more mail today");
+    if (may.r === "code" || may.r === "network") throw new RelayError(429, "mail_limit", may.r === "code" ? "you asked for many codes today" : "many codes were asked from this network today");
+    // This mailbox got many mails, or never answered one: the same steps, with a code that nobody can know, and no mail.
+    const real = may.r === "ok";
+    const refund = () => Promise.resolve(dir.orgMailRefund(me, to, net, real)).catch(() => {});
+    const domain = await Promise.resolve(this.ask(id, { op: "mail", org: id, kept: may.kept, clean: may.clean })).catch(async (e: unknown) => {
+      await refund();
       throw e;
     });
-    if (may === "code" || may === "network" || may === "budget") {
-      await giveBack();
-      if (may === "budget") throw new RelayError(429, "mail_budget", "this server cannot send more mail today");
-      throw new RelayError(429, "mail_limit", may === "code" ? "you asked for many codes today" : "many codes were asked from this network today");
+    if (domain !== "ok") {
+      await refund();
+      if (domain === "work") throw new RelayError(400, "work_needed", String(l.mailPowBits + l.orgKeptWorkBits));
+      throw new RelayError(429, "org_domain_limit", "many mails went to this domain today");
     }
+    const giveBack = () => this.ask(id, { op: "mail_back", org: id }).catch(() => {});
+    // (No mail goes to the domain: it keeps its place of the day.)
+    if (!real) await giveBack();
     const code = [...crypto.getRandomValues(new Uint32Array(8))].map((n) => n % 10).join("");
     const until = now + CODE_MS;
-    // This mailbox got many mails today: the same steps, with a code that nobody can know.
-    const real = may === "ok";
     const hash = toHex(await hmacSha256(this.env.EMAIL_KEY!, emailHashInput("code", `${me}\n${real ? code : crypto.randomUUID()}`)));
-    const [exact, base] = [await this.hash("exact", a.exact), await this.hash("base", a.base)];
+    const base = await this.hash("base", a.base);
     this.clearCode();
     this.sql.exec("INSERT INTO mail_code (id, exact, base, hash, tries, until, sent, old_enc, purpose, org) VALUES (1, ?, ?, ?, ?, ?, ?, NULL, 'org', ?)", exact, base, hash, CODE_TRIES, until, now, id);
+    this.noteSent({ n: u && u.addr === exact ? u.n : (u?.n ?? 0) + 1, last: now, addr: exact, to, net, day: utcDay() });
     if (!real) {
       await new Promise((r) => setTimeout(r, 200 + Math.random() * 600));
       return { ok: true, until, from: this.env.MAIL_FROM! };
@@ -283,15 +314,47 @@ export class OrgDesk {
     const sent = await sendMail(this.env, a.exact, mail.subject, mail.text);
     if (sent !== "sent") {
       // Nothing half done: no code is open. When the mail company did not work, this try does not count. (An address that
-      // does not exist counts: bounces cost money and the good name of the sender.)
+      // does not exist counts: bounces cost money and the good name of the sender, and nobody answers it.)
       this.sql.exec("DELETE FROM mail_code WHERE hash = ?", hash);
       if (sent === "down") {
-        await dir.mailRefund("org", me, to, net);
+        await refund();
         await giveBack();
+        this.noteSent(u);
       }
       throw sent === "down" ? new RelayError(502, "mail_down", "the mail could not be sent") : new RelayError(400, "no_mail_there", "mail to this address does not arrive");
     }
     return { ok: true, until, from: this.env.MAIL_FROM! };
+  }
+
+  /** The bits of work of an org request (-1: no work, or work for another address or moment). */
+  private async workOf(me: string, exact: string, ts: number, nonce: unknown, now: number): Promise<number> {
+    if (!Number.isFinite(ts) || Math.abs(now - ts) > WORK_MS || typeof nonce !== "string" || nonce.length > 64) return -1;
+    return leadingZeroBits(new Uint8Array(await crypto.subtle.digest("SHA-256", ab(powInput(orgWork(me, exact, ts), nonce)))));
+  }
+
+  /** This account's org mails that nobody answered, or null (none, or the last one is more than 7 days old). */
+  private unanswered(now = Date.now()): Unanswered | null {
+    const v = this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'org_open'").toArray()[0]?.v;
+    if (!v) return null;
+    try {
+      const u = JSON.parse(v) as Unanswered;
+      if (Number.isFinite(u.n) && Number.isFinite(u.last) && now - u.last < WEEK_MS) return u;
+    } catch {
+      /* a broken row: none */
+    }
+    this.sql.exec("DELETE FROM meta WHERE k = 'org_open'");
+    return null;
+  }
+  private noteSent(u: Unanswered | null): void {
+    if (u) this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('org_open', ?)", JSON.stringify(u));
+    else this.sql.exec("DELETE FROM meta WHERE k = 'org_open'");
+  }
+
+  /** The right code: the mailbox answered, the network gets its place back, and this account has no unanswered mail. */
+  private async answered(): Promise<void> {
+    const u = this.unanswered();
+    this.noteSent(null);
+    if (u) await Promise.resolve(global(this.env).orgMailAnswered(u.to, u.net, u.day)).catch(() => {});
   }
 
   /** The 8 digits of an org mail. Only in the mailbox of the computer that asked. */
@@ -330,6 +393,7 @@ export class OrgDesk {
       throw dead();
     }
     // The code is used: it opens nothing a second time. From here on this mailbox knows "pending".
+    await this.answered();
     const mine: Mine = { id: r.org, state: "pending", exact: r.exact, base: r.base, until: r.until, used: r.hash };
     this.save(mine);
     this.clearCode();
@@ -360,6 +424,7 @@ export class OrgDesk {
       throw new RelayError(409, "org_address_full", r.names.join(","));
     }
     this.forget();
+    if (r.r === "full_new") throw new RelayError(409, "org_full_new", `${this.limits.orgJoinsPer30Days} ${r.next}`);
     throw r.r === "paused" ? new RelayError(409, "org_paused", "this org is paused") : new RelayError(409, "org_full", String(this.limits.orgOpenPeople));
   }
 
@@ -384,7 +449,7 @@ export class OrgDesk {
       isPublic = dns.consumer;
     }
     const r = (await this.ask(m.id, { op: "checked", org: m.id, list_rule: LIST_RULE, public: isPublic })) as { now: boolean };
-    if (r.now) await this.tellOperator("org_paused", `The org of ${domain} is paused: its domain is a public mail service now (a newer list, or its mail server). Its rows stay. To open it again: peerlink operator org open ${domain}`, { domain });
+    if (r.now) await this.tellOperator("org_paused", `The org of ${domain} is paused: its domain is a public mail service now (a newer list, or its mail server). Its rows stay. To open it again: peerlink operator org open ${domain}`, { domain }, m.id);
     if (isPublic) return;
     // A proof by the company (org_prove) holds while its DNS record is there.
     const info = (await this.ask(m.id, { op: "get", org: m.id, code: this.box.code(), list_rule: 0, quiet: true })) as { proved?: boolean };
@@ -394,10 +459,14 @@ export class OrgDesk {
     }
   }
 
-  private async tellOperator(event: string, text: string, data: Record<string, string | number>): Promise<void> {
+  /**
+   * The alert goes to the operator's own mailbox (the honest list says that it names the domain). The Worker's log never
+   * gets a domain: when no operator got the alert, the log names the keyed id of the org only.
+   */
+  private async tellOperator(event: string, text: string, data: Record<string, string | number>, id: string): Promise<void> {
     const operator = this.env.OPERATOR_CODE ?? "";
     const told = operator !== "" && (await Promise.resolve(this.env.MAILBOX.getByName(operator).operatorNotice(event, text, data)).catch(() => false));
-    if (!told) console.warn(`${text} No operator got this alert: set OPERATOR_CODE.`);
+    if (!told) console.warn(`an org was paused (${event}): its domain is a public mail service now. No operator got the alert, so the domain is not known here: set OPERATOR_CODE. Org id: ${id}`);
   }
 
   /** One question to the org's object, for the member itself. `{ recheck: true }`: the helper asks again with the domain. */
@@ -436,12 +505,17 @@ export class OrgDesk {
     return this.member("get", args);
   }
 
-  /** The list. A look is two object requests: an account has a number of them for one day, counted here first. */
+  /**
+   * The list. A look is two object requests: an account has a number of them for one day, counted here first. A look for a
+   * notice of a colleague (`for: "notice"`) has its own number: a colleague's notices never use up the person's own looks.
+   */
   async list(args: Args): Promise<Record<string, unknown>> {
-    if (this.activeId() && !this.today("org-list", this.limits.orgListsPerCodeDay, false)) throw new RelayError(429, "org_list_limit", String(this.limits.orgListsPerCodeDay));
+    const notice = args.for === "notice";
+    const [kind, max] = notice ? ["org-list-notice", this.limits.orgListsPerCodeDay * 2] : ["org-list", this.limits.orgListsPerCodeDay];
+    if (this.activeId() && !this.today(kind, max, false)) throw new RelayError(429, "org_list_limit", String(max));
     const r = await this.member("list", args);
     // Stored of a look: this one number. Nothing about what was shown.
-    if (r.org === true) this.today("org-list", Infinity);
+    if (r.org === true) this.today(kind, Infinity);
     return r;
   }
 

@@ -67,10 +67,16 @@ case $rest in
     esac
     ;;
 esac
-# A prompt of only 8 digits, while this conversation waits for the code of a mail (the person typed "peerlink org <address>"
-# here, and the helper wrote run/code-<conversation>): the runner takes it as that code. One test of a file, and only for a
-# prompt of only digits; with no such file the line goes to the model as before.
+# A prompt of only 8 digits, while a code of a mail waits for this account (peerlink wrote run/code-open, or the older
+# run/code-<conversation>): the runner takes it as that code. One test of a file, and only for a prompt of only digits; with
+# no such file the line goes to the model as before.
 bare=
+# (While a code waits, a short prompt with no Latin letter starts the runner too: digits of other scripts, "٤٨٢١ ٧٧٣٠".)
+if [ -f "$home/run/code-open" ]; then
+  code=${rest#\"}
+  code=${code%%\"*}
+  case $code in *[A-Za-z]* | '') ;; *) [ "${#code}" -le 60 ] && bare=1 ;; esac
+fi
 case $rest in
   '"'[0-9]*)
     code=${rest#\"}
@@ -79,7 +85,9 @@ case $rest in
       *[!0-9\ -]*) ;;
       *)
         digits=$(printf '%s' "$code" | tr -cd '0-9')
-        if [ "${#digits}" -eq 8 ]; then
+        if [ "${#digits}" -eq 8 ] && [ -f "$home/run/code-open" ]; then
+          bare=1
+        elif [ "${#digits}" -eq 8 ]; then
           id=${input#*'"session_id":'}
           id=${id# }
           id=${id#'"'}

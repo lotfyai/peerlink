@@ -149,6 +149,8 @@ export function parseRelayError(e: unknown): { status: number; code: string; mes
     org_same: 409,
     org_other: 409,
     org_full: 409,
+    org_full_new: 409,
+    org_wait: 429,
     org_address_full: 409,
     org_paused: 409,
     org_not_yours: 403,

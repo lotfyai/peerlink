@@ -169,7 +169,7 @@ describe("Claude Code and Codex: the address line, then the code as the next typ
     expect(existsSync(marker(cx.home, cx.peer.conv))).toBe(false);
   });
 
-  it("ORG-207, another session asked: a marker of another conversation takes nothing here; a broken or old marker takes nothing", async () => {
+  it("ORG-207, the older marker of ONE conversation takes nothing in another one; a broken or old marker takes nothing", async () => {
     await fs.writeFile(marker(cc.home, "another-conversation"), String(Date.now() + 600_000));
     expect(reason(await hook(cc.home, "UserPromptSubmit", { prompt: "4821 7730", session_id: cc.peer.conv }))).toBeNull();
     await hook(cc.home, "Stop", { session_id: cc.peer.conv });
@@ -182,7 +182,97 @@ describe("Claude Code and Codex: the address line, then the code as the next typ
   });
 });
 
+describe("F-O01, the code waits for the ACCOUNT: every conversation of Claude Code and Codex takes the line of digits", () => {
+  const D2 = "second.example";
+  const second = async (p: { home: string; peer: Peer }, agent: string) => {
+    const dir = path.join(p.home, "projects", "docs");
+    await fs.mkdir(dir, { recursive: true });
+    const s = await startPeer(p.home, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: dir, PEERLINK_AGENT: agent });
+    peers.push(s);
+    return s;
+  };
+
+  it("Claude Code: the address in conversation 1, the digits alone in conversation 2: blocked, left out of the history, and joined", async () => {
+    const p = await person("nour");
+    expect((await typed(p.peer, "username nour yes")).say).toContain("You are nour");
+    const asked = parsed(await hook(p.home, "UserPromptSubmit", { prompt: `peerlink org nour@${D2}`, session_id: p.peer.conv }))!;
+    expect(asked.reason).toContain("Look in your mail for a code");
+    expect(await fs.readFile(path.join(p.home, "run", "code-open"), "utf8")).toMatch(/^\d{13}$/);
+    const other = await second(p, "claude-code");
+    // A number for the agent in conversation 2 while the code waits: taken, and the person reads why.
+    const wrong = parsed(await hook(p.home, "UserPromptSubmit", { prompt: "1111 1112", session_id: other.conv }))!;
+    expect(wrong.hookSpecificOutput?.suppressOriginalPrompt).toBe(true);
+    expect(wrong.reason!.replace(/\s+/g, " ")).toContain("For your agent, write the number in a sentence.");
+    const out = parsed(await hook(p.home, "UserPromptSubmit", { prompt: await codeOf(`nour@${D2}`), session_id: other.conv }))!;
+    expect(out.decision).toBe("block");
+    expect(out.hookSpecificOutput?.suppressOriginalPrompt).toBe(true);
+    expect(out.reason).toContain(`You are in the org ${D2}`);
+    expect(existsSync(path.join(p.home, "run", "code-open"))).toBe(false);
+    // Used: a line of digits goes to the model again, in both conversations.
+    for (const conv of [p.peer.conv, other.conv]) {
+      expect(reason(await hook(p.home, "UserPromptSubmit", { prompt: "1234 5678", session_id: conv }))).toBeNull();
+      await hook(p.home, "Stop", { session_id: conv });
+    }
+  });
+
+  it("Codex: the same in another conversation: a blocked prompt, never the model's", async () => {
+    const p = await person("karim", "codex");
+    expect((await typed(p.peer, "username karim yes")).say).toContain("You are karim");
+    expect(parsed(await hook(p.home, "UserPromptSubmit", { prompt: `peerlink org karim@${D2}`, session_id: p.peer.conv, turn_id: "t1" }, true))!.reason).toContain("Look in your mail for a code");
+    const other = await second(p, "codex");
+    const out = parsed(await hook(p.home, "UserPromptSubmit", { prompt: await codeOf(`karim@${D2}`), session_id: other.conv, turn_id: "t2" }, true))!;
+    expect(out.decision).toBe("block");
+    expect(out.reason).toContain(`You are in the org ${D2}`);
+  });
+
+});
+
 describe("OpenCode and Antigravity: a typed line stays in the conversation there", () => {
+  it("F-O01, OpenCode: while a code waits, the person reads where to type it: once for the code, and again for a line of only digits", async () => {
+    await fs.mkdir(path.join(oc.home, "run"), { recursive: true });
+    await fs.writeFile(path.join(oc.home, "run", "code-open"), String(Date.now() + 600_000));
+    const notices = async (said: string) => {
+      await oc.peer.signal({ event: "UserPromptSubmit", user_typed: true, said, session_id: oc.peer.conv });
+      await oc.peer.signal({ event: "Stop" });
+      return ((await oc.peer.signal({ event: "TakeNotices" })) as { notices?: string[] }).notices ?? [];
+    };
+    const HERE = "A code from a mail waits. Type it in the terminal where you asked for it (or alone in a Claude Code or Codex session), not here: here the agent reads every typed line.";
+    expect(await notices("fix the tests")).toContain(HERE);
+    expect(await notices("and the docs")).not.toContain(HERE);
+    expect(await notices("4821 7730")).toContain(HERE);
+    await fs.rm(path.join(oc.home, "run", "code-open"), { force: true });
+    expect(await notices("4821 7730")).not.toContain(HERE);
+  });
+
+  it.skipIf(process.platform === "win32")("F-O01, Antigravity: a line of only digits while a code waits ends the turn before the model's first step, and says where to type the code", async () => {
+    // (A home of its own: the hook must not reach the helper of the window that the other tests use.)
+    const home = await newHome("agyhook");
+    homes.push(home);
+    const data = await fs.mkdtemp(path.join(home, "agy-data-"));
+    const conv = "11111111-2222-4333-8444-555555555555";
+    const transcript = path.join(data, "brain", conv, ".system_generated", "logs", "transcript.jsonl");
+    await fs.mkdir(path.dirname(transcript), { recursive: true });
+    await fs.writeFile(transcript, `${JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "4821 7730" })}\n`);
+    const run = () =>
+      JSON.parse(
+        spawnSync(process.execPath, [path.join(ROOT, "packages/peerlink/dist/antigravity-hook.js"), "PreInvocation"], {
+          input: JSON.stringify({ hookEventName: "PreInvocation", conversationId: conv, rootConversationId: conv, transcriptPath: transcript, invocationNum: 0, lastUserInput: "4821 7730" }),
+          env: { ...process.env, PEERLINK_HOME: home, PEERLINK_TEST_AGENT_PID: String(process.pid), PEERLINK_TEST_AGY_ARGS: "agy", CLAUDE_PID: "1" },
+          encoding: "utf8",
+        }).stdout || "{}",
+      ) as { injectSteps?: Array<{ errorMessage?: { userMessage: string }; systemMessage?: { systemMessage: string } }>; terminationBehavior?: string };
+    await fs.mkdir(path.join(home, "run"), { recursive: true });
+    await fs.writeFile(path.join(home, "run", "code-open"), String(Date.now() + 600_000));
+    const r = run();
+    expect(r.terminationBehavior).toBe("terminate");
+    expect(r.injectSteps?.map((x) => x.errorMessage?.userMessage).join("\n")).toContain("Type the code in the terminal where you asked for it");
+    // The model is told that the line is handled, never the digits.
+    expect(JSON.stringify(r.injectSteps?.map((x) => x.systemMessage))).not.toContain("4821");
+    // No code waits: the line is the model's, as before.
+    await fs.rm(path.join(home, "run", "code-open"), { force: true });
+    expect(run().terminationBehavior).toBeUndefined();
+  });
+
   it("ORG-132, OpenCode: the terminal line. ORG-133, Antigravity: the terminal line. No mail is sent", async () => {
     for (const p of [oc, agy]) {
       expect((await typed(p.peer, `org x@${D}`)).say).toBe("Type this line in a terminal: peerlink org <your work mail address>");

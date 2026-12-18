@@ -6,7 +6,7 @@ import { emailOf, emailTypo, emailWork, mailCodeOf, maskEmail, type EmailAddress
 import type { Identity } from "./identity.ts";
 import { MAX_POW_BITS, RelayCallError, RelayHttp, solvePow } from "./relay-client.ts";
 import { updateState } from "./store.ts";
-import { NOT_TYPED, mine as orgMine, orgCodeError, orgCodeProblem, orgJoined } from "./org.ts";
+import { NOT_TYPED, clearCodeOpen, markCodeOpen, mine as orgMine, orgCodeError, orgCodeProblem, orgJoined } from "./org.ts";
 
 export interface EmailNow {
   email: boolean;
@@ -125,15 +125,21 @@ export async function emailStart(id: Identity, typed: string, old?: string, sure
         if (e instanceof RelayCallError && e.code === "old_needed") return no(`Your username has an email already${have ? ` (${have})` : ""}, so nothing was sent.\nTo change it: peerlink email <new address> <old address>`);
         return problem(e);
       });
-      if (r.sent) await remember((e) => void (e.open = hint));
+      if (r.sent) await opened(hint);
       return r;
     }
     const r = await send(id, a, now.work, oldAddress?.exact);
-    await remember((e) => void (e.open = hint));
+    await opened(hint);
     return r;
   } catch (e) {
     return problem(e);
   }
+}
+
+/** A code waits now: the masked address for the person, and the account's marker (a line of only 8 digits is the code, org.ts). */
+async function opened(hint: string): Promise<void> {
+  await remember((e) => void (e.open = hint));
+  markCodeOpen(Date.now() + 15 * 60_000);
 }
 
 async function send(id: Identity, a: EmailAddress, bits: number, old?: string): Promise<EmailAnswer> {
@@ -166,13 +172,17 @@ export async function emailCode(id: Identity, typed: string, ctx: { bare?: boole
   } catch (e) {
     if (orgCodeError(e) || (orgWaits && e instanceof RelayCallError && /^(?:code_wrong|code_old|code_dead|no_code)$/.test(e.code))) return orgCodeProblem(e, ctx);
     const r = problem(e);
-    if (e instanceof RelayCallError && /^(?:code_old|code_dead|no_code|email_taken)$/.test(e.code)) await remember((x) => void delete x.open);
+    if (e instanceof RelayCallError && /^(?:code_old|code_dead|no_code|email_taken)$/.test(e.code)) {
+      await remember((x) => void delete x.open);
+      clearCodeOpen();
+    }
     return r;
   }
   const { hint } = await remember((e) => {
     if (e.open) e.hint = e.open;
     delete e.open;
   });
+  clearCodeOpen();
   return { ok: true, say: `Your email ${hint ? `${hint} ` : ""}is checked. A later version uses it to open your username on another computer.` };
 }
 

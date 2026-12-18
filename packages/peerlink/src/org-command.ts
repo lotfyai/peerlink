@@ -15,7 +15,9 @@ import { boxBeforeNm, boxDecryptAfterNm } from "@peerlink/protocol/sodium";
 import type { SessionApp } from "./session-app.ts";
 import { UserError } from "./app.ts";
 import { emailCommand } from "./email.ts";
-import { IN_A_TERMINAL, NOT_TYPED, cachedList, markWaiting, memberOf, mine, orgLeave, orgNow, orgOthers, orgProve, orgReport, orgStart, unmark, type Member, type OrgInfo } from "./org.ts";
+import { CODE_NOT_HERE, IN_A_TERMINAL, NOT_TYPED, accountWaits, cachedList, clearCodeOpen, codeOpenUntil, listLimitText, markWaiting, memberOf, mine, onlyCode, orgLeave, orgNow, orgOthers, orgProve, orgReport, orgStart, unmark, type Member, type OrgInfo } from "./org.ts";
+import { shownDomain } from "./org-names.ts";
+import { RelayCallError } from "./relay-client.ts";
 import { answer, done, failed, step } from "./say.ts";
 import { isPerson, loadContacts, updateState, type Contact } from "./store.ts";
 import { fetchUsername } from "./usernames.ts";
@@ -74,9 +76,27 @@ export async function codeLine(app: SessionApp, digits: string, typed: boolean):
   const session = app.hookLine?.session ?? null;
   const bare = app.hookLine?.bare === true;
   const r = await emailCommand(app.identity, digits, (await fetchUsername(app.identity)).name, true, { bare });
-  // The marker goes away when the code is used, dead or old. A wrong code leaves it: the next line can be the right one.
-  if (session && (r.ok || !r.again)) unmark(session);
+  // The markers go away when the code is used, dead or old. A wrong code leaves them: the next line can be the right one.
+  // (No answer from the server: the code may still wait.)
+  if ((r.ok || !r.again) && (r as { lost?: boolean }).lost !== true) {
+    if (session) unmark(session);
+    clearCodeOpen();
+  }
   return { say: r.say };
+}
+
+/**
+ * OpenCode and Antigravity cannot hold a typed line back from the model. While a code of a mail waits, the person reads
+ * there where to type it: once for each code, and again for each typed line of only 8 digits. null: nothing to say.
+ */
+const reminded = new WeakMap<object, number>();
+export function codeNotHere(app: SessionApp, said: unknown): string | null {
+  if (!keepsLines(app) || !accountWaits()) return null;
+  const digits = onlyCode(said) !== null;
+  const until = codeOpenUntil();
+  if (!digits && reminded.get(app) === until) return null;
+  reminded.set(app, until);
+  return CODE_NOT_HERE;
 }
 
 // ------------------------------------------------------------------ a colleague as a contact
@@ -85,11 +105,23 @@ export async function codeLine(app: SessionApp, digits: string, typed: boolean):
 const saves = new WeakMap<object, boolean>();
 export const ownLine = (app: SessionApp, own: boolean): void => void saves.set(app, own);
 
-async function list(app: SessionApp): Promise<OrgInfo | null> {
+/**
+ * The list that this session has in memory, or a look at it. `notice`: the look is for a colleague's notice, and it has its
+ * own number of the day: a colleague's notices never use up the person's own looks. When the person's own looks of the day
+ * are used up, the answer says so, with the time when the list works again (never "not a contact yet").
+ */
+async function list(app: SessionApp, notice = false): Promise<OrgInfo | null> {
   // An individual: nothing is asked, so the name of a stranger gets the answer that it always got.
   if (!(await memberOf())) return null;
-  // (What starts a look at the list: `peerlink org`, the first name in a session that is no contact, a notice from a code that is no contact.)
-  return cachedList(app.identity) ?? (await orgNow(app.identity, { ...(asker(app) ? { ask: asker(app)! } : {}) }).catch(() => null));
+  // (What starts a look at the list: `peerlink org`, the first name in a session that is no contact, a share or an access request from a code that is no contact.)
+  const had = cachedList(app.identity);
+  if (had) return had;
+  try {
+    return await orgNow(app.identity, { ...(asker(app) ? { ask: asker(app)! } : {}), ...(notice ? { notice } : {}) });
+  } catch (e) {
+    if (!notice && e instanceof RelayCallError && e.code === "org_list_limit") throw new UserError(listLimitText(Number(e.message)));
+    return null;
+  }
 }
 
 const found = (info: OrgInfo, words: string): Member[] => {
@@ -151,13 +183,11 @@ const DAY_MS = 24 * 3_600_000;
  * saved: no contact, no key, no session. Returns true when the envelope is handled.
  */
 export async function colleagueNotice(app: SessionApp, env: Envelope, show: (line: string) => void): Promise<boolean> {
-  const info = await list(app).catch(() => null);
-  const m = info?.members.find((x) => x.code === env.from);
-  if (!info || !m || info.state === "paused") return false;
-  if ((await loadContacts()).some((c) => isPerson(c, m.code))) return false;
-  // The keys of that code, from the server (not checked): only to read which of the two notices this is.
-  const keys = await app.relayFor(app.identity.relay!).getKeys(m.code).catch(() => null);
-  if (!keys || !env.nonce) return true;
+  if (!(await memberOf())) return false;
+  if ((await loadContacts()).some((c) => isPerson(c, env.from))) return false;
+  // First: which notice is it? The keys of that code come from the server (not checked; no look at the list): only to read it.
+  const keys = await app.relayFor(app.identity.relay!).getKeys(env.from).catch(() => null);
+  if (!keys || !env.nonce) return false;
   let plain: ControlPlain | null = null;
   for (const kp of app.identity.boxKeyPairs) {
     const pt = boxDecryptAfterNm(fromB64(env.ciphertext), fromB64(env.nonce), boxBeforeNm(fromB64(keys.box_pk), kp.sk));
@@ -171,14 +201,18 @@ export async function colleagueNotice(app: SessionApp, env: Envelope, show: (lin
   }
   if (!plain || plain.t !== "control" || plain.from !== env.from || plain.to !== app.identity.code || plain.id !== env.id || plain.relay_origin !== originOf(app.identity.relay!)) return true;
   if (plain.op !== "share" && plain.op !== "access_request") return true;
-  // One line from one colleague for one thing in a day.
-  const key = `${m.code} ${plain.op}`;
+  // One line from one colleague for one thing in a day: a notice that was shown today starts no look at the list.
+  const key = `${env.from} ${plain.op}`;
   const now = Date.now();
   for (const [k, at] of told) if (now - at > DAY_MS) told.delete(k);
   if (told.has(key)) return true;
+  // Then: is that code in my own org list? (The look for a notice has its own number of the day.)
+  const info = await list(app, true).catch(() => null);
+  const m = info?.members.find((x) => x.code === env.from);
+  if (!info || !m || info.state === "paused") return false;
   told.set(key, now);
   if (plain.op === "share") {
-    show(`${m.name} (${info.domain}) shares a session with you. To write to it: peerlink message ${m.name}: <text>`);
+    show(`${m.name} (${shownDomain(info.domain)}) shares a session with you. To write to it: peerlink message ${m.name}: <text>`);
     return true;
   }
   // The request waits for the person's own line (peerlink allow <name>): that line makes the colleague a contact.
@@ -190,7 +224,7 @@ export async function colleagueNotice(app: SessionApp, env: Envelope, show: (lin
     s.requests_in = s.requests_in.slice(-50);
     fresh = true;
   });
-  if (fresh) show(`${m.name} (${info.domain}) asks for access to one of your sessions. In the session you want to share, type: peerlink allow ${m.name}`);
+  if (fresh) show(`${m.name} (${shownDomain(info.domain)}) asks for access to one of your sessions. In the session you want to share, type: peerlink allow ${m.name}`);
   return true;
 }
 
@@ -203,6 +237,6 @@ export async function orgRow(app: SessionApp): Promise<string | null> {
   if (!m) return null;
   // (The number of accounts, asked with no list: this is no look at the list.)
   const others = cachedList(app.identity)?.others ?? (await orgOthers(app.identity, asker(app)).catch(() => null));
-  return others === null ? m.domain : `${m.domain}, you and ${others} ${others === 1 ? "other" : "others"}`;
+  return others === null ? shownDomain(m.domain) : `${shownDomain(m.domain)}, you and ${others} ${others === 1 ? "other" : "others"}`;
 }
 

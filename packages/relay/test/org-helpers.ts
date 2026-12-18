@@ -42,11 +42,18 @@ export async function person(as?: string): Promise<Person> {
   }
 }
 
-/** Ask for an org code, with the work done. */
-export function startOrg(c: Client, address: string, more: Record<string, unknown> = {}, ip?: string): Promise<Answer> {
-  const ts = Date.now();
-  const nonce = solvePow(orgWork(c.code, emailOf(address)?.exact ?? "", ts), 4);
-  return op(c, "org_start", { address, ts, nonce, ...more }, ip);
+/**
+ * Ask for an org code, with the work done. When the relay asks for more work (an account or a network with codes that
+ * nobody used, a kept place of the day), the request comes again with it, as the helper does. `bits`: the first work.
+ */
+export async function startOrg(c: Client, address: string, more: Record<string, unknown> = {}, ip?: string, bits = 4): Promise<Answer> {
+  for (let round = 0; ; round++) {
+    const ts = Date.now();
+    const nonce = solvePow(orgWork(c.code, emailOf(address)?.exact ?? "", ts), bits);
+    const r = await op(c, "org_start", { address, ts, nonce, ...more }, ip);
+    if (r.error !== "work_needed" || round >= 2 || !(Number(r.message) > bits)) return r;
+    bits = Number(r.message);
+  }
 }
 
 export const outside = async (path: string): Promise<Mail[]> => (await (await fetch(`http://outside.test${path}`)).json()) as Mail[];
@@ -77,15 +84,15 @@ export const mailbox = (c: Client) => env.MAILBOX.getByName(c.code);
 export const book = (domain: string) => env.DIRECTORY.getByName(orgShard(orgId(domain)));
 /**
  * Rows of ONE org in the object that holds it (an object holds many orgs: every statement here sees only the org of this
- * domain). SELECT: the three tables are that org's rows. UPDATE and DELETE: the org is added to the condition.
+ * domain). SELECT: the four tables are that org's rows. UPDATE and DELETE: the org is added to the condition.
  */
 export function bookRows<T>(domain: string, q: string, ...a: Array<string | number>): Promise<T[]> {
   const id = orgId(domain);
   const col = (t: string) => (t === "orgs" ? "id" : "org");
   let sql = q;
-  if (/^\s*SELECT/i.test(q)) sql = q.replace(/\b(org_members|org_days|orgs)\b/g, (t) => `(SELECT * FROM ${t} WHERE ${col(t)} = '${id}')`);
+  if (/^\s*SELECT/i.test(q)) sql = q.replace(/\b(org_members|org_days|org_joined|orgs)\b/g, (t) => `(SELECT * FROM ${t} WHERE ${col(t)} = '${id}')`);
   else if (/^\s*(?:UPDATE|DELETE)/i.test(q)) {
-    const t = /\b(org_members|org_days|orgs)\b/.exec(q)![1]!;
+    const t = /\b(org_members|org_days|org_joined|orgs)\b/.exec(q)![1]!;
     sql = /\bWHERE\b/i.test(q) ? q.replace(/\bWHERE\b/i, `WHERE ${col(t)} = '${id}' AND`) : `${q} WHERE ${col(t)} = '${id}'`;
   }
   return runInDurableObject(book(domain), (_d, s) => s.storage.sql.exec(sql, ...a).toArray() as unknown as T[]);

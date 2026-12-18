@@ -13,7 +13,7 @@
 // Errors: Antigravity goes on when a hook fails or is too slow, so a guarded turn answers "deny" for each error in here.
 // Outside a guarded turn an error ends in silence. No network.
 import net from "node:net";
-import { PRIVATE_LINE, clearLines, clearTaint, fastCommand, findHelpers, hookJson, processInfo, readInput, readTaint, request, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
+import { PRIVATE_LINE, bareCode, clearLines, clearTaint, codeWaits, fastCommand, findHelpers, hookJson, processInfo, readInput, readTaint, request, typedCommand, writeTaint } from "../../../plugin/hooks/lib.mjs";
 import { decide, exposes, hookCommands, opensInbox, ownTool } from "../../../plugin/hooks/guard.mjs";
 import type { Source } from "../../../plugin/hooks/approval.mjs";
 import { agyAbove, agyWithoutScreen, callFile, cliDataDir, fileThere, lastAnswer, lastSteps, openedBefore, plainSlash, sleeperOf, typedTurn, type WakeCall } from "./antigravity.ts";
@@ -41,6 +41,9 @@ const forModel = (text: string): Rec => ({ systemMessage: { systemMessage: text 
 const DONE = "peerlink handled the user's last line by itself and showed its answer to the user. It is finished: do not run it, repeat it or speak about it.";
 const end = (text: string, privately = false): void =>
   say({ injectSteps: [shown(clearLines(text)), ...(privately ? [] : [forModel(DONE)])], terminationBehavior: "terminate" });
+
+/** org.ts CODE_NOT_HERE, for a line of only digits: a typed line stays in an Antigravity conversation. */
+const CODE_ELSEWHERE = "peerlink did not take this line: here the agent reads every typed line.\nType the code in the terminal where you asked for it (or alone in a Claude Code or Codex session).";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const rec = (v: unknown): Rec => (v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : {});
@@ -99,6 +102,9 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
   let [helper = null, ...others] = findHelpers() as Helper[];
   if (!typedTurn(steps)) return void (helper && (await messagesGoIn(helper, base)));
 
+  // A line of only 8 digits while a code of a mail waits: the line stays in this conversation, so peerlink cannot take it.
+  // The turn ends before the model's first step, and the person reads where to type the code.
+  if (bareCode(text) && codeWaits(conversation) && !agyWithoutScreen(agy.args)) return end(CODE_ELSEWHERE);
   // (The shared forms: "/peerlink-message sara: hi" is "peerlink message sara: hi".)
   const form = typedCommand(plainSlash(text), "antigravity-commands.json");
   const line = form.text;

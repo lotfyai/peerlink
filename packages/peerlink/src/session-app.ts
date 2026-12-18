@@ -38,6 +38,7 @@ import { typedName } from "./names.ts";
 import { CannotStart, runProgram } from "./program.ts";
 import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { waitsForCode } from "./org.ts";
+import { codeNotHere } from "./org-command.ts";
 import { codexState } from "./codex-state.ts";
 import { HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
 import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
@@ -2428,6 +2429,9 @@ export class SessionApp extends PeerApp {
           this.noticeIsNewer = false;
           if (s.tells_last === true) this.agentTellsAnswers();
           if (typeof s.screen === "string") this.noteScreen(s.screen);
+          // OpenCode and Antigravity, while a code of a mail waits: where to type it (a typed line stays with the model here).
+          const notHere = codeNotHere(this, s.said);
+          if (notHere) this.userNotice(notHere);
         }
         if (s.user_typed && s.tainted !== true) unanswered = this.notePrompt(typeof s.said === "string" ? s.said : undefined);
         else if (!midTurn) this.forgetPrompt();

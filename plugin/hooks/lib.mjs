@@ -254,18 +254,22 @@ export function bareCode(prompt) {
 }
 
 /**
- * Does this conversation wait for the code of a mail? The helper wrote run/code-<conversation> when the person typed
- * "peerlink org <address>" here: the end time, and no code. Only then a typed line of only 8 digits is that code; at every
- * other time such a line goes to the model as before. A broken or old file takes nothing.
+ * Does a code of a mail wait? peerlink wrote run/code-open when a mail with a code went out for this account (the address
+ * was typed in any conversation, in a terminal or at setup), and run/code-<conversation> (the older form) for one
+ * conversation: the end time, and no code. Only then a typed line of only 8 digits is that code, in every conversation of
+ * the account; at every other time such a line goes to the model as before. A broken or old file takes nothing.
  */
 export function codeWaits(sessionId, now = Date.now()) {
-  if (typeof sessionId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(sessionId)) return false;
-  try {
-    const until = Number(readFileSync(path.join(home(), "run", `code-${sessionId}`), "utf8").trim());
-    return Number.isFinite(until) && until > now && until < now + 16 * 60_000;
-  } catch {
-    return false;
-  }
+  const fresh = (name) => {
+    try {
+      const until = Number(readFileSync(path.join(home(), "run", name), "utf8").trim());
+      return Number.isFinite(until) && until > now && until < now + 16 * 60_000;
+    } catch {
+      return false;
+    }
+  };
+  if (fresh("code-open")) return true;
+  return typeof sessionId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(sessionId) && fresh(`code-${sessionId}`);
 }
 
 /**

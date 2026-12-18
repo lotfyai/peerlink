@@ -114,9 +114,9 @@ async function main() {
       if (helper && userTyped(input.prompt) && lastTurnStopped(input.transcript_path)) await Promise.all([request(helper, { ...base, event: "Stop" }, 1000), tell({ ...base, event: "Stop" }, 1000)]);
       const form = typedCommand(input.prompt);
       const said = form.text;
-      // A line of only 8 digits, typed while this conversation waits for the code of a mail (the person typed "peerlink org
-      // <address>" here): it is that code, and the model reads neither the line nor the answer. With no open code, a line of
-      // digits goes to the model as before.
+      // A line of only 8 digits, typed while a code of a mail waits for this account (the address was typed in any
+      // conversation, in a terminal or at setup): it is that code, and the model reads neither the line nor the answer.
+      // With no open code, a line of digits goes to the model as before.
       const bare = helper !== null && bareCode(input.prompt) && codeWaits(input.session_id) && userTyped(input.prompt);
       const typedPeerlink = AFTER_PEERLINK.test(said) || bare;
       const fastArgs = typedPeerlink && !bare ? said.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite") : said;
@@ -166,6 +166,11 @@ async function main() {
           // read that later. A blocked prompt's text is only for the person.
           const waiting = isCodexHook() ? [] : await personNotices(helper);
           block([r.say, ...waiting].join("\n"), isCodexHook() ? !PRIVATE_LINE.test(fastArgs) : (!waiting.length && said.length <= 2000 && !PRIVATE_LINE.test(fastArgs) && !/still in the input box/.test(r.say)));
+          return;
+        }
+        // The digits while a code waits: never given to the model, also when the helper did not answer.
+        if (bare && !(r && typeof r === "object" && r.handled === false)) {
+          block("peerlink did not answer, so this line was not used, and your agent did not get it.\n\n  To use the code: peerlink <the 8 digits>");
           return;
         }
         if (pastedMessage && !(r && typeof r === "object" && r.handled === false)) {

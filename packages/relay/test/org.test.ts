@@ -2,7 +2,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { CONTROL_SESSION, DEFAULT_LIMITS, emailWork, mailPartOf, orgWork } from "@peerlink/protocol";
+import { CONTROL_SESSION, DEFAULT_LIMITS, emailHashInput, emailWork, leadingZeroBits, mailPartOf, openPartOf, orgWork, powInput, toHex, utf8 } from "@peerlink/protocol";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { hmac } from "@noble/hashes/hmac.js";
 import { LIST_RULE } from "../src/org-domains.ts";
 import { orgMail } from "../src/org.ts";
 import { NONE, learn, NEW_PEOPLE } from "../src/month.ts";
@@ -210,7 +212,7 @@ describe("joining an org", () => {
     const b = await member(`omar+x@${d}`);
     expect((await op(a, "org_list")).data!.members).toEqual([{ name: b.name, code: b.code, same: true }]);
     expect(await bookRows<{ n: number }>(d, "SELECT COUNT(DISTINCT base) AS n FROM org_members")).toEqual([{ n: 1 }]);
-    expect(await bookRows<{ joins: number }>(d, "SELECT joins FROM org_days")).toEqual([{ joins: 1 }]);
+    expect(await bookRows<{ n: number }>(d, "SELECT COUNT(*) AS n FROM org_joined")).toEqual([{ n: 1 }]);
   });
 
   it("ORG-021, org address and username mail are apart; ORG-110, one mailbox, one count of mails", async () => {
@@ -317,23 +319,24 @@ describe("the limits of an org with no proof", () => {
     expect((await join(await person(), `omar@${d}`)).status).toBe(200);
   });
 
-  it("ORG-038, 25 new in 30 days: places that came back are not free until the oldest join is 30 days old", async () => {
+  it("ORG-038, 25 new mailboxes in 30 days: places that came back are not free until the oldest join is 30 days old; the answer says when", async () => {
     const d = company();
     const omar = await member(`omar@${d}`);
-    // 24 more joined in the last days and left again.
+    // 24 more mailboxes joined 29 days ago and left again.
     const id = orgId(d);
-    const day = (ago: number) => new Date(Date.now() - ago * DAY).toISOString().slice(0, 10);
-    await bookRows(d, "INSERT INTO org_days (org, day, mails, joins) VALUES (?, ?, 0, 24)", id, day(29));
-    expect((await join(await person(), `sara@${d}`)).error).toBe("org_full");
+    for (let i = 0; i < 24; i++) await bookRows(d, "INSERT INTO org_joined (org, base, day) VALUES (?, ?, ?)", id, `left-${i}`, today() - 29);
+    const r = await join(await person(), `sara@${d}`);
+    expect([r.error, r.message]).toEqual(["org_full_new", `25 ${(today() + 1) * DAY}`]);
     // A second account of a mailbox that is in the org is no new mailbox.
     expect((await join(await person(), `omar+pc@${d}`)).status).toBe(200);
     // The day goes out of the 30: the next mailbox gets in.
-    await bookRows(d, "UPDATE org_days SET day = ? WHERE day = ?", day(31), day(29));
+    await bookRows(d, "UPDATE org_joined SET day = ? WHERE base LIKE 'left-%'", today() - 30);
     expect((await join(await person(), `sara@${d}`)).status).toBe(200);
-    // ORG-100: back in after a leave counts as a new mailbox.
+    // ORG-100: back in after a leave with ANOTHER mailbox is a new one. Kept: the keyed hash of each mailbox, never a code.
     expect((await op(omar, "org_leave")).data).toMatchObject({ was: true });
     expect((await join(omar, `omar-new@${d}`)).status).toBe(200);
-    expect((await bookRows<{ n: number }>(d, "SELECT SUM(joins) AS n FROM org_days WHERE day >= ?", day(1)))[0]!.n).toBe(3);
+    expect((await bookRows<{ n: number }>(d, "SELECT COUNT(*) AS n FROM org_joined"))[0]!.n).toBe(3);
+    expect(JSON.stringify(await bookRows(d, "SELECT * FROM org_joined"))).not.toContain(omar.code);
   });
 
   it("ORG-036, the limits bound a missed public domain: 25 mailboxes with 3 accounts each, and nothing but names and codes", async () => {
@@ -559,8 +562,10 @@ describe("leaving", () => {
     expect((await op(omar, "org_get")).data).toEqual({ org: false });
     expect(await dumpBook(d)).not.toContain(omar.code);
     expect(await boxRows(omar, "SELECT 1 FROM meta WHERE k = 'org'")).toEqual([]);
-    // The numbers of the org's days stay (no code, no hash).
-    expect(await bookRows(d, "SELECT mails, joins FROM org_days")).toEqual([{ mails: 2, joins: 2 }]);
+    // The numbers of the org's days stay (no code, no hash). For 30 days the keyed hash of each mailbox that joined stays
+    // too (no code, no name): a mailbox that leaves and comes back takes no new place (F-O03).
+    expect(await bookRows(d, "SELECT mails FROM org_days")).toEqual([{ mails: 2 }]);
+    expect(await bookRows<{ base: string }>(d, "SELECT base FROM org_joined ORDER BY base")).toEqual([addressHash("base", `omar@${d}`), addressHash("base", `sara@${d}`)].sort().map((base) => ({ base })));
     // A second time: the same good answer, and nothing happens twice.
     expect((await op(omar, "org_leave")).data).toEqual({ ok: true, was: false });
     expect(names(await op(sara, "org_list"))).toEqual([]);
@@ -779,15 +784,20 @@ describe("a wrong org, and the operator", () => {
 });
 
 describe("mail: limits, abuse, failure, cost", () => {
-  it("ORG-111, one office: 30 for a network, 20 for a domain. ORG-112, mails per domain", async () => {
+  it("ORG-111, one office: 30 for a network, 20 for a domain; colleagues who use their code join one after the other. ORG-112, mails per domain", async () => {
     const d = company();
     const office = randomIp();
-    const people = [];
-    for (let i = 0; i < 22; i++) people.push(await person());
     const got: Array<string | undefined> = [];
-    for (let i = 0; i < 22; i++) got.push((await startOrg(people[i]!, `p${i}@${d}`, {}, office)).error);
-    // 20 colleagues of one office get their mail (the limit of 10 for the mails of usernames would stop number 11).
-    expect(got.slice(0, 20).every((e) => e === undefined)).toBe(true);
+    // 20 colleagues of one office get their mail, each uses the code (the limit of 10 for the mails of usernames would stop
+    // number 11). The last 8 of a domain's day are kept places: a clean request with more work (the helper does it).
+    for (let i = 0; i < 20; i++) {
+      const p = await person();
+      const r = await startOrg(p, `p${i}@${d}`, {}, office);
+      got.push(r.error);
+      if (!r.error) expect((await op(p, "email_code", { code: await newestCode(`p${i}@${d}`) }, office)).status).toBe(200);
+    }
+    expect(got.every((e) => e === undefined)).toBe(true);
+    for (let i = 20; i < 22; i++) got.push((await startOrg(await person(), `p${i}@${d}`, {}, office)).error);
     expect(got.slice(20)).toEqual(["org_domain_limit", "org_domain_limit"]);
     expect((await mailsTo(`p20@${d}`)).length).toBe(0);
     // Members are not touched, and another company goes on from the same office until its network number.
@@ -812,9 +822,10 @@ describe("mail: limits, abuse, failure, cost", () => {
       const c = await person();
       expect(await startOrg(c, `omar@${d}`)).toMatchObject({ status: 429, error: "mail_budget" });
       expect(await mailsTo(`omar@${d}`)).toEqual([]);
-      // Nothing is half done: no code is open, and the try took no place of the domain.
+      // Nothing is half done: no code is open, and the try took no place of the domain (it was not asked).
       expect((await op(c, "email_code", { code: "12345678" })).error).toBe("no_code");
-      expect(await bookRows(d, "SELECT mails FROM org_days")).toEqual([{ mails: 0 }]);
+      await runInDurableObject(book(d), async (o) => void (await o.org({ op: "codes" })));
+      expect(await bookRows(d, "SELECT mails FROM org_days")).toEqual([]);
       // The mail of a username has its own part.
       const address = `box-${Math.random().toString(36).slice(2, 8)}@mail.example`;
       const ts = Date.now();
@@ -912,13 +923,16 @@ describe("mail: limits, abuse, failure, cost", () => {
     const d = company();
     expect((await startOrg(e, `omar@${d}`)).status).toBe(200);
     expect(await startOrg(e, `omar@${d}`)).toMatchObject({ status: 429, error: "code_wait" });
-    // 5 mails a day for an account.
+    // 5 mails a day for an account, shared with the mail of its username (an org mail that nobody answers has its own,
+    // smaller number: see "after the audit").
     for (let i = 0; i < 4; i++) {
       await later(e, 61_000);
-      expect((await startOrg(e, `omar${i}@${d}`)).status, String(i)).toBe(200);
+      const address = `box${i}-${Math.random().toString(36).slice(2, 8)}@mail.example`;
+      const ts = Date.now();
+      expect((await op(e, "email_start", { address, ts, nonce: solvePow(emailWork(e.code, address, ts), 4) })).status, String(i)).toBe(200);
     }
     await later(e, 61_000);
-    expect(await startOrg(e, `omar9@${d}`)).toMatchObject({ status: 429, error: "mail_limit" });
+    expect(await startOrg(e, `omar@${d}`)).toMatchObject({ status: 429, error: "mail_limit" });
   });
 
   it("ORG-119, another key: off, and said. Every org request answers that this server has no orgs, and no row is written with another key", async () => {
@@ -1179,3 +1193,225 @@ async function memberOfFull(domain: string) {
   await boxRows(p, "INSERT OR REPLACE INTO meta (k, v) VALUES ('org', ?)", JSON.stringify({ id, state: "active" }));
   return p;
 }
+
+// ------------------------------------------------------------------ after the audit (audit/FINDINGS-org.md)
+
+/** Work with exactly this many bits (solvePow gives at least that many: one more by chance would hide a "work_needed"). */
+const exactPow = (challenge: string, bits: number): string => {
+  for (let n = 0; ; n++) if (leadingZeroBits(sha256(powInput(challenge, String(n)))) === bits) return String(n);
+};
+
+describe("after the audit: org mails that outsiders cannot use up (F-O02)", () => {
+  const keptBits = () => JSON.parse(env.LIMITS as unknown as string).mailPowBits + DEFAULT_LIMITS.orgKeptWorkBits;
+  const work = (r: Answer) => [r.error, r.message];
+
+  it("F-O02, a company's day: outsiders fill the 12 open places; the 13th asks from a dirty network and is refused; the employee from a clean network does more work and still joins", async () => {
+    const d = company("victim");
+    const [netA, netB] = [randomIp(), randomIp()];
+    // Accounts that are in no org ask for codes to addresses that never answer. One network: 10 open mails a day.
+    const got: string[] = [];
+    for (let i = 0; i < 11; i++) got.push((await startOrg(await person(), `nobody${i}@${d}`, {}, netA)).error ?? "ok");
+    expect(got).toEqual([...Array(10).fill("ok"), "mail_limit"]);
+    // A second network: 2 more fill the 12 places of the domain that any request can use.
+    for (let i = 11; i < 13; i++) expect((await startOrg(await person(), `nobody${i}@${d}`, {}, netB)).status, String(i)).toBe(200);
+    expect(await bookRows(d, "SELECT mails FROM org_days")).toEqual([{ mails: 12 }]);
+    // The next outsider from that network is not clean (its network has mails that nobody answered): no mail. Its try took
+    // no place of the account, the network or the day.
+    expect((await startOrg(await person(), `nobody13@${d}`, {}, netB)).error).toBe("org_domain_limit");
+    expect(await bookRows(d, "SELECT mails FROM org_days")).toEqual([{ mails: 12 }]);
+    // The real employee: a new account from a clean network. The relay asks for more work (a kept place), the helper does it.
+    const sam = await person();
+    const first = await startOrg(sam, `sam@${d}`, {}, randomIp(), 4);
+    expect(first.status).toBe(200);
+    expect((await mailsTo(`sam@${d}`)).length).toBe(1);
+    expect((await op(sam, "email_code", { code: await newestCode(`sam@${d}`) })).status).toBe(200);
+    // Without the work, a clean request hears that more is needed, and nothing was counted.
+    const quick = await person();
+    const ts = Date.now();
+    const lazy = await op(quick, "org_start", { address: `quick@${d}`, ts, nonce: exactPow(orgWork(quick.code, `quick@${d}`, ts), 4) });
+    expect(work(lazy)).toEqual(["work_needed", String(keptBits())]);
+    expect(await bookRows(d, "SELECT mails FROM org_days")).toEqual([{ mails: 13 }]);
+  }, 120_000);
+
+  it("F-O02, the kept places: each one costs a clean account AND a clean network; 20 a day stays the end for a domain", async () => {
+    const d = company("kept");
+    const net = randomIp();
+    for (let i = 0; i < 10; i++) expect((await startOrg(await person(), `a${i}@${d}`, {}, net)).status).toBe(200);
+    for (let i = 10; i < 12; i++) expect((await startOrg(await person(), `a${i}@${d}`, {}, randomIp())).status).toBe(200);
+    // An outsider with a fresh account on a fresh network does the work and takes a kept place ...
+    const ip = randomIp();
+    expect((await startOrg(await person(), `k0@${d}`, {}, ip)).status).toBe(200);
+    // ... but the second fresh account on the same network does not: that network has a mail that nobody answered.
+    expect((await startOrg(await person(), `k1@${d}`, {}, ip)).error).toBe("org_domain_limit");
+    // 7 more fresh networks use up the day of the domain: 20, and not one more, also for a clean request.
+    for (let i = 2; i < 9; i++) expect((await startOrg(await person(), `k${i}@${d}`, {}, randomIp())).status, String(i)).toBe(200);
+    expect(await bookRows(d, "SELECT mails FROM org_days")).toEqual([{ mails: 20 }]);
+    expect((await startOrg(await person(), `late@${d}`, {}, randomIp())).error).toBe("org_domain_limit");
+  }, 120_000);
+
+  it("F-O02, one account: each org mail that nobody answered costs more work, the third waits an hour, then no org mail for 7 days; a right code ends it", async () => {
+    const d = company("acct");
+    const eve = await person();
+    const base = JSON.parse(env.LIMITS as unknown as string).mailPowBits as number;
+    const quick = async (address: string) => {
+      const ts = Date.now();
+      return op(eve, "org_start", { address, ts, nonce: exactPow(orgWork(eve.code, address, ts), base) });
+    };
+    expect((await quick(`x0@${d}`)).status).toBe(200);
+    await later(eve, 61_000);
+    // A second address: one more bit of work.
+    expect(work(await quick(`x1@${d}`))).toEqual(["work_needed", String(base + 1)]);
+    expect((await startOrg(eve, `x1@${d}`)).status).toBe(200);
+    await later(eve, 61_000);
+    // A third address: an hour after the last one, and two more bits.
+    const wait = await startOrg(eve, `x2@${d}`);
+    expect(wait.error).toBe("org_wait");
+    expect(Number(wait.message) - Date.now()).toBeGreaterThan(58 * 60_000);
+    // A "new" for the address of the open code is no new address: no wait.
+    expect((await startOrg(eve, `x1@${d}`)).status).toBe(200);
+    await boxRows(eve, "UPDATE meta SET v = json_set(v, '$.last', ?) WHERE k = 'org_open'", Date.now() - 3_700_000);
+    await later(eve, 61_000);
+    expect(work(await quick(`x2@${d}`))).toEqual(["work_needed", String(base + 2)]);
+    expect((await startOrg(eve, `x2@${d}`)).status).toBe(200);
+    // Three that nobody answered: no org mail from this account for 7 days.
+    await boxRows(eve, "UPDATE meta SET v = json_set(v, '$.last', ?) WHERE k = 'org_open'", Date.now() - 3_700_000);
+    await later(eve, 61_000);
+    const out = await startOrg(eve, `x3@${d}`);
+    expect(out.error).toBe("org_wait");
+    expect(Number(out.message) - Date.now()).toBeGreaterThan(6 * DAY);
+    // What is kept for it: numbers and keyed hashes, no address.
+    const row = (await boxRows<{ v: string }>(eve, "SELECT v FROM meta WHERE k = 'org_open'"))[0]!.v;
+    expect(row).not.toContain(d);
+    expect(JSON.parse(row)).toMatchObject({ n: 3, addr: addressHash("exact", `x2@${d}`) });
+    // A right code: the account proved that it reads the mail, and the number is 0.
+    const sara = await person();
+    expect((await startOrg(sara, `sara@${d}`)).status).toBe(200);
+    expect((await op(sara, "email_code", { code: await newestCode(`sara@${d}`) })).status).toBe(200);
+    expect(await boxRows(sara, "SELECT v FROM meta WHERE k = 'org_open'")).toEqual([]);
+  });
+
+  it("F-O02, one mailbox that never answered: 2 org mails in 7 days, then the same answer and no mail; a mailbox that answered has the limits of every mail", async () => {
+    const d = company("inbox");
+    const target = `real.person@${d}`;
+    for (let i = 0; i < 3; i++) expect((await startOrg(await person(), target, {}, randomIp())).data).toEqual({ ok: true, until: expect.any(Number), from: "login@relay.test" });
+    expect((await mailsTo(target)).length).toBe(2);
+    // The quiet one took no place of the domain's day and of the relay's day.
+    expect(await bookRows(d, "SELECT mails FROM org_days")).toEqual([{ mails: 2 }]);
+    // 7 days later: one more.
+    await globalRows("UPDATE org_mailboxes SET first = first - ? WHERE base = ?", 7 * DAY + 1000, toHex(hmac(sha256, utf8("test-email-key-0123456789-0123456789"), emailHashInput("base", target))));
+    expect((await startOrg(await person(), target, {}, randomIp())).status).toBe(200);
+    expect((await mailsTo(target)).length).toBe(3);
+    // A mailbox that answered: 3 an hour, as every mail.
+    const known = `known@${d}`;
+    const omar = await person();
+    expect((await startOrg(omar, known)).status).toBe(200);
+    expect((await op(omar, "email_code", { code: await newestCode(known) })).status).toBe(200);
+    for (let i = 0; i < 2; i++) expect((await startOrg(await person(), known, {}, randomIp())).status).toBe(200);
+    expect((await mailsTo(known)).length).toBe(3);
+  });
+
+  it("F-O02, the relay's org part of the day: the last 40% only for a clean request with more work", async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    const all = mailPartOf(JSON.parse(env.LIMITS as unknown as string).mailsPerDay, "org");
+    const open = openPartOf(all, DEFAULT_LIMITS.orgKeptPercent);
+    const set = (n: number) => globalRows("INSERT INTO ip_codes (k, n, day) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = excluded.n", `${day}:mail:org`, n, day);
+    const was = (await globalRows<{ n: number }>("SELECT n FROM ip_codes WHERE k = ?", `${day}:mail:org`))[0]?.n ?? 0;
+    try {
+      const d = company("relayday");
+      await set(open - 1);
+      // The last open place; then an account that is not clean (it sent a mail that nobody answered) finds the day used up.
+      const dirty = await person();
+      expect((await startOrg(dirty, `d0@${d}`)).status).toBe(200);
+      await later(dirty, 61_000);
+      expect((await startOrg(dirty, `d1@${d}`)).error).toBe("mail_budget");
+      // A clean one does more work and gets a kept place.
+      expect((await startOrg(await person(), `c0@${d}`, {}, randomIp())).status).toBe(200);
+      await set(all);
+      expect((await startOrg(await person(), `c1@${d}`, {}, randomIp())).error).toBe("mail_budget");
+    } finally {
+      await set(was);
+    }
+    expect([openPartOf(40, 40), openPartOf(20, 40)]).toEqual([24, 12]);
+  });
+});
+
+describe("after the audit: the same mailbox again (F-O03), notices (F-O04), the log (F-O05), a code alone (F-O01)", () => {
+  it("F-O03, one member who leaves and joins again takes no new place of the 25 in 30 days, and the next colleague gets in", async () => {
+    const d = company("rejoin");
+    const omar = await member(`omar@${d}`);
+    // 23 other mailboxes joined this month and left: with omar, 24 of the 25 places are used.
+    for (let i = 0; i < 23; i++) await bookRows(d, "INSERT INTO org_joined (org, base, day) VALUES (?, ?, ?)", orgId(d), `left-${i}`, today());
+    for (let i = 0; i < 2; i++) {
+      expect((await op(omar, "org_leave")).data).toMatchObject({ was: true });
+      await later(omar, 61_000);
+      expect((await join(omar, `omar@${d}`)).status, String(i)).toBe(200);
+    }
+    // Before the audit these two joins took two places, and sara read "It has 25 mailboxes".
+    expect((await bookRows<{ n: number }>(d, "SELECT COUNT(*) AS n FROM org_joined"))[0]!.n).toBe(24);
+    expect((await join(await person(), `sara@${d}`)).status).toBe(200);
+    const next = await join(await person(), `ali@${d}`);
+    expect([next.error, next.message]).toEqual(["org_full_new", `25 ${(today() + 30) * DAY}`]);
+  }, 120_000);
+
+  it("F-O04, a look for a colleague's notice has its own number: the person's own 10 looks stay", async () => {
+    const d = company("notices");
+    const ali = await member(`ali@${d}`);
+    for (let i = 0; i < 2 * DEFAULT_LIMITS.orgListsPerCodeDay; i++) expect((await op(ali, "org_list", { for: "notice" })).status, String(i)).toBe(200);
+    expect(await op(ali, "org_list", { for: "notice" })).toMatchObject({ status: 429, error: "org_list_limit", message: "20" });
+    for (let i = 0; i < DEFAULT_LIMITS.orgListsPerCodeDay; i++) expect((await op(ali, "org_list")).status, String(i)).toBe(200);
+    expect(await op(ali, "org_list")).toMatchObject({ status: 429, error: "org_list_limit", message: "10" });
+  });
+
+  it("F-O01, a code alone is useless: only the account that asked, for 15 minutes, one time, 5 tries; anybody else's try opens nothing", async () => {
+    const d = company("leak");
+    const [omar, eve, sara] = [await person(), await person(), await person()];
+    expect((await startOrg(omar, `omar@${d}`)).status).toBe(200);
+    const code = await newestCode(`omar@${d}`);
+    // Another account with no code of its own; another account with an open code of its own: nothing opens.
+    expect((await op(eve, "email_code", { code })).error).toBe("no_code");
+    expect((await startOrg(sara, `sara@${d}`)).status).toBe(200);
+    expect((await op(sara, "email_code", { code })).error).toBe("code_wrong");
+    expect((await op(sara, "org_get")).data).toEqual({ org: false });
+    expect((await op(eve, "org_get")).data).toEqual({ org: false });
+    // The account that asked, after its 15 minutes: nothing.
+    await boxRows(omar, "UPDATE mail_code SET until = ?", Date.now() - 1000);
+    expect((await op(omar, "email_code", { code })).error).toBe("code_old");
+    expect((await op(omar, "org_get")).data).toEqual({ org: false });
+  });
+
+  it("F-O05, nothing of an address or a domain is in any log line: a join, a list, a leave, the operator, a pause with no operator, mail and DNS down, every refusal", async () => {
+    const lines: string[] = [];
+    const spies = (["log", "warn", "error", "info", "debug"] as const).map((k) => vi.spyOn(console, k).mockImplementation((...a: unknown[]) => void lines.push(a.map((x) => (x instanceof Error ? `${x.message} ${x.stack}` : typeof x === "string" ? x : JSON.stringify(x))).join(" "))));
+    const d = company("loggedcorp");
+    const boss = await operator();
+    const opBox = env.MAILBOX.getByName(boss.code);
+    try {
+      const omar = await member(`omar.secret@${d}`);
+      const sara = await member(`sara.secret@${d}`);
+      expect((await op(omar, "org_list")).status).toBe(200);
+      expect((await op(omar, "org_leave")).status).toBe(200);
+      expect((await join(omar, `omar.secret+pc@${d}`)).status).toBe(200);
+      expect((await startOrg(await person(), `x.secret@gmail.com`)).error).toBe("org_public");
+      expect((await startOrg(await person(), `x.secret@quiet.${d}`)).error).toBe("mail_down");
+      await down(true);
+      expect((await startOrg(await person(), `down.secret@${d}`)).error).toBe("mail_down");
+      await down(false);
+      expect((await op(boss, "org_close", { domain: d })).status).toBe(200);
+      expect((await op(boss, "org_open", { domain: d })).status).toBe(200);
+      expect((await op(boss, "org_remove", { domain: d, name: sara.name })).status).toBe(200);
+      // No operator gets the alert of a pause now (its mailbox does not answer): the log is the only place left.
+      await runInDurableObject(opBox, (m) => void ((m as unknown as { keyCache: unknown }).keyCache = null));
+      await bookRows(d, "UPDATE orgs SET checked = ?", today() - 1);
+      await dns(`type=MX&name=${d}&data=${encodeURIComponent("5 gmail-smtp-in.l.google.com.")}`);
+      expect((await op(omar, "org_get", { domain: d })).data).toMatchObject({ org: true, state: "paused" });
+      const all = lines.join("\n");
+      // The pause was logged, with the keyed id of the org only.
+      expect(all).toContain(`Org id: ${orgId(d)}`);
+      for (const secret of [d, d.split(".")[0]!, "omar.secret", "sara.secret", "x.secret", "down.secret", "gmail.com", omar.name, sara.name]) expect(all, secret).not.toContain(secret);
+    } finally {
+      for (const s of spies) s.mockRestore();
+      await runInDurableObject(opBox, (m) => void ((m as unknown as { keyCache: unknown }).keyCache = undefined));
+      await dns(`type=MX&name=${d}`);
+    }
+  });
+});

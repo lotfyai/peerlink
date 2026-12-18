@@ -9,7 +9,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_LIMITS, leadingZeroBits, mailPartOf, orgWork } from "@peerlink/protocol";
 import { ADDRESS_QUESTION, CODE_QUESTION, IN_A_TERMINAL, NOT_REACHED, NOT_TYPED, NO_ORGS, cachedList, codeMarker, forgetList, individualText, joinedText, listText, markWaiting, onlyCode, orgCode, orgLeave, orgNow, orgProve, orgQuestions, orgReport, orgStart, unmark, waitsForCode, type OrgInfo, type OrgIo } from "../src/org.ts";
-import { colleagueNotice, forgetNotices, sameName } from "../src/org-command.ts";
+import { colleague, colleagueNotice, forgetNotices, sameName } from "../src/org-command.ts";
+import { punycodeNote, readableDomain, shownDomain } from "../src/org-names.ts";
+import { domainToASCII } from "node:url";
 import { boxBeforeNm, boxEncryptAfterNm, genBoxKeyPair, sodiumReady } from "@peerlink/protocol/sodium";
 import { toB64, utf8, type Envelope } from "@peerlink/protocol";
 import { localStays, operatorCommand, orgAtSetup, orgScreen } from "../src/org-terminal.ts";
@@ -547,7 +549,8 @@ describe("the texts", () => {
     server = () => fail("org_list_limit", "10", 429);
     expect((await orgReport(id, false)).say).toContain("    sara\n    amir");
     forgetList();
-    expect((await orgReport(id, false)).say).toBe("You looked at the org list 10 times today, the most for one day. Try again tomorrow.");
+    // F-O04: the answer says so, with the time when the list works again.
+    expect((await orgReport(id, false)).say).toMatch(/^✗ Your org list cannot be read now\n\n  It was read 10 times today, the most for one day\.\n  It works again at 00:00 UTC \(in \d+ hours?\)\.$/);
     vi.useFakeTimers();
     try {
       server = () => ({ org: true, others: 1, state: "open", members: [{ name: "sara", code: "pl-SARA-0000" }] });
@@ -647,6 +650,37 @@ describe("a notice from a code that is no contact", () => {
     expect(shown[1]).toBe(`sara (${D}) asks for access to one of your sessions. In the session you want to share, type: peerlink allow sara`);
     expect((await loadState()).requests_in).toMatchObject([{ from: "pl-SARA-2222", name: "sara", state: "pending" }]);
     await updateState((s) => void delete s.requests_in);
+  });
+
+  it("F-O04, a colleague's notices never use the person's own looks: the notice is read first, a look for it says so, and the same notice again starts no look", async () => {
+    const { app, notice } = await scene();
+    await member();
+    forgetNotices();
+    calls = [];
+    server = list([{ name: "sara", code: "pl-SARA-2222" }]);
+    const shown: string[] = [];
+    const looks = () => calls.filter(([op]) => op === "org_list").map(([, a]) => a);
+    // A notice that is no share and no access request: no look at all.
+    expect(await colleagueNotice(app, notice("pl-SARA-2222", { op: "access_answer", allowed: true, endpoint: "ep-9", name: "open" }), (l) => void shown.push(l))).toBe(true);
+    expect(looks()).toEqual([]);
+    // A share: one look, and the server counts it apart from the person's own looks.
+    const share = notice("pl-SARA-2222", { op: "share", endpoint: "ep-1", name: "x" });
+    expect(await colleagueNotice(app, share, (l) => void shown.push(l))).toBe(true);
+    expect(looks()).toEqual([{ for: "notice" }]);
+    // The same share again, also after the list left the memory: no second look.
+    forgetList();
+    calls = [];
+    expect(await colleagueNotice(app, share, (l) => void shown.push(l))).toBe(true);
+    expect(looks()).toEqual([]);
+    expect(shown).toEqual([`sara (${D}) shares a session with you. To write to it: peerlink message sara: <text>`]);
+  });
+
+  it("F-O04, the person's own looks of the day are used up: naming a colleague says so, with the time, and never \"not a contact yet\"", async () => {
+    await member();
+    forgetList();
+    server = (op) => (op === "org_list" ? fail("org_list_limit", "10", 429) : fail("internal"));
+    const app = { identity: { code: "pl-AAAA-AAAA", relay: "https://relay.example" }, outsideTurn: false, conn: null } as never;
+    await expect(colleague(app, "sara")).rejects.toThrow(/^✗ Your org list cannot be read now\n\n  It was read 10 times today, the most for one day\.\n  It works again at 00:00 UTC/);
   });
 
   it("ORG-087, a false colleague: a notice that a lying relay hands over is shown only when that code is in my own list; an individual shows nothing", async () => {
@@ -750,5 +784,57 @@ describe("the documents", () => {
     expect(doc("docs/CAPACITY.md")).toContain(`${mailPartOf(l.mailsPerDay, "new")} for the mail of a username, ${mailPartOf(l.mailsPerDay, "org")} for org codes, ${mailPartOf(l.mailsPerDay, "login")} for logins`);
     expect(doc("docs/RELEASING.md")).toContain("`peerlink org` says that this server has no orgs");
     expect(doc("docs/SELF-HOSTING.md")).toContain('for "peerlink email" and "peerlink org": EMAIL_KEY, MAIL_FROM and a mail company');
+  });
+});
+
+describe("after the audit: the texts of the mail limits (F-O02, F-O03) and international names (F-O08)", () => {
+  it("F-O02, the server asks for more work: the helper does it and asks one time more", async () => {
+    const bits: number[] = [];
+    server = (op, args) => {
+      if (op === "email_get") return can;
+      if (op !== "org_start") return fail("internal");
+      const h = createHash("sha256").update(`${orgWork("pl-AAAA-AAAA", `omar@${D}`, Number(args.ts))}:${String(args.nonce)}`).digest();
+      bits.push(leadingZeroBits(new Uint8Array(h)));
+      // (The first request always hears it: its work can have 7 bits by chance.)
+      return bits.length > 1 && bits.at(-1)! >= 7 ? sent : fail("work_needed", "7", 400);
+    };
+    const r = await orgStart(id, `omar@${D}`, "session");
+    expect(r.sent).toBe(true);
+    expect(bits).toHaveLength(2);
+    expect(bits[1]).toBeGreaterThanOrEqual(7);
+  });
+
+  it("F-O02, an account that asked for codes that nobody used, and F-O03, the 30 days are full: each answer says why and when", async () => {
+    const at = Date.UTC(2027, 0, 17, 9, 0);
+    server = (op) => (op === "email_get" ? can : fail("org_wait", String(at), 429));
+    expect((await orgStart(id, `omar@${D}`, "session")).say).toBe("✗ No mail sent\n\n  This account asked for codes that nobody used.\n  It can ask for a new one on 17 January 2027.");
+    await updateState((s) => void (s.org = { domain: D, hint: `o···@${D}`, since: 1, open: Date.now() + 600_000 }));
+    server = (op) => (op === "email_code" ? fail("org_full_new", `25 ${at}`) : fail("internal"));
+    expect((await orgCode(id, "4821 7730")).say).toBe(`✗ The org ${D} is full for now\n\n  25 new mailboxes joined it in the last 30 days, and that is the limit for now.\n  The next one can join on 17 January 2027.\n  To connect with a person: peerlink invite`);
+    // The code is over: this computer forgets it.
+    expect((await loadState()).org).toBeUndefined();
+  });
+
+  it("F-O08, a domain with other letters: the readable form beside the punycode only when it is safe against look-alike letters", () => {
+    expect(shownDomain("xn--bcher-kva.example")).toBe("bücher.example (xn--bcher-kva.example)");
+    expect(shownDomain("xn--ogbpi5d.example")).toBe("شركة.example (xn--ogbpi5d.example)");
+    expect(shownDomain("xn--wgv71a119e.jp")).toBe("日本語.jp (xn--wgv71a119e.jp)");
+    expect([shownDomain("example.com"), punycodeNote("example.com"), readableDomain("example.com")]).toEqual(["example.com", null, null]);
+    // Letters that look like Latin ones (Cyrillic "аррӏе", one Cyrillic а in "аpple", a dotless ı), and two scripts in one
+    // name: the punycode form, and one line that says why.
+    for (const d of ["xn--80ak6aa92e.com", "xn--pple-43d.com", domainToASCII("lınkedin.com"), domainToASCII("bücherшоп.example"), "xn--e1afmkfd.xn--p1ai"]) {
+      expect(d, d).toMatch(/xn--/);
+      expect(shownDomain(d), d).toBe(d);
+      expect(punycodeNote(d), d).toBe("peerlink shows this name in its safe form, because some of its letters can look like other letters.");
+    }
+    expect(joinedText("xn--bcher-kva.example", [], 0, "nour")).toContain("✓ You are in the org bücher.example (xn--bcher-kva.example)");
+    expect(joinedText("xn--80ak6aa92e.com", [], 0, "nour")).toContain("✓ You are in the org xn--80ak6aa92e.com\n\n  peerlink shows this name in its safe form");
+    expect(listText({ domain: "xn--bcher-kva.example", others: 0, state: "open", managedBy: null, proved: false, members: [] }, [], false)).toMatch(/^bücher\.example \(xn--bcher-kva\.example\)   only you yet/);
+  });
+
+  it("F-O08, an address with other letters before the @: the sentence says what is true, and nothing is sent", async () => {
+    calls = [];
+    expect((await orgStart(id, `josé@${D}`, "session")).say).toBe("peerlink cannot send to an address with such letters before the @ yet, so nothing was sent. Use another address of the same domain.");
+    expect(calls).toEqual([]);
   });
 });

@@ -2,12 +2,14 @@
 // list is one request, and two people who join at the same moment are decided one after the other.
 //
 // What is kept (DESIGN-org, 8.1): the org's id (a keyed hash of its mail domain, never the domain), the code and the
-// username of each member, two keyed hashes of the member's address (never the address), the day of joining, and for 30
-// days two numbers for each day (mails to the domain, new mailboxes). The number of mailboxes is counted from the rows
-// each time: no stored number can go wrong.
+// username of each member, two keyed hashes of the member's address (never the address), the day of joining, for 30 days
+// a number for each day (mails to the domain), and for 30 days the keyed hash of each mailbox that joined (so a mailbox
+// that leaves and comes back takes no new place). The number of mailboxes is counted from the rows each time: no stored
+// number can go wrong.
 //
 // Nothing here trusts a client: every question comes from a mailbox of this relay (org.ts), which checked the signature
 // of its own person and made the hashes itself.
+import { openPartOf } from "@peerlink/protocol";
 import { limitsFromEnv, utcDay, type Env } from "./util.ts";
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -39,11 +41,14 @@ export interface OrgInfo {
 export type JoinResult =
   | { r: "ok"; names: string[]; others: number; managed_by: string | null }
   | { r: "full" }
+  /** The places of new mailboxes in 30 days are used: the next one can join at `next` (ms). */
+  | { r: "full_new"; next: number }
   | { r: "address_full"; names: string[] }
   | { r: "paused" };
 
 export type OrgAsk =
-  | { op: "mail"; org: string }
+  /** `kept`: a clean request with the work of a kept place; `clean`: a clean request (org-mail.ts). */
+  | { op: "mail"; org: string; kept?: boolean; clean?: boolean }
   | { op: "mail_back"; org: string }
   | { op: "join"; org: string; code: string; name: string; exact: string; base: string; key_version: number; list_rule: number }
   | { op: "joined"; org: string; code: string }
@@ -106,7 +111,8 @@ export class OrgBook {
         PRIMARY KEY (org, code)
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS org_members_base ON org_members (org, base);
-      CREATE TABLE IF NOT EXISTS org_days (org TEXT NOT NULL, day TEXT NOT NULL, mails INTEGER NOT NULL, joins INTEGER NOT NULL, PRIMARY KEY (org, day)) WITHOUT ROWID;`);
+      CREATE TABLE IF NOT EXISTS org_days (org TEXT NOT NULL, day TEXT NOT NULL, mails INTEGER NOT NULL, joins INTEGER NOT NULL, PRIMARY KEY (org, day)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS org_joined (org TEXT NOT NULL, base TEXT NOT NULL, day INTEGER NOT NULL, PRIMARY KEY (org, base)) WITHOUT ROWID;`);
     this.ready = true;
   }
 
@@ -116,7 +122,7 @@ export class OrgBook {
     this.tables();
     switch (a.op) {
       case "mail":
-        return this.mail(a.org);
+        return this.mail(a.org, a.kept === true, a.clean === true);
       case "mail_back":
         return void this.sql.exec("UPDATE org_days SET mails = MAX(0, mails - 1) WHERE org = ? AND day = ?", a.org, utcDay());
       case "join":
@@ -192,11 +198,15 @@ export class OrgBook {
 
   /**
    * One more mail to an address of this domain today. "limit": nobody fills the mailboxes of one company with our mails.
-   * The answer depends on the day's mails to the domain only, never on its members (there may be none).
+   * The last places of the day are kept for a clean request with more work ("work": the request is clean, and the work of
+   * a kept place is missing), so outsiders cannot use up the day of a company. The answer depends on the day's mails to
+   * the domain and on the request, never on the members of the domain (there may be none).
    */
-  private mail(org: string): "ok" | "limit" {
+  private mail(org: string, kept: boolean, clean: boolean): "ok" | "limit" | "work" {
+    const l = this.limits;
     const n = this.sql.exec<{ mails: number }>("SELECT mails FROM org_days WHERE org = ? AND day = ?", org, utcDay()).toArray()[0]?.mails ?? 0;
-    if (n >= this.limits.orgMailsPerDomainDay) return "limit";
+    if (n >= l.orgMailsPerDomainDay) return "limit";
+    if (n >= openPartOf(l.orgMailsPerDomainDay, l.orgKeptPercent) && !kept) return clean ? "work" : "limit";
     this.day(org, "mails");
     return "ok";
   }
@@ -218,13 +228,18 @@ export class OrgBook {
     if (same.length >= l.orgAccountsPerAddress) return { r: "address_full", names: same.map((x) => x.name) };
     if (!same.length) {
       // A new mailbox. With no proof by the company: a few at one time, and a few new ones in 30 days. So the worst case of a
-      // public mail domain that no list has is a number, and a watcher there cannot see many people come and go.
+      // public mail domain that no list has is a number, and a watcher there cannot see many people come and go. The 30
+      // days count mailboxes, not joins: a mailbox that left and comes back takes no new place.
+      const today = this.today();
+      this.sql.exec("DELETE FROM org_joined WHERE org = ? AND day <= ?", a.org, today - 30);
+      const back = this.sql.exec("SELECT 1 FROM org_joined WHERE org = ? AND base = ?", a.org, a.base).toArray().length > 0;
       if (!o.proved_at) {
         const boxes = this.sql.exec<{ n: number }>("SELECT COUNT(DISTINCT base) AS n FROM org_members WHERE org = ?", a.org).one().n;
-        const joins = this.sql.exec<{ n: number | null }>("SELECT SUM(joins) AS n FROM org_days WHERE org = ? AND day > ?", a.org, utcDay(Date.now() - 30 * DAY_MS)).one().n ?? 0;
-        if (boxes >= l.orgOpenPeople || joins >= l.orgJoinsPer30Days) return { r: "full" };
+        if (boxes >= l.orgOpenPeople) return { r: "full" };
+        const recent = this.sql.exec<{ n: number; first: number | null }>("SELECT COUNT(*) AS n, MIN(day) AS first FROM org_joined WHERE org = ?", a.org).one();
+        if (!back && recent.n >= l.orgJoinsPer30Days) return { r: "full_new", next: ((recent.first ?? today) + 30) * DAY_MS };
       }
-      this.day(a.org, "joins");
+      if (!back) this.sql.exec("INSERT INTO org_joined (org, base, day) VALUES (?, ?, ?)", a.org, a.base, today);
     }
     const until = l.orgRecheckDays > 0 ? this.today() + l.orgRecheckDays : 0;
     // "since" is the day, not the second: the row says less about when a person was awake.
@@ -306,6 +321,7 @@ export class OrgBook {
     const codes = this.sql.exec<{ code: string }>("SELECT code FROM org_members WHERE org = ?", org).toArray().map((r) => r.code);
     this.sql.exec("DELETE FROM org_members WHERE org = ?", org);
     this.sql.exec("DELETE FROM org_days WHERE org = ?", org);
+    this.sql.exec("DELETE FROM org_joined WHERE org = ?", org);
     this.sql.exec("DELETE FROM orgs WHERE id = ?", org);
     return { codes };
   }

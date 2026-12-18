@@ -7,12 +7,13 @@
 //     file and no log; this computer keeps the domain and the masked form ("o···@example.com").
 //   - The list is never written to a file. A session's helper keeps it in memory for 10 minutes; a terminal asks each time.
 //   - Every answer has the one form of say.ts: the result, the facts, at most one next step.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { emailOf, emailTypo, mailCodeOf, maskEmail, normalizeCode, orgWork, usernameOf } from "@peerlink/protocol";
 import { homeFile } from "./fsutil.ts";
 import type { Identity } from "./identity.ts";
 import { MAX_POW_BITS, RelayCallError, RelayHttp, solvePow } from "./relay-client.ts";
+import { punycodeNote, shownDomain } from "./org-names.ts";
 import { and, answer, done, failed, groups, step, waits } from "./say.ts";
 import { isPerson, loadContacts, loadState, updateContacts, updateState, type Contact } from "./store.ts";
 
@@ -22,6 +23,8 @@ export const NOT_TYPED = `For your privacy, the agent does not handle your addre
 /** OpenCode and Antigravity: a typed line stays in the conversation with the model there. */
 export const IN_A_TERMINAL = `Type this line in a terminal: ${ORG_LINE}`;
 export const NOT_REACHED = "peerlink did not reach the server, so nothing was changed.";
+/** OpenCode and Antigravity, while a code of a mail waits: a typed line there stays in the conversation with the model. */
+export const CODE_NOT_HERE = "A code from a mail waits. Type it in the terminal where you asked for it (or alone in a Claude Code or Codex session), not here: here the agent reads every typed line.";
 const LATER = "You can finish in the next 15 minutes: peerlink <the 8 digits>";
 const NEW_CODE = `To get a new one: ${ORG_LINE}`;
 /** The list in memory, and how many rows a screen shows. */
@@ -82,6 +85,7 @@ export async function memberOf(): Promise<Mine | null> {
   return o && !o.open ? o : null;
 }
 async function remember(o: Mine | null): Promise<void> {
+  let email = false;
   await updateState((s) => {
     if (o) s.org = o;
     else delete s.org;
@@ -90,14 +94,63 @@ async function remember(o: Mine | null): Promise<void> {
       delete s.email.open;
       if (!s.email.hint) delete s.email;
     }
+    email = Boolean(s.email?.open);
   });
+  // The marker of the account: while a code waits, a typed line of only 8 digits in Claude Code or Codex is that code.
+  if (o?.open) markCodeOpen(o.open);
+  else if (!email) clearCodeOpen();
   if (!o) cache = null;
 }
 
-// ------------------------------------------------------------------ the marker "this session waits for a code"
+// ------------------------------------------------------------------ the markers "a code waits"
+//
+// While a code of a mail waits for this ACCOUNT (asked in any conversation, in a terminal, or at setup), a typed prompt of
+// only 8 digits is taken by peerlink's hook in every conversation of Claude Code and Codex, and never given to the model.
+// The marker of the account is run/code-open with the end time; the marker of one conversation (run/code-<conversation>)
+// is the older form of the same thing. Neither holds a code.
 
 const SESSION_ID = /^[A-Za-z0-9_-]{1,100}$/;
 export const codeMarker = (session: string): string => path.join(homeFile("run"), `code-${session}`);
+export const accountMarker = (): string => path.join(homeFile("run"), "code-open");
+
+/** A code of a mail waits for this account until then (org.ts and email.ts write it when the server sent the mail). */
+export function markCodeOpen(until: number): void {
+  try {
+    mkdirSync(homeFile("run"), { recursive: true, mode: 0o700 });
+    writeFileSync(accountMarker(), String(Math.floor(until)), { mode: 0o600 });
+  } catch {
+    /* the later way works: peerlink <the 8 digits> */
+  }
+}
+/** No code waits for this account any more (used, dead, old): the account's marker and every conversation's marker go. */
+export function clearCodeOpen(): void {
+  try {
+    for (const f of readdirSync(homeFile("run"))) if (f === "code-open" || /^code-[A-Za-z0-9_-]{1,100}$/.test(f)) rmSync(path.join(homeFile("run"), f), { force: true });
+  } catch {
+    /* no run folder: no marker */
+  }
+}
+const markerFresh = (file: string, now: number): boolean => {
+  try {
+    if (!existsSync(file)) return false;
+    const until = Number(readFileSync(file, "utf8").trim());
+    if (Number.isFinite(until) && until > now && until < now + 16 * 60_000) return true;
+    rmSync(file, { force: true });
+  } catch {
+    /* not readable: it takes nothing */
+  }
+  return false;
+};
+/** The end time in the account's marker (0: none). */
+export function codeOpenUntil(): number {
+  try {
+    return Number(readFileSync(accountMarker(), "utf8").trim()) || 0;
+  } catch {
+    return 0;
+  }
+}
+/** Does a code of a mail wait for this account now (in any conversation)? A broken or old marker takes nothing. */
+export const accountWaits = (now = Date.now()): boolean => markerFresh(accountMarker(), now);
 
 /** A small file with the end time and no code: while it is there, a typed line of only 8 digits in that session is the code. */
 export function markWaiting(session: string | null | undefined, until: number): void {
@@ -112,29 +165,21 @@ export function markWaiting(session: string | null | undefined, until: number): 
 export function unmark(session: string | null | undefined): void {
   if (session && SESSION_ID.test(session)) rmSync(codeMarker(session), { force: true });
 }
-/** Does this session wait for a code now? A broken or old marker takes nothing (and goes away). */
+/** Does a code wait for this account, or for this conversation (the older marker)? A broken or old marker takes nothing (and goes away). */
 export function waitsForCode(session: unknown, now = Date.now()): boolean {
+  if (accountWaits(now)) return true;
   if (typeof session !== "string" || !SESSION_ID.test(session)) return false;
-  const file = codeMarker(session);
-  try {
-    if (!existsSync(file)) return false;
-    const until = Number(readFileSync(file, "utf8").trim());
-    if (Number.isFinite(until) && until > now && until < now + 16 * 60_000) return true;
-    rmSync(file, { force: true });
-  } catch {
-    /* not readable: it takes nothing */
-  }
-  return false;
+  return markerFresh(codeMarker(session), now);
 }
 /** Is this whole prompt 8 digits and nothing else ("4821 7730", "4821-7730")? A number in a sentence is no code. */
 export const onlyCode = (prompt: unknown): string | null => (typeof prompt === "string" && /^[\s\d٠-٩۰-۹-]{8,40}$/u.test(prompt) && (prompt.match(/-/g) ?? []).length <= 1 ? mailCodeOf(prompt.trim()) : null);
 
 // ------------------------------------------------------------------ the texts
 
-const refused = (domain: string, why: string): string => answer(failed(`No org for ${domain}`), { notes: [why], next: step("connect with a person", "peerlink invite") });
-export const publicText = (domain: string): string => refused(domain, `${domain} is a public mail service: its people are strangers.`);
+const refused = (domain: string, why: string): string => answer(failed(`No org for ${shownDomain(domain)}`), { notes: [why], next: step("connect with a person", "peerlink invite") });
+export const publicText = (domain: string): string => refused(domain, `${shownDomain(domain)} is a public mail service: its people are strangers.`);
 export const schoolText = (domain: string): string => refused(domain, "A school or university has too many people for one list.");
-export const pausedText = (domain: string): string => `The org ${domain} is paused: its domain is on our list of public mail services.`;
+export const pausedText = (domain: string): string => `The org ${shownDomain(domain)} is paused: its domain is on our list of public mail services.`;
 
 /** The join result. It is the consent text too: who sees the username, that no session is reached, and how to leave. */
 export function joinedText(domain: string, names: string[], others: number, me: string | null, managedBy: string | null = null): string {
@@ -144,7 +189,7 @@ export function joinedText(domain: string, names: string[], others: number, me: 
       : others > 3 || names.length < others
         ? [`${others} accounts there see your username now.`, "They reach no session of yours until you share one."]
         : [`${and(names)} ${names.length === 1 ? "sees" : "see"} your username now.`, `${names.length === 1 ? `${names[0]} reaches` : "They reach"} no session of yours until you share one.`];
-  return answer(done(`You are in the org ${domain}`), { notes: [...who, managedBy ? `Your org is managed by ${managedBy}.` : null], next: step("leave the org", "peerlink org leave") });
+  return answer(done(`You are in the org ${shownDomain(domain)}`), { notes: [punycodeNote(domain), ...who, managedBy ? `Your org is managed by ${managedBy}.` : null], next: step("leave the org", "peerlink org leave") });
 }
 
 export const individualText = (): string =>
@@ -152,13 +197,13 @@ export const individualText = (): string =>
 
 /** The list: the usernames in one group, each with its mark, and one next step. `all`: every row. */
 export function listText(o: OrgInfo, contacts: Contact[], all: boolean): string {
-  const head = [o.domain, o.others > 0 ? `you and ${o.others} ${o.others === 1 ? "other" : "others"}` : "only you yet", o.managedBy ? `managed by ${o.managedBy}` : ""].filter(Boolean).join("   ");
+  const head = [shownDomain(o.domain), o.others > 0 ? `you and ${o.others} ${o.others === 1 ? "other" : "others"}` : "only you yet", o.managedBy ? `managed by ${o.managedBy}` : ""].filter(Boolean).join("   ");
   if (o.state === "paused") return answer(head, { notes: [pausedText(o.domain)] });
   // (Marks go by the code, never by the name.)
   const mark = (m: Member): string | null => (m.same ? "same mail address" : contacts.some((c) => isPerson(c, m.code) && !c.blocked) ? "contact" : null);
   const rows = o.members.map((m) => [m.name, mark(m)] as const);
   const first = o.members.find((m) => !m.same && !contacts.some((c) => isPerson(c, m.code))) ?? o.members.find((m) => !m.same);
-  if (!rows.length) return answer(head, { notes: ["A colleague who joins sees your username, and you see theirs.", STAYS], next: step("leave the org", "peerlink org leave") });
+  if (!rows.length) return answer(head, { notes: [punycodeNote(o.domain), "A colleague who joins sees your username, and you see theirs.", STAYS], next: step("leave the org", "peerlink org leave") });
   // More names than one screen: the first 20, then "+5" (say.ts cuts a group so); `all` prints every name.
   const cut = !all && rows.length > LIST_ROWS;
   const next = cut ? step("see all", "peerlink org all") : first ? step("share this session with one", `peerlink share with ${first.name}`) : null;
@@ -168,7 +213,7 @@ export function listText(o: OrgInfo, contacts: Contact[], all: boolean): string 
 /** The one honest line. */
 export const STAYS = "You stay in this org until you leave it or delete the account.";
 
-const leftText = (domain: string): string => answer(done(`You left the org ${domain}`), { notes: ["Your username is off its list now. Your contacts and your shares stay as they are."] });
+const leftText = (domain: string): string => answer(done(`You left the org ${shownDomain(domain)}`), { notes: ["Your username is off its list now. Your contacts and your shares stay as they are."] });
 
 /** What the server said, as an answer for the person. Never the address. `domain`: of the address that was typed, or of the org. */
 function problem(e: unknown, domain: string, ctx: { question?: boolean; bare?: boolean } = {}): OrgAnswer {
@@ -193,11 +238,15 @@ function problem(e: unknown, domain: string, ctx: { question?: boolean; bare?: b
     case "no_mail_there":
       return no(/domain/.test(m) ? "This address cannot get mail: its domain (the part after @) takes none. Check the address." : "Mail to this address does not arrive. Check it, or use another address.", { again: true });
     case "org_same":
-      return { ok: true, say: `You are in the org ${domain} already.`, end: true };
+      return { ok: true, say: `You are in the org ${shownDomain(domain)} already.`, end: true };
     case "org_other":
-      return no(`You are in the org ${domain}. To change, leave it first: peerlink org leave`, { end: true });
+      return no(`You are in the org ${shownDomain(domain)}. To change, leave it first: peerlink org leave`, { end: true });
     case "org_domain_limit":
-      return no(answer(failed("No mail sent"), { notes: [`peerlink cannot send more mail to ${domain} today. Try again tomorrow.`] }), { end: true });
+      return no(answer(failed("No mail sent"), { notes: [`peerlink cannot send more mail to ${shownDomain(domain)} today. Try again tomorrow.`] }), { end: true });
+    case "org_wait":
+      return no(answer(failed("No mail sent"), { notes: ["This account asked for codes that nobody used.", `It can ask for a new one ${when(Number(m))}.`] }), { end: true });
+    case "work_needed":
+      return no("The server asked for more work than peerlink does, so nothing was sent. Try again in a few minutes.", { end: true });
     case "mail_budget":
       return no("peerlink cannot send more mail today. Try again tomorrow. Everything else works.", { end: true });
     case "mail_limit":
@@ -220,7 +269,12 @@ function problem(e: unknown, domain: string, ctx: { question?: boolean; bare?: b
         { dead: true },
       );
     case "org_full":
-      return no(answer(failed(`The org ${domain} is full`), { notes: [`It has ${Number(m) || 25} mailboxes, and that is the limit for now.`], next: step("connect with a person", "peerlink invite") }), { end: true });
+      return no(answer(failed(`The org ${shownDomain(domain)} is full`), { notes: [`It has ${Number(m) || 25} mailboxes, and that is the limit for now.`], next: step("connect with a person", "peerlink invite") }), { end: true });
+    case "org_full_new": {
+      // "25 <ms>": the number of new mailboxes in 30 days, and when the next one can join.
+      const [n, at] = m.split(" ").map(Number);
+      return no(answer(failed(`The org ${shownDomain(domain)} is full for now`), { notes: [`${n || 25} new mailboxes joined it in the last 30 days, and that is the limit for now.`, `The next one can join ${when(at ?? 0)}.`], next: step("connect with a person", "peerlink invite") }), { end: true });
+    }
     case "org_address_full": {
       const n = names(m);
       return no(answer(failed("Not joined"), { notes: [`This address has ${n.length} accounts in the org: ${n.join(", ")}.`], next: step("remove one", `peerlink org leave ${n.at(-1) ?? "<username>"}`) }), { end: true });
@@ -228,7 +282,7 @@ function problem(e: unknown, domain: string, ctx: { question?: boolean; bare?: b
     case "org_paused":
       return no(pausedText(domain), { end: true });
     case "org_list_limit":
-      return no(`You looked at the org list ${Number(m) || 10} times today, the most for one day. Try again tomorrow.`, { end: true });
+      return no(listLimitText(Number(m)), { end: true });
     case "rate_limited":
     case "server_limit":
       return no(`Nothing was changed: ${m}.`, { end: true });
@@ -236,6 +290,21 @@ function problem(e: unknown, domain: string, ctx: { question?: boolean; bare?: b
       // The server is busy, or it failed: nothing was changed, and the same line can work in a moment.
       return e.status >= 500 || e.status === 0 ? no(NOT_REACHED, { lost: true }) : no(`Nothing was changed: ${m}`, { end: true });
   }
+}
+
+/** A time for a person: "on 17 January 2027" for another day, "at 14:05 UTC (in 3 hours)" for today. */
+export function when(at: number, now = Date.now()): string {
+  if (!Number.isFinite(at) || at <= now) return "now";
+  const d = new Date(at);
+  const hours = Math.ceil((at - now) / 3_600_000);
+  if (at - now < 24 * 3_600_000) return `at ${d.toISOString().slice(11, 16)} UTC (in ${hours === 1 ? "1 hour" : `${hours} hours`})`;
+  return `on ${d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}`;
+}
+
+/** The day's looks at the org list are used up: it works again at 00:00 UTC. */
+export function listLimitText(n: number, now = Date.now()): string {
+  const midnight = Math.floor(now / 86_400_000 + 1) * 86_400_000;
+  return answer(failed("Your org list cannot be read now"), { notes: [`It was read ${Number(n) || 10} times today, the most for one day.`, `It works again ${when(midnight, now)}.`] });
 }
 
 /** Was this the answer of a code that belongs to an org (and not to the mail of a username)? */
@@ -271,17 +340,32 @@ export async function canJoin(id: Identity): Promise<boolean> {
  */
 export async function orgStart(id: Identity, typed: string, how: "session" | "terminal" | "plain" = "plain"): Promise<OrgAnswer> {
   const a = emailOf(typed);
+  // "josé@example.com": a real address, but the mail company takes only plain letters before the @.
+  if (!a && /^[^@\s]*[^\x00-\x7f][^@\s]*@[^@\s]+$/u.test(typed.trim())) return no("peerlink cannot send to an address with such letters before the @ yet, so nothing was sent. Use another address of the same domain.", { again: true });
   if (!a) return no(`This is not a mail address, so nothing was sent. Type one address, for example: peerlink org omar@example.com`, { again: true });
   // A typing mistake of a public domain is that public domain: no "did you mean" step.
   const typo = emailTypo(a);
   const shown = typo ? typo.slice(typo.indexOf("@") + 1) : a.domain;
   const have = await memberOf();
   try {
-    const bits = await work(id);
+    let bits = await work(id);
     if (bits === null) return no(NO_ORGS, { end: true });
-    const ts = Date.now();
-    const nonce = solvePow(orgWork(id.code, a.exact, ts), bits);
-    const r = (await http(id).op("org_start", { address: a.exact, ts, nonce })) as { until?: unknown; from?: unknown };
+    let ts = Date.now();
+    let r: { until?: unknown; from?: unknown } = {};
+    // The server can ask for more work: for an account or a network with codes that nobody used, and for the last places of
+    // a day, which are kept for a request with more work (DESIGN-org, "after the audit").
+    for (let round = 0; ; round++) {
+      ts = Date.now();
+      const nonce = solvePow(orgWork(id.code, a.exact, ts), bits);
+      try {
+        r = (await http(id).op("org_start", { address: a.exact, ts, nonce })) as { until?: unknown; from?: unknown };
+        break;
+      } catch (e) {
+        const more = e instanceof RelayCallError && e.code === "work_needed" ? Number(e.message) : 0;
+        if (round >= 2 || !(more > bits && more <= MAX_POW_BITS)) throw e;
+        bits = more;
+      }
+    }
     const until = Number(r.until) || ts + 15 * 60_000;
     const hint = maskEmail(a);
     await remember({ domain: a.domain, hint, since: ts, open: until });
@@ -315,7 +399,7 @@ export async function orgCodeProblem(e: unknown, ctx: { question?: boolean; bare
   const m = await mine();
   const r = problem(e, m?.domain ?? "of your work mail address", ctx);
   // Nothing waits any more (a dead code; the org is full): this computer forgets the open code. ("3 accounts": the proof holds for the life of the code.)
-  if (m?.open && e instanceof RelayCallError && /^(?:code_old|code_dead|no_code|org_full|org_paused)$/.test(e.code)) await remember(null);
+  if (m?.open && e instanceof RelayCallError && /^(?:code_old|code_dead|no_code|org_full|org_full_new|org_paused)$/.test(e.code)) await remember(null);
   return r;
 }
 
@@ -342,7 +426,7 @@ export const forgetList = (): void => void (cache = null);
  * The org of this account, with its list. null: an individual (the server has no row for it). The domain travels only when
  * the server asks for it (`recheck`): a newer list of public domains, or the daily look at the mail server.
  */
-export async function orgNow(id: Identity, o: { fresh?: boolean; ask?: (op: string, args: Record<string, unknown>) => Promise<unknown> } = {}): Promise<OrgInfo | null> {
+export async function orgNow(id: Identity, o: { fresh?: boolean; ask?: (op: string, args: Record<string, unknown>) => Promise<unknown>; /** A look for a colleague's notice: it has its own number of the day, never the person's own. */ notice?: boolean } = {}): Promise<OrgInfo | null> {
   const had = cachedList(id);
   if (had && !o.fresh) return had;
   const m = await mine();
@@ -351,9 +435,10 @@ export async function orgNow(id: Identity, o: { fresh?: boolean; ask?: (op: stri
   const members: Member[] = [];
   let head: Record<string, unknown> | null = null;
   let after: string | undefined;
+  const why = o.notice ? { for: "notice" } : {};
   for (let page = 0; page < 20; page++) {
-    let r = (await ask("org_list", after ? { after } : {})) as Record<string, unknown>;
-    if (r.recheck === true && m) r = (await ask("org_list", { domain: m.domain, ...(after ? { after } : {}) })) as Record<string, unknown>;
+    let r = (await ask("org_list", { ...why, ...(after ? { after } : {}) })) as Record<string, unknown>;
+    if (r.recheck === true && m) r = (await ask("org_list", { ...why, domain: m.domain, ...(after ? { after } : {}) })) as Record<string, unknown>;
     if (r.org !== true) {
       // Not a member (any more): this computer forgets the org, and a code that waits stays.
       if (m && !m.open) await remember(null);

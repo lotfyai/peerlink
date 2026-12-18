@@ -15,6 +15,7 @@ import { dayOf, learn, levelOf, modeOf, periodOf, type Level } from "./month.ts"
 import { reservedUsername } from "./usernames.ts";
 import type { EmailPlace, EmailState } from "./email.ts";
 import { OrgBook, type OrgAsk } from "./org-book.ts";
+import { OrgMail, orgMailTables, type OrgMailAnswer } from "./org-mail.ts";
 
 export type Counters = Record<string, number>;
 
@@ -142,6 +143,7 @@ export class Directory extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS mails_to (base TEXT NOT NULL, at INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS mails_to_base ON mails_to (base);
         CREATE TABLE IF NOT EXISTS email_key (id INTEGER PRIMARY KEY, check_hash TEXT NOT NULL);`);
+    if (this.shard === GLOBAL) orgMailTables(this.sql);
   }
 
   // ---------------------------------------------------------------- from one object to many, and the way back
@@ -639,6 +641,33 @@ export class Directory extends DurableObject<Env> {
     const day = utcDay();
     for (const k of [`mail:${half}`, `mail-code:${person}`, ...ipHash.split(",").map((h) => `${half === "org" ? "mail-org-ip:" : "mail-ip:"}${h}`)]) this.sql.exec("UPDATE ip_codes SET n = MAX(0, n - 1) WHERE k = ?", `${day}:${k}`);
     this.sql.exec("DELETE FROM mails_to WHERE rowid = (SELECT MAX(rowid) FROM mails_to WHERE base = ?)", base);
+  }
+
+  // ---------------------------------------------------------------- org mails (org-mail.ts)
+
+  private orgMailDesk: OrgMail | undefined;
+  private get orgMail(): OrgMail {
+    return (this.orgMailDesk ??= new OrgMail({
+      sql: this.sql,
+      limits: () => limitsFromEnv(this.env),
+      countOf: (k) => this.countOf(k),
+      countNets: (prefix, nets, max, add) => this.countNets(prefix, nets, max, add),
+      countToday: (k, max) => this.countToday(k, max),
+      mailCount: () => this.mailCount("org"),
+      alert: (level) => this.mailAlert("org", level),
+    }));
+  }
+  /** One org mail more, when every limit allows it (org-mail.ts). */
+  orgMailReserve(person: string, base: string, nets: string, o: { work: number; need: number; cleanAccount: boolean }): Promise<OrgMailAnswer> {
+    return this.orgMail.reserve(person, base, nets, o);
+  }
+  /** An org mail did not go out: this try does not count. */
+  orgMailRefund(person: string, base: string, nets: string, real: boolean): void {
+    this.orgMail.refund(person, base, nets, real);
+  }
+  /** The right code of an org mail came. */
+  orgMailAnswered(base: string, nets: string, day: string): void {
+    this.orgMail.answered(base, nets, day);
   }
 
   /** Once a day for each half and level. */

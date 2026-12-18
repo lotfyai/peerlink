@@ -121,6 +121,19 @@ export interface Limits {
   /** Mails with an org code: to the addresses of one domain, and from one network (IP), in one UTC day. A whole office is behind one address. */
   orgMailsPerDomainDay: number;
   orgMailsPerIpDay: number;
+  /**
+   * Org mails that nobody can use up from outside (DESIGN-org, "after the audit"). `orgKeptPercent` of a domain's day and of
+   * the relay's org part of the day are kept for a clean request: an account with no unanswered org mail, from a network
+   * with no unanswered org mail today, with `orgKeptWorkBits` more work. `orgOpenMailsPerIpDay`: org mails of one network
+   * (IP) that nobody answered yet today (a right code gives its place back). `orgUnansweredPerCode`: an account that sent
+   * this many org mails that nobody answered waits 7 days. `orgMailsPerNewAddressWeek`: mails to a mailbox that never
+   * answered a code, in 7 days.
+   */
+  orgKeptPercent: number;
+  orgKeptWorkBits: number;
+  orgOpenMailsPerIpDay: number;
+  orgUnansweredPerCode: number;
+  orgMailsPerNewAddressWeek: number;
   /** One account in one UTC day: looks at the org list, and first notices to colleagues who do not have it as a contact. */
   orgListsPerCodeDay: number;
   orgNewContactsPerDay: number;
@@ -202,6 +215,11 @@ export const DEFAULT_LIMITS: Limits = {
   orgAccountsPerAddress: 3,
   orgMailsPerDomainDay: 20,
   orgMailsPerIpDay: 30,
+  orgKeptPercent: 40,
+  orgKeptWorkBits: 3,
+  orgOpenMailsPerIpDay: 10,
+  orgUnansweredPerCode: 3,
+  orgMailsPerNewAddressWeek: 2,
   orgListsPerCodeDay: 10,
   orgNewContactsPerDay: 10,
   orgRecheckDays: 0,
@@ -213,6 +231,9 @@ export const DEFAULT_LIMITS: Limits = {
  */
 export type MailPart = "new" | "org" | "login";
 export const mailPartOf = (mailsPerDay: number, part: MailPart): number => Math.max(1, Math.floor((mailsPerDay * (part === "org" ? 40 : 25)) / 90));
+
+/** The places of a day (`all`) that any request can use; the rest are kept for a clean request. Of 20: 12 and 8. Of 40: 24 and 16. */
+export const openPartOf = (all: number, keptPercent: number): number => Math.max(0, Math.min(all, all - Math.floor((all * keptPercent) / 100)));
 
 /** What Cloudflare includes for one day (for /stats and the alerts). Free: a hard end until 00:00 UTC. */
 export const FREE_PLAN = { workerRequests: 100_000, doRequests: 100_000, rowsWritten: 100_000, rowsRead: 5_000_000 };

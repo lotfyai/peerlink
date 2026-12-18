@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import os from "node:os";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, barNotice, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
@@ -84,6 +84,8 @@ const codeOf = async (to: string): Promise<string> => /^Your code: (\d{4} \d{4})
 const json = async <T>(name: string, file: string): Promise<T> => JSON.parse(await fs.readFile(path.join(homes[name]!, file), "utf8")) as T;
 const contacts = async (name: string) => (await json<{ contacts: Array<{ name: string; code: string; verified: string; org?: string }> }>(name, "contacts.json").catch(() => ({ contacts: [] }))).contacts;
 const marker = (name: string, conv: string) => path.join(homes[name]!, "run", `code-${conv}`);
+/** The marker of the account: a code waits, in every conversation of this person. */
+const accountMarker = (name: string) => path.join(homes[name]!, "run", "code-open");
 /** Every file of a person's peerlink folder (not the keys), as one text. */
 async function onDisk(name: string): Promise<string> {
   const out: string[] = [];
@@ -151,14 +153,18 @@ describe("joining, in a session of Claude Code", () => {
     expect(Number(m)).toBeLessThan(Date.now() + 16 * 60_000);
     expect(m).toMatch(/^\d{13}$/);
     expect((await json<{ org: unknown }>("omar", "state.json")).org).toMatchObject({ domain: D, hint: `o···@${D}`, open: Number(m) });
+    // F-O01: the marker of the account, with the same end time and no code.
+    expect(await fs.readFile(accountMarker("omar"), "utf8")).toBe(m);
   });
 
-  it("ORG-207, another session asked: the digits alone are not taken where no code was asked; ORG-210, digits not typed by the person use no try", async () => {
+  it("F-O01/ORG-207, another conversation of the same person takes the line of digits too (the code waits for the account); another person's does not. ORG-210, digits not typed by the person use no try", async () => {
     const code = await codeOf(`omar@${D}`);
-    // sara's session, and a second session of omar: neither waits for a code.
+    const wrong = code === "1111 1111" ? "2222 2222" : "1111 1111";
+    // sara's session: no code waits for sara.
     expect(await bare(sara, code)).toEqual({ handled: false, say: "" });
+    // A second conversation of omar: the line is taken there too, and never given to the model (here a wrong number).
     const second = await session("omar", "docs");
-    expect(await bare(second, code)).toEqual({ handled: false, say: "" });
+    expect(await bare(second, wrong)).toEqual({ handled: true, say: "peerlink took this line as the code from the mail, and it is not the code. 4 tries are left. For your agent, write the number in a sentence." });
     // The agent "types" the digits (a tool call), also the right ones: refused, and no try is used.
     expect(await agent(omar, code)).toBe(NOT_TYPED);
     expect(await agent(omar, `peerlink ${code}`)).toContain("the agent does not handle your address or its code");
@@ -173,12 +179,15 @@ describe("joining, in a session of Claude Code", () => {
   it("ORG-209, a number for the agent in these minutes is taken as a code, and the answer says so. ORG-205, the next typed line is the code", async () => {
     const code = await codeOf(`omar@${D}`);
     const wrong = code === "1111 1111" ? "2222 2222" : "1111 1111";
-    expect(await bare(omar, wrong)).toEqual({ handled: true, say: "peerlink took this line as the code from the mail, and it is not the code. 4 tries are left. For your agent, write the number in a sentence." });
-    // (4 tries: the agent's own tries before used none.) The marker stays: the next line can be the right one.
+    expect(await bare(omar, wrong)).toEqual({ handled: true, say: "peerlink took this line as the code from the mail, and it is not the code. 3 tries are left. For your agent, write the number in a sentence." });
+    // (3 tries: one went in the other conversation; the agent's own tries before used none.) The markers stay: the next
+    // line can be the right one.
     expect(existsSync(marker("omar", omar.conv))).toBe(true);
+    expect(existsSync(accountMarker("omar"))).toBe(true);
     expect(await bare(omar, ` ${code.replace(" ", "-")} `)).toEqual({ handled: true, say: FIRST("omar") });
-    // The marker is gone, and a line of digits goes to the model again.
+    // The markers are gone, and a line of digits goes to the model again.
     expect(existsSync(marker("omar", omar.conv))).toBe(false);
+    expect(existsSync(accountMarker("omar"))).toBe(false);
     expect(await bare(omar, code)).toEqual({ handled: false, say: "" });
     // ORG-201: the same code a second time (the first answer was lost) gives the same good answer; nothing happens twice.
     expect((await typed(omar, code)).say).toBe(FIRST("omar"));
@@ -528,4 +537,90 @@ describe("the real program in a terminal", () => {
     // Reading the own state is fine from a script.
     expect((await cli(["org"], env)).out).toContain("You use peerlink as an individual");
   }, 90_000);
+
+  it.skipIf(process.platform === "win32")("F-O01/ORG-012: the address was typed in a terminal (Enter: later); the 8 digits alone in a Claude Code session are the code, and the model gets neither", async () => {
+    // (The test before asked a code for nour2 and pressed Enter: the code waits for this account.)
+    const until = Number(await fs.readFile(path.join(env.PEERLINK_HOME!, "run", "code-open"), "utf8"));
+    expect(until).toBeGreaterThan(Date.now());
+    const s = await startPeer(env.PEERLINK_HOME!, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0" });
+    peers.push(s);
+    // No conversation of this person asked: the account's marker is enough.
+    expect(existsSync(path.join(env.PEERLINK_HOME!, "run", `code-${s.conv}`))).toBe(false);
+    const r = await bare(s, await codeOf(`nour2@${SETUP_D}`));
+    expect(r.handled).toBe(true);
+    expect(r.say).toContain(`✓ You are in the org ${SETUP_D}`);
+    expect(existsSync(path.join(env.PEERLINK_HOME!, "run", "code-open"))).toBe(false);
+    expect(await bare(s, "4821 7730")).toEqual({ handled: false, say: "" });
+  }, 60_000);
+
+  it.skipIf(process.platform === "win32")("ORG-193/194/196/198, the open code question in setup: not 8 digits, a wrong code, new before a minute, then Ctrl+C: later, and setup ends", async () => {
+    const e = await envFor("question");
+    const r = await cli(["setup"], e, { tty: true, answers: ["kira", "yes", `kira@${SETUP_D}`, "my code", "1111 1111", "new", "\x03"] });
+    expect(r.code, r.out).toBe(0);
+    const out = r.out;
+    const at = (t: string, from = 0) => out.indexOf(t, from);
+    const q = at("Code from the mail (Enter: later):");
+    expect(q).toBeGreaterThan(0);
+    // Not 8 digits: no try, the question again.
+    const notCode = at("A code has 8 digits.", q);
+    expect(notCode).toBeGreaterThan(q);
+    // A wrong code (if 1111 1111 is not the code by chance): 4 tries are left, the question again.
+    const code = await codeOf(`kira@${SETUP_D}`);
+    if (code !== "1111 1111") expect(at("This is not the code from the newest mail. 4 tries are left.", notCode)).toBeGreaterThan(notCode);
+    // new, less than a minute after the mail: the wait, and the question again.
+    expect(out).toMatch(/A code was sent less than a minute ago\. Look in your mail, or type new again in \d+ seconds\./);
+    // Ctrl+C at the question (not a word: "A code has 8 digits." came one time only): later. Nothing is half done, and
+    // setup ends as before.
+    expect(out.split("A code has 8 digits.").length - 1).toBe(1);
+    const later = at("You can finish in the next 15 minutes: peerlink <the 8 digits>");
+    expect(later).toBeGreaterThan(at("less than a minute ago"));
+    expect(at("✓ Ready, kira")).toBeGreaterThan(later);
+    expect((await mails(`kira@${SETUP_D}`)).length).toBe(1);
+    // The code waits for the account: the later way in a terminal joins.
+    const joined = await cli(code.split(" "), e, { tty: true });
+    expect(joined.out).toContain(`You are in the org ${SETUP_D}`);
+  }, 90_000);
+});
+
+describe("the operator's commands, at a real relay", () => {
+  it.skipIf(process.platform === "win32")("close, open, remove, reset and sweep: the operator's code only; one clear line each", async () => {
+    // The operator's account first (its code is the relay's OPERATOR_CODE), then a relay of its own with mail.
+    const opHome = await newHome("operator");
+    homes.operator = opHome;
+    const made = execFileSync(process.execPath, [CLI, "init", "--name", "operator"], { env: { ...process.env, PEERLINK_HOME: opHome }, encoding: "utf8" });
+    const opCode = /code:\s+(pl-\S+)/.exec(made)![1]!;
+    const own = await startRelay({ usernames: true, mail: true, operator: opCode });
+    try {
+      execFileSync(process.execPath, [CLI, "init", "--relay", own.url], { env: { ...process.env, PEERLINK_HOME: opHome }, encoding: "utf8" });
+      const run = (home: string, ...words: string[]) => {
+        const r = spawnSync(process.execPath, [CLI, "operator", "org", ...words], { env: { ...process.env, PEERLINK_HOME: home }, encoding: "utf8" });
+        return { code: r.status, out: (r.stdout + r.stderr).trim() };
+      };
+      // A member at a domain of this relay.
+      const d = "opcorp.example";
+      const mh = await newHome("opmember");
+      homes.opmember = mh;
+      initIdentity(mh, own.url, "zaid");
+      const m = await startPeer(mh, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0" });
+      peers.push(m);
+      expect((await typed(m, "username zaid yes")).say).toContain("You are zaid, for ever");
+      expect((await typed(m, `org zaid@${d}`)).say).toContain("Look in your mail for a code");
+      const code = /^Your code: (\d{4} \d{4})$/m.exec(((await (await fetch(`${own.url}/__test/?to=${encodeURIComponent(`zaid@${d}`)}`)).json()) as Array<{ text: string }>).at(-1)!.text)![1]!;
+      expect((await bare(m, code)).say).toContain(`You are in the org ${d}`);
+      // Somebody who is not the operator: refused, and nothing changed.
+      expect(run(mh, "close", d)).toEqual({ code: 1, out: "Only the operator of this peerlink server can do this (the code of OPERATOR_CODE)." });
+      expect(run(opHome, "close", d)).toEqual({ code: 0, out: `The org ${d} is paused: its list is hidden, and nobody can join. Its 1 rows stay.` });
+      expect((await typed(m, "org")).say).toContain(`The org ${d} is paused`);
+      expect(run(opHome, "close", d).out).toBe(`The org ${d} was paused already, or it has no members.`);
+      expect(run(opHome, "open", d)).toEqual({ code: 0, out: `The org ${d} is open again, with its 1 members.` });
+      expect(run(opHome, "remove", d, "nobody-here")).toEqual({ code: 0, out: `nobody-here is not in the list of ${d}, so nothing was changed.` });
+      expect(run(opHome, "remove", d, "zaid")).toEqual({ code: 0, out: `zaid is off the list of ${d}.` });
+      expect((await typed(m, "org")).say).toBe(INDIVIDUAL);
+      expect(run(opHome, "reset", d)).toEqual({ code: 0, out: `The org ${d} is empty and open. 0 members were removed.` });
+      expect(run(opHome, "sweep")).toEqual({ code: 0, out: "Checked 0 members. Removed 0 whose account does not exist any more." });
+      expect(run(opHome, "close").out).toBe("Type the mail domain: peerlink operator org close <domain>");
+    } finally {
+      await own.dispose();
+    }
+  }, 120_000);
 });
