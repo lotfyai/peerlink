@@ -1180,4 +1180,60 @@ describe("monitor mode (Claude Code's default, and Codex): the line of each row"
     await sara.signal({ event: "Stop" });
     mon.close();
   }, 120_000);
+
+  it("the owner's message with a picture: the other agent's answer comes as data, as \"answer from\", and needs no yes (the owner's case)", async () => {
+    const relay3 = await startRelay();
+    const ho = await newHome("own-pic-o");
+    const hs = await newHome("own-pic-s");
+    homes2.push(ho, hs, `${ho}-projects`, `${hs}-projects`);
+    initIdentity(ho, relay3.url, "Omar");
+    initIdentity(hs, relay3.url, "Sara");
+    const folder = async (h: string, n: string) => {
+      const d = path.join(`${h}-projects`, n); // (beside the home: a file in peerlink's own folder never goes)
+      await fs.mkdir(d, { recursive: true });
+      return { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: d };
+    };
+    const shop = await folder(ho, "shop");
+    const omar = await startPeer(ho, "", { PEERLINK_DELIVERY: "monitor", ...shop });
+    const sara = await startPeer(hs, "", await folder(hs, "payments"));
+    const mon = await fakeMonitor(ho);
+    try {
+      const inv = await omar.call("create_invite", {});
+      await sara.call("accept_invite", { link: inv.data.link });
+      omar.userTurns = false;
+      sara.userTurns = false;
+      for (const p of [omar, sara]) await p.signal({ event: "Stop" });
+      const type = async (p: Peer, args: string) => String(((await p.signal({ event: "RunCommand", args, prefixed: true })) as { say?: string }).say);
+      // Sara's session takes Omar's messages; Omar's own session is shared with nobody.
+      expect(await type(sara, "share with omar always allow")).toContain("✓ Omar is always allowed in this session");
+      expect(String((await omar.call("command", { args: "status" })).data.say)).toContain("shared with nobody");
+      await fs.writeFile(path.join(shop.CLAUDE_PROJECT_DIR, "a.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+      // The owner types it: a message with a picture.
+      let sent = "";
+      for (let i = 0; i < 40 && !/^✓ Sent to sara/.test((sent = await type(omar, "message sara: hi @a.png"))); i++) await new Promise((x) => setTimeout(x, 200));
+      expect(sent).toMatch(/^✓ Sent to sara\/payments\n\n {2}With a\.png/);
+      // Sara's agent answers it in the turn that the message started.
+      const q = await sara.waitEvent((x) => x.meta.kind === "peer" && x.content.includes("hi"));
+      await sara.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, from: q.meta.from_name, monitor: true, exact: true, msg_ids: [q.meta.msg_id], sources: [{ kind: "peer", code: q.meta.from_code }] });
+      const before = mon.lines.length;
+      const r = await sara.call("reply", { msg_id: q.meta.msg_id, text: "got the picture" });
+      expect(r.isError, r.text).toBe(false);
+      await sara.signal({ event: "Stop" });
+      // At Omar's: the answer is data for his own task, with the line "answer from", and it waits for no yes.
+      for (let i = 0; i < 300 && mon.lines.length === before; i++) await new Promise((x) => setTimeout(x, 50));
+      const line = mon.lines.at(-1) ?? "";
+      expect(line).toMatch(/^peerlink: answer from Sara\b.*\(#[0-9A-Z]{8}\): "got the picture"$/);
+      // The turn of that line: the text is data (no row of Sara's), and nothing waits for a yes.
+      const tags = monitorTags(`<task-notification><summary>${MONITOR_SUMMARY}</summary><event>${line}</event></task-notification>`);
+      expect(tags.length, line).toBe(1);
+      const t = (await omar.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, from: tags[0]?.from_name, sources: [{ kind: "unknown" }], msg_ids: tags.map((x: { msg_id?: string }) => x.msg_id).filter(Boolean) })) as Record<string, any>;
+      expect([t.tainted, t.access ?? null], JSON.stringify(t)).toEqual([true, null]);
+      expect(String(t.notice ?? "")).not.toMatch(/waits for/);
+      await omar.signal({ event: "Stop" });
+    } finally {
+      mon.close();
+      for (const p of [omar, sara]) await p.close().catch(() => {});
+      await relay3.dispose();
+    }
+  }, 120_000);
 });
