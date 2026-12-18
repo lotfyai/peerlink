@@ -2000,6 +2000,9 @@ export class PeerApp {
       }
     })();
     const info = { name: PeerApp.openName(r.name, key) };
+    // A link of a peerlink before 0.3.0 carries the inviter's words in place of the check value (not 64 hex characters).
+    if (!/^[0-9a-f]{64}$/.test(String(r.payload ?? "")))
+      throw new UserError("Not connected. This invite link was made with an older peerlink. Ask the person to update peerlink (in a terminal: npx -y peerlink-cli setup) and to send a new link.");
     if (!theirFp || r.payload !== inviteCheck(key, r.code, theirFp) || (fp !== null && theirFp !== fp)) {
       throw new UserError("Not connected. This invite link does not match the keys of the person who made it. Ask the person for a new link.");
     }
@@ -2112,6 +2115,11 @@ export class PeerApp {
       }
     })();
     const info = { name: PeerApp.openName(d.name, key) };
+    // A peerlink before 0.3.0 sends its own words in place of the check value (not 64 hex characters): that is no attack, and
+    // nobody is blocked; nothing is connected either, so a server that sends such words gains nothing.
+    if (!/^[0-9a-f]{64}$/.test(String(d.payload ?? ""))) {
+      return "Someone used your invite link with an older peerlink, so peerlink did not connect them. Ask them to update peerlink (in a terminal: npx -y peerlink-cli setup), then make a new link.";
+    }
     if (!theirFp || String(d.payload) !== inviteCheck(key, String(d.code), theirFp)) {
       await refuse();
       return "Someone used your invite link, but their keys did not match, so they were blocked. Make a new link if you still want to connect.";
