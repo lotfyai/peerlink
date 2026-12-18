@@ -95,10 +95,31 @@ class Codex {
   }
   async close(): Promise<void> {
     if (this.p.exitCode !== null || this.p.signalCode) return;
+    // (An awake helper is behind its keeper: it says goodbye by itself after the pipe closed, and outlives a killed keeper.)
+    let helper = 0;
+    try {
+      helper = Number((JSON.parse(await fs.readFile(run(`h-${this.p.pid}.json`), "utf8")) as { helper?: number }).helper) || 0;
+    } catch {
+      /* asleep: there is no helper */
+    }
     const done = new Promise((r) => this.p.once("exit", r));
     this.p.stdin!.end();
-    await Promise.race([done, new Promise((r) => setTimeout(r, 4000))]);
+    await Promise.race([done, new Promise((r) => setTimeout(r, 10_000))]);
     this.p.kill("SIGKILL");
+    const gone = (): boolean => {
+      try {
+        process.kill(helper, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    for (let i = 0; helper && !gone() && i < 100; i++) await new Promise((r) => setTimeout(r, 100));
+    if (helper && !gone()) {
+      process.kill(helper, "SIGKILL");
+      // (Killed in the middle of a write: its half-written files are no part of the next test.)
+      for (const f of await fs.readdir(run(""))) if (f.startsWith(`h-${this.p.pid}.json.`)) await fs.rm(run(f), { force: true });
+    }
   }
 }
 const folder = async (name: string): Promise<string> => {
