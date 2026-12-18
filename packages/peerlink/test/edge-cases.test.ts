@@ -713,11 +713,12 @@ describe("sharing", () => {
     await asks();
     expect(told()).toBe(1);
     expect((await loadState()).requests_in!.at(-1)).toMatchObject({ state: "pending", quiet: true });
-    // In the inbox now: who asks, and two rows (CMD-059). The old word "requests" names the new one (CMD-064).
+    // In the inbox now: who asks, and the rows are the answers (CMD-059, SEL-009). The old word "requests" gives the same
+    // list, with no line between its question and its rows (SEL-018).
     a.promptRun = true;
-    expect(await say(a, "inbox")).toBe("Sara asks for a session");
-    expect(await say(a, "requests")).toBe("Sara asks for a session\n\n  New name: peerlink inbox");
-    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options).toEqual([{ label: 'Share "one" with Sara', then: "share sara" }, { label: "No", then: "deny sara" }]);
+    expect(await say(a, "inbox")).toBe('Sara asks for access. Share "one" with Sara?');
+    expect(await say(a, "requests")).toBe('Sara asks for access. Share "one" with Sara?');
+    expect(((await runCommand(a, "inbox", true)) as { choose: { options: Array<{ label: string; then: string }> } }).choose.options.map((o) => o.then)).toEqual(["share sara ask first", "share sara always allow", "share sara it's me", "deny sara", "not now inbox"]);
     await updateState((s) => {
       for (const r of s.requests_in!) r.at -= 8 * DAY;
       s.requests_out = [{ to: sara.code, name: "Sara", at: Date.now() - 8 * DAY, state: "sent" }];

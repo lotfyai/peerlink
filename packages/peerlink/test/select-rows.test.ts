@@ -115,3 +115,51 @@ describe("SEL-006: the share list", () => {
   }, 60_000);
 });
 
+describe("SEL-009, SEL-018: a person who asks for access", () => {
+  const SCREEN = 'sarah asks for access. Share "shop" with sarah?\n\n    1  Ask first: you see each message and say yes or no.\n    2  Always allow: sarah may give work. Done at once, commands too.\n    3  It\'s me: this is my own account. Runs as my prompt.\n    4  No: do not share\n    5  Not now';
+  const asks = async () => {
+    expect(await typed(desk, "/peer ask anna for access")).toMatch(/anna is asked for access/);
+    await until(() => json(annaHome, "state.json"), (s) => (s.requests_in ?? []).some((r: { state: string }) => r.state === "pending"));
+  };
+
+  it("one list, and its rows are the answers; no line between the question and its rows", async () => {
+    await asks();
+    expect((await typed(anna, "/peer inbox")).replace(HINT, "")).toBe(SCREEN);
+    expect(await typed(anna, "/peer 5")).toBe("Nothing was changed\n\n  The request still waits for your answer.\n  To answer it later: peerlink inbox");
+    // The old word: the same list, and no "New name" line between it and its rows.
+    expect((await typed(anna, "/peer requests")).replace(HINT, "")).toBe(SCREEN);
+    // The row "It's me" is the person's own choice: it is done, with no second question.
+    await typed(anna, "/peer inbox");
+    expect(await typed(anna, "/peer 3")).toMatch(/^✓ sarah is you in this session\n/);
+    expect((await json(annaHome, "state.json")).requests_in.at(-1).state).toBe("allowed");
+    await typed(anna, "/peer unshare sarah");
+  }, 60_000);
+
+  it("the agent's own call: the same rows, and a strong row from the agent asks the person first", async () => {
+    await asks();
+    const r = await cmd(anna, "requests");
+    expect(String(r.data.say ?? r.text)).toMatch(/^sarah asks for access\.?\s+Share "shop" with sarah\?/);
+    expect(JSON.stringify(r.data.choose?.options ?? [])).toContain('"then":"share sarah always allow"');
+    anna.userTurns = false;
+    try {
+      await anna.userSays("answer the request of sarah");
+      const strong = await cmd(anna, "share sarah always allow");
+      expect(strong.data).toMatchObject({ status: "needs_confirmation", say: expect.stringMatching(/^Always allow sarah in this session \("shop"\)\?/) });
+      await anna.signal({ event: "Stop" });
+      expect(await typed(anna, "/peer no")).toMatch(/Nothing changed/);
+      await anna.userSays("answer the request of sarah");
+      const me = await cmd(anna, "share sarah it's me");
+      expect(me.text).toMatch(/Is sarah you\?/);
+      await anna.signal({ event: "Stop" });
+      expect(await typed(anna, "/peer no")).toMatch(/Nothing changed/);
+    } finally {
+      anna.userTurns = true;
+      await anna.signal({ event: "Stop" });
+    }
+    const ep = Object.values((await json(annaHome, "endpoints.json")).byDir).find((e: any) => e.name === "shop") as { shares: string[]; rows?: Record<string, unknown> };
+    expect(Object.keys(ep.rows ?? {})).toEqual([]);
+    // The person's "No" row.
+    await typed(anna, "/peer inbox");
+    expect(await typed(anna, "/peer 4")).toMatch(/^✓ sarah gets no access/);
+  }, 60_000);
+});

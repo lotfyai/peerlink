@@ -769,7 +769,12 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     return { say: answer(done(`${c.name} is asked for access`), { notes: ["Your name goes there, nothing more. The answer shows here."] }) };
   }
   // "requests" is in "inbox" now: the same screen, and its new name. (The agent's call keeps the list it knows.)
-  if (first === "requests" && words.length === 1) return typed ? newName(await waitsScreen(app), "peerlink inbox", true) : requests(app);
+  // (A list is the answer: no line between its question and its rows. The new name goes with "Nothing waits for you".)
+  if (first === "requests" && words.length === 1) {
+    if (!typed) return requests(app);
+    const w = await waitsScreen(app);
+    return w.choose ? w : newName(w, "peerlink inbox", true);
+  }
   // The person looked at the files that messages from outside changed here: the webhooks' commands may run again. Only
   // their own typed line (never the agent's call, never in a turn that a message started).
   if ((first === "webhook" || first === "webhooks") && /^resume$/i.test(rest1)) {
@@ -845,14 +850,7 @@ async function waitsScreen(app: SessionApp): Promise<Record<string, unknown>> {
   const all = pending.length + codes.length;
   if (!all) return { say: "Nothing waits for you" };
   const more = all > 1 ? `   (${all - 1} more after this one)` : "";
-  if (pending.length) {
-    const r = pending[0]!;
-    const c = (await loadContacts()).find((x) => isPerson(x, r.from));
-    const name = c?.name ?? r.name;
-    const who = c ? short(c) : name;
-    const question = `${name} asks for a session${more}`;
-    return { say: question, choose: { question, multi: false, options: [{ label: `Share "${app.sessionLabel}" with ${name}`, then: `share ${who}` }, { label: "No", then: `deny ${who}` }] } };
-  }
+  if (pending.length) return requestRows(app, pending[0]!, more);
   const code = codes[0]!;
   const question = `${code} wrote to you and is not a contact${more}`;
   return { say: question, choose: { question, multi: false, options: [{ label: "Take as a contact", then: `accept ${code}` }, { label: "No", then: `deny ${code}` }] } };
@@ -1209,22 +1207,36 @@ async function requests(app: SessionApp): Promise<Record<string, unknown>> {
       return { say: `Someone who is not a contact wants to write to you: ${codes.slice(0, 5).join(", ")}${codes.length > 5 ? ` and ${codes.length - 5} more` : ""}. If you know whose code it is, type: peerlink accept ${codes[0]} as <name>. If not, type: peerlink deny ${codes[0]}` };
     return { say: "No one is asking for access right now." };
   }
-  const contacts = await loadContacts();
-  const r = pending[0]!;
-  const c = contacts.find((x) => isPerson(x, r.from));
+  return requestRows(app, pending[0]!, pending.length > 1 ? `   (${pending.length - 1} more after this one)` : "");
+}
+
+/**
+ * A person who asks for access: one list, and its rows are the answers. Each row of a share is the same line as the
+ * person's own "share <name> <row>" (a strong row of a list that the agent made is refused by its number: pick.ts; the
+ * agent's call of that line asks the person first: rightsQuestion, share). Keys that nobody checked get "Ask first" only.
+ */
+async function requestRows(app: SessionApp, r: { from: string; name: string }, more: string): Promise<Record<string, unknown>> {
+  const c = (await loadContacts()).find((x) => isPerson(x, r.from));
   const name = c?.name ?? r.name;
-  const more = pending.length > 1 ? ` (${pending.length - 1} more after this one)` : "";
-  return {
-    say: `Share this session with ${name}, who asks for access?${more}`,
-    choose: {
-      question: `Allow ${name} to send to this session?`,
-      multi: false,
-      options: [
-        { label: "Allow", then: `allow ${c ? short(c) : name}` },
-        { label: "Deny", then: `deny ${c ? short(c) : name}` },
-      ],
-    },
-  };
+  const who = c ? short(c) : name;
+  const ep = await endpointById(app.session);
+  // (A terminal is no session: the rows of a share say there where to type it.)
+  const question = ep ? `${name} asks for access. Share "${ep.name}" with ${name}?${more}` : `${name} asks for access to a session${more}`;
+  const strong = !!c && c.verified !== "unverified" && !c.key_mismatch && !c.key_confirm;
+  // (Every row fits in 76 columns: a long name is "they" there.)
+  const they = name.length > 16 ? "they" : name;
+  const options = [
+    { label: "Ask first: you see each message and say yes or no.", then: `share ${who} ask first` },
+    ...(strong
+      ? [
+          { label: `Always allow: ${they} may give work. Done at once, commands too.`, then: `share ${who} always allow` },
+          { label: "It's me: this is my own account. Runs as my prompt.", then: `share ${who} it's me` },
+        ]
+      : []),
+    { label: "No: do not share", then: `deny ${who}` },
+    { label: "Not now", then: "not now inbox" },
+  ];
+  return { say: question, choose: { question, multi: false, options } };
 }
 
 /** The open access request of this contact gets its answer (none: nothing happens). */
