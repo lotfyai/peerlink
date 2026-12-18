@@ -50,7 +50,7 @@ Send the line that you get to Sara. She pastes it in her session as it is: `peer
 
 You do not need to remember names or commands: in Claude Code, OpenCode and Antigravity type `/peer`, in Codex type `$peer`, and choose from the list. Your own words work too: "tell Sara that the tests pass".
 
-**The word in front.** In Claude Code, OpenCode and Antigravity every line starts with `/peer`. Codex takes no `/` command from a tool: there the lines start with `$peerlink` (`$peerlink share with sara`). The word `peerlink` with no sign (`peerlink share with sara`) works in every agent and in a terminal. `/share` alone is not peerlink: in Claude Code it is Claude Code's own command.
+**The word in front.** In Claude Code, OpenCode and Antigravity every line starts with `/peer`. Codex takes no `/` command from a tool: there the lines start with `$peerlink` (`$peerlink share with sara`). The word `peerlink` with no sign (`peerlink share with sara`) works in every agent and in a terminal. In a terminal the program has a short name too: `peer doctor` is `peerlink doctor`. `/share` alone is not peerlink: in Claude Code it is Claude Code's own command.
 
 ## What you can do
 

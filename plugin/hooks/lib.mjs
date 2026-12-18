@@ -8,11 +8,45 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { CODEX_ON_WINDOWS, WINDOWS, processes } from "./windows.mjs";
-import { ROOT, ROOT_TAKEN, SIGNED, shown, typedRoot } from "./root.mjs";
+import { ROOT, ROOT_TAKEN, SIGNED, shown as shownAs, shownInTerminal, typedRoot } from "./root.mjs";
 
-export { ROOT, ROOT_TAKEN, shown };
+export { ROOT, ROOT_TAKEN };
 
 export const home = () => process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
+
+/** Marks the file of the peerlink command that setup wrote (install.ts): both names, "peerlink" and "peer", have it. */
+export const LAUNCHER_MARKER = 'peerlink launcher (written by "peerlink setup")';
+
+let terminalKnown = null;
+/**
+ * The name of the program in a terminal of this computer (root.mjs): "peer" where setup added the short name and its file
+ * is still peerlink's own, else "peerlink". Setup records the file in install.json ("peer"); another program with that
+ * name is never replaced, so on such a computer the record is empty and every text says "peerlink".
+ */
+export function terminalRoot(homeDir = home()) {
+  const now = Date.now();
+  if (terminalKnown && terminalKnown.home === homeDir && now - terminalKnown.at < 2000) return terminalKnown.root;
+  let root = ROOT.terminal;
+  try {
+    const file = JSON.parse(readFileSync(path.join(homeDir, "install.json"), "utf8")).peer;
+    if (typeof file === "string" && file && readFileSync(file, "utf8").slice(0, 400).includes(LAUNCHER_MARKER)) root = "peer";
+  } catch {
+    /* no setup record, or no such file: the long name */
+  }
+  terminalKnown = { home: homeDir, at: now, root };
+  return root;
+}
+
+/** Setup changed its record in this process: the next text reads it again. */
+export const terminalRootChanged = () => {
+  terminalKnown = null;
+};
+
+/** A text of peerlink in the form of one place (root.mjs `shown`), with the name that the program has in a terminal here. */
+export const shown = (text, root, terminal) => (typeof text === "string" && text.includes("peerlink ") ? shownAs(text, root, terminal ?? terminalRoot()) : text);
+
+/** A text that a terminal shows (root.mjs `shownInTerminal`). */
+export const inTerminal = (text, under, terminal = terminalRoot()) => shownInTerminal(text, terminal, under);
 export const runDir = () => path.join(home(), "run");
 /** Codex runs these hooks with "--codex". */
 export const isCodexHook = () => process.argv.includes("--codex");

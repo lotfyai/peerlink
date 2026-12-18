@@ -135,7 +135,9 @@ const envFor = (name: string, extra: Record<string, string> = {}) => ({
 type Env = ReturnType<typeof envFor>;
 const files = (env: Env) => ({
   fish: path.join(env.XDG_CONFIG_HOME, "fish", "completions", "peerlink.fish"),
+  fishPeer: path.join(env.XDG_CONFIG_HOME, "fish", "completions", "peer.fish"),
   bash: path.join(env.XDG_DATA_HOME, "bash-completion", "completions", "peerlink"),
+  bashPeer: path.join(env.XDG_DATA_HOME, "bash-completion", "completions", "peer"),
   zsh: path.join(env.PEERLINK_ZSH_DIRS, "_peerlink"),
   own: path.join(env.PEERLINK_HOME, "completions", "_peerlink"),
 });
@@ -186,8 +188,9 @@ describe("setup and uninstall", () => {
       const r = await cli(["setup", "--name", "Mo"], env);
       expect(r.code, r.out + r.err).toBe(0);
       expect(r.out).not.toMatch(/zsh|Tab key/);
-      for (const shell of ["fish", "bash", "zsh"] as const) expect(await fs.readFile(f[shell], "utf8"), shell).toBe(completionScript(shell));
-      expect(await recorded(env)).toEqual([f.fish, f.bash, f.zsh]);
+      // (Setup added the second name of the program, "peer", so each script names both, and fish and bash have a file for each name.)
+      for (const shell of ["fish", "bash", "zsh"] as const) expect(await fs.readFile(f[shell], "utf8"), shell).toBe(completionScript(shell, true));
+      expect(await recorded(env)).toEqual([f.fish, f.fishPeer, f.bash, f.bashPeer, f.zsh]);
     }
     expect(existsSync(f.own)).toBe(false);
     await fs.writeFile(path.join(env.PEERLINK_ZSH_DIRS, "_other"), "#compdef other\n");
@@ -195,7 +198,7 @@ describe("setup and uninstall", () => {
     await fs.writeFile(f.bash, "# mine\n");
     const u = await cli(["uninstall", "--yes", "--local"], env);
     expect(u.out).toBe(`peerlink is removed from this computer. ${f.bash} is not peerlink's completion file any more, so peerlink did not delete it.\n`);
-    expect(existsSync(f.fish)).toBe(false);
+    for (const file of [f.fish, f.fishPeer, f.bashPeer]) expect(existsSync(file), file).toBe(false);
     expect(await fs.readdir(env.PEERLINK_ZSH_DIRS)).toEqual(["_other"]);
     expect(await fs.readFile(f.bash, "utf8")).toBe("# mine\n");
   }, 60_000);
@@ -214,10 +217,10 @@ describe("setup and uninstall", () => {
     await fs.symlink(path.join(tmp, "linked"), f.fish);
     expect((await cli(["setup"], env)).code).toBe(0);
     expect(await fs.readFile(path.join(tmp, "linked"), "utf8")).toBe("# linked\n");
-    // bash is the login shell, so its folder is made.
-    expect(await recorded(env)).toEqual([f.bash]);
+    // bash is the login shell, so its folder is made. (The file for the second name, "peer", is peerlink's own in both shells.)
+    expect(await recorded(env)).toEqual([f.fishPeer, f.bash, f.bashPeer]);
     expect((await cli(["uninstall", "--yes", "--local"], env)).out).toBe("peerlink is removed from this computer.\n");
-    expect(existsSync(f.bash)).toBe(false);
+    for (const file of [f.bash, f.bashPeer, f.fishPeer]) expect(existsSync(file), file).toBe(false);
     expect((await fs.lstat(f.fish)).isSymbolicLink()).toBe(true);
   }, 60_000);
 

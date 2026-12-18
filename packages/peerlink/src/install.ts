@@ -7,7 +7,7 @@
 // connection. The same holds for the other agents: `peerlink opencode` loads
 // peerlink for that run only. (Antigravity CLI: antigravity-plugin.ts.) `uninstall` removes every file, the keychain item
 // and the identity at the server.
-import { processInfo } from "../../../plugin/hooks/lib.mjs";
+import { LAUNCHER_MARKER, processInfo, terminalRootChanged } from "../../../plugin/hooks/lib.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, promises as fs, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -88,6 +88,11 @@ export interface InstallRecord {
   version: string;
   app: string;
   launcher: string | null;
+  /**
+   * The second, short name of the command, `peer`, that setup wrote beside `launcher`. null: setup did not add it,
+   * because another program named peer is on this computer. Texts for a terminal say "peer <word>" only when it is set.
+   */
+  peer?: string | null;
   /** Every agent any setup connected (a union over all setups). */
   agents: string[];
   /** peerlink 0.2.6 and older: OpenCode's /peerlink command file (setup no longer writes it). */
@@ -142,6 +147,8 @@ export async function updateRecord(patch: RecordPatch): Promise<InstallRecord> {
       else (next as unknown as Record<string, unknown>)[k] = v;
     }
     await writeFileAtomic(recordPath(), `${JSON.stringify(next, null, 2)}\n`);
+    // (The name of the program in a terminal is in this record: lib.mjs terminalRoot.)
+    terminalRootChanged();
     return next;
   });
 }
@@ -709,7 +716,7 @@ const CLI_COMMANDS = [
 export type LaunchAgent = "claude-code" | "codex" | "opencode";
 
 /** Marks a launcher that setup wrote: setup replaces, and uninstall deletes, only a file that has it. */
-export const LAUNCHER_MARKER = 'peerlink launcher (written by "peerlink setup")';
+export { LAUNCHER_MARKER };
 
 /** Is this file text peerlink's own launcher (this version's marker, or the first line of 0.2.6 and older)? */
 export function isOwnLauncher(text: string): boolean {
@@ -855,6 +862,92 @@ export async function installLauncher(app: string, first: LaunchAgent = "claude-
   return writeLauncher(target, launcherScript(app));
 }
 
+/** The file of the second name of the command, `peer`, beside the file of `peerlink` (Windows: peer.cmd). */
+export const peerFile = (launcher: string): string => path.join(path.dirname(launcher), /\.cmd$/i.test(launcher) ? "peer.cmd" : "peer");
+
+/** The names that a terminal runs for the word `peer`. Windows: also the forms that npm and other installers make. */
+const peerNames = (): string[] => (process.platform === "win32" ? ["peer", "peer.cmd", "peer.exe", "peer.bat", "peer.com", "peer.ps1"] : ["peer"]);
+
+/**
+ * Is this file peerlink's own program: a launcher with peerlink's marker, or the link (Windows: the small script) that
+ * npm makes for the package peerlink-cli? Only the start of the file is read: another program can be a large binary.
+ */
+async function ownProgram(file: string): Promise<boolean> {
+  const real = await fs.realpath(file).catch(() => file);
+  if (/[\\/]node_modules[\\/]peerlink-cli[\\/]/.test(real)) return true;
+  const fh = await fs.open(file, "r").catch(() => null);
+  if (!fh) return false;
+  try {
+    const { buffer, bytesRead } = await fh.read(Buffer.alloc(4096), 0, 4096, 0);
+    const head = buffer.subarray(0, bytesRead).toString("utf8");
+    return isOwnLauncher(head) || /node_modules[\\/]peerlink-cli[\\/]/.test(head);
+  } catch {
+    return false;
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * Another program named `peer` on this computer (other tools have that name, for example Hyperledger Fabric): anything
+ * with that name in the folder of the launcher, and a program with that name in any folder of PATH. Its file, or null.
+ * peerlink's own launcher, and the link of a global npm install of peerlink, are not "another program". The folders that
+ * npx puts on PATH for one run do not count (the package's own `peer` is there).
+ */
+export async function foreignPeer(launcher: string): Promise<string | null> {
+  const slot = path.dirname(launcher);
+  for (const name of peerNames()) {
+    const f = path.join(slot, name);
+    // (Also a folder, or a link to nothing: setup never writes over it.)
+    if ((await fs.lstat(f).catch(() => null)) && !(await ownProgram(f))) return f;
+  }
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir || !path.isAbsolute(dir) || path.resolve(dir) === path.resolve(slot) || /[\\/]node_modules[\\/]\.bin[\\/]?$|[\\/]_npx[\\/]/.test(dir)) continue;
+    for (const name of peerNames()) {
+      const f = path.join(dir, name);
+      const st = await fs.stat(f).catch(() => null);
+      if (!st?.isFile()) continue;
+      // (macOS and Linux: a file that cannot run is no program.)
+      if (process.platform !== "win32" && !(await fs.access(f, fs.constants.X_OK).then(() => true, () => false))) continue;
+      if (!(await ownProgram(f))) return f;
+    }
+  }
+  return null;
+}
+
+/** The one line that setup says when it did not add the short name. */
+export const PEER_TAKEN = "Another program named peer is on this computer, so only peerlink was added.";
+
+/**
+ * The second name of the command: `peer`, the same launcher beside `peerlink` (Windows: peer.cmd, and the sh script for
+ * Git Bash). Never over another program: with a `peer` that is not peerlink's own, in that folder or anywhere on PATH,
+ * nothing is written, and a `peer` of an earlier setup is taken away (it would stand in front of the other program, or
+ * behind it). `file`: the launcher that is there now, or null; `other`: the other program.
+ */
+export async function installPeer(app: string, launcher: string): Promise<{ file: string | null; other: string | null }> {
+  const target = peerFile(launcher);
+  const other = await foreignPeer(launcher);
+  if (other) {
+    if (path.resolve(other) !== path.resolve(target)) await removeLauncher(target);
+    return { file: null, other };
+  }
+  // (An older setup's link of npm in this place is not a file that setup may replace: checkLauncherSlot says no.)
+  try {
+    await checkLauncherSlot(target);
+    const twin = process.platform === "win32" ? launcherTwin(target) : null;
+    if (twin) {
+      await checkLauncherSlot(twin);
+      await writeLauncher(twin, bashLauncher(app));
+    }
+    await writeLauncher(target, process.platform === "win32" ? cmdLauncher(app, path.dirname(target)) : launcherScript(app));
+    terminalRootChanged();
+    return { file: target, other: null };
+  } catch {
+    // The long name works; the short one is not there.
+    return { file: null, other: null };
+  }
+}
+
 /** The sh script beside peerlink.cmd, for Git Bash. */
 export const launcherTwin = (file: string): string | null => (/\.cmd$/i.test(file) ? file.slice(0, -4) : null);
 
@@ -909,6 +1002,13 @@ async function writeLauncher(target: string, text: string): Promise<string> {
     throw e;
   }
   return target;
+}
+
+/** What is at the place of a launcher: nothing, peerlink's own launcher (a regular file with the marker), or something else. */
+export async function removeable(file: string): Promise<"absent" | "own" | "foreign"> {
+  const st = await fs.lstat(file).catch(() => null);
+  if (!st) return "absent";
+  return st.isFile() && isOwnLauncher(await fs.readFile(file, "utf8").catch(() => "")) ? "own" : "foreign";
 }
 
 /** Delete the launcher only when it is peerlink's own (a regular file with the marker). */

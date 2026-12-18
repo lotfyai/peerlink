@@ -19,6 +19,7 @@ import {
   InstallError,
   appDir,
   checkLauncherSlot,
+  foreignPeer,
   claudeBin,
   agyBin,
   cmdPath,
@@ -32,6 +33,7 @@ import {
   isOwnOpencodeCommand,
   installApp,
   installLauncher,
+  installPeer,
   launcherFile,
   launcherHome,
   addToUserPath,
@@ -47,6 +49,9 @@ import {
   packageRoot,
   readRecord,
   removeLauncher,
+  removeable,
+  peerFile,
+  PEER_TAKEN,
   removeOldClaudePlugin,
   setupNode,
   updateRecord,
@@ -506,6 +511,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   // "peerlink setup" from the installed copy repairs, but it cannot bring a newer version.
   else if (path.resolve(packageRoot()) === path.resolve(app)) notes.push(`This repaired peerlink ${VERSION}. To update it, run: npx -y ${PKG_NAME}@${VERSION.includes("-") ? "next" : "latest"} setup`);
   const startAgent = firstAgent([...(before?.agents ?? []), ...agents]);
+  let both = false;
   const launcher = await withStep(
     "Adding the peerlink command…",
     async () => {
@@ -515,14 +521,21 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
         const other = await launcherHome(file);
         if (other && other !== path.resolve(peerlinkHome())) warnings.push(`The peerlink command used the folder ${other} before. It uses ${peerlinkHome()} now: the command and your coding agents work with one peerlink folder at a time.`);
         await updateRecord({ launcher: file });
-        return await installLauncher(app, startAgent, file);
+        const written = await installLauncher(app, startAgent, file);
+        // The second name, `peer`: recorded first, and taken back when another program has that name.
+        await updateRecord({ peer: peerFile(written) });
+        const short = await installPeer(app, written);
+        if (!short.file) await updateRecord({ peer: null });
+        if (short.other) notes.push(PEER_TAKEN);
+        both = short.file !== null;
+        return written;
       } catch (e) {
         if (e instanceof InstallError) throw new SetupError(e.message, e.fix);
         if (/^(EACCES|EPERM|EROFS)$/.test((e as NodeJS.ErrnoException).code ?? "")) throw new SetupError(`peerlink cannot write its command to ${path.dirname(file)}.`, `Choose a folder where your user can write: PEERLINK_BIN_DIR=<folder> ${AGAIN}`);
         throw e;
       }
     },
-    (f) => (launcherOnPath(f) ? "The peerlink command is ready." : `The peerlink command is ready: ${f}`),
+    (f) => `${both ? "The peer and peerlink commands are ready" : "The peerlink command is ready"}${launcherOnPath(f) ? "." : `: ${both ? path.dirname(f) : f}`}`,
   );
   const found = await shellFinds(launcher);
   // Windows: new terminals find the command after this; the one that is open now gets a line that works at once.
@@ -538,7 +551,7 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
     if (first) warnings.push(otherCommandFix(first));
   }
   // The Tab key in the terminal: quiet, and never a reason for setup to fail.
-  const tab = await installCompletions().catch(() => null);
+  const tab = await installCompletions(both).catch(() => null);
   // 7. The last screen. No start command: the agents start as usual; the first peerlink command in a
   // project turns peerlink on there (Codex, Antigravity: in that session).
   const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : opts.agents.includes("antigravity") ? "antigravity" : (opts.agents[0] ?? "claude-code");
@@ -622,6 +635,20 @@ export async function doctor(opts: { agents?: SetupAgent[] } = {}): Promise<Chec
     });
     const other = exists && launcherOnPath(launcher) ? otherCommandFirst(launcher) : null;
     if (other) checks.push({ name: "Only one peerlink command", ok: false, fix: otherCommandFix(other) });
+    // The second name. null in the record: another program is named peer, and setup left it alone.
+    if (rec && rec.peer === null) checks.push({ name: "The peer command (not added: another program has that name; peerlink is the name here)", ok: true, fix: "" });
+    else if (exists) {
+      const peer = rec?.peer ?? peerFile(launcher);
+      const own = (await removeable(peer)) === "own";
+      const taken = await foreignPeer(launcher);
+      checks.push({
+        name: "The peer command",
+        ok: own && !taken,
+        fix: taken
+          ? `Another program named peer is on this computer (${taken}), so type peerlink in its place. To correct peerlink's texts, run: ${AGAIN}`
+          : `The short name peer is missing; peerlink works. To add it, run: ${AGAIN}`,
+      });
+    }
   }
   return checks;
 }
@@ -834,9 +861,11 @@ export async function uninstall(opts: { localOnly?: boolean; /** The server also
   await withStep(
     "Removing the peerlink command…",
     async () => {
-      for (const file of new Set([rec?.launcher, await launcherFile()].filter((f): f is string => Boolean(f)))) {
+      const usual = await launcherFile();
+      // Both names, `peerlink` and `peer`: each file only when it has peerlink's marker (another program named peer stays).
+      for (const file of new Set([rec?.launcher, usual, rec?.peer, peerFile(rec?.launcher ?? usual), peerFile(usual)].filter((f): f is string => Boolean(f)))) {
         if (rec?.path_entry) await removeFromUserPath(rec.path_entry);
-        if ((await removeLauncher(file)) === "foreign" && file === rec?.launcher) notes.push(`${file} is not peerlink's launcher any more, so peerlink did not delete it.`);
+        if ((await removeLauncher(file)) === "foreign" && (file === rec?.launcher || file === rec?.peer)) notes.push(`${file} is not peerlink's launcher any more, so peerlink did not delete it.`);
       }
     },
     () => "The peerlink command is removed.",

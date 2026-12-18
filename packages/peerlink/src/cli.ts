@@ -17,7 +17,7 @@ import { keystoreWarnings, loadIdentity, loadOrCreateIdentity, normalizeRelay, s
 import { MIN_PASSPHRASE, backup, restore } from "./backup.ts";
 import { emailScreen, runDoctor, runSetup, runTerminalCommand, runUninstall } from "./cli-flows.ts";
 import { RelayHttp } from "./relay-client.ts";
-import { claudePid, clearLines } from "../../../plugin/hooks/lib.mjs";
+import { claudePid, clearLines, inTerminal } from "../../../plugin/hooks/lib.mjs";
 import { sleepingInFront } from "./codex-front.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState } from "./store.ts";
 import { normalizeName } from "./names.ts";
@@ -303,14 +303,38 @@ function needsPerson(words: string): boolean {
   return true;
 }
 
+/** What a program reads, not a person: its text is never changed. */
+const FOR_A_PROGRAM = new Set(["serve", "init", "anywhere-hook", "status-line", "codex-wake", "codex-check", "stats"]);
+let terminalForm = false;
+/**
+ * A terminal is a place too (root.mjs): from here on, every text of this command names the program as this computer has
+ * it, "peer doctor" where setup added the short name, "peerlink doctor" everywhere else. A line for a session keeps the
+ * long word. (Every text is written with the plain form; this is the one place that gives it the form of a terminal.)
+ */
+function inTerminalForm(): void {
+  if (terminalForm) return;
+  terminalForm = true;
+  for (const out of [process.stdout, process.stderr]) {
+    const write = out.write.bind(out) as (...a: unknown[]) => boolean;
+    const under = { head: null as number | null };
+    out.write = ((chunk: unknown, ...more: unknown[]) => write(typeof chunk === "string" ? inTerminal(chunk, under) : chunk, ...more)) as typeof out.write;
+  }
+}
+
 async function main(): Promise<void> {
   if (Number(process.versions.node.split(".")[0]) < 20) throw new Error(`Node.js ${process.versions.node} is too old. Install Node.js 20 or newer from https://nodejs.org, then run the command again.`);
   fullHomePath();
   const [cmd = "serve", ...rest] = process.argv.slice(2);
   // Typed by a person with no command: the help, not an MCP server that waits without a word.
-  if (process.argv.length <= 2 && process.stdin.isTTY) return usage();
+  if (process.argv.length <= 2 && process.stdin.isTTY) {
+    inTerminalForm();
+    return usage();
+  }
   // "peerlink <command> --help" shows the help and runs nothing (setup changes this computer).
-  if (rest.includes("--help") || rest.includes("-h")) return usage();
+  if (rest.includes("--help") || rest.includes("-h")) {
+    inTerminalForm();
+    return usage();
+  }
   const typed = [cmd, ...rest].join(" ");
   // "peerlink 2: hello": a row of the list that "peerlink message" showed here. "peerlink 4821 7730": the code from a mail.
   const ofSession = SESSION_WORDS.has(cmd.toLowerCase()) || cmd === "invite" || cmd === "status" || /^\d{1,2}:?$/.test(cmd) || mailCodeOf(typed) !== null;
@@ -325,6 +349,8 @@ async function main(): Promise<void> {
       return;
     }
   }
+  // (An answer of a session, above, has the form of that session already.)
+  if (!FOR_A_PROGRAM.has(cmd)) inTerminalForm();
   switch (cmd) {
     case "serve":
       return serve();

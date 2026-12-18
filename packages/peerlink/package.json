@@ -6,7 +6,8 @@
   "license": "MIT",
   "author": "Lotfy <hi@lotfy.ai> (https://lotfy.ai)",
   "bin": {
-    "peerlink": "dist/cli.js"
+    "peerlink": "dist/cli.js",
+    "peer": "dist/cli.js"
   },
   "exports": {
     "./server": "./dist/opencode-plugin.js",

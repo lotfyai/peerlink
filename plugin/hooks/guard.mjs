@@ -712,7 +712,7 @@ function startsPeerlinkAgent(i) {
   return (i.subagent_type === "peerlink:peer-task" || i.subagent_type === "peerlink:task-watch") && typeof i.prompt === "string" && /^#?[0-9A-Za-z]{6,26}$/.test(i.prompt.trim());
 }
 /** Programs that start a coding agent or run peerlink: their prompts and commands could look typed by the user. */
-const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|\/)(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|agy|peerlink|peerlink-cli)(?=$|[\s;&|)`'"<>@])/i;
+const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|\/)(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|agy|(?:peer|peerlink|peerlink-cli)(?:\.(?:cmd|exe|ps1))?)(?=$|[\s;&|)`'"<>@])/i;
 /** Shell commands that make the computer run something later, after the guard ended. */
 const LATER_COMMANDS = /(^|[;&|(`\n]|\b(?:sudo|nohup|env|exec)\s)\s*(?:\S*\/)?(?:crontab\b(?!\s+-l\s*$)|at\s+(?:-|now|noon|midnight|\d)|batch\s*(?:$|<)|systemd-run\b|launchctl\s+(?:load|bootstrap|submit|start|kickstart)\b|schtasks\b)/i;
 
@@ -944,7 +944,7 @@ export function patchPaths(input) {
 }
 
 /** Does this shell command run peerlink itself (peerlink, npx peerlink-cli)? */
-const PEERLINK_PROGRAM = /(?:^|[\s;&|(`'"${}]|\/)(peerlink|peerlink-cli)(?=$|[\s;&|)`'"<>@])/i;
+const PEERLINK_PROGRAM = /(?:^|[\s;&|(`'"${}]|\/)((?:peer|peerlink|peerlink-cli)(?:\.(?:cmd|exe|ps1))?)(?=$|[\s;&|)`'"<>@])/i;
 export function runsPeerlink(command) {
   return typeof command === "string" && shellForms(command).some((t) => PEERLINK_PROGRAM.test(t));
 }

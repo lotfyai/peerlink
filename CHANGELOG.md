@@ -9,6 +9,8 @@
 - **Every answer names its next step in the form of the place where you are**: `/peer unshare sara` in Claude Code, `$peerlink unshare sara` in Codex, `peerlink unshare sara` in a terminal.
 - **A name that another tool has.** If another tool has `/peer` in Claude Code or a skill `peer` in Antigravity, peerlink leaves it alone, uses `/peerlink` there, and says so in one line. One taken name no longer stops peerlink's other names.
 - **The line of an invite is `peer accept <link>`.** Paste it as it is: in a session of any agent (with no slash too) and in a terminal.
+- **Two names in a terminal: `peer` and `peerlink`.** `peer status`, `peer doctor` and `peer accept <link>` run the same program as `peerlink ...`. The Tab key, `doctor` and `uninstall` know both names. Setup never replaces another program named `peer`: if one is on your PATH, setup adds only `peerlink` and says so in one line, and then peerlink's texts say `peerlink`. A text for a terminal shows `peer <word>` only on a computer where the short name exists.
+- In an agent's shell, `peer ...` counts as `peerlink ...` for the guard: a message cannot run it. In a turn that works on a message, a shell command with the word `peer` as a program is refused, also when another tool has that name.
 - `msg` is a short word for `message`: `/peer msg sara: hi`.
 - `/share` alone is not peerlink: in Claude Code it is Claude Code's own command, and it sends your conversation as a report.
 

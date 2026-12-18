@@ -201,7 +201,8 @@ exit 1
     await fs.writeFile(path.join(xdg, "opencode", "commands", "peerlink.md"), OPENCODE_COMMAND);
     await fs.writeFile(path.join(xdg, "opencode", "commands", "review.md"), "---\ndescription: mine\n---\nReview it\n");
     const r = await cli(["setup", "--agent", "opencode", "--relay", relay.url, "--name", "Oc"], env);
-    expect(r.out).toBe("Ready. Start OpenCode with: peerlink opencode (a plain opencode session has no peerlink)\n");
+    // (The short name of the program, which this setup added.)
+    expect(r.out).toBe("Ready. Start OpenCode with: peer opencode (a plain opencode session has no peerlink)\n");
     expect(r.code).toBe(0);
     const calls = (await fs.readFile(log, "utf8")).trim().split("\n");
     expect(calls).toContain("plugin remove peerlink-cli");
@@ -353,7 +354,7 @@ describe("install and uninstall safety", () => {
     const r = await cli(["uninstall", "--yes"], env);
     expect(r.code).toBe(1);
     expect(r.out).toContain(`The peerlink server (${new URL(own.url).host}) cannot be reached, so your account could not be deleted. Nothing was removed.`);
-    expect(r.out).toContain("peerlink uninstall --yes --local");
+    expect(r.out).toContain("peer uninstall --yes --local");
     expect(r.out).not.toContain("peerlink is removed");
     for (const f of ["identity.json", "secrets.enc", "install.json", path.join("app", VERSION)]) expect(existsSync(path.join(env.PEERLINK_HOME, f)), f).toBe(true);
     expect(existsSync(path.join(env.PEERLINK_BIN_DIR, "peerlink"))).toBe(true);

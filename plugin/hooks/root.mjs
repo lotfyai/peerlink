@@ -2,6 +2,8 @@
 // Antigravity, "$peerlink share sara" in Codex, and "peerlink share sara" (no sign) everywhere: in a terminal, and in every
 // agent as the form that always works. Every text of peerlink is written with the plain form; `shown` gives it the form
 // of the place where a person reads it, so no text holds a sign of its own.
+// A terminal has a second, short name of the program, "peer", where setup added it (another program can have that name):
+// a line for a terminal is "peer doctor" there, and "peerlink doctor" on every other computer.
 // (plugin-anywhere/hooks/root.mjs is a copy of this file: the two plugins are installed apart. A test compares them.)
 
 /**
@@ -17,13 +19,26 @@ export const ROOT_TAKEN = "/peerlink";
 export const ROWS = ["message", "reply", "send", "share", "unshare", "inbox", "status"];
 
 /**
- * Every word that a session takes after the root. (The words of a terminal alone, setup, uninstall, backup, restore,
- * whoami and version, are not here: their line stays "peerlink uninstall" in every place.)
+ * Every word that a session takes after the root. (The words of a terminal alone are in TERMINAL_WORDS: their line has
+ * the name of the program in every place, "peerlink uninstall" or "peer uninstall".)
  */
 export const WORDS = ["message", "msg", "tell", "reply", "send", "file", "files", "get", "save", "read", "task", "tasks", "allow", "disallow", "invite", "uninvite", "add", "connect", "accept", "deny", "share", "unshare", "ask", "requests", "inbox", "block", "unblock", "remove", "status", "sessions", "help", "doctor", "mcp", "webhook", "webhooks", "rename", "username", "email", "yes", "no", "confirm"];
 
+/** The words that only a terminal takes: no session has a form for them. */
+export const TERMINAL_WORDS = ["setup", "uninstall", "backup", "restore", "whoami", "version", "opencode"];
+
+/** The two names of the program in a terminal. "peer" exists only where setup added it. */
+export const PROGRAMS = ["peerlink", "peer"];
+
+/** "a peerlink backup file", "another peerlink setup", "5 peerlink sessions": the name in a sentence, not a line to type. */
+const IN_A_SENTENCE = "(?<!\\b(?:[Aa]|[Aa]n|[Tt]he|[Aa]nother|[Tt]his|[Tt]hat|[Nn]o|[Yy]our|\\d+) )";
 /** "peerlink status", "peerlink 1", "peerlink 2: <text>", "peerlink 4821 7730", "peerlink <command>": a line to type. */
-const TYPED = new RegExp(`(?<![\\w./$@:-])peerlink (?=(?:${WORDS.join("|")})\\b|\\d{1,2}(?=:|\\s|$|[.,)"'\`])(?!\\.\\d)|\\d{4}[ -]?\\d{4}\\b|<)`, "g");
+const typed = (words, before = "(?<![\\w./$@:-])") => new RegExp(`${IN_A_SENTENCE}${before}peerlink (?=(?:${words.join("|")})\\b|\\d{1,2}(?=:|\\s|$|[.,)"'\`])(?!\\.\\d)|\\d{4}[ -]?\\d{4}\\b|<)`, "g");
+const TYPED = typed(WORDS);
+/** The same with the words of a terminal: what a person can type after the name of the program. */
+const TYPED_IN_TERMINAL = typed([...WORDS, ...TERMINAL_WORDS]);
+/** "peerlink uninstall": a line for a terminal, wherever it stands. */
+const TERMINAL_ONLY = new RegExp(`${IN_A_SENTENCE}(?<![\\w./$@:-])peerlink (?=(?:${TERMINAL_WORDS.join("|")})\\b)`, "g");
 /** "in a terminal: peerlink doctor": that line is for the program, in every place. */
 const FOR_A_TERMINAL = /\b(?:terminal|shell)\b[^:\n]*:\s*`?peerlink /i;
 const UNDER_A_TERMINAL = /\b(?:terminal|shell)\b[^:\n]*:\s*$/i;
@@ -32,12 +47,65 @@ const UNDER_A_TERMINAL = /\b(?:terminal|shell)\b[^:\n]*:\s*$/i;
  * A text of peerlink in the form of one place. `root`: ROOT of that place ("/peer", "$peerlink"), ROOT_TAKEN, or
  * "peerlink" (nothing changes). Only a line to type changes; "peerlink is on in this session" stays. (The line of an
  * invite, "peer accept <link>", goes to another person in any place: it has no root of a place, and nothing changes it.)
+ * `terminal`: the name of the program in a terminal of this computer, "peer" or "peerlink". A line for a terminal
+ * ("in a terminal: peerlink doctor", and "peerlink uninstall" anywhere) gets that name and never the root of the place.
  */
-export function shown(text, root) {
-  if (typeof text !== "string" || !root || root === "peerlink" || !text.includes("peerlink ")) return text;
+export function shown(text, root, terminal = "peerlink") {
+  if (typeof text !== "string" || !text.includes("peerlink ")) return text;
+  const here = Boolean(root) && root !== "peerlink";
+  const short = PROGRAMS.includes(terminal) && terminal !== "peerlink";
+  if (!here && !short) return text;
   const lines = text.split("\n");
-  // (A line that ends with "... from your terminal:" names the line under it.)
-  return lines.map((line, i) => (FOR_A_TERMINAL.test(line) || (i > 0 && UNDER_A_TERMINAL.test(lines[i - 1])) ? line : line.replace(TYPED, `${root} `))).join("\n");
+  return lines
+    .map((line, i) => {
+      // (A line that ends with "... from your terminal:" names the line under it.)
+      if (FOR_A_TERMINAL.test(line) || (i > 0 && UNDER_A_TERMINAL.test(lines[i - 1]))) return short ? line.replace(TYPED_IN_TERMINAL, `${terminal} `) : line;
+      const typedHere = here ? line.replace(TYPED, `${root} `) : line;
+      return short ? typedHere.replace(TERMINAL_ONLY, `${terminal} `) : typedHere;
+    })
+    .join("\n");
+}
+
+/** A colour or a style of a terminal stands before the word (a command in bold). */
+const TYPED_ON_A_SCREEN = typed([...WORDS, ...TERMINAL_WORDS], "(?<=^|[^\\w./$@:-]|\\x1b\\[[0-9;]*m)");
+/** "In the chat box of that session, type: peerlink share sara": a line for a session, read in a terminal. */
+const FOR_A_SESSION = /\b(?:session|chat box|window)\b[^:\n]*:\s*(?:\x1b\[[0-9;]*m)*`?peerlink /i;
+const HEAD_OF_A_SESSION = /\b(?:session|chat box|window)\b[^:\n]*:\s*$/i;
+const plain = (line) => line.replace(/\x1b\[[0-9;]*m/g, "");
+const indent = (line) => /^\s*/.exec(plain(line))[0].length;
+
+/**
+ * A text that a terminal shows, with the name of the program on this computer: "peer doctor" where `terminal` is "peer".
+ * A line for a session stays as it is ("In the chat box, type: peerlink share sara": the plain word peer is no command
+ * in an agent), and so do the lines under a head that names a session. A column keeps its place: the spaces after a
+ * shorter command get longer. `under`: kept between the calls of one screen that is written line by line (`head`: the
+ * indent of the head of a session whose lines come now).
+ */
+export function shownInTerminal(text, terminal, under = { head: null }) {
+  if (typeof text !== "string" || !PROGRAMS.includes(terminal) || terminal === "peerlink") return text;
+  const lost = "peerlink".length - terminal.length;
+  return text
+    .split("\n")
+    .map((line) => {
+      const p = plain(line);
+      if (under.head !== null && p.trim() && indent(line) <= under.head) under.head = null;
+      if (under.head !== null) return line;
+      if (HEAD_OF_A_SESSION.test(p)) {
+        under.head = indent(line);
+        return line;
+      }
+      if (!line.includes("peerlink ")) return line;
+      if (FOR_A_SESSION.test(line)) return line;
+      // (The parts between runs of two or more spaces: each run takes the signs that its part lost.)
+      return line
+        .split(/( {2,})/)
+        .map((part, i, parts) => {
+          if (i % 2) return part + " ".repeat(lost * ((parts[i - 1].match(TYPED_ON_A_SCREEN) ?? []).length));
+          return part.replace(TYPED_ON_A_SCREEN, `${terminal} `);
+        })
+        .join("");
+    })
+    .join("\n");
 }
 
 /**

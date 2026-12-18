@@ -39,7 +39,12 @@ export function clearLines(say: string, width?: number): string;
 export const PRIVATE_LINE: RegExp;
 /** A typed command in any of its forms ("/peerlink x", "$peerlink-x"), as "peerlink x". `say`: the answer when it cannot run. */
 export function typedCommand(prompt: unknown, place?: "" | "antigravity"): { text: string; say?: string };
-export { ROOT, ROOT_TAKEN, shown } from "./root.mjs";
+export { ROOT, ROOT_TAKEN } from "./root.mjs";
+export declare const LAUNCHER_MARKER: string;
+export declare function terminalRoot(homeDir?: string): string;
+export declare function terminalRootChanged(): void;
+export declare function shown<T>(text: T, root: string | null | undefined, terminal?: string): T;
+export declare function inTerminal<T>(text: T, under?: { head: number | null }, terminal?: string): T;
 export function rootHere(input?: unknown, codex?: boolean, pid?: number): string;
 /** The Claude Code process above pid, for a version that does not give CLAUDE_PID to its hooks. */
 export function claudeAmongParents(pid?: number, info?: (pid: number) => { ppid: number; args: string }): number | null;

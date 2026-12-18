@@ -28,7 +28,8 @@ const quote = (s: string): string => s.replace(/[!"#$&'()*;<=>?[\\\]^`{|}~]/g, "
  */
 export function candidates(typed: string, names: Names = loadNames()): Row[] {
   // "~/bin/peerlink status" and "sudo peerlink status" count from the word peerlink on.
-  const line = typed.normalize("NFC").replace(/^(?:.*?[\s/])??peerlink(?=\s)/is, "peerlink");
+  // (The second name of the program, "peer", is the same command.)
+  const line = typed.normalize("NFC").replace(/^(?:.*?[\s/])??peer(?:link)?(?=\s)/is, "peerlink");
   let last = 0;
   for (let i = 0; i < line.length; i++) {
     if (line[i] === "\\") i++;

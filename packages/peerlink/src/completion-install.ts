@@ -1,6 +1,8 @@
 // The Tab key for the `peerlink` command in zsh, bash and fish: one small script for each shell, which asks
 // "peerlink __complete". `peerlink setup` writes them where each shell looks by itself; it never edits a startup
 // file, and never replaces or deletes a file without peerlink's marker.
+// The second name, `peer`, gets the same rows, but only where setup added that name: on a computer where another program
+// is named peer, the Tab key of that program stays as it is.
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,10 +17,12 @@ export const COMPLETION_MARKER = '# peerlink completion (written by "peerlink se
 /**
  * The script of one shell. A candidate ends with a space (or "/") when more can follow, so the shell must not add
  * its own. Where a file name follows (send, restore, backup), the shell completes files as usual.
+ * `short`: also for the second name, `peer` (the line that peerlink gets always starts with the word peerlink).
  */
-export function completionScript(shell: Shell): string {
+export function completionScript(shell: Shell, short = false): string {
+  const names = short ? "peerlink peer" : "peerlink";
   if (shell === "zsh")
-    return `#compdef peerlink
+    return `#compdef ${names}
 ${COMPLETION_MARKER}
 _peerlink() {
   local line="peerlink \${(j: :)words[2,CURRENT-1]} $PREFIX" row
@@ -41,7 +45,7 @@ if [[ $funcstack[1] == _peerlink ]]; then
 else
   # Read by a line in ~/.zshrc, not found by zsh itself.
   (( $+functions[compdef] )) || { autoload -Uz compinit && compinit -i }
-  compdef _peerlink peerlink
+  compdef _peerlink ${names}
 fi
 `;
   if (shell === "bash")
@@ -49,7 +53,8 @@ fi
 _peerlink() {
   local line="\${COMP_LINE:0:COMP_POINT}" cur sign part skip= row
   cur="\${line##*[[:space:]]}"
-  COMPREPLY=()
+  COMPREPLY=()${short ? `
+  case "$line" in "peer "*) line="peerlink \${line#peer }" ;; esac` : ""}
   case "$line" in
     *"peerlink send "*" the file "*|*"peerlink send "*" the files "*|*"peerlink restore "*|*"peerlink backup "*)
       # bash 3 (macOS) has no compopt.
@@ -67,11 +72,12 @@ _peerlink() {
     COMPREPLY+=("\${row:\${#skip}}")
   done < <(command peerlink __complete "$line" 2>/dev/null)
 }
-complete -o nospace -F _peerlink peerlink
+complete -o nospace -F _peerlink ${names}
 `;
   return `${COMPLETION_MARKER}
 function __peerlink_complete
-    set -l line (commandline -cp)
+    set -l line (commandline -cp)${short ? `
+    set line (string replace -r '^peer ' 'peerlink ' -- "$line")` : ""}
     if string match -qr 'peerlink (send .* the files?|restore|backup) ' -- "$line"
         __fish_complete_path (commandline -ct)
         return
@@ -80,7 +86,8 @@ function __peerlink_complete
     # fish escapes a candidate and adds the space by itself, so it gets one word at a time, with no escapes.
     command peerlink __complete "$line" 2>/dev/null | string replace -r '^((?:\\\\\\\\.|[^ \\t\\\\\\\\])+) [^\\t]*' '$1' | string replace -ra '\\\\\\\\(.)' '$1'
 end
-complete -c peerlink -f -k -a '(__peerlink_complete)'
+complete -c peerlink -f -k -a '(__peerlink_complete)'${short ? `
+complete -c peer -f -k -a '(__peerlink_complete)'` : ""}
 `;
 }
 
@@ -99,6 +106,9 @@ const fishDir = (): string => path.join(process.env.XDG_CONFIG_HOME || path.join
 const bashDir = (): string => path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "bash-completion");
 const fishFile = (): string => path.join(fishDir(), "completions", "peerlink.fish");
 const bashFile = (): string => path.join(bashDir(), "completions", "peerlink");
+/** fish and bash load a file by the name of the command: the second name has its own file, with the same script. */
+const fishPeerFile = (): string => path.join(fishDir(), "completions", "peer.fish");
+const bashPeerFile = (): string => path.join(bashDir(), "completions", "peer");
 /** Folders that zsh searches by itself. PEERLINK_ZSH_DIRS (a list like PATH) replaces them. */
 const zshDirs = (): string[] => (process.env.PEERLINK_ZSH_DIRS ?? ["/opt/homebrew/share/zsh/site-functions", "/usr/local/share/zsh/site-functions"].join(path.delimiter)).split(path.delimiter).filter(Boolean);
 /** No zsh folder fits: here, and ~/.zshrc reads it with one line. */
@@ -114,12 +124,12 @@ async function slot(file: string): Promise<"absent" | "own" | "foreign"> {
   return text.split("\n").includes(COMPLETION_MARKER) ? "own" : "foreign";
 }
 
-/** Where each shell of this person gets its file. */
-async function targets(): Promise<Array<{ shell: Shell; file: string }>> {
+/** Where each shell of this person gets its file. `second`: a file for the name `peer` alone (written only with that name). */
+async function targets(): Promise<Array<{ shell: Shell; file: string; second?: boolean }>> {
   const login = loginShell();
-  const out: Array<{ shell: Shell; file: string }> = [];
-  if (await isDir(fishDir())) out.push({ shell: "fish", file: fishFile() });
-  if (login === "bash" || (await isDir(bashDir()))) out.push({ shell: "bash", file: bashFile() });
+  const out: Array<{ shell: Shell; file: string; second?: boolean }> = [];
+  if (await isDir(fishDir())) out.push({ shell: "fish", file: fishFile() }, { shell: "fish", file: fishPeerFile(), second: true });
+  if (login === "bash" || (await isDir(bashDir()))) out.push({ shell: "bash", file: bashFile() }, { shell: "bash", file: bashPeerFile(), second: true });
   if (login === "zsh") {
     let file = zshOwnFile();
     for (const d of zshDirs())
@@ -143,19 +153,28 @@ async function zshLine(file: string): Promise<{ file: string; line: string } | n
   return { file: process.env.ZDOTDIR ? path.join(dir, ".zshrc") : "~/.zshrc", line };
 }
 
-/** Write the files of the shells that this person has. The answer: the line that zsh still needs, or null. */
-export async function installCompletions(): Promise<{ file: string; line: string } | null> {
+/**
+ * Write the files of the shells that this person has. The answer: the line that zsh still needs, or null.
+ * `short`: setup added the second name, `peer`. Without it no file names `peer`, and a file of an earlier setup for that
+ * name is taken away (never a file without peerlink's marker: another program named peer can have its own).
+ */
+export async function installCompletions(short = false): Promise<{ file: string; line: string } | null> {
   if (process.platform === "win32") return null;
   let need: { file: string; line: string } | null = null;
-  for (const { shell, file } of await targets()) {
-    if ((await slot(file)) === "foreign") continue;
+  for (const { shell, file, second } of await targets()) {
+    const is = await slot(file);
+    if (is === "foreign") continue;
+    if (second && !short) {
+      if (is === "own") await fs.rm(file, { force: true }).catch(() => {});
+      continue;
+    }
     try {
       // Recorded before the file is there, so uninstall always knows it.
       const before = (await readRecord())?.completions;
       await updateRecord({ completions: [...new Set([...(Array.isArray(before) ? before : []), file])] });
       if (file === zshOwnFile()) await ensureHome();
       await fs.mkdir(path.dirname(file), { recursive: true });
-      await writeFileAtomic(file, completionScript(shell), { mode: 0o644 });
+      await writeFileAtomic(file, completionScript(shell, short), { mode: 0o644 });
       if (file === zshOwnFile()) need = await zshLine(file);
     } catch {
       /* a closed folder: that shell has no Tab for peerlink, and the rest works */
@@ -168,7 +187,7 @@ export async function installCompletions(): Promise<{ file: string; line: string
 export async function removeCompletions(recorded: unknown): Promise<string[]> {
   const notes: string[] = [];
   const known = Array.isArray(recorded) ? recorded.filter((f): f is string => typeof f === "string" && path.isAbsolute(f)) : null;
-  for (const file of known ?? [fishFile(), bashFile(), ...zshDirs().map((d) => path.join(d, "_peerlink"))]) {
+  for (const file of known ?? [fishFile(), bashFile(), fishPeerFile(), bashPeerFile(), ...zshDirs().map((d) => path.join(d, "_peerlink"))]) {
     const is = await slot(file);
     if (is === "foreign" && known) notes.push(`${file} is not peerlink's completion file any more, so peerlink did not delete it.`);
     if (is === "own") await fs.rm(file, { force: true }).catch((e: Error) => notes.push(`peerlink could not delete ${file} (${e.message}). Delete it yourself.`));

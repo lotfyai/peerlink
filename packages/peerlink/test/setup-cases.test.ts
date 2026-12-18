@@ -181,7 +181,8 @@ describe("setup options and agents", () => {
   it("a second setup keeps the server, and --name changes the name", async () => {
     const env = envFor("again");
     const first = await cli(["setup", "--relay", relay.url], env);
-    expect(first.out).toContain("To change it: peerlink setup --name <name>\n");
+    // (A line for a terminal has the short name of the program, which this setup added: root.mjs.)
+    expect(first.out).toContain("To change it: peer setup --name <name>\n");
     // Another default server (the public one, for a person with an own server): the saved one stays.
     const r = await cli(["setup", "--name", "Mona"], { ...env, PEERLINK_DEFAULT_RELAY: "https://other.invalid", PEERLINK_RELAY: "https://other.invalid" });
     expect(r.code, r.out).toBe(0);
@@ -371,7 +372,7 @@ describe("terminal commands", () => {
     const s = await cli(["status"], env);
     expect(s.code).toBe(0);
     expect(s.out).toMatch(/peerlink {3}○ not connected/);
-    expect(s.out).toContain("To connect with a person: peerlink invite");
+    expect(s.out).toContain("To connect with a person: peer invite");
     const i = await cli(["invite", "sara"], { ...env, PEERLINK_TEST_TTY: "1" });
     expect(i.code).toBe(1);
     expect(i.err).toContain("cannot be reached");
