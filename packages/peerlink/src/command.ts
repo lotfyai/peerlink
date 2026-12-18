@@ -34,6 +34,7 @@ import { copyToClipboard } from "./clipboard.ts";
 import { hookTrouble, listHooks } from "./hooks.ts";
 import { mcpCommand } from "./mcp.ts";
 import { chatHint, chatStatusOf, chatWords, chatsBySession, withChatHint } from "./chat-share.ts";
+import { chatApp } from "./chat-store.ts";
 import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
 import { splitPaths } from "./files.ts";
 import { projectDir } from "./session-name.ts";
@@ -198,6 +199,48 @@ async function readings(app: SessionApp, s: { name: string; contactId: string },
       const t = o.then.replace(/^message\s+|:$/g, "");
       if (!rows.some((x) => x.then.toLowerCase().startsWith(`message ${t.toLowerCase()}:`))) rows.push({ label: `${t}: "${clip(whole)}"`, then: `message ${t}: ${whole}` });
     }
+  return { say: "Who gets it?", choose: { question: "Who gets it?", options: rows.slice(0, 20) } };
+}
+
+/** Who sent this message of the inbox: the name that "reply <name>:" finds again, and the row's label ("sara/payments"). */
+async function senderOf(app: SessionApp, id: string): Promise<{ name: string; label: string } | null> {
+  const st = await loadState();
+  const e = st.sessions[app.session]?.inbox[id];
+  if (!e) return null;
+  const at = (e.from_session ?? "").split("~")[0];
+  const c = (await loadContacts()).find((x) => isPerson(x, e.from) && !x.blocked);
+  if (c) {
+    const where = (st.reachable ?? []).find((r) => isPerson(c, r.code) && r.endpoint.split("~")[0] === at)?.name;
+    return { name: short(c), label: where ? `${short(c)}/${where}` : short(c) };
+  }
+  const own = (await app.otherSessions()).find((l) => l.to === at);
+  if (own) return { name: own.name, label: own.name };
+  const chat = await chatApp(e.from);
+  return chat ? { name: chat.name, label: chat.name } : null;
+}
+
+/**
+ * "reply sara thanks": a typed answer with no colon whose first word is also a name. Never a guess (as "message", CMD-043):
+ * one row for each reading. The whole text answers the newest message; the rest answers that name's newest message (with
+ * no message from that name: it goes to that name's sessions as a message). `others`: more names for the same rest.
+ */
+async function replyReadings(app: SessionApp, s: { name: string; contactId: string }, whole: string, rest = whole.slice(whole.toLowerCase().indexOf(s.name.toLowerCase()) + s.name.length).trim(), others: Array<{ name: string; contactId: string }> = []): Promise<Record<string, unknown>> {
+  const rows: Array<{ label: string; then: string }> = [];
+  const newest = await app.replyTarget("", true);
+  const sender = newest ? await senderOf(app, newest) : null;
+  if (sender) rows.push({ label: `${sender.label}: "${clip(whole)}"`, then: `reply ${sender.name}: ${whole}` });
+  for (const n of [s, ...others]) {
+    const theirs = await app.replyTarget(n.name, true);
+    const named = theirs ? await senderOf(app, theirs) : null;
+    if (named) {
+      rows.push({ label: `${named.label}: "${clip(rest)}"`, then: `reply ${n.name}: ${rest}` });
+      continue;
+    }
+    const to = n.contactId.startsWith("local:")
+      ? [n.contactId.slice("local:".length)]
+      : ((await loadState()).reachable ?? []).filter((r) => isPerson(r, n.contactId)).map((r) => `${n.name.toLowerCase()}/${r.name}`);
+    for (const t of to.length ? to : [n.name.toLowerCase()]) rows.push({ label: `${t}: "${clip(rest)}"`, then: `message ${t}: ${rest}` });
+  }
   return { say: "Who gets it?", choose: { question: "Who gets it?", options: rows.slice(0, 20) } };
 }
 
@@ -542,6 +585,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   if (first === "reply") {
     // "reply sara: thanks" (the newest message from Sara), "reply: thanks" (the newest message).
     const m = /^([^:\n]*?)\s*:\s*([\s\S]*)$/.exec(rawRest);
+    // "reply sara thanks" (typed, no colon, a name as the first word): the rows, nothing is sent (CMD-048).
+    if (!m && typed && words.length > 2) {
+      const s = await splitName(app, words.slice(1), true);
+      if (s.contactId && s.rest) return replyReadings(app, { name: s.name, contactId: s.contactId }, rawRest);
+    }
     if (!m || !m[2]!.trim()) return { ask: `What should I reply${m?.[1] ? ` to ${m[1]}` : ""}?`, next: "Then call the command tool with: reply <name>: <text>" };
     return app.replyByName(m[1]!, m[2]!.trim(), typed);
   }

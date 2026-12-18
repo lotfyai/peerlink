@@ -2267,8 +2267,14 @@ export class SessionApp extends PeerApp {
     else if (opts.prefixed && /^(?:message|tell)\s+\S/i.test(a) && (await this.lastTarget())) args = a;
     // A row of the list that peerlink showed here, and the commands that show one.
     else if (opts.prefixed && (NUMBER.test(a) || /^(?:message|tell)$/i.test(a))) args = a;
-    // "peerlink reply <text>" with no colon: the answer to the newest message. (A name alone is no answer.)
-    else if (opts.prefixed && (m = /^reply\s+(?![^:\n]{0,40}:)(\S[\s\S]*)$/i.exec(a)) && !(await contact(m[1]!.trim())) && (await this.replyTarget("", true))) args = `reply: ${m[1]!}`;
+    // "peerlink reply <text>" with no colon: the answer to the newest message. (A name alone is no answer.) A name as the
+    // first word of more words ("reply sara thanks"): never a guess; the command shows one row for each reading (CMD-048).
+    else if (opts.prefixed && (m = /^reply\s+(?![^:\n]{0,40}:)(\S[\s\S]*)$/i.exec(a)) && !(await contact(m[1]!.trim())) && (await this.replyTarget("", true))) {
+      const w = m[1]!.trim().split(/\s+/);
+      let named = false;
+      for (let k = 1; k < Math.min(4, w.length) && !named; k++) named = await contact(w.slice(0, k).join(" "));
+      args = named ? a : `reply: ${m[1]!}`;
+    }
     // "reply" or "reply sara" with no text, and a message waits for an answer: whom the answer goes to, and the line to type.
     else if (opts.prefixed && (m = /^reply(?:\s+([^:\n]{1,40}?))?\s*:?\s*$/i.exec(a)) && (await this.replyTarget(m[1]?.trim() ?? "", true).catch(() => null))) {
       const who = m[1]?.trim() ?? "";
