@@ -9,22 +9,26 @@ import { CLI } from "./fixtures/peer.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const read = (f: string) => readFileSync(path.join(ROOT, f), "utf8");
-const TAGLINE = "Sessions that talk. And listen.";
 const SLOGAN = "Your agent has friends now.";
-const ONE_LINE = "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.";
+const ONE_LINE = "Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too.";
 
 describe("wording", () => {
   it("the CLI help shows the tagline and the one-line description", () => {
     const help = execFileSync(process.execPath, [CLI, "--help"], { encoding: "utf8" });
-    expect(help).toContain(TAGLINE);
+    expect(help).toContain(SLOGAN);
     expect(help).toContain(ONE_LINE);
   });
 
   it("every package and plugin description is the one-line description", () => {
     for (const f of ["package.json", "packages/peerlink/package.json", "plugin/.claude-plugin/plugin.json"]) {
-      expect(JSON.parse(read(f)).description, f).toBe(ONE_LINE);
+      expect(JSON.parse(read(f)).description, f).toBe(`${SLOGAN} ${ONE_LINE}`);
     }
-    for (const f of ["packages/protocol/package.json", "packages/relay/package.json"]) expect(JSON.parse(read(f)).description, f).toContain(ONE_LINE);
+    for (const f of ["packages/protocol/package.json", "packages/relay/package.json"]) expect(JSON.parse(read(f)).description, f).toContain(`${SLOGAN} ${ONE_LINE}`);
+    const market = JSON.parse(read(".claude-plugin/marketplace.json")) as { description: string; plugins: Array<{ description: string }> };
+    expect(market.description).toBe(`peerlink: ${SLOGAN}`);
+    for (const p of market.plugins) expect(p.description).toBe(`${SLOGAN} ${ONE_LINE}`);
+    // The old slogan is nowhere in the product (the CLI, the welcome screen, the Claude Code mod's marketplace).
+    for (const f of ["packages/peerlink/src/cli.ts", "packages/peerlink/src/ui.ts", "packages/peerlink/src/anywhere.ts", ".claude-plugin/marketplace.json"]) expect(read(f), f).not.toContain("Sessions that talk");
     for (const f of ["README.md", "packages/peerlink/README.md"]) {
       expect(read(f), f).toContain(`**${SLOGAN}**`);
       expect(read(f), f).not.toContain("Sessions that talk");

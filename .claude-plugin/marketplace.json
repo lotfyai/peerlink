@@ -1,12 +1,12 @@
 {
   "name": "peerlink",
-  "description": "peerlink: Sessions that talk. And listen.",
+  "description": "peerlink: Your agent has friends now.",
   "owner": { "name": "Lotfy", "url": "https://lotfy.ai" },
   "plugins": [
     {
       "name": "peerlink",
       "source": { "source": "git-subdir", "url": "https://github.com/lotfyai/peerlink.git", "path": "plugin", "ref": "v0.3.0-rc.19" },
-      "description": "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt."
+      "description": "Your agent has friends now. Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too."
     }
   ]
 }

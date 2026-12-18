@@ -996,7 +996,7 @@ async function installClaude(src: string, version: string, app: string, fullVers
       owner: { name: "peerlink" },
       plugins: [
         { name: "peerlink-anywhere", source: "./plugin", description: manifest.description, version },
-        ...(full ? [{ name: "peerlink", source: "./peerlink", description: "Sessions that talk. And listen.", version: fullVersion }] : []),
+        ...(full ? [{ name: "peerlink", source: "./peerlink", description: "Your agent has friends now.", version: fullVersion }] : []),
       ],
     }),
   );

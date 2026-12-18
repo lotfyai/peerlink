@@ -36,8 +36,8 @@ import { execSync } from "node:child_process";
 
 const require_fs = () => nodeFs;
 
-export const TAGLINE = "Sessions that talk. And listen.";
-export const DESCRIPTION = "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.";
+export const TAGLINE = "Your agent has friends now.";
+export const DESCRIPTION = "Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too.";
 
 function usage(): void {
   process.stdout.write(`peerlink ${VERSION}: ${TAGLINE}

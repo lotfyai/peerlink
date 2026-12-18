@@ -4203,7 +4203,7 @@ export async function selfCheck(ancestors: number[], clientVersion: string | nul
   if (clientVersion && compareVersions(clientVersion, MIN_CLAUDE) < 0) issues.push(`Claude Code ${clientVersion} is too old for peerlink. Run: claude update`);
   const args = known !== undefined ? known : await claudeArgs(ancestors);
   if (args !== null && withoutScreen(args, "claude")) issues.push("This session is non-interactive (-p), so peerlink cannot bring messages into it. Start an interactive session (claude) in this folder.");
-  if (args !== null && CHANNEL_FLAG.test(args) && (await orgBlocksChannels())) issues.push("Your organization turns Claude Code channels off. Start peerlink without the channel option: peerlink");
+  if (args !== null && CHANNEL_FLAG.test(args) && (await orgBlocksChannels())) issues.push("Your organization turns Claude Code channels off. Start Claude Code as usual, without the channels option: claude");
   return issues;
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "peerlink-monorepo",
-  "description": "Your coding sessions message each other, and any API or webhook can wake one up. Every message gets a receipt.",
+  "description": "Your agent has friends now. Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too.",
   "private": true,
   "license": "MIT",
   "author": "Lotfy <hi@lotfy.ai> (https://lotfy.ai)",

@@ -45,7 +45,7 @@ export function paintAnswer(say: string, { withMark = true } = {}): string {
 
 export function header(): void {
   out();
-  out(`  ${mark()}  ${dim("·")}  Sessions that talk. And listen.`);
+  out(`  ${mark()}  ${dim("·")}  Your agent has friends now.`);
 }
 
 export function stepTitle(n: number, total: number, title: string): void {
