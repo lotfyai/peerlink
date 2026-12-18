@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import {
+  inviteAtCheck,
   inviteCheck,
   MAX_HOP,
   MAX_TEXT_CHARS,
@@ -2113,7 +2114,11 @@ export class PeerApp {
     const myPayload = inviteCheck(key, this.identity.code, this.identity.fingerprint());
     let r: { code: string; sign_pk: string; box_pk: string; payload: string; username?: unknown; name?: unknown };
     try {
-      r = (await this.relayFor(relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay!), payload: myPayload, name: toB64(secretSeal(utf8(this.publicName().slice(0, 100)), key)) })) as typeof r;
+      // (The time of this accept by this computer's clock, keyed with the link's secret: the inviter judges the link's end by
+      // it, and no server can move it. S9.)
+      const at = Date.now();
+      const at_check = inviteAtCheck(key, this.identity.code, this.identity.fingerprint(), at);
+      r = (await this.relayFor(relay).postSigned("/invite/accept", { token, relay: originOf(this.identity.relay!), payload: myPayload, name: toB64(secretSeal(utf8(this.publicName().slice(0, 100)), key)), at, at_check })) as typeof r;
     } catch (e) {
       const m = (e as Error).message;
       if (/used, expired or unknown|not_found|gone|expired/i.test(m)) {
@@ -2235,13 +2240,6 @@ export class PeerApp {
       await refuse();
       return "Someone else opened an invite link that you already used for your own session, so peerlink did not connect them. To invite a person, make a new link.";
     }
-    // An expired link never connects, even if a relay ignores the expiry. The time of the accept counts, not
-    // the time when this computer reads the notice (it may have been off for days).
-    const at = Number.isFinite(s.ts) && s.ts > 0 ? Math.min(s.ts, Date.now()) : Date.now();
-    if (!inv.expires || inv.expires < at) {
-      await refuse();
-      return "Someone used one of your invite links after it expired, so peerlink did not connect them. Make a new link if you still want to connect.";
-    }
     // (The code that the other server names is checked before it is used: INV-S4.)
     if (!isCode(d.code)) {
       return "Someone used your invite link, but their peerlink server sent a code that is not valid, so peerlink did not connect them. Make a new link if you still want to connect.";
@@ -2264,6 +2262,22 @@ export class PeerApp {
     if (!theirFp || String(d.payload) !== inviteCheck(key, String(d.code), theirFp)) {
       await refuse();
       return "Someone used your invite link, but their keys did not match, so they were blocked. Make a new link if you still want to connect.";
+    }
+    // An expired link never connects, even if a relay ignores the expiry or has a wrong clock. The time of the accept counts, not
+    // the time when this computer reads the notice (it may have been off for days): the accepter's own time, keyed with the
+    // link's secret, so no server can move it (S9). From a peerlink of 0.3.0-rc.19 or older (no keyed time): the server's time.
+    let at = Number.isFinite(s.ts) && s.ts > 0 ? s.ts : Date.now();
+    if (d.at_check !== undefined) {
+      const claimed = Number(d.at);
+      if (!Number.isSafeInteger(claimed) || String(d.at_check) !== inviteAtCheck(key, String(d.code), theirFp, claimed)) {
+        await refuse();
+        return "Someone used your invite link, but their keys did not match, so they were blocked. Make a new link if you still want to connect.";
+      }
+      at = claimed;
+    }
+    if (!inv.expires || inv.expires < Math.min(at, Date.now())) {
+      await refuse();
+      return "Someone used one of your invite links after it expired, so peerlink did not connect them. Make a new link if you still want to connect.";
     }
     // New keys for a saved contact only through an invite the user made for that contact by name.
     if (had && (had.sign_pk !== keys.sign_pk || had.box_pk !== keys.box_pk) && !(inv.name && inv.name.toLowerCase() === had.name.toLowerCase()))

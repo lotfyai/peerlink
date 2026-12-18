@@ -26,7 +26,7 @@ import { ALL, NEW_PEOPLE, STRANGERS, outsideStops, sentence, type Level } from "
 import { again, codes, keys as addresses, nets as networks } from "./shards.ts";
 import { RelayError, countHash, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readPass, readChallenge, sha256Hex, verifyEd25519, type Env } from "./util.ts";
 import { fileRequest, hookHeaders, limitAnswer, type HookAnswer } from "./hooks.ts";
-import { HookGate, sourceOf, type Source } from "./hook-gate.ts";
+import { HookGate, sourceOf, type Source, withBodyId } from "./hook-gate.ts";
 
 let limiterWarned = false;
 
@@ -324,9 +324,13 @@ export default {
           if (CHALLENGE.test(challenge)) return new Response(challenge, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
           return json({ ok: true, message: "this webhook URL works; send events with POST" });
         }
+        // (Linear names the sender's webhook in the body.)
+        const src = withBodyId(hookSrc!, body);
         // One source at one address in one day: every request counts here, also a false one and one for a closed session. It
-        // is the number of that source only: other senders, and the person's other webhooks, go on.
-        if (countKey(env, ctx, "hook", `${hookHash}|${hookSrc!.key}`, limits.hookRequestsPerDay)) {
+        // is the number of that source only: other senders, and the person's other webhooks, go on. A shared source of a
+        // service (S3) is not counted here: its false events must not use up the number of the owner's real ones; the mailbox
+        // counts its real events.
+        if (!src.shared && countKey(env, ctx, "hook", `${hookHash}|${src.key}`, limits.hookRequestsPerDay)) {
           const n = hookGate.tally(hookHash);
           if (n) ctx.waitUntil(Promise.resolve(mailbox(env, hit.code).hookRefused(hookHash, n)).catch(() => {}));
           return hookJson(limitAnswer(hookGate.kindOf(hookHash) ?? "hmac-sha256", (nextUtcDay() - Date.now()) / 1000, "this network sent too many requests to this webhook today. It works again at 00:00 UTC. Nothing was delivered."));
@@ -334,8 +338,7 @@ export default {
         countWorker(env, ctx, "outside");
         // The size limit, before anything is passed on (an event: read above; a file is bigger, and read only for a webhook that exists).
         if (file) body = await readBodyLimited(req, limits.maxFileBytes + 64 * 1024);
-        const src = hookSrc!;
-        const from = { id: await sourceId(env, src.key), wide: src.wide ? await sourceId(env, src.wide) : "", svcs: src.svcs };
+        const from = { id: await sourceId(env, src.key), wide: src.wide ? await sourceId(env, src.wide) : "", svcs: src.svcs, shared: src.shared };
         const { learn, ...answer } = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body, file, from);
         if (learn) hookGate.after(hookHash, hit.code, src, learn, answer);
         return hookJson(answer);

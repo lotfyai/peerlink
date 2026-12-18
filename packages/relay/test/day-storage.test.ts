@@ -107,7 +107,7 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   // inviter took it (then only the hash, the code and the inviter's check stay, until the link's end).
   // (name, their_name: a display name sealed with the link's secret, which the server never gets: sealed-name.)
   "mailbox.invites": { hash: "hash", expires: N, payload: "hash", name: "sealed-name|short" },
-  "mailbox.invites_used": { hash: "hash", code: "code", payload: "hash", expires: N, theirs: "hash", sign_pk: "key", box_pk: "key", relay: S, username: S, their_name: "sealed-name|short", at: N, seen: N },
+  "mailbox.invites_used": { hash: "hash", code: "code", payload: "hash", expires: N, theirs: "hash", sign_pk: "key", box_pk: "key", relay: S, username: S, their_name: "sealed-name|short", at: N, seen: N, at_check: "hash" },
   // A webhook: its name, a hash of its address, the session, the kind of the service, on or off, two times, and whether any
   // network may send (a service on the person's own server). No secret, no address, no rule, and nothing of an event. A
   // column that is not here must be empty: a new one with content fails the test. (Its counts, in `counters`: numbers, under

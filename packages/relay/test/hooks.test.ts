@@ -569,6 +569,34 @@ describe("a stranger who has the address of a webhook (the audit's attacks WH-44
   });
 });
 
+describe("S3 of the sixth pass: a stranger with the address and an account at the same service", () => {
+  const STRIPE = "3.18.12.63";
+  const LINEAR = "34.134.222.122";
+  it("false events from Stripe's own network never pause it, and never use up its number: the owner's real event passes", async () => {
+    const { conn } = await owner();
+    const path = await createHook(conn, "stripe", "pay");
+    // (Stripe names no webhook: every Stripe sender is one source. A stranger's own Stripe account sends false events.)
+    for (let i = 0; i < 5; i++) {
+      const [res] = await Promise.all([post(path, `{"id":"evt_x${i}"}`, {}, STRIPE), helper(conn, { r: "false", message: "bad signature" }).catch(() => null)]);
+      expect(res.status, `false event ${i}: ${await res.clone().text()}`).toBe(401);
+    }
+    const real = await through(conn, path, '{"id":"evt_real"}', {}, { r: "taken" }, STRIPE);
+    expect(real.status).toBe(200);
+    // (On this day the webhook takes events only from Stripe's networks: a false event from another network is not even passed on.)
+    expect((await post(path, '{"id":"evt_z"}', {}, "198.51.100.91")).status).not.toBe(200);
+    conn.close();
+  });
+
+  it("a Linear sender is named by the webhookId in Linear's body: a stranger's own Linear webhook is paused, the owner's goes on", async () => {
+    const { conn } = await owner();
+    const path = await createHook(conn, "linear", "lin");
+    await through(conn, path, '{"webhookId":"stranger-hook-1","type":"Issue"}', {}, { r: "false", message: "bad signature" }, LINEAR);
+    expect((await post(path, '{"webhookId":"stranger-hook-1","type":"Issue"}', {}, LINEAR)).status).toBe(429);
+    expect((await through(conn, path, '{"webhookId":"owner-hook-1","type":"Issue"}', {}, { r: "taken" }, LINEAR)).status).toBe(200);
+    conn.close();
+  });
+});
+
 describe("a helper that lost its agent (the audit's WH-33: a closed window, or a reload of peerlink)", () => {
   it("it answers 'closed': the service hears the answer for a closed session at once, and the next request does not go to it", async () => {
     const { conn } = await owner();

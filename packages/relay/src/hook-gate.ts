@@ -90,6 +90,12 @@ export interface Source {
   wide: string | null;
   /** The services whose published networks hold the sender. */
   svcs: RangeKind[];
+  /**
+   * A service's own network, and nothing names the sender's webhook (Stripe; a GitHub or GitLab request with no id): the
+   * owner's real events come from the same source as a stranger's. Such a source is never paused, and only its real events
+   * count against its numbers (S3 of the sixth pass).
+   */
+  shared: boolean;
 }
 
 /** The id that a service puts on each delivery of one webhook. Only inside the service's own networks does it mean that. */
@@ -100,10 +106,24 @@ export function sourceOf(ip: string, headers: { get(name: string): string | null
   const svc = svcs[0];
   if (svc) {
     const id = SENDER_ID[svc] ? (headers.get(SENDER_ID[svc]!) ?? "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 64) : "";
-    return { key: `svc:${svc}:${id}`, wide: null, svcs };
+    return { key: `svc:${svc}:${id}`, wide: null, svcs, shared: id === "" };
   }
   const nets = networksOf(ip);
-  return { key: `net:${nets[0]}`, wide: nets.length > 1 ? `wide:${nets.at(-1)}` : null, svcs };
+  return { key: `net:${nets[0]}`, wide: nets.length > 1 ? `wide:${nets.at(-1)}` : null, svcs, shared: false };
+}
+
+/**
+ * Linear names the sender's webhook in the body (`webhookId`). Only inside Linear's own networks does it mean that (there the
+ * body is Linear's), as GitHub's header does: then a stranger's own Linear webhook is another source than the owner's.
+ */
+export function withBodyId(src: Source, body: Uint8Array): Source {
+  if (!src.shared || src.svcs[0] !== "linear" || !body.length || body.length > 2_000_000) return src;
+  try {
+    const id = String((JSON.parse(new TextDecoder().decode(body)) as { webhookId?: unknown }).webhookId ?? "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 64);
+    return id ? { ...src, key: `svc:linear:${id}`, shared: false } : src;
+  } catch {
+    return src;
+  }
 }
 
 // ---------------------------------------------------------------- what one Worker copy learned
