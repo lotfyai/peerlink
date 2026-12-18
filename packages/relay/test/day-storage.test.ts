@@ -16,7 +16,7 @@
 import { env as testEnv, evictDurableObject, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { CHAT_PROTOCOL, CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, lockChatFirst, randomBytes, requestMessage, toB64, toHex, ulid, utf8 } from "@peerlink/protocol";
+import { CHAT_PROTOCOL, CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, fromB64, fromUtf8, lockChatFirst, randomBytes, requestMessage, toB64, toHex, ulid, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
 import { Account, CHATGPT, ask, connectApp } from "./chat-helper.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, signedPost, type Client, type Conn } from "./helpers.ts";
@@ -29,7 +29,7 @@ const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; sp
 /** The company of the day: Ali joins its org with his work mail address. */
 const ORG_DOMAIN = company("daycorp");
 const ORG_ADDRESS = `ali.daywork@${ORG_DOMAIN}`;
-const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY", "DAY-HOOK-FILE", "day-hook-delivery", "day-signing-secret", "DAY-NOTICE-TEXT", "DAY-FILE-BYTES", "DAY-CHAT-QUESTION", "DAY-CHAT-ANSWER", "DAY-CHAT-FILE", "DAY-CHAT-SESSION", "DAY-CHAT-CLOSED", ORG_ADDRESS, "ali.daywork", ORG_DOMAIN];
+const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY", "DAY-HOOK-FILE", "day-hook-delivery", "day-signing-secret", "DAY-NOTICE-TEXT", "DAY-FILE-BYTES", "DAY-CHAT-QUESTION", "DAY-CHAT-ANSWER", "DAY-CHAT-FILE", "DAY-CHAT-SESSION", "DAY-CHAT-CLOSED", "DAY-CHAT-OUT-PICTURE", "DAY-CHAT-OUT-TEXT", ORG_ADDRESS, "ali.daywork", ORG_DOMAIN];
 
 interface Find {
   /** Which kind of object, which table (or "bucket", "kv"), which column. */
@@ -317,7 +317,7 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
 }
 
 /** What the chat part of the day left in a person's computer, for the checks below. */
-const chat: { answered?: string; closed?: string; file?: number; kv?: string[] } = {};
+const chat: { answered?: string; closed?: string; file?: number; kv?: string[]; content?: string[]; text?: boolean } = {};
 /**
  * Lina connects Claude and ChatGPT one time each, shares one session with both, and Claude asks it a question, gets the
  * answer and sends a file. A second session is shared and closed: a question for it is refused. A fresh address still waits.
@@ -332,6 +332,15 @@ async function chatDay(): Promise<void> {
   await two.share(claude.id);
   one.onMessage = () => "DAY-CHAT-ANSWER";
   chat.answered = (await ask(claude, "DAY-CHAT-SESSION one", "DAY-CHAT-QUESTION")).structuredContent.answer;
+  // The session gives the chat a picture and a text file: the chat Worker takes them through the open connection, opens them
+  // in memory and gives them to the chat app as content (an image, a text), and keeps nothing.
+  const picture = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...utf8("DAY-CHAT-OUT-PICTURE")]);
+  const lines = [await one.giveFile(claude.id, "day.png", picture), await one.giveFile(claude.id, "day.md", utf8("DAY-CHAT-OUT-TEXT"))];
+  one.onMessage = () => `Here.\n\n${lines.join("\n")}`;
+  const given = (await ask(claude, "DAY-CHAT-SESSION one", "DAY-CHAT-QUESTION files")).content as Array<{ type: string; data?: string; text?: string }>;
+  chat.content = given.map((b) => (b.type === "image" ? `image:${fromUtf8(fromB64(b.data!).subarray(8))}` : b.type));
+  chat.text = given.some((b) => b.text?.startsWith("File day.md") && b.text.endsWith("DAY-CHAT-OUT-TEXT"));
+  one.onMessage = () => "DAY-CHAT-ANSWER";
   await ask(gpt, "DAY-CHAT-SESSION one", "DAY-CHAT-QUESTION again");
   const { link } = (await claude.tool("peerlink_send_file", { session: "DAY-CHAT-SESSION one", message: "DAY-CHAT-FILE words" })).structuredContent;
   await claude.fetch(`${link}/DAY-CHAT-FILE.txt`, { method: "PUT", body: utf8("DAY-CHAT-FILE bytes") });
@@ -424,7 +433,9 @@ describe("what the server holds after a day", () => {
   });
 
   it("a chat app: the question, the answer and the file passed through, and the server keeps only its list for them", async () => {
-    expect(chat).toMatchObject({ answered: "DAY-CHAT-ANSWER", closed: "closed", file: 1 });
+    expect(chat).toMatchObject({ answered: "DAY-CHAT-ANSWER", closed: "closed", file: 1, text: true });
+    // (A file of the session went to the chat as content: the picture as an image with its own bytes.)
+    expect(chat.content).toContain("image:DAY-CHAT-OUT-PICTURE");
     // What the list of the page names for a chat app has rows; the tables of the version before do not exist.
     expect([all.rows["mailbox.chat_apps"], all.rows["mailbox.chat_shares"]]).toEqual([3, 3]);
     for (const gone of ["mailbox.mcp_doors", "mailbox.mcp_apps", "mailbox.mcp_new", "mailbox.mcp_can", "mailbox.mcp_msgs", "mailbox.mcp_answers", "mailbox.mcp_links"]) expect(all.rows[gone], gone).toBeUndefined();

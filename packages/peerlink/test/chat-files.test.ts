@@ -173,29 +173,95 @@ describe("a file from the chat", () => {
 });
 
 describe("a file for the chat", () => {
-  it("the answer has a link; the key stands only after '#'; the page opens it one time, then the copy is gone", async () => {
+  it("the file goes into the chat as content: no link and no page for it; the inner link ends when the chat has it", async () => {
     await fs.writeFile(path.join(dir, "report.md"), "# All green\n");
     const asked = claude.tool("peerlink_ask_session", { session: "shop", message: "Send me the report" });
     const q = await question();
     const r = await shop.call("reply", { msg_id: q.msg_id, text: "Here it is.", files: ["report.md"] });
-    expect(r.data?.say, r.text).toBe("✓ Answered claude chat\n\n  With a link to report.md.");
+    expect(r.isError, r.text).toBeFalsy();
     await ends();
-    const got1 = await asked;
-    // The answer names the session, and the page says which session the file is from.
-    expect(got1).toMatchObject({ state: "answered", session: "shop" });
-    const answer = got1.answer!;
-    const m = /(https?:\/\/\S+\/f\/[A-Za-z0-9_-]{22})#([A-Za-z0-9_-]{43})/.exec(answer)!;
-    const html = await (await fetch(m[1]!)).text();
-    expect(html).toContain("<h1>A file from &#34;shop&#34;</h1>");
-    expect(html).not.toContain("report");
-    const got = await fetch(`${m[1]}/get`, { method: "POST" });
-    const locked = new Uint8Array(await got.arrayBuffer());
-    expect(Buffer.from(locked).includes("All green")).toBe(false);
-    const f = await page.unlock(locked, m[2]!);
-    expect([f.name, Buffer.from(f.bytes).toString()]).toEqual(["report.md", "# All green\n"]);
-    await fetch(`${m[1]}/done`, { method: "POST" });
-    expect((await fetch(`${m[1]}/get`, { method: "POST" })).status).toBe(410);
+    const got = await asked;
+    expect(got).toMatchObject({ state: "answered", session: "shop" });
+    expect(got.content.at(-1)!.text).toBe("File report.md (12 bytes):\n\n# All green\n");
+    expect(JSON.stringify(got)).not.toMatch(/\/f\/|#[A-Za-z0-9_-]{43}/);
+    // Asked again: the chat had it, and the session's helper keeps nothing of it.
+    const again = await claude.tool("peerlink_get_answer", { message_id: got.message_id });
+    expect(again.content.at(-1)!.text).toBe("report.md (12 bytes) cannot be shown again: the chat got it before, or its session is closed.");
   }, 70_000);
+
+  it("a picture and a text file go to the chat's model as content (a picture as an image, a text as text), each with its save link last", async () => {
+    const md = "# Notes\n\nÜmlaut ✓ and a line\n";
+    await fs.writeFile(path.join(dir, "avatar.png"), PNG);
+    await fs.writeFile(path.join(dir, "notes.md"), md);
+    const asked = claude.tool("peerlink_ask_session", { session: "shop", message: "Show me the avatar and the notes" });
+    const q = await question();
+    const sent = await shop.call("reply", { msg_id: q.msg_id, text: "Here they are.", files: ["avatar.png", "notes.md"] });
+    expect(sent.isError, sent.text).toBeFalsy();
+    await ends();
+    const r = await asked;
+    expect(r.state, r.text).toBe("answered");
+    const c = r.content;
+    // The answer's own text first, with no file line in it.
+    expect(c[0]!.type).toBe("text");
+    expect(c[0]!.text).toContain("Here they are.");
+    expect(c[0]!.text).not.toContain("/f/");
+    // The picture: its header, then the image with the file's exact bytes.
+    const i = c.findIndex((b) => b.type === "image");
+    expect(c[i]!.mimeType).toBe("image/png");
+    expect(Buffer.from(c[i]!.data!, "base64").equals(PNG)).toBe(true);
+    expect(c[i - 1]!.text).toBe(`File avatar.png (${PNG.length} bytes):`);
+    // The text file: its exact content.
+    expect(c.find((b) => b.type === "text" && b.text!.startsWith("File notes.md"))!.text).toBe(`File notes.md (${Buffer.byteLength(md)} bytes):\n\n${md}`);
+    // No link anywhere; the structured answer names each file in one line.
+    expect(JSON.stringify(r)).not.toMatch(/\/f\/|#[A-Za-z0-9_-]{43}/);
+    expect(r.answer).toContain(`File avatar.png (${PNG.length} bytes): a picture, in this result.`);
+  }, 70_000);
+
+  it("a picture over 3 MB and a PDF: one sentence each, and no link", async () => {
+    const big = Buffer.concat([PNG.subarray(0, 8), Buffer.alloc(4_000_000, 7)]);
+    // (A PDF as programs write it: its second line has bytes that are no UTF-8, so it is no text file.)
+    const pdf = Buffer.concat([Buffer.from("%PDF-1.4\n%"), Buffer.from([0xe2, 0xe3, 0xcf, 0xd3]), Buffer.from("\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n")]);
+    await fs.writeFile(path.join(dir, "big.png"), big);
+    await fs.writeFile(path.join(dir, "doc.pdf"), pdf);
+    const asked = claude.tool("peerlink_ask_session", { session: "shop", message: "Send the big picture and the PDF" });
+    const q = await question();
+    const sent = await shop.call("reply", { msg_id: q.msg_id, text: "Both.", files: ["big.png", "doc.pdf"] });
+    expect(sent.isError, sent.text).toBeFalsy();
+    await ends();
+    const r = await asked;
+    expect(r.content.some((b) => b.type === "image")).toBe(false);
+    const texts = r.content.map((b) => b.text ?? "");
+    expect(texts).toContain("big.png (4 MB) cannot be shown in a chat: it is too large.");
+    expect(texts).toContain(`doc.pdf (${pdf.length} bytes) cannot be shown in a chat: a chat shows pictures and text files only.`);
+    expect(JSON.stringify(r)).not.toMatch(/\/f\/|#[A-Za-z0-9_-]{43}/);
+  }, 70_000);
+
+  it("Ask first: no byte of a file leaves before the owner's yes; after it, the picture goes as content", async () => {
+    expect(await typed("share with claude chat ask first")).toContain("claude chat");
+    try {
+      await fs.writeFile(path.join(dir, "logo.png"), PNG);
+      const first = await claude.tool("peerlink_ask_session", { session: "shop", message: "Show me the logo" });
+      // The question waits for the owner's yes: the agent has not seen it, so no file and no answer exist yet.
+      expect(first.state, first.text).toBe("waiting_for_owner");
+      expect(first.content.some((b) => b.type === "image" || /\/f\//.test(b.text ?? ""))).toBe(false);
+      const waited = await shop.waitEvent((x) => x.meta.chat_app === "true");
+      expect(waited.meta.access).toBe("wait");
+      shop.events.length = 0;
+      // (The owner sees the whole message first, then says yes.)
+      expect(await typed("inbox")).toContain("Show me the logo");
+      expect(await typed("yes")).toMatch(/^✓ You said yes to claude chat/);
+      const afterYes = await shop.waitEvent((e) => e.meta.access === "yes", 20_000);
+      await shop.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, exact: true, from: afterYes.meta.from_name, msg_ids: [afterYes.meta.msg_id], sources: [{ kind: "peer", code: afterYes.meta.from_code }] });
+      const sent = await shop.call("reply", { msg_id: afterYes.meta.msg_id, text: "The logo.", files: ["logo.png"] });
+      expect(sent.isError, sent.text).toBeFalsy();
+      await ends();
+      const r = await claude.tool("peerlink_get_answer", { message_id: first.message_id });
+      const img = r.content.find((b) => b.type === "image");
+      expect(img && Buffer.from(img.data!, "base64").equals(PNG)).toBe(true);
+    } finally {
+      await typed("share with claude chat it's me");
+    }
+  }, 90_000);
 
   it("never a secret file, a file outside the project, or in a turn with another sender", async () => {
     await fs.writeFile(path.join(dir, ".env"), "A=1");

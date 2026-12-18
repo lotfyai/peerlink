@@ -3,18 +3,18 @@
 // A link belongs to the session that the chat app named, from the moment it is made, and never moves to another one: the
 // page says the session's name in its title, and never asks which session.
 //
-//   GET  /f/<link>          the page: choose a file for "shop", or save one from it
+//   GET  /f/<link>          the page: choose a file for "shop"
 //   PUT  /f/<link>          the file, sealed in the browser for the session's computer (header x-peerlink-sealed: 1)
 //   PUT  /f/<link>/<name>   the plain file, from a program: "curl -T photo.jpg <link>/". It is sealed here at once
-//   POST /f/<link>/get      the locked file of a session; the page opens it with the key after "#"
-//   POST /f/<link>/done     the page has it: the link ends
+//
+// A file of a session for the chat app has no page: it goes into the chat as content of the answer (tools.ts withFiles).
 //
 // Nothing is stored, here or at the relay: the file goes through the session's open connection, with the SHA-256 of the
 // original bytes inside the sealed form, and the receiver checks it. No file is ever shown as a page of this address.
 // The relay gets only the hash of a link.
 import { CHECKED_FILE_EXTRA, FILE_KINDS, FILE_KINDS_TEXT, fromB64, openForPage, outsideFileName, sealCheckedFile } from "@peerlink/protocol";
 import { cleanFolder, hashOf, type Env, type LinkInfo } from "./door.ts";
-import { endPage, savePage, sendPage } from "./page.ts";
+import { endPage, sendPage } from "./page.ts";
 import { limitText } from "./mcp.ts";
 
 export const LINK = /^\/f\/([A-Za-z0-9_-]{22})(?:\/([^/]*))?$/;
@@ -109,15 +109,11 @@ export async function fileRoute(req: Request, env: Env, link: string, rest: stri
       if (info.state === "used") return endPage("This link was used already", "The file is with the coding session. For another file, ask in the chat for a new link.", 410);
       // The session's name was locked with a key from the plain link: the relay, which has only the hash, can make none. A name that does not open: no name.
       const session = cleanFolder(openForPage(link, info.name) ?? "", 110) || null;
-      return info.dir === "in" ? sendPage({ id: info.id, pk: info.boxPk, max: info.maxBytes, kinds: FILE_KINDS }, session) : savePage(session);
+      // (A file of a session goes to the chat app as content of its answer: tools.ts withFiles. No page shows it.)
+      if (info.dir !== "in") return endPage("This link does not work any more", "A file from a coding session goes into the chat itself.", 410);
+      return sendPage({ id: info.id, pk: info.boxPk, max: info.maxBytes, kinds: FILE_KINDS }, session);
     }
     if (req.method === "PUT") return await put(req, env, link, info, rest);
-    if (req.method === "POST" && info.dir === "out" && rest === "get")
-      return new Response((await env.RELAY.fileTake(hashOf(link))) as Uint8Array<ArrayBuffer>, { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
-    if (req.method === "POST" && info.dir === "out" && rest === "done") {
-      await env.RELAY.fileTaken(hashOf(link));
-      return say("ok");
-    }
     return say("not found", 404);
   } catch (e) {
     const no = linkRefusal(e);

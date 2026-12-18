@@ -15,6 +15,8 @@ import {
   fromUtf8,
   lockChatAnswer,
   lockChatName,
+  lockCheckedFile,
+  lockForPage,
   openCheckedFile,
   openSealBox,
   randomBytes,
@@ -263,6 +265,18 @@ export class Helper {
     for (const go of this.waiting.get(id) ?? []) go();
     this.waiting.delete(id);
     return id;
+  }
+
+  /**
+   * The session gives a file to a chat app with its answer, as the real helper does (packages/peerlink/src/chat-desk.ts
+   * fileFor): locked with a fresh key that stands only in the link. Returns the line for the answer.
+   */
+  async giveFile(app: string, name: string, bytes: Uint8Array): Promise<string> {
+    const [key, link] = [randomBytes(32), toB64url(randomBytes(16))];
+    this.links.set(chatHash(link), { dir: "out", id: ulid(), state: "open", name: lockForPage(link, this.name), out: await lockCheckedFile({ name, bytes }, key) });
+    const r = await this.op("mcp_link", { app, link: chatHash(link) });
+    if (!r.ok) throw new Error(`${r.error}: ${r.message}`);
+    return `File ${name} (${bytes.length} bytes). The user opens this link to save it (it works while this session is open, until the file is saved, at most 24 hours): ${ISSUER}/f/${link}#${toB64url(key)}`;
   }
 
   /** The session ends: its helper says goodbye. Everything that it had in its memory is gone. */

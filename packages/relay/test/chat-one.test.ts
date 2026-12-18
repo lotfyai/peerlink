@@ -566,24 +566,21 @@ describe("files", () => {
     expect((await app.fetch(two.link)).status).toBe(410);
   });
 
-  it("a file of the session for the person: locked in the helper, taken through the open connection, checked", async () => {
-    const [key, link] = [randomBytes(32), toB64url(randomBytes(16))];
-    const big = new Uint8Array(300_000).map((_x, i) => (i * 7) & 255);
-    const locked = await lockCheckedFile({ name: "report.pdf", bytes: big }, key);
-    shopF.links.set(chatHash(link), { dir: "out", id: ulid(), state: "open", name: lockForPage(link, "shop"), out: locked });
-    expect((await shopF.op("mcp_link", { app: app.id, link: chatHash(link) })).ok).toBe(true);
-    const url = `${ISSUER}/f/${link}`;
-    expect(await (await app.fetch(url)).text()).toContain("<h1>A file from &#34;shop&#34;</h1>");
-    const r = await app.fetch(`${url}/get`, { method: "POST" });
-    const got = new Uint8Array(await r.arrayBuffer());
-    expect([r.status, got.length, sha(got)]).toEqual([200, locked.length, sha(locked)]);
-    expect(await unlockCheckedFile(got, key)).toMatchObject({ name: "report.pdf", sha256: sha(big) });
+  it("a file of the session for the chat: locked in the helper, taken through the open connection, checked, given as content; then its link ends", async () => {
+    // (A text file of 50 KB: the chat's model gets it as text. Its pieces go through the open connection.)
+    const text = Array.from({ length: 5_000 }, (_x, i) => `line ${i}`).join("\n").slice(0, 50_000);
+    const line = await shopF.giveFile(app.id, "report.txt", utf8(text));
+    const link = /\/f\/([A-Za-z0-9_-]{22})#/.exec(line)![1]!;
+    shopF.answer(null, `the report\n\n${line}`, true, app.id);
+    expect((await app.fetch(`${ISSUER}/f/${link}`)).status).toBe(410);
+    const r = (await app.tool("peerlink_get_answer", {})) as { content: Array<{ type: string; text?: string }> };
+    expect(r.content.at(-1)!.text).toBe(`File report.txt (${utf8(text).length} bytes):\n\n${text}`);
+    expect(JSON.stringify(r)).not.toContain("/f/");
     expect(await dump(a)).not.toMatch(/files_in|files_out|file_tokens/);
     expect((env as unknown as Record<string, unknown>).FILES).toBeUndefined();
-    // The page has it: the link ends, here and in the helper.
-    expect((await app.fetch(`${url}/done`, { method: "POST" })).status).toBe(200);
+    // The chat has it: the link ends, here and in the helper.
     await new Promise((d) => setTimeout(d, 50));
-    expect([(await app.fetch(`${url}/get`, { method: "POST" })).status, shopF.links.has(chatHash(link)), (await rows(a, "chat_links")).filter((r) => r.dir === "out"), await inDirectory(chatHash(link))]).toEqual([410, false, [], null]);
+    expect([shopF.links.has(chatHash(link)), (await rows(a, "chat_links")).filter((r) => r.dir === "out"), await inDirectory(chatHash(link))]).toEqual([false, [], null]);
     // Only a session that is shared with this app can make such a link.
     expect(await pay.op("mcp_link", { app: toB64url(randomBytes(16)), link: chatHash(link) })).toMatchObject({ ok: false, error: "unauthorized" });
   });
