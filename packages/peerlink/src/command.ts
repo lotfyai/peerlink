@@ -42,7 +42,7 @@ import { normalizeName, typedName } from "./names.ts";
 import { fromNumber, recipients } from "./pick.ts";
 import { helpText } from "./help.ts";
 import type { Wish } from "./wish.ts";
-import { beforeRows, rowLabel, rowWords, type StrongRow } from "./access.ts";
+import { rowLabel, rowWords, type StrongRow } from "./access.ts";
 import { ago, and, answer, byRow, count, done, failed, grouped, off, on, report, sessionHead, step, times, waits, type Entry, type Row } from "./say.ts";
 import { CHOOSE_USERNAME } from "./usernames.ts";
 import { isPerson, loadContacts, loadState, parseAddress, updateState, type Contact, type LocalLink, type OutgoingRecord } from "./store.ts";
@@ -535,11 +535,6 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     const own = ep ? await ownLink(app, rest) : null;
     if (own) return rowWords(rest).row === "ask" ? null : { what: `Let your session ${own.name} give work in ${here}? Your agent then takes what comes from ${own.name} as written by you. Commands too.`, shows: [app.sessionLabel, own.name], wish: { act: "open", who: [own.name] } };
     const asked = await sharePeople(app, rest).catch(() => null);
-    // (Tests of other features: a share with no row, as before the three rows.)
-    if (ep && asked && !asked.row && beforeRows()) {
-      const who = asked.people.filter((c) => !ep.shares.includes(c.code));
-      return who.length ? { what: `Share ${here} with ${who.map((c) => c.name).join(", ")}? They can then write to it.`, shows: [app.sessionLabel, ...who.map((c) => c.name)], wish: { act: "open", who: who.map((c) => c.name) } } : null;
-    }
     // No row: the answer is the list of the three rows, which changes nothing.
     if (!ep || !asked?.row || !asked.people.length) return null;
     const names = asked.people.map((c) => c.name);
@@ -562,9 +557,8 @@ async function rightsQuestion(app: SessionApp, first: string, rest: string, rawR
     if (!c) return null;
     if (m) return m[2]!.trim() ? { what: `Let tasks from ${c.name} run this exact command with no question?\n${m[2]!.trim()}`, shows: [c.name, m[2]!], wish: { act: "run", who: [c.name, m[2]!.trim()] } } : null;
     // The yes to a request for access is a share (answerRequest): with a row it asks as a share does; with none it only
-    // lists the three rows. (Tests of other features: the question of before the three rows.)
-    const asked = beforeRows() && ((await loadState()).requests_in ?? []).some((r) => r.from === c.code && r.state === "pending");
-    return asked ? { what: `Share ${here} with ${c.name}, who asked for access? They can then write to it.`, shows: [app.sessionLabel, c.name], wish: { act: "open", who: [c.name] } } : null;
+    // lists the three rows.
+    return null;
   }
   if (first === "tasks" && /^on$/i.test(w[0] ?? "")) {
     const c = await known(w.slice(1).join(" ").replace(/^(from|for)\s+/i, ""));
@@ -709,12 +703,6 @@ async function share(app: SessionApp, names: string, typed = false): Promise<Rec
   if (!picked.length) return { say: "Type the contact's name: peerlink share with <name>" };
   // No row said: the person chooses one of the three. A list that the agent's call made cannot give a strong row by
   // its number (pick.ts), unless the person's own prompt asked for this share.
-  if (!row && beforeRows()) {
-    // (Tests of other features: a share with no row and no list.)
-    const shared = await app.shareWith(picked, "ask");
-    for (const c of picked) await closeRequest(app, c, true);
-    return { say: answer(done(`${and(shared)} can write to this session`), { notes: [later(app, and(shared))], next: step("stop it", `peerlink unshare ${picked.length === 1 ? short(picked[0]!) : "<name>"}`) }) };
-  }
   if (!row) {
     const r = rowChoice(ep.name, picked);
     if (!typed) await app.listFromAgent(r, !(await app.asked({ act: "open", who: picked.map((c) => c.name) })));
@@ -816,7 +804,7 @@ async function sessionsReport(app: SessionApp): Promise<Record<string, unknown>>
     reach.filter((x) => isPerson(x, c.code)).map((r): Entry => {
       const now = String(states[i]!.find((x) => x.session === r.name)?.status ?? "hidden");
       // What its owner chose for me there: asked first (no word needed), always allowed, or it is me.
-      const mine = r.access === "always" ? ", you are always allowed" : r.access === "me" ? ", it is you there" : beforeRows() ? "" : `, ${c.name} is asked first`;
+      const mine = r.access === "always" ? ", you are always allowed" : r.access === "me" ? ", it is you there" : `, ${c.name} is asked first`;
       return [`${short(c)}/${r.name}`, now === "hidden" ? mine.slice(2) || null : `${now === "closed" || now === "offline" ? off("closed") : on(now)}${mine}`];
     }),
   );

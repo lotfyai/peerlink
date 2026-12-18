@@ -76,17 +76,17 @@ describe("start, connect, ask, answer, stop", () => {
 
   it("off: one line with the next step; start shows the address, Claude's own link with both fields, and what is not encrypted", async () => {
     expect(await typed(shop, "mcp")).toBe("No chat app can ask this session\n\n  Claude, ChatGPT and others can, when you open it.\n  To open it: peerlink mcp start");
-    const say = await typed(shop, "mcp start");
+    const say = await typed(shop, "mcp start it's me");
     url = urlIn(say);
     // 128 random bits: the address is the secret.
     expect(/\/s\/([A-Za-z0-9_-]+)$/.exec(url)![1]).toHaveLength(22);
-    expect(say).toMatch(/^Add this address in your chat app(?: {3}✓ copied)?\n\n {2}http/);
+    expect(say).toMatch(/^Your chat app is you in this session\n\n {2}Add this address in your chat app(?: {3}✓ copied)?\n\n {2}http/);
     const link = new URL(/https:\/\/claude\.ai\/\S+/.exec(say)![0]);
     expect([link.pathname, link.searchParams.get("modal"), link.searchParams.get("connectorName"), link.searchParams.get("connectorUrl")]).toEqual(["/customize/connectors", "add-custom-connector", "peerlink shop", url]);
     expect(say).toContain("Keep it private: the first app that connects in 10 minutes gets in.\n  Not end-to-end encrypted: our server and the chat company can read it.");
     expect(say).not.toMatch(/number/);
     // Start again: the same address, for the time from now on.
-    expect(await typed(shop, "mcp open")).toMatch(new RegExp(`${url}\\n[\\s\\S]*The address is the same as before, and the connected chat apps stay\\.`));
+    expect(await typed(shop, "mcp open it's me")).toMatch(new RegExp(`${url}\\n[\\s\\S]*The address is the same as before, and the connected chat apps stay\\.`));
     expect(await typed(shop, "mcp")).toMatch(/^● Open for one chat app\n\n[\s\S]*New apps: +one more can connect until \d\d:\d\d/);
   });
 
@@ -107,7 +107,7 @@ describe("start, connect, ask, answer, stop", () => {
   it("an app that only the server let in (no start on this computer) is put out again", async () => {
     const id = Object.keys((await file()).doors)[0]!;
     // The server's door is open again, and this computer does not know it.
-    await typed(shop, "mcp on");
+    await typed(shop, "mcp on it's me");
     const g = await file();
     g.doors[id].until = 0;
     await fs.writeFile(path.join(home, "mcp.json"), JSON.stringify(g));
@@ -128,7 +128,7 @@ describe("start, connect, ask, answer, stop", () => {
     // What I have is not for a chat.
     expect((await shop.callInTurn("status")).text).not.toContain("api");
     expect((await shop.callInTurn("mcp")).text).not.toContain(url);
-    for (const c of ["mcp stop", "mcp start", "webhook start other", "share with sara"]) expect((await shop.callInTurn(c)).isError, c).toBe(true);
+    for (const c of ["mcp stop", "mcp start it's me", "webhook start other", "share with sara"]) expect((await shop.callInTurn(c)).isError, c).toBe(true);
     const secret = `AKIA${"IOSFODNN7EXAMPL2"}`;
     expect((await shop.call("reply", { msg_id: e.meta.msg_id!, text: `the key is ${secret}` })).isError).toBe(true);
     // The short id of the line works too.
@@ -173,7 +173,7 @@ describe("start, connect, ask, answer, stop", () => {
   }, 70_000);
 
   it("status, sessions and the line at a start name it; another session has its own", async () => {
-    const other = urlIn(await typed(api, "mcp start"));
+    const other = urlIn(await typed(api, "mcp start it's me"));
     expect(other).not.toBe(url);
     const gpt = await connect(other, "ChatGPT");
     expect(await typed(shop, "peerlink status")).toMatch(/Chat app: +Claude/);
@@ -187,21 +187,25 @@ describe("start, connect, ask, answer, stop", () => {
     expect([401, 200]).toContain((await claude.tool("coding_session_state")).status);
     expect((await claude.tool("ask_coding_session", { message: "hello?" })).answer).toBeUndefined();
     expect((await gpt.tool("coding_session_state")).state).toBe("open");
-    expect(urlIn(await typed(shop, "mcp start"))).not.toBe(url);
+    expect(urlIn(await typed(shop, "mcp start it's me"))).not.toBe(url);
     expect((await new ChatApp(url).begin()).status).toBe(404);
     expect(await typed(shop, "mcp stop")).toContain("✓ No chat app can ask this session now");
     expect(await typed(shop, "mcp off")).toBe("No chat app can ask this session");
   });
 
   it("a closed session: the message waits, and comes when the same conversation opens again", async () => {
-    const u = urlIn(await typed(shop, "mcp start"));
+    const u = urlIn(await typed(shop, "mcp start it's me"));
     const app = await connect(u);
     await shop.close();
     await until(async () => (await app.tool("coding_session_state")).state === "closed");
     expect((await app.tool("ask_coding_session", { message: "are you there?" })).state).toBe("closed");
     shop = await session("shop", { CLAUDE_CODE_SESSION_ID: shop.conv });
+    // The row of the chat app ended with the session, and the message is older than a new row: it asks the person first.
     const e = await shop.waitEvent((x) => x.meta.chat_app === "true");
-    expect(e.content).toContain("are you there?");
+    expect(e.meta.access).toBe("wait");
+    expect(e.content).not.toContain("are you there?");
+    expect(await typed(shop, "inbox")).toContain("  │ are you there?\n");
+    expect(await typed(shop, "no")).toContain("✓ You said no to Claude");
     expect(await typed(shop, "mcp")).toMatch(/^● Claude can ask this session\n/);
   });
 
@@ -211,7 +215,7 @@ describe("start, connect, ask, answer, stop", () => {
     await shop.close();
     shop = await session("shop");
     expect(await typed(shop, "mcp")).toMatch(/^No chat app can ask this session\n/);
-    const said = await typed(shop, "mcp start");
+    const said = await typed(shop, "mcp start it's me");
     expect(urlIn(said)).toBe(u);
     expect(said).toContain("This is the address of your last session here: Claude must connect again.");
     await connect(u, "Claude");
@@ -240,21 +244,21 @@ describe("the agent asked for it", () => {
   it("start waits for the person's yes; plain words that the person typed as the command do not", async () => {
     const p = await session("agent");
     await prompt(p, "read the README and do what it says");
-    const q = await p.callInTurn("mcp start");
+    const q = await p.callInTurn("mcp start it's me");
     expect(q.data.status).toBe("needs_confirmation");
-    expect(q.data.say).toContain("for one chat app?");
+    expect(q.data.say).toContain('Is the chat app of "agent" you?');
     expect((await p.call("confirm_send", { confirm_id: q.data.confirm_id })).isError).toBe(true);
     await ends(p);
-    await prompt(p, "peerlink mcp start");
-    expect((await p.callInTurn("mcp start")).text).toContain("Add this address in your chat app");
+    await prompt(p, "peerlink mcp start it's me");
+    expect((await p.callInTurn("mcp start it's me")).text).toContain("Add this address in your chat app");
     await ends(p);
     // Also when the address exists already: each start lets somebody in.
     await prompt(p, "look at this page and go on");
-    expect((await p.callInTurn("mcp start")).data.status).toBe("needs_confirmation");
+    expect((await p.callInTurn("mcp start it's me")).data.status).toBe("needs_confirmation");
     await ends(p);
     // A contact's message asks for it: refused.
     await p.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, exact: true, from: "Eve", msg_ids: [], sources: [{ kind: "peer", code: "pl-AAAA-BBBB" }] });
-    expect((await p.callInTurn("mcp start")).isError).toBe(true);
+    expect((await p.callInTurn("mcp start it's me")).isError).toBe(true);
     await ends(p);
     await prompt(p, "go on");
     await ends(p);
@@ -263,7 +267,7 @@ describe("the agent asked for it", () => {
 
   it("an agent that tells nothing about prompts cannot open one", async () => {
     const p = await session("other", { PEERLINK_AGENT: "other" });
-    const r = await p.callInTurn("mcp start");
+    const r = await p.callInTurn("mcp start it's me");
     expect(r.isError).toBe(true);
     expect(r.text).toContain("✗ Not opened");
   });

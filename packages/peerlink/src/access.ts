@@ -33,26 +33,26 @@ export type TurnAccess = "wait" | "allowed" | "yes" | null;
 
 export const keyMark = (c: { sign_pk: string; box_pk: string }): string => createHash("sha256").update(`${c.sign_pk}|${c.box_pk}`).digest("hex").slice(0, 16);
 
-/** Tests of other features: a sender with no grant is handled with the data guard, as before the three rows. */
-const testData = (): boolean => Boolean(process.env.VITEST) && process.env.PEERLINK_TEST_KIND === "answer";
-
 interface Keys {
   code: string;
   sign_pk: string;
   box_pk: string;
+  /** "unverified": a contact that was added by its code alone, so nobody checked its keys. */
+  verified?: string;
   key_mismatch?: unknown;
   key_confirm?: unknown;
 }
 
 /**
  * The grant that holds for this sender in this session now, or null (Ask first). Fail closed: a value this version does
- * not know, a grant for other keys, keys that changed and are not confirmed, a sender that is not shared with any more.
+ * not know, a grant for other keys, keys that changed and are not confirmed, keys that nobody checked (a contact added
+ * by its code), a sender that is not shared with any more.
  */
 export function grantOf(e: { shares: string[]; rows?: Record<string, unknown> } | null | undefined, c: Keys): Grant | null {
   const raw = e?.rows && Object.hasOwn(e.rows, c.code) ? (e.rows[c.code] as Partial<Grant> | null) : null;
   if (!e || !raw || typeof raw !== "object" || !e.shares.includes(c.code)) return null;
   if ((raw.row !== "always" && raw.row !== "me") || typeof raw.since !== "number" || typeof raw.key !== "string") return null;
-  if (raw.key !== keyMark(c) || c.key_mismatch || c.key_confirm) return null;
+  if (raw.key !== keyMark(c) || c.key_mismatch || c.key_confirm || c.verified === "unverified") return null;
   return { row: raw.row, since: raw.since, key: raw.key };
 }
 
@@ -67,7 +67,7 @@ export function rowOf(e: { shares: string[]; rows?: Record<string, unknown> } | 
  */
 export function accessOfMessage(e: Parameters<typeof grantOf>[0], c: Keys, m: { created_at: number }): { access: TurnAccess; row?: StrongRow; late?: true } {
   const g = grantOf(e, c);
-  if (!g) return { access: askFirst() };
+  if (!g) return { access: "wait" };
   if (m.created_at <= g.since) return { access: "wait", late: true };
   return { access: "allowed", row: g.row };
 }
@@ -85,15 +85,6 @@ export function joinAccess(turn: { access: TurnAccess; code: string | null } | n
   if (turn.access === "allowed" && next.access === "allowed" && turn.code !== null && turn.code === next.code) return "allowed";
   return null;
 }
-
-/** A message of a sender with no strong row: it waits for the owner's yes. (Tests of other features: the data guard.) */
-export const askFirst = (): TurnAccess => (testData() ? null : "wait");
-
-/**
- * The tests of other features (names, files, conversations, the data guard) were written before the three rows: there a
- * share has no row and no list, and a sender's message comes as data. Never outside the test runner.
- */
-export const beforeRows = (): boolean => testData();
 
 /** What a message's event says it may start (the helper wrote this meta itself: app.ts). */
 export const accessOfMeta = (meta: Record<string, string | undefined>): { access: TurnAccess; code: string | null } => ({

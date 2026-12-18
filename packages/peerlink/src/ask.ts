@@ -17,6 +17,8 @@ export interface Asked {
   session: string | null;
   /** It was sent long before it arrived (it waited at the relay, or it is older than the row): when. */
   sentAt?: number;
+  /** The session that it was sent to (a helper takes the session of its conversation a moment after its start). */
+  to?: string;
 }
 
 /** What the owner said yes to: exactly the signs that the screen showed. */
@@ -61,6 +63,13 @@ export class Asks {
     this.list = [];
     this.shown = null;
     return was;
+  }
+  /** This helper has another session from now on: what waited for a session that it leaves ends. */
+  keepFor(session: string): Asked[] {
+    const gone = this.list.filter((x) => x.to !== undefined && x.to !== session);
+    this.list = this.list.filter((x) => !gone.includes(x));
+    if (gone.some((x) => x.id === this.shown)) this.shown = null;
+    return gone;
   }
   /** All messages of a sender end (unshare, block). */
   dropFrom(code: string): Asked[] {

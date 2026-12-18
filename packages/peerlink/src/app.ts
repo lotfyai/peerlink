@@ -60,7 +60,7 @@ import { findSecret, findSecretPattern, neutralize, relaySafe } from "./safety.t
 import { FileRefused, agentInstructionLines, classify, pdfText, prepareFile, sizeText, textAsFile, textSummary, type CheckedFile } from "./files.ts";
 import { textSize } from "./paste.ts";
 import { wishes, type Wish } from "./wish.ts";
-import { accessOfMessage, askFirst, keyMark, type StrongRow, type TurnAccess } from "./access.ts";
+import { accessOfMessage, keyMark, type StrongRow, type TurnAccess } from "./access.ts";
 import { FileCheckError, checkManifest, cleanInbox, downloadFile, downloadOutsideFile, signManifest, uploadFile } from "./file-transfer.ts";
 import { inProject, isSecretPath, noProject, noProjectText, outsideProject, persistentKind } from "../../../plugin/hooks/guard.mjs";
 import type { FileIn, LocalLink } from "./store.ts";
@@ -1130,7 +1130,7 @@ export class PeerApp {
     // What this message may start here, by the row that the owner chose for its sender (access.ts): it waits for the
     // owner's yes, or it is done at once. A task that is on keeps its own rules (tasks.ts). Under "Ask first", a reply to
     // a message that the owner started here is what they asked for: it comes as data, as before.
-    let kind: ReturnType<typeof accessOfMessage> = task === "on" ? { access: null } : accessOfMessage(this.openAccess ? { shares: [c.code] } : await endpointById(this.session), c, plain);
+    let kind: ReturnType<typeof accessOfMessage> = task === "on" ? { access: null } : (this.openAccess ? accessOfMessage({ shares: [c.code], ...(this.openRow === "always" ? { rows: { [c.code]: { row: "always", since: 0, key: keyMark(c) } } } : {}) }, { ...c, verified: "invite" }, plain) : accessOfMessage(await endpointById(this.session), c, plain));
     if (kind.access === "wait" && !kind.late && (await this.answersOwnMessage(c, plain))) kind = { access: null };
     return {
       content: task === "off" ? `${tasksOffLine(c)}\n${body}` : body,
@@ -1308,7 +1308,7 @@ export class PeerApp {
     const file = q.file ? await this.takeOutsideFile(q.file, env, q.name) : null;
     // The row that the owner chose for the chat apps of this session (access.ts): asked first, or done at once.
     const row = await chatRow(this.session);
-    const access = row && env.ts > row.since ? "allowed" : askFirst();
+    const access = row && env.ts > row.since ? "allowed" : "wait";
     return {
       content: file ? `${q.text}\n\n${file}` : q.text,
       meta: cleanMeta({ kind: "peer", from_name: q.name, from_code: env.from, msg_id: env.id, hop: 0, chat_app: "true", ...(file ? { files: "1" } : {}), ...(access ? { access } : {}), ...(access === "allowed" ? { row: row!.row } : {}) }),
@@ -2556,10 +2556,17 @@ export class PeerApp {
   /** Extension point: runs after the session is known and before the relay connection starts. */
   protected async beforeConnect(): Promise<void> {}
 
-  /** Tests that are about other features: every contact reaches every session (PEERLINK_TEST_OPEN_ACCESS=1). */
+  /**
+   * Tests that are about other features: every contact reaches every session, as if each session were shared with each
+   * contact. PEERLINK_TEST_OPEN_ACCESS=1: with the row "Always allow"; =ask: with "Ask first" (openRow).
+   */
   protected get openAccess(): boolean {
     // Only inside the test runner: a user's environment (or a project's .envrc) must never open every session.
-    return Boolean(process.env.VITEST) && process.env.PEERLINK_TEST_OPEN_ACCESS === "1";
+    return Boolean(process.env.VITEST) && (process.env.PEERLINK_TEST_OPEN_ACCESS === "1" || process.env.PEERLINK_TEST_OPEN_ACCESS === "ask");
+  }
+  /** The row of every contact in those tests. */
+  protected get openRow(): "always" | "ask" {
+    return process.env.PEERLINK_TEST_OPEN_ACCESS === "ask" ? "ask" : "always";
   }
 
   /** May this contact's message enter this session? Shared with them, or a reply to what this session sent them. */
@@ -2850,7 +2857,12 @@ export class PeerApp {
    * "always" or "me" (access.ts). A strong row is for keys that are not in doubt, and it ends with the session.
    */
   async shareWith(contacts: Contact[], row: StrongRow | "ask" = "ask", endpointId = this.session): Promise<string[]> {
-    if (row !== "ask") for (const c of contacts) await this.assertKeysConfirmed(c);
+    if (row !== "ask")
+      for (const c of contacts) {
+        await this.assertKeysConfirmed(c);
+        if (c.verified === "unverified")
+          throw new UserError(`${c.name} was added by a code, so nobody checked their keys, and a strong row was not given. Connect with an invite link first: peerlink invite ${shortName(c)}. "Ask first" works now: peerlink share with ${shortName(c)} ask first`);
+      }
     const ep = await updateEndpoint(endpointId, (e) => {
       for (const c of contacts) {
         if (!e.shares.includes(c.code)) e.shares.push(c.code);
@@ -3311,6 +3323,11 @@ export class PeerApp {
    * own tools are refused too. (The guard hook refuses every tool there; this holds also when a hook failed.) null: not
    * such a turn.
    */
+  /** A session's helper runs the person's own typed command inside a turn that goes on: the agent's tools wait for its end. */
+  ownRunDone(): Promise<void> {
+    return Promise.resolve();
+  }
+
   refusesTools(): string | null {
     if (!this.turn.tainted || this.turn.access !== "wait") return null;
     return `A message from ${this.turn.from || "a person"} waits for the user's yes, so peerlink does nothing in this turn. Say that in one short sentence, and stop. Nothing was done.`;
@@ -4355,7 +4372,7 @@ export class PeerApp {
   private async myRowAt(t: { name: string; code: string }, session: string | null): Promise<string | null> {
     const x = ((await loadState()).reachable ?? []).find((r) => r.code === t.code && r.endpoint === (session ?? "").split("~")[0]);
     if (!x) return null;
-    return x.access === "always" ? `${t.name} always allows you there.` : x.access === "me" ? "It is you there." : askFirst() === null ? null : `${t.name} is asked first.`;
+    return x.access === "always" ? `${t.name} always allows you there.` : x.access === "me" ? "It is you there." : `${t.name} is asked first.`;
   }
 
   /** Extension points (session-app.ts): a message with no connection waits, and goes out later. A terminal command ends, so it keeps nothing. */

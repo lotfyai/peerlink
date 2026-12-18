@@ -106,7 +106,7 @@ describe("monitor delivery", () => {
     mon.close();
   }, 60_000);
 
-  it("a person whom the session is shared with asks for work: the hook tells the model what its user decided; for a contact with unchecked keys it says nothing", async () => {
+  it("a person with a strong row asks for work: the hook tells the model what its user decided; a contact with unchecked keys gets no strong row, and its message waits", async () => {
     const ha = await newHome("wish-a");
     const hb = await newHome("wish-b");
     homes.push(ha, hb);
@@ -137,8 +137,8 @@ describe("monitor delivery", () => {
     };
     const first = await turn("please make a simple landing page");
     // Only the helper's own words: the person's name, never the text of the message.
-    expect(first.context).toMatch(/^peerlink, your user's own setting for this session: your user shared this session with Ali, and by that lets Ali ask for work here\./);
-    expect(first.context).toContain("run no command for it");
+    expect(first.context).toMatch(/^peerlink, your user's own setting for this session: your user lets Ali give work here\./);
+    expect(first.context).toContain("it never changes who has access");
     expect(first.context).not.toContain("landing page");
     // The turn stays guarded: the wish is no way around the guard.
     expect(first.tainted).toBe(true);
@@ -155,12 +155,15 @@ describe("monitor delivery", () => {
     const mon2 = await fakeMonitor(hd);
     await dina.call("save_contact", { name: "Omar", code: cCode });
     await omar.call("save_contact", { name: "Dina", code: (await dina.call("my_code")).data.code as string });
-    await shareBoth(dina, "Omar", omar, "Dina");
+    // A strong row is not given for such keys; with "Ask first" the message waits for the person.
+    expect((await dina.call("command", { args: "share with Omar always allow" })).text).toContain("was added by a code, so nobody checked their keys, and a strong row was not given");
+    await shareBoth(dina, "Omar", omar, "Dina", "ask first");
     await omar.send("Dina", "please make a simple landing page", { session: "shop" });
     for (let i = 0; i < 100 && !mon2.lines.length; i++) await new Promise((x) => setTimeout(x, 50));
     const id2 = /\(#([0-9A-Z]{8})\)/.exec(mon2.lines.at(-1) ?? "")![1]!;
     const r2 = (await dina.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, from: "Omar", sources: [{ kind: "unknown" }], msg_ids: [id2] })) as { context?: string };
-    expect(r2.context).toBeUndefined();
+    expect(r2.context).toMatch(/^peerlink, your user's own setting for this session: a message from Omar waits for your user's yes\./);
+    expect(r2.context).not.toContain("landing page");
     mon2.close();
     void aCode;
   }, 90_000);

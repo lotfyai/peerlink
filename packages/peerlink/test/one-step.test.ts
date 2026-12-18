@@ -111,7 +111,7 @@ describe("more actions as scripts", () => {
   }, 60_000);
 
   it("a contact with two shared sessions: each choice carries the whole message, and the fast path numbers them", async () => {
-    expect((await cmd(web, "share with ali")).isError).toBe(false);
+    expect((await cmd(web, "share with ali always allow")).isError).toBe(false);
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/web"));
     const r = await cmd(aliApp, "message sara: lunch at 1?");
     expect(r.data.status).toBe("needs_session_choice");

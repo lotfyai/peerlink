@@ -14,7 +14,7 @@ import { allEndpoints, earlierHere, isEndpointId } from "./endpoints.ts";
 import { putCipher } from "./file-transfer.ts";
 import { sizeText, type CheckedFile } from "./files.ts";
 import { and, changeMcp, chatApp, mcpDoorOf, names, openMcps, setChatRow, usedMcp } from "./mcp-store.ts";
-import { beforeRows, rowLabel, rowWords, type StrongRow } from "./access.ts";
+import { rowLabel, rowWords, type StrongRow } from "./access.ts";
 import { RelayCallError } from "./relay-client.ts";
 import type { SessionApp } from "./session-app.ts";
 
@@ -59,8 +59,8 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
     return typed || row === "ask" ? set() : app.whenAsked({ what: rowQuestion(app.sessionLabel, row), shows: ["chat app", app.sessionLabel] }, set);
   }
   if (/^(?:start|on|open)$/.test(first) && (!name || row)) {
-    // No row said: the person chooses one of the three (the list changes nothing). (Tests of other features: no list.)
-    if (!row && !beforeRows()) {
+    // No row said: the person chooses one of the three (the list changes nothing).
+    if (!row) {
       const question = `How can your chat app use "${app.sessionLabel}"?`;
       const r = {
         say: question,
@@ -78,13 +78,13 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
       return r;
     }
     const make = async () => {
-      const r = await start(app, row ?? "ask");
-      await setChatRow(app.session, row ?? "ask");
+      const r = await start(app, row);
+      await setChatRow(app.session, row);
       return r;
     };
     // Each start lets somebody in: also the second one needs the person's own words. A strong row: the person's yes.
-    if (!typed && row && row !== "ask") return app.whenAsked({ what: `${rowQuestion(app.sessionLabel, row)} The first chat app that uses its address gets in.`, shows: ["chat app", app.sessionLabel] }, make);
-    return typed ? make() : app.whenAsked({ what: beforeRows() ? `Open "${app.sessionLabel}" for one chat app? The first app that uses its address can then ask this session questions, with no other question to you.` : `Open "${app.sessionLabel}" for one chat app? The first app that uses its address can then write to this session, and you are asked first for each message.`, shows: ["chat app", app.sessionLabel], wish: { act: "mcp", who: [] } }, make);
+    if (!typed && row !== "ask") return app.whenAsked({ what: `${rowQuestion(app.sessionLabel, row)} The first chat app that uses its address gets in.`, shows: ["chat app", app.sessionLabel] }, make);
+    return typed ? make() : app.whenAsked({ what: `Open "${app.sessionLabel}" for one chat app? The first app that uses its address can then write to this session, and you are asked first for each message.`, shows: ["chat app", app.sessionLabel], wish: { act: "mcp", who: [] } }, make);
   }
   return { say: "Type: peerlink mcp, peerlink mcp start or peerlink mcp stop" };
 }
@@ -120,7 +120,7 @@ async function report(app: SessionApp, typed: boolean): Promise<Record<string, u
         ["Address", d.url],
         ["New apps", open ? `one more can connect until ${clock(d.until!)}` : "closed, peerlink mcp start lets one more in"],
       ],
-      notes: [d.row === "me" ? "It is you: your agent does at once what comes from it. Commands too." : d.row === "always" ? "Always allowed: your agent does at once what comes from it. Commands too." : beforeRows() ? "It answers a chat by itself, and can work on normal files. It runs no command." : "You are asked first: each message waits for your yes."],
+      notes: [d.row === "me" ? "It is you: your agent does at once what comes from it. Commands too." : d.row === "always" ? "Always allowed: your agent does at once what comes from it. Commands too." : "You are asked first: each message waits for your yes."],
       next: d.row ? step("be asked first again", "peerlink mcp ask first") : step("close it", "peerlink mcp stop"),
     }),
   };
@@ -177,7 +177,9 @@ async function start(app: SessionApp, row: StrongRow | "ask" = "ask"): Promise<R
   const before = last ? doors.get(from!.id)! : [];
   return {
     say: [
-      ...(beforeRows() ? [`Add this address in your chat app${copied ? `   ${done("copied")}` : ""}`] : [`${row === "me" ? "Your chat app is you in this session" : row === "always" ? "Your chat app is always allowed in this session" : "You are asked first for each message of your chat app"}`, "", `  Add this address in your chat app${copied ? `   ${done("copied")}` : ""}`]),
+      `${row === "me" ? "Your chat app is you in this session" : row === "always" ? "Your chat app is always allowed in this session" : "You are asked first for each message of your chat app"}`,
+      "",
+      `  Add this address in your chat app${copied ? `   ${done("copied")}` : ""}`,
       "",
       `  ${url}`,
       "",
