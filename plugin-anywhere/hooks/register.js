@@ -236,8 +236,12 @@ async function stopped($) {
  * hears it before the prompt's own hook: only such a proof ends the guard of a turn that another person's text started
  * (session-app.ts endProven). A prompt that is queued while a turn runs sends nothing, and the guard stays.
  */
-async function idleNow($, info) {
+async function idleNow($, info, e) {
   const at = Date.now();
+  // A prompt that Claude Code delivers into a running turn names that turn (turnId); one that starts its own turn from an
+  // idle session has none (the mod API, prompt.submit). With the session's own state idle as well (a Claude Code with no
+  // turnId at all): the proof for this prompt (S11 of the sixth review).
+  if (e?.turnId) return;
   if (!info?.state || info.state.status !== "idle") return;
   if (home === null) await load($);
   if (!home) return;
@@ -247,7 +251,12 @@ async function idleNow($, info) {
 }
 
 /** The session's own state became idle (session.state): the helper hears it as a checked idle notification. */
-async function idleState($, at) {
+async function idleState($) {
+  // (The event gives no moment of the change: the state is read again here, and a turn that started meanwhile drops this
+  // idle. The moment is taken after that read, so the helper never counts it for a turn that started before it.)
+  const info = await $.session.info();
+  const at = Date.now();
+  if (info?.state && info.state.status !== "idle") return;
   if (home === null) await load($);
   if (!home) return;
   const env = { ...(await $.process.hookEnv()), PEERLINK_HOME: home };
@@ -570,13 +579,13 @@ export const register = (on) => {
   // when a Stop hook keeps the agent working; "waiting" while a question or a permission waits on the person). For
   // peerlink's guard that is the proof that the turn ended (session-app.ts endProven), at the moment it ended.
   on("session.state", async ($, e, next) => {
-    if (e?.status === "idle") void idleState($, Date.now()).catch(() => {});
+    if (e?.status === "idle") void idleState($).catch(() => {});
     return next(e);
   });
 
   on("prompt.submit", async ($, e, next) => {
     // The session's own state for peerlink's guard, before the prompt's hook runs (idleNow).
-    await idleNow($, await $.session.info()).catch(() => {});
+    await idleNow($, await $.session.info(), e).catch(() => {});
     // (A prompt never waits for, or fails because of, a picture.)
     if (new RegExp(`^\\s*${R}\\s+(message|msg|reply|send|tell)\\b`, "i").test(e.text)) void start($, "out");
     else if (/peerlink: (new message|question|new webhook event) /.test(e.text)) void start($, "in");
