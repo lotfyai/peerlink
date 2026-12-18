@@ -424,6 +424,9 @@ export const bigText = (text: string): boolean => Buffer.byteLength(text, "utf8"
 /** "80 KB, 1,028 lines", and why when a text under 64 KB is still too big for one message. */
 const bigSize = (text: string): string => `${textSize(text)}${Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS ? "" : ", with many quotes, line breaks or special characters"}`;
 
+/** Contact requests that wait on this computer (one for each person). */
+const MAX_CONTACT_REQUESTS = 100;
+
 /** The same text to the same session again within this time is taken for an accident (or an agent that tries again). */
 export const REPEAT_MS = 30_000;
 
@@ -667,7 +670,8 @@ export class PeerApp {
       },
     });
     const as = this.connectedAs;
-    conn.on("envelope", (seq, env, live) => {
+    conn.on("envelope", (seq, env, live, request) => {
+      if (request) return void this.keepRequest(seq, env).catch((e) => this.log(`contact request not kept: ${(e as Error).message}`));
       if (live && typeof env?.id === "string") this.senderKnows.add(env.id);
       // This window went on to another conversation: what comes late for the last one waits for it at the server.
       if (this.connectedAs !== as) return;
@@ -680,7 +684,9 @@ export class PeerApp {
         .finally(() => this.senderKnows.delete(String(env?.id)));
     });
     conn.on("ready", (info) => {
+      // (A server before 0.3.0 keeps the requests and says how many; from 0.3.0 on they are on this computer.)
       if (info.requests > 0) this.requestHint = info.requests;
+      else void loadState().then((s) => void (this.requestHint = new Set((s.contact_requests ?? []).map((r) => r.from)).size || this.requestHint));
       this.username = info.username;
       void this.keepUsername().catch((e) => this.log(`username not saved: ${(e as Error).message}`));
       // (A terminal command is no session: the helpers say their lists.)
@@ -4382,7 +4388,7 @@ export class PeerApp {
           ...task,
         };
       case "request_sent":
-        return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet; they see a contact request.`, say: answer(waits(`${t.name} must accept you first`), { notes: [`Your ${kind} waits there as a contact request.`], next: step("connect again with a link", "peerlink invite") }), ...warn };
+        return { status: "request_sent", to: who, msg_id: r.id, note: `${who} has not accepted you yet. They see a contact request only if a session of theirs is open now; if none is, it is lost.`, say: answer(waits(`${t.name} must accept you first`), { notes: [`Your ${kind} went as a contact request. If ${t.name} has no open session now, it is lost: nothing waits anywhere.`, "An invite link always works."], next: step("connect with a link", "peerlink invite") }), ...warn };
       default:
         return relaySafe({ ...r }) as Record<string, unknown>;
     }
@@ -4506,8 +4512,38 @@ export class PeerApp {
     return this.sendNow(c, text, entry.from_session, { ...extra, ...(bigText(text) && this.targetNames.get(msgId) ? { session_name: this.targetNames.get(msgId)! } : {}) });
   }
 
+  /**
+   * A message of somebody who is no contact came while this helper was open: a contact request. It is kept on this
+   * computer (the server keeps none), one for each person, the newest, until the person answers or 7 days are over. It
+   * never enters a session and never wakes the agent: the next tool result has one line about it.
+   */
+  private async keepRequest(seq: number, env: Envelope): Promise<void> {
+    try {
+      validateEnvelope(env);
+    } catch (e) {
+      this.conn?.ack([seq]);
+      return this.log(`dropped a contact request that is not valid: ${(e as Error).message}`);
+    }
+    this.conn?.ack([seq]);
+    if (env.kind !== "peer" || env.to !== this.identity.code || env.from === this.identity.code) return;
+    const known = (await loadContacts()).find((c) => isPerson(c, env.from));
+    if (known?.blocked) return;
+    // (A contact here that the server did not know as one: an ordinary message.)
+    if (known) return void (this.queue = this.queue.then(() => this.handleEnvelope(seq, env)).then(() => {}, (e) => this.log(`envelope ${env.id} failed: ${(e as Error).message}`)));
+    let n = 0;
+    await updateState((s) => {
+      const rest = (s.contact_requests ?? []).filter((r) => r.from !== env.from);
+      s.contact_requests = [...rest, { env, from: env.from, at: Date.now() }].slice(-MAX_CONTACT_REQUESTS);
+      n = s.contact_requests.length;
+    });
+    this.requestHint = n;
+  }
+
   async listRequests(): Promise<unknown> {
-    return relaySafe(await this.requireConn().request("list_requests"));
+    // (A server before 0.3.0 has them; from 0.3.0 on its list is empty.)
+    const old = ((await this.requireConn().request("list_requests")) as { requests?: Array<{ from_code: string; n: number; first: number }> }).requests ?? [];
+    const here = ((await loadState()).contact_requests ?? []).filter((r) => !old.some((o) => o.from_code === r.from)).map((r) => ({ from_code: r.from, n: 1, first: r.at }));
+    return relaySafe({ requests: [...old, ...here].sort((a, b) => a.first - b.first) });
   }
 
   async acceptRequest(code: string, name?: string): Promise<Record<string, unknown>> {
@@ -4516,7 +4552,14 @@ export class PeerApp {
     if (!addr) throw new UserError("code must look like pl-XXXX-XXXX");
     const saved = await this.saveContact(name || addr.code, addr.code);
     const r = (await this.requireConn().request("accept_request", { code: addr.code })) as { moved: number };
-    return { ...saved, delivered_messages: r.moved };
+    // Their message was kept on this computer: it comes into this session now, as a message of a contact.
+    let kept: Envelope[] = [];
+    await updateState((s) => {
+      kept = (s.contact_requests ?? []).filter((x) => x.from === addr.code).map((x) => x.env);
+      if (s.contact_requests) s.contact_requests = s.contact_requests.filter((x) => x.from !== addr.code);
+    });
+    for (const env of kept) this.queue = this.queue.then(() => this.handleEnvelope(-1, env, true)).then(() => {}, (e) => this.log(`envelope ${env.id} failed: ${(e as Error).message}`));
+    return { ...saved, delivered_messages: r.moved + kept.length };
   }
 
   async block(query: string): Promise<Record<string, unknown>> {
@@ -4532,6 +4575,9 @@ export class PeerApp {
       if (x) x.blocked = true;
     });
     await this.atServer(code, "block");
+    await updateState((s) => {
+      if (s.contact_requests) s.contact_requests = s.contact_requests.filter((x) => x.from !== code);
+    });
     await this.forgetAccess(code, true);
     // Their tasks end with the block, also after an unblock.
     updateApproval((a) => void delete a.tasks.contacts[code]);

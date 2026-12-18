@@ -277,7 +277,8 @@ export class MailboxBase extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS envelopes (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, session TEXT, instance TEXT,
         from_code TEXT, from_session TEXT, ts INTEGER NOT NULL, pushed_at INTEGER, body TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, from_code TEXT NOT NULL, ts INTEGER NOT NULL, body TEXT NOT NULL);
+      -- (Before 0.3.0 a message of a stranger waited here. It goes to an open helper now, or nowhere: passRequest.)
+      DROP TABLE IF EXISTS requests;
       CREATE TABLE IF NOT EXISTS contacts (code TEXT PRIMARY KEY, state TEXT NOT NULL, ts INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS seen_sigs (h TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
@@ -783,7 +784,6 @@ export class MailboxBase extends DurableObject<Env> {
         session: att.session,
         instance: att.instance,
         online: this.onlineNames(),
-        requests: this.pendingRequestCount(),
         share_status: this.getMeta("share_status") === "off" ? "invisible" : "contacts",
         // Absent: this relay has no usernames. null: this person has none yet.
         ...(this.usernamesOn() ? { username: this.myUsername() } : {}),
@@ -943,7 +943,6 @@ export class MailboxBase extends DurableObject<Env> {
         // Somebody who never was a contact goes on as a stranger whose request waits: the same answers as before.
         if (this.contactState(c) === null) this.sql.exec("INSERT INTO strangers (code, net, ts, blocked) VALUES (?, '', ?, 1) ON CONFLICT(code) DO UPDATE SET blocked = 1", c, 0);
         this.setContact(c, "blocked");
-        this.sql.exec("DELETE FROM requests WHERE from_code = ?", c);
         return { ok: true };
       }
       case "unblock":
@@ -951,13 +950,10 @@ export class MailboxBase extends DurableObject<Env> {
         this.sql.exec("DELETE FROM strangers WHERE code = ?", codeArg(args.code));
         return { ok: true };
       case "list_requests":
-        return {
-          requests: this.sql
-            .exec<{ from_code: string; n: number; first: number }>("SELECT from_code, COUNT(*) AS n, MIN(ts) AS first FROM requests GROUP BY from_code ORDER BY first")
-            .toArray(),
-        };
+        // The server keeps no request: the list is on the person's computer, in the helper that was open when it came.
+        return { requests: [] };
       case "accept_request":
-        return this.acceptRequest(codeArg(args.code), att);
+        return this.acceptRequest(codeArg(args.code));
       case "rotate_keys":
         return this.rotateKeys(args);
       case "whoami": {
@@ -2173,12 +2169,12 @@ export class MailboxBase extends DurableObject<Env> {
     // shared; somebody who never was one gets the answers for a request that waits.
     if (state === "blocked") {
       if (this.sql.exec("SELECT 1 FROM strangers WHERE code = ? AND blocked = 1", env.from).toArray().length)
-        return env.session === CONTROL_SESSION ? { status: "request_sent", id: env.id, session: null } : this.storeRequest(env, opts, true);
+        return env.session === CONTROL_SESSION ? { status: "request_sent", id: env.id, session: null } : this.passRequest(env, opts, true);
       return env.session === CONTROL_SESSION ? MailboxBase.unseen(env) : this.inSameTime(async () => MailboxBase.unseen(env));
     }
     // A hidden notice (share, rename, access) from someone who is not a contact is no contact request.
     if (state === null && env.session === CONTROL_SESSION) return { status: "request_sent", id: env.id, session: null };
-    if (state === null) return this.storeRequest(env, opts);
+    if (state === null) return this.passRequest(env, opts);
     if (this.queuedCount() >= this.limits.maxQueued) throw new RelayError(429, "rate_limited", "the recipient's mailbox is full");
     // Not shared with the sender (an answer, a hidden notice, no session named): open or closed, the answer is the same.
     if (env.from !== me.code && this.hiddenFrom(env.from, env.session)) {
@@ -2412,16 +2408,15 @@ export class MailboxBase extends DurableObject<Env> {
     return { status: "queued", id: env.id, session: target };
   }
 
-  protected pendingRequestCount(): number {
-    return this.sql.exec<{ n: number }>("SELECT COUNT(DISTINCT from_code) AS n FROM requests").one().n;
-  }
-
   /**
-   * A message from somebody who is not a contact: a contact request. One message of each stranger waits, the newest. One
-   * network can place few new ones a day, and when the list is full, the network with the most loses its oldest: so
-   * nobody can close this way for honest people. `drop`: the sender is blocked; the answers stay the same, and nothing waits.
+   * A message from somebody who is not a contact: a contact request. It goes to a helper of this person that is open in
+   * this moment, which keeps it on the person's computer. Nobody open: it is lost, and nothing is stored here. The answer
+   * is the same in both cases and comes at once, so a stranger never learns if somebody is there. (What stays here: that
+   * this code asked, with its network group and the time, for the limits. One network can place few new ones a day, and
+   * when the list is full, the network with the most loses its oldest: so nobody can close this way for honest people.)
+   * `drop`: the sender is blocked; the answers stay the same, and nothing is passed on.
    */
-  private async storeRequest(env: Envelope, opts: DeliverOpts, drop = false): Promise<DeliverResult> {
+  private async passRequest(env: Envelope, opts: DeliverOpts, drop = false): Promise<DeliverResult> {
     await this.month(STRANGERS, "messages to people who did not accept you yet");
     const now = Date.now();
     const row = this.sql.exec<{ ts: number }>("SELECT ts FROM strangers WHERE code = ?", env.from).toArray()[0];
@@ -2439,10 +2434,13 @@ export class MailboxBase extends DurableObject<Env> {
       this.dropFullest();
     }
     if (!drop) {
-      this.sql.exec("INSERT INTO requests (from_code, ts, body) VALUES (?, ?, ?)", env.from, now, JSON.stringify(env));
-      this.sql.exec("DELETE FROM requests WHERE from_code = ? AND seq NOT IN (SELECT seq FROM requests WHERE from_code = ? ORDER BY seq DESC LIMIT ?)", env.from, env.from, this.limits.maxRequestsPerSender);
-      this.scheduleAlarm().catch((e) => console.error("alarm", e));
-      if (isNew) this.onNewRequest(env.from);
+      const sock = newestOf(this.sockets());
+      try {
+        // (No wait for a confirmation: the time of the answer must not say if a helper is there.)
+        sock?.ws.send(`{"t":"env","seq":${-(1 + Math.floor(Math.random() * 2 ** 46))},"request":1,"env":${JSON.stringify(env)}}`);
+      } catch {
+        /* closed under us: lost, as with nobody there */
+      }
     }
     return { status: "request_sent", id: env.id, session: null };
   }
@@ -2456,36 +2454,16 @@ export class MailboxBase extends DurableObject<Env> {
           "SELECT code FROM strangers s WHERE ts > 0 ORDER BY blocked DESC, (SELECT COUNT(*) FROM strangers x WHERE x.ts > 0 AND x.net = s.net) DESC, ts LIMIT 1",
         )
         .one().code;
-      this.sql.exec("DELETE FROM requests WHERE from_code = ?", out);
       this.sql.exec("UPDATE strangers SET ts = 0 WHERE code = ? AND blocked = 1", out);
       this.sql.exec("DELETE FROM strangers WHERE code = ? AND blocked = 0", out);
     }
   }
 
-  /**
-   * A new contact request never wakes Claude. Online helpers get a small frame
-   * (no stored envelope) and mention it in their next tool result.
-   */
-  protected onNewRequest(from: string): void {
-    const frame = JSON.stringify({ t: "requests", n: this.pendingRequestCount(), from });
-    for (const s of this.sockets()) {
-      try {
-        s.ws.send(frame);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-
-  private async acceptRequest(code: string, att: Attachment | null): Promise<{ moved: number }> {
+  private async acceptRequest(code: string): Promise<{ moved: number }> {
     this.setContact(code, "allowed");
-    const live = this.sockets();
-    const sock = att ? (live.find((s) => s.a.instance === att.instance) ?? null) : live.length === 1 ? live[0]! : null;
-    const rows = this.sql.exec<{ seq: number; body: string }>("SELECT seq, body FROM requests WHERE from_code = ? ORDER BY seq", code).toArray();
-    for (const r of rows) this.store(JSON.parse(r.body) as Envelope, sock?.a.session ?? null, sock);
-    this.sql.exec("DELETE FROM requests WHERE from_code = ?", code);
+    // (The request itself is on the person's computer: the helper gives it to the session now.)
     this.sql.exec("DELETE FROM strangers WHERE code = ?", code);
-    return { moved: rows.length };
+    return { moved: 0 };
   }
 
   /** Create a sealed "system" envelope for the owner. session null = every online session (or the next one to connect). */
@@ -2515,7 +2493,6 @@ export class MailboxBase extends DurableObject<Env> {
     const cutoff = Date.now() - this.limits.envelopeTtlMs;
     this.onExpire(cutoff);
     this.sql.exec("DELETE FROM envelopes WHERE ts < ?", cutoff);
-    this.sql.exec("DELETE FROM requests WHERE ts < ?", cutoff);
     this.sql.exec("DELETE FROM strangers WHERE ts < ? AND blocked = 0", cutoff);
     this.sql.exec("UPDATE strangers SET ts = 0 WHERE ts > 0 AND ts < ?", cutoff);
     this.desk.purge();
@@ -2532,9 +2509,7 @@ export class MailboxBase extends DurableObject<Env> {
 
   /** Next time an alarm is needed, or null. */
   protected nextAlarm(): number | null {
-    const r = this.sql
-      .exec<{ t: number | null }>("SELECT MIN(t) AS t FROM (SELECT MIN(ts) AS t FROM envelopes UNION ALL SELECT MIN(ts) AS t FROM requests)")
-      .one();
+    const r = this.sql.exec<{ t: number | null }>("SELECT MIN(ts) AS t FROM envelopes").one();
     const envExpiry = r.t === null ? null : r.t + this.limits.envelopeTtlMs + 1000;
     const fileT = this.sql.exec<{ t: number | null }>(`SELECT MIN(t) AS t FROM (SELECT MIN(expires) AS t FROM files_in UNION ALL SELECT MIN(expires) - ${this.limits.fileTtlMs - UPLOAD_MS} AS t FROM files_in WHERE state = 'uploading' UNION ALL SELECT MIN(expires) + ${FILE_OUT_GRACE_MS} AS t FROM files_out)`).one().t;
     const fileExpiry = fileT === null ? null : fileT + 1000;

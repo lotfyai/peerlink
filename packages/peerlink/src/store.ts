@@ -172,6 +172,11 @@ export interface StateFile {
   key_notices?: Array<{ code: string; env: Envelope; at: number }>;
   /** Messages that were typed while there was no connection: sealed already, they go out at the next connection (session-app.ts). */
   waiting_out?: Array<{ env: Envelope; code: string; from: string; at: number }>;
+  /**
+   * Contact requests: the newest message of each person who is no contact yet, as it came (sealed). The server keeps none:
+   * a request reaches a helper that is open, and waits here for the person's answer, at most 7 days.
+   */
+  contact_requests?: Array<{ env: Envelope; from: string; at: number }>;
   /** Messages this identity sent (newest last; see updateState for how many), each with its timeline, for message_status. */
   outgoing?: OutgoingRecord[];
   /** "invisible": this identity sends only "delivered" receipts (no queued, started or done). */
@@ -334,6 +339,7 @@ export async function updateState(fn: (s: StateFile) => void): Promise<StateFile
     for (const [h, inv] of Object.entries(s.invites)) if (inv.expires < now - WEEK) delete s.invites[h];
     // Nobody answered in 7 days: an access request ends on both sides, and the server deleted a contact request.
     if (s.requests_in) s.requests_in = s.requests_in.filter((r) => r.state !== "pending" || now - r.at < WEEK);
+    if (s.contact_requests) s.contact_requests = s.contact_requests.filter((r) => now - r.at < WEEK);
     for (const r of s.requests_out ?? []) if (r.state === "sent" && now - r.at > WEEK) r.state = "expired";
     for (const o of s.outgoing ?? []) if (o.timeline?.length === 1 && o.timeline[0]!.note === REQUEST_NOTE && now - o.sent_at > WEEK) addToTimeline(o, "expired", now, "they did not accept your contact request in 7 days");
     if (s.outgoing) {
