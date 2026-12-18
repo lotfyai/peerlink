@@ -2918,8 +2918,13 @@ export class PeerApp {
    * words give the same sealed text (its nonce comes from the words and the key), so the server sees when nothing changed
    * and tells nobody. It learns nothing else from that.
    */
-  private sealShare(c: { code: string; box_pk: string }, name: string, access: StrongRow | null): string {
-    const text = utf8(JSON.stringify({ n: name, ...(access ? { a: access } : {}) }));
+  /**
+   * One person's entry of a share list: the session's name and the row, sealed with the pair's key. Inside the seal also the
+   * session's id, the owner's code and the reader's code, so that a server cannot show the entry under another session, or
+   * give it back to its owner as an entry of the other person (both can open what the pair's key sealed).
+   */
+  private sealShare(c: { code: string; box_pk: string }, session: string, name: string, access: StrongRow | null): string {
+    const text = utf8(JSON.stringify({ s: session, o: this.identity.code, r: c.code, n: name, ...(access ? { a: access } : {}) }));
     const key = this.sharedKey(c);
     const nonce = new Uint8Array(createHmac("sha256", key).update("peerlink share entry\n").update(text).digest().subarray(0, 24));
     const ct = boxEncryptAfterNmWith(text, nonce, key);
@@ -2929,14 +2934,16 @@ export class PeerApp {
     return toB64(out);
   }
 
-  private openShare(c: { code: string; box_pk: string }, sealed: string): { name: string; access: StrongRow | null } | null {
+  private openShare(c: { code: string; box_pk: string }, session: string, sealed: string): { name: string; access: StrongRow | null } | null {
     try {
       const all = fromB64(sealed);
       const [nonce, ct] = [all.subarray(0, 24), all.subarray(24)];
       for (const kp of this.identity.boxKeyPairs) {
         const pt = boxDecryptAfterNm(ct, nonce, this.sharedKey(c, kp.sk));
         if (!pt) continue;
-        const p = JSON.parse(fromUtf8(pt)) as { n?: unknown; a?: unknown };
+        const p = JSON.parse(fromUtf8(pt)) as { s?: unknown; o?: unknown; r?: unknown; n?: unknown; a?: unknown };
+        // (Made by that person, for me, for this session: anything else is no entry.)
+        if (p.s !== session || p.o !== c.code || p.r !== this.identity.code) return null;
         return typeof p.n === "string" ? { name: p.n, access: p.a === "always" || p.a === "me" ? p.a : null } : null;
       }
     } catch {
@@ -2953,7 +2960,7 @@ export class PeerApp {
       const c = contacts.find((x) => isPerson(x, code));
       if (!c || c.blocked || c.key_mismatch || c.key_confirm) continue;
       const row = rowOf(ep, c, process.pid);
-      out[code] = this.sealShare(c, ep.name, row === "ask" ? null : row);
+      out[code] = this.sealShare(c, ep.id, ep.name, row === "ask" ? null : row);
     }
     return out;
   }
@@ -2965,7 +2972,7 @@ export class PeerApp {
     if (typeof f.rev === "number") await updateState((s) => void (s.shared_rev = f.rev as number));
     if (!c || c.blocked) return;
     if (f.name === null) return this.unsharedWithMe(c, f.session);
-    const p = typeof f.name === "string" ? this.openShare(c, f.name) : null;
+    const p = typeof f.name === "string" ? this.openShare(c, f.session, f.name) : null;
     if (p) await this.sharedWithMe(c, f.session, p.name, p.access);
   }
 
@@ -2977,7 +2984,7 @@ export class PeerApp {
     const open: Array<{ c: Contact; session: string; name: string; access: StrongRow | null }> = [];
     for (const x of r.list ?? []) {
       const c = contacts.find((y) => isPerson(y, x.code));
-      const p = c && !c.blocked && isEndpointId(x.session) && typeof x.name === "string" ? this.openShare(c, x.name) : null;
+      const p = c && !c.blocked && isEndpointId(x.session) && typeof x.name === "string" ? this.openShare(c, x.session, x.name) : null;
       if (c && p) open.push({ c, session: x.session, ...p });
     }
     await this.inOrder(async () => {
