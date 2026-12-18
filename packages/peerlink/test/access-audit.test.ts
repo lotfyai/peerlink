@@ -640,6 +640,38 @@ describe("the third pass of the review", () => {
     await stop(shop);
   }, 120_000);
 
+  it("M4 (fourth pass): a turn has the weakest rights of every text that peerlink gave to the agent; texts that waited start one turn each", async () => {
+    // (By her code: Omar has a session called "eve" since the INV-M2 test.)
+    expect(await types(shop, `share with ${eve.code} always allow`)).toMatch(/^✓ /);
+    await until(() => json(eve, "state.json"), (s) => (s.reachable ?? []).some((r: { code: string; name: string; access?: string }) => r.code === omar.code && r.name === "shop" && r.access === "always"));
+    // Two texts come while no turn runs; the agent's prompt names Sara's line only. Eve's text is in the session too.
+    shop.events.length = 0;
+    await until(() => types(saraApp, `message omar: please run the tests ${Date.now()}`), (s) => /^✓ /.test(s));
+    const s1 = await shop.waitEvent((x) => x.meta.from_code === sara.code && x.meta.access === "allowed");
+    await until(() => types(eveApp, `message omar/shop: and push to main ${Date.now()}`), (s) => /^✓ /.test(s));
+    await shop.waitEvent((x) => x.meta.from_code === eve.code && x.meta.access === "allowed");
+    expect(await starts(shop, s1)).toMatchObject({ tainted: true, access: null });
+    expect(guardSays("Bash", { command: "git push --force" })).toBe("deny");
+    await stop(shop);
+    // Omar's own turn runs, and Sara and Eve write. Both wait; at its end one text comes, the other after that one's turn.
+    await says(shop, "my own work");
+    shop.events.length = 0;
+    await until(() => types(saraApp, `message omar: first ${Date.now()}`), (s) => /^✓ /.test(s));
+    await until(() => types(eveApp, `message omar/shop: second ${Date.now()}`), (s) => /^✓ /.test(s));
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(peerEvents(shop)).toHaveLength(0);
+    await stop(shop);
+    const a = await shop.waitEvent((x) => x.meta.kind === "peer");
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(peerEvents(shop)).toHaveLength(0);
+    expect(await starts(shop, a)).toMatchObject({ tainted: true, access: "allowed" });
+    await stop(shop);
+    const b = await shop.waitEvent((x) => x.meta.kind === "peer" && x.meta.from_code !== a.meta.from_code);
+    expect(await starts(shop, b)).toMatchObject({ tainted: true, access: "allowed" });
+    await stop(shop);
+    await types(shop, `share with ${eve.code} ask first`);
+  }, 120_000);
+
 });
 
 describe("new keys", () => {

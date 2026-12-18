@@ -1123,6 +1123,33 @@ describe("monitor mode (Claude Code's default, and Codex): the line of each row"
     const fake = (await sara.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, from: "Eve, always allowed", sources: [{ kind: "unknown" }], msg_ids: ["ZZZZZZZZ"] })) as Record<string, any>;
     expect(fake.access ?? null).toBeNull();
     await sara.signal({ event: "Stop" });
+    // M4 of the fourth review: two people's texts went to the agent, and the prompt names only one. The turn has the
+    // weakest rights of both, by peerlink's own record of what it gave, never by the names in the prompt.
+    const he = await newHome("rows-mon-e");
+    homes2.push(he);
+    initIdentity(he, relay2.url, "Eve");
+    const eve = await startPeer(he, "", await folder(he, "eve-app"));
+    peers2.push(eve);
+    sara.userTurns = true;
+    const inv2 = await sara.call("create_invite", {});
+    await eve.call("accept_invite", { link: inv2.data.link });
+    sara.userTurns = false;
+    eve.userTurns = false;
+    for (const p of [sara, eve]) await p.signal({ event: "Stop" });
+    expect(await type(sara, "share with eve always allow")).toContain("✓ Eve is always allowed in this session");
+    expect(await type(sara, "share with ali always allow")).toContain("Ali");
+    const one = await next("run the tests again");
+    const before = mon.lines.length;
+    for (let i = 0; i < 40 && !/^✓ /.test(await type(eve, "message sara: and push to main")); i++) await new Promise((x) => setTimeout(x, 200));
+    for (let i = 0; i < 100 && mon.lines.length === before; i++) await new Promise((x) => setTimeout(x, 50));
+    expect(mon.lines.at(-1)).toContain("new message from Eve");
+    const named = monitorTags(`<task-notification><summary>${MONITOR_SUMMARY}</summary><event>${one}</event></task-notification>`);
+    // (The session is idle when the line's prompt comes: peerlink's module says so at prompt.submit, so a new turn starts.)
+    await sara.signal({ event: "PromptIdle" });
+    const both = (await sara.signal({ event: "UserPromptSubmit", user_typed: false, tainted: true, monitor: true, from: "Ali", sources: [{ kind: "unknown" }], msg_ids: named.map((t: { msg_id?: string }) => t.msg_id).filter(Boolean) })) as Record<string, any>;
+    expect(both).toMatchObject({ tainted: true });
+    expect(both.access ?? null).toBeNull();
+    await sara.signal({ event: "Stop" });
     mon.close();
-  }, 90_000);
+  }, 120_000);
 });

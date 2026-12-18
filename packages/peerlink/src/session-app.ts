@@ -1356,7 +1356,7 @@ export class SessionApp extends PeerApp {
     for (const h of taken) {
       this.noteAccess(h.id, h.meta);
       if (h.meta.kind === "peer") {
-        this.pendingStart.set(h.id, { from: h.key, session: h.meta.session ?? null });
+        this.give(h.id, { from: h.key, session: h.meta.session ?? null });
         ids.push(h.id);
       }
     }
@@ -1489,7 +1489,7 @@ export class SessionApp extends PeerApp {
       return;
     }
     if (who) {
-      this.pendingStart.set(id, who);
+      this.give(id, who);
       if (this.status === "busy" || this.status === "waiting_permission") this.sendReceipt(id, who, "queued");
       // Codex: a session that has had no prompt yet has no thread to wake (rule 2): it waits.
       else if ((await this.agentKind) === "codex" && !this.codexThread) {
@@ -1614,8 +1614,15 @@ export class SessionApp extends PeerApp {
           this.holdForTurn();
           continue;
         }
+        // One text starts one turn; the next one waits for the end of that turn (M4). (A line that waits for a yes: no text.)
+        const isText = h.meta.kind === "hook" || (h.meta.kind === "peer" && h.meta.access !== "wait");
+        if (isText && this.textOut()) {
+          this.holdForTurn();
+          continue;
+        }
         this.noteAccess(h.id, h.meta);
         if (!(await this.push(h.content, h.meta))) break;
+        if (isText) this.textOutAt = Date.now();
         // (The guard at once, before anything else is awaited: the agent can act on the text from now on.)
         if (h.meta.kind === "peer" || h.meta.kind === "hook") this.taintTurn(h.name, oneHookOf([h]), sourceOfMeta(h.meta), this.accessOf(h.id, h.meta));
         await updateState((s) => {
@@ -1623,7 +1630,7 @@ export class SessionApp extends PeerApp {
         });
         if (h.meta.kind === "peer") {
           const who = { from: h.key, session: h.meta.session ?? null };
-          this.pendingStart.set(h.id, who);
+          this.give(h.id, who);
           if (this.status === "busy") this.sendReceipt(h.id, who, "queued");
         }
       }
@@ -2749,10 +2756,18 @@ export class SessionApp extends PeerApp {
         // What the messages of this prompt may start: by the ids that it names, else by every message that waits to start.
         const refs = (s.msg_ids ?? []).filter((x): x is string => typeof x === "string");
         const startIds = (refs.length ? refs.flatMap((x) => [...this.accessById.keys()].filter((id) => id === x || (x.length >= 6 && id.endsWith(x)))) : s.exact ? [] : [...this.pendingStart.keys()]).filter((id) => this.accessById.has(id));
-        const named = startIds.map((id) => this.accessOf(id, {}));
+        // Every text that this helper gave to the agent and that no turn took yet is in this turn too, whatever the prompt
+        // names: the turn has the weakest rights of all of them (M4 of the fourth review). A text with no row of its own (a
+        // reply that comes as data, a webhook event) gives the data guard.
+        // (Given after the agent's last Stop: an older one was in the turn that stopped, or is old talk of the conversation.)
+        const given = [...this.pendingStart.keys()].filter((id) => (this.givenAt.get(id) ?? 0) > this.stopAt && !this.heldForTurn.has(id) && !this.asks.has(id) && !startIds.includes(id));
+        const named = [...startIds, ...given].map((id) => (this.accessById.has(id) ? this.accessOf(id, {}) : { access: null as TurnAccess, code: null }));
         if (s.msg_ids?.length) s = { ...s, msg_ids: s.msg_ids.flatMap((x) => (this.pendingStart.has(x) ? [x] : full(x))) };
-        const ids =
+        const named0 =
           s.exact || s.msg_ids?.length ? (s.msg_ids ?? []).filter((id) => this.pendingStart.has(id)) : [...this.pendingStart.keys()];
+        // (Those texts started with this turn too, for a prompt that a text started: else they would count again later.)
+        const ids = s.tainted === true ? [...new Set([...named0, ...given])] : named0;
+        this.textOutAt = 0;
         // A turn that a monitor line started: the hook knows only names, this helper knows the senders.
         if (s.monitor === true && s.tainted === true) {
           const known = (s.msg_ids ?? []).map((id) => this.announced.get(id)).filter((x): x is Source => Boolean(x));
@@ -2811,6 +2826,7 @@ export class SessionApp extends PeerApp {
       {
         const over = this.endProven(s);
         this.turnStartAt = ++this.eventNo;
+        this.textOutAt = 0;
         return this.updateTurn(s, this.turnRuns() && !over, [], true, over);
       }
       case "TurnState":
@@ -3029,10 +3045,30 @@ export class SessionApp extends PeerApp {
     else if (this.linesWait) this.showWaiting();
   }
 
+  /** A message went to the agent: it waits to start (pendingStart), and when it went (an event number, endProven's order). */
+  private givenAt = new Map<string, number>();
+  private give(id: string, who: Origin): void {
+    this.pendingStart.set(id, who);
+    this.givenAt.set(id, ++this.eventNo);
+    if (this.givenAt.size > 500) this.givenAt.delete(this.givenAt.keys().next().value!);
+  }
+
+  /** A text went to the agent for a turn of its own, and no turn started since (for 2 minutes at most): the next one waits. */
+  private textOutAt = 0;
+  private textOut(): boolean {
+    return this.textOutAt > 0 && Date.now() - this.textOutAt < 120_000;
+  }
+
   /** The lines of the messages that waited while a turn ran. */
   private async announceWaiting(): Promise<void> {
     await this.processKnown;
-    const waiting = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && ((h.meta.kind === "peer" && (h.meta.access === "wait" || h.meta.access === "yes")) || this.heldForTurn.has(h.id)));
+    const all = ((await loadState()).held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && ((h.meta.kind === "peer" && (h.meta.access === "wait" || h.meta.access === "yes")) || this.heldForTurn.has(h.id)));
+    // One text starts one turn: the next one waits for the end of that turn (M4 of the fourth review). (The line of a
+    // message that waits for the owner's yes brings no text: those come as before.)
+    const text = (h: (typeof all)[number]) => !(h.meta.kind === "peer" && h.meta.access === "wait");
+    const first = this.textOut() ? undefined : all.find(text);
+    const waiting = all.filter((h) => !text(h) || h === first);
+    if (waiting.length < all.length) this.holdForTurn();
     for (const h of waiting) this.heldForTurn.delete(h.id);
     for (const h of waiting) await this.announce(h.id, h.meta, { from: h.key, session: h.meta.session ?? null }, h.content);
   }
@@ -3279,7 +3315,7 @@ export class SessionApp extends PeerApp {
       return;
     }
     if (who) {
-      this.pendingStart.set(id, who);
+      this.give(id, who);
       // The session is in another turn: the message waits until that turn can take it.
       if (this.turnRuns()) this.sendReceipt(id, who, "queued");
     }
