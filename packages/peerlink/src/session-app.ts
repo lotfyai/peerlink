@@ -2323,7 +2323,8 @@ export class SessionApp extends PeerApp {
     const t = await this.reachableTarget(c, where || null);
     if (!("result" in t)) return null;
     const r = t.result as { status?: string; say?: string; choose?: { options?: Array<{ label: string }> } };
-    if (r.status === "needs_session_choice") return line ? this.whichSession(c, line) : answer(failed("Not sent"), { notes: [`${c.name} shares more than one session with you: ${(r.choose?.options ?? []).map((o) => o.label).join(", ")}.`, `Name one: peerlink message ${typedName(c)}/<session>: <text>`] });
+    // (No line: the same rows, and each one asks for the text.)
+    if (r.status === "needs_session_choice") return this.whichSession(c, line ?? "");
     return typeof r.say === "string" ? r.say : null;
   }
 
@@ -2342,13 +2343,14 @@ export class SessionApp extends PeerApp {
     // The typed line with the session named: "message nogli: hi" -> "message nogli/desk: hi".
     const words = line.trim().replace(/^peerlink\s+/i, "");
     const named = (where: string): string => {
+      if (!words) return `message ${lower}/${where}:`;
       const m = /^(message|tell|file)\s+[^:\n]{1,80}?\s*:\s*([\s\S]*)$/i.exec(words);
       if (m) return `${m[1]!.toLowerCase()} ${lower}/${where}: ${m[2]}`;
       const f = /^send\s+\S{1,40}\s+(the\s+files?\s+[\s\S]+)$/i.exec(words);
       return f ? `send ${lower}/${where} ${f[1]}` : `message ${lower}/${where}: ${words.replace(/^(?:message|tell)\s+/i, "")}`;
     };
     const options = [...rows.map((x) => ({ label: open.has(x.toLowerCase()) ? `${`${lower}/${x}`.padEnd(wide)}● open` : `${lower}/${x}`, then: named(x) })), { label: "Not now", then: NOT_NOW }];
-    const head = `Which of ${lower}'s sessions should get it?\n\n  Your text is kept with this list: its number sends it.`;
+    const head = words ? `Which of ${lower}'s sessions should get it?\n\n  Your text is kept with this list: its number sends it.` : `Which of ${lower}'s sessions should get it?`;
     return (await withNumbers(this, { choose: { options } }, head, false, null)).say;
   }
 

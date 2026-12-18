@@ -207,6 +207,27 @@ describe("names", () => {
     await expect(w1.renameSession("sara")).rejects.toThrow(/contact named "Sara"/);
   });
 
+  it("SEL-017: a reply to a message from a terminal, and the person shares two sessions: rows with the text, and Not now", async () => {
+    const sara = await contact("Sara");
+    await updateState((s) => {
+      addReachable(s, sara.code, `e${"a".repeat(19)}`, "api");
+      addReachable(s, sara.code, `e${"b".repeat(19)}`, "web");
+    });
+    const a = appFor((await project("one")).id);
+    await updateState((s) => {
+      s.sessions[a.session] ??= { last_seq: 0, seen: {}, inbox: {} };
+      s.sessions[a.session]!.inbox[ulid()] = { from: sara.code, relay: RELAY, from_session: "terminal", thread: ulid(), hop: 0, received_at: Date.now() };
+    });
+    const r = (await runCommand(a, "reply sara: thanks, it works", true)) as { say: string; choose: { options: Array<{ label: string; then: string }> } };
+    expect(r.say).toBe("Sara wrote from a terminal, where no answer can arrive.\nWhich of Sara's sessions should get it?");
+    expect(r.choose.options).toEqual([
+      { label: "sara/api", then: "message sara/api: thanks, it works" },
+      { label: "sara/web", then: "message sara/web: thanks, it works" },
+      { label: "Not now", then: "not now" },
+    ]);
+    expect(sends()).toBe(0);
+  });
+
   it("hints name a contact with the whole name, and that form works, also with a session after it", async () => {
     const sara = await contact("Sara Ali");
     await updateState((s) => addReachable(s, sara.code, `e${"a".repeat(19)}`, "My App"));
