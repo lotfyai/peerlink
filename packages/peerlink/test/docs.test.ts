@@ -63,10 +63,22 @@ describe("documents", () => {
   });
 
   it("every command in the README is a command of peerlink", () => {
-    const known = new Set(`${helpText(null, false)} opencode`.match(/[a-z]+/g));
-    const used = [...read("README.md").matchAll(/`peerlink ([a-z]+)/g)].map((m) => m[1]!);
+    const known = new Set(`${helpText(null)} opencode`.match(/[a-z]+/g));
+    // (In a session a line starts with "/peer"; in a terminal with the name of the program.)
+    const used = [...read("README.md").matchAll(/`(?:\/peer|peerlink) ([a-z]+)/g)].map((m) => m[1]!);
     expect(used.length).toBeGreaterThan(20);
     for (const w of used) expect(known.has(w), w).toBe(true);
+  });
+
+  it("no document names an old slash command; the word in front is /peer, and the README warns about /share", () => {
+    for (const f of DOCS) {
+      const text = read(f);
+      // ("/peerlink" stands only as the name that peerlink uses where another tool has "/peer".)
+      expect(text, f).not.toMatch(/[`"' (]\/peerlink-[a-z]|\$peer-[a-z]|\$peer [a-z]/);
+      for (const m of text.matchAll(/[`"' (]\/peerlink(?![\w./-])[^\n]{0,80}/g)) expect(text.slice(Math.max(0, m.index - 200), m.index + 120), `${f}: ${m[0]}`).toMatch(/another tool|of your own|leaves it alone|skills\/peerlink|\/peerlink:/);
+    }
+    expect(read("README.md")).toMatch(/`\/share` alone is not peerlink/);
+    expect(read("README.md")).toContain("`/peer share with sara`");
   });
 
   it("the README stays short: the details are in docs", () => {

@@ -61,6 +61,8 @@ done
 # "$peer" never was one: it is a name of a variable in code.)
 case $rest in
   '"/'[Pp][Ee][Ee][Rr]' '* | '"/'[Pp][Ee][Ee][Rr]'"'*) rest="\"peerlink${rest#??????}" ;;
+  # The line of an invite, pasted as it is: "peer accept https://peerlink-cli.com/i/#...". (No other line with the plain word peer.)
+  '"'[Pp][Ee][Ee][Rr]' '[Aa][Cc][Cc][Ee][Pp][Tt]' https://peerlink-cli.com/i/'*) rest="\"peerlink${rest#?????}" ;;
   '"/'[Pp][Ee][Ee][Rr]-[Tt][Oo]-*) rest="\"peerlink message ${rest#??????????}" ;;
   '"/'[Pp][Ee][Ee][Rr]-*) rest="\"peerlink ${rest#???????}" ;;
   '"$'[Pp][Ee][Ee][Rr][Ll][Ii][Nn][Kk]-[Tt][Oo]-*) rest="\"peerlink message ${rest#??????????????}" ;;

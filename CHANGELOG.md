@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **The word in front of a command is `/peer`.** In Claude Code, OpenCode and Antigravity you type `/peer share with sara`, `/peer message sara: hi`, `/peer status`; `/peer` alone opens the home screen. The old names `/peerlink`, `/peerlink-<command>` and `/peerlink-to-<session>` are gone.
+- **Codex keeps `$peerlink`** (`$peerlink share with sara`): Codex takes no `/` command from a tool, and `$peer` is a normal name of a variable in code.
+- **The word `peerlink` with no sign still works everywhere** (`peerlink share with sara`): in every agent, where Claude Code cannot load peerlink's list, and in a terminal.
+- **A shorter list in your agent.** Seven rows for every day (`/peer-message`, `/peer-reply`, `/peer-send`, `/peer-share`, `/peer-unshare`, `/peer-inbox`, `/peer-status`) and at most six rows for sessions (`/peer-to-sara-payments`), where 23 and 20 stood. Every other command is typed after `/peer`.
+- **Every answer names its next step in the form of the place where you are**: `/peer unshare sara` in Claude Code, `$peerlink unshare sara` in Codex, `peerlink unshare sara` in a terminal.
+- **A name that another tool has.** If another tool has `/peer` in Claude Code or a skill `peer` in Antigravity, peerlink leaves it alone, uses `/peerlink` there, and says so in one line. One taken name no longer stops peerlink's other names.
+- **The line of an invite is `peer accept <link>`.** Paste it as it is: in a session of any agent (with no slash too) and in a terminal.
+- `msg` is a short word for `message`: `/peer msg sara: hi`.
+- `/share` alone is not peerlink: in Claude Code it is Claude Code's own command, and it sends your conversation as a report.
+
 ## 0.3.0-rc.18
 
 - **One list for everybody who can get a session.** `peerlink share with` now shows your contacts, a chat app (`mcp`) and a service (`webhook`). `peerlink share with mcp` and `peerlink share with webhook` work as typed lines too.

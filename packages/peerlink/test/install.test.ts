@@ -290,7 +290,7 @@ describe("the peerlink launcher", () => {
     expect(oc).toContain("OPENCODE_CONFIG_CONTENT=");
     expect(oc).toContain(`'${JSON.stringify(opencodeRunConfig(app))}'`);
     expect(opencodeRunConfig(app).plugins).toEqual([app]);
-    expect(opencodeRunConfig(app).commands.peerlink!.template).toContain("$ARGUMENTS");
+    expect(opencodeRunConfig(app).commands.peer!.template).toContain("$ARGUMENTS");
     // No agent starts from `peerlink` alone or from `peerlink claude|codex`: help, and the new way.
     expect(s).toContain(`"") exec '${process.execPath}' "$APP/dist/cli.js" help ;;`);
     expect(s.trim().split("\n").at(-1)).toBe(`exec '${process.execPath}' "$APP/dist/cli.js" "$@"`);
@@ -319,7 +319,7 @@ describe("agent-config.mjs (one run of peerlink opencode)", () => {
     const cfg = JSON.parse(r.out);
     expect(cfg.plugins).toEqual(["their-plugin", "/apps/0.2.7"]);
     expect(cfg.model).toBe("x/y");
-    expect(cfg.commands.peerlink.template).toContain("$ARGUMENTS");
+    expect(cfg.commands.peer.template).toContain("$ARGUMENTS");
     const bad = await node([f, "opencode", mine], { OPENCODE_CONFIG_CONTENT: "not json" });
     expect(bad.code).toBe(1);
     expect(bad.err).toContain("OPENCODE_CONFIG_CONTENT");

@@ -127,7 +127,7 @@ describe("an invite with usernames", () => {
     await lotfy.userSays();
     expect((await cmd(lotfy, "yes")).say).toBe("✓ You are lotfy, for ever\n\n  To connect with a person: peerlink invite");
     const inv = await cmd(lotfy, "invite");
-    expect(inv.say).toMatch(/^Send this line to one person(?: {3}✓ copied)?\n\n {2}peerlink accept https:\S+\n\n {2}It works one time, for 24 hours, and shares no session\.\n {2}New to peerlink\? The link shows the first steps\.$/);
+    expect(inv.say).toMatch(/^Send this line to one person(?: {3}✓ copied)?\n\n {2}peer accept https:\S+\n\n {2}It works one time, for 24 hours, and shares no session\.\n {2}New to peerlink\? The link shows the first steps\.$/);
     const line = `accept ${linkIn(inv.say)}`;
     expect((await cmd(sara, line)).say).toBe(`First choose your username: the other person sees it\n\n  The link still works: accept it again after that.\n  ${step}`);
     await take(sara, "sara");
@@ -145,7 +145,7 @@ describe("an invite with usernames", () => {
 
   it("a word after invite is no name; a contact and an own agent answer as before", async () => {
     const r = await cmd(lotfy, "invite omar");
-    expect(r.say).toMatch(/peerlink accept https:/);
+    expect(r.say).toMatch(/peer accept https:/);
     expect(r.say).toContain('"omar" is not saved: each person has their own username.');
     expect((await cmd(lotfy, "invite sara")).say).toMatch(/^sara is already a contact\n/);
     expect((await cmd(lotfy, "invite codex")).say).toMatch(/^Codex is your own agent/);
@@ -327,7 +327,7 @@ describe("the terminal", () => {
     expect((await cli(["username"], env)).out).toMatch(/^You are zeina\n/);
     expect((await cli(["whoami"], env)).out).toMatch(/username: +zeina\n/);
     const inv = await cli(["invite"], env, { tty: true });
-    expect(inv.out).toMatch(/Send this line to one person\n\n {2}peerlink accept https:\S+\n/);
+    expect(inv.out).toMatch(/Send this line to one person\n\n {2}peer accept https:\S+\n/);
     // Uninstall names it in its question.
     const un = await cli(["uninstall"], env, { tty: true, answers: ["n"], ask: "Remove peerlink?" });
     expect(un.out.replace(/\s+/g, " ")).toContain("Nobody can use the name zeina again, also not you.");

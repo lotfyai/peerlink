@@ -11,7 +11,7 @@ const WAITS = { color: "warning" };
 const TYPE = { color: AZURE };
 
 /** Something to type: peerlink's own commands, a slash command, the agents' and npm's lines. */
-const COMMAND = /^(?:peerlink\s|[/$](?:peer|reload|quit)|npx\s|claude\s|codex\s|git\s)/;
+const COMMAND = /^(?:peerlink\s|peer accept\s|[/$](?:peer|reload|quit)|npx\s|claude\s|codex\s|git\s)/;
 
 /** "● online", "○ closed, 2 h ago": the sign in its color, then the words. */
 function state(text, style, hollow = QUIET) {

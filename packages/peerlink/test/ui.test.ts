@@ -4,7 +4,7 @@ import { wrap, logoFrame, typeHidden } from "../src/ui.ts";
 
 describe("wrap", () => {
   it("keeps every word, in order, in lines of at most the width", () => {
-    const s = "Then type /peerlink sara to invite someone, or /peerlink accept <link> if you got an invite link.";
+    const s = "Then type /peer invite to connect with a person, or /peer accept <link> if you got an invite link now.";
     const lines = wrap(s);
     expect(lines).toHaveLength(2);
     for (const l of lines) expect(l.length).toBeLessThanOrEqual(76);

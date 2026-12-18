@@ -965,7 +965,7 @@ async function installClaude(src: string, version: string, app: string, fullVers
   // (Windows: Node.js itself, with no shell, so it works with and without Git Bash.)
   for (const g of hooks.hooks.UserPromptSubmit ?? []) for (const h of g.hooks) Object.assign(h, WINDOWS ? { command: "node", args: [filterPath()] } : { command: claudeHookCommand() });
   // Tab completion and the moving dot (a module that runs inside Claude Code).
-  for (const f of ["register.js", "complete.mjs", "paint.mjs"]) await fs.copyFile(path.join(src, "hooks", f), path.join(plugin, "hooks", f));
+  for (const f of ["register.js", "complete.mjs", "paint.mjs", "root.mjs"]) await fs.copyFile(path.join(src, "hooks", f), path.join(plugin, "hooks", f));
   await fs.writeFile(path.join(plugin, "hooks", "hooks.json"), json(hooks));
   // Plain words ("please add Ali"): a small skill tells the model which peerlink line the person types.
   await fs.rm(path.join(plugin, "skills"), { recursive: true, force: true });

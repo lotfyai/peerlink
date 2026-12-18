@@ -213,8 +213,8 @@ describe("every slash command", () => {
       expect(await typed(ali, `${first} help`, where), root).toMatch(root === "peerlink" ? /^All commands, with the word peerlink before them/ : new RegExp(`^All commands, with ${root.replace("$", "\\$")} before them`));
       // What is for a terminal stays the program's own line, in every place. (Codex: its own list in that place.)
       expect(await typed(ali, `${first} help`, where), root).toContain(root === "$peerlink" ? "To choose from a list: $peer" : "To remove peerlink, in a terminal: peerlink uninstall");
-      // The line that goes to another person works in every place: the plain word.
-      expect(await typed(ali, `${first} invite`, where), root).toMatch(/\n {2}peerlink accept https:\/\//);
+      // The line that goes to another person is the same in every place, and every place takes it as it is.
+      expect(await typed(ali, `${first} invite`, where), root).toMatch(/\n {2}peer accept https:\/\//);
     }
     // The mod keeps its root for the other hooks of this Claude Code process (run/mod-<process id>): a line with no word of the mod has its form too.
     const mark = path.join(ali.home, "run", `mod-${process.pid}`);
@@ -227,6 +227,20 @@ describe("every slash command", () => {
       await fs.rm(mark, { force: true });
     }
   }, 240_000);
+
+  it("the line of an invite, pasted as it is: \"peer accept <link>\" is taken with no sign in every agent; no other line with the plain word peer", async () => {
+    for (const where of [{}, { root: "/peer" }, { codex: true }] as Where[]) {
+      expect(await typed(ali, "peer accept https://peerlink-cli.com/i/#abc", where), JSON.stringify(where)).toMatch(/^That invite link is not complete/);
+      expect(await typed(ali, "peerlink accept https://peerlink-cli.com/i/#abc", where), JSON.stringify(where)).toMatch(/^That invite link is not complete/);
+      for (const line of ["peer review this change", "peer accept the offer of the other team", "peer accept https://evil.example/i/#abc", "peer status", "peer share sara", "peer message handler crashes on an empty payload", "please peer accept https://peerlink-cli.com/i/#abc"])
+        expect(await typed(ali, line, where), `${JSON.stringify(where)} ${line}`).toBeNull();
+    }
+  }, 120_000);
+
+  it("the two copies of root.mjs are the same file (each plugin is installed apart)", async () => {
+    const copy = (plugin: string) => fs.readFile(path.resolve(HOOKS, "../..", plugin, "hooks", "root.mjs"), "utf8");
+    expect(await copy("plugin-anywhere")).toBe(await copy("plugin"));
+  });
 
   it("the words of the table: each one is a word that the hook takes after the root", async () => {
     // (No word of the list of rows, of the help or of the completion is missing in the table that `shown` reads.)

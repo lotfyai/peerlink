@@ -7,7 +7,7 @@
   - **Mailbox**, one per code (`getByName(code)`): sockets of that code's sessions (Hibernation API), envelopes until acked, receipts, contacts, invites, hooks.
   - **Directory**, many small objects, each with a part of the shared indexes: hook-secret hash → code, invite-token hash → code, usernames, new codes per IP hash per day, daily usage counters. Which row is in which object: `packages/relay/src/shards.ts`, and why: [CAPACITY.md](CAPACITY.md). A relay that is too busy at a moment answers `busy` (503): try again.
 - **Plugin** (`plugin/`): the MCP server config, the skills, the task subagents, the monitor, the sharing bar, and the hooks (`signal.mjs`, `guard.mjs`).
-- **Filter** (`plugin-anywhere/`): the prompt filter that runs exact `peerlink …` commands in sessions where peerlink is not on yet.
+- **Filter** (`plugin-anywhere/`): the prompt filter that runs exact peerlink commands in sessions where peerlink is not on yet.
 
 ## Identity
 

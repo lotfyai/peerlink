@@ -1,6 +1,6 @@
 # Troubleshooting
 
-`peerlink doctor` prints one fix per problem. Common ones:
+`/peer doctor` prints one fix per problem. Common ones:
 
 - *Claude Code X is too old for peerlink. Run: claude update*
 - *Your organization turns Claude Code channels off.* (advanced mode only: use the normal plugin monitor, which needs no channels)

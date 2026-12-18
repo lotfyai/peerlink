@@ -32,6 +32,9 @@ describe("an answer in Claude Code", () => {
     expect(styled("    peerlink   Claude Code")).toEqual(["peerlink:bold"]);
     expect(pieces("  That session is closed, or peerlink is off in it.")).toEqual([["  That session is closed, or peerlink is off in it.", null]]);
     expect(styled("  peerlink accept https://peerlink-cli.com/i/#x")).toEqual(["peerlink accept https://peerlink-cli.com/i/#x:#1D7CF2"]);
+    expect(styled("  peer accept https://peerlink-cli.com/i/#x")).toEqual(["peer accept https://peerlink-cli.com/i/#x:#1D7CF2"]);
+    expect(styled("  To stop it: /peer unshare sara").at(-1)).toBe("/peer unshare sara:#1D7CF2");
+    expect(styled("  To stop it: $peerlink unshare sara").at(-1)).toBe("$peerlink unshare sara:#1D7CF2");
   });
 
   it("no word is lost: only the colon of a label and the commas between names become space", () => {

@@ -111,14 +111,16 @@ describe("links between two sessions of one person", () => {
       JSON.parse(await cli(["anywhere-hook", "--codex"], JSON.stringify({ session_id: "cx-1", turn_id: "t-1", cwd: dir, hook_event_name: "UserPromptSubmit", prompt }), { PEERLINK_TEST_CLAUDE_ARGS: "codex" })).stopReason as string;
 
     const inv = await cli(["invite"]);
-    const line = /peerlink accept https:\/\/\S+/.exec(inv)?.[0] ?? "";
+    const line = /peer accept https:\/\/\S+/.exec(inv)?.[0] ?? "";
     expect(line, inv).not.toBe("");
     // In a terminal: the answer says whose link it is, and the link stays good.
     expect(await cli(line.split(" ").slice(1))).toContain("This is your own invite link. Send it to the other person.");
     expect(await typed(line)).toContain('Your own sessions need no invite\n\n  This session is "cx-codex".\n  To send it a message from your terminal or from your other sessions:\n  peerlink message cx-codex: <text>');
     // Nobody else can use the link now.
     const sara = await session(otherHome, "sara-own-link");
-    expect((await cmd(sara, line.replace("peerlink ", ""))).isError).toBe(true);
+    expect((await cmd(sara, line.replace(/^peer /, ""))).isError).toBe(true);
+    // (The whole pasted line, handed over by an agent, is the same command.)
+    expect((await cmd(sara, line)).isError).toBe(true);
 
     // Codex starts later: the terminal's message waits for it.
     const sent = await cli(["message", "cx-codex:", "hi from the terminal"]);
@@ -249,7 +251,7 @@ describe("links between two sessions of one person", () => {
     const acc = await cmd(codex, `accept ${inviteLink}`);
     expect(acc.isError, acc.text).toBe(false);
     expect(acc.data.say).toBe(
-      'Connected to your Claude Code session "claude"\n\n  It sends messages to this session with: message codex: <text>\n  To send it a message: peerlink message claude: <text>',
+      'Connected to your Claude Code session "claude"\n\n  It sends messages to this session with: message codex: <text>\n  To send it a message: $peerlink message claude: <text>',
     );
     // The session that made the link hears about it (helper to helper), in its bar: no model turn.
     expect(await barNotice(home, "Your Codex session accepted your invite link")).toBe('Your Codex session accepted your invite link (it is "codex" now)');
@@ -295,7 +297,7 @@ describe("links between two sessions of one person", () => {
     // "add" for a linked session says so, and makes no new link.
     expect((await cmd(claude, "add codex")).data.say).toBe("Codex is your own agent, so it needs no invite\n\n  To send it a message: peerlink message codex: <text>");
     // The same link again: already connected (no relay needed for that answer either).
-    expect((await cmd(codex, `accept ${inviteLink}`)).data.say).toBe("You already accepted this link: this session and claude are connected\n\n  To send a message: peerlink message claude: <text>");
+    expect((await cmd(codex, `accept ${inviteLink}`)).data.say).toBe("You already accepted this link: this session and claude are connected\n\n  To send a message: $peerlink message claude: <text>");
   }, 60_000);
 
   it("a message from a turn that handles a contact's message says it relays that contact", async () => {

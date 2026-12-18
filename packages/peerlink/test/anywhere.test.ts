@@ -371,7 +371,8 @@ exit 0
     const market = path.join(s.home, "anywhere-marketplace");
     // Tab completion and the moving dot come with it.
     expect(JSON.parse(await fs.readFile(path.join(market, "plugin", "hooks", "hooks.json"), "utf8")).modules).toEqual(["./register.js"]);
-    for (const f of ["register.js", "complete.mjs"]) expect(existsSync(path.join(market, "plugin", "hooks", f)), f).toBe(true);
+    // (Every file that register.js imports: a missing one stops the whole module.)
+    for (const f of ["register.js", "complete.mjs", "paint.mjs", "root.mjs"]) expect(existsSync(path.join(market, "plugin", "hooks", f)), f).toBe(true);
     expect(await log()).toEqual(expect.arrayContaining([`plugin marketplace add ${market}`, "plugin install peerlink-anywhere@peerlink-local --scope user"]));
     const hooks = JSON.parse(await fs.readFile(path.join(market, "plugin", "hooks", "hooks.json"), "utf8"));
     expect(Object.keys(hooks.hooks)).toEqual(["UserPromptSubmit"]);
@@ -762,7 +763,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
     const inv = answer((await hook(ali, hookInput("peerlink invite sara", { session_id: "plain-1" }))).out);
     expect(inv.reason).toContain("Send this line to one person");
     expect(inv.reason.endsWith(RECEIVE_LINE), inv.reason).toBe(true);
-    const line = /peerlink accept https?:\/\/\S+\/i\/\S+/.exec(inv.reason)?.[0];
+    const line = /peer accept https?:\/\/\S+\/i\/\S+/.exec(inv.reason)?.[0];
     expect(line).toBeTruthy();
     const endpoint = async (h: string) => (JSON.parse(await fs.readFile(path.join(h, "endpoints.json"), "utf8")).byDir as Record<string, { id: string; shares: string[] }>)[project(h)]!;
     const invites = async () => Object.values(JSON.parse(await fs.readFile(path.join(ali, "state.json"), "utf8")).invites as Record<string, { endpoint?: string }>);

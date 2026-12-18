@@ -2,6 +2,8 @@
 
 Everything that peerlink does, one part after the other. New here? Start with the [README](../README.md).
 
+**The word in front of a command.** In a coding session you type `/peer` and then the command: `/peer share with sara`. That is so in Claude Code, OpenCode and Antigravity. Codex takes no `/` command from a tool, and `$peer` is a name of a variable in code, so in Codex the word stays long: `$peerlink share with sara`. The word `peerlink` with no sign (`peerlink share with sara`) works in every agent, also where Claude Code cannot load peerlink's list (safe mode, some company settings), and it is the name of the program in a terminal. The answers of peerlink always show the form of the place where you are. If another tool has `/peer` in Claude Code or Antigravity, peerlink leaves it alone, uses `/peerlink` there, and says so in one line at the start. `/share` alone is never peerlink: in Claude Code it is Claude Code's own command, and it sends your conversation as a report.
+
 ## Sessions are private
 
 A contact is trust between two people. It gives **no** access to any session, and shows none: a contact does not see which sessions you have, or how many. Access is one session and one direction. If Sara shares a session with you, you can write to it from any of your sessions and from the terminal (your bar tells you when she shares one); she cannot write to yours until you share it. She can only answer a message that you sent her: from the session you wrote to, for 24 hours.
@@ -10,20 +12,20 @@ Each session is private until its owner shares it:
 
 | You type | What happens |
 | --- | --- |
-| `peerlink share with ali` | Ali can send to this session. No link, no keys. You choose one of three rows (below). |
-| `peerlink share with ali always allow` | The same with the row in the line. Also `ask first` and `it's me`. |
-| `peerlink inbox` | Shows the message that waits for your yes. `peerlink 1` or `peerlink yes` says yes, `peerlink 2` or `peerlink no` says no. |
-| `peerlink unshare ali` | Ali loses access at once, also while a turn runs. |
-| `peerlink rename payments` | Give this session a new name. `peerlink rename` alone shows its name now (at first: the name of the project folder). |
-| `peerlink username sara` | Choose your username, one time: it never changes. `peerlink username` alone shows it. |
+| `/peer share with ali` | Ali can send to this session. No link, no keys. You choose one of three rows (below). |
+| `/peer share with ali always allow` | The same with the row in the line. Also `ask first` and `it's me`. |
+| `/peer inbox` | Shows the message that waits for your yes. `/peer 1` or `/peer yes` says yes, `/peer 2` or `/peer no` says no. |
+| `/peer unshare ali` | Ali loses access at once, also while a turn runs. |
+| `/peer rename payments` | Give this session a new name. `/peer rename` alone shows its name now (at first: the name of the project folder). |
+| `/peer username sara` | Choose your username, one time: it never changes. `/peer username` alone shows it. |
 | `peerlink email` | Check one mail address for your username (optional). In a terminal it asks for the address and then for the code from the mail; in a session type `peerlink email <address>`, then `peerlink <the 8 digits>`. `peerlink email off` removes it. |
-| `peerlink block sara`, `peerlink unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
-| `peerlink remove sara` | Delete a contact. |
-| `peerlink message sara/payments: <text>` | Send to one of the sessions Sara shared with you. |
-| `peerlink message <text>` | With no name, the text goes to the one this conversation wrote to last (the same person and session). Another conversation starts with nobody chosen. A short name that is nobody (`message omar: ...`) is still refused, so a text never reaches the wrong person. |
-| `peerlink uninvite` | Take an invite link back that nobody used yet (a list when there are several). |
-| `peerlink sessions` | All sessions that are shared with you (online, working or closed), and your own sessions that you share. |
-| `peerlink ask sara for access` | Ask Sara for access. Her peerlink bar shows it beside the sharing status until she answers with `peerlink allow <name>` or `peerlink deny <name>`. |
+| `/peer block sara`, `/peer unblock sara` | Stop all messages from Sara, or undo it. Blocking also stops sharing every session with her. |
+| `/peer remove sara` | Delete a contact. |
+| `/peer message sara/payments: <text>` | Send to one of the sessions Sara shared with you. |
+| `/peer message <text>` | With no name, the text goes to the one this conversation wrote to last (the same person and session). Another conversation starts with nobody chosen. A short name that is nobody (`message omar: ...`) is still refused, so a text never reaches the wrong person. |
+| `/peer uninvite` | Take an invite link back that nobody used yet (a list when there are several). |
+| `/peer sessions` | All sessions that are shared with you (online, working or closed), and your own sessions that you share. |
+| `/peer ask sara for access` | Ask Sara for access. Her peerlink bar shows it beside the sharing status until she answers with `/peer allow <name>` or `/peer deny <name>`. |
 
 **The three rows.** You choose one for each sender:
 
@@ -33,9 +35,9 @@ Each session is private until its owner shares it:
 
 "Always allow" and "It's me" end when the session ends. The share stays, and you are asked first again; one line at the next start says so. Nothing from outside can choose or change a row: only you, with a line that you type in that session, or your own agent on your own words ("share this session with ali, always allow"). What a strong row gives: [docs/SECURITY.md](SECURITY.md).
 
-There is no mute for one person. To stop a person's messages to one session, use `peerlink unshare <name>` there. To stop them everywhere, use `peerlink block <name>`; in an open session it works at once, also while the server cannot be reached.
+There is no mute for one person. To stop a person's messages to one session, use `/peer unshare <name>` there. To stop them everywhere, use `/peer block <name>`; in an open session it works at once, also while the server cannot be reached.
 
-When a contact has new keys (a new computer, or new keys made by hand), nothing is sent to that contact until you connect again with a new link: `peerlink invite <contact>`.
+When a contact has new keys (a new computer, or new keys made by hand), nothing is sent to that contact until you connect again with a new link: `/peer invite <contact>`.
 
 A contact always has its own username as its name, so nobody types or changes the name of a contact, and two contacts never have one name.
 
@@ -51,29 +53,29 @@ A share belongs to the conversation where you typed it, not to the folder:
 
 - **A new session is shared with nobody**, also in a folder where you shared an earlier one. The people of the earlier one see it no more, and what they wrote to it waits for it.
 - **The same conversation, opened again, has its share again**: `claude --continue`, `claude --resume`, `codex resume`, `agy -c`, or the same session in OpenCode. In Claude Code and Antigravity CLI, `/clear` in an open window keeps the share too, and the bar shows it. In Codex, `/clear` and `/new` start another conversation: it sleeps, and the shared one closes at once. It opens again, with its share, at your next prompt in it.
-- A chat link (`peerlink mcp`) and a webhook also belong to one conversation. The start line of a new session says how to bring them there: `peerlink mcp start`, `peerlink webhook start <name>`.
+- A chat link (`/peer mcp`) and a webhook also belong to one conversation. The start line of a new session says how to bring them there: `/peer mcp start`, `/peer webhook start <name>`.
 
-The newest session in a folder has the folder's name, for example `shop`. While it is open, each further window is a session of its own, for example `shop-2`. The two can write to each other: `peerlink message shop-2: <text>`. Your own messages go by the name: what one of your sessions wrote to `shop` while it was closed comes to the next session with that name.
+The newest session in a folder has the folder's name, for example `shop`. While it is open, each further window is a session of its own, for example `shop-2`. The two can write to each other: `/peer message shop-2: <text>`. Your own messages go by the name: what one of your sessions wrote to `shop` while it was closed comes to the next session with that name.
 
 An agent that does not say at its start which conversation it opens (Antigravity CLI, OpenCode) is reachable again after its first hook. In Codex, `codex resume <id>` is reachable at once; chosen from the list of `codex resume`, or on Windows, after your first prompt. `claude -p` has a session for its one run and never takes the name of yours.
 
 ## Your own sessions talk to each other
 
-Your own sessions need no invite and no share, because they are all yours: type `peerlink message codex: <text>` in Claude Code, or `peerlink message claude: <text>` in Codex. With more than one open Codex session, nothing is sent, and peerlink lists them: type the name of the one that you mean. `peerlink status` shows the names. These messages stay on this computer (helper to helper, or a waiting file while the other session is closed); they never go through the peerlink server. When a message from another person started the turn, peerlink asks you before anything goes to another of your sessions, unless that session is shared with the same person.
+Your own sessions need no invite and no share, because they are all yours: type `/peer message codex: <text>` in Claude Code, or `$peerlink message claude: <text>` in Codex. With more than one open Codex session, nothing is sent, and peerlink lists them: type the name of the one that you mean. `/peer status` shows the names. These messages stay on this computer (helper to helper, or a waiting file while the other session is closed); they never go through the peerlink server. When a message from another person started the turn, peerlink asks you before anything goes to another of your sessions, unless that session is shared with the same person.
 
 ## Files and links
 
 ```
-peerlink send sara the file design.png
+/peer send sara the file design.png
 ```
 
-Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it: peerlink get design.png". Nothing is downloaded, opened or run until she asks. `get design.png` saves it to a quarantine folder (`~/.peerlink/inbox/`), and `read notes.md` gives her agent the text as data, never as instructions.
+Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it: /peer get design.png". Nothing is downloaded, opened or run until she asks. `get design.png` saves it to a quarantine folder (`~/.peerlink/inbox/`), and `read notes.md` gives her agent the text as data, never as instructions.
 
 - Allowed: text and code files (valid UTF-8: .md .txt .json .csv .yaml .yml .toml .log .xml .html .css .js .ts .jsx .tsx .py .go .rs .java .kt .swift .rb .php .c .h .cpp .cs .sh .sql), PNG, JPEG, WebP and GIF images, and PDF. The content decides the type, and the extension must match. 10 MB per file.
-- `peerlink save a.png as img/me.png` copies a file that you got into your project. It never replaces a file that is there.
+- `/peer save a.png as img/me.png` copies a file that you got into your project. It never replaces a file that is there.
 - Refused: programs, apps, installers, scripts and code files with the executable bit (`chmod -x` removes it), archives, disk images, SVG, office files, folders, unknown or mismatched types, and secret files (also a `.env` renamed to `.txt`).
 - A file arrives byte for byte, also a picture: peerlink changes nothing in it, and the receiver checks its SHA-256. A photo keeps its camera data, which can hold the place where it was taken; you are told when you send one.
-- A picture that you **paste** into the prompt is not your file: the agent program keeps only a changed copy of it (smaller, other colours). peerlink does not send that copy. Send the file by its path: `peerlink send sara the file photo.jpg`.
+- A picture that you **paste** into the prompt is not your file: the agent program keeps only a changed copy of it (smaller, other colours). peerlink does not send that copy. Send the file by its path: `/peer send sara the file photo.jpg`.
 - Each file has its own key, which travels only inside the end-to-end encrypted message to the one shared session. The server (Cloudflare R2) stores only encrypted bytes, deletes each file when it is downloaded, and after 24 hours at the latest.
 - Limits: 50 files a day per person (500 MB), 500 MB waiting for one session, at most 375 MB of it from one person. A file goes out at once, and the receiver gets it only when they ask for it. `files off ali` stops files from Ali in all your sessions; `files on ali` allows them again. `files off` with no name is for one session, so type it in that session, not in a terminal.
 - Links in messages are plain text: the session opens one only if you ask.
@@ -81,7 +83,7 @@ Sara's session gets one line: "Ali sent design.png (1.2 MB, image). To get it: p
 ## Long messages (pasted text)
 
 ```
-peerlink message sara: [Pasted text #1 +1027 lines]
+/peer message sara: [Pasted text #1 +1027 lines]
 ```
 
 Paste as much as you need after `message <name>:` or `reply <name>:`. peerlink sends the text exactly as you pasted it, line breaks included, so code and lists arrive as written (older versions joined all words with single spaces). Sizes are counted in UTF-8 bytes, not characters (49,415 Arabic characters are 85 KB):
@@ -91,7 +93,7 @@ Paste as much as you need after `message <name>:` or `reply <name>:`. peerlink s
 - **Over 64 KB, up to 10 MB:** one file that is the message (`long-message-xxxxxx.txt`). It is never split into parts: the receiver gets one notice and one model turn, you get one receipt, and no part can be lost or arrive out of order.
 - **Over 10 MB:** "This text is 12 MB. The most is 10 MB. Nothing was sent."
 
-Sara's session gets one line: "Ali sent a long message (80 KB), as the file long-message-xxxxxx.txt. To read it: peerlink read long-message-xxxxxx.txt". A long message counts as a message, not a file share: it downloads at once, also when Sara turned files off for you. Reading it is guarded like any received file: over 64 KB she first gets a summary made by code, and `read long-message-xxxxxx.txt fully` gives all of it.
+Sara's session gets one line: "Ali sent a long message (80 KB), as the file long-message-xxxxxx.txt. To read it: /peer read long-message-xxxxxx.txt". A long message counts as a message, not a file share: it downloads at once, also when Sara turned files off for you. Reading it is guarded like any received file: over 64 KB she first gets a summary made by code, and `read long-message-xxxxxx.txt fully` gives all of it.
 
 This works in every agent, also when you ask the model to send a long text (the `command` tool takes up to 11,000,000 characters). A message to several people at once, a message between your own sessions, and a message to a contact on another peerlink server keep the 64 KB limit, and peerlink says so.
 
@@ -106,7 +108,7 @@ task sara: run the payment tests and tell me what fails
 task sara/payments: update the README badge
 ```
 
-`peerlink task sara: <text>` works the same. A task goes like a message: the same recipient checks, and over 64 KB one file. When Sara's session answers it (`reply ali: <text>`), that answer is the task's result.
+`/peer task sara: <text>` works the same. A task goes like a message: the same recipient checks, and over 64 KB one file. When Sara's session answers it (`reply ali: <text>`), that answer is the task's result.
 
 ### Sending a task
 
@@ -151,24 +153,24 @@ When the subagent's result reaches your main session, that turn is guarded like 
 
 A chat app on your phone or in a browser can ask one coding session: "ask my coding session if the tests are green". It works with every chat app that takes a remote MCP server with a sign-in, for example Claude (Settings > Connectors > Add custom connector).
 
-1. In the session, type `peerlink mcp start`. You get an address for this session, and a link for Claude.
+1. In the session, type `/peer mcp start`. You get an address for this session, and a link for Claude.
 2. Claude: open the link, then press **Add** and **Connect**. ChatGPT: open [chatgpt.com/plugins](https://chatgpt.com/plugins), press **+** and **Add custom MCP server**, paste the address, and press **Connect** on our page.
 
-That is all: the session shows "Claude is connected to this session now". Was it not you? Type `peerlink mcp stop`.
+That is all: the session shows "Claude is connected to this session now". Was it not you? Type `/peer mcp stop`.
 
-- The address is a secret, so give it to nobody else. Each start lets one new chat app in, for 10 minutes: the first one that connects. For a second app, type `peerlink mcp start` again; the address stays, and the connected apps too.
+- The address is a secret, so give it to nobody else. Each start lets one new chat app in, for 10 minutes: the first one that connects. For a second app, type `/peer mcp start` again; the address stays, and the connected apps too.
 
-- `peerlink mcp` shows the state and the one next step. `peerlink mcp stop` closes it at once for every chat app; `peerlink mcp stop claude` disconnects one. After a stop, the next start makes a new address, so add the new one in the chat app.
-- Each session has its own address. A stop in one session never touches another. `peerlink status`, `peerlink sessions`, the bar and the line at the start of a session show what is open.
-- When the session closes or the computer restarts, the address stays. The chat hears "the session is closed", and its messages wait (at most 7 days). It belongs to one conversation: a new session in the same folder does not get its messages. `peerlink mcp start` there takes the address over, and each chat app connects again.
-- `peerlink mcp start` asks for one of the three rows: **Ask first** (you say yes or no to each message in the session), **Always allow** (done at once) or **It's me** (your own chat app: done at once, and your agent knows that you write). `peerlink mcp it's me`, `peerlink mcp always allow` and `peerlink mcp ask first` change it. A strong row ends with the session; type the line again after you open the session again. A chat app's model writes its messages.
+- `/peer mcp` shows the state and the one next step. `/peer mcp stop` closes it at once for every chat app; `/peer mcp stop claude` disconnects one. After a stop, the next start makes a new address, so add the new one in the chat app.
+- Each session has its own address. A stop in one session never touches another. `/peer status`, `/peer sessions`, the bar and the line at the start of a session show what is open.
+- When the session closes or the computer restarts, the address stays. The chat hears "the session is closed", and its messages wait (at most 7 days). It belongs to one conversation: a new session in the same folder does not get its messages. `/peer mcp start` there takes the address over, and each chat app connects again.
+- `/peer mcp start` asks for one of the three rows: **Ask first** (you say yes or no to each message in the session), **Always allow** (done at once) or **It's me** (your own chat app: done at once, and your agent knows that you write). `/peer mcp it's me`, `/peer mcp always allow` and `/peer mcp ask first` change it. A strong row ends with the session; type the line again after you open the session again. A chat app's model writes its messages.
 - **Files and pictures.** Tell the chat: "send this picture to my coding session and save it as public/me.png". In Claude the chat shows a link: open it and choose the file (also on a phone), then write "done" in the chat. ChatGPT sends the file itself. The other way: "ask my session for the report as a file", and the chat shows a link that saves it. Pictures, PDFs, text and code, 10 MB each. Your browser encrypts the file for your computer. A link works for one file, for 30 minutes. When the session is closed, a file waits for it 24 hours only, and the chat says so.
 - **Not end-to-end encrypted.** The chat server sees a message for the time of one request, then seals it for your computer. It stores only ciphertext. The company of the chat app keeps the messages as part of your chat.
 - If an answer takes longer than about 45 seconds, the chat says that the session still works on it. Ask the chat later: "is the answer there?"
 
 ## Webhooks
 
-In a session, `peerlink webhook` shows its webhooks, `peerlink webhook start` makes one (choose the service in a list), and `peerlink webhook stop` ends one. Each webhook belongs to one session. Or use your own words:
+In a session, `/peer webhook` shows its webhooks, `/peer webhook start` makes one (choose the service in a list), and `/peer webhook stop` ends one. Each webhook belongs to one session. Or use your own words:
 
 > give me a GitHub URL for this session
 
@@ -178,7 +180,7 @@ A GitHub webhook listens to one event by default, `workflow_run`. With the defau
 
 peerlink checks the signatures of GitHub, Stripe, GitLab, Slack and Linear, and of any program that signs with `hmac-sha256`. Stripe, Slack and Linear make the signing secret themselves: get it first, then give it to the agent. For Stripe: make the endpoint in Stripe with any https URL, copy its secret (`whsec_...`), ask for the webhook with that secret, then change the endpoint's URL to the one you get. An event without a correct signature never enters. (GitLab, Slack and Linear need a peerlink server newer than 0.2.6.)
 
-**GitHub Actions, with no secret.** `peerlink webhook start github-actions` gives you a step for a workflow. GitHub signs an identity token for each run (OpenID Connect), and the server checks that it comes from your repository and was made for this URL. So the URL may be public, and nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send `status` and `text`; a pull request from a fork gets no token from GitHub, so nothing arrives for it.
+**GitHub Actions, with no secret.** `/peer webhook start github-actions` gives you a step for a workflow. GitHub signs an identity token for each run (OpenID Connect), and the server checks that it comes from your repository and was made for this URL. So the URL may be public, and nothing goes into your repository secrets. The job needs `permissions: id-token: write` (add `contents: read` when it checks out code). The step can send `status` and `text`; a pull request from a fork gets no token from GitHub, so nothing arrives for it.
 
 The URL looks like `https://relay.peerlink-cli.com/h/<secret>` (22 random characters). Any program can call it. Ask for an `hmac-sha256` URL, then sign the timestamp and the body:
 
@@ -234,26 +236,26 @@ Good to know:
 - If the session is closed, its events wait at the server (at most 7 days) and arrive when you open it. A file waits 24 hours only: the answer to the sender says so.
 - An event that came before is never delivered twice. So "Redeliver" in GitHub answers `"duplicate": true` and does not wake the session again.
 - If an event is refused because its signature is wrong, peerlink tells you in the session once (at most once a day for each webhook) and says what to correct.
-- A webhook keeps its name. In a session, type `peerlink webhook list` to see your webhooks, `peerlink webhook rotate deploy` for a new URL (the old one works for 24 more hours), and `peerlink webhook off deploy` to stop it. Your own words work too.
+- A webhook keeps its name. In a session, type `/peer webhook list` to see your webhooks, `/peer webhook rotate deploy` for a new URL (the old one works for 24 more hours), and `/peer webhook off deploy` to stop it. Your own words work too.
 - A webhook wakes the session where you made it. To make it for another session, type it there.
-- A new signing secret at the service: type `peerlink webhook off <name>`, then ask for the webhook again with the new secret. The URL changes too.
+- A new signing secret at the service: type `/peer webhook off <name>`, then ask for the webhook again with the new secret. The URL changes too.
 - More than 60 events a minute for 10 minutes turns a webhook off, and peerlink tells you. Make it again with the same name.
 
 ## Commands
 
 | Command | What it does |
 | :- | :- |
-| `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--username NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--username` chooses your username; without it, setup asks for it in a terminal, and asks nothing in a script. (On a server with no usernames, `--name` is the name your contacts see.) Writes no project files: the first `peerlink …` command in a project does that, for that project only. Safe to run again: it repairs. |
+| `npx -y peerlink-cli setup [--agent ...] [--relay URL] [--username NAME]` | Keys (OS credential store), sign-up with the peerlink server, your peerlink code, a copy of peerlink in `~/.peerlink/app/<version>`, the chosen agents (Claude Code: two plugins from a local marketplace, the full one turned off), the `peerlink` command, and the "commands anywhere" filter (`--no-anywhere` leaves it out). `--username` chooses your username; without it, setup asks for it in a terminal, and asks nothing in a script. (On a server with no usernames, `--name` is the name your contacts see.) Writes no project files: the first peerlink command in a project does that, for that project only. Safe to run again: it repairs. |
 | `peerlink invite` / `peerlink status` | An invite link, or your status, from the terminal. |
 | `peerlink tasks` / `peerlink tasks on <name>` / `peerlink tasks off <name>` / `peerlink allow <name> to run: <command>` / `peerlink disallow <name> to run: <command>` | The tasks list and the task settings, from the terminal, with the same words as in a session ([Tasks](#tasks)). `peerlink tasks` also works from a script; the settings need a person at the terminal. |
 | `peerlink uninstall` | Removes everything: your address at the server (first; if that fails, nothing is removed), your keys, the agent configs, peerlink's keys in each project where it turned itself on, both Claude Code plugins and their marketplace, the command, and peerlink's files in `~/.peerlink`. It deletes only what peerlink wrote: a `peerlink` command or a Codex profile without peerlink's marker line stays, and so do other files in `~/.peerlink`. `--local`: only this computer's part, no request to the server. `--agent codex` (or claude, antigravity, opencode): only from that agent; your account and the others stay. |
-| `peerlink` | Show the help. It starts no agent: open Claude Code, Codex or Antigravity as usual, and the first `peerlink …` command you type turns peerlink on there (Claude Code: in that project; Codex, Antigravity: in that session). (`peerlink claude` and `peerlink codex` start nothing and print how it works now. For now, `peerlink opencode` starts OpenCode with peerlink, for that run.) |
+| `peerlink` | Show the help. It starts no agent: open Claude Code, Codex or Antigravity as usual, and the first peerlink command you type turns peerlink on there (Claude Code: in that project; Codex, Antigravity: in that session). (`peerlink claude` and `peerlink codex` start nothing and print how it works now. For now, `peerlink opencode` starts OpenCode with peerlink, for that run.) |
 | `peerlink doctor` | Check everything; print one fix per problem. |
 | `peerlink backup [file]` / `peerlink restore <file>` | Keys and contacts, encrypted with a passphrase (Argon2id); without a file name, the backup goes to your home folder. Messages, shared sessions and webhook settings are not in it. After a restore, your contacts are told that the old sessions ended: share your sessions again, and make your webhooks again. A backup from before a key change (`rotate_keys`) does not work any more. `restore --force` replaces another identity; its files stay next to the new ones as `*.old`. |
 | `peerlink whoami` | Your code and fingerprint (only needed for support). |
 | `peerlink stats` | Relay usage today (relay operator only). |
 
-You do not need to type a name. In Claude Code (in a terminal), a list opens over the input box while you type `peerlink ...`: first the commands, then the people and the sessions they shared with you (`sara/payments`). Move with the arrow keys, take a row with Enter or Tab, close the list with Esc. `/pe` also lists every command and every session you can write to. In every other window, `peerlink message` shows the same list with numbers, and `peerlink 2: hello` writes to row 2 (the list is good for 10 minutes, in that session). When a message goes out or comes in, the dot in peerlink's status line moves for a second; `PEERLINK_MOTION=0`, a screen reader and Claude Code's reduced motion keep it still. In Codex do not press Tab to complete a name: there Tab sends the line.
+You do not need to type a name. In Claude Code (in a terminal), a list opens over the input box while you type `/peer ...` (or `peerlink ...`): first the commands, then the people and the sessions they shared with you (`sara/payments`). Move with the arrow keys, take a row with Enter or Tab, close the list with Esc. `/pe` also lists every command and every session you can write to. In every other window, `peerlink message` shows the same list with numbers, and `peerlink 2: hello` writes to row 2 (the list is good for 10 minutes, in that session). When a message goes out or comes in, the dot in peerlink's status line moves for a second; `PEERLINK_MOTION=0`, a screen reader and Claude Code's reduced motion keep it still. In Codex do not press Tab to complete a name: there Tab sends the line.
 
 In the terminal, the Tab key completes commands, contacts and sessions: `peerlink message sa` + Tab. Setup adds this for the shells you use (zsh, bash with bash-completion, fish; not PowerShell and cmd), and it works in new terminal windows. It reads only peerlink's files on your computer. Setup never edits `~/.zshrc`: if zsh needs a line there, the last screen of setup shows it. `peerlink uninstall` removes the completion files.
 
@@ -261,11 +263,11 @@ Each device has its own code and keys. To use the same identity on a new device,
 
 ## Fast commands and the status line (Claude Code)
 
-In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second), also with the word `peerlink` first: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `peerlink status`, `peerlink doctor`, `peerlink help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <word>` first asks if you want an invite link, because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. After a text of more than 2,000 characters the label is "UserPromptSubmit operation blocked by hook", and Claude Code puts the text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, two kinds of line still run at once: a message, a reply or a task after the word `peerlink` (or pasted, see below), and a line that takes access away (`unshare`, `block`, `remove`, `share with <contact> ask first`, `mcp stop`). The turn that runs goes on with its own state and its guard. The other commands go to the model while a turn runs, and none of them runs in `claude -p`. Anything else goes to the model as usual.
+In a Claude Code session where peerlink is on, these exact commands run at once, without a model turn (under a second), also with the word `peerlink` first: `invite`, `accept <peerlink link>`, `message <contact>: <text>`, `reply <contact>: <text>` (answers their last message), `task <contact>: <text>` (then the model starts the task-watch subagent, see [Tasks](#tasks)), `tasks`, `tasks on|off <contact>`, `allow|disallow <contact> to run: <command>`, `share with <contact>`, `unshare <contact>`, `block|unblock <contact>`, `ask <contact> for access`, `allow`/`deny <contact>` (when they asked), `send <contact> the file <file>`, `get <file>`, `files`, `stop files from <contact>`, `/peer status`, `/peer doctor`, `/peer help`, and `yes`/`no` to a question peerlink showed. Each one runs only when it is real (a saved contact, a file that exists, a waiting request); otherwise the prompt goes to the model. `add <word>` first asks if you want an invite link, because "add stripe" may be a coding task; press Enter again on the same words to send them to the model. After a text of more than 2,000 characters the label is "UserPromptSubmit operation blocked by hook", and Claude Code puts the text back in the input box; pressing Enter again does nothing for 30 seconds. While a turn runs, two kinds of line still run at once: a message, a reply or a task after the word `peerlink` (or pasted, see below), and a line that takes access away (`unshare`, `block`, `remove`, `share with <contact> ask first`, `mcp stop`). The turn that runs goes on with its own state and its guard. The other commands go to the model while a turn runs, and none of them runs in `claude -p`. Anything else goes to the model as usual.
 
-The same forms with the word `peerlink` first (`peerlink invite`, `peerlink accept <link>`, `peerlink message <contact>: <text>`, ...) run in the same fast path. The "commands anywhere" filter steps aside there, because it sees a peerlink helper of this Claude Code process. `peerlink add` is an invite with no question: the word peerlink makes it clear.
+The same forms with `/peer` or the word `peerlink` first (`/peer invite`, `/peer accept <link>`, `/peer message <contact>: <text>`, ...) run in the same fast path. The "commands anywhere" filter steps aside there, because it sees a peerlink helper of this Claude Code process. `/peer add` is an invite with no question: the word peerlink makes it clear.
 
-A message or reply can hold line breaks in two cases: they came in a paste (`message sara: ` and then paste), or you typed the word `peerlink` first (`peerlink message sara: ...`). A line break that you type yourself in the short form sends the prompt to the model, because a coding request may follow. Codex gives a paste as raw text with no wrapper, and its fast path runs only the `peerlink …` forms, so in Codex use `peerlink message <name>:` before a paste. A pasted message never falls through to the model, which would have to copy all of it: an unknown name, a running turn, or a helper that does not answer gets one plain sentence (for example "A turn is running, so nothing was sent. When it ends, press Enter again (your text is still in the input box)."), and Claude Code keeps your text in the input box for another Enter. Sizes and long texts: [Long messages](#long-messages-pasted-text).
+A message or reply can hold line breaks in two cases: they came in a paste (`message sara: ` and then paste), or you typed `/peer` or the word `peerlink` first (`/peer message sara: ...`). A line break that you type yourself in the short form sends the prompt to the model, because a coding request may follow. Codex gives a paste as raw text with no wrapper, and its fast path runs only the `peerlink …` forms, so in Codex use `/peer message <name>:` before a paste. A pasted message never falls through to the model, which would have to copy all of it: an unknown name, a running turn, or a helper that does not answer gets one plain sentence (for example "A turn is running, so nothing was sent. When it ends, press Enter again (your text is still in the input box)."), and Claude Code keeps your text in the input box for another Enter. Sizes and long texts: [Long messages](#long-messages-pasted-text).
 
 ## The sharing bar
 
@@ -278,7 +280,7 @@ peer>● not shared<link
 peer>○ reconnecting<link
 ```
 
-- **The sign is the state of this session.** A green `●` is online, and needs no word. Every other state has its own sign and a word, so nothing depends on the color alone: `◐ working` (a turn runs), `○ reconnecting` (the connection is gone and comes back by itself), `✗ not connected` (`peerlink doctor` says why), `– closed`. With `NO_COLOR`, the word `online` is there too.
+- **The sign is the state of this session.** A green `●` is online, and needs no word. Every other state has its own sign and a word, so nothing depends on the color alone: `◐ working` (a turn runs), `○ reconnecting` (the connection is gone and comes back by itself), `✗ not connected` (`/peer doctor` says why), `– closed`. With `NO_COLOR`, the word `online` is there too.
 - **Who can write to it:** at most two names, then how many more (`+3`).
 - **The last thing, in as few words as possible**, for one hour. Your last message was read: only the time. Else a word: `answered 5m ago`, `waiting 5m`, `not delivered`. The person it is about is the last one in the list, so no name stands two times; somebody who is not in the list has a name there.
 - A notice for you (`sara accepted your invite`) and the result of a task take the same place for 10 minutes. A person who asks for access, and a chat app that wants to connect, stay there until you answer.
@@ -286,7 +288,7 @@ peer>○ reconnecting<link
 
 peerlink adds the bar to a project's `.claude/settings.local.json` only if that file has no `statusLine` yet. Codex shows no bar: peerlink does not change your own Codex footer. In Codex, the start line and the notices below take its place.
 
-When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. To stop it: peerlink unshare". Claude Code and Codex show it when the session starts, Antigravity CLI at your first prompt; OpenCode shows it when its plugin connects, with no model turn. A new session in a folder that was shared before says: "This new session is shared with nobody. To share it, type: peerlink share with sara".
+When a shared session starts or resumes, it also says so in one line: "peerlink: this session is shared with Sara and Ali. To stop it: /peer unshare". Claude Code and Codex show it when the session starts, Antigravity CLI at your first prompt; OpenCode shows it when its plugin connects, with no model turn. A new session in a folder that was shared before says: "This new session is shared with nobody. To share it, type: /peer share with sara".
 
 Notices for you only never start a model turn. "Sara accepted your invite" (or "Your Codex session accepted your invite link") stays in the Claude Code bar for 10 minutes. Codex and Antigravity CLI have no bar: their next hook shows the notice to you once, as a line ("peerlink: Sara accepted your invite."), never to the model. OpenCode adds it to the session as a line, with no turn. Only the variant that asks for a new contact name (you already have a contact with that name) goes to the agent, because it needs an answer.
 

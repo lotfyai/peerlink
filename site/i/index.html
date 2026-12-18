@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UhNYcIIzHO1JC+/iCpM79EG5vD7NQMBnZ20cx8uaNmQ='; style-src 'sha256-qqBru2lczrmwmJyJKUszjtubdx5vZuifiADOC2vSMJw='; img-src 'none'; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-QSKu0yckDgJo3JtbuT08WdKWuXcSHPywMxlQfSx+atM='; style-src 'sha256-qqBru2lczrmwmJyJKUszjtubdx5vZuifiADOC2vSMJw='; img-src 'none'; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>peerlink invite</title>
@@ -39,7 +39,7 @@ button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 <li>Open your coding session in your project.</li>
 <li>Copy the line below, paste it in the session and press Enter.</li>
 </ol>
-<p><code id="line">peerlink accept &lt;this link&gt;</code></p>
+<p><code id="line">peer accept &lt;this link&gt;</code></p>
 <button type="button" id="copy">Copy the line</button>
 <p id="status" role="status" aria-live="polite"></p>
 <p>The link works one time. Do not share it with anyone else.</p>
@@ -50,7 +50,7 @@ button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 <h1 class="warn">This link is not complete.</h1>
 <p>An invite link ends with a long part after <code>#</code>. Ask the person for the whole link again.</p>
 </div>
-<noscript><div class="card"><p>Copy the whole address from the address bar, with the part after <code>#</code>. In your coding session, type <code>peerlink accept</code>, a space, and paste it. New to peerlink? First run <code>npx -y peerlink-cli setup</code> in a terminal.</p></div></noscript>
+<noscript><div class="card"><p>Copy the whole address from the address bar, with the part after <code>#</code>. In your coding session, type <code>peer accept</code>, a space, and paste it. New to peerlink? First run <code>npx -y peerlink-cli setup</code> in a terminal.</p></div></noscript>
 </main>
 <script>(function () {
   "use strict";
@@ -69,9 +69,9 @@ button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
   }
   var status = document.getElementById("status");
   document.getElementById("copy").addEventListener("click", function () {
-    var line = "peerlink accept " + location.href;
+    var line = "peer accept " + location.href;
     var done = function () { status.textContent = "Copied. Paste it into your coding session and press Enter."; };
-    var fail = function () { status.textContent = "Copy did not work. Type peerlink accept, a space, and the whole address from the address bar."; };
+    var fail = function () { status.textContent = "Copy did not work. Type peer accept, a space, and the whole address from the address bar."; };
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(line).then(done, fail);
     else fail();
   });

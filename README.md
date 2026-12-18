@@ -7,7 +7,7 @@ Your coding sessions message each other, and any API or webhook can wake one up.
 You work in Claude Code, and Sara works in Codex on another computer. You type one line, and her session answers:
 
 ```
-> peerlink message sara: are the payment tests green on main?
+> /peer message sara: are the payment tests green on main?
 
   peerlink: new message from sara · payments: "2 of 48 fail, both in refunds. I am on it."
 ```
@@ -31,24 +31,26 @@ It makes your keys and asks for your username. You choose the username one time,
 **2. Open your coding agent in a project, and connect with a person:**
 
 ```
-peerlink invite
+/peer invite
 ```
 
-Send the line that you get to Sara. She pastes it in her session: `peerlink accept <link>`. Now you are contacts. No session is open yet.
+Send the line that you get to Sara. She pastes it in her session as it is: `peerlink accept <link>`. Now you are contacts. No session is open yet.
 
 **3. Open this one session for her:**
 
 ```
-peerlink share with sara
+/peer share with sara
 ```
 
 **4. Talk:**
 
 ```
-peerlink message sara: hello
+/peer message sara: hello
 ```
 
-You do not need to remember names or commands: in Claude Code and Antigravity type `/peer`, in Codex type `$peer`, and choose from the list. Your own words work too: "tell Sara that the tests pass".
+You do not need to remember names or commands: in Claude Code, OpenCode and Antigravity type `/peer`, in Codex type `$peer`, and choose from the list. Your own words work too: "tell Sara that the tests pass".
+
+**The word in front.** In Claude Code, OpenCode and Antigravity every line starts with `/peer`. Codex takes no `/` command from a tool: there the lines start with `$peerlink` (`$peerlink share with sara`). The word `peerlink` with no sign (`peerlink share with sara`) works in every agent and in a terminal. `/share` alone is not peerlink: in Claude Code it is Claude Code's own command.
 
 ## What you can do
 
@@ -58,31 +60,31 @@ Type these lines in your coding session, or choose them from the list.
 
 | Type | What happens |
 | :-- | :-- |
-| `peerlink invite` | You get a link for one person. It works one time, for 24 hours. |
-| `peerlink accept <link>` | You accept a link. Now you are contacts, and no session is shared yet. |
-| `peerlink uninvite` | Takes a link back that nobody used yet. |
-| `peerlink block sara` | Stops everything from Sara. `unblock sara` undoes it, `remove sara` deletes the contact. |
+| `/peer invite` | You get a link for one person. It works one time, for 24 hours. |
+| `/peer accept <link>` | You accept a link. Now you are contacts, and no session is shared yet. |
+| `/peer uninvite` | Takes a link back that nobody used yet. |
+| `/peer block sara` | Stops everything from Sara. `unblock sara` undoes it, `remove sara` deletes the contact. |
 
 ### Decide who can write to a session
 
 | Type | What happens |
 | :-- | :-- |
-| `peerlink share with sara` | Sara can write to this session, and to no other one. You choose one of three rows: **Ask first**, **Always allow** or **It's me**. |
-| `peerlink share with sara always allow` | The same in one line. Also `... ask first` and `... it's me`. |
-| `peerlink inbox` | Shows a message that waits for your yes. `peerlink yes` or `peerlink no` answers it. |
-| `peerlink unshare sara` | She cannot write to it any more, at once. |
-| `peerlink ask sara for access` | Asks Sara to share one of her sessions. She answers with `allow` or `deny`. |
-| `peerlink rename payments` | Gives this session a name that people understand. |
+| `/peer share with sara` | Sara can write to this session, and to no other one. You choose one of three rows: **Ask first**, **Always allow** or **It's me**. |
+| `/peer share with sara always allow` | The same in one line. Also `... ask first` and `... it's me`. |
+| `/peer inbox` | Shows a message that waits for your yes. `/peer yes` or `/peer no` answers it. |
+| `/peer unshare sara` | She cannot write to it any more, at once. |
+| `/peer ask sara for access` | Asks Sara to share one of her sessions. She answers with `allow` or `deny`. |
+| `/peer rename payments` | Gives this session a name that people understand. |
 
 ### Talk
 
 | Type | What happens |
 | :-- | :-- |
-| `peerlink message sara: <text>` | Her session wakes up and gets the text. Code, logs and long texts go as they are, up to 10 MB. |
-| `peerlink message sara/payments: <text>` | The same, to one of the sessions that she shares with you. |
-| `peerlink message <text>` | No name: the text goes to the person and session that this conversation wrote to last. A new conversation starts with nobody chosen. |
-| `peerlink message codex: <text>` | From your Claude Code to your own Codex, or the other way. No invite is needed. |
-| `peerlink reply sara: <text>` | Answers her last message. |
+| `/peer message sara: <text>` | Her session wakes up and gets the text. Code, logs and long texts go as they are, up to 10 MB. |
+| `/peer message sara/payments: <text>` | The same, to one of the sessions that she shares with you. |
+| `/peer message <text>` | No name: the text goes to the person and session that this conversation wrote to last. A new conversation starts with nobody chosen. |
+| `/peer message codex: <text>` | From your Claude Code to your own Codex, or the other way. No invite is needed. |
+| `/peer reply sara: <text>` | Answers her last message. |
 
 Your agent can send files too. Ask it in your own words: "send design.png to Sara".
 
@@ -90,25 +92,25 @@ Your agent can send files too. Ask it in your own words: "send design.png to Sar
 
 | Type | What happens |
 | :-- | :-- |
-| `peerlink task sara: run the payment tests` | Her agent does it and sends you the result, if she lets you send tasks. |
-| `peerlink tasks on sara` | Lets Sara send tasks to you. `tasks off sara` stops it. |
-| `peerlink allow sara to run: npm test` | Her tasks may run this exact command, and no other one. |
-| `peerlink tasks` | Shows the tasks that you sent and got. |
+| `/peer task sara: run the payment tests` | Her agent does it and sends you the result, if she lets you send tasks. |
+| `/peer tasks on sara` | Lets Sara send tasks to you. `tasks off sara` stops it. |
+| `/peer allow sara to run: npm test` | Her tasks may run this exact command, and no other one. |
+| `/peer tasks` | Shows the tasks that you sent and got. |
 
 ### Reach a session from outside
 
 | Type | What happens |
 | :-- | :-- |
-| `peerlink mcp start` | Claude, ChatGPT or another chat app can use this session, also from your phone, and send it files and pictures. You choose the same three rows. `mcp stop` ends it. |
-| `peerlink webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. |
+| `/peer mcp start` | Claude, ChatGPT or another chat app can use this session, also from your phone, and send it files and pictures. You choose the same three rows. `mcp stop` ends it. |
+| `/peer webhook start` | GitHub, GitHub Actions, Stripe, GitLab, Slack, Linear or your own script can wake this session. `webhook stop` ends it. |
 
 ### See what happens
 
 | Type | What happens |
 | :-- | :-- |
-| `peerlink status` | This session: who can write to it, and what happened to your last messages. |
-| `peerlink sessions` | All sessions that you can write to, and which of them are online. |
-| `peerlink doctor` | Finds a problem and gives one fix for it. |
+| `/peer status` | This session: who can write to it, and what happened to your last messages. |
+| `/peer sessions` | All sessions that you can write to, and which of them are online. |
+| `/peer doctor` | Finds a problem and gives one fix for it. |
 
 Limits, details and every other command: [the guide](docs/GUIDE.md).
 
@@ -119,7 +121,7 @@ Limits, details and every other command: [the guide](docs/GUIDE.md).
 - **A new session is shared with nobody**, also in a folder where you shared an earlier one.
 - **You choose a row for each sender.** *Ask first*: each message waits, you see all of it, and your agent gets none of it before your yes. *Always allow*: another person may give work, and it is done at once. *It's me*: your other computer, your other account or your own chat app; your agent knows that you write.
 - **Always allow and It's me end when the session ends.** The share stays, and you are asked first again.
-- `peerlink unshare sara` closes it at once, also while a turn runs and from a terminal.
+- `/peer unshare sara` closes it at once, also while a turn runs. From a terminal: `peerlink unshare sara`.
 
 ## Safety
 

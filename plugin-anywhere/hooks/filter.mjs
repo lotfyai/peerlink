@@ -66,7 +66,7 @@ function main(input) {
   if (process.env.PEERLINK_LAUNCHER || process.env.CODEX_TOOL_CALL_ID) return;
   if (codex && awake(input)) return;
   // ("/peer status", "/peer-share sara": Claude Code. "$peerlink-message" is a row of Codex's "$" list.)
-  if (!/^\s*(?:peerlink(?:\s|$)|\/peer(?:[\s-]|$)|\$peerlink(?:[\s:-]|$))/i.test(String(JSON.parse(input).prompt ?? ""))) return;
+  if (!/^\s*(?:peerlink(?:\s|$)|\/peer(?:[\s-]|$)|\$peerlink(?:[\s:-]|$)|peer\s+accept\s+https:\/\/peerlink-cli\.com\/i\/)/i.test(String(JSON.parse(input).prompt ?? ""))) return;
   try {
     if (loadedHere()) return;
   } catch {

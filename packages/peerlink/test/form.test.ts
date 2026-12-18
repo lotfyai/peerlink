@@ -46,7 +46,7 @@ describe("every answer that is written as sentences", () => {
   });
 
   it("the help fits 80 columns, also the groups and the last step", () => {
-    for (const t of [helpText(null, false), helpText("payments", true)]) for (const l of t.split("\n")) expect(width(l), l).toBeLessThanOrEqual(80);
+    for (const t of [helpText(null), helpText("payments", "/peer"), helpText("payments", "$peerlink"), helpText("payments", "/peerlink")]) for (const l of t.split("\n")) expect(width(l), l).toBeLessThanOrEqual(80);
   });
 
   it("no text has the old words: brackets around a state, \"type:\" before one of peerlink's commands after \"To\"", () => {

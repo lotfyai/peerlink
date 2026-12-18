@@ -207,11 +207,12 @@ export async function runSetup(typed: string[]): Promise<void> {
         groups: [
           {
             title: "In your coding session, type",
+            // The word in front (root.mjs): "/peer"; Codex keeps "/" for its own commands, so there it is "$peerlink".
             rows: [
-              ["peerlink invite", "connect with a person"],
-              ["peerlink accept <link>", "you got an invite link"],
-              // (Codex keeps "/" for its own commands; its "$" list has peerlink's.)
-              [[slash ? "/peer" : "", filterOn.includes("codex") ? "$peer" : ""].filter(Boolean).join(" or "), "all commands, in a list"],
+              [`${slash ? "/peer" : "$peerlink"} invite`, "connect with a person"],
+              [`${slash ? "/peer" : "$peerlink"} accept <link>`, "you got an invite link"],
+              [slash ? "/peer" : "$peer", "all commands, in a list"],
+              ...(slash && filterOn.includes("codex") ? [["$peerlink invite", "the same, where your agent refuses /peer"] as Entry] : []),
             ],
           },
           { title: "In the terminal", rows: started },

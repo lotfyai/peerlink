@@ -818,7 +818,7 @@ describe("a contact with new keys", () => {
     await contact("Sara", { key_confirm: { since: 1, kind: "rotated" } });
     const a = appFor((await project("one")).id);
     await expect(runCommand(a, "message sara: hi", true)).rejects.toThrow(/has new peerlink keys.*nothing was sent\. To connect again, make a new link for Sara: peerlink invite sara$/);
-    expect(await say(a, "invite sara")).toMatch(/^Send this line to Sara\b[\s\S]*peerlink accept https/);
+    expect(await say(a, "invite sara")).toMatch(/^Send this line to Sara\b[\s\S]*peer accept https/);
   });
 
   it("rename alone, and the help, show the session's name now", async () => {

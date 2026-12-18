@@ -402,7 +402,7 @@ async function main(): Promise<void> {
       }
       if (cmd === "claude" || cmd === "codex") {
         // peerlink 0.2.x started these; now they start as usual and turn peerlink on per project.
-        process.stdout.write(`Start ${cmd} as usual. In a session, type: peerlink invite or peerlink accept <link>; the first time in a project, peerlink turns itself on there.\n`);
+        process.stdout.write(`Start ${cmd} as usual. In a session, type: ${cmd === "codex" ? "$peerlink" : "/peer"} invite or ${cmd === "codex" ? "$peerlink" : "/peer"} accept <link>; the first time in a project, peerlink turns itself on there.\n`);
         return;
       }
       process.stderr.write(`peerlink: there is no command "${cmd}". To see every command: peerlink help\n`);

@@ -415,7 +415,8 @@ export const register = (on) => {
       void quietly($, hidden);
       return {};
     }
-    const mine = /^peerlink(?:\s+([\s\S]+))?$/i.exec(line);
+    // (The long word with no sign, and the line of an invite as a person pastes it: "peer accept https://peerlink-cli.com/i/#...".)
+    const mine = /^(?:peerlink|peer(?=\s+accept\s+https:\/\/peerlink-cli\.com\/i\/\S))(?:\s+([\s\S]+))?$/i.exec(line);
     const words = mine ? (mine[1] ?? "") : asked && /^(?:yes|no)$/i.test(line) ? line : null;
     // (A pasted picture in a message: peerlink itself says that it is only a changed copy. Nothing of it goes to the model to send.)
     const picture = /\[Image #\d/.test(text) && !/^(?:message|tell|reply|task|send|file)\b/i.test(words ?? "");

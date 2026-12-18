@@ -26,19 +26,18 @@ export const WORDS = ["message", "msg", "tell", "reply", "send", "file", "files"
 const TYPED = new RegExp(`(?<![\\w./$@:-])peerlink (?=(?:${WORDS.join("|")})\\b|\\d{1,2}(?=:|\\s|$|[.,)"'\`])(?!\\.\\d)|\\d{4}[ -]?\\d{4}\\b|<)`, "g");
 /** "in a terminal: peerlink doctor": that line is for the program, in every place. */
 const FOR_A_TERMINAL = /\b(?:terminal|shell)\b[^:\n]*:\s*`?peerlink /i;
-/** "peerlink accept https://...": the line that goes to another person, who can be in any place. */
-const TO_SEND = /^accept\s+https?:/;
+const UNDER_A_TERMINAL = /\b(?:terminal|shell)\b[^:\n]*:\s*$/i;
 
 /**
  * A text of peerlink in the form of one place. `root`: ROOT of that place ("/peer", "$peerlink"), ROOT_TAKEN, or
- * "peerlink" (nothing changes). Only a line to type changes; "peerlink is on in this session" stays.
+ * "peerlink" (nothing changes). Only a line to type changes; "peerlink is on in this session" stays. (The line of an
+ * invite, "peer accept <link>", goes to another person in any place: it has no root of a place, and nothing changes it.)
  */
 export function shown(text, root) {
   if (typeof text !== "string" || !root || root === "peerlink" || !text.includes("peerlink ")) return text;
-  return text
-    .split("\n")
-    .map((line) => (FOR_A_TERMINAL.test(line) ? line : line.replace(TYPED, (m, at) => (TO_SEND.test(line.slice(at + m.length)) ? m : `${root} `))))
-    .join("\n");
+  const lines = text.split("\n");
+  // (A line that ends with "... from your terminal:" names the line under it.)
+  return lines.map((line, i) => (FOR_A_TERMINAL.test(line) || (i > 0 && UNDER_A_TERMINAL.test(lines[i - 1])) ? line : line.replace(TYPED, `${root} `))).join("\n");
 }
 
 /**

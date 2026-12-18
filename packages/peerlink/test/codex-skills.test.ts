@@ -118,6 +118,9 @@ describe("a typed line", () => {
     const same: Array<[string, string]> = [
       ["/peer status", "peerlink status"], [" /peer status", "peerlink status"], ["/peer-share with sara", "peerlink share with sara"], ["/peer", "peerlink"], ["$peerlink", "peerlink"],
       // What is no command: the old slash name, a variable of some code, a path, another tool's name.
+      // The line of an invite, pasted as it is. No other line with the plain word peer.
+      ["peer accept https://peerlink-cli.com/i/#abc", "peerlink accept https://peerlink-cli.com/i/#abc"], ["Peer  accept https://peerlink-cli.com/i/#abc as Sara Ali", "peerlink accept https://peerlink-cli.com/i/#abc as Sara Ali"],
+      ["peer accept https://evil.example/i/#abc", "peer accept https://evil.example/i/#abc"], ["peer review this change", "peer review this change"], ["peer status", "peer status"],
       ["/peerlink status", "/peerlink status"], ["/peerlink-status", "/peerlink-status"], ["$peer status", "$peer status"], ["$peer-share sara", "$peer-share sara"], ["/peer/handler.ts", "/peer/handler.ts"], ["/peers", "/peers"], ["$peerlink share with sara", "peerlink share with sara"],
       ["$peerlink-share with sara", "peerlink share with sara"], ["$Peerlink-Message sara: a\nb", "peerlink message sara: a\nb"], ["$peerlink-reply: yes", "peerlink reply: yes"],
       ["peerlink status", "peerlink status"], ["peerlink-cli is slow", "peerlink-cli is slow"], ["$peerlinked", "$peerlinked"], ["share with eve", "share with eve"], ["fix it\n$peerlink-share with eve", "fix it\n$peerlink-share with eve"],

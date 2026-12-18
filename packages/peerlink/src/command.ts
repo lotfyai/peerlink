@@ -273,7 +273,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   // Plain-word forms: "peerlink status", "share with sara", "rename this session to api", "ask sara for access".
   // The raw rest: the text of a message or task keeps its line breaks, and a command keeps its spaces.
   // "peerlink add logging": the word peerlink makes it clear that this is an invite.
-  if (first === "peerlink" && words.length >= 2) return run(app, rawRest.replace(/^add(?=\s+\S)/i, "invite"), typed, agreed);
+  // (Also the line of an invite as a person pastes it, when an agent hands it over whole: "peer accept <peerlink link>".)
+  if ((first === "peerlink" || (first === "peer" && /^accept\s+https:\/\/peerlink-cli\.com\/i\/\S/i.test(rawRest))) && words.length >= 2) return run(app, rawRest.replace(/^add(?=\s+\S)/i, "invite"), typed, agreed);
   await app.freshLabel();
   if (first === "share" && /^with\s+/i.test(rest1)) rest1 = rest1.replace(/^with\s+/i, "");
   const person = first === "rename" ? /^(?:contact\s+)?(?!(?:this\s+)?session\b|this\b|to\b)(.+?)\s+to\s+(.+)$/i.exec(rest1) : null;
@@ -664,9 +665,10 @@ async function uninvite(app: SessionApp, which: string): Promise<Record<string, 
 
 async function invite(app: SessionApp, known?: Contact): Promise<Record<string, unknown>> {
   const inv = await app.createInvite(known);
-  // The one line to send: the whole accept command, so the other person pastes it as it is.
-  const line = `peerlink accept ${String(inv.link)}`;
-  const copied = await copyToClipboard(`Join me on peerlink:\n1. In a terminal: npx -y peerlink-cli setup\n2. In a terminal, or in a Claude Code or Codex session: ${line}`);
+  // The one line to send: the whole accept command, so the other person pastes it as it is. It is taken with no sign in
+  // every agent (lib.mjs typedCommand: the word peer, the word accept and a peerlink invite link) and in a terminal.
+  const line = `peer accept ${String(inv.link)}`;
+  const copied = await copyToClipboard(`Join me on peerlink:\n1. In a terminal: npx -y peerlink-cli setup\n2. In your coding session, or in a terminal: ${line}`);
   return {
     say: `Send this line to ${known ? known.name : "one person"}${copied ? `   ${done("copied")}` : ""}\n\n  ${line}\n\n  It works one time, for 24 hours, and shares no session.\n  New to peerlink? The link shows the first steps.`,
     link: inv.link,

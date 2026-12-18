@@ -256,8 +256,13 @@ export const PRIVATE_LINE = /^(?:email\s+\S|[\d\u0660-\u0669\u06f0-\u06f9](?:[\s
  * never was one (root.mjs). `place`: "antigravity" has its own list, and "/peerlink" as its root when another skill has
  * "/peer" there (antigravity-plugin.ts writes that into the list).
  */
+export const PASTED_INVITE = /^peer\s+(accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39}|\s+yes)?)$/i;
 export function typedCommand(prompt, place = "") {
   const text = typeof prompt === "string" ? prompt.trim() : "";
+  // The line of an invite, pasted as it is: "peer accept https://peerlink-cli.com/i/#...". The plain word peer is no root
+  // (a sentence can start with it: "peer review this change"); this one exact form, with a peerlink invite link, is safe.
+  const pasted = PASTED_INVITE.exec(text);
+  if (pasted) return { text: `peerlink ${pasted[1]}` };
   const list = place === "antigravity" ? "antigravity-commands.json" : "codex-skills.json";
   let record = null;
   const read = () => {

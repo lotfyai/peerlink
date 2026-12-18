@@ -102,7 +102,7 @@ describe("the setup screen in a terminal", () => {
     expect(r.code, r.out + r.err).toBe(0);
     expect(r.out).toContain("✓ Ready\n");
     expect(r.out).toContain("In your coding session, type:");
-    for (const c of ["peerlink invite  ", "peerlink accept <link>", "all commands, in a list"]) expect(r.out).toContain(c);
+    for (const c of ["/peer invite  ", "/peer accept <link>", "all commands, in a list", "$peerlink invite"]) expect(r.out).toContain(c);
     // Nothing about how it works inside, and no agent's name: also not in the waiting line.
     expect(r.out).not.toMatch(/trust|Claude|Codex|OpenCode|Gemini|peerlink code/);
     expect((await read(path.join(env.PEERLINK_HOME, "install.json"))).agents.sort()).toEqual(["claude-code", "codex"]);

@@ -761,6 +761,9 @@ export async function checkLauncherSlot(file: string): Promise<void> {
  * OpenCode reads them from OPENCODE_CONFIG_CONTENT. The plugin then adds the peerlink helper to that run.
  * The plugin is the app folder: OpenCode finds its parts through that folder's package.json (a copy of this
  * package's), "exports"["./server"] for the server part and "exports"["./tui"] for the sidebar's task list.
+ * Not built yet: a command "peer" of the person's own (a file in OpenCode's commands folder, or in their config) is not
+ * looked for. For this one run peerlink's "/peer" takes its place (OpenCode: "Later sources replace earlier commands with
+ * the same name"); their own command is not changed and works again in a plain `opencode` session.
  */
 export function opencodeRunConfig(app: string): { plugins: string[]; commands: Record<string, { description: string; template: string }> } {
   return { plugins: [app], commands: { peer: { description: OPENCODE_COMMAND_DESCRIPTION, template: OPENCODE_COMMAND_TEMPLATE } } };

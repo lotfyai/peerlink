@@ -1695,7 +1695,7 @@ export class PeerApp {
     // Made in the terminal ("peerlink invite my-codex"): the session that accepts it gets that name.
     if (!inv.endpoint) return this.nameOwnSession(hash, token, self);
     if (!self)
-      throw new UserError("This is your own invite link, made in another session. To connect the two sessions, paste this line inside the other Claude Code or Codex session (not in a terminal): peerlink accept <link>");
+      throw new UserError("This is your own invite link, made in another session. To connect the two sessions, paste the line of the invite inside the other session (not in a terminal): peer accept <link>");
     if (inv.endpoint === self)
       throw new UserError("This invite link was made in this same session, so nothing was done.\nTo connect a person, send the line to that person.\nYour own sessions need no invite. To see them: peerlink status");
     const there = await endpointById(inv.endpoint);

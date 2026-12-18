@@ -91,7 +91,7 @@ describe("contacts vs session access", () => {
   it("an invite makes a contact and opens no session, on neither side; each side opens one session by itself; the others stay private", async () => {
     const inv = await cmd(aliApp, "invite");
     const link = String(inv.data.link);
-    expect(inv.data.say).toBe(`Send this line to one person\n\n  peerlink accept ${link}\n\n  It works one time, for 24 hours, and shares no session.\n  New to peerlink? The link shows the first steps.`);
+    expect(inv.data.say).toBe(`Send this line to one person\n\n  peer accept ${link}\n\n  It works one time, for 24 hours, and shares no session.\n  New to peerlink? The link shows the first steps.`);
     const acc = await cmd(payments, `accept ${link}`);
     expect(acc.data.say).toBe("✓ Connected with Ali\n\n  No session is shared yet. Each of you shares their own.\n  To let Ali write to this one: peerlink share with ali");
     await until(() => statusOf(aliApp), (s) => /Contacts: +Sara/.test(s));

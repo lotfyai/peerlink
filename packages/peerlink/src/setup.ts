@@ -544,11 +544,14 @@ async function connectAll(opts: SetupOptions, before: InstallRecord | null, agen
   const first: SetupAgent = opts.agents.includes("claude-code") ? "claude-code" : opts.agents.includes("codex") ? "codex" : opts.agents.includes("antigravity") ? "antigravity" : (opts.agents[0] ?? "claude-code");
   const cmd = found ? "peerlink" : process.platform === "win32" ? now : launcher;
   const where = new Intl.ListFormat("en", { type: "disjunction" }).format(opts.agents.filter((a) => a === "claude-code" || a === "codex" || a === "antigravity").map((a) => AGENT_NAMES[a]));
-  const add = `In any ${where} session, type: peerlink invite to connect with a person, or peerlink accept <link> if you got an invite link.`;
+  // The word in front of a command in a session (root.mjs): "/peer"; Codex alone: "$peerlink"; with both, one more sentence.
+  const slashAgent = opts.agents.some((a) => a === "claude-code" || a === "antigravity");
+  const root = slashAgent ? "/peer" : "$peerlink";
+  const add = `In any ${where} session, type: ${root} invite to connect with a person, or ${root} accept <link> if you got an invite link.${slashAgent && opts.agents.includes("codex") ? " In Codex the word in front is $peerlink." : ""}`;
   // OpenCode alone: started with the peerlink command, for now.
   const next: Next = where
     ? { command: first === "codex" ? "codex" : first === "antigravity" ? "agy" : "claude", sentence: add }
-    : { command: `${cmd} ${AGENT_WORD[first]}`, sentence: "Then type: /peerlink invite to connect with a person, or /peerlink accept <link> if you got an invite link." };
+    : { command: `${cmd} ${AGENT_WORD[first]}`, sentence: "Then type: /peer invite to connect with a person, or /peer accept <link> if you got an invite link." };
   const line = where
     ? `Ready. ${add}${opts.agents.includes("claude-code") ? " The first time in a project, peerlink turns itself on there." : ""}${opts.agents.includes("codex") ? ' Codex asks one time to review the hooks, at its next start: choose "Trust all and continue".' : ""}`
     : `Ready. Start ${AGENT_NAMES[first]} with: ${next.command} (a plain ${AGENT_WORD[first]} session has no peerlink)`;
