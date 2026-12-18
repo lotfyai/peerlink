@@ -62,6 +62,8 @@ describe("the guard in a turn that another person's message started", () => {
   let proj = "";
   beforeAll(async () => {
     proj = await dir("pl-agy-proj-");
+    // (A real repository: git runs with no question only there, MF1 of the fifth review.)
+    (await import("node:child_process")).execFileSync("git", ["init", "-q", proj]);
     await fs.writeFile(path.join(proj, "app.ts"), "x");
     await fs.writeFile(path.join(proj, ".env"), "KEY=1");
   });

@@ -186,7 +186,8 @@ export function guardDecision(
       // No other coding agent (or peerlink) started from this turn.
       if (res.some((r) => startsAgent(r)))
         return deny(`peerlink guard: this turn handles a message from ${from}, so it cannot start a coding agent or peerlink. If the user wants this, they must ask for it in their own turn.`);
-      return res.length > 0 && res.every((r) => allowed.includes(r.trim()) || isSafeCommand(r, cwd)) ? null : deny(needsUser.message + noProjectText(cwd));
+      // (No git there: the guard does not know the folder that OpenCode runs a command in, so it cannot prove what git opens. MF1.)
+      return res.length > 0 && res.every((r) => allowed.includes(r.trim()) || isSafeCommand(r, cwd, { git: false })) ? null : deny(needsUser.message + noProjectText(cwd));
     default: {
       if (PLAIN.has(action)) return null;
       if (action.startsWith("peerlink_")) {

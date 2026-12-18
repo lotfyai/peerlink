@@ -197,7 +197,7 @@ function asKnown(tool: string, i: Rec): [string, Rec] {
     case "edit_file":
       return ["Edit", { file_path: i.Path }];
     case "run_command":
-      return ["Bash", { command: i.CommandLine }];
+      return ["Bash", { command: i.CommandLine, ...(typeof i.Cwd === "string" && i.Cwd ? { workdir: i.Cwd } : {}) }];
     case "search_web":
       return ["WebSearch", {}];
     case "ask_question":
