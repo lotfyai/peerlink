@@ -158,10 +158,15 @@ describe("files between contacts", () => {
     await new Promise((r) => setTimeout(r, 1500));
     const back = await session(sara, "later", { CLAUDE_CODE_SESSION_ID: later.conv });
     // The same conversation, opened again, stays shared. Its strong row ended with the session, so the message with the
-    // file asks first: the person sees the file line on the screen, and nothing is downloaded.
+    // file asks first: the person sees the file's name on the screen. Nothing is downloaded, and no list names the file.
     await back.waitEvent((e) => e.meta.kind === "peer" && e.meta.access === "wait", 30_000);
-    expect(String(((await back.signal({ event: "RunCommand", args: "inbox", prefixed: true })) as { say?: string }).say)).toContain("  │ Ali sent notes.md");
-    await back.signal({ event: "RunCommand", args: "no", prefixed: true });
+    expect(String(((await back.signal({ event: "RunCommand", args: "inbox", prefixed: true })) as { say?: string }).say)).toContain("  │ File: notes.md (45 bytes, text). Fetched only after your yes.");
+    expect(JSON.stringify(await back.call("command", { args: "files" }))).not.toContain("notes.md");
+    // After the yes the file is received as the file of every message: the person asks for it.
+    back.events.length = 0;
+    await back.signal({ event: "RunCommand", args: "yes", prefixed: true });
+    expect((await back.waitEvent((e) => e.meta.access === "yes", 15_000)).content).toMatch(/^Ali sent notes\.md \(45 bytes, text\)\. To get it: peerlink get notes\.md$/);
+    await back.signal({ event: "Stop" });
     const got = await yes(back, "get notes.md");
     expect(got.data.say).toContain("✓ notes.md is saved, ");
   }, 60_000);

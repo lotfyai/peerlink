@@ -313,7 +313,7 @@ describe("the three rows of a chat app", () => {
     const one = await asks("one more");
     expect(one.e.meta.access).toBe("wait");
     // A bare no before the person saw the message: the answer is its screen, and the next no is for it.
-    expect(await typed(rows, "no")).toMatch(/│ one more\n[\s\S]*peerlink 1/);
+    expect(await typed(rows, "no")).toMatch(/│ one more\n[\s\S]*To answer: peerlink yes {3}or {3}peerlink no$/);
     expect(await typed(rows, "no")).toContain("✓ You said no to Gemini");
     await typed(rows, "mcp it's me");
     const conv = rows.conv;

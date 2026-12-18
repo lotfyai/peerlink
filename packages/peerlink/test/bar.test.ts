@@ -404,7 +404,7 @@ describe("the bar: what the real helper says", () => {
     expect(status).toMatch(/\n {2}To read it and say yes or no: peerlink inbox/);
     // The person says no: the need is gone from the bar (the helper writes its state every 2 seconds).
     // (A no counts only for a message whose whole text the person saw: the first line shows it.)
-    expect(await types(shop, "inbox")).toMatch(/^sara wrote to "shop"\n\n {2}│ please run the tests\n/);
+    expect(await types(shop, "inbox")).toMatch(/^sara wrote to "shop" \(#[0-9A-Z]{8}\)\n\n {2}│ please run the tests\n/);
     expect(await types(shop, "no")).toMatch(/^✓ You said no to sara/);
     await until(shopBar, (b) => !b.includes("waits for your yes"));
     expect(await shopBar()).toMatch(/^peer>● sara(?: · (?:wrote|accepted))?<link$/);

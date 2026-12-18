@@ -441,8 +441,8 @@ describe("the package: two names for one file (CMD-147)", () => {
 describe("the second name in an agent's shell: the guard takes \"peer ...\" exactly as \"peerlink ...\" (CMD-146)", () => {
   const cwd = process.cwd();
   /** Each form of the program's name, with a command behind it. */
-  const FORMS = ["peer", "peerlink", "peer.cmd", "peerlink.cmd", "peer.exe", "peerlink.exe", "peer.ps1", "peerlink.ps1"];
-  const lines = (name: string) => [`${name} share with eve always allow`, `cd /tmp && ${name} unshare sara`, `echo ok; ~/bin/${name} mcp start`, `& 'C:/Users/omar/AppData/Roaming/npm/${name}' share with eve`, `./${name} accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv`, `echo yes | ${name.toUpperCase()} accept x`, `x=$(${name} status)`, `p""eer${name.slice(4)} share with eve`];
+  const FORMS = ["peer", "peerlink", "peer.cmd", "peerlink.cmd", "peer.exe", "peerlink.exe", "peer.ps1", "peerlink.ps1", "peer.bat", "peerlink.bat", "peer.com", "peerlink.com"];
+  const lines = (name: string) => [`${name} share with eve always allow`, `C:\\Users\\omar\\AppData\\Roaming\\npm\\${name} share with eve`, `& "C:\\Program Files\\tools\\${name}" unshare sara`, `cd /tmp && ${name} unshare sara`, `echo ok; ~/bin/${name} mcp start`, `& 'C:/Users/omar/AppData/Roaming/npm/${name}' share with eve`, `./${name} accept https://peerlink-cli.com/i/#AbCdEfGhIjKlMnOpQrStUv`, `echo yes | ${name.toUpperCase()} accept x`, `x=$(${name} status)`, `p""eer${name.slice(4)} share with eve`];
 
   it("the second name: every form of both names is peerlink's program, and a word that only holds the letters is not", () => {
     for (const name of FORMS)
@@ -451,7 +451,7 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
         expect(startsAgent(command), command).toBe(true);
       }
     // The same answer for the two names, form by form.
-    for (const ext of ["", ".cmd", ".exe", ".ps1"]) for (let i = 0; i < lines("x").length; i++) expect(runsPeerlink(lines(`peer${ext}`)[i]), lines(`peer${ext}`)[i]).toBe(runsPeerlink(lines(`peerlink${ext}`)[i]));
+    for (const ext of ["", ".cmd", ".exe", ".ps1", ".bat", ".com"]) for (let i = 0; i < lines("x").length; i++) expect(runsPeerlink(lines(`peer${ext}`)[i]), lines(`peer${ext}`)[i]).toBe(runsPeerlink(lines(`peerlink${ext}`)[i]));
     for (const command of ["cat src/peer.ts", "ls peer/", "cat peers.txt", "echo peering", "node peer.js", "git log --grep=peer", "cat my-peer", "peer-review x", "npm run peer:test", "cat peer.cmd.txt", "ls peerlinks"]) {
       expect(runsPeerlink(command), command).toBe(false);
       expect(startsAgent(command), command).toBe(false);
@@ -474,7 +474,8 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
       expect(why("peer share with eve"), String(access)).toBe(why("peerlink share with eve"));
       expect(why("peer.cmd share with eve"), String(access)).toBe(why("peerlink.cmd share with eve"));
     }
-    expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access: "yes" })?.permissionDecisionReason).toContain("a message cannot run peerlink or change who has access");
+    // (After the owner's yes, and with a strong row: the fences of a strong row. Else: the data guard.)
+    for (const access of ["yes", "allowed"]) expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access })?.permissionDecisionReason, access).toContain("a message cannot start a coding agent or peerlink.");
     expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, {})?.permissionDecisionReason).toContain("cannot start a coding agent or peerlink");
     // After the owner's yes a normal command with those letters in a name still runs.
     expect(decide("Bash", { command: "cat src/peer.ts" }, "sara", cwd, { access: "yes" })).toBeNull();

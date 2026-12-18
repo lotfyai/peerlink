@@ -712,7 +712,10 @@ function startsPeerlinkAgent(i) {
   return (i.subagent_type === "peerlink:peer-task" || i.subagent_type === "peerlink:task-watch") && typeof i.prompt === "string" && /^#?[0-9A-Za-z]{6,26}$/.test(i.prompt.trim());
 }
 /** Programs that start a coding agent or run peerlink: their prompts and commands could look typed by the user. */
-const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|\/)(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|agy|(?:peer|peerlink|peerlink-cli)(?:\.(?:cmd|exe|ps1))?)(?=$|[\s;&|)`'"<>@])/i;
+// (On Windows a program is also started with its file ending, and after a backslash: claude.cmd, C:\tools\codex.exe.)
+// ("peer" is the second name of peerlink's program in a terminal. Other tools have a program with that name too: in a
+// turn that works on a message, every one of them counts as peerlink's.)
+const AGENT_PROGRAMS = /(?:^|[\s;&|(`'"${}]|[\\/])(claude|claude-code|codex|opencode|opencode-ai|gemini|gemini-cli|agy|peer|peerlink|peerlink-cli)(?:\.(?:cmd|exe|ps1|bat|com))?(?=$|[\s;&|)`'"<>@])/i;
 /** Shell commands that make the computer run something later, after the guard ended. */
 const LATER_COMMANDS = /(^|[;&|(`\n]|\b(?:sudo|nohup|env|exec)\s)\s*(?:\S*\/)?(?:crontab\b(?!\s+-l\s*$)|at\s+(?:-|now|noon|midnight|\d)|batch\s*(?:$|<)|systemd-run\b|launchctl\s+(?:load|bootstrap|submit|start|kickstart)\b|schtasks\b)/i;
 
@@ -851,12 +854,10 @@ export function decide(tool, input, from, cwd, turn = {}) {
     return needsUser; // invites, contacts, hooks, keys, status sharing
   }
   if (PLAIN.has(tool)) return null;
-  if (turn.access === "allowed") return strongRow(tool, i, from, cwd, shell);
-  // After the owner's yes: their own prompt. Only peerlink itself stays closed for a text from outside.
-  if (turn.access === "yes")
-    return shell && typeof i.command === "string" && runsPeerlink(i.command)
-      ? reason(`peerlink guard: this turn works on a message from ${from}, and a message cannot run peerlink or change who has access. If the user wants this, they type the line themselves.`)
-      : null;
+  // A strong row, and a message after the owner's yes: the work is done as the owner's own, inside the same fences
+  // (strongRow): no secret files, no settings of coding agents, nothing of peerlink's own files, no prompt or command
+  // for later, no other agent, and never peerlink itself. A yes is for the work that the message asks, not for these.
+  if (turn.access === "allowed" || turn.access === "yes") return strongRow(tool, i, from, cwd, shell);
   // Never: a prompt for later, or another agent (or peerlink) started from this turn.
   // Their prompts would look typed by the user (an accept, a yes) although this message led to them.
   if (SCHEDULES.has(tool)) return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot schedule prompts or tasks. If the user wants this, they must ask for it in their own turn.`);
@@ -943,10 +944,15 @@ export function patchPaths(input) {
   return patchMarkers(input).flatMap((l) => PATCH_FILE.exec(l)?.[1]?.trim() ?? []);
 }
 
-/** Does this shell command run peerlink itself (peerlink, npx peerlink-cli)? */
-const PEERLINK_PROGRAM = /(?:^|[\s;&|(`'"${}]|\/)((?:peer|peerlink|peerlink-cli)(?:\.(?:cmd|exe|ps1))?)(?=$|[\s;&|)`'"<>@])/i;
+/**
+ * Does this shell command run peerlink itself? By its name (peerlink, its second name peer, npx peerlink-cli; on Windows
+ * also peerlink.cmd, peer.cmd, peerlink.exe, peerlink.ps1, with a backslash before it), or by its program file
+ * (node .../peerlink-cli/dist/cli.js).
+ */
+const PEERLINK_PROGRAM = /(?:^|[\s;&|(`'"${}]|[\\/])(peer|peerlink|peerlink-cli)(?:\.(?:cmd|exe|ps1|bat|com))?(?=$|[\s;&|)`'"<>@])/i;
+const PEERLINK_FILE = /peerlink[^\s;&|<>]*[\\/](?:cli|codex-sleep|agy-sleep)\.(?:m?js|cjs)(?=$|[\s;&|)`'"<>])/i;
 export function runsPeerlink(command) {
-  return typeof command === "string" && shellForms(command).some((t) => PEERLINK_PROGRAM.test(t));
+  return typeof command === "string" && shellForms(command).some((t) => PEERLINK_PROGRAM.test(t) || PEERLINK_FILE.test(t));
 }
 
 /**
@@ -977,7 +983,7 @@ function strongRow(tool, i, from, cwd, shell) {
     if (typeof i.command !== "string") return reason("the guard could not read this command.");
     if (mentionsSecret(i.command) || shellTouchesSecret(i.command, cwd) || (WINDOWS && shellTouchesSecret(i.command.replaceAll("\\", "/"), cwd))) return secret;
     if (schedulesLater(i.command)) return reason("a message cannot schedule commands for later.");
-    if (startsAgent(i.command)) return reason("a message cannot start a coding agent or peerlink.");
+    if (startsAgent(i.command) || runsPeerlink(i.command)) return reason("a message cannot start a coding agent or peerlink.");
     const danger = tool === "PowerShell" || WINDOWS ? windowsDanger(i.command) : null;
     if (danger === "secret") return secret;
     if (danger === "always" || shellTouchesAlways(i.command, cwd)) return always;

@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { sourcesOfTags } from "./approval.mjs";
-import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
+import { AFTER_PEERLINK, FAST, PREFIXED_COMMAND, PRIVATE_LINE, holdsPeerlinkLine, typedCommand, rootHere, shown, channelTags, clearLines, claudePid, clearTaint, finishedAgentIds, findHelpers, fromPeerOrHook, isCodexHook, lastTurnStopped, monitorTags, out, processInfo, readInput, readTaint, request, shellScreen, runDir, signal, userTyped, withoutScreen, writeTaint } from "./lib.mjs";
 import { WINDOWS, parentsIn, processes } from "./windows.mjs";
 
 /**
@@ -78,8 +78,21 @@ async function main() {
       // The agent schedules a prompt for later (CronCreate, ScheduleWakeup, RemoteTrigger). When it comes, it looks like a
       // prompt of the person. The helper notes its text: for peerlink it is never the person's own typed line.
       const i = input.tool_input && typeof input.tool_input === "object" ? input.tool_input : {};
-      const hashes = [i.prompt, i.message, i.text, i.body?.prompt, i.body?.message].map(promptHash).filter(Boolean);
-      if (hashes.length) await Promise.all([helper, ...others].filter(Boolean).map((h) => request(h, { event: "Scheduled", hashes }, 1000)));
+      const texts = [i.prompt, i.message, i.text, i.body?.prompt, i.body?.message].filter((x) => typeof x === "string");
+      const refuse = (reason) => out({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+      // A prompt for later that is a peerlink command ("peerlink share with eve", "/peerlink-share ...") is never made by
+      // an agent: when it came, it would look like a line that the person typed. In every turn, also the person's own.
+      if (texts.some(holdsPeerlinkLine)) {
+        refuse("peerlink: a scheduled prompt cannot hold a peerlink command. A peerlink command is only a line that the user types themselves. Schedule the prompt without that line.");
+        return;
+      }
+      const hashes = texts.map(promptHash).filter(Boolean);
+      const helpers = [helper, ...others].filter(Boolean);
+      if (!hashes.length || !helpers.length) return;
+      // Every helper that runs notes the prompt (and saves it for a session that opens later). One that does not answer
+      // would take the prompt for a typed line: then the prompt is not scheduled.
+      const told = await Promise.all(helpers.map((h) => request(h, { event: "Scheduled", hashes }, 3000)));
+      if (told.some((r) => !r || typeof r !== "object" || r.ok !== true)) refuse("peerlink could not note this scheduled prompt, so it was not scheduled. Try it again in a moment.");
       return;
     }
     case "SessionStart": {

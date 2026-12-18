@@ -22,6 +22,8 @@ export interface McpDoor {
    */
   row?: "always" | "me";
   row_since?: number;
+  /** The helper process that the row was given in (access.ts Grant.by). */
+  row_by?: number;
 }
 interface McpFile {
   v: 1;
@@ -57,8 +59,10 @@ export async function mcpLine(session: string): Promise<string | null> {
 }
 
 /** The strong row of this session's chat apps now, or null (asked first). */
-export async function chatRow(session: string): Promise<{ row: "always" | "me"; since: number } | null> {
+export async function chatRow(session: string, helper?: number): Promise<{ row: "always" | "me"; since: number } | null> {
   const d = await mcpDoorOf(session);
+  // (`helper`: the session's helper that asks. A row that another process gave is over: access.ts Grant.by.)
+  if (helper !== undefined && d?.row_by !== helper) return null;
   return d && (d.row === "always" || d.row === "me") && typeof d.row_since === "number" ? { row: d.row, since: d.row_since } : null;
 }
 
@@ -70,8 +74,8 @@ export async function setChatRow(session: string, row: "always" | "me" | "ask"):
     const d = f.doors[session];
     if (!d) return;
     had = true;
-    if (row === "ask") (delete d.row, delete d.row_since);
-    else (d.row = row), (d.row_since = Date.now());
+    if (row === "ask") (delete d.row, delete d.row_since, delete d.row_by);
+    else (d.row = row), (d.row_since = Date.now()), (d.row_by = process.pid);
   });
   return had;
 }

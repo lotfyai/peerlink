@@ -340,6 +340,29 @@ async function main(): Promise<void> {
   const ofSession = SESSION_WORDS.has(cmd.toLowerCase()) || cmd === "invite" || cmd === "status" || /^\d{1,2}:?$/.test(cmd) || mailCodeOf(typed) !== null;
   // Reading (requests, files) is fine from a script; the rest needs a person, or the session around this shell.
   const readOnly = cmd === "status" || cmd === "requests" || cmd === "sessions" || (/^(?:message|task|username|email|mcp|files|tasks)$/i.test(cmd) && !rest.length);
+  // The message that waits for a yes: shown and answered here only for a person at a terminal. (Inside an agent's shell
+  // it is refused below, as every tool call of an agent is.)
+  if (/^(?:inbox|yes|no)$/i.test(cmd) && (rest.length === 0 || (rest.length === 1 && /^#[0-9A-Za-z]{6,26}$/.test(rest[0]!)))) {
+    const { agentAbove, waitingInTerminal } = await import("./agent-shell.ts");
+    const inbox = /^inbox$/i.test(cmd);
+    if (agentAbove()) {
+      // A bare yes or no in an agent's shell can still be the answer to a question of peerlink (below).
+      if (inbox || rest.length) {
+        process.stdout.write(`✗ ${inbox ? "Not shown" : "Not answered"}\n\n  Only the user reads and answers a message that waits for their yes.\n  peerlink shows it to the user, never to the agent.\n  To do it, the user types in their own terminal or chat box: peerlink ${typed}\n`);
+        process.exitCode = 1;
+        return;
+      }
+    } else if (needsPerson(typed)) return;
+    else {
+      const r = await waitingInTerminal(typed);
+      // (A bare yes or no with no message that waits: it can be the answer to a question of peerlink, as before.)
+      if (inbox || rest.length || r.say !== "No message waits for your yes") {
+        process.stdout.write(`${clearLines(r.say)}\n`);
+        if (!r.ok) process.exitCode = 1;
+        return;
+      }
+    }
+  }
   if (ofSession) {
     const { runInSession } = await import("./agent-shell.ts");
     const r = await runInSession(typed, readOnly);
