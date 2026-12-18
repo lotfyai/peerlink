@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { defineConfig } from "vitest/config";
@@ -24,6 +25,11 @@ export default defineConfig({
       CLAUDE_CODE_SESSION_ID: "",
       // Windows: the hooks look for the Codex window above them, and here there is none.
       ...(process.platform === "win32" ? { PEERLINK_TEST_CODEX_ARGS: "codex" } : {}),
+      // `peerlink setup` from an installed copy hands over to npx (one-peerlink.ts): never the real one, and never the network.
+      PEERLINK_NPX: path.join(os.tmpdir(), "peerlink-tests-no-npx"),
+      // The peerlink programs of this computer itself (a real setup, a global npm install) are not the tests' own: the
+      // check for two peerlink versions (one-peerlink.ts) does not see the folders that hold them.
+      PEERLINK_TEST_OTHER_DIRS: (process.env.PATH ?? "").split(path.delimiter).filter((d) => d && ["peerlink", "peerlink.cmd"].some((n) => existsSync(path.join(d, n)))).join(path.delimiter),
       // An Antigravity CLI on this computer is never found, and its real folder never written.
       PEERLINK_AGY_BIN: path.join(os.tmpdir(), "peerlink-tests-no-agy"),
       GEMINI_CLI_HOME: path.join(os.tmpdir(), "peerlink-tests-no-gemini"),

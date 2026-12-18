@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic } from "./fsutil.ts";
 import { USER_SHIM_JS, USER_SHIM_SH } from "./codex-sleeper.ts";
 import { programVersion, runProgram as run, whichBin } from "./program.ts";
+import { SETUP_LINE, npmTag } from "./version.ts";
 
 export { pidAlive, whichBin };
 
@@ -250,7 +251,7 @@ if ! { [ -n "$node" ] && [ -x "$node" ] && [ -f "$app/claude-plugin/hooks/$scrip
   # (a taint file), the tool call is blocked; else there is nothing to guard.
   if [ "$script" = guard.mjs ]; then
     for t in "\${f%/*}"/run/taint-*.json; do
-      [ -e "$t" ] && printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"peerlink guard: a turn may handle a message from another person, and the guard cannot start, so this tool call is blocked. The user can repair peerlink in a terminal: npx -y peerlink-cli setup"}}'
+      [ -e "$t" ] && printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"peerlink guard: a turn may handle a message from another person, and the guard cannot start, so this tool call is blocked. The user can repair peerlink in a terminal: ${SETUP_LINE}"}}'
       break
     done
   fi
@@ -341,7 +342,7 @@ if (off && args[0] === "--serve") {
       /* peerlink is removed */
     }
     if (files.some((f) => /^taint-.*\\.json$/.test(f)))
-      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "peerlink guard: a turn may handle a message from another person, and the guard cannot start, so this tool call is blocked. The user can repair peerlink in a terminal: npx -y peerlink-cli setup" } }));
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "peerlink guard: a turn may handle a message from another person, and the guard cannot start, so this tool call is blocked. The user can repair peerlink in a terminal: ${SETUP_LINE}" } }));
   }
 }
 `;
@@ -357,7 +358,7 @@ export function anyShell(file: string): string {
 }
 /** The shim with these words, as one command line for the agents' hooks and status line. */
 /** Why a guard that could not run refuses the tool call (stderr of exit 2: Claude Code and Codex show it). */
-export const GUARD_FAILED = "peerlink guard could not run, so this tool call is blocked. To repair peerlink, run in a terminal: npx -y peerlink-cli setup";
+export const GUARD_FAILED = `peerlink guard could not run, so this tool call is blocked. To repair peerlink, run in a terminal: ${SETUP_LINE}`;
 /**
  * Windows: Node starts the guard through this, with no shell: any failure (a missing or broken file, an exit other than 0
  * and 2, an error that nothing caught) ends as exit 2 with the reason on stderr, which blocks the tool call.
@@ -633,14 +634,33 @@ export async function writable(dir: string): Promise<boolean> {
 export async function launcherDir(): Promise<string> {
   if (process.env.PEERLINK_BIN_DIR) return process.env.PEERLINK_BIN_DIR;
   const local = path.join(os.homedir(), ".local", "bin");
-  if (onPath(local)) return local;
+  // A folder where a global npm install of peerlink has the name already is not one: setup never writes over npm's file.
+  const free = async (dir: string): Promise<boolean> => !(await npmLinkAt(path.join(dir, process.platform === "win32" ? "peerlink.cmd" : "peerlink")));
+  if (onPath(local) && (await free(local))) return local;
   const nodeDir = path.dirname(process.execPath);
   // Windows: the folder of npm's own commands, which the Node.js installer puts on PATH (Node.js itself is in a folder
   // where only an administrator writes).
   const npm = process.platform === "win32" && process.env.APPDATA ? path.join(process.env.APPDATA, "npm") : null;
-  if (npm && onPath(npm) && (await writable(npm))) return npm;
-  if (onPath(nodeDir) && (await writable(nodeDir))) return nodeDir;
+  if (npm && onPath(npm) && (await writable(npm)) && (await free(npm))) return npm;
+  if (onPath(nodeDir) && (await writable(nodeDir)) && (await free(nodeDir))) return nodeDir;
   return local;
+}
+
+/** Is this file the command of a global npm install of peerlink: a link into node_modules/peerlink-cli, or npm's small script? */
+export async function npmLinkAt(file: string): Promise<boolean> {
+  if (!(await fs.lstat(file).catch(() => null))) return false;
+  if (/[\\/]node_modules[\\/]peerlink-cli[\\/]/.test(await fs.realpath(file).catch(() => file))) return true;
+  const fh = await fs.open(file, "r").catch(() => null);
+  if (!fh) return false;
+  try {
+    const { buffer, bytesRead } = await fh.read(Buffer.alloc(4096), 0, 4096, 0);
+    const head = buffer.subarray(0, bytesRead).toString("utf8");
+    return !isOwnLauncher(head) && /node_modules[\\/]peerlink-cli[\\/]/.test(head);
+  } catch {
+    return false;
+  } finally {
+    await fh.close();
+  }
 }
 
 export const launcherOnPath = (file: string): boolean => onPath(path.dirname(file));
@@ -689,29 +709,6 @@ async function userPath(dir: string, change: string): Promise<boolean> {
 }
 /** Windows PowerShell by its full path: never another program with that name on PATH. */
 export const powershell = (): string => path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-
-/** Another `peerlink` that the terminal finds before this launcher (for example a global npm install), or null. */
-export function otherCommandFirst(launcher: string): string | null {
-  const real = (f: string): string => {
-    try {
-      return realpathSync(f);
-    } catch {
-      return path.resolve(f);
-    }
-  };
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    // npx and npm scripts put their own node_modules/.bin first, for this run only.
-    if (!dir || /[\\/]node_modules[\\/]\.bin[\\/]?$/.test(dir)) continue;
-    const f = path.join(dir, path.basename(launcher));
-    if (!existsSync(f)) continue;
-    return real(f) === real(launcher) ? null : f;
-  }
-  return null;
-}
-
-/** The fix for another `peerlink` that comes first. */
-export const otherCommandFix = (file: string): string =>
-  `Your terminal finds another peerlink command first: ${file}. If you installed it with npm, run: npm uninstall -g peerlink-cli. Else move or delete that file.`;
 
 /** The peerlink folder that a launcher belongs to (another PEERLINK_HOME), or null. */
 export async function launcherHome(file: string): Promise<string | null> {
@@ -766,8 +763,8 @@ export async function checkLauncherSlot(file: string): Promise<void> {
   if (!st) return;
   const fix = (to = "") =>
     /node_modules[\\/]peerlink-cli[\\/]/.test(to)
-      ? "It is the peerlink command of a global npm install. Remove it with: npm uninstall -g peerlink-cli. Then run setup again: npx -y peerlink-cli setup"
-      : `Move or delete ${file}, or put the peerlink command in another folder: PEERLINK_BIN_DIR=<folder> npx -y peerlink-cli setup`;
+      ? `It is the peerlink command of a global npm install. Remove it with: npm uninstall -g peerlink-cli. Then run setup again: ${SETUP_LINE}`
+      : `Move or delete ${file}, or put the peerlink command in another folder: PEERLINK_BIN_DIR=<folder> ${SETUP_LINE}`;
   if (st.isSymbolicLink()) {
     const to = await fs.realpath(file).catch(() => fs.readlink(file).catch(() => "another file"));
     throw new InstallError(`${file} is a link to ${to}, not peerlink's own launcher, so setup did not change it.`, fix(to));
@@ -788,9 +785,14 @@ export function launcherScript(app: string): string {
 ${home}
 APP=${q(app)}
 NODE=${node}
+# setup and update never run this copy's own setup: dist/cli.js starts the newest peerlink. With this copy gone, npm's
+# newest version does it.
+case "$1" in
+  setup|update) if { [ ! -x "$NODE" ] || [ ! -f "$APP/dist/cli.js" ]; } && command -v npx >/dev/null 2>&1; then shift; exec npx -y peerlink-cli@${npmTag()} setup "$@"; fi ;;
+esac
 # An update or a version switch can remove that Node.js.
-[ -x "$NODE" ] || { echo "peerlink: the Node.js that setup used is gone ($NODE). Run: npx -y peerlink-cli setup" >&2; exit 1; }
-[ -f "$APP/dist/cli.js" ] || { echo "peerlink: its files are gone ($APP). Run: npx -y peerlink-cli setup" >&2; exit 1; }
+[ -x "$NODE" ] || { echo "peerlink: the Node.js that setup used is gone ($NODE). Run: ${SETUP_LINE}" >&2; exit 1; }
+[ -f "$APP/dist/cli.js" ] || { echo "peerlink: its files are gone ($APP). Run: ${SETUP_LINE}" >&2; exit 1; }
 case "$1" in
   "") exec ${node} "$APP/dist/cli.js" help ;;
 esac

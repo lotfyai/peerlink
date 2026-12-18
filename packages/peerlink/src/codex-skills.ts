@@ -114,6 +114,16 @@ export async function syncCodexSkills(all = false): Promise<void> {
   });
 }
 
+/**
+ * peerlink's own skills in a skills folder: a peerlink name and peerlink's mark in SKILL.md. Also those that no record
+ * names (an older version's words, such as "$peerlink-task", when codex-skills.json was lost). Never a skill of the person.
+ */
+async function ownSkills(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const name of await fs.readdir(dir).catch(() => [] as string[])) if (OWN_NAME.test(name) && (await mine(path.join(dir, name))) === "mine") out.push(name);
+  return out;
+}
+
 /** Setup: the skills in this Codex folder. (The folder changed since the last setup: they leave the old one.) */
 export async function installCodexSkills(codexDir: string): Promise<void> {
   const dir = path.join(codexDir, "skills");
@@ -121,15 +131,21 @@ export async function installCodexSkills(codexDir: string): Promise<void> {
   if (old && old.dir !== dir) await removeCodexSkills();
   await save({ v: 1, dir, skills: (await record())?.skills ?? {} });
   await syncCodexSkills(true);
+  // What an older setup left here that no record names: only the names of this version stay.
+  await withLock("codex-skills", async () => {
+    const want = (await record())?.skills ?? {};
+    for (const name of await ownSkills(dir)) if (!Object.hasOwn(want, name)) await drop(dir, name);
+  });
 }
 
-/** Uninstall: every skill that peerlink made, and the folder when it is empty. */
-export async function removeCodexSkills(): Promise<void> {
+/** Uninstall: every skill that peerlink made, and the folder when it is empty. `dir`: the skills folder when no record names one. */
+export async function removeCodexSkills(dir?: string): Promise<void> {
   const r = await record();
-  if (!r) return;
+  const at = r?.dir ?? dir;
+  if (!at) return;
   await withLock("codex-skills", async () => {
-    for (const name of Object.keys(r.skills)) await drop(r.dir, name).catch(() => {});
-    await fs.rmdir(r.dir).catch(() => {});
+    for (const name of new Set([...Object.keys(r?.skills ?? {}), ...(await ownSkills(at))])) await drop(at, name).catch(() => {});
+    await fs.rmdir(at).catch(() => {});
     await fs.rm(homeFile(FILE), { force: true });
   });
 }

@@ -4,7 +4,7 @@ The npm package is `peerlink-cli`; its command is `peerlink`. Releases are publi
 
 ## Steps
 
-1. Change the version in every place that carries it: `packages/peerlink/package.json`, `packages/protocol/package.json`, `VERSION` in `packages/peerlink/src/setup.ts` and in `src/server.ts`, `plugin/.mcp.json` (`npx -y peerlink-cli@<version> serve`), `plugin/.claude-plugin/plugin.json`, the plugin's `ref` (`v<version>`) in `.claude-plugin/marketplace.json`, and the version in `docs/CODING-AGENTS.md`. Add the version to `CHANGELOG.md`. Also `VERSION` in `packages/relay/src/index.ts` (the relay's `/` page shows it, with the build's commit) and in `packages/chat/src/mcp.ts`, and both `package.json` files. (`git grep -n "<old version>"` finds them.)
+1. Change the version in every place that carries it: `packages/peerlink/package.json`, `packages/protocol/package.json`, `VERSION` in `packages/peerlink/src/version.ts` (setup and the MCP server read it there), `plugin/.mcp.json` (`npx -y peerlink-cli@<version> serve`), `plugin/.claude-plugin/plugin.json`, the plugin's `ref` (`v<version>`) in `.claude-plugin/marketplace.json`, and the version in `docs/CODING-AGENTS.md`. Add the version to `CHANGELOG.md`. Also `VERSION` in `packages/relay/src/index.ts` (the relay's `/` page shows it, with the build's commit) and in `packages/chat/src/mcp.ts`, and both `package.json` files. (`git grep -n "<old version>"` finds them.)
 2. Commit on `main`, then tag that commit `v<version>` and push the tag. A test version has a dash (`0.3.0-rc.1`): the workflow publishes it under the npm tag `next` (`npx -y peerlink-cli@next setup`), so `latest` stays on the last release, and its GitHub release is marked "Pre-release". A plain version (`0.3.0`) goes to `latest`. Release tags are protected (no update, no deletion).
 3. The `release` workflow (`.github/workflows/release.yml`) runs every test, packs with pnpm, and stages the package on npm through trusted publishing with provenance (`npm stage publish`). Nothing is public yet.
 4. The owner approves the staged version on npmjs.com (Staged Packages) with two-factor authentication. Then the GitHub release shows the SHA-256 of the tarball.
@@ -75,7 +75,7 @@ them back. What waits in the old storage at that moment is dropped, with no word
 1-day rule). There are no users yet, so nothing is moved over; say it in the release notes.
 
 1. Publish the client (`latest`) first. A 0.3.0 client works with the old relay for messages (the audit tried it), so the
-   owner's computers update first: `npx -y peerlink-cli setup`, then close and open every agent window.
+   owner's computers update first: `npx -y peerlink-cli@latest setup`, then close and open every agent window.
 2. Then deploy the relay. Every helper reconnects within seconds. A helper before 0.3.0 is refused at its login with
    "update peerlink today: ... In a terminal run: npx -y peerlink-cli setup" (`OLD_CLIENT_REASON`); it tries again every
    20 minutes, and nothing that it sends goes anywhere.

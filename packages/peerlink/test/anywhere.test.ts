@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/peer.ts";
 import { FULL_PLUGIN, RECEIVE_LINE, activateClaudeProject, anywhereChecks, anywhereForm, codexHookCommand, installAnywhere, removeAnywhere, runForm } from "../src/anywhere.ts";
+import { SETUP_LINE } from "../src/version.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const FILTER = path.join(ROOT, "plugin-anywhere", "hooks", "filter.sh");
@@ -805,7 +806,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
   it("the Node.js of setup is gone (the filter found another one): a command gets the repair line, a sentence goes to the model", async () => {
     const r = answer((await hook(ali, hookInput("peerlink status"), [], { PEERLINK_REPAIR: "1" })).out);
     expect(r.reason).toContain("the Node.js that it used is gone");
-    expect(r.reason).toContain("npx -y peerlink-cli setup");
+    expect(r.reason).toContain(SETUP_LINE);
     expect((await hook(ali, hookInput("peerlink delete everything"), [], { PEERLINK_REPAIR: "1" })).out).toBe("");
   }, 60_000);
 

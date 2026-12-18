@@ -17,12 +17,13 @@ import { anyShell, hookShimPath, shimCommand } from "./install.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { GONE } from "../../../plugin/hooks/root.mjs";
 import { INVITE_BASE } from "./app.ts";
 import { goneAnswer } from "./gone.ts";
 import { unwrapPastes } from "./paste.ts";
-import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic, oneSpelling, renameOver } from "./fsutil.ts";
+import { ensureHome, peerlinkHome, pidAlive, withLock, writeFileAtomic, oneSpelling, renameOver, readJson } from "./fsutil.ts";
 import { toolsFile, wakeCodex, writeToolsFile } from "./codex-sleeper.ts";
 import { hooksTrusted, userHooks, withServer, withoutServer } from "./codex-user.ts";
 import { installCodexSkills, removeCodexSkills, syncCodexSkills } from "./codex-skills.ts";
@@ -36,6 +37,7 @@ import type { SessionApp } from "./session-app.ts";
 import { NUMBER, OPEN_QUESTION, withNumbers } from "./pick.ts";
 import { runProgram as run } from "./program.ts";
 import { TEST_BUILD } from "./test-build.ts";
+import { SETUP_LINE } from "./version.ts";
 
 
 /** One marketplace folder on this computer holds both of peerlink's Claude Code plugins. */
@@ -79,7 +81,7 @@ export type Activation = "on" | "already" | "shared" | "bad-settings" | null;
 /** The first peerlink command in a project turned peerlink on there. */
 export const ACTIVATED_LINE = "peerlink is on in this project now.\nTo receive messages in this session: /reload-plugins";
 /** The filter ran this with another Node.js, because the one of setup is gone (filter.sh). */
-const REPAIR_LINE = "peerlink needs a repair: the Node.js that it used is gone (an update or a version switch). In a terminal, run: npx -y peerlink-cli setup. Then type the command again.";
+const REPAIR_LINE = `peerlink needs a repair: the Node.js that it used is gone (an update or a version switch). In a terminal, run: ${SETUP_LINE}. Then type the command again.`;
 export const STILL_WORKING = "peerlink did not finish in 20 seconds, so it stopped. Check your internet connection, then type the command again. For a message, first type: peerlink status (it shows if the message went out).";
 
 
@@ -133,7 +135,7 @@ function hintFor(words: string): string | null {
   const rest = words.slice(first.length).trim();
   if (/^(invite|add|connect)$/.test(first) && /[,،;@]|\sand\s/i.test(rest))
     return "One invite link is for one person. For each person, type: peerlink invite";
-  if (/^(setup|uninstall|backup|restore|whoami|version|stats)$/.test(first)) return `"${first}" works only in a terminal. Run there: ${first === "setup" ? "npx -y peerlink-cli setup" : `peerlink ${first}`}`;
+  if (/^(setup|update|uninstall|backup|restore|whoami|version|stats)$/.test(first)) return `"${first}" works only in a terminal. Run there: ${first === "setup" || first === "update" ? SETUP_LINE : `peerlink ${first}`}`;
   if (/^(mute|off|stop|pause|leave)$/.test(first))
     return `To stop one person's messages to this session: peerlink unshare <name>. To stop them everywhere: peerlink block <name>. To remove peerlink from this computer, run in a terminal: peerlink uninstall`;
   return HINTS[first] ?? null;
@@ -374,7 +376,7 @@ function loadFirst(words: string, codex: boolean, session?: unknown): string {
 async function turnOn(cwd: string | null, codex: boolean, session?: unknown): Promise<{ ready: boolean; next: string }> {
   if (codex) {
     const has = (await readAnywhereRecord())?.codexServer !== undefined;
-    return { ready: true, next: has ? `To get messages in this window:\n${codexRestart(session, "peerlink status")}` : "Messages cannot come into Codex: peerlink is not in its settings file. In a terminal, run: npx -y peerlink-cli setup" };
+    return { ready: true, next: has ? `To get messages in this window:\n${codexRestart(session, "peerlink status")}` : `Messages cannot come into Codex: peerlink is not in its settings file. In a terminal, run: ${SETUP_LINE}` };
   }
   const on: Activation = cwd ? await activateClaudeProject(cwd).catch(() => null) : null;
   const next =
@@ -382,7 +384,7 @@ async function turnOn(cwd: string | null, codex: boolean, session?: unknown): Pr
     : on === "already" ? inWindow(RECEIVE_LINE)
     : on === "shared" ? "This project shares its .claude/settings.local.json through git, so peerlink did not turn itself on here. You can still send messages from here. To receive messages, use peerlink in Codex or in another folder. (That file is for one person: your team can take it out of git with: git rm --cached .claude/settings.local.json)"
     : on === "bad-settings" ? "peerlink could not turn itself on in this project: .claude/settings.local.json cannot be read or changed. Check that it is yours and has no mistake, then type the command again."
-    : "peerlink could not turn itself on in this project. In a terminal, run: npx -y peerlink-cli setup";
+    : `peerlink could not turn itself on in this project. In a terminal, run: ${SETUP_LINE}`;
   return { ready: on === "on" || on === "already", next };
 }
 
@@ -1024,6 +1026,9 @@ async function installClaude(src: string, version: string, app: string, fullVers
       else await run(claude, ["plugin", "install", FULL_PLUGIN, "--scope", "user"], { timeout: 180000 }).catch(unlessAlready);
       await run(claude, ["plugin", "disable", FULL_PLUGIN, "--scope", "user"], { timeout: 60000 }).catch(() => {});
     }
+    // A copy of an older version in one project gets this version too (in that project's folder, as Claude Code asks).
+    for (const p of await projectInstalls())
+      if (p.version !== (p.id === FULL_PLUGIN ? fullVersion : version)) await run(claude, ["plugin", "update", p.id, "--scope", p.scope], { timeout: 120000, cwd: p.projectPath }).catch(() => {});
     return null;
   } catch (e) {
     return `Claude Code did not accept the peerlink-anywhere plugin (${firstLine(e)}). Run: claude plugin marketplace add ${dq(dir)} && claude plugin install ${ANYWHERE_PLUGIN} --scope user`;
@@ -1071,6 +1076,30 @@ async function switchFull(dir: string, from: string | null, fullVersion: string)
     if (f === path.join(".claude-plugin", "plugin.json")) data = json({ ...(JSON.parse(data.toString("utf8")) as Record<string, unknown>), version: fullVersion });
     await swapFile(path.join(to, f), data, st.mode & 0o777);
   }
+  // A skill, an agent or a command of an older version that this one has not (0.3.0-rc.3 to rc.5: the skill "/peerlink";
+  // rc.3 to rc.17: the agents peer-task and task-watch): it would stay in Claude Code's lists. No hook file is among them.
+  for (const kind of ["skills", "agents", "commands"]) {
+    const now = new Set(await fs.readdir(path.join(from, kind)).catch(() => [] as string[]));
+    for (const e of await fs.readdir(path.join(to, kind)).catch(() => [] as string[])) if (!now.has(e)) await fs.rm(path.join(to, kind, e), { recursive: true, force: true });
+  }
+}
+
+/**
+ * peerlink's plugins that Claude Code has in one project only (scope "local" or "project"): an older version put the full
+ * plugin there (0.3.0-rc.3: "local" in the folder where it turned itself on). Claude Code keeps such a copy at its old
+ * version, with the old commands, in that project. Read from Claude Code's own list; never changed here.
+ */
+async function projectInstalls(): Promise<Array<{ id: string; scope: string; projectPath: string; version: string }>> {
+  const file = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "plugins", "installed_plugins.json");
+  const all = await readJson<{ plugins?: Record<string, unknown> }>(file).catch(() => null);
+  const out: Array<{ id: string; scope: string; projectPath: string; version: string }> = [];
+  for (const id of [ANYWHERE_PLUGIN, FULL_PLUGIN]) {
+    const list = all?.plugins?.[id];
+    for (const e of Array.isArray(list) ? (list as Array<Record<string, unknown>>) : [])
+      if ((e.scope === "local" || e.scope === "project") && typeof e.projectPath === "string" && existsSync(e.projectPath))
+        out.push({ id, scope: e.scope, projectPath: e.projectPath, version: typeof e.version === "string" ? e.version : "" });
+  }
+  return out;
 }
 
 /**
@@ -1090,15 +1119,15 @@ export async function anywhereChecks(plugins: string): Promise<Array<{ name: str
   const out: Array<{ name: string; ok: boolean; fix: string }> = [];
   if (rec?.claude || rec?.codex) {
     const gone = [filterPath(), envFile()].find((f) => !existsSync(f));
-    out.push({ name: "peerlink commands in your sessions", ok: !gone, fix: `peerlink's prompt filter (${gone}) is gone, so peerlink commands do nothing in new sessions. Run: npx -y peerlink-cli setup` });
+    out.push({ name: "peerlink commands in your sessions", ok: !gone, fix: `peerlink's prompt filter (${gone}) is gone, so peerlink commands do nothing in new sessions. Run: ${SETUP_LINE}` });
   }
-  if (rec?.claude) out.push({ name: "peerlink commands in Claude Code", ok: plugins.includes(ANYWHERE_PLUGIN), fix: "Claude Code does not have peerlink's plugin any more. Run: npx -y peerlink-cli setup" });
+  if (rec?.claude) out.push({ name: "peerlink commands in Claude Code", ok: plugins.includes(ANYWHERE_PLUGIN), fix: `Claude Code does not have peerlink's plugin any more. Run: ${SETUP_LINE}` });
   if (rec?.codex) {
     const file = path.join(codexHome(), "hooks.json");
     const parsed = parseHooks((await readOrNull(file).catch(() => null)) ?? Buffer.from("{}"));
-    out.push({ name: "peerlink commands in Codex", ok: typeof parsed !== "string" && codexEntries(codexHookCommand()).every(([event, g]) => hasEntry(parsed, g.hooks[0]!.command, event)), fix: `peerlink's entry is not in ${file} (the file or CODEX_HOME changed after setup). Run: npx -y peerlink-cli setup` });
+    out.push({ name: "peerlink commands in Codex", ok: typeof parsed !== "string" && codexEntries(codexHookCommand()).every(([event, g]) => hasEntry(parsed, g.hooks[0]!.command, event)), fix: `peerlink's entry is not in ${file} (the file or CODEX_HOME changed after setup). Run: ${SETUP_LINE}` });
     const cfg = path.join(codexHome(), "config.toml");
-    out.push({ name: "Messages into Codex", ok: withoutServer((await fs.readFile(cfg, "utf8").catch(() => "")) ?? "") !== null, fix: `peerlink's entry is not in ${cfg}, so messages cannot come into Codex. Run: npx -y peerlink-cli setup` });
+    out.push({ name: "Messages into Codex", ok: withoutServer((await fs.readFile(cfg, "utf8").catch(() => "")) ?? "") !== null, fix: `peerlink's entry is not in ${cfg}, so messages cannot come into Codex. Run: ${SETUP_LINE}` });
     out.push({ name: "Codex trusts peerlink's hooks", ok: await hooksTrusted(), fix: 'Start Codex. When it says "Hooks need review", choose "Trust all and continue".' });
   }
   return out;
@@ -1129,7 +1158,9 @@ async function removeClaude(known: boolean): Promise<void> {
   const claude = claudeBin();
   const has =
     known || (await output(claude, ["plugin", "list"])).includes(ANYWHERE_PLUGIN) || (await output(claude, ["plugin", "marketplace", "list"])).includes(ANYWHERE_MARKETPLACE);
-  if (!has) return;
+  const inProjects = await projectInstalls();
+  if (!has && !inProjects.length) return;
+  for (const p of inProjects) await run(claude, ["plugin", "uninstall", p.id, "--scope", p.scope], { timeout: 60000, cwd: p.projectPath }).catch(() => {});
   await run(claude, ["plugin", "uninstall", FULL_PLUGIN, "--scope", "user"], { timeout: 60000 }).catch(() => {});
   await run(claude, ["plugin", "uninstall", ANYWHERE_PLUGIN, "--scope", "user"], { timeout: 60000 }).catch(() => {});
   await run(claude, ["plugin", "marketplace", "remove", ANYWHERE_MARKETPLACE], { timeout: 60000 }).catch(() => {});
@@ -1153,7 +1184,7 @@ export async function installAnywhere(app: string, agents: string[]): Promise<{ 
   const installed: string[] = [];
   const lines: string[] = [];
   const src = anywhereSource(app);
-  if (!src) return { installed, lines: ["This copy of peerlink has no prompt filter (plugin-anywhere is missing). Run: npx -y peerlink-cli setup"] };
+  if (!src) return { installed, lines: [`This copy of peerlink has no prompt filter (plugin-anywhere is missing). Run: ${SETUP_LINE}`] };
   await ensureHome();
   await writeFileAtomic(envFile(), `# peerlink "commands anywhere": the Node.js and the peerlink copy that the prompt filter starts (written by peerlink setup).\nPEERLINK_NODE=${sq(process.execPath)}\nPEERLINK_APP=${sq(app)}\n${WINDOWS && process.env.PEERLINK_HOME ? `PEERLINK_OWN_HOME=${sq(process.env.PEERLINK_HOME)}\n` : ""}`);
   await fs.mkdir(path.dirname(filterPath()), { recursive: true, mode: 0o700 });
@@ -1264,9 +1295,11 @@ export async function removeAnywhere(only?: string[]): Promise<string[]> {
   if (codexLine) lines.push(codexLine);
   // A Codex session that is open now keeps its sleeping loop, which needs nothing more.
   if (codex && !codexLine) await fs.rm(toolsFile(), { force: true }).catch(() => {});
+  // (No record of Codex: peerlink's marked skills there go all the same.)
+  if (codex && !rec?.codex) await removeCodexSkills(path.join(codexHome(), "skills")).catch(() => {});
   if (codex && rec?.codex) {
     await fs.rm(path.dirname(codexSkill()), { recursive: true, force: true }).catch(() => {});
-    await removeCodexSkills().catch(() => {});
+    await removeCodexSkills(path.join(codexHome(), "skills")).catch(() => {});
     // Codex's skills folder goes only when it is empty.
     await fs.rmdir(path.dirname(path.dirname(codexSkill()))).catch(() => {});
   }

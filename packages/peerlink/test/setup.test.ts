@@ -10,6 +10,7 @@ import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { CLI } from "./fixtures/peer.ts";
 import { selfCheck } from "../src/session-app.ts";
 import { DEFAULT_MARKETPLACE, DEFAULT_RELAY, MIN_CLAUDE, VERSION } from "../src/setup.ts";
+import { SETUP_LINE } from "../src/version.ts";
 import { CODEX_PROFILE_HEADER, LAUNCHER_MARKER, OPENCODE_COMMAND } from "../src/install.ts";
 
 /** Preload for a CLI process: one line per outgoing fetch() in $PEERLINK_FETCH_LOG. */
@@ -255,7 +256,7 @@ exit 1
     expect((await cli(["doctor"], env)).out).toContain("ok    The peerlink plugin in OpenCode\n");
     const server = await fs.readFile(path.join(plugin, "server.js"), "utf8");
     await fs.rm(path.join(plugin, "server.js"));
-    expect((await cli(["doctor"], env)).out).toContain("OpenCode has no peerlink plugin of this version. Run: npx -y peerlink-cli setup");
+    expect((await cli(["doctor"], env)).out).toContain(`OpenCode has no peerlink plugin of this version. Run: ${SETUP_LINE}`);
     await fs.writeFile(path.join(plugin, "server.js"), server);
     // Uninstall: peerlink's folder goes; the person's config and commands stay byte for byte.
     expect((await cli(["uninstall", "--yes", "--local"], env)).code).toBe(0);
@@ -459,7 +460,7 @@ describe("broken setups print exactly one sentence with the real cause and the f
   it("the peerlink server cannot be reached", async () => {
     const r = await cli(["setup", "--relay", "http://127.0.0.1:9"], envFor("u3"));
     expect(r.code).toBe(1);
-    expect(r.out).toBe("The peerlink server (127.0.0.1:9) cannot be reached. This address comes from --relay: check it, or run setup without it: npx -y peerlink-cli setup\n");
+    expect(r.out).toBe(`The peerlink server (127.0.0.1:9) cannot be reached. This address comes from --relay: check it, or run setup without it: ${SETUP_LINE}\n`);
   });
 
   it("too many sign-ups from one network today: the real cause and a fix that works (not 'wait a minute')", async () => {
@@ -479,7 +480,7 @@ describe("broken setups print exactly one sentence with the real cause and the f
   it("the default relay is the public one; with no default and no --relay, setup says what to do", async () => {
     expect(DEFAULT_RELAY).toBe("https://relay.peerlink-cli.com");
     const r = await cli(["setup"], envFor("u4", { PEERLINK_DEFAULT_RELAY: "" }));
-    expect(r.out).toBe("No peerlink server is set. Run: npx -y peerlink-cli setup --relay https://<server>\n");
+    expect(r.out).toBe(`No peerlink server is set. Run: ${SETUP_LINE} --relay https://<server>\n`);
   });
 
   it("advanced channel mode: the plugin's marketplace entry is pinned to this version's release tag", async () => {
