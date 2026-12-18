@@ -18,6 +18,7 @@ import { UserError, nameMatches } from "./app.ts";
 import { chatApps, chatCode, usedChat, type Connected } from "./chat-store.ts";
 import { allEndpoints, endpointById, folderGone, isEndpointId, updateEndpoint, type Endpoint } from "./endpoints.ts";
 import { normalizeName } from "./names.ts";
+import { shareWish } from "./wish.ts";
 import { and, answer, done, failed, step } from "./say.ts";
 import type { SessionApp } from "./session-app.ts";
 import { isPerson, loadContacts, updateState } from "./store.ts";
@@ -468,7 +469,7 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
   // give a strong row by its number (pick.ts), unless the person's own prompt asked for this share.
   if (!said.row) {
     const r = rowChoice(ep.name, names);
-    if (!typed) await app.listFromAgent(r, !(await app.asked({ act: "open", who: names })));
+    if (!typed) await app.listFromAgent(r, !(await app.asked(shareWish(names, null))));
     return { rest: back, result: r };
   }
   const row = said.row;
@@ -483,11 +484,13 @@ export async function chatWords(app: SessionApp, first: string, rest: string, ty
     return { say: lines.join("\n\n") };
   };
   // The agent called this: a share, and a strong row, are the person's own choice. Back to "Ask first" takes something away: no question.
+  // The wish carries the row of the call, made by the same function as for a person (shareWish): a strong row runs with no
+  // question only when the person's own prompt said that row (M4 of the sixth review).
   const taking = row === "ask" && n.apps.every((a) => ep.chats?.includes(a.id));
   // An agent that does not tell peerlink what the person types: nobody can check who chooses a strong row there.
   if (!typed && row !== "ask" && !app.seesPrompts())
     throw new UserError(`This agent does not tell peerlink what you type, so peerlink cannot be sure who chooses this row. Nothing was shared. To share with Ask first: ${cmd(`share with ${names[0]} ask first`)}`);
-  const result = typed || taking ? await run() : await app.whenAsked({ what: n.apps.map((a) => rowQuestion(a.name, ep.name, row)).join(" "), shows: [...names, ep.name], wish: { act: "open", who: names } }, run);
+  const result = typed || taking ? await run() : await app.whenAsked({ what: n.apps.map((a) => rowQuestion(a.name, ep.name, row)).join(" "), shows: [...names, ep.name], wish: shareWish(names, row) }, run);
   return { rest: back, result };
 }
 
@@ -501,9 +504,10 @@ async function writeFirst(app: SessionApp, raw: string): Promise<ChatWords | nul
   app.assertUserTurn(`a message to ${a.name}`);
   const text = m[2]!.trim();
   const ep = isEndpointId(app.session) ? await endpointById(app.session) : null;
-  if (!ep?.chats?.includes(a.id)) return { rest: "", result: { say: answer(failed("Not sent"), { notes: [`This session is not shared with ${a.name}.`], next: step("share it", cmd(`share with ${a.name}`)) }) } };
+  const here = ep?.chats?.includes(a.id) ? await chatTagHere(ep.id, a) : null;
+  if (!here) return { rest: "", result: { say: answer(failed("Not sent"), { notes: [`This session is not shared with ${a.name}.`], next: step("share it", cmd(`share with ${a.name}`)) }) } };
   if (!text) return { rest: "", result: { say: `Type the text: ${cmd(`message ${a.name}: <text>`)}` } };
-  app.chat.say(a, text);
+  app.chat.say(a, text, here.tag);
   return { rest: "", result: { status: "sent", to: a.name, say: answer(done(`Kept for ${a.name}`), { notes: ["The chat app gets it when it asks for news. It is gone when this session ends."] }) } };
 }
 

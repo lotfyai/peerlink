@@ -32,7 +32,7 @@ const sha = (b: Uint8Array): string => createHash("sha256").update(b).digest("he
 const ep = (id: string, name: string, more: Partial<Endpoint> = {}): Endpoint => ({ id, name, dir: `/tmp/${id}`, shares: [], created_at: Number(id.slice(-1)) || 1, ...more });
 const SHOP = "e000000000000000001";
 const PAY = "e000000000000000002";
-async function files(endpoints: Endpoint[], apps: Record<string, object> = { [APP]: { url: `https://chat.test/m/${"x".repeat(22)}`, name: "claude chat", host: "claude.ai", key: toB64(key), at: 1, until: 0, connected: 1 }, [GPT]: { url: "", name: "chatgpt chat", host: "chatgpt.com", key: toB64(other), at: 2, until: 0, connected: 2 } }): Promise<void> {
+async function files(endpoints: Endpoint[], apps: Record<string, object> = { [APP]: { url: `https://chat.test/m/${"x".repeat(22)}`, name: "claude chat", host: "claude.ai", key: toB64(key), at: 1, until: 0, connected: 1, proven: 1 }, [GPT]: { url: "", name: "chatgpt chat", host: "chatgpt.com", key: toB64(other), at: 2, until: 0, connected: 2, proven: 1 } }): Promise<void> {
   await fs.writeFile(path.join(home, "chat.json"), JSON.stringify({ v: 2, apps }));
   await fs.writeFile(path.join(home, "endpoints.json"), JSON.stringify({ v: 1, byDir: Object.fromEntries(endpoints.map((e) => [e.dir, e])) }));
 }
@@ -201,7 +201,8 @@ describe("what the helper keeps, and what it answers to the relay", () => {
     expect(Date.now() - t).toBeLessThan(2000);
     expect(got).toMatchObject({ found: true, state: "working" });
     // Only that app's key opens it.
-    expect([openChatAnswer(key, got.answers[0]), openChatAnswer(other, got.answers[0])]).toEqual(["41 tests ran, 2 fail", null]);
+    // Only that app's key opens it, and the message's id and this session's tag are inside (S10 of the sixth review).
+    expect([openChatAnswer(key, got.answers[0]), openChatAnswer(other, got.answers[0])]).toEqual([{ id: m.id, tag: chatNameTag(key, "shop"), text: "41 tests ran, 2 fail" }, null]);
     d.state(m.id, "done");
     d.state(m.id, "working"); // a late "working" does not open it again
     expect((await ask({ do: "get", app: APP, id: m.id, wait: 0 })).state).toBe("done");
@@ -224,7 +225,7 @@ describe("what the helper keeps, and what it answers to the relay", () => {
     // The person says yes in time: the answer.
     const yes = ask({ do: "get", app: APP, id: m.id, wait: 5000 });
     setTimeout(() => void d.answer(`mcp:${APP}`, m.id, "done after your yes"), 50);
-    expect(openChatAnswer(key, (await yes).answers[0])).toBe("done after your yes");
+    expect(openChatAnswer(key, (await yes).answers[0])?.text).toBe("done after your yes");
   });
 
   it("with no id: the oldest answer that nobody read; an id of another app, and an unshared session, give nothing", async () => {
@@ -241,10 +242,11 @@ describe("what the helper keeps, and what it answers to the relay", () => {
     await ask({ do: "get", app: APP, id: b.id, wait: 0 });
     expect(await ask({ do: "peek", app: APP })).toMatchObject({ id: a.id });
     // The session writes first.
-    const first = d.say((await chatApps()).find((x) => x.id === APP)!, "the build is done");
+    const first = d.say((await chatApps()).find((x) => x.id === APP)!, "the build is done", chatNameTag(key, "payments"));
     await ask({ do: "get", app: APP, id: a.id, wait: 0 });
     expect(await ask({ do: "peek", app: APP })).toMatchObject({ id: first });
-    await ask({ do: "get", app: APP, id: first, wait: 0 });
+    // (S10: its id and this session's tag are inside, as in every answer.)
+    expect(openChatAnswer(key, (await ask({ do: "get", app: APP, id: first, wait: 0 })).answers[0])).toEqual({ id: first, tag: chatNameTag(key, "payments"), text: "the build is done" });
     // All read: the newest one again, read before.
     expect(await ask({ do: "peek", app: APP })).toMatchObject({ last: { id: first } });
     // chatgpt chat (shared with this session too) asks for a message of claude chat: not found.

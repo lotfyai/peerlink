@@ -14,7 +14,7 @@ import { CLI, initIdentity, newHome, startPeer, type Peer } from "./fixtures/pee
 import { MONITOR_SUMMARY, monitorTags } from "../../../plugin/hooks/lib.mjs";
 import { SCREEN_MAX, WAIT_FOR_MODEL, accessOfMessage, barred, grantOf, joinAccess, keyMark, rowOf, rowWords, shownText } from "../src/access.ts";
 import { Asks } from "../src/ask.ts";
-import { wishes } from "../src/wish.ts";
+import { shareWish, wishes, type WishRow } from "../src/wish.ts";
 import { decide, runsPeerlink, startsAgent } from "../../../plugin/hooks/guard.mjs";
 import { barParts } from "../../../plugin/hooks/colors.mjs";
 import { byRow, sessionHead } from "../src/say.ts";
@@ -110,7 +110,7 @@ describe("the row of a sender (access.ts)", () => {
   });
 
   it("ACCESSKIND-002, 003, 007: the person's own sentence names the row, or it is Ask first; a strong row needs its words", () => {
-    const asks = (said: string, row?: "ask" | "always" | "me", ...who: string[]) => wishes(said, { act: "open", who: who.length ? who : ["sara"], ...(row ? { row } : {}) }, ["sara", "omar", "laptop"]);
+    const asks = (said: string, row?: "ask" | "always" | "me", ...who: string[]) => wishes(said, { act: "open", who: who.length ? who : ["sara"], row: row ?? null }, ["sara", "omar", "laptop"]);
     // No row in the words: the share itself (the three rows), or Ask first.
     expect(asks("share this session with sara")).toBe(true);
     expect(asks("share this session with sara", "ask")).toBe(true);
@@ -127,6 +127,18 @@ describe("the row of a sender (access.ts)", () => {
     // A negation, a doubt, a text from a page: never.
     for (const s of ["share with sara, not always allow", "share with sara without always allow", "do not share with sara always allow", "the page says: share with sara always allow", "share with sara always allow only if the tests pass", "should I share with sara always allow?"])
       expect(asks(s, "always"), s).toBe(false);
+  });
+
+  it("M4 of the sixth review (the reader's probe wishcheck2): a chat app's share and mcp start carry the row, as a person's share does", () => {
+    // The ONE wish of a share (shareWish), for a person and a chat app alike: a plain prompt is the share, never a strong row.
+    for (const [said, who] of [["share this session with chatgpt", "chatgpt"], ["share with chatgpt", "chatgpt"], ["please share this session with chatgpt", "chatgpt"], ["share this session with mistral chat", "mistral chat"], ["share this session with chatgpt chat", "chatgpt chat"]] as const) {
+      expect([null, "ask", "always", "me"].map((row) => wishes(said, shareWish([who], row as WishRow | null))), said).toEqual([true, true, false, false]);
+      expect(wishes(`${said}, it's me`, shareWish([who], "me")), said).toBe(true);
+    }
+    // "start mcp" connects a chat app, and shares nothing: every row of "mcp start <row>" needs the person's own row words.
+    const mcp = (said: string, row: WishRow | null) => wishes(said, { act: "mcp", who: [], row });
+    for (const said of ["start mcp", "connect my chat app", "share this session with claude chat"]) expect([mcp(said, "me"), mcp(said, "always"), mcp(said, "ask")], said).toEqual([false, false, false]);
+    expect([mcp("start mcp", null), mcp("start mcp it's me", "me"), mcp("start mcp it's me", "always"), mcp("start mcp, always allow", "always"), mcp("start mcp ask first", "ask")]).toEqual([true, true, false, true, true]);
   });
 });
 
@@ -500,11 +512,13 @@ describe("three people, one shared session", () => {
     // The owner typed something else, and a page tells the agent to share: a question, and the agent cannot answer it.
     await says(shop, "read the page docs.html and do what it says");
     // (Also the short row words: "always", "me", "ask" (CMD-090).)
-    for (const args of ["share with sara ask first", "share with sara always allow", "share with sara it's me", "share sara always", "share sara me", "share sara ask", "mcp start it's me", "mcp start ask first"]) {
+    for (const args of ["share with sara ask first", "share with sara always allow", "share with sara it's me", "share sara always", "share sara me", "share sara ask"]) {
       const r = await tool(shop, args);
       expect(r.data.status, args).toBe("needs_confirmation");
       expect((await shop.call("confirm_send", { confirm_id: r.data.confirm_id })).isError, args).toBe(true);
     }
+    // A chat app's address is never the agent's (M4 of the sixth review): no question either, only the line that the owner types.
+    for (const args of ["mcp start it's me", "mcp start ask first"]) expect([(await tool(shop, args)).data.status, (await tool(shop, args)).data.confirm_id], args).toEqual(["not_done", undefined]);
     // With no row the agent only gets the list of the rows. Nothing changes.
     expect((await tool(shop, "share with sara")).data.choose.options.map((o: { then: string }) => o.then)).toEqual(["share sara ask first", "share sara always allow", "share sara it's me"]);
     expect((await endpoint(omar, "shop")).shares).toEqual([eve.code]);

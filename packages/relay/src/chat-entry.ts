@@ -5,10 +5,10 @@
 // Every number of one day is counted here, in memory, before any mailbox is asked: what is over a limit, and an address
 // that nobody opened, cost a Worker request and no object.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { countKey, countWorker, levelFor } from "./budget.ts";
+import { countKey, countNets, countWorker, levelFor } from "./budget.ts";
 import { FILES, outsideStops, sentence } from "./month.ts";
 import { again, keys as addresses } from "./shards.ts";
-import { limitsFromEnv, type Env } from "./util.ts";
+import { limitsFromEnv, networksOf, type Env } from "./util.ts";
 import type { AddrInfo, AppAuth, LinkInfo, ReadAnswer, SendAnswer, SharedSession } from "./chat-apps.ts";
 
 /**
@@ -72,6 +72,20 @@ export class ChatDoor extends WorkerEntrypoint<Env> {
     const l = await levelFor(this.env, this.ctx);
     const stops = what === "files" && l.step >= FILES ? l : outsideStops(l);
     if (stops) throw new Error(`server_limit: ${sentence(what, stops)}`);
+  }
+
+  /**
+   * The chat Worker counts one request of a network that cost it a storage call for nothing (S5 of the sixth review):
+   * "miss" (a made-up address, link or grant, and every call of the route that ends an address), "token" (a token that did
+   * not hold), "register" (a new registration of a chat app, counted before it is written). true: this network is over the
+   * number of today, and the chat Worker refuses it before its next storage call. No object is asked (only the counters,
+   * about 50 times before the number).
+   */
+  async net(kind: "miss" | "token" | "register", ip: string): Promise<boolean> {
+    if ((kind !== "miss" && kind !== "token" && kind !== "register") || typeof ip !== "string" || !ip || ip.length > 64) return false;
+    const l = limitsFromEnv(this.env);
+    const limit = kind === "register" ? l.chatRegistrationsPerDay : kind === "token" ? l.chatBadTokensPerDay : l.chatMissesPerDay;
+    return limit > 0 && countNets(this.env, this.ctx, `chat-${kind}`, ip, networksOf(ip), limit);
   }
 
   /** Does the relay know this address (or link) at all? Only the Directory is asked. For the route that deletes sign-in records. */

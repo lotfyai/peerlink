@@ -32,6 +32,11 @@ export interface ChatApp {
   opener?: string;
   /** Stopped here, and the server did not hear it yet (no connection at that moment). */
   stopped?: number;
+  /**
+   * 1: the chat Worker's proof of the sign-in held for this app's address (mcp.ts onConnected). An app with a key and no
+   * mark was connected by a version that checked no proof: it is not connected any more (a relay could have made it).
+   */
+  proven?: 1;
 }
 interface ChatFile {
   v: 2;
@@ -68,7 +73,7 @@ export async function changeChat(fn: (f: ChatFile) => void): Promise<ChatFile> {
 }
 
 export type Connected = ChatApp & { id: string };
-const connectedOf = (f: ChatFile): Connected[] => Object.entries(f.apps).flatMap(([id, a]) => (a.key && a.name && !a.stopped ? [{ ...a, id }] : []));
+const connectedOf = (f: ChatFile): Connected[] => Object.entries(f.apps).flatMap(([id, a]) => (a.key && a.name && !a.stopped && a.proven === 1 ? [{ ...a, id }] : []));
 
 /** The chat apps that are connected, the oldest first. */
 export const chatApps = async (): Promise<Connected[]> => connectedOf(await load()).sort((x, y) => (x.connected ?? x.at) - (y.connected ?? y.at));

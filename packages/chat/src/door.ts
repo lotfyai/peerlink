@@ -1,7 +1,7 @@
 // The relay behind this Worker (packages/relay/src/chat-entry.ts), and the keys between the two. This Worker gives the
 // relay only the HASH of an address and of a link for a file, never the plain value, and a session's name only as a tag
 // and as a locked name (packages/protocol/src/chat.ts).
-import { CHAT_ADDR_RE, chatHash, chatKeyHash, chatNameTag, fromB64, openChatAnswer, openChatName, randomBytes, sealBox, toB64, toB64url, utf8, type ChatGot } from "@peerlink/protocol";
+import { CHAT_ADDR_RE, chatConnectProof, chatHash, chatKeyHash, chatNameTag, chatSameHolds, fromB64, openChatAnswer, openChatName, randomBytes, sealBox, toB64, toB64url, utf8, type ChatGot } from "@peerlink/protocol";
 
 export interface AppAuth {
   app: string;
@@ -89,6 +89,11 @@ export interface Relay {
   filePut(link: string, sealed: Uint8Array): Promise<{ ok: true }>;
   fileTake(link: string): Promise<Uint8Array>;
   fileTaken(link: string): Promise<void>;
+  /**
+   * One request of this network that cost a storage call for nothing ("miss", "token"), or one registration ("register"):
+   * counted by the relay for this day. true: the network is over its number (relay chat-entry.ts net).
+   */
+  net(kind: "miss" | "token" | "register", ip: string): Promise<boolean>;
 }
 
 export interface Env {
@@ -138,13 +143,20 @@ export function nameOf(p: Props, label: string): { name: string; folder: string;
   const name = cleanName(n?.name ?? "");
   return n && name ? { name, folder: cleanFolder(n.folder), two: n.two } : null;
 }
-/** One answer: null when it is not for this key. */
-export const openAnswer = (p: Props, box: string): string | null => openChatAnswer(keyOf(p), box);
+/** One answer, with the message and the session's tag that the helper locked into it: null when it is not for this key. */
+export const openAnswer = (p: Props, box: string): ReturnType<typeof openChatAnswer> => openChatAnswer(keyOf(p), box);
+/** The helper's proof that the asked message is a repeat of `first` (its answers are those of `first`). */
+export const sameHolds = (p: Props, asked: string, first: string, proof: unknown): boolean => chatSameHolds(keyOf(p), asked, first, proof);
 
-/** A new app's key. The owner's helper gets it sealed, with the host that the sign-in checked; the app has it only inside its token. */
-export async function newApp(ownerPk: string, from: { host: string; local: boolean }): Promise<{ key: string; keyHash: string; box: string }> {
+/**
+ * A new app's key. The owner's helper gets it sealed, with the host that the sign-in checked and this Worker's proof that it
+ * made the box: an HMAC with a key from the plain address `addr`, which the relay never gets (protocol chatConnectProof). So a
+ * relay cannot make itself a chat app of the owner. The app has the key only inside its token.
+ */
+export async function newApp(ownerPk: string, from: { host: string; local: boolean }, addr: string): Promise<{ key: string; keyHash: string; box: string }> {
   const key = randomBytes(32);
-  return { key: toB64(key), keyHash: chatKeyHash(key), box: await sealFor(ownerPk, JSON.stringify({ key: toB64(key), host: from.host, local: from.local })) };
+  const b = { key: toB64(key), host: from.host, local: from.local };
+  return { key: b.key, keyHash: chatKeyHash(key), box: await sealFor(ownerPk, JSON.stringify({ ...b, proof: chatConnectProof(addr, b) })) };
 }
 
 export async function sealFor(boxPk: string, text: string): Promise<string> {

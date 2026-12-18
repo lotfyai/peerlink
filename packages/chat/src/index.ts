@@ -11,7 +11,7 @@
 // Texts are here in memory for the time of one request: a question is sealed to the owner's key at once, and an answer
 // opens only with the key inside the app's token. Nothing readable is stored or logged. The relay gets only the hash of
 // an address and of a link.
-import { ADDR, addrUrl, type Env, type Props } from "./door.ts";
+import { ADDR, addrUrl, hashOf, type Env, type Props } from "./door.ts";
 import { LINK, fileRoute } from "./files.ts";
 import { handleMcp } from "./mcp.ts";
 import { addressPage, endPage, oldAddressPage } from "./page.ts";
@@ -23,6 +23,26 @@ const tooMany = (): Response => json({ error: "rate_limited" }, 429, { "retry-af
 async function limited(env: Env, key: string): Promise<boolean> {
   return env.RL ? !(await env.RL.limit({ key })).success : false;
 }
+
+/**
+ * The number of one day for one network (S5 of the sixth review): what cost a storage call for nothing (a made-up address,
+ * link, grant or token) and each registration of a chat app. The relay counts it (by the network's keyed form, as for its
+ * own requests); this copy of the Worker remembers a network that is over, and refuses it before the next storage call.
+ */
+type NetKind = "miss" | "token" | "register";
+const over = new Map<string, string>();
+const today = (): string => new Date().toISOString().slice(0, 10);
+const isOver = (kind: NetKind, ip: string): boolean => over.get(`${kind}|${ip}`) === today();
+async function count(env: Env, kind: NetKind, ip: string): Promise<boolean> {
+  const now = await env.RELAY.net(kind, ip).catch(() => false);
+  if (now) {
+    if (over.size > 20_000) over.clear();
+    over.set(`${kind}|${ip}`, today());
+  }
+  return now;
+}
+/** What found nothing: the answers of a route for a made-up address, link, grant or token. */
+const missed = (r: Response): boolean => r.status === 400 || r.status === 401 || r.status === 403 || r.status === 404 || r.status === 410;
 
 /** A web page may not speak to the MCP address through its visitor's browser: only ours and those of the known chat apps. */
 function foreignOrigin(req: Request, env: Env): boolean {
@@ -43,8 +63,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const end = /^\/m\/([^/]+)\/end$/.exec(p)?.[1];
   if (end !== undefined) {
     if (req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
-    // (No token: it has the limit of the page.)
-    return (await limited(env, `page:${ip}`)) ? tooMany() : endAddress(env, end);
+    // (No token: it has the limit of the page. Each call asks the Directory and lists the store: it counts as a miss.)
+    if (isOver("miss", ip) || (await limited(env, `page:${ip}`)) || (await count(env, "miss", ip))) return tooMany();
+    return endAddress(env, end);
   }
 
   const addr = /^\/m\/([^/]+)\/?$/.exec(p)?.[1];
@@ -57,9 +78,16 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     // No token: 401, and the relay is not called. A made-up token costs one read of the store.
     const token = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
     if (!token) return challenge(env, addr, false);
+    // A token of the sign-in names the hash of its address first: any other one opens nothing, and costs no read of the store.
+    if (token.split(":")[0] !== hashOf(addr)) return challenge(env, addr, true);
+    // A network whose tokens did not hold too often today: refused before the store is read.
+    if (isOver("token", ip)) return tooMany();
     const t = await server(env, addr).validateToken<Props>(addrUrl(env, addr), token, env);
     // A token is good for its own address only.
-    if (!t || t.props.addr !== addr) return challenge(env, addr, true);
+    if (!t || t.props.addr !== addr) {
+      await count(env, "token", ip);
+      return challenge(env, addr, true);
+    }
     return handleMcp(req, env, t.props, () => ctx.waitUntil(endGrant(env, t.props).catch(() => {})), Number(env.WAIT_MS) || undefined);
   }
 
@@ -70,14 +98,25 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (meta !== undefined) return ADDR.test(meta) && req.method === "GET" ? resourceMetadata(env, meta) : new Response(null, { status: 404 });
 
   const link = LINK.exec(p);
-  if (link) return (await limited(env, `file:${ip}`)) ? tooMany() : fileRoute(req, env, link[1]!, link[2]);
+  if (link) return (isOver("miss", ip) || (await limited(env, `file:${ip}`))) ? tooMany() : counted(env, ip, await fileRoute(req, env, link[1]!, link[2]));
 
-  if (p === "/authorize") return (await limited(env, `page:${ip}`)) ? tooMany() : authorize(req, env);
-  // The sign-in's own routes that write (a registration, a token): the same number for one network as the page.
-  if (p.startsWith("/oauth/")) return (await limited(env, `oauth:${ip}`)) ? tooMany() : protocolRoutes(req, env, ctx);
+  if (p === "/authorize") return (isOver("miss", ip) || (await limited(env, `page:${ip}`))) ? tooMany() : counted(env, ip, await authorize(req, env));
+  // The sign-in's own routes that write (a registration, a token): the same number for one network as the page. A
+  // registration writes a record that is kept 90 days: each one counts in the number of one day, before it is written.
+  if (p.startsWith("/oauth/")) {
+    if (isOver("miss", ip) || (await limited(env, `oauth:${ip}`))) return tooMany();
+    if (p === "/oauth/register" && req.method === "POST" && (isOver("register", ip) || (await count(env, "register", ip)))) return tooMany();
+    return counted(env, ip, await protocolRoutes(req, env, ctx));
+  }
   if (p.startsWith("/.well-known/oauth-authorization-server")) return protocolRoutes(req, env, ctx);
   if (p === "/" && req.method === "GET") return endPage("peerlink for chat apps", "This server connects a chat app to your coding sessions. In a coding session with peerlink, type: peerlink mcp", 200);
   return json({ error: "not_found" }, 404);
+}
+
+/** A route that found nothing counts as a miss of its network (after the answer is known, so a real request is never counted). */
+async function counted(env: Env, ip: string, r: Response): Promise<Response> {
+  if (missed(r)) await count(env, "miss", ip);
+  return r;
 }
 
 export default {

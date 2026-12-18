@@ -85,6 +85,41 @@ export function countKey(env: Env, ctx: ExecutionContext, kind: "code" | "hook" 
   return c.over;
 }
 
+/**
+ * One kind of request of one network (networksOf(ip): its /64, /56 and /48, with 1, 2 and 4 times the number) in this UTC
+ * day, for the chat Worker (S5 of the sixth review): counted here in memory, and told to the counters in the keyed form of
+ * the network (ipHash) about 50 times before the number, as countRequest does. true: this network is over the number.
+ */
+export function countNets(env: Env, ctx: ExecutionContext, kind: "chat-miss" | "chat-token" | "chat-register", ip: string, nets: string[], limit: number): boolean {
+  const today = utcDay();
+  if (day !== today) [day, counts] = [today, new Map()];
+  if (counts.size > MAX_NETWORKS) counts = new Map([...counts].filter(([, c]) => c.over));
+  let over = false;
+  const tell: Array<{ i: number; c: Count; n: number }> = [];
+  nets.forEach((net, i) => {
+    const max = limit * netFactor(i);
+    const c = counts.get(`${kind}|${net}`) ?? { n: 0, sent: 0, known: 0, over: false };
+    counts.set(`${kind}|${net}`, c);
+    c.n += 1;
+    if (c.known + c.n - c.sent > max) c.over = true;
+    if (c.over) over = true;
+    else if (c.n - c.sent >= Math.max(1, Math.ceil(max / 50))) {
+      tell.push({ i, c, n: c.n - c.sent });
+      c.sent = c.n;
+    }
+  });
+  if (tell.length)
+    ctx.waitUntil(
+      (async () => {
+        const net = await ipHash(env, ip);
+        const hashes = net.split(",");
+        const sums = await networks(env, net).addRequests(tell.map((t) => ({ k: `${kind}:${hashes[t.i]}`, n: t.n })));
+        tell.forEach((t, j) => (t.c.known = Math.max(t.c.known, sums[j] ?? 0)));
+      })().catch(() => {}),
+    );
+  return over;
+}
+
 // ---------------------------------------------------------------- the Worker's own counts, and where the month is
 
 /**

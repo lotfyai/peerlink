@@ -18,6 +18,7 @@ import {
   ULID_RE,
   chatHash,
   chatProofText,
+  chatSameProof,
   fromB64,
   lockChatAnswer,
   lockCheckedFile,
@@ -233,14 +234,16 @@ export class ChatDesk {
   /** An answer of this session. Only this app's own token opens it. It waits here until the chat app asks. */
   async answer(code: string, msgId: string, text: string): Promise<Connected> {
     const a = await chatApp(code);
-    if (!a || !(await chatTagHere(this.h.session, a))) throw new Error("not shared");
+    const here = a ? await chatTagHere(this.h.session, a) : null;
+    if (!a || !here) throw new Error("not shared");
     const bytes = utf8(text);
     if (bytes.length > MAX_ANSWER_BYTES) throw new RangeError(String(bytes.length));
     let m = this.msgs.get(msgId);
     // (A helper that started again has no memory of the question: the answer is kept as a message that the session writes first.)
     if (!m || m.app !== a.id) this.msgs.set(msgId, (m = { app: a.id, state: "done", text: "", answers: [], created: Date.now(), at: 0, read: false }));
     if (m.answers.length >= MAX_ANSWERS) throw new Error("too many answers");
-    m.answers.push(lockChatAnswer(fromB64(a.key), text));
+    // (With the message's id and this session's tag inside: the relay cannot give it for another message or session.)
+    m.answers.push(lockChatAnswer(fromB64(a.key), text, { id: msgId, tag: here.tag }));
     if (m.read || !m.at) m.at = Date.now();
     m.read = false;
     this.wake(msgId);
@@ -248,10 +251,10 @@ export class ChatDesk {
     return a;
   }
 
-  /** The session writes first ("peerlink message claude chat: the build is done"). */
-  say(a: Connected, text: string): string {
+  /** The session writes first ("peerlink message claude chat: the build is done"). `tag`: this session's name tag for the app. */
+  say(a: Connected, text: string, tag: string): string {
     const id = ulid();
-    this.msgs.set(id, { app: a.id, state: "done", text: "", answers: [lockChatAnswer(fromB64(a.key), text)], created: Date.now(), at: Date.now(), read: false });
+    this.msgs.set(id, { app: a.id, state: "done", text: "", answers: [lockChatAnswer(fromB64(a.key), text, { id, tag })], created: Date.now(), at: Date.now(), read: false });
     this.tidy();
     return id;
   }
@@ -335,7 +338,8 @@ export class ChatDesk {
         if (wait > 0 && !m.answers.length && (m.state === "sent" || m.state === "working" || m.state === "waiting")) await this.news(id, wait);
         if (m.state === "upload" && (this.links.get(m.link ?? "")?.until ?? 0) < Date.now()) m.state = "expired";
         if (m.answers.length) m.read = true;
-        return ok({ found: true, id, state: m.state, answers: m.answers });
+        // A repeat: its answers are those of the first message, and the app's key says so (the relay cannot).
+        return ok({ found: true, id, state: m.state, answers: m.answers, ...(id !== f.id ? { same: chatSameProof(fromB64(a.key), String(f.id), id) } : {}) });
       }
       case "has": {
         // (After a rename the relay cannot find the session by the old tag in the id: does this helper have that message of the app?)

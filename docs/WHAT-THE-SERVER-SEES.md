@@ -122,9 +122,16 @@ must not need that trust, and where it still does, this page says it:
   it a second time later. Your helper drops a repeat that it remembers (the newest 5,000 events, in memory); after the
   session starts again, that list is empty. Stripe, Slack, Linear, GitLab's signing token and your own scripts sign the
   time, so an old copy is refused also then.
-- It cannot make a message of your chat app (it has only the hash of the app's key), cannot give a message for one
-  session to another one, and cannot give it later: your computer checks the session and the time in each message, and
-  its own list of shared sessions decides.
+- It cannot make itself a chat app of yours, and cannot make a message of your chat app. Your computer takes a chat app
+  only with the chat Worker's proof of its sign-in: an HMAC with a key from the app's address, which the server never
+  gets (it has only the address's hash), so the server can neither make a sign-in nor give a real one of another address
+  again. After that each message carries a proof with the app's key, which the server never gets either (it has only the
+  key's hash). It cannot give a message for one session to another one, and cannot give it later: your computer checks
+  the session and the time in each message, and its own list of shared sessions decides. It cannot give the answer of one
+  message, or of one session, for another one: your computer locks each answer with the app's key, with the message's id
+  and the session's tag inside, and the chat Worker shows it only for that message of that session. (The one way around this: a
+  person who has the address in its 10 minutes, for example the chat company or a screenshot of it, can sign in with it
+  anyway; with a changed server, that person could also make the proof.)
 - It could show a chat app the locked name of a session again after you unshared it. A message for that session is
   refused by your computer.
 - It can see who talks to whom, when, and how much.

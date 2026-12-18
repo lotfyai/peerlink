@@ -1,6 +1,6 @@
 // The relay and the owner's helper in one object, with the same rules on the outside (the real ones: packages/relay and
 // packages/peerlink). One account ("omar"), its chat apps, and its sessions with the apps that each one is shared with.
-import { CHAT_REPEAT_MS, chatHash, chatKeyHash, chatNameTag, chatProof, equalName, fromB64, fromUtf8, lockChatAnswer, lockChatName, openCheckedFile, openSealBox, randomBytes, toB64, toB64url, ulid, type ChatMessageState, type ChatPlain } from "@peerlink/protocol";
+import { CHAT_REPEAT_MS, chatHash, chatKeyHash, chatSameProof, checkChatConnected, chatNameTag, chatProof, equalName, fromB64, fromUtf8, lockChatAnswer, lockChatName, openCheckedFile, openSealBox, randomBytes, toB64, toB64url, ulid, type ChatMessageState, type ChatPlain } from "@peerlink/protocol";
 import { x25519 } from "@noble/curves/ed25519.js";
 import type { AddrInfo, AppAuth, LinkInfo, ReadAnswer, Relay, SendAnswer, SessionState, SharedSession } from "../src/door.ts";
 
@@ -33,7 +33,7 @@ export class FakeRelay implements Relay {
   pk = x25519.getPublicKey(this.sk);
   account: string | null = "omar";
   /** The addresses that the owner made: hash -> what the relay knows. */
-  addrs = new Map<string, { takes: boolean; used: boolean; closed: boolean; first: string; app: string }>();
+  addrs = new Map<string, { takes: boolean; used: boolean; closed: boolean; first: string; app: string; id: string }>();
   apps = new Map<string, { hash: string; key: Uint8Array; host: string; local: boolean; addr: string }>();
   list: Session[] = [];
   msgs = new Map<string, Msg>();
@@ -43,10 +43,19 @@ export class FakeRelay implements Relay {
   /** What a session does with a message: the answer, or null for none. */
   onMessage: (text: string, id: string, session: string) => string | null = () => null;
 
+  /** The relay's numbers of one day for one network (relay chat-entry.ts net), and what each network used: a test sets small ones. */
+  netLimits: Record<"miss" | "token" | "register", number> = { miss: Infinity, token: Infinity, register: Infinity };
+  netCounts = new Map<string, number>();
+  async net(kind: "miss" | "token" | "register", ip: string): Promise<boolean> {
+    const n = (this.netCounts.get(`${kind}|${ip}`) ?? 0) + 1;
+    this.netCounts.set(`${kind}|${ip}`, n);
+    return n > this.netLimits[kind];
+  }
+
   /** "peerlink mcp start": a fresh address. `first`: the locked words of "mcp start <row>". */
   start(first = ""): string {
     const id = toB64url(randomBytes(16));
-    this.addrs.set(chatHash(id), { takes: true, used: false, closed: false, first, app: toB64url(randomBytes(16)) });
+    this.addrs.set(chatHash(id), { takes: true, used: false, closed: false, first, app: toB64url(randomBytes(16)), id });
     return id;
   }
   /** "peerlink share with <app>" in a session. */
@@ -113,7 +122,9 @@ export class FakeRelay implements Relay {
     if (addr.used) throw new Error("door_used: this address was used already");
     if (!addr.takes) throw new Error("door_shut: this address is not open any more");
     if (addr.closed) throw new Error("session_closed: the session is closed");
-    const v = JSON.parse(fromUtf8(openSealBox(fromB64(a.box), this.pk, this.sk))) as { key: string; host: string; local: boolean };
+    // (The owner's helper: only a box with this Worker's proof for the address that it made: M5 of the sixth review.)
+    const v = checkChatConnected(addr.id, JSON.parse(fromUtf8(openSealBox(fromB64(a.box), this.pk, this.sk))));
+    if (!v) throw new Error("the helper refused a sign-in with no proof");
     if (chatKeyHash(fromB64(v.key)) !== a.keyHash) throw new Error("wrong hash");
     [addr.takes, addr.used] = [false, true];
     this.apps.set(addr.app, { hash: a.keyHash, key: fromB64(v.key), host: v.host, local: v.local, addr: hash });
@@ -162,7 +173,9 @@ export class FakeRelay implements Relay {
       this.msgs.set(id, { app: from!.app, session: this.session(from!.session), state: "done", text: "", answers: [], at: 0, read: false, sent: Date.now() + this.msgs.size });
     }
     const m = this.msgs.get(id)!;
-    m.answers.push(lockChatAnswer(this.apps.get(m.app)!.key, text));
+    const key = this.apps.get(m.app)!.key;
+    // (As the helper: the message's id and the session's tag are inside the answer.)
+    m.answers.push(lockChatAnswer(key, text, { id, tag: this.tagOf(m.app, key, m.session) }));
     m.at ||= Date.now() + this.msgs.size;
     m.read = false;
     m.state = done ? "done" : "working";
@@ -192,7 +205,8 @@ export class FakeRelay implements Relay {
     if (s.state === "closed" || s.lost) return { gone: s.lost ? "offline" : "closed", label, session: s.lost ? "offline" : "closed", account: this.account };
     if (!m || m.app !== a.app || m.session !== s) return null;
     if (m.answers.length) m.read = true;
-    return { got: { id, state: m.state, answers: m.answers }, label, session: s.state, account: this.account };
+    // A repeat: the helper proves with the app's key that its answers are those of the first message.
+    return { got: { id, state: m.state, answers: m.answers, ...(id !== msg.id ? { same: chatSameProof(app.key, msg.id, id) } : {}) }, label, session: s.state, account: this.account };
   }
 
   links = new Map<string, LinkInfo & { msg: string; out?: Uint8Array }>();

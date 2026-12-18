@@ -16,7 +16,7 @@
 import { env as testEnv, evictDurableObject, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, lockChatFirst, randomBytes, requestMessage, toB64, toHex, ulid, utf8 } from "@peerlink/protocol";
+import { CHAT_PROTOCOL, CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, lockChatFirst, randomBytes, requestMessage, toB64, toHex, ulid, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
 import { Account, CHATGPT, ask, connectApp } from "./chat-helper.ts";
 import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, signedPost, type Client, type Conn } from "./helpers.ts";
@@ -341,7 +341,7 @@ async function chatDay(): Promise<void> {
   chat.closed = (await ask(claude, "DAY-CHAT-SESSION two", "DAY-CHAT-CLOSED")).structuredContent.state;
   // "peerlink mcp start it's me" a moment ago: a fresh address that still waits, with its locked words.
   const addr = toB64(randomBytes(16)).replace(/[+/=]/g, "a").slice(0, 22);
-  await ok(one.conn, "mcp_open", { app: toB64(randomBytes(16)).replace(/[+/=]/g, "b").slice(0, 22), hash: toHex(sha256(utf8(addr))), session: "e-day-1", first: lockChatFirst(addr, { session: "DAY-CHAT-SESSION one", row: "me" }), v: 3 });
+  await ok(one.conn, "mcp_open", { app: toB64(randomBytes(16)).replace(/[+/=]/g, "b").slice(0, 22), hash: toHex(sha256(utf8(addr))), session: "e-day-1", first: lockChatFirst(addr, { session: "DAY-CHAT-SESSION one", row: "me" }), v: CHAT_PROTOCOL });
   chat.kv = (await env.OAUTH_KV.list()).keys.map((k) => k.name.split(":")[0]!);
   await one.close();
 }

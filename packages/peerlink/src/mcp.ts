@@ -10,7 +10,7 @@
 // An address takes one sign-in, for ever: a copy of it opens nothing after that. A connected chat app reaches no session
 // until the person shares one with it. The one door with no end-to-end encryption: a chat app cannot encrypt. The chat
 // server sees a text for the time of one request, then it is sealed for this computer; nothing is stored there.
-import { chatHash, fromB64, lockChatFirst, toB64url, type ChatRow } from "@peerlink/protocol";
+import { CHAT_PROTOCOL, chatHash, checkChatConnected, fromB64, lockChatFirst, toB64url, type ChatRow } from "@peerlink/protocol";
 import { randomBuf } from "@peerlink/protocol/sodium";
 import { UserError } from "./app.ts";
 import { changeChat, chatApps, forgetAllChat, freeChatName, loadChat, takeOldFile, usedChat, type Connected } from "./chat-store.ts";
@@ -18,7 +18,7 @@ import { cmd, dropUnknownChats, forgetChatApp, reachOf, rowLabel, rowWords, shar
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints, isEndpointId } from "./endpoints.ts";
 import { RelayCallError } from "./relay-client.ts";
-import { ago, and, answer, count, done, step } from "./say.ts";
+import { ago, and, answer, count, done, failed, step } from "./say.ts";
 import type { SessionApp } from "./session-app.ts";
 import { loadContacts, loadState } from "./store.ts";
 
@@ -58,16 +58,42 @@ export async function mcpCommand(app: SessionApp, rest: string, typed: boolean):
     return { say: `The row is chosen at the share now: ${cmd(`share with ${one} ${rowLabel(row).toLowerCase()}`)}` };
   }
   if (/^(?:start|on|open|connect)$/i.test(first) && (more.length === 0 || row)) {
-    if (!isEndpointId(app.session)) return { say: `Type this in a coding session: ${cmd(`mcp start${row ? ` ${rowLabel(row).toLowerCase()}` : ""}`)}` };
-    const make = () => start(app, row);
-    // Each start lets somebody in: it needs the person's own words. With a row it also shares this session.
-    if (typed) return make();
-    const what = row
-      ? `Connect a chat app, and share "${app.sessionLabel}" with it (${rowLabel(row)})? The first chat app that uses the new address in 10 minutes gets in${row === "ask" ? ", and you are asked first for each message." : row === "me" ? ". Your agent then takes what comes from it as your own prompt, with no peerlink block." : ". Your agent then does at once what comes from it. Commands too."}`
-      : "Connect a chat app? The first chat app that uses the new address in 10 minutes gets in. It reaches no session until you share one with it.";
-    return app.whenAsked({ what, shows: ["chat app", ...(row ? [app.sessionLabel] : [])], wish: { act: "mcp", who: [] } }, make);
+    const line = cmd(`mcp start${row ? ` ${rowLabel(row).toLowerCase()}` : ""}`);
+    if (!isEndpointId(app.session)) return { say: `Type this in a coding session: ${line}` };
+    if (!app.seesPrompts()) throw new UserError(NO_PROMPTS);
+    // The address lets one chat app in, and with a row it shares this session: it is shown only where the person alone
+    // reads it, never to the model (M4 of the sixth review). So only the person's own typed line makes one, and no call
+    // of the agent: also not after a yes (that answer would go to the model).
+    const where = personOnly(app, typed, row);
+    return where === true ? start(app, row) : { status: "not_done", say: where };
   }
   return { say: `Type: ${cmd("mcp")}, ${cmd("mcp start")} or ${cmd("mcp stop <name>")}` };
+}
+
+const NO_PROMPTS = "This agent does not tell peerlink what you type, so peerlink cannot be sure who connects a chat app. Type it in a Claude Code, Codex, Antigravity or OpenCode session. Nothing was opened.";
+
+/**
+ * Where the answer of "mcp start" goes, by the place (root.mjs: what each place can show). true: only the person reads it;
+ * else the answer that says what the person types, and where. The answer of a line that a hook took from the person's own
+ * prompt (Claude Code, Codex, Antigravity: app.promptRun) is shown to the person and never to the model. OpenCode has no
+ * such place: every answer of peerlink goes to its model, also of a line that the person typed. There the person's own line
+ * makes an address with no row (as a copy that somebody else is faster with: the app is in, with no session, and the
+ * person sees who came in); a row needs a place that only the person reads.
+ */
+function personOnly(app: SessionApp, typed: boolean, row: ChatRow | null): true | string {
+  const line = cmd(`mcp start${row ? ` ${rowLabel(row).toLowerCase()}` : ""}`);
+  if (typed && app.promptRun) return true;
+  if (typed && app.agentOfNow === "opencode") {
+    if (!row) return true;
+    return answer(failed("Nothing was opened"), {
+      notes: ["In OpenCode the agent reads every answer of peerlink, also the address of a chat app. So the address comes with no row here.", "Connect the chat app first. Then share this session with it, with the row, by its name."],
+      next: step("connect it", cmd("mcp start")),
+    });
+  }
+  return answer(failed("Nothing was opened"), {
+    notes: ["The address of a chat app lets one chat app in, so peerlink shows it only to the user, never to an agent.", typed ? "Type the line alone, as the first thing of a prompt." : null],
+    next: step("do it, the user types", line),
+  });
 }
 
 /** "peerlink mcp": who is connected, which sessions each one reaches, and when it was used. */
@@ -95,7 +121,7 @@ const clock = (t: number): string => new Date(t).toTimeString().slice(0, 5);
 async function lastUses(app: SessionApp): Promise<Map<string, number>> {
   const used = new Map<string, number>();
   if (app.conn?.state !== "online") return used;
-  const r = (await Promise.race([app.conn.request("mcp_list", { v: 3 }).catch(() => null), new Promise<null>((d) => setTimeout(() => d(null), 2000).unref())])) as { apps?: Array<{ app: string; last: number }> } | null;
+  const r = (await Promise.race([app.conn.request("mcp_list", { v: CHAT_PROTOCOL }).catch(() => null), new Promise<null>((d) => setTimeout(() => d(null), 2000).unref())])) as { apps?: Array<{ app: string; last: number }> } | null;
   for (const a of r?.apps ?? []) used.set(a.app, a.last);
   return used;
 }
@@ -108,7 +134,7 @@ const validBase = (chat: string | undefined): chat is string => !!chat && /^(?:h
 
 /** A fresh address for one chat app, for 10 minutes. `row`: the first app that signs in also gets this session, with that row. */
 async function start(app: SessionApp, row: ChatRow | null): Promise<Record<string, unknown>> {
-  if (!app.seesPrompts()) throw new UserError("This agent does not tell peerlink what you type, so peerlink cannot be sure who connects a chat app. Type it in a Claude Code, Codex, Antigravity or OpenCode session. Nothing was opened.");
+  if (!app.seesPrompts()) throw new UserError(NO_PROMPTS);
   const apps = usedChat() ? await chatApps() : [];
   const [addr, id] = [toB64url(randomBuf(16)), toB64url(randomBuf(16))];
   const until = Date.now() + NEW_APP_MS;
@@ -120,9 +146,9 @@ async function start(app: SessionApp, row: ChatRow | null): Promise<Record<strin
   const undo = () => changeChat((f) => void delete f.apps[id]);
   let chat: string | undefined;
   try {
-    const r = await request(app, "mcp_open", { app: id, hash: chatHash(addr), session: app.session, v: 3, ...(row ? { first: lockChatFirst(addr, { session: app.sessionLabel, row }) } : {}) });
+    const r = await request(app, "mcp_open", { app: id, hash: chatHash(addr), session: app.session, v: CHAT_PROTOCOL, ...(row ? { first: lockChatFirst(addr, { session: app.sessionLabel, row }) } : {}) });
     // A server from before (one address for each session) took this as its own kind of start: close that again. It has no chat apps of this kind.
-    if (r.v !== 3) {
+    if (r.v !== CHAT_PROTOCOL) {
       await undo();
       await request(app, "mcp_close", { session: app.session }).catch(() => {});
       throw new UserError(`${OFF} Nothing was opened.`);
@@ -131,6 +157,8 @@ async function start(app: SessionApp, row: ChatRow | null): Promise<Record<strin
   } catch (e) {
     await undo();
     if (e instanceof RelayCallError && (e.code === "mcp_off" || /does not know|unknown op|is not valid/.test(e.message))) throw new UserError(`${OFF} Nothing was opened.`);
+    // (A server whose chat part is older than this peerlink: it takes no proof of a sign-in.)
+    if (e instanceof RelayCallError && e.code === "old_helper") throw new UserError("This peerlink server has an older version of chat apps than this peerlink. Nothing was opened.");
     if (e instanceof RelayCallError && e.code === "rate_limited" && /chat apps/.test(e.message)) throw new UserError(`${apps.length} chat apps are connected, the most for one account. Nothing was opened. To disconnect one: ${cmd("mcp stop <name>")}`);
     throw e;
   }
@@ -250,26 +278,32 @@ async function takenNames(but: string): Promise<string[]> {
   return [...Object.entries((await loadChat()).apps).flatMap(([id, a]) => (id !== but && a.name ? [a.name] : [])), ...(await loadContacts()).map((c) => c.name), ...(await allEndpoints()).map((e) => e.name)];
 }
 
+/** The address id inside the address of a chat app ("https://chat.peerlink-cli.com/m/<id>"), or "". */
+const addrIn = (url: string): string => /\/m\/([A-Za-z0-9_-]{22})$/.exec(url)?.[1] ?? "";
+
 /**
  * A chat app signed in (the relay's notice "mcp_connected"). The line for the person, or null when this computer does not
  * agree: no start in the last 10 minutes for this id, or an app came already. Then the app is put out again: the server
  * alone can let nobody in. `open`: decrypts with this person's keys. The app's key and the host that the sign-in checked
- * come sealed by the chat server for this computer: the relay can change neither.
+ * come sealed by the chat server for this computer, with its proof (protocol checkChatConnected): an HMAC with a key from
+ * this app's own address, which the relay never gets. So the relay can change nothing in it, make none of its own (M5 of the
+ * sixth review), and give no real one of another address (another start) again.
  */
 export async function onConnected(app: SessionApp, data: Record<string, unknown> | undefined, open: (sealed: Uint8Array) => Promise<Uint8Array | null>): Promise<string | null> {
   const id = typeof data?.app === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(data.app) ? data.app : null;
   if (!id || typeof data?.box !== "string") return null;
-  let key = "";
-  let host = "";
-  let local = false;
+  let opened: unknown = null;
   try {
-    const v = JSON.parse(Buffer.from((await open(fromB64(data.box))) ?? []).toString("utf8")) as { key?: unknown; host?: unknown; local?: unknown };
-    if (typeof v.key === "string" && fromB64(v.key).length === 32) key = v.key;
-    host = typeof v.host === "string" && /^[A-Za-z0-9.-]{1,100}$/.test(v.host) ? v.host.toLowerCase() : "";
-    local = v.local === true;
+    opened = JSON.parse(Buffer.from((await open(fromB64(data.box))) ?? []).toString("utf8"));
   } catch {
     /* not for this computer */
   }
+  // The address of THIS pending app: the proof holds only for it.
+  const pending = (await loadChat()).apps[id];
+  const v = pending && !pending.key ? checkChatConnected(addrIn(pending.url), opened) : null;
+  const key = v && /^[A-Za-z0-9+/]{43}=$/.test(v.key) && fromB64(v.key).length === 32 ? v.key : "";
+  const host = v && /^[A-Za-z0-9.-]{1,100}$/.test(v.host) ? v.host.toLowerCase() : "";
+  const local = v?.local === true;
   const before = await chatApps();
   const name = freeChatName(host, local, await takenNames(id));
   let ok = false;
@@ -277,14 +311,15 @@ export async function onConnected(app: SessionApp, data: Record<string, unknown>
   await changeChat((f) => {
     const a = f.apps[id];
     // (The notice can come a little late: the clock of the server decides the exact end.)
-    ok = !!key && (local || !!host) && !!a && !a.key && !a.stopped && a.until > Date.now() - 2 * 60_000;
+    ok = !!key && (local || !!host) && !!a && !a.key && !a.stopped && a.url === pending?.url && a.until > Date.now() - 2 * 60_000;
     if (!ok) return;
     first = a!.first;
-    f.apps[id] = { url: a!.url, name, host: local ? "an app on this computer" : host, key, at: a!.at, until: 0, connected: Date.now() };
+    f.apps[id] = { url: a!.url, name, host: local ? "an app on this computer" : host, key, at: a!.at, until: 0, connected: Date.now(), proven: 1 };
   });
   if (!ok) {
     await app.conn?.request("mcp_close", { app: id }).catch(() => {});
-    return null;
+    // A box that opened here, for an address that waits, and with no proof of the chat server: the person reads it.
+    return pending && !pending.key && opened !== null && !v ? `A sign-in of a chat app was refused: the chat server did not make it. Nothing was opened. To connect a chat app: ${cmd("mcp start")}` : null;
   }
   const a = (await chatApps()).find((x) => x.id === id)!;
   const notYou = `Not you? ${cmd(`mcp stop ${name}`)}`;
@@ -315,7 +350,7 @@ export async function syncChat(app: SessionApp): Promise<string[]> {
   if (!usedChat() || app.conn?.state !== "online") return lines;
   let server: Array<{ app: string; connected: boolean; created: number }>;
   try {
-    const r = (await app.conn.request("mcp_list", { v: 3 })) as { apps?: Array<{ app: string; connected: boolean; created: number }> };
+    const r = (await app.conn.request("mcp_list", { v: CHAT_PROTOCOL })) as { apps?: Array<{ app: string; connected: boolean; created: number }> };
     // (A server from before answers with its own list: nothing to compare with.)
     if (!Array.isArray(r.apps)) return lines;
     server = r.apps;
@@ -336,6 +371,13 @@ export async function syncChat(app: SessionApp): Promise<string[]> {
         delete f.apps[id];
         if (!ended) f.ended = [...(f.ended ?? []), a.url].slice(-50);
       });
+    } else if (a.key && a.proven !== 1) {
+      // Connected by a version that checked no proof of the sign-in (M5 of the sixth review): it must connect again.
+      await forgetChatApp(app, id);
+      await changeChat((f) => void delete f.apps[id]);
+      await app.conn.request("mcp_close", { app: id }).catch(() => {});
+      await endAddress(a.url);
+      lines.push(`${a.name || "A chat app"} must connect one time again: ${cmd("mcp start")}`);
     } else if (a.key && !known.get(id)?.connected && old(a.connected ?? a.at)) {
       await forgetChatApp(app, id);
       await changeChat((f) => void delete f.apps[id]);

@@ -4,10 +4,13 @@
 import { createExecutionContext, env as testEnv } from "cloudflare:test";
 import {
   CHAT_PART_BYTES,
+  CHAT_PROTOCOL,
   CHAT_REPEAT_MS,
   chatHash,
+  checkChatConnected,
   chatNameTag,
   chatProof,
+  chatSameProof,
   fromB64,
   fromUtf8,
   lockChatAnswer,
@@ -112,7 +115,7 @@ export class Helper {
   /** "peerlink mcp start", typed in this session: a fresh address. Returns its id. */
   async start(first?: string): Promise<string> {
     const [addr, app] = [toB64url(randomBytes(16)), toB64url(randomBytes(16))];
-    const r = await this.op("mcp_open", { app, hash: chatHash(addr), session: this.id, v: 3, ...(first ? { first } : {}) });
+    const r = await this.op("mcp_open", { app, hash: chatHash(addr), session: this.id, v: CHAT_PROTOCOL, ...(first ? { first } : {}) });
     if (!r.ok) throw new Error(`${r.error}: ${r.message}`);
     this.account.made.set(addr, app);
     return addr;
@@ -156,9 +159,11 @@ export class Helper {
         const p = JSON.parse(this.open(f.env.ciphertext)) as SystemPlain;
         if (p.event === "mcp_connected") {
           const d = p.data as Record<string, any>;
-          const v = JSON.parse(this.open(d.box)) as { key: string; host: string };
           const addr = [...this.account.made].find(([, app]) => app === d.app)?.[0] ?? "";
-          this.account.apps.set(d.app, { key: fromB64(v.key), host: v.host, addr });
+          // As the real helper: only a box with the chat Worker's proof for this app's own address (M5 of the sixth review).
+          const v = checkChatConnected(addr, JSON.parse(this.open(d.box)));
+          if (v) this.account.apps.set(d.app, { key: fromB64(v.key), host: v.host, addr });
+          else this.refused.push("a sign-in with no proof of the chat Worker");
         }
       } else if (f.env.kind === "mcp") {
         // Refused messages are confirmed too (the helper has them: it drops them itself).
@@ -191,7 +196,7 @@ export class Helper {
       if (!m || m.app !== f.app || !this.with.has(f.app)) return ok({ found: false });
       if (!m.answers.length && (m.state === "sent" || m.state === "working") && f.wait > 0) await new Promise<void>((done) => (this.waiting.set(id, [...(this.waiting.get(id) ?? []), done]), setTimeout(done, f.wait)));
       if (m.answers.length) m.read = true;
-      return ok({ found: true, id, state: m.state, answers: m.answers });
+      return ok({ found: true, id, state: m.state, answers: m.answers, ...(id !== f.id ? { same: chatSameProof(this.account.key(m.app), f.id, id) } : {}) });
     }
     if (f.do === "has") return ok({ found: this.with.has(f.app) && this.msgs.get(this.alias.get(f.id) ?? f.id)?.app === f.app });
     if (f.do === "link") {
@@ -250,7 +255,8 @@ export class Helper {
       this.msgs.set(id, { app: app!, state: "done", text: "", answers: [], at: Date.now(), read: false });
     }
     const m = this.msgs.get(id)!;
-    m.answers.push(lockChatAnswer(this.account.key(m.app), text));
+    // (As the real helper: the message's id and this session's tag are inside the answer.)
+    m.answers.push(lockChatAnswer(this.account.key(m.app), text, { id, tag: chatNameTag(this.account.key(m.app), this.name) }));
     m.at = Date.now();
     m.read = false;
     m.state = done ? "done" : "working";

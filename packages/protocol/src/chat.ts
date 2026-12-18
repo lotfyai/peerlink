@@ -60,6 +60,46 @@ export function equalName(s: string): string {
 
 /** The hash of an address id or of a link id: all that the relay ever gets of it. */
 export const chatHash = (id: string): string => toHex(sha256(utf8(id)));
+
+/**
+ * The version of what a helper and the relay say about chat apps (mcp_open, mcp_list). 4: the box of a sign-in carries
+ * the chat Worker's proof (chatConnectProof). A helper of an older version hears "update peerlink" and opens nothing.
+ */
+export const CHAT_PROTOCOL = 4;
+
+/** Two values in time that does not depend on where they differ. */
+const sameText = (a: string, b: string): boolean => {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+};
+
+/**
+ * What the chat Worker seals for the owner's computer when a chat app signed in with an address: the app's key, the host
+ * that the sign-in checked, and the PROOF that the chat Worker made it (M5 of the sixth review). The proof is an HMAC with a
+ * key from the plain address id: only the person's computer (it made the address) and the chat Worker (the chat app's
+ * requests come to it with the address) have that id. The relay gets only chatHash(id) and lockChatFirst (other labels), so
+ * it can make no sign-in: not its own key as a chat app, and not a real box for another address.
+ */
+export interface ChatConnected {
+  /** 32 bytes, base64. */
+  key: string;
+  host: string;
+  local: boolean;
+  /** chatConnectProof (hex). */
+  proof: string;
+}
+const connectKey = (addr: string): Uint8Array => sha256(utf8(`peerlink chat connect\n${addr}`));
+const connectText = (b: { key: string; host: string; local: boolean }): string => `v1\n${b.key}\n${b.host}\n${b.local ? 1 : 0}`;
+export const chatConnectProof = (addr: string, b: { key: string; host: string; local: boolean }): string => toHex(hmac(sha256, connectKey(addr), utf8(connectText(b))));
+/** The box of a sign-in, opened: the values when the proof holds for this address, else null. */
+export function checkChatConnected(addr: string, v: unknown): ChatConnected | null {
+  const b = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  if (!CHAT_ADDR_RE.test(addr) || typeof b.key !== "string" || typeof b.host !== "string" || typeof b.proof !== "string" || !/^[0-9a-f]{64}$/.test(b.proof)) return null;
+  const local = b.local === true;
+  return sameText(b.proof, chatConnectProof(addr, { key: b.key, host: b.host, local })) ? { key: b.key, host: b.host, local, proof: b.proof } : null;
+}
 /** The hash of an app's key: all that the relay has of it. */
 export const chatKeyHash = (key: Uint8Array): string => toHex(sha256(key));
 
@@ -113,9 +153,28 @@ export function openChatName(key: Uint8Array, box: string): { name: string; fold
 export const lockForPage = (id: string, text: string): string => lock(boxKey("page", utf8(id)), text);
 export const openForPage = (id: string, box: string): string | null => open(boxKey("page", utf8(id)), box)?.slice(0, 200) ?? null;
 
-/** One answer of a session for one chat app: only that app's token opens it. */
-export const lockChatAnswer = (key: Uint8Array, text: string): string => lock(key, text);
-export const openChatAnswer = (key: Uint8Array, box: string): string | null => open(key, box);
+/**
+ * One answer of a session for one chat app: only that app's token opens it. Locked with it (S10 of the sixth review): the id
+ * of the message that it answers and the session's name tag for this app, so a relay that gives the answer of one message
+ * (or of one session) for another one is caught by the chat Worker (tools.ts), and an old answer is no answer to a new message.
+ */
+export interface ChatAbout {
+  /** The id of the message that the answer belongs to (ULID). */
+  id: string;
+  /** The session's name tag for this app (chatNameTag) when the answer was written. */
+  tag: string;
+}
+export const lockChatAnswer = (key: Uint8Array, text: string, about: ChatAbout): string => lock(key, `peerlink answer v2\n${about.id}\n${about.tag}\n${text}`);
+export function openChatAnswer(key: Uint8Array, box: string): (ChatAbout & { text: string }) | null {
+  const m = /^peerlink answer v2\n([0-9A-HJKMNP-TV-Z]{26})\n([0-9a-f]{64})\n([\s\S]*)$/.exec(open(key, box) ?? "");
+  return m ? { id: m[1]!, tag: m[2]!, text: m[3]! } : null;
+}
+/**
+ * The helper's word that the chat app's message `asked` is a repeat of `first` (the same text in CHAT_REPEAT_MS): the answers
+ * of `first` are its answers. An HMAC with the app's key, so the relay cannot say it for two messages that are not one.
+ */
+export const chatSameProof = (key: Uint8Array, asked: string, first: string): string => toHex(hmac(sha256, key, utf8(`peerlink chat same\n${asked}\n${first}`)));
+export const chatSameHolds = (key: Uint8Array, asked: string, first: string, proof: unknown): boolean => typeof proof === "string" && sameText(proof, chatSameProof(key, asked, first));
 
 /** A message that a chat app sent to one session. Sealed to the owner by the chat Worker. */
 export interface ChatPlain {
@@ -231,6 +290,8 @@ export interface ChatGot {
   state: ChatMessageState;
   /** lockChatAnswer(): only the app's token opens them. */
   answers: string[];
+  /** `id` is not the asked id: the asked message is a repeat of this one (chatSameProof, made by the helper). */
+  same?: string;
   /** When the oldest answer that nobody read was written. */
   at?: number;
 }

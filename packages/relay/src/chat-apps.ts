@@ -10,7 +10,7 @@
 //
 // No question, no answer and no file is stored: a question goes to the session's open helper or it is refused, and its
 // answer lives in that helper's memory. This object asks the helper on its open connection when the chat app wants it.
-import { CHAT_APP_RE, CHAT_PART_BYTES, CHECKED_FILE_EXTRA, ULID_RE, fromB64, toB64, toHex, type ChatGot, type ChatMessageState, type Envelope, type Limits } from "@peerlink/protocol";
+import { CHAT_APP_RE, CHAT_PART_BYTES, CHAT_PROTOCOL, CHECKED_FILE_EXTRA, ULID_RE, fromB64, toB64, toHex, type ChatGot, type ChatMessageState, type Envelope, type Limits } from "@peerlink/protocol";
 import { RelayError } from "./util.ts";
 
 const MINUTE = 60_000;
@@ -215,14 +215,15 @@ export class ChatApps {
     await this.expire();
     switch (op) {
       case "mcp_open":
-        // (A helper of the version before: one address for each session. It hears that it must update, and changes nothing.)
-        if (args.v !== 3 || typeof args.app !== "string") throw new RelayError(409, "old_helper", OLD_HELPER);
+        // (A helper of a version before: one address for each session (v 2), or a sign-in box with no proof of the chat
+        // Worker (v 3, M5 of the sixth review). It hears that it must update, and changes nothing.)
+        if (args.v !== CHAT_PROTOCOL || typeof args.app !== "string") throw new RelayError(409, "old_helper", OLD_HELPER);
         return this.open(arg(args.app, "app", CHAT_APP_RE), arg(args.hash, "hash", HASH), arg(args.session, "session", SESSION), args.first === undefined ? "" : arg(args.first, "first", B64, 400));
       case "mcp_close":
         if (typeof args.app !== "string") return { ok: true, was_open: false };
         return { ok: true, was_open: await this.drop(arg(args.app, "app", CHAT_APP_RE)) };
       case "mcp_list":
-        if (args.v !== 3) return { doors: [] };
+        if (args.v !== CHAT_PROTOCOL) return { doors: [] };
         return {
           apps: this.sql.exec<AppRow>("SELECT * FROM chat_apps ORDER BY created").toArray().map((a) => ({
             app: a.app,
@@ -245,7 +246,7 @@ export class ChatApps {
   }
 
   /** "peerlink mcp start": a fresh address for one chat app. One fresh address waits at a time for one account. */
-  private async open(app: string, hash: string, session: string, first: string): Promise<{ ok: true; chat: string; until: number; v: 3 }> {
+  private async open(app: string, hash: string, session: string, first: string): Promise<{ ok: true; chat: string; until: number; v: typeof CHAT_PROTOCOL }> {
     for (const old of this.sql.exec<{ app: string }>("SELECT app FROM chat_apps WHERE key_hash = '' AND app <> ?", app).toArray()) await this.drop(old.app);
     if (this.sql.exec("SELECT 1 FROM chat_apps WHERE app = ? OR addr = ?", app, hash).toArray().length) throw new RelayError(409, "conflict", "this address exists already: make a new one");
     const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM chat_apps WHERE key_hash <> ''").one().n;
@@ -258,7 +259,7 @@ export class ChatApps {
     await this.h.directory.put(hash);
     await this.h.wake();
     // (`v`: a helper of this version knows by it that this relay has one address for each chat app, and not one for each session.)
-    return { ok: true, chat: this.h.chatUrl, until, v: 3 };
+    return { ok: true, chat: this.h.chatUrl, until, v: CHAT_PROTOCOL };
   }
 
   private async free(hash: string): Promise<void> {
@@ -548,7 +549,9 @@ export class ChatApps {
     const answers = Array.isArray(r.answers) ? r.answers.filter((b): b is string => typeof b === "string" && b.length <= MAX_BOX && B64.test(b)).slice(0, 50) : [];
     const state = STATES.find((x) => x === r.state) ?? "sent";
     if (answers.length) this.h.spend("answer", answers.reduce((n, b) => n + b.length, 0));
-    return { got: { id: typeof r.id === "string" && ULID_RE.test(r.id) ? r.id : id, state, answers }, label: s.label, session: this.stateOf(s.session, row.app), account };
+    // (`same`: the helper's proof that the asked message is a repeat of this one; the chat Worker checks it with the app's key.)
+    const same = typeof r.same === "string" && /^[0-9a-f]{64}$/.test(r.same) ? { same: r.same } : {};
+    return { got: { id: typeof r.id === "string" && ULID_RE.test(r.id) ? r.id : id, state, answers, ...same }, label: s.label, session: this.stateOf(s.session, row.app), account };
   }
 
   /** The open session, of those that are shared with this app, whose helper has this message of the app. */

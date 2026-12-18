@@ -4,7 +4,9 @@
 import { env as testEnv } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAT_TOOLS, chatHash, chatKeyHash, lockChatFirst, lockChatName, randomBytes, toB64, toB64url } from "@peerlink/protocol";
+import type { ReadAnswer } from "../src/door.ts";
 import { INSTRUCTIONS } from "../src/mcp.ts";
+import { NOT_ITS_ANSWER } from "../src/tools.ts";
 import { ChatApp, ISSUER, REDIRECT } from "./client.ts";
 import { FakeRelay } from "./fake-relay.ts";
 
@@ -148,7 +150,7 @@ describe("connect one time", () => {
       ["ask", 'It can write to "shop", and you are asked first.', 'It can write to "shop", and you are asked first.'],
     ] as const) {
       const id = toB64url(randomBytes(16));
-      relay.addrs.set(chatHash(id), { takes: true, used: false, closed: false, first: lockChatFirst(id, { session: "shop", row }), app: toB64url(randomBytes(16)) });
+      relay.addrs.set(chatHash(id), { takes: true, used: false, closed: false, first: lockChatFirst(id, { session: "shop", row }), app: toB64url(randomBytes(16)), id });
       const app = new ChatApp(urlOf(id), relay);
       const first = await app.begin();
       const html = await first.clone().text();
@@ -158,7 +160,7 @@ describe("connect one time", () => {
     }
     // Words that were locked for another address do not open: the page then promises no session.
     const [x, y] = [toB64url(randomBytes(16)), toB64url(randomBytes(16))];
-    relay.addrs.set(chatHash(x), { takes: true, used: false, closed: false, first: lockChatFirst(y, { session: "payments", row: "me" }), app: "a".repeat(22) });
+    relay.addrs.set(chatHash(x), { takes: true, used: false, closed: false, first: lockChatFirst(y, { session: "payments", row: "me" }), app: "a".repeat(22), id: x });
     const html = await (await new ChatApp(urlOf(x), relay).begin()).text();
     expect([html.includes("payments"), html.includes("It reaches no coding session now")]).toEqual([false, true]);
   });
@@ -736,6 +738,42 @@ describe("attacks, and what is stored", () => {
     expect([r.structuredContent.state, relay.msgs.size]).toEqual(["not_shared", 0]);
   });
 
+  it("S10 of the sixth review: an answer of another session, of another message, or an old one, is not shown", async () => {
+    const app = await connected();
+    for (const s of ["shop", "payments"]) relay.share(s, app.id);
+    const [a] = [await ask(app, "shop", "one"), await ask(app, "payments", "two")];
+    const [shopMsg, payMsg] = [...relay.msgs.keys()] as [string, string];
+    relay.answer(shopMsg, "shop is done");
+    relay.answer(payMsg, "payments: the plan");
+    const real = relay.read.bind(relay);
+    const lies = (change: (r: ReadAnswer) => ReadAnswer) => (relay.read = async (h, au, msg, w) => {
+      const r = await real(h, au, msg, w);
+      return r?.got ? change(r) : r;
+    });
+    const got = (id?: string) => app.tool("peerlink_get_answer", id === undefined ? {} : { message_id: id });
+    const refused = [true, NOT_ITS_ANSWER];
+    // The answers of the other session, under the asked message's id; then with that message's own id and name too.
+    lies((r) => ({ ...r, got: { ...r.got!, answers: relay.msgs.get(payMsg)!.answers } }));
+    expect([(await got(a.structuredContent.message_id)).isError, (await got(a.structuredContent.message_id)).content[0].text]).toEqual(refused);
+    const payLabel = lockChatName(relay.apps.get(app.id)!.key, "payments");
+    lies((r) => ({ ...r, label: payLabel, got: { ...r.got!, id: payMsg, answers: relay.msgs.get(payMsg)!.answers } }));
+    expect((await got(a.structuredContent.message_id)).content[0].text).toBe(NOT_ITS_ANSWER);
+    // ... and with a word that the asked message is a repeat of it, which only the app's key makes.
+    lies((r) => ({ ...r, got: { ...r.got!, id: payMsg, answers: relay.msgs.get(payMsg)!.answers, same: "0".repeat(64) } }));
+    expect((await got(a.structuredContent.message_id)).content[0].text).toBe(NOT_ITS_ANSWER);
+    // An old answer of the same session for a new message.
+    relay.read = real;
+    const c = await ask(app, "shop", "three");
+    lies((r) => ({ ...r, got: { ...r.got!, answers: relay.msgs.get(shopMsg)!.answers } }));
+    expect((await got(c.structuredContent.message_id)).content[0].text).toBe(NOT_ITS_ANSWER);
+    // With no id: an answer of one session under the name of the other one.
+    lies((r) => ({ ...r, got: { ...r.got!, answers: relay.msgs.get(r.got!.id === payMsg ? shopMsg : payMsg)!.answers } }));
+    expect((await got()).content[0].text).toBe(NOT_ITS_ANSWER);
+    // The relay as it should be: each answer with its own session.
+    relay.read = real;
+    expect((await got(a.structuredContent.message_id)).structuredContent).toMatchObject({ state: "answered", session: "shop", answer: "shop is done" });
+  });
+
   it("the relay gets hashes", async () => {
     const app = await connected();
     relay.share("shop", app.id);
@@ -830,6 +868,82 @@ describe("attacks, and what is stored", () => {
     expect(Object.keys(grant).sort()).toEqual(expect.arrayContaining(["clientId", "encryptedProps", "id", "metadata", "resource", "scope", "userId"]));
     const client = JSON.parse((await kv.get((await kv.list({ prefix: "client:" })).keys[0]!.name))!) as Record<string, unknown>;
     expect(client).toMatchObject({ clientName: "Claude", redirectUris: [REDIRECT] });
+  });
+});
+
+describe("S5 of the sixth review: what a flood costs", () => {
+  /** The Worker's store, with a count of each call: what a request costs. */
+  function counted(app: ChatApp): Record<"get" | "put" | "list", number> {
+    const n = { get: 0, put: 0, list: 0 };
+    const store = new Proxy(kv, {
+      get: (t, k) => {
+        const v = (t as unknown as Record<string | symbol, unknown>)[k];
+        if (typeof v !== "function") return v;
+        return (...a: unknown[]) => {
+          if (k === "get" || k === "put" || k === "list") n[k]++;
+          return (v as (...x: unknown[]) => unknown).apply(t, a);
+        };
+      },
+    });
+    const env = app.env.bind(app);
+    app.env = () => ({ ...env(), OAUTH_KV: store });
+    return n;
+  }
+  const from = (ip: string, init: RequestInit = {}): RequestInit => ({ ...init, headers: { ...(init.headers as Record<string, string>), "cf-connecting-ip": ip } });
+
+  it("tokens for made-up addresses: after the number of one network, no read of the store; another network goes on", async () => {
+    relay.netLimits.token = 5;
+    const app = new ChatApp(url, relay);
+    const n = counted(app);
+    const call = (ip: string, token?: string) => {
+      const id = toB64url(randomBytes(16));
+      return app.fetch(urlOf(id), from(ip, { method: "POST", body: "{}", headers: { "content-type": "application/json", authorization: `Bearer ${token ?? `${chatHash(id)}:${toB64url(randomBytes(8))}:${toB64url(randomBytes(16))}`}` } }));
+    };
+    // A token that does not name its address's hash first opens nothing and reads nothing.
+    expect((await call("198.51.100.1", "made:up:token")).status).toBe(401);
+    expect(n.get).toBe(0);
+    const status: number[] = [];
+    for (let i = 0; i < 30; i++) status.push((await call("198.51.100.1")).status);
+    expect(status.slice(0, 6)).toEqual(Array(6).fill(401));
+    expect(status.slice(6)).toEqual(Array(24).fill(429));
+    const reads = n.get;
+    expect(reads).toBeGreaterThan(0);
+    for (let i = 0; i < 10; i++) expect((await call("198.51.100.1")).status).toBe(429);
+    expect(n.get).toBe(reads);
+    expect((await call("198.51.100.2")).status).toBe(401);
+  });
+
+  it("links, sign-in pages and ends of made-up addresses: after the number, no call of the relay and no store", async () => {
+    relay.netLimits.miss = 4;
+    const app = new ChatApp(url, relay);
+    const n = counted(app);
+    const ip = "198.51.100.3";
+    const status: number[] = [];
+    for (let i = 0; i < 6; i++) status.push((await app.fetch(`/f/${toB64url(randomBytes(16))}`, from(ip))).status);
+    expect(status).toEqual([410, 410, 410, 410, 410, 429]);
+    const asked = relay.calls.length;
+    for (const path of [`/f/${toB64url(randomBytes(16))}`, `/m/${toB64url(randomBytes(16))}/end`, `/authorize?resource=${encodeURIComponent(urlOf(toB64url(randomBytes(16))))}`, "/oauth/token"]) expect((await app.fetch(path, from(ip, { method: path.includes("/end") || path.includes("token") ? "POST" : "GET" }))).status, path).toBe(429);
+    expect([relay.calls.length, n.get, n.list]).toEqual([asked, 0, 0]);
+    // The route that ends an address counts each call: a stop of the person is rare.
+    const other = "198.51.100.4";
+    const ends: number[] = [];
+    for (let i = 0; i < 6; i++) ends.push((await app.fetch(`/m/${toB64url(randomBytes(16))}/end`, from(other, { method: "POST" }))).status);
+    expect(ends).toEqual([200, 200, 200, 200, 429, 429]);
+    // A real link of a session goes on from another network.
+    expect((await app.fetch(`/f/${toB64url(randomBytes(16))}`, from("198.51.100.5"))).status).toBe(410);
+  });
+
+  it("registrations: a number for one network in one day, before the record is written", async () => {
+    relay.netLimits.register = 3;
+    const app = new ChatApp(url, relay);
+    const n = counted(app);
+    const register = (ip: string) => app.fetch("/oauth/register", from(ip, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "x", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" }) }));
+    const status: number[] = [];
+    for (let i = 0; i < 8; i++) status.push((await register("198.51.100.6")).status);
+    expect(status.slice(0, 3).every((s) => s < 300)).toBe(true);
+    expect(status.slice(3)).toEqual(Array(5).fill(429));
+    expect(n.put).toBe(3);
+    expect((await register("198.51.100.7")).status).toBeLessThan(300);
   });
 });
 

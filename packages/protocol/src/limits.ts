@@ -93,6 +93,16 @@ export interface Limits {
   chatCallsPerDay: number;
   chatAccountCallsPerDay: number;
   chatLooksPerDay: number;
+  /**
+   * The chat Worker, for one network in one UTC day (a /56 2 times, a /48 4 times), checked before its next storage call
+   * (S5 of the sixth review): requests that found nothing (a made-up address at the sign-in page, a link for a file that
+   * does not exist, the route that ends an address, a sign-in grant that does not exist), tokens that did not hold at the
+   * address of a chat app (a chat company's network has the expired tokens of all its people: a bigger number), and new
+   * registrations of a chat app (each one writes a record that is kept 90 days). 0: no limit.
+   */
+  chatMissesPerDay: number;
+  chatBadTokensPerDay: number;
+  chatRegistrationsPerDay: number;
   // One network in one UTC day: an IPv4 address or an IPv6 /64. A /56 has 2 times and a /48 4 times the number.
   /** Bytes of files announced from one network (each upload start counts, also one that never ends). */
   fileBytesPerNetworkDay: number;
@@ -218,6 +228,9 @@ export const DEFAULT_LIMITS: Limits = {
   chatCallsPerDay: 3000,
   chatAccountCallsPerDay: 6000,
   chatLooksPerDay: 100,
+  chatMissesPerDay: 300,
+  chatBadTokensPerDay: 20_000,
+  chatRegistrationsPerDay: 100,
   fileBytesPerNetworkDay: 1_000_000_000,
   // (More than 1,000 active people of one mobile network or company can share one IPv4 address. One person: about 15 and 60.)
   networkRequestsPerDay: 40_000,
