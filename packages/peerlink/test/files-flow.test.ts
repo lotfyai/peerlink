@@ -149,15 +149,21 @@ describe("files between contacts", () => {
     expect(r.text).toMatch(/Sent to Sara, .*It is long, so it went as one file/s);
   });
 
-  it("the receiver is offline for a while: the file waits, then she gets it", async () => {
+  it("the receiver's session is closed: the file is not sent and nothing waits; when it is open again, she gets it", async () => {
     const later = await session(sara, "later");
     await cmd(later, "share with ali always allow");
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/later"));
     await later.close();
-    await yes(aliApp, "file sara/later: notes.md");
+    const refused = await yes(aliApp, "file sara/later: notes.md");
+    expect(refused.data.status, refused.text).toBe("closed");
+    expect(refused.data.say).toContain("✗ Not sent: sara/later is closed");
     await new Promise((r) => setTimeout(r, 1500));
     const back = await session(sara, "later", { CLAUDE_CODE_SESSION_ID: later.conv });
-    // The same conversation, opened again, stays shared. Its strong row ended with the session, so the message with the
+    // The same conversation, opened again, stays shared. Nothing waited for it; Ali sends the file again now.
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(peerText(back)).not.toContain("notes.md");
+    await until(() => yes(aliApp, "file sara/later: notes.md"), (x) => x.data.status !== "closed" && x.data.status !== "not_reachable", 15_000);
+    // Its strong row ended with the session, so the message with the
     // file asks first: the person sees the file's name on the screen. Nothing is downloaded, and no list names the file.
     await back.waitEvent((e) => e.meta.kind === "peer" && e.meta.access === "wait", 30_000);
     expect(String(((await back.signal({ event: "RunCommand", args: "inbox", prefixed: true })) as { say?: string }).say)).toContain("  │ File: notes.md (45 bytes, text). Fetched only after your yes.");

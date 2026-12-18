@@ -1,5 +1,8 @@
 // peerlink CLI. With no command (or "serve") it runs the MCP channel server
 // on stdio; Claude Code starts one per session.
+import { agentPpid, kept, windowPid } from "./parent.ts";
+import * as keep from "./keep.ts";
+import { behindKeeper, noteOfOlder } from "./kept.ts";
 import { TEST_BUILD } from "./test-build.ts";
 import "./complete-first.ts"; // stays the first import: "peerlink __complete" (the Tab key) ends there
 import { fetchUsername } from "./usernames.ts";
@@ -8,7 +11,7 @@ import { mailCodeOf } from "@peerlink/protocol";
 import { sodiumReady } from "@peerlink/protocol/sodium";
 import { detectAgent, type AgentKind } from "./adapters.ts";
 import { ResumedTransport, callsFromOtherWindow, reachable } from "./codex-resume.ts";
-import { codexOwnWindow, takeWake, wakeCodex } from "./codex-sleeper.ts";
+import { codexOwnWindow, takeWake, wokenIn, wakeCodex } from "./codex-sleeper.ts";
 import { hooksTrusted } from "./codex-user.ts";
 import { WokenTransport } from "./antigravity-resume.ts";
 import { agyWake, awakeFile } from "./antigravity.ts";
@@ -107,7 +110,7 @@ async function serve(): Promise<void> {
           t: Date.now(),
           event: "initialized",
           pid: process.pid,
-          ppid: process.ppid,
+          ppid: agentPpid(),
           client: mcp.server.getClientVersion(),
           clientCapabilities: mcp.server.getClientCapabilities(),
           env: { CLAUDE_PID: process.env.CLAUDE_PID ?? null, CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID ?? null, CLAUDECODE: process.env.CLAUDECODE ?? null },
@@ -116,15 +119,32 @@ async function serve(): Promise<void> {
     }
   };
   // Connect stdio first so Claude Code sees the server quickly. (Codex and agy said hello already, when this helper slept.)
-  const woken = takeWake();
-  const agy = agyWake();
-  const stdio = agy ? new WokenTransport(agy.hello) : codexOwnWindow() ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null, () => app?.notInFront === true) : new StdioServerTransport();
+  // Behind a keeper, after a helper that died: what that one wrote down (keep.ts) says which window this is.
+  const past = (keep.before?.note ?? null) as { thread?: string | null; agy?: { pid: number; dataDir: string | null; conversation: string | null } | null } | null;
+  const again = keep.replay();
+  const woken = keep.before ? (codexOwnWindow() ? { thread: past?.thread ?? null, lines: again ? [again.hello] : [] } : null) : takeWake();
+  if (woken && keep.before) wokenIn(woken.thread);
+  const agy = keep.before ? (past?.agy && again ? { hello: again.hello, agyPid: past.agy.pid, dataDir: past.agy.dataDir, conversation: past.agy.conversation, again: false } : null) : agyWake();
+  // The first helper of a window where peerlink slept: the sleeping server answered the hello.
+  keep.slept(agy ? agy.hello : (woken?.lines.find((l) => /"method":\s*"initialize"/.test(l)) ?? null));
+  const [swallow, said] = [again?.swallow ?? true, again?.initialized ?? true];
+  const stdio = agy
+    ? new WokenTransport(agy.hello, swallow, said)
+    : codexOwnWindow()
+      ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null, () => app?.notInFront === true, swallow, said)
+      : again
+        ? new WokenTransport(again.hello, swallow, said)
+        : new StdioServerTransport(keep.input());
+  keep.watch();
+  keep.answers(stdio);
   await mcp.connect(stdio);
+  await keep.afterStart(stdio);
   app = new SessionApp({ notify: (content, meta) => pushChannel(mcp, content, meta) });
   if (woken) {
     app.codexThread = woken.thread;
     app.rules = WOKEN_RULES;
   }
+  if (keep.before) app.takeNote(keep.before.note, keep.gapMs);
   app.forwardedCall = callsFromOtherWindow(() => createServer(() => app!));
   if (agy) {
     app.rules = WOKEN_RULES;
@@ -132,7 +152,7 @@ async function serve(): Promise<void> {
     const { mkdirSync, writeFileSync, unlinkSync } = require_fs();
     const mark = awakeFile(agy.agyPid);
     mkdirSync(homeFile("run"), { recursive: true, mode: 0o700 });
-    writeFileSync(mark, `${process.pid}\n`, { mode: 0o600 });
+    writeFileSync(mark, `${windowPid()}\n`, { mode: 0o600 });
     process.once("exit", () => {
       try {
         unlinkSync(mark);
@@ -147,8 +167,7 @@ async function serve(): Promise<void> {
     const v = mcp.server.getClientVersion();
     return v?.name === "claude-code" ? (v.version ?? null) : null;
   };
-  await app.start();
-
+  // (Before the start: the agent can close the pipe, or the terminal can close, while this helper still connects.)
   let closing = false;
   const shutdown = async (why: string) => {
     if (closing) return;
@@ -157,15 +176,30 @@ async function serve(): Promise<void> {
     // Claude Code exited without a SessionEnd signal: say "closed" if we still can. (agy has no such signal at all.)
     await (agy ? app?.windowCloses() : app?.goodbye())?.catch(() => {});
     await app?.stop().catch(() => {});
+    // (With 0: a keeper ends too. Every other end is a death, and the keeper starts a helper again.)
     process.exit(0);
   };
+  // Behind a keeper a closed pipe has two meanings (kept.ts). Without one it is the end. In both, nothing reaches the agent from
+  // this helper any more: a webhook event is not taken here from this moment (its service hears "closed", or a newer helper gets it).
+  const ends = kept() ? behindKeeper(() => app, shutdown).closed : () => void shutdown("stdin closed");
+  const closed = (): void => {
+    app?.agentClosedPipe();
+    ends();
+  };
   // Claude Code closes our stdin when it exits.
-  process.stdin.on("end", () => void shutdown("stdin closed"));
-  process.stdin.on("close", () => void shutdown("stdin closed"));
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
-  process.on("SIGINT", () => void shutdown("SIGINT"));
+  keep.input().on("end", closed);
+  keep.input().on("close", closed);
+  // Behind a keeper these signals mean what a closed pipe means: the helper finds out if the window closed. (A closed
+  // terminal sends HUP to everything in it; without a word here the helper would die with no goodbye.)
+  process.on("SIGTERM", kept() ? closed : () => void shutdown("SIGTERM"));
+  process.on("SIGINT", kept() ? closed : () => void shutdown("SIGINT"));
+  if (process.platform !== "win32" && kept()) process.on("SIGHUP", closed);
   // The agent closed it while this helper was still starting: the two events above are over.
-  if (process.stdin.readableEnded || process.stdin.destroyed) void shutdown("stdin closed");
+  if (keep.input().readableEnded || keep.input().destroyed) closed();
+  // A new keeper in a window that had one: the agent loaded peerlink again (/reload-plugins, /mcp reconnect). The old helper
+  // gives what it knows, the turn and its guard, and ends without a goodbye.
+  if (kept() && !keep.before) app.olderNote = (session) => noteOfOlder(session, app!.agentProcess() ?? agentPpid());
+  await app.start();
 }
 
 async function init(args: string[]): Promise<void> {
@@ -401,6 +435,11 @@ async function main(): Promise<void> {
       // [commands anywhere] The prompt filter (<peerlink home>/bin/peerlink-filter) runs this on an exact match.
       const { anywhereHookMain } = await import("./anywhere.ts");
       return anywhereHookMain(rest);
+    }
+    case "hook": {
+      // "peerlink hook send": one sealed event for a webhook, from a script or a step of GitHub Actions. It needs no account.
+      process.exitCode = await (await import("./hook-send.ts")).hookSendMain(rest);
+      return;
     }
     case "uninstall":
       return runUninstall(rest);

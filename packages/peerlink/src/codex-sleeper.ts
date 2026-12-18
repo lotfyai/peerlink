@@ -15,6 +15,7 @@
 //   w-<pid>       the conversation that woke it
 //   t-<thread>    this conversation has an awake helper (its pid): peerlink's hooks work in it
 //   a-<thread>    its model started an agent (the time of the file)
+import { windowPid } from "./parent.ts";
 import { existsSync, promises as fs, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -140,7 +141,7 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
       echo "$id" > "$h/run/w-$$"
       echo $$ > "$h/run/t-$id"
       : > "$h/run/i-$$"
-      exec "$node" "$app/dist/cli.js" serve
+      exec /bin/sh "$app/dist/keeper.sh" "$node" "$app/dist/cli.js"
     done
     set +f
     # It wakes: what Codex said already goes on in a file, and this process becomes the helper.
@@ -148,7 +149,7 @@ export const USER_SHIM_SH = `if [ "$1" = "--user" ]; then
       rm -f "$z"
       { printf '%s\\n' "$init"; [ -n "$l" ] && printf '%s\\n' "$l"; } > "$h/run/i-$$"
       # A typed command woke it (w-<pid>). Else it goes on asleep, in a loop that can give a call to another helper.
-      [ -f "$h/run/w-$$" ] && exec "$node" "$app/dist/cli.js" serve
+      [ -f "$h/run/w-$$" ] && exec /bin/sh "$app/dist/keeper.sh" "$node" "$app/dist/cli.js"
       exec "$node" "$app/dist/codex-sleep.js"
     }
     # (Never in the middle of an answer: then after it.)
@@ -249,6 +250,8 @@ export const USER_SHIM_JS = `if (args[0] === "--user") {
 let wokenBy: string | null = null;
 /** The conversation that woke this helper: it has this conversation's session from its first moment. */
 export const wokenConversation = (): string | null => wokenBy;
+/** The same, said by the keeper of this window (keeper.ts). */
+export const wokenIn = (thread: string | null): void => void (wokenBy = thread);
 
 /** What the loop left for the helper that it became (read once). null: this helper was not asleep. */
 export function takeWake(): { thread: string | null; lines: string[] } | null {
@@ -262,21 +265,21 @@ export function takeWake(): { thread: string | null; lines: string[] } | null {
       return null;
     }
   };
-  const said = take(runFile(`i-${process.pid}`));
-  const thread = take(runFile(`w-${process.pid}`))?.trim() || null;
+  const said = take(runFile(`i-${windowPid()}`));
+  const thread = take(runFile(`w-${windowPid()}`))?.trim() || null;
   wokenBy = said === null ? null : thread;
   return said === null ? null : { thread, lines: said.split("\n").filter(Boolean) };
 }
 
 /** The awake helper's conversation, for the hooks (also written by the hook that wakes it). */
 export function markAwake(thread: string | null): void {
-  if (codexOwnWindow() && thread) writeFileSync(runFile(`t-${thread}`), `${process.pid}\n`, { mode: 0o600 });
+  if (codexOwnWindow() && thread) writeFileSync(runFile(`t-${thread}`), `${windowPid()}\n`, { mode: 0o600 });
 }
 /** Only this helper's own mark: another window's helper can have the conversation now. */
 export function clearAwake(thread: string | null): void {
   if (!codexOwnWindow() || !thread) return;
   try {
-    if (Number(readFileSync(runFile(`t-${thread}`), "utf8")) === process.pid) unlinkSync(runFile(`t-${thread}`));
+    if (Number(readFileSync(runFile(`t-${thread}`), "utf8")) === windowPid()) unlinkSync(runFile(`t-${thread}`));
     unlinkSync(runFile(`a-${thread}`));
   } catch {
     /* gone */
@@ -338,7 +341,7 @@ function forward(pid: number, params: unknown): Promise<Record<string, unknown>>
 export function callElsewhere(params: Record<string, unknown> | undefined): Promise<Record<string, unknown>> {
   const thread = conversationOf((params?._meta ?? {}) as Record<string, unknown>);
   const pid = thread ? awakeHelper(thread) : null;
-  return pid && pid !== process.pid ? forward(pid, params) : Promise.resolve(asleepAnswer);
+  return pid && pid !== windowPid() ? forward(pid, params) : Promise.resolve(asleepAnswer);
 }
 
 // ------------------------------------------------------------------ waking it (the prompt hook)

@@ -1,4 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
+import { agentPpid, windowPid } from "./parent.ts";
 import { PREFIXED_COMMAND, PRIVATE_LINE, ROOT, clearLines, lastTurnStopped, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS } from "../../../plugin/hooks/windows.mjs";
 import { ULID_RE, isSessionTarget, type DropReason, type Envelope, type ReceiptState, type SendResult, type SystemPlain } from "@peerlink/protocol";
@@ -85,9 +86,13 @@ interface Place {
 type Held = NonNullable<StateFile["held"]>[number];
 
 /** Signals from another helper of this person: they say nothing about the conversation of this session. */
-const OWN_HELPERS = new Set(["OtherInFront", "LocalMessage", "LocalQueue", "UserNotice", "ReleaseThread", "TakeHeld", "ShellCommand"]);
+const OWN_HELPERS = new Set(["OtherInFront", "LocalMessage", "LocalQueue", "UserNotice", "ReleaseThread", "TakeHeld", "ShellCommand", "HandOver"]);
 
 /** A turn shorter than this sends no "started" (each receipt is a billed request of the relay). Tests do not wait so long. */
+/** A hook waits this long for a new helper (plugin/hooks/lib.mjs, KEPT_WAIT_MS), less the time of a start. */
+const HOOK_WAIT_MS = 2500;
+/** Codex with a background process: how often a helper looks if a window is still there. */
+const WINDOW_LOOK_MS = process.env.VITEST ? 500 : 8000;
 const STARTED_AFTER_MS = process.env.VITEST ? 100 : 8000;
 
 type Status = "idle" | "busy" | "waiting_permission";
@@ -796,7 +801,7 @@ export class SessionApp extends PeerApp {
       const dir = path.join(peerlinkHome(), "run");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const file = path.join(dir, `state-${this.session}.json`);
-      const text = JSON.stringify({ ...live, pid: process.pid, at: Date.now() });
+      const text = JSON.stringify({ ...live, pid: windowPid(), at: Date.now() });
       // In one step (a temp file, then a rename): the bar and the hooks read this file at any moment, and a file that is
       // open for writing is empty for that moment. (Windows refuses a rename over a file that a reader has open: then the plain write.)
       const tmp = path.join(dir, `.tmp-state-${process.pid}`);
@@ -936,7 +941,7 @@ export class SessionApp extends PeerApp {
   clientVersion: () => string | null = () => null;
   /** The agent that started this helper; known after the MCP handshake (adapters.ts). */
   agentKind: Promise<AgentKind> = Promise.resolve("claude-code");
-  private ancestors: number[] = [process.ppid];
+  private ancestors: number[] = [agentPpid()];
 
   constructor(opts: AppOptions & { bridge?: boolean }) {
     super(opts);
@@ -1047,7 +1052,7 @@ export class SessionApp extends PeerApp {
     await updateState((s) => {
       s.held ??= [];
       if (s.held.some((h) => h.id === id)) return;
-      s.held.push({ id, key, name, content: out.content, meta: out.meta, at: Date.now(), why: "not_pushed", session: this.session, by: process.pid });
+      s.held.push({ id, key, name, content: out.content, meta: out.meta, at: Date.now(), why: "not_pushed", session: this.session, by: windowPid() });
       const all = s.held;
       s.held = capHeld(all, key);
       gone.push(...all.filter((h) => !s.held!.includes(h)));
@@ -1071,7 +1076,7 @@ export class SessionApp extends PeerApp {
 
   /** Another open window of this project took this message and announced it: this window does not announce it too. */
   private heldByOther(h: { by?: number }): boolean {
-    return h.by !== undefined && h.by !== process.pid && pidAlive(h.by) && existsSync(path.join(runDir(), `h-${h.by}.json`));
+    return h.by !== undefined && h.by !== windowPid() && pidAlive(h.by) && existsSync(path.join(runDir(), `h-${h.by}.json`));
   }
 
   /**
@@ -1259,7 +1264,7 @@ export class SessionApp extends PeerApp {
       return true;
     }
     await updateState((s) => {
-      for (const h of s.held ?? []) if (h.id === id) h.by = process.pid;
+      for (const h of s.held ?? []) if (h.id === id) h.by = windowPid();
     });
     return false;
   }
@@ -1302,7 +1307,7 @@ export class SessionApp extends PeerApp {
     let waiting: Held[] = [];
     await updateState((s) => {
       waiting = (s.held ?? []).filter((h) => h.why === "not_pushed" && h.session === this.session && !this.heldByOther(h) && !this.taking.has(h.id));
-      for (const h of waiting) h.by = process.pid;
+      for (const h of waiting) h.by = windowPid();
     });
     // And of two calls in this helper (a new conversation and the end of a turn, at the same moment) only one.
     waiting = waiting.filter((h) => !this.taking.has(h.id));
@@ -1458,17 +1463,29 @@ export class SessionApp extends PeerApp {
   private async watchFront(): Promise<void> {
     if (!codexOwnWindow() || !this.codexThread || !this.bridge) return;
     const dir = realpathSync(projectDir());
-    const front = new Front({ pid: process.pid, dir });
+    const front = new Front({ pid: windowPid(), dir });
     const found = (o: Other): void => void this.otherInFront(o).catch((e) => this.log(`conversation in front: ${(e as Error).message}`));
-    watchStarts(process.ppid, found, (pid) => void (this.awayFor === pid && this.toFront(false).catch(() => {})));
-    const { asleep, awake } = await beside(process.ppid);
+    watchStarts(agentPpid(), found, (pid) => void (this.awayFor === pid && this.toFront(false).catch(() => {})));
+    const { asleep, awake } = await beside(agentPpid());
     // One that started while this helper did.
     const late = asleep.filter((x) => x.at > performance.timeOrigin);
     front.begin(await codexWindows().catch(() => null), [...asleep.filter((x) => !late.includes(x)), ...awake].map((x) => x.pid));
     this.front = front;
     for (const x of late) found({ pids: [x.pid], dir: x.dir, starts: true });
     // This conversation came to the front with its first command, or with "codex resume".
-    await nowInFront(process.ppid, dir, [process.pid]);
+    await nowInFront(agentPpid(), dir, [windowPid()]);
+    // Codex's background process keeps a conversation (and this helper) for a minute and more after its window closed, and
+    // has no hook for it. So this helper looks: no window two times in a row, and the people who can reach it hear "closed".
+    let none = 0;
+    setInterval(() => {
+      if (this.ended || this.away) return void (none = 0);
+      void codexWindows()
+        .catch(() => null)
+        .then((w) => {
+          none = w?.length === 0 ? none + 1 : 0;
+          if (none >= 2 && !this.away) void this.leaveFront();
+        });
+    }, WINDOW_LOOK_MS).unref();
   }
 
   private async otherInFront(o: Other): Promise<{ ok: true }> {
@@ -1506,7 +1523,7 @@ export class SessionApp extends PeerApp {
 
   /** `typed`: the person typed here, so the others of this window are not in front. */
   private async toFront(typed = true): Promise<void> {
-    if (typed) await nowInFront(process.ppid, projectDir(), [process.pid]).catch(() => {});
+    if (typed) await nowInFront(agentPpid(), projectDir(), [windowPid()]).catch(() => {});
     if (!this.away) return this.moving;
     this.away = false;
     this.awayFor = null;
@@ -1587,6 +1604,12 @@ export class SessionApp extends PeerApp {
     if (process.env.PEERLINK_DELIVERY === "channel") this.channelOn = true;
     await super.start();
     await this.readConversation();
+    // (Before this helper is in the list of helpers: the old one of this window ends when it sees a new one there.)
+    const older = await this.olderNote?.(this.session).catch(() => null);
+    if (older) {
+      this.log("peerlink was loaded again in this window: the helper before this one gave what it knew");
+      this.takeNote(older);
+    }
     // A strong row ends with the session: a helper that starts for it again finds none. (A helper that does not know its
     // conversation yet has no session of its own: toConversation does it then.)
     if (!this.convPending) await this.endStrongRows();
@@ -1598,7 +1621,7 @@ export class SessionApp extends PeerApp {
       this.log(`hook bridge failed: ${(e as Error).message}`);
       return null;
     });
-    this.ancestors = reg?.ancestors ?? [process.ppid];
+    this.ancestors = reg?.ancestors ?? [agentPpid()];
     await this.watchFront().catch((e) => this.log(`conversation in front: ${(e as Error).message}`));
     // Lines that were on the screen when the last session closed, before their turn started: they wait again.
     if (this.bridge)
@@ -1624,6 +1647,15 @@ export class SessionApp extends PeerApp {
     const args = test !== undefined ? test : await claudeArgs(this.ancestors, claudeFound);
     if (test !== undefined && Number(process.env.PEERLINK_TEST_AGENT_PID) > 1) claudeFound(Number(process.env.PEERLINK_TEST_AGENT_PID));
     known();
+    this.guardFromFile();
+    // (A turn ran when the helper before this one was killed: the look for a stopped turn goes on.)
+    if (this.startedAgain) this.watchForStop();
+    if (this.missedEnd) {
+      const guard = this.turn;
+      this.endTurn();
+      this.turn = guard;
+      if (this.agy) void this.wakeAgy().catch((e) => this.log(`not woken: ${(e as Error).message}`));
+    }
     this.printMode = args !== null && withoutScreen(args, "claude");
     this.claudeCommandLine = args;
     this.channelOn = forced === "channel" ? true : forced === "monitor" ? false : args?.match(CHANNEL_FLAG) != null;
@@ -1719,7 +1751,7 @@ export class SessionApp extends PeerApp {
     if (!this.claudePid) return false;
     for (const f of readdirSync(runDir())) {
       const pid = Number(/^h-(\d+)\.json$/.exec(f)?.[1] ?? 0);
-      if (!pid || pid === process.pid || !pidAlive(pid)) continue;
+      if (!pid || pid === windowPid() || !pidAlive(pid)) continue;
       try {
         const r = JSON.parse(readFileSync(path.join(runDir(), f), "utf8")) as { ancestors?: unknown };
         if (Array.isArray(r.ancestors) && r.ancestors.slice(0, 2).includes(this.claudePid)) return true;
@@ -1929,7 +1961,7 @@ export class SessionApp extends PeerApp {
     // Codex: all windows share one process, so the file names the conversation too. Not known yet: the guard
     // asks this helper (TurnState) instead.
     const codex = this.agentNow === "codex";
-    const pid = WINDOWS && codex ? CODEX_ON_WINDOWS : (this.claudePid ?? (process.ppid > 1 ? process.ppid : null));
+    const pid = WINDOWS && codex ? CODEX_ON_WINDOWS : (this.claudePid ?? (agentPpid() > 1 ? agentPpid() : null));
     if (!pid || (codex && !this.codexThread)) return;
     try {
       const dir = path.join(peerlinkHome(), "run");
@@ -2321,6 +2353,9 @@ export class SessionApp extends PeerApp {
 
   private onSessionSignal(s: HookSignal): unknown {
     // Another helper of this person (a linked session), not a hook of this session: hookSeen stays as it is.
+    // The agent loaded peerlink again (/reload-plugins, /mcp reconnect): the new helper of this window asks the old one for
+    // what it knows (the turn and its guard), and the old one ends without a goodbye when its pipe closes (kept.ts).
+    if ((s.event as string) === "HandOver") return (this.handed = true), { ok: true, note: this.noteForNext() };
     if (s.event === "LocalMessage") return this.onLocalMessage(s);
     if (s.event === "LocalQueue") return this.drainLocalQueue();
     if ((s.event as string) === "OtherInFront") return this.otherInFront((s as unknown as { other: Other }).other);
@@ -2947,6 +2982,82 @@ export class SessionApp extends PeerApp {
     }));
   }
 
+  /** For the next helper of this window, when this one is killed (kept.ts): which conversation and which turn it serves. */
+  noteForNext(): unknown {
+    return {
+      v: 1,
+      thread: this.codexThread,
+      sure: this.codexThreadSure,
+      // (A conversation of this session: the next helper of the window opens the same session with it. session-name.ts)
+      conv: [...this.convs].at(-1) ?? null,
+      agy: this.agy ? { ...this.agy } : null,
+      claudePid: this.claudePid,
+      hooks: this.hookSeen,
+      status: this.status,
+      turn: this.turn.tainted ? { ...this.turn, asked: [] } : null,
+      reading: [...this.startedThisTurn],
+      waiting: [...this.pendingStart],
+      sources: [...this.announced].slice(-50),
+    };
+  }
+
+  /** Started again in the middle of a window's life. The guard never gets weaker by that: see guardFromFile. */
+  takeNote(n: unknown, gapMs = 0): void {
+    const x = (n && typeof n === "object" ? n : {}) as { v?: unknown; thread?: string | null; sure?: boolean; agy?: SessionApp["agy"]; claudePid?: number | null; hooks?: boolean; status?: Status; turn?: SessionApp["turn"] | null; reading?: Array<[string, Origin]>; waiting?: Array<[string, Origin]>; sources?: Array<[string, Source]> };
+    this.startedAgain = true;
+    if (x.v !== 1) return;
+    if (x.thread) [this.codexThread, this.codexThreadSure] = [x.thread, x.sure === true];
+    if (x.agy) this.agy = x.agy;
+    if (x.claudePid) this.claudePid = x.claudePid;
+    // The hooks of this window answered before: the guard works, so a line can show its text.
+    if (x.hooks) this.hookSeen = true;
+    if (x.status) this.status = x.status;
+    // (A strong row ends with the helper that gave it, and the owner's yes was said to that helper: a turn that ran with
+    // one of them goes on with the data guard. "wait" stays. Never more than before.)
+    if (x.turn) this.turn = { ...x.turn, asked: new Set(), access: x.turn.access === "wait" ? "wait" : null, by: null };
+    for (const [id, o] of x.reading ?? []) this.startedThisTurn.set(id, o);
+    for (const [id, o] of x.waiting ?? []) this.pendingStart.set(id, o);
+    for (const [id, o] of x.sources ?? []) this.announced.set(id, o);
+    // Nobody listened for longer than a hook waits (plugin/hooks/lib.mjs): the end of the turn can be lost. A helper must
+    // never think that a turn still runs when it may be over, because then no message wakes the window. So the turn counts
+    // as ended: its messages are "read". Its guard stays until the person's next prompt, in the helper and in the guard's file.
+    if (gapMs > HOOK_WAIT_MS && this.status !== "idle") this.missedEnd = true;
+  }
+  /** Set by the start of a helper behind a new keeper: asks an older helper of this window for its note (kept.ts). */
+  olderNote: ((session: string) => Promise<unknown>) | null = null;
+  private startedAgain = false;
+  private missedEnd = false;
+
+  /** The helper before this one was killed in a turn, perhaps before its note went out: the guard's own file decides. */
+  private guardFromFile(): void {
+    if (!this.startedAgain || this.turn.tainted) return;
+    const pid = this.claudePid ?? agentPpid();
+    try {
+      const t = JSON.parse(readFileSync(path.join(peerlinkHome(), "run", `taint-${pid}${this.codexThread ? `-${this.codexThread}` : ""}.json`), "utf8")) as { tainted?: boolean; from?: string; hook?: string | null; access?: unknown };
+      // (What the turn may do is never more after a restart: "wait" stays, and every other turn has the data guard. A
+      // strong row or the owner's yes is not taken from a file.)
+      if (t.tainted) this.turn = { tainted: true, from: oneLine(String(t.from ?? "")), exposed: true, asked: new Set(), hook: null, sources: [{ kind: "unknown" }], access: t.access === "wait" ? "wait" : null, by: null };
+    } catch {
+      /* no guarded turn runs */
+    }
+  }
+
+  /** The agent's own process, when a hook named it (kept.ts). */
+  agentProcess(): number | null {
+    return this.claudePid;
+  }
+
+  private handed = false;
+  /** Another helper of this window took what this one knows (kept.ts). */
+  handedOver(): boolean {
+    return this.handed;
+  }
+
+  /** The agent's SessionEnd hook came (kept.ts). */
+  windowEnded(): boolean {
+    return this.windowEnd !== null;
+  }
+
   /** The window closes: a further window's session ends with it, and the people who could reach it are told. */
   async windowCloses(): Promise<void> {
     this.windowEnd ??= (async () => {
@@ -3045,11 +3156,14 @@ export class SessionApp extends PeerApp {
     }
     const n = open === 1 ? "Your message" : `${open} of your messages`;
     const was = open === 1 ? "was" : "were";
-    const it = open === 1 ? "It waits" : "They wait";
+    // (The server keeps no message. These are on the other person's computer: their helper took them, and their agent did not
+    // read them yet.)
+    const it = open === 1 ? "It is" : "They are";
+    const reads = open === 1 ? "it" : "them";
     const text =
       state === "closed"
-        ? `${n} to ${name} ${was} not finished: ${name} closed session ${where}. ${it} in their mailbox until the session opens again.`
-        : `${n} to ${name} ${was} not finished: ${name}'s session ${where} appears offline. ${it} in their mailbox until it comes back.`;
+        ? `${n} to ${name} ${was} not finished: ${name} closed session ${where}. ${it} on their computer, and their agent reads ${reads} when the session opens again.`
+        : `${n} to ${name} ${was} not finished: ${name}'s session ${where} appears offline. ${it} on their computer, and their agent reads ${reads} when it is back.`;
     return { text, meta: { from_name: name, session } };
   }
 
@@ -3089,7 +3203,16 @@ export class SessionApp extends PeerApp {
     const note = r.status === "request_sent" ? REQUEST_NOTE : undefined;
     // Not open yet (rule 2: nothing opens a session): the message waits at the relay for it.
     // "delivered": their helper confirmed it to the server.
-    const waiting = r.status === "queued" && !r.hidden ? [{ state: "waiting_open" as const, at: env.ts }] : r.status === "delivered" && !r.hidden ? [{ state: "delivered" as const, at: Date.now() }] : [];
+    // A server from 0.3.0 on keeps no message: the session was not open ("closed", "offline": nothing was sent), or its helper
+    // did not confirm in time ("unconfirmed": not known, a receipt can still follow).
+    const refusedNow = r.status === "closed" ? "not sent: the session is closed" : r.status === "offline" ? "not sent: the session is not reachable" : null;
+    const waiting: OutgoingRecord["timeline"] = refusedNow
+      ? [{ state: "refused", at: Date.now(), note: refusedNow }]
+      : r.status === "queued" && !r.hidden
+        ? [{ state: "waiting_open", at: env.ts }]
+        : r.status === "delivered" && !r.hidden
+          ? [{ state: "delivered", at: Date.now() }]
+          : [];
     this.record({
       id: env.id,
       to: t.code,
@@ -3100,7 +3223,7 @@ export class SessionApp extends PeerApp {
       ...(this.targetNames.get(env.id) ? { session_name: this.targetNames.get(env.id) } : {}),
       sent_at: env.ts,
       ...sentFields(info),
-      timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : {}) }, ...waiting],
+      timeline: [{ state: "sent", at: env.ts, ...(note ? { note } : r.status === "unconfirmed" ? { note: "it is not known if it arrived" } : {}) }, ...waiting],
     });
   }
 
@@ -3139,6 +3262,8 @@ export class SessionApp extends PeerApp {
     this.againTimer.unref();
   }
 
+  /** How often the server said "not reachable" for a message that waited here. */
+  private keptTries = new Map<string, number>();
   private sendingKept = false;
   /**
    * Connected (again): what waited goes out, in order. The same message two times is harmless (it has one id). A session that is
@@ -3163,6 +3288,16 @@ export class SessionApp extends PeerApp {
             if (!p || p.unsure || (e as RelayCallError).code === "offline" || (e as RelayCallError).code === "busy") return this.sendAgain();
             why = p.note;
           }
+        // (The server keeps no message: a session that is not open now gets nothing. "Not reachable" is not "closed": after a
+        // break of the line the other side can need some minutes to connect again. Eight tries, 10 to 30 seconds apart.)
+        if (r?.status === "closed") why = "not sent: the session is closed";
+        else if (r?.status === "offline") {
+          const tries = (this.keptTries.get(x.env.id) ?? 0) + 1;
+          this.keptTries.set(x.env.id, tries);
+          if (tries < 8) return this.sendAgain();
+          why = "not sent: the session is not reachable";
+        }
+        this.keptTries.delete(x.env.id);
         await this.outgoingWrites;
         await updateState((s) => {
           s.waiting_out = (s.waiting_out ?? []).filter((y) => y.env.id !== x.env.id);

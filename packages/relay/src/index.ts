@@ -22,8 +22,9 @@ import { Directory, powExtraBits } from "./directory.ts";
 import { countKey, countRequest, countWorker, levelFor, refuseSocket } from "./budget.ts";
 import { ALL, NEW_PEOPLE, STRANGERS, outsideStops, sentence, type Level } from "./month.ts";
 import { again, keys as addresses, nets as networks } from "./shards.ts";
-import { RelayError, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readPass, readChallenge, sha256Hex, verifyEd25519, type Env } from "./util.ts";
-import { fileRequest, hookHeaders } from "./hooks.ts";
+import { RelayError, countHash, errorResponse, goodPass, ipHash, json, limitsFromEnv, makeChallenge, networksOf, nextUtcDay, parseRelayError, passFor, readBodyLimited, readPass, readChallenge, sha256Hex, verifyEd25519, type Env } from "./util.ts";
+import { fileRequest, hookHeaders, limitAnswer, type HookAnswer } from "./hooks.ts";
+import { HookGate, sourceOf, type Source } from "./hook-gate.ts";
 
 let limiterWarned = false;
 
@@ -42,6 +43,22 @@ async function limited(rl: RateLimit | undefined, key: string): Promise<boolean>
 /** Hook secret hash -> owner code, cached per isolate for 60 s (revocation is also checked in the Mailbox). */
 const hookCache = new Map<string, { code: string; t: number }>();
 const HOOK_CACHE_MS = 60_000;
+/** Addresses that are no webhook, for 60 s: the same made-up address again asks no directory object. */
+const noHook = new Map<string, number>();
+/** What this isolate learned about the senders of webhook requests (hook-gate.ts): what it can refuse alone costs no object. */
+const hookGate = new HookGate();
+
+/** A webhook answer as an HTTP answer. */
+const hookJson = (a: HookAnswer): Response => json(a.body, a.status, a.headers ?? {});
+
+/** A source as a daily hash: the mailbox keeps pauses under it, never the network itself. */
+async function sourceId(env: Env, key: string): Promise<string> {
+  try {
+    return (await countHash(env, "hooksrc", key)).slice(0, 24);
+  } catch {
+    return (await sha256Hex(`hooksrc:${key}`)).slice(0, 24);
+  }
+}
 
 /** What a provider may ask back when it checks a webhook URL: one plain token, never markup or a sentence. */
 const CHALLENGE = /^[A-Za-z0-9._~+/=-]{1,200}$/;
@@ -108,6 +125,21 @@ export default {
       const hookHash = hookMatch ? await sha256Hex(hookMatch[1]!) : "";
       const cached = hookCache.get(hookHash);
       const knownHook = cached !== undefined && Date.now() - cached.t <= HOOK_CACHE_MS;
+      // A webhook request: who sends it (hook-gate.ts). What this isolate already knows it can refuse comes first, before any
+      // limit and any object: a source paused at this address, a network that the service does not publish (on a day with false
+      // events), a person whose day is full, a closed session that this source floods.
+      const hookSrc: Source | null = hookMatch ? sourceOf(ip, req.headers) : null;
+      if (hookMatch && hookSrc && req.method === "POST") {
+        const early = hookGate.before(hookHash, hookSrc);
+        if (early) {
+          const n = early.why === "closed" ? 0 : hookGate.tally(hookHash);
+          const owner = hookGate.codeOf(hookHash);
+          // (The person's line counts them: the first one at once, then each 25th. One call for 25 refusals.)
+          if (n && owner) ctx.waitUntil(Promise.resolve(mailbox(env, owner).hookRefused(hookHash, n)).catch(() => {}));
+          countWorker(env, ctx, "rejected_early");
+          return hookJson(early.answer);
+        }
+      }
       const signed = req.headers.has(HDR_SIG) || p === "/ws";
       const codeKey = normalizeCode((p === "/ws" ? url.searchParams.get("code") : req.headers.get(HDR_CODE)) ?? "");
       // A pass tells a registered code from a made-up one. Thousands of registered people can share one address, so together
@@ -116,12 +148,13 @@ export default {
       const passed = age !== null;
       const people = passed && !knownHook && env.RL_KNOWN !== undefined;
       // Every route but "/" counts per network, signed ones too: a fake signature header must not skip it.
-      // A webhook URL that exists has its own budget: one provider (GitHub) sends the events of many
-      // people from the same few addresses, and one person's events must not stop the others.
+      // A webhook URL that exists has its own budget for each source: one provider (GitHub) sends the events of many
+      // people from the same few addresses, and one person's events must not stop the others; and somebody else who has
+      // the address must not use up the budget of the real sender.
       // (A whole IPv6 /56 and /48 have their own limits: one customer can have thousands of /64 networks.)
       if (
         p !== "/" &&
-        ((people ? await limited(env.RL_KNOWN, `ip:${net}`) : await limited(env.RL_IP, knownHook ? `hook:${hookHash}` : `ip:${net}`)) ||
+        ((people ? await limited(env.RL_KNOWN, `ip:${net}`) : await limited(env.RL_IP, knownHook ? `hook:${hookHash}:${hookSrc!.key}` : `ip:${net}`)) ||
           (!people && !knownHook && nets[1] !== undefined && env.RL_IP56 !== undefined && (await limited(env.RL_IP56, `ip:${nets[1]}`))) ||
           (!people && !knownHook && nets[2] !== undefined && env.RL_IP48 !== undefined && (await limited(env.RL_IP48, `ip:${nets[2]}`))))
       ) {
@@ -288,8 +321,14 @@ export default {
         let body = check || file ? new Uint8Array() : await readBodyLimited(req, limits.maxHookBodyBytes);
         let hit = knownHook ? cached : undefined;
         if (!hit) {
+          if ((noHook.get(hookHash) ?? 0) > Date.now()) return json({ ok: false, error: "not_found", message: "no webhook has this URL (it was turned off, or the URL is not complete)" }, 404);
+          // (The one object that a new address costs: its line in the directory. This isolate keeps it for a minute.)
           const code = await again(async () => addresses(env, hookHash).getHook(hookHash));
-          if (!code) return json({ ok: false, error: "not_found", message: "no webhook has this URL (it was turned off, or the URL is not complete)" }, 404);
+          if (!code) {
+            if (noHook.size > 5000) noHook.clear();
+            noHook.set(hookHash, Date.now() + HOOK_CACHE_MS);
+            return json({ ok: false, error: "not_found", message: "no webhook has this URL (it was turned off, or the URL is not complete)" }, 404);
+          }
           hit = { code, t: Date.now() };
           if (hookCache.size > 5000) hookCache.clear();
           hookCache.set(hookHash, hit);
@@ -300,12 +339,21 @@ export default {
           if (CHALLENGE.test(challenge)) return new Response(challenge, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
           return json({ ok: true, message: "this webhook URL works; send events with POST" });
         }
-        // Also refused events count (a wrong signature is checked in the mailbox): whoever has the URL can send for ever.
-        if (countKey(env, ctx, "hook", hit.code, limits.hookRequestsPerDay)) return json({ ok: false, error: "rate_limited", message: "the webhooks of this person got too many requests today. They work again at 00:00 UTC" }, 429, { "retry-after": "3600" });
+        // One source at one address in one day: every request counts here, also a false one and one for a closed session. It
+        // is the number of that source only: other senders, and the person's other webhooks, go on.
+        if (countKey(env, ctx, "hook", `${hookHash}|${hookSrc!.key}`, limits.hookRequestsPerDay)) {
+          const n = hookGate.tally(hookHash);
+          if (n) ctx.waitUntil(Promise.resolve(mailbox(env, hit.code).hookRefused(hookHash, n)).catch(() => {}));
+          return hookJson(limitAnswer(hookGate.kindOf(hookHash) ?? "hmac-sha256", (nextUtcDay() - Date.now()) / 1000, "this network sent too many requests to this webhook today. It works again at 00:00 UTC. Nothing was delivered."));
+        }
         countWorker(env, ctx, "outside");
+        // The size limit, before anything is passed on (an event: read above; a file is bigger, and read only for a webhook that exists).
         if (file) body = await readBodyLimited(req, limits.maxFileBytes + 64 * 1024);
-        const r = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body, url.origin, file);
-        return json(r.body, r.status, r.status === 429 ? { "retry-after": "60" } : {});
+        const src = hookSrc!;
+        const from = { id: await sourceId(env, src.key), wide: src.wide ? await sourceId(env, src.wide) : "", svcs: src.svcs };
+        const { learn, ...answer } = await mailbox(env, hit.code).hookIn(hookHash, hookHeaders(req), body, file, from);
+        if (learn) hookGate.after(hookHash, hit.code, src, learn, answer);
+        return hookJson(answer);
       }
 
       if (req.method === "GET" && p === "/stats") {

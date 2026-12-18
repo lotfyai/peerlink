@@ -95,10 +95,31 @@ class Codex {
   }
   async close(): Promise<void> {
     if (this.p.exitCode !== null || this.p.signalCode) return;
+    // (An awake helper is behind its keeper: it says goodbye by itself after the pipe closed, and outlives a killed keeper.)
+    let helper = 0;
+    try {
+      helper = Number((JSON.parse(await fs.readFile(run(`h-${this.p.pid}.json`), "utf8")) as { helper?: number }).helper) || 0;
+    } catch {
+      /* asleep: there is no helper */
+    }
     const done = new Promise((r) => this.p.once("exit", r));
     this.p.stdin!.end();
-    await Promise.race([done, new Promise((r) => setTimeout(r, 4000))]);
+    await Promise.race([done, new Promise((r) => setTimeout(r, 10_000))]);
     this.p.kill("SIGKILL");
+    const gone = (): boolean => {
+      try {
+        process.kill(helper, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    for (let i = 0; helper && !gone() && i < 100; i++) await new Promise((r) => setTimeout(r, 100));
+    if (helper && !gone()) {
+      process.kill(helper, "SIGKILL");
+      // (Killed in the middle of a write: its half-written files are no part of the next test.)
+      for (const f of await fs.readdir(run(""))) if (f.startsWith(`h-${this.p.pid}.json.`)) await fs.rm(run(f), { force: true });
+    }
   }
 }
 const folder = async (name: string): Promise<string> => {
@@ -447,6 +468,21 @@ it("one background process, two windows: a new window leaves the shared conversa
   // The first window goes on.
   const a2 = new Codex("01a2837a-2bfe-7ea3-8526-0000000000e4", one);
   await a2.hello();
+  await wait("closed", () => away(a));
+  await windows(null);
+}, 60_000);
+
+it("one background process: its last window closes, and the conversation closes soon (Codex itself keeps the helper for a minute and more)", async () => {
+  const dir = await folder("w-gone");
+  await windows([dir]);
+  const a = new Codex("01a2837a-2bfe-7ea3-8526-0000000000f1", dir);
+  await a.hello();
+  await asleep();
+  expect(a.wake()).toBe(true);
+  await new Promise((r) => setTimeout(r, 1500));
+  expect(await away(a)).toBe(false);
+  // The window is gone. Nothing tells the helper: it looks.
+  await windows([]);
   await wait("closed", () => away(a));
   await windows(null);
 }, 60_000);

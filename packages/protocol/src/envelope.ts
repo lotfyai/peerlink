@@ -252,23 +252,6 @@ export function checkBinding(env: Envelope, inner: BoundFields, expectedOrigin: 
   return null;
 }
 
-/** A webhook event, sealed to the owner by the relay. */
-export interface HookPlain {
-  t: "hook";
-  id: string;
-  to: string;
-  hook: string;
-  event: string | null;
-  delivery: string | null;
-  received_at: number;
-  summary: string;
-  truncated: boolean;
-  /** A file came with the event: its id at the relay (outside-file.ts). */
-  file?: string;
-  /** Always null. Helpers keep the owner's instruction locally and ignore this field (a relay could forge it). */
-  instruction_sealed: string | null;
-}
-
 /** A notice from the relay, sealed to the owner. */
 export interface SystemPlain {
   t: "system";

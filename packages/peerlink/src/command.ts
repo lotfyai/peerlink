@@ -29,7 +29,7 @@ import path from "node:path";
 import { UserError, agentNamed, agentWord, inClosingLine, nameMatches, noAgentSession } from "./app.ts";
 import { allEndpoints, endpointById, folderGone } from "./endpoints.ts";
 import { copyToClipboard } from "./clipboard.ts";
-import { listHooks } from "./hooks.ts";
+import { hookTrouble, listHooks } from "./hooks.ts";
 import { mcpCommand } from "./mcp.ts";
 import { mcpDoorOf, openMcps } from "./mcp-store.ts";
 import { webhookCommand, webhookName, webhookOpens } from "./webhook-command.ts";
@@ -979,7 +979,8 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
   // A chat app that connected in the last 10 minutes (the bar: "new: <name>"): its time, and the line that stops it.
   const fresh = ep ? Object.values((await mcpDoorOf(ep.id))?.apps ?? {}).filter((a) => Date.now() - a.at < 10 * 60_000).at(-1) : undefined;
   rows.push(["New chat app", fresh ? `${fresh.name}, connected ${ago(fresh.at)}` : null]);
-  rows.push(["Webhooks", app.session !== "terminal" && conn.connected ? (await listHooks(app).catch(() => [])).filter((h) => h.session === app.session && h.enabled !== false).map((h) => String(h.name)) : []]);
+  const hooksHere = app.session !== "terminal" && conn.connected ? (await listHooks(app).catch(() => [])).filter((h) => h.session === app.session) : [];
+  rows.push(["Webhooks", hooksHere.filter((h) => h.enabled !== false).map((h) => String(h.name))]);
   const invites = Object.values(st.invites).filter((i) => i.secret && !i.used_local && Date.now() - i.created < 48 * 3_600_000);
   const open = invites.filter((i) => i.expires > Date.now()).length;
   rows.push(["Invites", open ? `${open} not used yet` : null]);
@@ -1013,7 +1014,7 @@ async function statusReport(app: SessionApp, all: boolean): Promise<Record<strin
           : ep && !who.length
             ? step("share this session", `peerlink share with ${active.length === 1 ? short(active[0]!) : "<name>"}`)
             : null;
-  return { say: report(sessionHead(label, conn.connected, ep ? who : null, senders.strong), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning()] }) };
+  return { say: report(sessionHead(label, conn.connected, ep ? who : null, senders.strong), rows, next, step("see everything", "peerlink status all"), { all, notes: [conn.connected ? null : capFirst(conn.cause), app.monitorProblem(), app.clockWarning(), app.hookNote(), ...hooksHere.map((h) => hookTrouble(h))] }) };
 }
 
 export { UserError };

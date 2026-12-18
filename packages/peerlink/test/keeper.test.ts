@@ -1,0 +1,267 @@
+// The two keepers (src/keeper-sh.ts for macOS and Linux, src/keeper.ts for Windows and old start commands) do the same small
+// thing. Each test here runs with both, and with a stand-in helper, so that each moment can be made exactly.
+import { afterEach, describe, expect, it } from "vitest";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { CLI, KEEPER } from "./fixtures/peer.ts";
+
+const NODE_KEEPER = path.join(path.dirname(CLI), "keeper.js");
+/** The stand-in helper: it writes what happens, and does what a file in its folder tells. */
+const HELPER = `
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
+const dir = process.env.T_DIR, log = dir + "/log";
+const w = (o) => appendFileSync(log, JSON.stringify({ pid: process.pid, ...o }) + "\\n");
+w({ ev: "start", window: process.env.PEERLINK_WINDOW_PID, agent: process.env.PEERLINK_AGENT_PID, file: process.env.PEERLINK_KEEP_FILE, ends: process.env.PEERLINK_KEEP_ENDS, args: process.argv.slice(2) });
+const f = process.env.PEERLINK_KEEP_FILE;
+writeFileSync(f, "{}");
+if (existsSync(dir + "/beat")) setInterval(() => { const t = new Date(); utimesSync(f, t, t); }, 200);
+if (existsSync(dir + "/exit")) { const c = Number(readFileSync(dir + "/exit", "utf8")); w({ ev: "exit", c }); process.exit(c); }
+process.on("SIGINT", () => w({ ev: "INT" })); process.on("SIGHUP", () => w({ ev: "HUP" }));
+// As the real helper (src/keep.ts): the number of the last line that a helper took is written down, the keeper's copies of
+// lines that no helper took come first, and a line with a number that was taken is dropped.
+const q = f.replace(".json", ".q");
+let seen = existsSync(dir + "/seen") ? Number(readFileSync(dir + "/seen", "utf8")) : 0;
+const take = (n, l) => {
+  if (n <= seen) return;
+  seen = n;
+  writeFileSync(dir + "/seen", String(n));
+  w({ ev: "in", n, l });
+  if (existsSync(dir + "/take")) rmSync(q + "/" + n);
+  if (l === "half") process.stdout.write('{"half":'), process.kill(process.pid, "SIGKILL");
+  else if (l === "nomark") process.stdout.write('{"no":"mark"}\\n');
+  else process.stdout.write(JSON.stringify({ echo: l, pid: process.pid }) + "\\t\\n");
+};
+for (const n of readdirSync(q).map(Number).sort((a, b) => a - b)) take(n, readFileSync(q + "/" + n, "utf8").replace(/\\n$/, ""));
+process.stdin.on("data", (d) => { for (const numbered of String(d).split("\\n").filter(Boolean)) {
+  const [n, l] = numbered.split("\\t");
+  take(Number(n), l);
+} });
+process.stdin.on("end", () => { w({ ev: "end" }); if (!existsSync(dir + "/stay")) process.exit(0); });
+setInterval(() => {}, 1000);
+`;
+interface Row { pid: number; ev: string; l?: string; n?: number; window?: string; agent?: string; file?: string; ends?: string; c?: number; args?: string[] }
+class Keeper {
+  out: string[] = [];
+  raw = "";
+  exit: number | null = null;
+  constructor(readonly p: ChildProcess, readonly dir: string) {
+    p.stdout!.setEncoding("utf8").on("data", (d: string) => {
+      this.raw += d;
+      const lines = this.raw.split("\n");
+      this.raw = lines.pop() ?? "";
+      this.out.push(...lines);
+    });
+    p.on("exit", (c) => (this.exit = c ?? -1));
+  }
+  say = (l: string) => void this.p.stdin!.write(`${l}\n`);
+  async log(): Promise<Row[]> {
+    return (await fs.readFile(path.join(this.dir, "log"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l) as Row);
+  }
+  starts = async () => (await this.log()).filter((x) => x.ev === "start");
+  helper = async () => (await this.starts()).at(-1)!.pid;
+  mark = (f: string, text = "") => fs.writeFile(path.join(this.dir, f), text);
+  unmark = (f: string) => fs.rm(path.join(this.dir, f), { force: true });
+  files = async () => (await fs.readdir(path.join(this.dir, "home", "run")).catch(() => [])).sort();
+}
+async function until(f: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if (await f()) return;
+  throw new Error(`did not happen in ${ms} ms`);
+}
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const all: Keeper[] = [];
+async function keeper(kind: "sh" | "node", env: Record<string, string> = {}, marks: string[] = []): Promise<Keeper> {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pl-keep-")));
+  await fs.writeFile(path.join(dir, "helper.mjs"), HELPER);
+  for (const m of marks) await fs.writeFile(path.join(dir, m), "");
+  const e = { ...process.env, PEERLINK_HOME: path.join(dir, "home"), T_DIR: dir, ...env };
+  // (Its own process group: the end of a test ends all of it.)
+  const p = kind === "sh" ? spawn("/bin/sh", [KEEPER, process.execPath, path.join(dir, "helper.mjs")], { stdio: ["pipe", "pipe", "ignore"], env: e, detached: true }) : spawn(process.execPath, [NODE_KEEPER], { stdio: ["pipe", "pipe", "ignore"], env: { ...e, PEERLINK_KEEPER_HELPER: path.join(dir, "helper.mjs") }, detached: true });
+  const k = new Keeper(p, dir);
+  all.push(k);
+  await until(async () => (await k.starts()).length === 1);
+  return k;
+}
+afterEach(async () => {
+  for (const k of all.splice(0)) {
+    try {
+      process.kill(-k.p.pid!, "SIGKILL");
+    } catch {
+      /* all of it ended */
+    }
+    await fs.rm(k.dir, { recursive: true, force: true });
+  }
+});
+
+// (Windows has no sh: there only the Node.js keeper exists.)
+describe.each(process.platform === "win32" ? (["node"] as const) : (["sh", "node"] as const))("the keeper in %s", (kind) => {
+  it("starts the helper, says who the window and the agent are, and gives it the agent's lines with a number", async () => {
+    const k = await keeper(kind);
+    const s = (await k.starts())[0]!;
+    expect(s).toMatchObject({ window: String(k.p.pid), agent: String(process.pid), ends: "0", args: ["serve"] });
+    expect(s.file).toBe(path.join(k.dir, "home", "run", `k-${k.p.pid}.json`));
+    k.say("one");
+    await until(() => k.out.length === 1);
+    expect(JSON.parse(k.out[0]!)).toEqual({ echo: "one", pid: s.pid });
+    k.say("two");
+    await until(() => k.out.length === 2);
+    expect((await k.log()).filter((x) => x.ev === "in").map((x) => [x.n, x.l])).toEqual([[1, "one"], [2, "two"]]);
+  });
+
+  it("keeps a copy of each line until a helper removes it: a helper that dies with a line in its hands loses nothing", async () => {
+    const k = await keeper(kind, { PEERLINK_KEEPER_YOUNG: "0" });
+    const q = path.join(k.dir, "home", "run", `k-${k.p.pid}.q`);
+    k.say('{"a":"with \\\\ and  two  spaces and %s"}');
+    k.say("-n second");
+    await until(() => k.out.length === 2);
+    expect(await fs.readFile(path.join(q, "1"), "utf8")).toBe('{"a":"with \\\\ and  two  spaces and %s"}\n');
+    expect(await fs.readFile(path.join(q, "2"), "utf8")).toBe("-n second\n");
+    // A helper that takes its lines leaves no copy.
+    await k.mark("take");
+    k.say("third");
+    await until(() => k.out.length === 3);
+    expect((await fs.readdir(q)).sort()).toEqual(["1", "2"]);
+    // No helper lives (it dies at each start): the lines wait, and none is lost.
+    await k.mark("exit", "1");
+    process.kill(await k.helper(), "SIGKILL");
+    await until(async () => (await k.starts()).length >= 3);
+    k.say("fourth");
+    k.say("fifth");
+    await until(async () => (await fs.readdir(q)).length === 4);
+    await k.unmark("exit");
+    await until(() => k.out.length === 5);
+    expect(k.out.slice(3).map((l) => JSON.parse(l).echo)).toEqual(["fourth", "fifth"]);
+  }, 60_000);
+
+  it("a helper that is killed is started again; what the agent says next reaches the new one", async () => {
+    const k = await keeper(kind);
+    const first = await k.helper();
+    process.kill(first, "SIGKILL");
+    await until(async () => (await k.starts()).length === 2);
+    k.say("after");
+    await until(() => k.out.length === 1);
+    expect(JSON.parse(k.out[0]!).pid).not.toBe(first);
+    expect((await k.starts())[1]).toMatchObject({ ends: "1", window: String(k.p.pid) });
+    // When the last one ended: the next helper reads it (a hook can be lost in a long gap).
+    expect(Number(await fs.readFile(path.join(k.dir, "home", "run", `k-${k.p.pid}.at`), "utf8"))).toBeGreaterThan(Date.now() / 1000 - 10);
+  });
+
+  it("half a line never reaches the agent, also when the next helper writes right after it", async () => {
+    const k = await keeper(kind);
+    k.say("half");
+    await until(async () => (await k.starts()).length === 2);
+    k.say("nomark");
+    k.say("whole");
+    await until(() => k.out.length === 1);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(k.out.map((l) => JSON.parse(l).echo)).toEqual(["whole"]);
+    expect(k.raw).toBe("");
+  });
+
+  it("the helper ends with 0: the keeper ends, and its files are gone", async () => {
+    const k = await keeper(kind);
+    k.p.stdin!.end();
+    await until(() => k.exit !== null);
+    expect(k.exit).toBe(0);
+    expect((await k.starts()).length).toBe(1);
+    expect(await k.files()).toEqual([]);
+  });
+
+  it("the helper ends with 75 (an update): started again at once, and it does not count as a death", async () => {
+    const k = await keeper(kind, {}, []);
+    await k.mark("exit", "75");
+    process.kill(await k.helper(), "SIGKILL");
+    await until(async () => (await k.starts()).length >= 4, 5000);
+    await k.unmark("exit");
+    await until(async () => alive(await k.helper()));
+    const s = await k.starts();
+    expect(new Set(s.slice(1).map((x) => x.ends))).toEqual(new Set(["1"]));
+  });
+
+  it("a helper that lived well and dies is back after 0.05 s, every time", async () => {
+    const k = await keeper(kind, { PEERLINK_KEEPER_YOUNG: "0" });
+    const t0 = Date.now();
+    for (let i = 1; i <= 8; i++) {
+      process.kill(await k.helper(), "SIGKILL");
+      await until(async () => (await k.starts()).length === i + 1);
+    }
+    expect(Date.now() - t0).toBeLessThan(4000);
+    expect((await k.starts()).at(-1)!.ends).toBe("1");
+  });
+
+  it("helpers that die right after their start: 0.05 s, 0.3 s, 1 s, 1 s, and then 30 s", async () => {
+    const k = await keeper(kind);
+    await k.mark("exit", "1");
+    process.kill(await k.helper(), "SIGKILL");
+    const t0 = Date.now();
+    await until(async () => (await k.starts()).length === 5, 8000);
+    expect(Date.now() - t0).toBeGreaterThan(2300);
+    await new Promise((r) => setTimeout(r, 2500));
+    // The 6th start waits 30 seconds.
+    expect((await k.starts()).length).toBe(5);
+    expect((await k.starts()).map((x) => x.ends)).toEqual(["0", "1", "2", "3", "4"]);
+  }, 20_000);
+
+  it("TERM (the agent ends its server): the keeper ends at once and leaves the helper alone", async () => {
+    const k = await keeper(kind, {}, ["stay"]);
+    const h = await k.helper();
+    k.p.kill("SIGTERM");
+    await until(() => k.exit !== null);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(alive(h)).toBe(true);
+    // And nothing starts another helper when this one ends later.
+    process.kill(h, "SIGKILL");
+    await new Promise((r) => setTimeout(r, 600));
+    expect((await k.starts()).length).toBe(1);
+  });
+
+  it("the agent is gone and the helper cannot start: the keeper ends, and leaves no file", async () => {
+    const k = await keeper(kind, {}, ["stay"]);
+    await k.mark("exit", "1");
+    k.p.stdin!.end();
+    process.kill(await k.helper(), "SIGKILL");
+    await until(() => k.exit !== null, 8000);
+    expect((await k.starts()).length).toBeLessThanOrEqual(3);
+    expect(await k.files()).toEqual([]);
+  });
+
+  it("INT and HUP end nothing", async () => {
+    const k = await keeper(kind);
+    const h = await k.helper();
+    for (const s of ["SIGINT", "SIGHUP"] as const) k.p.kill(s);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(k.exit).toBeNull();
+    expect(alive(h)).toBe(true);
+    k.say("still");
+    await until(() => k.out.length === 1);
+  });
+
+  it("a helper that hangs (it does not touch its file) is killed and started again; one that touches it lives", async () => {
+    // (Two looks, 2 seconds apart: the shell compares the file's time in whole seconds.)
+    const quiet = await keeper(kind, { PEERLINK_KEEPER_TICK: "2" });
+    const busy = await keeper(kind, { PEERLINK_KEEPER_TICK: "2" }, ["beat"]);
+    await until(async () => (await quiet.starts()).length === 2, 12_000);
+    await new Promise((r) => setTimeout(r, 2500));
+    expect((await busy.starts()).length).toBe(1);
+  }, 20_000);
+});
+
+describe.skipIf(process.platform === "win32")("the script itself", () => {
+  it("is plain POSIX sh, and the built file is the text in the source", async () => {
+    const { KEEPER_SH } = await import("../src/keeper-sh.ts");
+    expect(await fs.readFile(KEEPER, "utf8")).toBe(KEEPER_SH);
+    for (const sh of ["/bin/sh", "/bin/dash", "/bin/bash"].filter((x) => existsSync(x))) {
+      const c = spawn(sh, ["-n", KEEPER], { stdio: "ignore" });
+      expect(await new Promise((r) => c.on("exit", r)), sh).toBe(0);
+    }
+    expect(KEEPER_SH).not.toMatch(/\[\[|local |function |<<<|\$\{[a-z]+:[0-9]|==/);
+  });
+});

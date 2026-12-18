@@ -2,15 +2,22 @@ export interface Limits {
   maxEnvelopeBytes: number;
   peerPerMinute: number;
   peerPerDayPair: number;
+  /** Requests of one sender's network to one webhook in a minute. Real events at this number for `hookDisableAfterMinutes` minutes turn the webhook off. */
   hookPerMinute: number;
   hookDisableAfterMinutes: number;
+  /** A network that sent a false event to a webhook is refused there for this long, doubled for each further one (at most 1 hour). 0: no pause. */
+  hookPauseMs: number;
+  /** 1: on a day with false events, a webhook of GitHub, Stripe, GitLab.com or Linear takes events only from the networks that the service publishes. 0: never (a relay whose services all run on its operator's own servers). */
+  hookServiceNetworks: number;
   envelopeTtlMs: number;
   /** An open session confirms a message in some hundredths of a second (its helper saved it). After this time the relay stores the message. */
   confirmMs: number;
   maxPendingRequests: number;
   maxRequestsPerSender: number;
+  /** A webhook event is at most this long. Checked before anything is passed on to a session. */
   maxHookBodyBytes: number;
-  hookSummaryBytes: number;
+  /** The request of a service waits at most this long for the answer of the session's helper (Slack: half, Linear: four fifths; a file: 6 times). */
+  hookAnswerMs: number;
   /** Proof-of-work bits for a NEW code (about 1 s on a laptop at 20). */
   powBits: number;
   /** Open sessions (WebSocket logins) of one person at the same time. */
@@ -51,9 +58,11 @@ export interface Limits {
   /** Unexpired invites per code, and new invites per code per day. */
   maxOpenInvites: number;
   invitesPerDay: number;
-  /** Webhook events per code (all hooks together): per minute and per day. */
+  /** Real webhook events per code (all hooks together; events that the person's helper took): per minute and per day. A false event never counts here: it counts against its sender's network (relay hook-gate.ts). */
   hookEventsPerMinuteTotal: number;
   hookEventsPerDay: number;
+  /** Bytes of real webhook events (not files) that the server passes on to the sessions of one code in a day. */
+  hookBytesPerDay: number;
   /** Envelopes waiting in one mailbox. */
   maxQueued: number;
   /** End-to-end encrypted receipts one code can send per minute. */
@@ -75,7 +84,7 @@ export interface Limits {
   callsPerDay: number;
   /** Requests with the pass of this code (each new connection is one), counted by the Worker before any mailbox opens. */
   codeRequestsPerDay: number;
-  /** Requests to all webhook URLs of one person, also refused ones, and calls for one address of a chat app. */
+  /** Requests of one sender's network to one webhook URL in a day, also refused ones (other senders go on), and calls for one address of a chat app. */
   hookRequestsPerDay: number;
   chatCallsPerDay: number;
   // One network in one UTC day: an IPv4 address or an IPv6 /64. A /56 has 2 times and a /48 4 times the number.
@@ -148,12 +157,14 @@ export const DEFAULT_LIMITS: Limits = {
   peerPerDayPair: 300,
   hookPerMinute: 60,
   hookDisableAfterMinutes: 10,
+  hookPauseMs: 60_000,
+  hookServiceNetworks: 1,
   envelopeTtlMs: 7 * 24 * 3600 * 1000,
   confirmMs: 3000,
   maxPendingRequests: 100,
   maxRequestsPerSender: 1,
   maxHookBodyBytes: 1024 * 1024,
-  hookSummaryBytes: 8 * 1024,
+  hookAnswerMs: 5000,
   powBits: 20,
   maxSessions: 10,
   maxFileBytes: 10_000_000,
@@ -178,6 +189,7 @@ export const DEFAULT_LIMITS: Limits = {
   invitesPerDay: 50,
   hookEventsPerMinuteTotal: 120,
   hookEventsPerDay: 2000,
+  hookBytesPerDay: 200_000_000,
   maxQueued: 2000,
   receiptsPerMinute: 600,
   messagesPerDay: 2000,

@@ -167,12 +167,18 @@ describe("two people, two sessions", () => {
     await alice.waitEvent((x) => x.content === "fresh");
   });
 
-  it("queues for a closed session and delivers when it opens again", async () => {
+  it("a closed session gets nothing: the sender hears it at once, nothing waits, and the same text goes when it is open again", async () => {
     await bob.close();
     await new Promise((r) => setTimeout(r, 300));
     const r = await alice.send("bob", "while you were away", { session: "work" });
-    expect(r.data.status).toBe("queued");
+    expect(r.data.status).toBe("closed");
+    expect(r.data.say).toBe("✗ Not sent: bob is closed\n\n  bob must open it first. Nothing was sent, and nothing waits anywhere.");
+    expect(String((await alice.call("command", { args: "status" })).data.say)).toContain("not sent: the session is closed");
     bob = await peer(bobHome, "work");
+    await new Promise((r2) => setTimeout(r2, 1000));
+    expect(bob.events.filter((x) => x.content === "while you were away")).toEqual([]);
+    // The same text again, at once: it was never sent, so it is no repeat.
+    expect((await alice.send("bob", "while you were away", { session: "work" })).data.status).toBe("delivered");
     const e = await bob.waitEvent((x) => x.content === "while you were away");
     expect(e.meta.from_name).toBe("alice");
   });

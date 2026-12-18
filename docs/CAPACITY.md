@@ -98,7 +98,7 @@ Each answer names the day on which it works again. Sessions of one person on one
 Every way to an object has a number for one day, counted before the object opens:
 
 - One code: 1,000 requests (each new connection is one, also when nobody logs in), 6,000 calls to other mailboxes, 30,000 frames. The pass proves to the Worker that it is this code, so a stranger cannot use up the number of somebody else.
-- All webhooks of one person: 3,000 requests, also refused ones. One chat address: 3,000 calls.
+- One network at one webhook address: 3,000 requests, also refused ones (a network whose request had a false signature is paused there for 1 minute up to 1 hour, by the Worker alone). The real events of all webhooks of one person: 2,000. One chat address: 3,000 calls.
 - One network: 40,000 requests with a pass, 5,000 without one, and 80,000 calls and frames (20 frames are one) inside mailboxes. Together about 120,000 object requests a day. One new person costs the attacker some seconds of computing, and one network can make 100 a day.
 
 | Addresses | Object requests in a day, at most | `EXTRA_USD` 0 (a day has 200,000) | `EXTRA_USD` 5 (a day has 6.9 million) | Only Worker requests, behind the WAF rule |

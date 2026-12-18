@@ -96,19 +96,69 @@ describe("the pass", () => {
 });
 
 describe("a webhook URL that exists", () => {
-  it("events with a wrong signature: after the number of one day the mailbox is not asked", async () => {
+  /** A person with one webhook; `answer`: what the helper says to each request (null: the session is closed). */
+  async function hookOf(answer: string | null): Promise<{ url: string; passed: () => number; code: string }> {
     const a = await person();
     const ac = await connect(a, "main");
-    const made = await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256", signing_secret: "s".repeat(32), secret_sealed: "x" });
+    ac.hook = answer ?? "taken";
+    let passed = 0;
+    ac.ws.addEventListener("message", (ev) => void (passed += (JSON.parse(ev.data as string) as { t: string }).t === "hook" ? 1 : 0));
+    const made = await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256" });
     expect(made, JSON.stringify(made)).toMatchObject({ ok: true });
-    const url = (made.data as { url_path: string }).url_path;
+    if (answer === null) {
+      ac.ws.send(JSON.stringify({ t: "bye" }));
+      ac.close();
+      for (let i = 0; i < 150 && (await runInDurableObject(env.MAILBOX.getByName(a.code), (m: Mailbox) => (m as unknown as { sockets: () => unknown[] }).sockets().length)) > 0; i++) await new Promise((r) => setTimeout(r, 20));
+    }
+    return { url: (made.data as { url_path: string }).url_path, passed: () => passed, code: a.code };
+  }
+
+  it("the audit's attack: one network sends 101 false events to the address of a GitHub Actions step. The helper checks the first one; then that network is refused by the Worker alone. The mailbox is asked for the first one and to count the refused ones (the first, then 1 of 25)", async () => {
+    const h = await hookOf("false");
+    const r = relay({});
+    const eve = "198.51.100.200";
+    const status: number[] = [];
+    for (let i = 0; i < 101; i++) status.push((await r.call(h.url, { method: "POST", body: "{}", ip: eve })).status);
+    expect(status[0]).toBe(401);
+    expect(new Set(status.slice(1))).toEqual(new Set([429]));
+    expect(h.passed()).toBe(1);
+    // 1 for the false event, 1 + 4 for the counts of the 100 refused ones.
+    expect(r.asked.length).toBeLessThanOrEqual(6);
+    // The real sender, from its own network, still gets through.
+    expect((await r.call(h.url, { method: "POST", body: "{}", ip: "203.0.113.201" })).status).toBe(401);
+    expect(h.passed()).toBe(2);
+  });
+
+  it("one network floods the address of a closed session: after 10 requests in a minute the Worker answers 'closed' alone, for a minute", async () => {
+    const h = await hookOf(null);
+    const r = relay({});
+    const status: number[] = [];
+    for (let i = 0; i < 60; i++) status.push((await r.call(h.url, { method: "POST", body: "{}", ip: "198.51.100.210" })).status);
+    expect(new Set(status)).toEqual(new Set([503]));
+    expect(r.asked.length).toBeLessThanOrEqual(10);
+    // Another network asks the mailbox again.
+    await r.call(h.url, { method: "POST", body: "{}", ip: "198.51.100.211" });
+    expect(r.asked.length).toBeLessThanOrEqual(11);
+  });
+
+  it("the number of one day is for one network at one address: after it the mailbox is not asked for that network; another network goes on", async () => {
+    const h = await hookOf("taken");
     const r = relay({ hookRequestsPerDay: 10 });
     const status: number[] = [];
-    for (let i = 0; i < 15; i++) status.push((await r.call(url, { method: "POST", body: "{}" })).status);
-    expect(status.slice(0, 10)).not.toContain(429);
+    for (let i = 0; i < 15; i++) status.push((await r.call(h.url, { method: "POST", body: "{}", ip: "198.51.100.220" })).status);
+    expect(status.slice(0, 10)).toEqual(Array(10).fill(200));
     expect(status.slice(10)).toEqual([429, 429, 429, 429, 429]);
-    expect(r.asked).toHaveLength(10);
-    ac.close();
+    expect(h.passed()).toBe(10);
+    const asked = r.asked.length;
+    expect(asked).toBeLessThanOrEqual(12);
+    expect((await r.call(h.url, { method: "POST", body: "{}", ip: "198.51.100.221" })).status).toBe(200);
+    expect(h.passed()).toBe(11);
+  });
+
+  it("a made-up address: the directory is asked one time a minute for it, never the mailbox", async () => {
+    const r = relay({});
+    for (let i = 0; i < 20; i++) expect((await r.call("/h/AAAAAAAAAAAAAAAAAAAAAZ", { method: "POST", body: "{}", ip: "198.51.100.230" })).status).toBe(404);
+    expect(r.asked).toHaveLength(0);
   });
 });
 

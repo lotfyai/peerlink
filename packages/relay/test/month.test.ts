@@ -113,7 +113,7 @@ describe("one day can use a fifth of the month at most", () => {
 describe("webhooks and chat apps have a part of the day of their own", () => {
   it("a flood of webhook events stops the webhooks until 00:00 UTC, and nobody's messages", async () => {
     const { a, b, ac, bc } = await pair();
-    const hook = (await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256", signing_secret: "s".repeat(32) })).data as { url_path: string };
+    const hook = (await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256" })).data as { url_path: string };
     await fill(1);
     const l = await stats().addCounters(utcDay(), { outside: 61_000, do_requests: 61_000 });
     expect(l).toMatchObject({ step: 0, outside: true });
@@ -200,7 +200,7 @@ describe("what stops, and in which order", () => {
 
   it("95%: webhooks answer 503 so that a service repeats, before any object is asked; messages still go", async () => {
     const { a, b, ac, bc } = await pair();
-    const hook = (await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256", signing_secret: "s".repeat(32) })).data as { url_path: string };
+    const hook = (await ac.req("create_hook", { name: "ci", session: "main", signing: "hmac-sha256" })).data as { url_path: string };
     await fill(96);
     const r = await call(hook.url_path, { method: "POST", body: "{}" });
     expect(r.status).toBe(503);
@@ -225,11 +225,12 @@ describe("what stops, and in which order", () => {
     for (const c of [ac, bc]) c.close();
   });
 
-  it("a message that waits does not end while nobody can connect, and for 2 days after that", async () => {
+  it("a notice between helpers that waits does not end while nobody can connect, and for 2 days after that", async () => {
     const { a, b, ac, bc } = await pair();
     bc.close();
     await new Promise((r) => setTimeout(r, 200));
-    await send(ac, a, b, 1);
+    // (A message between sessions never waits at the server. A hidden notice between the two helpers still does.)
+    await ac.req("send", { env: peerEnvelope(a, b, "notice", "x-control") });
     const box = env.MAILBOX.getByName(b.code);
     const waits = () => runInDurableObject(box, (_i: Mailbox, s) => s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM envelopes").one().n);
     const before = await waits();

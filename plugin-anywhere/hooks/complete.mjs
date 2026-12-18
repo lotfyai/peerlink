@@ -48,7 +48,7 @@ const OTHERS = [
 ];
 
 /** What "webhook start" can make (SERVICES in webhook-command.ts). */
-const SERVICES = [["github", "events of a repository"], ["github-actions", "a step in a workflow, no secret"], ["stripe", "payments"], ["gitlab", "pipelines, pushes"], ["slack", "events of your Slack app"], ["linear", "issues"], ["other", "any script that signs with curl"]];
+const SERVICES = [["github", "events of a repository"], ["github-actions", "a step in a workflow, checked with GitHub's token"], ["stripe", "payments"], ["gitlab", "GitLab.com: pipelines, pushes"], ["gitlab-server", "a GitLab on your own server"], ["slack", "events of your Slack app"], ["linear", "issues"], ["other", "any script that signs with curl"]];
 const TERMINAL = [
   ["doctor", "check peerlink on this computer"],
   ["setup", "connect peerlink to your agents"],

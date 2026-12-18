@@ -110,7 +110,7 @@ go() {
   [ -n "$init" ] && [ -f "$h/run/w-$$" ] || return 0
   rm -f "$z"
   printf '%s\\n' "$init" > "$h/run/i-$$"
-  ${AGY_SLEPT}=1 exec "$node" "$app/dist/cli.js" serve
+  ${AGY_SLEPT}=1 exec /bin/sh "$app/dist/keeper.sh" "$node" "$app/dist/cli.js"
 }
 # (Never in the middle of an answer: then after it.)
 trap '[ -n "$busy" ] && wake=1 || go' USR1

@@ -4,7 +4,7 @@ import { ago, answer, count, done, off as notNow, step } from "./say.ts";
 import { UserError } from "./app.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import { allEndpoints } from "./endpoints.ts";
-import { actionsYaml, COMMANDS_SENTENCE, createHook, hmacTestCommand, listHooks, revokeHook, rotateHook, takeHookHere, type Provider } from "./hooks.ts";
+import { actionsYaml, COMMANDS_SENTENCE, createHook, hmacTestCommand, hookTrouble, listHooks, revokeHook, rotateHook, sendCommand, takeHookHere, type Provider } from "./hooks.ts";
 import type { SessionApp } from "./session-app.ts";
 
 type Say = Record<string, unknown>;
@@ -14,20 +14,40 @@ interface Service {
   provider: Provider;
   /** The service makes the signing secret itself: where it is. */
   secret?: string;
+  /** A service on the person's own server: its events may come from any network. */
+  ownServer?: boolean;
 }
 export const SERVICES: readonly Service[] = [
   { word: "github", name: "GitHub (events of a repository)", provider: "github" },
-  { word: "github-actions", name: "GitHub Actions (a step in a workflow, no secret)", provider: "github-actions" },
+  { word: "github-actions", name: "GitHub Actions (a step in a workflow, checked with GitHub's token)", provider: "github-actions" },
   { word: "stripe", name: "Stripe", provider: "stripe", secret: "In Stripe open Developers > Webhooks, and add an endpoint with any https URL for now. Copy its signing secret (whsec_...)." },
-  { word: "gitlab", name: "GitLab", provider: "gitlab" },
+  { word: "gitlab", name: "GitLab.com", provider: "gitlab", secret: "In the GitLab project open Settings > Webhooks > Add new webhook, select Generate signing token, and copy it (whsec_...). Keep that page open." },
+  { word: "gitlab-server", name: "GitLab on your own server", provider: "gitlab", ownServer: true },
   { word: "slack", name: "Slack", provider: "slack", secret: "In your Slack app open Basic Information > App Credentials. Copy the Signing Secret." },
   { word: "linear", name: "Linear", provider: "linear", secret: "In Linear open Settings > API > Webhooks, and add a webhook with any https URL for now. Copy its signing secret." },
   { word: "other", name: "Another service or script (you sign with curl)", provider: "hmac-sha256" },
 ];
 const serviceOf = (word: string): Service | undefined => SERVICES.find((s) => s.word === word.toLowerCase());
 
+/**
+ * What happens to an event when the session of its webhook is closed. The peerlink server keeps nothing, and it answers each
+ * service so that the service does not turn the webhook off (packages/relay/src/hooks.ts, RETRY_FOR_MS). Each sentence is
+ * from the service's own page; docs/GUIDE.md ("When the session is closed") has the links.
+ */
+export const WHEN_CLOSED: Record<Provider, string> = {
+  github: 'A closed session gets nothing. GitHub does not send an event again by itself: open the session, then press "Redeliver" at GitHub (possible for 3 days).',
+  stripe: "A closed session gets nothing. Stripe sends an event again by itself (in live mode for up to 3 days). After 24 hours closed, the events are lost: peerlink then answers Stripe with no error, so that Stripe does not turn the webhook off.",
+  gitlab: 'A closed session gets nothing: the event is lost. To send it again: open the session, then select "Resend Request" at GitLab (possible for 2 days).',
+  slack: "A closed session gets nothing: its events are lost. Only in the first 2 minutes after it closed, Slack tries again.",
+  linear: "A closed session gets nothing: its events are lost. Only in the first 2 minutes after it closed, Linear tries again.",
+  "github-actions": "A closed session gets nothing. The step tries for 1 minute, then the log of the run says that nothing was sent.",
+  "hmac-sha256": "A closed session gets nothing: the sender hears 503, and nothing is saved. Send the event again when the session is open.",
+};
+
 /** Does this command only look or close? Everything else opens a way into the session, so it needs the person. */
 export const webhookOpens = (rest: string): boolean => rest !== "" && !/^(?:list|start|off|delete|remove|stop|rotate|new)$/i.test(rest) && !/^(?:off|delete|remove|stop)\s/i.test(rest);
+/** The lines about requests with a wrong signature or refused ones (hooks.ts hookTrouble), for these webhooks. */
+const troubles = (hooks: Array<Record<string, unknown>>): string[] => hooks.map((h) => hookTrouble(h)).filter((l): l is string => l !== null);
 /** The name that `rest` makes or changes, for the question before it. */
 export function webhookName(rest: string): { name: string; rotate: boolean } {
   const rotate = /^(?:rotate|new)\s+(\S.*)$/i.exec(rest);
@@ -67,7 +87,7 @@ async function report(app: SessionApp): Promise<Say> {
   const more = elsewhere ? `${elsewhere} more in your other sessions.` : null;
   return {
     say: here.length
-      ? answer(`${count(here.length, "webhook wakes", "webhooks wake")} this session`, { groups: [{ title: "Webhooks", rows: here.map((h) => [String(h.name), typeof h.last_event === "number" ? `last event ${ago(h.last_event)}` : "no event yet"]) }], notes: [more], next: step("add one", "peerlink webhook start") })
+      ? answer(`${count(here.length, "webhook wakes", "webhooks wake")} this session`, { groups: [{ title: "Webhooks", rows: here.map((h) => [String(h.name), typeof h.last_event === "number" ? `last event ${ago(h.last_event)}` : "no event yet"]) }], notes: [...troubles(here), app.hookNote(), "A closed session gets nothing: the peerlink server keeps no event.", more], next: step("add one", "peerlink webhook start") })
       : answer("No webhook wakes this session", { notes: ["With one, GitHub, Stripe or your own script can.", more], next: step("add one", "peerlink webhook start") }),
   };
 }
@@ -85,19 +105,27 @@ async function start(app: SessionApp, word: string, rest: string): Promise<Say> 
   // "webhook start deploy": a name for a service of their own.
   if (!s) return signed(app, [word, rest].filter(Boolean).join(" "));
   if (s.provider === "hmac-sha256") return signed(app, rest || (await freeName(app, "events")));
-  if (s.secret && !rest) return { say: answer(`${s.name} makes the signing secret itself`, { notes: [s.secret], next: step("make the webhook with it", `peerlink webhook start ${s.word} <the secret>`) }) };
+  if (s.secret && !rest)
+    return { say: answer(`${s.name} makes the signing ${s.provider === "gitlab" ? "token" : "secret"} itself`, { notes: [s.secret], next: step("make the webhook with it", `peerlink webhook start ${s.word} <the ${s.provider === "gitlab" ? "token" : "secret"}>`) }) };
   app.markExposed();
-  const h = await createHook(app, { name: await freeName(app, s.word), provider: s.provider, ...(s.secret ? { signing_secret: rest } : {}), ...(s.provider === "github-actions" && rest ? { repository: rest } : {}) });
+  const h = await createHook(app, {
+    name: await freeName(app, s.provider === "gitlab" ? "gitlab" : s.word),
+    provider: s.provider,
+    ...(s.secret || (s.ownServer && rest) ? { signing_secret: rest } : {}),
+    ...(s.ownServer ? { own_server: true } : {}),
+    ...(s.provider === "github-actions" && rest ? { repository: rest } : {}),
+  });
   const name = String(h.name);
-  const copied = s.provider === "github-actions" && (await copyToClipboard(actionsYaml(String(h.url))));
+  const copied = s.provider === "github-actions" && (await copyToClipboard(actionsYaml(String(h.url), String(h.key))));
   return {
     say: ready(`Webhook ${name} is ready`, [
       h.repository ? `Only runs of ${String(h.repository)} come in.` : null,
       wakes(app),
       "",
       ...(h.setup as string[]),
-      ...(s.provider === "github-actions" ? ["", copied ? "The step is copied." : null, "No GitHub repository? Any script can sign with curl: peerlink webhook start other"] : []),
+      ...(s.provider === "github-actions" ? ["", copied ? "The step is copied." : null, "No GitHub repository? Any script can send events: peerlink webhook start other"] : []),
       "",
+      WHEN_CLOSED[s.provider],
       COMMANDS_SENTENCE,
       step("stop it", `peerlink webhook stop ${name}`),
     ]),
@@ -112,16 +140,21 @@ const wakes = (app: SessionApp): string => (app.eventsWake() ? "An event wakes t
 async function signed(app: SessionApp, name: string): Promise<Say> {
   app.markExposed();
   const h = await createHook(app, { name, provider: "hmac-sha256" });
-  const [url, secret] = [String(h.url), String(h.signing_secret)];
+  const [url, secret, key] = [String(h.url), String(h.signing_secret), String(h.key)];
   return {
     say: ready(`Webhook ${String(h.name)} is ready`, [
       wakes(app),
       "",
       `URL:      ${url}`,
       `Secret:   ${secret}`,
-      "Keep both private: anyone who has them can send events.",
+      `Key:      ${key}`,
+      "Keep the URL and the secret private: anyone who has both can send events.",
       "",
-      "Each request needs 2 headers:",
+      "Send an event from a script. peerlink seals it on that computer, so the server cannot read it:",
+      "",
+      sendCommand(url, key, secret),
+      "",
+      "Or sign with curl; then the server sees the text for a moment, and stores nothing. Each request needs 2 headers:",
       "  X-Timestamp   Unix time in seconds",
       '  X-Signature   hex HMAC-SHA256 of "<timestamp>.<body>" with the secret',
       "",
@@ -129,6 +162,7 @@ async function signed(app: SessionApp, name: string): Promise<Say> {
       "",
       hmacTestCommand(url, secret),
       "",
+      WHEN_CLOSED["hmac-sha256"],
       COMMANDS_SENTENCE,
       "GitHub, Stripe, GitLab, Slack and Linear sign their own way: peerlink webhook start",
     ]),
@@ -164,6 +198,7 @@ async function everyWebhook(app: SessionApp): Promise<Say> {
   return {
     say: answer(count(all.length, "webhook"), {
       groups: [{ title: "Your webhooks", rows: all.map((h) => [String(h.name), `${h.enabled === false ? `${notNow("turned off")}, ` : ""}${names.get(String(h.session)) ?? "another session"}, ${typeof h.last_event === "number" ? `last event ${ago(h.last_event)}` : "no event yet"}`]) }],
+      notes: troubles(all),
       next: step("stop one", "peerlink webhook stop"),
     }),
   };

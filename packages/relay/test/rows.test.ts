@@ -55,53 +55,61 @@ describe("what an action costs", () => {
     expect(login.rows, JSON.stringify(login.by)).toBeLessThanOrEqual(3); // with the end of the session before
     expect(login.requests).toBe(1);
 
-    const path = ((await again.req("create_hook", { name: "h", session: "main", signing: "gitlab", signing_secret: SECRET })).data as { url_path: string }).url_path;
+    // The helper takes each event (it checks the signature; the server only passes the request on).
+    again.hook = "taken";
+    const path = ((await again.req("create_hook", { name: "h", session: "main", signing: "gitlab" })).data as { url_path: string }).url_path;
     const event = (i: number) => call(path, { method: "POST", body: JSON.stringify({ i }), headers: { "x-gitlab-token": SECRET, "x-gitlab-event-uuid": `u${i}` } });
     await event(0);
     await meter(a.code);
     for (let i = 1; i <= 10; i++) expect((await event(i)).status).toBe(200);
     const hook = await cost(a.code);
-    expect(hook.rows / 10, JSON.stringify(hook.by)).toBeLessThanOrEqual(2);
-    expect(hook.requests).toBe(10);
+    // Nothing of an event is stored: no row for an event. One request, and the helper's answer (20 of those are billed as one request).
+    expect(hook.rows, JSON.stringify(hook.by)).toBeLessThanOrEqual(1);
+    expect([hook.requests, hook.frames]).toEqual([10, 10]);
     expect([await waiting(a), await waiting(b)]).toEqual([0, 0]);
     for (const c of [again, bc]) c.close();
   }, 40_000);
 
-  it("a message for a closed session: stored one time, gone when it is confirmed", async () => {
+  it("a message for a closed session: refused, no row written, and nothing comes when the session opens", async () => {
     const { a, b, ac, bc } = await two();
+    bc.ws.send(JSON.stringify({ t: "bye" }));
+    await sleep(20);
     bc.close();
     await sleep(100);
     await meter(b.code);
     const e = peerEnvelope(a, b, "hello", "main");
-    expect((await ac.req("send", { env: e })).data).toMatchObject({ status: "queued" });
-    expect((await cost(b.code)).rows, JSON.stringify((await cost(b.code)).by)).toBeLessThanOrEqual(3);
+    expect((await ac.req("send", { env: e })).data).toMatchObject({ status: "closed", session: "main" });
+    expect((await cost(b.code)).rows, JSON.stringify((await cost(b.code)).by)).toBe(0);
     const back = await connect(b, "main", { auto: true });
     await sleep(100);
-    expect(got(back, e.id)).toHaveLength(1);
+    expect(got(back, e.id)).toHaveLength(0);
     expect(await waiting(b)).toBe(0);
     for (const c of [ac, back]) c.close();
   });
 });
 
 describe("nothing is lost where nothing is stored", () => {
-  it("the session does not confirm: the message is stored, and comes at the next login; a late confirmation deletes it", async () => {
+  it("the session does not confirm: nothing is stored, the sender hears that it is not known, and the same message again arrives", async () => {
     const { a, b, ac, bc } = await two();
     bc.auto = false;
-    const [one, late] = [peerEnvelope(a, b, "one", "main"), peerEnvelope(a, b, "late", "main")];
-    for (const e of [one, late]) expect((await ac.req("send", { env: e })).data).toMatchObject({ status: "queued" });
-    expect(await waiting(b)).toBe(2);
-    bc.ack([got(bc, late.id)[0]!.seq as number]);
-    await sleep(50);
-    expect(await waiting(b)).toBe(1);
+    const one = peerEnvelope(a, b, "one", "main");
+    expect((await ac.req("send", { env: one })).data).toMatchObject({ status: "unconfirmed" });
+    expect(await waiting(b)).toBe(0);
+    // The sender's helper sends the same message again; the session's helper has it one time (the same id) and confirms.
+    bc.auto = true;
+    expect((await ac.req("send", { env: one })).data).toMatchObject({ status: "delivered" });
+    expect(got(bc, one.id).length).toBe(2);
+    expect(await waiting(b)).toBe(0);
+    // A new login gets nothing: nothing waited.
     bc.close();
     await sleep(50);
     const back = await connect(b, "main");
     await sleep(100);
-    expect(back.frames.filter((f) => f.t === "env").map((f) => (f.env as { id: string }).id)).toEqual([one.id]);
-    for (const c of [ac, bc, back]) c.close();
+    expect(back.frames.filter((f) => f.t === "env")).toEqual([]);
+    for (const c of [ac, back]) c.close();
   });
 
-  it("the connection ends while a message is on its way: it is stored at once, or goes to the new connection of the same session", async () => {
+  it("the connection ends while a message is on its way: it goes to the new connection of the same session, and no row is written", async () => {
     const { a, b, ac, bc } = await two();
     bc.auto = false;
     const e = peerEnvelope(a, b, "on its way", "main");

@@ -93,7 +93,7 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
     expect(sa).toContain('["queue", "--thread", thread, "--message", line]');
   });
 
-  it("Codex: before the user's first prompt there is no thread, so nothing is queued; the sender sees 'waiting for the session to open'", async () => {
+  it("Codex: before the user's first prompt there is no thread, so nothing is queued and the sender hears that the session is closed; after it a message goes in", async () => {
     const fake = path.join(sara.home, "fake-codex.sh");
     await fs.writeFile(fake, `#!/bin/sh\necho "$@" >> '${fakeCodexLog}'\n`, { mode: 0o755 });
     const env = { PEERLINK_AGENT: "codex", PEERLINK_CODEX_BIN: fake, PEERLINK_DELIVERY: "" };
@@ -102,18 +102,19 @@ describe("rule 1: peerlink never starts, opens, resumes or sends a prompt to a s
     await earlier.signal({ event: "SessionStart", source: "startup", session_id: "thread-123" });
     await yes(earlier, "share with ali always allow");
     await earlier.close();
-    // The message comes while Codex is closed, and waits at the server.
+    // The message comes while Codex is closed: it is not sent, and nothing waits anywhere.
     await until(() => cmd(aliApp, "status").then((r) => String(r.data.say)), (s) => s.includes("sara/codex-proj-codex"));
     await aliApp.userSays();
     const r = await yes(aliApp, "message sara/codex-proj-codex: hello codex");
-    expect(r.data.status, r.text).toBe("queued");
-    await until(() => cmd(aliApp, "status").then((x) => String(x.data.say)), (s) => s.includes("waits for that session to open"));
-    // A Codex window opens there. Codex did not say yet which conversation it has: the message does not go in.
+    expect(r.data.status, r.text).toBe("closed");
+    // A Codex window opens there. Codex did not say yet which conversation it has: the shared conversation is still closed.
     const codexSession = await session(sara, "codex-proj", env);
     await new Promise((done) => setTimeout(done, 1500));
+    expect(["closed", "not_reachable"]).toContain((await yes(aliApp, "message sara/codex-proj-codex: hello codex")).data.status);
     expect(await fs.readFile(fakeCodexLog, "utf8").catch(() => "")).toBe("");
-    // The user's first prompt in that Codex session: its hooks name the thread; now the line is queued there.
+    // The user's first prompt in that Codex session: its hooks name the thread. Now the session is open, and a message is queued there.
     await codexSession.signal({ event: "UserPromptSubmit", session_id: "thread-123", user_typed: true, msg_ids: [] });
+    await until(() => yes(aliApp, "message sara/codex-proj-codex: hello codex"), (x) => x.data.status !== "closed" && x.data.status !== "not_reachable", 15_000);
     // (The strong row ended with the earlier window, so the message asks the person first: its line has no text, and it
     // comes when the turn of that first prompt ends.)
     await codexSession.signal({ event: "Stop", session_id: "thread-123" });

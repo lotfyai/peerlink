@@ -1,6 +1,7 @@
 // A peerlink command in a coding agent's shell: the agent's own shell tool, or a line that a person starts with "!".
 // The helper of that session runs it there, with the same rules as the peerlink tool: it knows the session, the turn,
 // and what the person typed. The shell itself proves nothing, so a question still needs the person's yes.
+import { agentPpid } from "./parent.ts";
 import { TEST_BUILD } from "./test-build.ts";
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -21,7 +22,7 @@ const AGENTS: Array<[ShellAgent, RegExp]> = [
 ];
 
 /** The agent whose shell runs this process (the nearest one above it); null: a person's own terminal, or a script. */
-export function agentAbove(info: (pid: number) => { ppid: number; args: string } = processInfo, from = process.ppid): { agent: ShellAgent; pid: number } | null {
+export function agentAbove(info: (pid: number) => { ppid: number; args: string } = processInfo, from = agentPpid()): { agent: ShellAgent; pid: number } | null {
   if (TEST_BUILD && info === processInfo) {
     // The tests can run inside an agent themselves: there only what a test says counts.
     const t = /^(claude|codex|opencode|antigravity):(\d+)$/.exec(process.env.PEERLINK_TEST_SHELL ?? "");

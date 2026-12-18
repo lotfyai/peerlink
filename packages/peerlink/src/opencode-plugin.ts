@@ -18,7 +18,7 @@
 //     message led to this action. Allow?"); the helper then holds outgoing text
 //     for the user's check once the turn read files or ran commands.
 // No network access of its own; only the helper talks to the relay.
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -242,18 +242,28 @@ export async function setup(ctx: OcContext): Promise<() => void> {
   const dir = ctx.location.directory;
   const opt = ctx.options ?? {};
   const home = typeof opt.home === "string" ? opt.home : process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink");
+  // (PEERLINK_PLUGIN_DEBUG: "1" for the error output, or the path of a file: OpenCode's screen hides the error output.)
   const log = (m: string) => {
-    if (process.env.PEERLINK_PLUGIN_DEBUG) process.stderr.write(`[peerlink-opencode] ${m}\n`);
+    const to = process.env.PEERLINK_PLUGIN_DEBUG;
+    if (!to) return;
+    if (!path.isAbsolute(to)) return void process.stderr.write(`[peerlink-opencode] ${m}\n`);
+    try {
+      appendFileSync(to, `${new Date().toISOString()} ${m}\n`);
+    } catch {
+      /* no log */
+    }
   };
 
   // The helper for this folder, unless the user configured one already.
   if (opt.mcp !== false && ctx.mcp) {
     const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "cli.js");
+    const node = typeof opt.node === "string" ? opt.node : setupNode(home);
     await ctx.mcp.transform((ed) => {
       if (ed.get("peerlink")) return;
       ed.set("peerlink", {
         type: "local",
-        command: [typeof opt.node === "string" ? opt.node : setupNode(home), cli, "serve"],
+        // (Behind the keeper, which starts the helper again when it ends: keeper-sh.ts. On Windows, cli.js becomes the keeper.)
+        command: process.platform === "win32" ? [node, cli, "serve"] : ["/bin/sh", path.join(path.dirname(cli), "keeper.sh"), node, cli],
         environment: { PEERLINK_AGENT: "opencode", ...(typeof opt.home === "string" ? { PEERLINK_HOME: opt.home } : {}) },
         protocol: "legacy",
       });
@@ -262,6 +272,8 @@ export async function setup(ctx: OcContext): Promise<() => void> {
 
   const known = new Set<string>();
   const busy = new Set<string>();
+  /** This plugin had a link to a helper before (the next link is to a helper that started again, or the same one). */
+  let attached = false;
   /** Sessions whose guarded turn already edited a file (no webhook commands after that). */
   const wrote = new Set<string>();
   let lastSession: string | null = null;
@@ -291,7 +303,9 @@ export async function setup(ctx: OcContext): Promise<() => void> {
   let stopped = false;
   let timer: NodeJS.Timeout | null = null;
   const send = (m: Json) => {
-    if (sock && !sock.destroyed) sock.write(`${JSON.stringify(m)}\n`);
+    const up = Boolean(sock && !sock.destroyed);
+    log(`${up ? "said" : "no link, not said"}: ${String((m as { event?: unknown }).event)}`);
+    if (up) sock!.write(`${JSON.stringify(m)}\n`);
   };
 
   /** The conversations of this folder that were there before this window: one of them has its own session in peerlink. */
@@ -385,8 +399,11 @@ export async function setup(ctx: OcContext): Promise<() => void> {
         shown = null;
         void opened(again);
       }
-      // Status the helper missed while it was not attached.
+      // Status the helper missed while it was not attached. Also the end of a turn: a helper that started again (the keeper)
+      // took over "a turn runs" from the one before it, and nobody else tells it that the turn is over.
       if (busy.size) send({ event: "UserPromptSubmit", exact: true, msg_ids: [] });
+      else if (attached) send({ event: "Stop" });
+      attached = true;
     });
     c.on("data", (d) => {
       buf += d;
@@ -423,6 +440,7 @@ export async function setup(ctx: OcContext): Promise<() => void> {
     });
     c.on("error", () => {});
     c.on("close", () => {
+      log(`the link to helper ${h.pid} closed`);
       if (sock === c) sock = null;
     });
   };

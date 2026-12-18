@@ -159,4 +159,13 @@ describe("the same words in the terminal", () => {
     expect(r.code, r.err).toBe(0);
     expect(r.out).toMatch(/Sent|To answer: peerlink yes|Type the number|shared/);
   }, 60_000);
+
+  it("a closed session: the terminal says that nothing was sent, and the command ends with 1 (a script can see it)", async () => {
+    await payments.close();
+    await new Promise((done) => setTimeout(done, 500));
+    const r = await cli(["message", "sara/payments:", "are", "you", "there"], { PEERLINK_TEST_TTY: "1" });
+    expect(r.out).toContain("Not sent: sara/payments is closed");
+    expect(r.out).toContain("Nothing was sent, and nothing waits anywhere.");
+    expect(r.code, r.err).toBe(1);
+  }, 60_000);
 });

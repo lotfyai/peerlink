@@ -11,12 +11,63 @@ export type ServerFrame =
   | { t: "env"; seq: number; env: Envelope }
   | { t: "res"; rid: string; ok: true; data: unknown }
   | { t: "res"; rid: string; ok: false; error: string; message: string }
-  | { t: "error"; error: string; message: string };
+  | { t: "error"; error: string; message: string }
+  | HookFrame
+  | HookPartFrame;
 
 export type ClientFrame =
   | { t: "auth"; sig: string; last_seq: number }
   | { t: "ack"; seqs: number[] }
-  | { t: "req"; rid: string; op: string; args: Record<string, unknown> };
+  | { t: "req"; rid: string; op: string; args: Record<string, unknown> }
+  | HookAnswerFrame;
+
+// A webhook request on its way to the session of its webhook. The server passes the request on as it came and stores
+// nothing of it; the helper checks the signature (it has the signing secret, the server has none) and answers.
+
+/** The bytes of one piece of a request's body (before base64): small enough for every WebSocket in between. */
+export const HOOK_PART_BYTES = 512 * 1024;
+
+/** A request came for the webhook `hook`. Its body follows in `parts` pieces. */
+export interface HookFrame {
+  t: "hook";
+  /** A random number of this one request: the answer names it. */
+  n: string;
+  hook: string;
+  /** When the server got it (ms). */
+  at: number;
+  /** The request's headers, lower case, as they came (headers about the network path are left out). */
+  headers: Record<string, string>;
+  /** The length of the body. */
+  bytes: number;
+  parts: number;
+  /** The sender says that it is a file: a form (name null), or a body with a name. */
+  file?: { name: string | null };
+}
+
+export interface HookPartFrame {
+  t: "hook_part";
+  n: string;
+  i: number;
+  /** base64 */
+  d: string;
+}
+
+/**
+ * What the helper did with it: `taken` (checked, and the session has it), `duplicate` (it came before), `ignored` (a
+ * good event that wakes nobody: GitHub's ping), `challenge` (a service checks the URL and wants this token back),
+ * `false` (the signature is not correct, or this computer has no such webhook: the agent never sees it), `refused`
+ * (a good sender, and something that the session does not take: a file of a wrong kind), `closed` (this helper lost its
+ * agent: the window closed, or the agent loads peerlink again; nothing was delivered, and the server answers as for a
+ * closed session). `taken` comes only after the agent has the event, or after it is kept on the person's computer.
+ */
+export interface HookAnswerFrame {
+  t: "hook_ok";
+  n: string;
+  r: "taken" | "duplicate" | "ignored" | "challenge" | "false" | "refused" | "closed";
+  /** One short sentence for the sender's log. */
+  message?: string;
+  challenge?: string;
+}
 
 /** WebSocket close codes used by the relay (4000-4999 are application codes). */
 export const CLOSE = {
@@ -32,7 +83,14 @@ export const CLOSE = {
   DELETED: 4011,
 } as const;
 
-export type SendStatus = "delivered" | "queued" | "needs_session_choice" | "request_sent";
+/**
+ * What the server did with a message. A message between sessions is passed on to an open session or it is refused; the
+ * server keeps none: `closed` (the session said goodbye), `offline` (no connection and no goodbye: the computer sleeps or
+ * has no internet), `unconfirmed` (it was passed on, and the session's helper did not confirm it in time: it is not
+ * known if it has it; the same message again arrives one time). `queued` is the answer of a server before 0.3.0 for a
+ * closed session, and still the answer that must not say if a session is open (`hidden`).
+ */
+export type SendStatus = "delivered" | "queued" | "needs_session_choice" | "request_sent" | "closed" | "offline" | "unconfirmed";
 
 export interface SendResult {
   status: SendStatus;

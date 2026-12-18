@@ -124,55 +124,64 @@ describe("delivery", () => {
     return { a, b };
   }
 
-  it("pushes to the single online session and deletes after ack", async () => {
+  it("passes a message to the open session and keeps no row: 'unconfirmed' when its helper does not confirm, 'delivered' when it does", async () => {
     const { a, b } = await pair();
     const bc = await connect(b, "work");
     expect((await bc.req("allow", { code: a.code })).ok).toBe(true);
     const ac = await connect(a, "main");
-    const res = await ac.req("send", { env: peerEnvelope(a, b, "hi", "work") });
-    // (This one does not confirm it: the relay stores it, and says "queued".)
-    expect((res.data as { status: string; session: string }).status).toBe("queued");
-    expect((res.data as { session: string }).session).toBe("work");
+    const first = peerEnvelope(a, b, "hi", "work");
+    const res = await ac.req("send", { env: first });
+    // (This one does not confirm it. The relay stores nothing: it is not known if the session has it.)
+    expect(res.data).toMatchObject({ status: "unconfirmed", session: "work" });
     const f = await bc.next((x) => x.t === "env");
     expect((f.env as { from: string }).from).toBe(a.code);
-    expect(await count(b.code, "envelopes")).toBe(1);
-    // Nothing in the database is plaintext ("hi" was the message; it lives only inside the ciphertext).
+    expect(await count(b.code, "envelopes")).toBe(0);
+    // The sender sends the same message again (the same id: the helper takes it one time). Now the helper confirms.
+    bc.auto = true;
+    expect((await ac.req("send", { env: first })).data).toMatchObject({ status: "delivered", session: "work" });
+    expect(await count(b.code, "envelopes")).toBe(0);
+    // No table of the receiver holds the message, sealed or not.
     const dump = await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => {
       const tables = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%'").toArray();
       return tables.map((t) => JSON.stringify(state.storage.sql.exec(`SELECT * FROM "${t.name}"`).toArray())).join("\n");
     });
-    expect(dump).toContain((f.env as { ciphertext: string }).ciphertext);
+    expect(dump).not.toContain((f.env as { ciphertext: string }).ciphertext);
     expect(dump).not.toMatch(/"text"|\bhi\b/);
-    bc.ack([f.seq as number]);
-    await sleep(50);
-    expect(await count(b.code, "envelopes")).toBe(0);
     ac.close();
     bc.close();
   });
 
-  it("queues for an offline session and delivers when it connects", async () => {
+  it("refuses a message for a session that is not open, and nothing comes when it opens: 'closed' after a goodbye, 'offline' without one", async () => {
     const { a, b } = await pair();
     const bc0 = await connect(b, "other");
     await bc0.req("allow", { code: a.code });
     bc0.close();
+    // "work" says goodbye; "lost" ends without a word.
+    const said = await connect(b, "work");
+    said.ws.send(JSON.stringify({ t: "bye" }));
     await sleep(20);
+    said.close();
+    (await connect(b, "lost")).close();
+    await sleep(30);
     const ac = await connect(a, "main");
-    const res = await ac.req("send", { env: peerEnvelope(a, b, "later", "work") });
-    expect((res.data as { status: string }).status).toBe("queued");
+    expect((await ac.req("send", { env: peerEnvelope(a, b, "later", "work") })).data).toMatchObject({ status: "closed", session: "work" });
+    expect((await ac.req("send", { env: peerEnvelope(a, b, "later", "lost") })).data).toMatchObject({ status: "offline", session: "lost" });
+    expect((await ac.req("send", { env: peerEnvelope(a, b, "later", "never-seen") })).data).toMatchObject({ status: "offline", session: "never-seen" });
+    expect(await count(b.code, "envelopes")).toBe(0);
     const bc = await connect(b, "work");
-    const f = await bc.next((x) => x.t === "env");
-    expect((f.env as { session: string }).session).toBe("work");
+    await sleep(200);
+    expect(bc.frames.filter((x) => x.t === "env")).toEqual([]);
     bc.close();
     ac.close();
   });
 
-  it("only an ack deletes an envelope: a reconnect gets all the others again, whatever last_seq it names (at-least-once)", async () => {
+  it("a notice between helpers: only an ack deletes it, a reconnect gets all the others again, whatever last_seq it names (at-least-once)", async () => {
     const { a, b } = await pair();
     const bc = await connect(b, "work");
     await bc.req("allow", { code: a.code });
     const ac = await connect(a, "main");
-    await ac.req("send", { env: peerEnvelope(a, b, "one") });
-    await ac.req("send", { env: peerEnvelope(a, b, "two") });
+    await ac.req("send", { env: peerEnvelope(a, b, "one", "x-control") });
+    await ac.req("send", { env: peerEnvelope(a, b, "two", "x-control") });
     const f1 = await bc.next((x) => x.t === "env");
     const f2 = await bc.next((x) => x.t === "env");
     const id1 = (f1.env as { id: string }).id;
@@ -198,7 +207,7 @@ describe("delivery", () => {
     const ac = await connect(a, "main");
     const ids: string[] = [];
     for (const text of ["one", "two"]) {
-      const r = await ac.req("send", { env: peerEnvelope(a, b, text, "work") });
+      const r = await ac.req("send", { env: peerEnvelope(a, b, text, "x-control") });
       expect((r.data as { status: string }).status).toBe("queued");
       ids.push((r.data as { id: string }).id);
     }
@@ -210,7 +219,7 @@ describe("delivery", () => {
     ac.close();
   });
 
-  it("an 'accepted' notice that waited for any session comes before a message sent after it", async () => {
+  it("an 'accepted' notice waits for the first session that logs in; a message that was sent meanwhile was refused and does not come", async () => {
     const { a, b } = await pair();
     const b0 = await connect(b, "work");
     const token = ((await b0.req("create_invite", { payload: "p" })).data as { token: string }).token;
@@ -218,11 +227,11 @@ describe("delivery", () => {
     await sleep(30);
     const ac = await connect(a, "main");
     expect((await signedPost(a, "/invite/accept", { token, relay: ORIGIN, payload: "q" })).status).toBe(200);
-    await ac.req("send", { env: peerEnvelope(a, b, "hello", "work") });
+    expect((await ac.req("send", { env: peerEnvelope(a, b, "hello", "work") })).data).toMatchObject({ status: "offline" });
     const bc = await connect(b, "work");
-    const kinds: string[] = [];
-    for (let i = 0; i < 2; i++) kinds.push(((await bc.next((x) => x.t === "env")).env as { kind: string }).kind);
-    expect(kinds).toEqual(["system", "peer"]);
+    expect(((await bc.next((x) => x.t === "env")).env as { kind: string }).kind).toBe("system");
+    await sleep(200);
+    expect(bc.frames.filter((x) => x.t === "env")).toEqual([]);
     for (const c of [ac, bc]) c.close();
   });
 
@@ -241,7 +250,7 @@ describe("delivery", () => {
     for (const c of [b1, b2, ac]) c.close();
   });
 
-  it("keeps 'any session' for the first session that logs in when none is online", async () => {
+  it("nobody online: a message with no session named is not kept; a notice between helpers waits for the first session that logs in", async () => {
     const { a, b } = await pair();
     const old = await connect(b, "old");
     await old.req("allow", { code: a.code });
@@ -252,16 +261,17 @@ describe("delivery", () => {
     await sleep(30);
     const ac = await connect(a, "main");
     const r = await ac.req("send", { env: peerEnvelope(a, b, "later") });
-    // The answer never names a session that the sender did not name (sessions are private).
-    expect(r.data).toMatchObject({ status: "queued", session: null });
-    expect(await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT session FROM envelopes").toArray())).toEqual([{ session: null }]);
+    // The answer never names a session that the sender did not name, and does not say if one is open (sessions are private).
+    expect(r.data).toMatchObject({ status: "queued", session: null, hidden: true });
+    expect(await count(b.code, "envelopes")).toBe(0);
     // A control message with nobody online waits for the first session that logs in.
     const c2 = await ac.req("send", { env: peerEnvelope(a, b, "control later", "x-control") });
     expect(c2.data).toMatchObject({ status: "queued", session: null });
     const next = await connect(b, "next");
-    expect((await next.next((x) => x.t === "env")).env).toMatchObject({ session: null });
     const f = await next.next((x) => x.t === "env");
     expect((f.env as { session: string }).session).toBe("x-control");
+    await sleep(100);
+    expect(next.frames.filter((x) => x.t === "env")).toEqual([]);
     for (const c of [next, ac]) c.close();
   });
 
@@ -391,13 +401,13 @@ describe("delivery", () => {
     ac.close();
   });
 
-  it("expires undelivered envelopes after 7 days with an alarm", async () => {
+  it("a notice between helpers that nobody took ends after 7 days, with an alarm", async () => {
     const { a, b } = await pair();
     const bc = await connect(b, "x");
     await bc.req("allow", { code: a.code });
     bc.close();
     const ac = await connect(a, "main");
-    await ac.req("send", { env: peerEnvelope(a, b, "old", "gone") });
+    await ac.req("send", { env: peerEnvelope(a, b, "old", "x-control") });
     ac.close();
     const stub = env.MAILBOX.getByName(b.code);
     await runInDurableObject(stub, async (_i: Mailbox, state) => {
@@ -484,7 +494,7 @@ describe("what the relay keeps", () => {
     const a = newClient();
     await register(a);
     const ac = await connect(a, "main");
-    const hook = ((await ac.req("create_hook", { name: "open", signing: "gitlab", signing_secret: "a-test-secret-of-32-characters-00" })).data as { url_path: string }).url_path;
+    const hook = ((await ac.req("create_hook", { name: "open", signing: "gitlab" })).data as { url_path: string }).url_path;
     await ac.req("create_invite", { payload: "p" });
     await ac.req("send", { env: peerEnvelope(a, a, "self", "closed") });
     expect((await signedPost(a, "/op", { op: "unregister" })).status).toBe(200);

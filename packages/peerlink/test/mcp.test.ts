@@ -6,6 +6,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { actionsYaml } from "../src/hooks.ts";
+import { VERSION } from "../src/setup.ts";
 import { wrapForAgent } from "../src/adapters.ts";
 import { monitorTags } from "../../../plugin/hooks/lib.mjs";
 import { ChatApp } from "./fixtures/chat-app.ts";
@@ -378,10 +379,14 @@ describe("pure parts", () => {
   });
 
   it("the GitHub Actions step puts nothing from the run into the shell text", () => {
-    const y = actionsYaml("https://relay.test/h/abc");
-    const run = y.slice(y.indexOf("run: |"));
-    expect(run).not.toContain("${{");
+    const y = actionsYaml("https://relay.test/h/abc", "PUBLIC-KEY");
+    // The run's values go in through env; the command line itself is one fixed line, the same in bash and in PowerShell.
+    const run = y.slice(y.indexOf("run: "));
+    // One fixed version of peerlink, never the newest one from npm (the job can ask GitHub for tokens).
+    expect(run).toBe(`run: npx -y peerlink-cli@${VERSION} hook send --wait 60`);
+    expect(y).toContain("# One fixed version of peerlink: a newer one never runs here by itself. To update it, change the number.");
     expect(y).toContain("id-token: write");
-    expect(run).toContain('-d "{\\"status\\":\\"$STATUS\\"}"');
+    expect(y).toContain("PEERLINK_HOOK_STATUS: ${{ job.status }}");
+    expect(y).toContain("PEERLINK_HOOK_KEY: PUBLIC-KEY");
   });
 });

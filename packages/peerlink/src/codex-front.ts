@@ -6,6 +6,7 @@
 // One Codex process is one window (codex --no-daemon, an editor), or a background process for all windows. Then another
 // conversation can be another window's, and the list of windows decides. What stays open counts as "left": a conversation
 // that is closed by mistake opens again at its next prompt, and a turn that nobody sees cannot be taken back.
+import { agentPpid, windowPid } from "./parent.ts";
 import { execFile } from "node:child_process";
 import { watch, type FSWatcher } from "node:fs";
 import { promises as fs } from "node:fs";
@@ -78,7 +79,7 @@ export class Front {
 /** Codex processes that are one window: a command line never changes, and on Windows the question costs a moment each time. */
 const single = new Set<number>();
 /** The windows of this Codex process; null: it is one window itself. */
-export async function codexWindows(codex = process.ppid): Promise<CodexWindow[] | null> {
+export async function codexWindows(codex = agentPpid()): Promise<CodexWindow[] | null> {
   if (process.env.VITEST && process.env.PEERLINK_TEST_CODEX_WINDOWS) return JSON.parse(await fs.readFile(process.env.PEERLINK_TEST_CODEX_WINDOWS, "utf8")) as CodexWindow[] | null;
   if (single.has(codex)) return null;
   let args = "";
@@ -112,7 +113,7 @@ async function folderOf(pid: number): Promise<string | null> {
 const real = (d: string): Promise<string> => fs.realpath(d).catch(() => path.resolve(d));
 
 /** The other conversations of this Codex process (null: of each one): sleeping ones, and awake ones (with their helper). */
-export async function beside(codex: number | null, me = process.pid): Promise<{ asleep: Array<{ pid: number; codex: number; dir: string; at: number }>; awake: Registry[] }> {
+export async function beside(codex: number | null, me = windowPid()): Promise<{ asleep: Array<{ pid: number; codex: number; dir: string; at: number }>; awake: Registry[] }> {
   const asleep: Array<{ pid: number; codex: number; dir: string; at: number }> = [];
   const awake: Registry[] = [];
   for (const f of await fs.readdir(homeFile("run")).catch(() => [] as string[])) {

@@ -82,9 +82,9 @@ describe("Claude Code: a session is one conversation", () => {
     await until(() => statusOf(sara), (s) => /You can write to: +lotfy\/shop/.test(s));
     expect(await bar("shop", first.conv)).toContain("peer>● Sara always");
     await first.close();
-    // It waits for that conversation.
+    // A closed conversation gets nothing, and nothing waits for it.
     const r = await cmd(sara, "message lotfy/shop: for the old one");
-    expect(r.data.status, r.text).toBe("queued");
+    expect(r.data.status, r.text).toBe("closed");
 
     // Before the new helper starts, the bar of the new window shows nobody: peerlink does not run in that conversation yet.
     expect(await bar("shop", "a-new-conversation")).toBe("peer>– off<link\n");
@@ -94,9 +94,10 @@ describe("Claude Code: a session is one conversation", () => {
     await until(() => statusOf(sara), (s) => !s.includes("You can write to"));
     expect((await cmd(sara, "message lotfy/shop: hello?")).data.status).toBe("not_shared");
     expect(fromSara(next)).toEqual([]);
-    // The sender sees the truth: nobody has it.
+    // The sender sees the truth: it was not sent.
     const m = await sara.call("message_status", { message_id: r.data.msg_id });
-    expect(m.data.messages[0].state).toBe("waiting_open");
+    expect(m.data.messages[0].state).toBe("refused");
+    expect(m.data.messages[0].timeline.at(-1).note).toBe("not sent: the session is closed");
   }, 90_000);
 
   it("says so one time, with the line to type", async () => {
@@ -113,8 +114,7 @@ describe("Claude Code: a session is one conversation", () => {
     await next.waitOnline();
   }, 60_000);
 
-  it("the first conversation, opened again, gets its share and the message that waited; another open session keeps the name", async () => {
-    // (It came in when it was opened in the last test.)
+  it("the first conversation, opened again, gets its share (and no message: none waited); another open session keeps the name", async () => {
     const back = await again("shop", first);
     expect(await statusOf(back)).toMatch(/^shop-2 {3}.*shared with Sara/);
     expect(await statusOf(next)).toMatch(/^shop {3}.*shared with nobody/);
@@ -181,6 +181,25 @@ describe("Claude Code: a session is one conversation", () => {
     await next.close();
   }, 60_000);
 
+  it("a helper that the keeper started again stays in the session of its conversation, also when the agent names it only later", async () => {
+    // (OpenCode and Antigravity CLI say the conversation with a hook, after the helper started.)
+    await fs.mkdir(folder("kept"), { recursive: true });
+    const p = await startPeer(me, "", { PEERLINK_NAME: "", PEERLINK_TEST_OPEN_ACCESS: "0", CLAUDE_PROJECT_DIR: folder("kept"), CLAUDE_CODE_SESSION_ID: "", PEERLINK_KEEPER_YOUNG: "0" }, { waitOnline: false, cwd: folder("kept") });
+    peers.push(p);
+    const conv = "0b6f8a52-3c1d-4e7a-9f20-6d5c4b3a2f1e";
+    await p.signal({ event: "SessionStart", source: "startup", session_id: conv });
+    const reg = async () => JSON.parse(await fs.readFile(path.join(me, "run", `h-${p.pid}.json`), "utf8")) as { session: string; helper: number; cwd: string };
+    const before = await until(reg, (r) => /^e/.test(r.session));
+    process.kill(before.helper, "SIGKILL");
+    const after = await until(reg, (r) => r.helper !== before.helper);
+    expect({ session: after.session, cwd: after.cwd }).toEqual({ session: before.session, cwd: before.cwd });
+    // The agent says the conversation again (its next hook): nothing changes, so nothing of the running turn is dropped.
+    await p.signal({ event: "UserPromptSubmit", session_id: conv, exact: true, msg_ids: [] });
+    await new Promise((r) => setTimeout(r, 500));
+    expect((await reg()).session).toBe(before.session);
+    await p.close();
+  }, 60_000);
+
   it("an agent that names its new conversation late (Codex): the people of the earlier one hear at once that it is closed", async () => {
     const a = await open("late");
     await cmd(a, "share with sara always allow");
@@ -234,7 +253,8 @@ describe("the chat link and the webhooks of an earlier conversation", () => {
       const sig = createHmac("sha256", String(made.data.signing_secret)).update(`${ts}.${body}`).digest("hex");
       return (await fetch(String(made.data.url), { method: "POST", body, headers: { "content-type": "application/json", "x-timestamp": ts, "x-signature": sig } })).status;
     };
-    expect(await post(1)).toBeLessThan(300);
+    // The session of the webhook is the closed conversation: nothing is kept for it, and the sender hears 503.
+    expect(await post(1)).toBe(503);
     await new Promise((r) => setTimeout(r, 1200));
     expect(b.events.filter((e) => e.meta.kind === "hook")).toEqual([]);
     expect(String((await cmd(b, "webhook start deploy")).data.say)).toMatch(/^✓ The webhook deploy comes to this session now\n\n {2}The URL is the same\./);

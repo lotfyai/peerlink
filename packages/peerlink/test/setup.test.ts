@@ -1,6 +1,6 @@
 // Setup, launcher, doctor, broken setups and the self-check.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -102,7 +102,17 @@ describe("one-command setup (Claude Code)", () => {
     const app = path.join(env.PEERLINK_HOME, "app", VERSION);
     // The plugin runs this Node.js and this copy of the CLI; its monitor announces messages.
     const mcp = JSON.parse(await fs.readFile(path.join(app, "claude-plugin", ".mcp.json"), "utf8"));
-    expect(mcp.mcpServers.peerlink).toEqual({ command: process.execPath, args: [path.join(app, "dist", "cli.js"), "serve"], env: { PEERLINK_AGENT: "claude-code", PEERLINK_HOME: env.PEERLINK_HOME } });
+    // (Behind the keeper, which starts the helper again when it ends. Windows has no sh: there cli.js becomes the keeper.)
+    const start = process.platform === "win32" ? { command: process.execPath, args: [path.join(app, "dist", "cli.js"), "serve"] } : { command: "/bin/sh", args: [path.join(app, "dist", "keeper.sh"), process.execPath, path.join(app, "dist", "cli.js")] };
+    expect(mcp.mcpServers.peerlink).toEqual({ ...start, env: { PEERLINK_AGENT: "claude-code", PEERLINK_HOME: env.PEERLINK_HOME } });
+    expect(existsSync(path.join(app, "dist", "keeper.sh"))).toBe(true);
+    // The guard's first step (plain shell) still finds this Node.js, also when no "node" is on the PATH: the command in
+    // .mcp.json is a shell now, and the guard must never take that for Node.js.
+    if (process.platform !== "win32") {
+      const g = spawnSync("/bin/sh", [path.join(app, "claude-plugin", "hooks", "guard.sh")], { env: { PATH: "/usr/bin:/bin", PEERLINK_HOME: env.PEERLINK_HOME }, input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" } }), encoding: "utf8" });
+      expect({ code: g.status, err: g.stderr, out: g.stdout }).toEqual({ code: 0, err: "", out: "" });
+      expect(await fs.readFile(path.join(app, "claude-plugin", "node"), "utf8")).toBe(`${process.execPath}\n`);
+    }
     const manifest = JSON.parse(await fs.readFile(path.join(app, "claude-plugin", ".claude-plugin", "plugin.json"), "utf8"));
     // The monitor is a tail of one file (monitor.sh; the Node monitor is its fallback and the Windows one).
     // A peerlink folder other than ~/.peerlink is written into the plugin (no launcher passes it any more).
@@ -282,7 +292,7 @@ describe("setup for Codex", () => {
     const shim = path.join(env.PEERLINK_HOME, "bin", "peerlink-hook");
     const app = path.join(env.PEERLINK_HOME, "app", VERSION);
     expect((await fs.stat(shim)).mode & 0o777).toBe(0o755);
-    expect(await fs.readFile(shim, "utf8")).toContain('exec "$node" "$app/dist/cli.js" serve "$@"');
+    expect(await fs.readFile(shim, "utf8")).toContain('exec /bin/sh "$app/dist/keeper.sh" "$node" "$app/dist/cli.js" "$@"');
     expect(await fs.readFile(path.join(env.PEERLINK_HOME, "current.env"), "utf8")).toBe(`node=${process.execPath}\napp=${app}\n`);
     // "peerlink codex" starts nothing: it says how it works now.
     const said = await new Promise<{ code: number | null; out: string }>((resolve) => {

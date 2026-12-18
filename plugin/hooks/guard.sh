@@ -5,9 +5,11 @@
 # the tool call is allowed here, in a few milliseconds, with no Node process.
 here=$(dirname "$0")
 node_bin() {
-  # The Node.js that peerlink's setup chose (the plugin's .mcp.json names it); else node on PATH.
-  n=$(sed -n 's/.*"command": *"\([^"]*\)".*/\1/p' "$here/../.mcp.json" 2>/dev/null | head -n 1)
-  if [ -n "$n" ] && [ -x "$n" ]; then printf '%s' "$n"; else printf 'node'; fi
+  # The Node.js that peerlink's setup chose (the plugin's file "node" names it; before the keeper, the command in
+  # .mcp.json did: that command is /bin/sh now); else node on PATH.
+  n=$(head -n 1 "$here/../node" 2>/dev/null)
+  [ -n "$n" ] || n=$(sed -n 's/.*"command": *"\([^"]*\)".*/\1/p' "$here/../.mcp.json" 2>/dev/null | head -n 1)
+  if [ -n "$n" ] && [ -x "$n" ] && [ "${n##*/}" != sh ]; then printf '%s' "$n"; else printf 'node'; fi
 }
 # The full guard. Without Node.js it cannot run: in a guarded turn the tool call is blocked.
 full() {

@@ -1,505 +1,43 @@
-// Public webhook helpers: signature checks, delivery ids, payload summaries.
-// Pure functions, unit tested.
-import { fromUtf8, fromHex, fromB64, outsideFileName, toHex, utf8 } from "@peerlink/protocol";
-import { hmacSha256, sha256Hex, timingSafeEqual } from "./util.ts";
+// Webhooks at the server: a request for a webhook address is passed on to the open session of that webhook, and nothing of
+// it is stored: no event, no sealed copy, no file, no list of events that came. The server checks no signature and holds no
+// signing secret: the helper on the person's computer does both (packages/peerlink/src/hook-events.ts).
+//
+// What stays here: the limits (for one address, for one person, the size of a body), and the answer that a service hears
+// when the session is not open. Pure functions and one small class, unit tested.
+import { HOOK_PART_BYTES, toB64, type HookAnswerFrame } from "@peerlink/protocol";
 
 export const SIGNING_KINDS = ["github", "stripe", "hmac-sha256", "gitlab", "slack", "linear", "github-actions"] as const;
 export type SigningKind = (typeof SIGNING_KINDS)[number];
 
-export interface SigningConfig {
-  kind: SigningKind;
-  secret: string | null;
-  /** Header name for hmac-sha256. */
-  header: string | null;
-  /** Optional signed timestamp header for hmac-sha256 (signature over "<ts>.<body>"). */
-  tsHeader?: string | null;
-}
-
-/** Replay window for timestamps (Stripe and generic HMAC): 5 minutes. */
-export const STRIPE_TOLERANCE_S = 300;
-export const TIMESTAMP_TOLERANCE_S = 300;
-
-/** Headers we read. No other header is ever forwarded. */
+/** The headers of one request, lower case. They are passed on to the helper and never stored. */
 export interface HookHeaders {
   [name: string]: string | undefined;
 }
 
-function decodeSig(value: string): Uint8Array[] {
-  const v = value.trim().replace(/^sha256=/i, "");
-  const out: Uint8Array[] = [];
-  try {
-    if (/^[0-9a-fA-F]{64}$/.test(v)) out.push(fromHex(v));
-  } catch {
-    /* ignore */
-  }
-  try {
-    const b = fromB64(v);
-    if (b.length === 32) out.push(b);
-  } catch {
-    /* ignore */
-  }
-  return out;
-}
+/** Headers about the network path, never about the event: they are not passed on (the helper needs no address of the sender). */
+const NOT_PASSED = /^(?:cf-.*|x-forwarded-.*|x-real-ip|true-client-ip|forwarded|via|cookie|host|connection|content-length|transfer-encoding|accept-encoding|cdn-loop|x-peerlink-.*)$/;
 
-/**
- * Verify a webhook signature. Returns null when valid, else a short reason.
- * Runs before anything else touches the request.
- */
-export async function verifyHookSignature(cfg: SigningConfig, headers: HookHeaders, body: Uint8Array, nowMs: number): Promise<string | null> {
-  if (!cfg.secret) return "hook has no signing secret";
-  if (cfg.kind === "github") {
-    const h = headers["x-hub-signature-256"];
-    if (!h || !/^sha256=[0-9a-fA-F]{64}$/.test(h.trim())) return "missing or malformed X-Hub-Signature-256";
-    const expected = await hmacSha256(cfg.secret, body);
-    return timingSafeEqual(fromHex(h.trim().slice(7)), expected) ? null : "bad signature";
-  }
-  if (cfg.kind === "stripe") {
-    const h = headers["stripe-signature"];
-    if (!h) return "missing Stripe-Signature";
-    let t: string | null = null;
-    const v1: string[] = [];
-    for (const part of h.split(",")) {
-      const [k, ...rest] = part.split("=");
-      const val = rest.join("=").trim();
-      if (k?.trim() === "t") t = val;
-      if (k?.trim() === "v1") v1.push(val);
-    }
-    if (!t || !/^\d+$/.test(t) || v1.length === 0) return "malformed Stripe-Signature";
-    if (Math.abs(nowMs / 1000 - Number(t)) > STRIPE_TOLERANCE_S) return "timestamp outside tolerance";
-    const expected = await hmacSha256(cfg.secret, withPrefix(`${t}.`, body));
-    let ok = false;
-    for (const s of v1) {
-      if (!/^[0-9a-fA-F]{64}$/.test(s)) continue;
-      // Compare every candidate; do not stop early.
-      ok = timingSafeEqual(fromHex(s), expected) || ok;
-    }
-    return ok ? null : "bad signature";
-  }
-  if (cfg.kind === "hmac-sha256") {
-    const name = (cfg.header ?? "x-signature").toLowerCase();
-    const h = headers[name];
-    if (!h) return `missing signature header ${name}`;
-    // The timestamp is required and signed with the body: a captured request is useless after
-    // 5 minutes, and inside those minutes the relay refuses a repeat (see hmacDeliveryId).
-    const tsName = hmacTimestampHeader(cfg.tsHeader);
-    const tsRaw = headers[tsName];
-    if (!tsRaw || !/^\d{9,13}$/.test(tsRaw.trim())) return `missing or malformed timestamp header ${tsName}`;
-    const ts = Number(tsRaw.trim());
-    const sec = ts > 1e12 ? ts / 1000 : ts;
-    if (Math.abs(nowMs / 1000 - sec) > TIMESTAMP_TOLERANCE_S) return "timestamp outside tolerance";
-    const signed = withPrefix(`${tsRaw.trim()}.`, body);
-    const expected = await hmacSha256(cfg.secret, signed);
-    let ok = false;
-    for (const cand of decodeSig(h)) ok = timingSafeEqual(cand, expected) || ok;
-    return ok ? null : "bad signature";
-  }
-  if (cfg.kind === "slack") {
-    const ts = (headers["x-slack-request-timestamp"] ?? "").trim();
-    if (!/^\d{9,11}$/.test(ts)) return "missing or malformed timestamp header x-slack-request-timestamp";
-    if (Math.abs(nowMs / 1000 - Number(ts)) > TIMESTAMP_TOLERANCE_S) return "timestamp outside tolerance";
-    const h = (headers["x-slack-signature"] ?? "").trim();
-    if (!/^v0=[0-9a-fA-F]{64}$/.test(h)) return "missing signature header x-slack-signature";
-    const expected = await hmacSha256(cfg.secret, withPrefix(`v0:${ts}:`, body));
-    return timingSafeEqual(fromHex(h.slice(3)), expected) ? null : "bad signature";
-  }
-  if (cfg.kind === "linear") {
-    const h = (headers["linear-signature"] ?? "").trim();
-    if (!/^[0-9a-fA-F]{64}$/.test(h)) return "missing signature header linear-signature";
-    return timingSafeEqual(fromHex(h), await hmacSha256(cfg.secret, body)) ? null : "bad signature";
-  }
-  if (cfg.kind === "gitlab") {
-    // GitLab signs nothing: it sends the secret itself in a header.
-    const h = headers["x-gitlab-token"];
-    if (!h) return "missing signature header x-gitlab-token";
-    return timingSafeEqual(utf8(h), utf8(cfg.secret)) ? null : "bad signature";
-  }
-  return "unknown signing kind";
-}
-
-const PROVIDER_HEADERS: Array<[string, SigningKind]> = [
-  ["x-hub-signature-256", "github"],
-  ["stripe-signature", "stripe"],
-  ["x-slack-signature", "slack"],
-  ["linear-signature", "linear"],
-  ["x-gitlab-token", "gitlab"],
-];
-
-/** GitHub's events that say nothing yet: the first ping, and a check or workflow that only starts. */
-export function githubNoise(headers: HookHeaders, parsed: unknown): boolean {
-  const event = headers["x-github-event"];
-  if (event === "ping") return true;
-  if (!event || !["workflow_run", "workflow_job", "check_run", "check_suite"].includes(event)) return false;
-  const action = (parsed as { action?: unknown } | null)?.action;
-  return typeof action === "string" && action !== "completed";
-}
-
-/** Why a signature check failed, as one fixed word for the owner's notice. */
-export function refusalKind(why: string, headers: HookHeaders = {}): "old_timestamp" | "no_timestamp" | "no_signature" | "bad_signature" | "wrong_repository" | "wrong_branch" | "wrong_audience" | `other_${SigningKind}` {
-  // GitHub Actions (oidc.ts).
-  if (why.includes("another repository")) return "wrong_repository";
-  if (why.includes("another branch") || why.includes("another workflow")) return "wrong_branch";
-  if (why.includes("audience")) return "wrong_audience";
-  // The sender did sign, in the way of another provider: the webhook has the wrong kind, the secret is not the problem.
-  if (why.startsWith("missing") || why.startsWith("malformed"))
-    for (const [header, kind] of PROVIDER_HEADERS) if (headers[header] && !why.includes(header) && !why.toLowerCase().includes(header)) return `other_${kind}`;
-  if (why === "timestamp outside tolerance") return "old_timestamp";
-  if (why.startsWith("missing or malformed timestamp")) return "no_timestamp";
-  return /^(missing|malformed)/.test(why) ? "no_signature" : "bad_signature";
-}
-
-/** Slack checks a new URL with a signed POST and wants its challenge back. Only a plain token is returned. */
-export function urlChallenge(parsed: unknown): string | null {
-  const p = parsed as { type?: unknown; challenge?: unknown } | null;
-  return p && typeof p === "object" && p.type === "url_verification" && typeof p.challenge === "string" && /^[A-Za-z0-9._~+/=-]{1,200}$/.test(p.challenge) ? p.challenge : null;
-}
-
-/** The signed bytes: a text, then the body exactly as it came (decoding it would drop a byte order mark). */
-function withPrefix(prefix: string, body: Uint8Array): Uint8Array {
-  const p = utf8(prefix);
-  const out = new Uint8Array(p.length + body.length);
-  out.set(p);
-  out.set(body, p.length);
-  return out;
-}
-
-export function eventType(headers: HookHeaders, parsed: unknown): string | null {
-  const gh = headers["x-github-event"];
-  if (gh) return `github:${gh}`;
-  if (parsed && typeof parsed === "object" && typeof (parsed as { type?: unknown }).type === "string" && typeof (parsed as { object?: unknown }).object === "string" && (parsed as { object: string }).object === "event") {
-    return `stripe:${(parsed as { type: string }).type}`;
-  }
-  const generic = headers["x-gitlab-event"] ?? headers["linear-event"] ?? headers["x-event-type"] ?? headers["x-webhook-event"];
-  return generic ? generic.slice(0, 100) : null;
-}
-
-/** The timestamp header of an hmac-sha256 hook (lower case). Default: X-Timestamp. */
-export function hmacTimestampHeader(name: string | null | undefined): string {
-  return (name || "x-timestamp").toLowerCase();
-}
-
-/** One key to refuse a repeat, and how long to keep it. */
-export interface DedupeKey {
-  k: string;
-  ttlMs: number;
-}
-
-const DAY_MS = 24 * 3600 * 1000;
-
-/**
- * Keys that identify one delivery, all checked (a repeat of any one is a duplicate):
- *  - GitHub: X-GitHub-Delivery, and the SHA-256 of the body (GitHub signs only the body, so a
- *    captured request with a new delivery id is still caught), 30 days;
- *  - Stripe: the event id (the signature also covers a 5-minute timestamp), 30 days;
- *  - hmac-sha256: the SHA-256 of the signed "<timestamp>.<body>", 15 minutes (the timestamp
- *    window is 5 minutes, so a repeat can never pass);
- *  - linear: the SHA-256 of the body (Linear signs only the body), 30 days;
- *  - slack, gitlab: the SHA-256 of the body, 24 hours.
- */
-export async function dedupeKeys(kind: SigningKind, headers: HookHeaders, parsed: unknown, body: Uint8Array, tsHeader: string | null): Promise<DedupeKey[]> {
-  if (kind === "hmac-sha256") {
-    const ts = (headers[hmacTimestampHeader(tsHeader)] ?? "").trim();
-    return [{ k: `hmac:${await sha256Hex(withPrefix(`${ts}.`, body))}`, ttlMs: 15 * 60_000 }];
-  }
-  // (Only for this kind: the header is not signed, so on another webhook anybody could make a repeat look new with it.)
-  const gh = kind === "github" ? headers["x-github-delivery"] : undefined;
-  if (kind === "github") {
-    const keys = [{ k: `ghbody:${await sha256Hex(body)}`, ttlMs: 30 * DAY_MS }];
-    if (gh) keys.unshift({ k: `gh:${gh.slice(0, 100)}`, ttlMs: 30 * DAY_MS });
-    return keys;
-  }
-  if (parsed && typeof parsed === "object" && (parsed as { object?: unknown }).object === "event") {
-    const id = (parsed as { id?: unknown }).id;
-    if (typeof id === "string") return [{ k: `stripe:${id.slice(0, 100)}`, ttlMs: 30 * DAY_MS }];
-  }
-  return [{ k: `sha256:${await sha256Hex(body)}`, ttlMs: kind === "linear" ? 30 * DAY_MS : DAY_MS }];
-}
-
-/** The delivery id shown to the owner (GitHub delivery or Stripe event id), or null. */
-export function visibleDeliveryId(keys: DedupeKey[]): string | null {
-  const k = keys.find((x) => x.k.startsWith("gh:") || x.k.startsWith("stripe:"));
-  return k ? k.k : null;
-}
-
-type J = Record<string, unknown>;
-
-function pick(o: unknown, keys: string[]): J {
-  const out: J = {};
-  if (!o || typeof o !== "object") return out;
-  for (const k of keys) {
-    const v = (o as J)[k];
-    if (v !== undefined && v !== null && (typeof v !== "object" || Array.isArray(v))) out[k] = v;
-  }
-  return out;
-}
-
-function cut(s: unknown, n: number): string | undefined {
-  if (typeof s !== "string") return undefined;
-  return s.length > n ? `${s.slice(0, n)}…` : s;
-}
-
-function get(o: unknown, path: string): unknown {
-  let cur: unknown = o;
-  for (const p of path.split(".")) {
-    if (!cur || typeof cur !== "object") return undefined;
-    cur = (cur as J)[p];
-  }
-  return cur;
-}
-
-function compact(o: J): J {
-  for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k];
-  return o;
-}
-
-/** Who may put free text into Claude's context: people with write access to the repository. */
-const TRUSTED_ASSOCIATION = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-export const OUTSIDE_TEXT = "[text from an outside contributor removed]";
-
-export interface SummaryOptions {
-  /** Include free text (titles, bodies, comments, commit messages) when the author has write access. */
-  allowText: boolean;
-  /** Extra dotted paths the hook owner wants. Always marked untrusted. */
-  extraFields: string[];
-}
-
-interface TextField {
-  value: unknown;
-  /** author_association of the person who wrote it, or "WRITE" when writing it needs write access. */
-  assoc: string | undefined;
-}
-
-function urlsOf(p: J, paths: string[]): J {
-  const out: J = {};
-  for (const path of paths) {
-    const v = get(p, path);
-    if (typeof v === "string" && /^https:\/\//.test(v)) out[path.replace(/\.html_url$|\.url$|_url$/, "").replace(/\./g, "_") || "url"] = v;
-  }
-  return out;
-}
-
-/**
- * GitHub: by default keep only event type, action, repository, branch, workflow
- * name, run conclusion, check name, URLs and the actor login. Free text only
- * when the owner enables it and the author has write access.
- */
-function summarizeGithub(event: string, p: J, o: SummaryOptions): J {
-  const out: J = compact({
-    event,
-    action: p.action,
-    repository: get(p, "repository.full_name"),
-    actor: get(p, "sender.login"),
-  });
-  const texts: Record<string, TextField> = {};
-  switch (event) {
-    case "push": {
-      out.branch = typeof p.ref === "string" ? p.ref.replace(/^refs\/heads\//, "") : undefined;
-      Object.assign(out, urlsOf(p, ["compare", "head_commit.url"]));
-      const commits = Array.isArray(p.commits) ? (p.commits as J[]) : [];
-      // Pushing needs write access.
-      commits.slice(0, 20).forEach((c, i) => (texts[`commit_${i + 1}`] = { value: String(c.message ?? "").split("\n")[0], assoc: "WRITE" }));
-      break;
-    }
-    case "pull_request":
-    case "pull_request_target":
-      out.branch = get(p, "pull_request.head.ref");
-      out.base_branch = get(p, "pull_request.base.ref");
-      Object.assign(out, urlsOf(p, ["pull_request.html_url"]));
-      texts.title = { value: get(p, "pull_request.title"), assoc: get(p, "pull_request.author_association") as string };
-      texts.body = { value: get(p, "pull_request.body"), assoc: get(p, "pull_request.author_association") as string };
-      break;
-    case "pull_request_review":
-      out.branch = get(p, "pull_request.head.ref");
-      Object.assign(out, urlsOf(p, ["review.html_url", "pull_request.html_url"]));
-      texts.review = { value: get(p, "review.body"), assoc: get(p, "review.author_association") as string };
-      break;
-    case "issue_comment":
-    case "pull_request_review_comment":
-      Object.assign(out, urlsOf(p, ["comment.html_url", "issue.html_url", "pull_request.html_url"]));
-      texts.title = { value: get(p, "issue.title") ?? get(p, "pull_request.title"), assoc: (get(p, "issue.author_association") ?? get(p, "pull_request.author_association")) as string };
-      texts.comment = { value: get(p, "comment.body"), assoc: get(p, "comment.author_association") as string };
-      break;
-    case "issues":
-      Object.assign(out, urlsOf(p, ["issue.html_url"]));
-      texts.title = { value: get(p, "issue.title"), assoc: get(p, "issue.author_association") as string };
-      texts.body = { value: get(p, "issue.body"), assoc: get(p, "issue.author_association") as string };
-      break;
-    case "workflow_run":
-      out.workflow = get(p, "workflow_run.name");
-      out.branch = get(p, "workflow_run.head_branch");
-      out.conclusion = get(p, "workflow_run.conclusion");
-      Object.assign(out, urlsOf(p, ["workflow_run.html_url"]));
-      break;
-    case "workflow_job":
-      out.workflow = get(p, "workflow_job.workflow_name");
-      out.check = get(p, "workflow_job.name");
-      out.branch = get(p, "workflow_job.head_branch");
-      out.conclusion = get(p, "workflow_job.conclusion");
-      Object.assign(out, urlsOf(p, ["workflow_job.html_url"]));
-      break;
-    case "check_run":
-    case "check_suite":
-      out.check = get(p, `${event}.name`) ?? get(p, `${event}.app.name`);
-      out.branch = get(p, `${event}.head_branch`) ?? get(p, "check_run.check_suite.head_branch");
-      out.conclusion = get(p, `${event}.conclusion`);
-      Object.assign(out, urlsOf(p, [`${event}.html_url`, `${event}.details_url`]));
-      break;
-    case "release":
-      Object.assign(out, urlsOf(p, ["release.html_url"]));
-      texts.name = { value: get(p, "release.name"), assoc: "WRITE" };
-      texts.notes = { value: get(p, "release.body"), assoc: "WRITE" };
-      break;
-    case "deployment_status":
-      Object.assign(out, urlsOf(p, ["deployment_status.target_url"]));
-      break;
-    default:
-      Object.assign(out, urlsOf(p, ["repository.html_url"]));
-  }
-  compact(out);
-  addText(out, texts, p, o);
-  return quarantine(out);
-}
-
-/** A name that cannot carry a sentence: no spaces, no line breaks, no quotes or brackets. */
-const SAFE_TOKEN = /^[A-Za-z0-9._/@+:#-]{1,100}$/;
-/** A URL that cannot carry a sentence: https, a plain host, and a path without spaces or quotes. */
-const SAFE_URL = /^https:\/\/[A-Za-z0-9.-]{1,253}(:\d{1,5})?(\/[A-Za-z0-9._~%/@+:#?=&,!$*;-]*)?$/;
-
-/**
- * Names and URLs outside `untrusted_text` (branch, workflow, job and check names,
- * URLs, ...) come from the sender too, and on a public repository an outside contributor chooses
- * some of them (a branch name, a workflow name in their pull request). A value that is not a plain
- * token (or a plain https URL) moves under `untrusted_text`, cut to 200 characters.
- */
-export function quarantine(out: J): J {
-  const moved: J = {};
-  for (const [k, v] of Object.entries(out)) {
-    if (k === "untrusted_text" || typeof v !== "string") continue;
-    const ok = v.startsWith("https://") ? v.length <= 300 && SAFE_URL.test(v) : SAFE_TOKEN.test(v);
-    if (ok) continue;
-    moved[k] = cut(v, 200);
-    delete out[k];
-  }
-  for (const [k, v] of Object.entries((out.object as J | undefined) ?? {})) {
-    if (typeof v !== "string") continue;
-    const ok = v.startsWith("https://") ? v.length <= 300 && SAFE_URL.test(v) : SAFE_TOKEN.test(v);
-    if (ok) continue;
-    moved[`object.${k}`] = cut(v, 200);
-    delete (out.object as J)[k];
-  }
-  if (Object.keys(moved).length) out.untrusted_text = { ...((out.untrusted_text as J | undefined) ?? {}), ...moved };
-  return out;
-}
-
-function addText(out: J, texts: Record<string, TextField>, p: J, o: SummaryOptions): void {
-  const untrusted: J = {};
-  if (o.allowText) {
-    for (const [k, t] of Object.entries(texts)) {
-      if (typeof t.value !== "string" || !t.value) continue;
-      untrusted[k] = t.assoc === "WRITE" || (t.assoc && TRUSTED_ASSOCIATION.has(t.assoc)) ? cut(t.value, 2000) : OUTSIDE_TEXT;
-    }
-  }
-  for (const path of o.extraFields.slice(0, 20)) {
-    const v = get(p, path);
-    if (v !== undefined && v !== null && typeof v !== "object") untrusted[path] = typeof v === "string" ? cut(v, 2000) : v;
-  }
-  // Every free-text field sits under one key whose name says what it is.
-  if (Object.keys(untrusted).length) out.untrusted_text = untrusted;
-}
-
-const STRIPE_OBJECT_KEYS = [
-  "id", "object", "amount", "amount_total", "amount_due", "amount_paid", "amount_refunded", "currency", "status",
-  "customer", "payment_status", "mode", "subscription", "invoice", "payment_intent", "billing_reason",
-  "cancel_at_period_end", "hosted_invoice_url", "number", "livemode",
-];
-
-function summarizeStripe(p: J, o: SummaryOptions): J {
-  const out = compact({
-    id: p.id,
-    type: p.type,
-    created: p.created,
-    livemode: p.livemode,
-    object: pick(get(p, "data.object"), STRIPE_OBJECT_KEYS),
-  });
-  addText(out, { description: { value: get(p, "data.object.description"), assoc: "WRITE" } }, p, o);
-  return quarantine(out);
-}
-
-/** Keep the allowed fields for GitHub and Stripe; otherwise the first `maxBytes` of the body, marked untrusted. */
-export function summarizePayload(
-  event: string | null,
-  parsed: unknown,
-  body: Uint8Array,
-  maxBytes: number,
-  o: SummaryOptions = { allowText: false, extraFields: [] },
-): { summary: string; truncated: boolean } {
-  let obj: J | null = null;
-  if (event?.startsWith("github:") && parsed && typeof parsed === "object") obj = summarizeGithub(event.slice(7), parsed as J, o);
-  else if (event?.startsWith("stripe:") && parsed && typeof parsed === "object") obj = summarizeStripe(parsed as J, o);
-  else if (event?.startsWith("github:")) {
-    // A GitHub event whose payload cannot be read: never the raw body (anyone who can open an issue writes in it).
-    obj = quarantine({ event: event.slice(7) });
-    obj.note = "the payload could not be read, so nothing from it is shown";
-  }
-  if (obj) {
-    const s = JSON.stringify(obj, null, 1);
-    if (utf8(s).length <= maxBytes) return { summary: s, truncated: false };
-    return { summary: cutBytes(s, maxBytes), truncated: true };
-  }
-  const text = new TextDecoder("utf-8").decode(body.subarray(0, maxBytes));
-  return { summary: `untrusted_text (raw payload from the sender):\n${text}`, truncated: body.length > maxBytes };
-}
-
-function cutBytes(s: string, maxBytes: number): string {
-  const b = utf8(s);
-  return new TextDecoder("utf-8").decode(b.subarray(0, maxBytes));
-}
-
-export function tryParseJson(body: Uint8Array): unknown {
-  if (body.length === 0 || body.length > 1024 * 1024) return null;
-  try {
-    return JSON.parse(fromUtf8(body));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The parsed payload of a hook body. GitHub can send its webhooks as a form (content type
- * application/x-www-form-urlencoded): then the JSON is in the `payload` field, and it goes
- * through the same field filter as a JSON body.
- */
-export function parseHookBody(headers: HookHeaders, body: Uint8Array): unknown {
-  const type = (headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
-  if (type !== "application/x-www-form-urlencoded" || !headers["x-github-event"]) return tryParseJson(body);
-  if (body.length === 0 || body.length > 1024 * 1024) return null;
-  try {
-    const payload = new URLSearchParams(fromUtf8(body)).get("payload");
-    return payload === null ? null : (JSON.parse(payload) as unknown);
-  } catch {
-    return null;
-  }
-}
-
-/** All request headers, lower-cased and size-limited. Used only for the checks; none is stored or forwarded. */
+/** The request's headers for the helper: lower case, at most 100, each cut (a GitHub Actions token has about 2000 characters). */
 export function hookHeaders(req: Request): HookHeaders {
   const out: HookHeaders = {};
   let n = 0;
   for (const [k, v] of req.headers) {
+    const name = k.toLowerCase();
+    if (NOT_PASSED.test(name)) continue;
     if (++n > 100) break;
-    // (A GitHub Actions token has about 2000 characters.)
-    out[k.toLowerCase()] = v.slice(0, k.toLowerCase() === "authorization" ? 8000 : 2000);
+    out[name] = v.slice(0, name === "authorization" ? 8000 : 2000);
   }
   return out;
 }
 
 // ---------------------------------------------------------------- an event with one file
 
-/** The webhooks whose sender can prove a file: the signature covers the body, or GitHub's token names the file's hash. */
+/** The webhooks whose sender can prove a file: peerlink's own senders (a script with the secret, the GitHub Actions step). */
 export const FILE_SIGNING: readonly SigningKind[] = ["hmac-sha256", "github-actions"];
 
 /**
- * Does this request bring a file? A form (multipart/form-data), or a raw body with a name ("?file=report.md" or the header
- * X-File-Name). Everything else is an event as before.
+ * Does this request bring a file? A form (multipart/form-data), or a body with "?file=<name>" or the header X-File-Name.
+ * Everything else is an event. The server reads a bigger body for a file, and counts it; it never looks into it.
  */
 export function fileRequest(req: { headers: Headers }, url: URL): { name: string | null } | null {
   if ((req.headers.get("content-type") ?? "").trim().toLowerCase().startsWith("multipart/form-data")) return { name: null };
@@ -507,38 +45,202 @@ export function fileRequest(req: { headers: Headers }, url: URL): { name: string
   return name === null ? null : { name: name.slice(0, 500) };
 }
 
-export interface HookFile {
-  name: string;
-  bytes: Uint8Array;
-  /** The other fields of a form: short texts. */
-  fields: Record<string, string>;
+// ---------------------------------------------------------------- what a service hears
+
+export interface HookAnswer {
+  status: number;
+  body: { ok: boolean; error?: string; message?: string; accepted?: boolean; duplicate?: boolean; ignored?: boolean; challenge?: string };
+  headers?: Record<string, string>;
 }
 
-/** The one file of a request, or why not. Run only after the signature was checked (github-actions: the token needs the file's hash). */
-export async function readHookFile(name: string | null, type: string, body: Uint8Array, maxBytes: number): Promise<HookFile | string> {
-  const fields: Record<string, string> = {};
-  let bytes = body;
-  if (name === null) {
-    let form: FormData;
-    try {
-      form = await new Response(body as Uint8Array<ArrayBuffer>, { headers: { "content-type": type } }).formData();
-    } catch {
-      return "the form cannot be read";
-    }
-    const files: File[] = [];
-    let n = 0;
-    for (const [k, v] of form as unknown as Iterable<[string, string | File]>) {
-      if (typeof v !== "string") files.push(v);
-      else if (++n <= 20 && /^[A-Za-z0-9_.-]{1,40}$/.test(k) && !["file", "size", "untrusted_text", "__proto__"].includes(k)) fields[k] = v.slice(0, 2000);
-    }
-    if (files.length !== 1) return "send exactly one file in the form";
-    [name, bytes] = [files[0]!.name, new Uint8Array(await files[0]!.arrayBuffer())];
+const MINUTE = 60_000;
+/**
+ * How long after a session was last open a service still hears "failed, try again" (503). After that time it hears 200 with
+ * "accepted": false, and the event is lost. Chosen for each service from its own page (read on 2026-12-18; the links are in
+ * docs/GUIDE.md, "When the session is closed"), so that a closed session never gets a webhook turned off:
+ *
+ *  - github: GitHub does not send a failed event again by itself, and the two pages that we read name no rule that turns a
+ *    failing webhook off. So always 503: the event shows as failed in "Recent deliveries", and a person can press "Redeliver" for 3 days.
+ *  - stripe: Stripe tries again for up to 3 days (live mode; a sandbox: 3 times in a few hours), and turns an endpoint off that answers with errors "for several days".
+ *    So 503 for the first 24 hours (the next try brings the event), then 200.
+ *  - gitlab: GitLab's page names no repeat by itself, and 4 failures in a row turn a webhook off for a time (40: until a person
+ *    turns it on). A failure answer brings nothing, so always 200.
+ *  - slack: 3 more tries (at once, after 1 minute, after 5 minutes), and failures count for turning event subscriptions
+ *    off. 503 only for 2 minutes (a short break), then 200.
+ *  - linear: 3 more tries (after 1 minute, 1 hour, 6 hours), and a URL that stays unresponsive "might be disabled".
+ *    503 only for 2 minutes, then 200.
+ *  - hmac-sha256, github-actions: the person's own sender (a script, `peerlink hook send`, peerlink's step for GitHub
+ *    Actions). It reads the answer, and nobody turns anything off: always 503.
+ */
+export const RETRY_FOR_MS: Record<SigningKind, number> = {
+  github: Infinity,
+  "hmac-sha256": Infinity,
+  "github-actions": Infinity,
+  stripe: 24 * 60 * MINUTE,
+  slack: 2 * MINUTE,
+  linear: 2 * MINUTE,
+  gitlab: 0,
+};
+
+/** What a person can do at the service, for the service's own list of deliveries. */
+const AGAIN: Partial<Record<SigningKind, string>> = {
+  github: 'GitHub does not send it again by itself: open the session, then press "Redeliver" on this delivery (possible for 3 days).',
+  stripe: "Stripe sends it again by itself (in live mode for up to 3 days).",
+  slack: "Slack sends it again by itself in the next minutes.",
+  linear: "Linear sends it again by itself.",
+  "hmac-sha256": "Send it again when the session is open.",
+  "github-actions": "Send it again when the session is open.",
+};
+const LOST: Partial<Record<SigningKind, string>> = {
+  gitlab: 'To send it again: open the session, then select "Resend Request" for this event at GitLab (possible for 2 days).',
+  stripe: 'To send it again: open the session, then press "Resend" for this event at Stripe (possible for 15 days).',
+};
+
+/** The session of this webhook is not open. `closedForMs`: since when (Infinity: it was never open, or nobody knows). */
+export function closedAnswer(kind: SigningKind, closedForMs: number): HookAnswer {
+  // (For ever is for ever, also for a session that was never open.)
+  if (RETRY_FOR_MS[kind] === Infinity || closedForMs < RETRY_FOR_MS[kind])
+    return {
+      status: 503,
+      headers: { "retry-after": "300" },
+      body: { ok: false, error: "session_closed", message: ["The session of this webhook is closed. Nothing was saved.", AGAIN[kind]].filter(Boolean).join(" ") },
+    };
+  return { status: 200, body: { ok: true, accepted: false, message: ["The session of this webhook is closed. Nothing was saved, and this event is lost.", LOST[kind]].filter(Boolean).join(" ") } };
+}
+
+/**
+ * How long each service goes on trying by itself after a failure (its own page, read on 2026-12-18; the links are in
+ * docs/GUIDE.md): GitHub and GitLab never try again; Slack at once, after 1 and after 5 minutes; Linear after 1 minute, 1 hour
+ * and 6 hours; Stripe for up to 3 days. peerlink's own senders read the answer themselves.
+ */
+const TRIES_FOR_S: Record<SigningKind, number> = { github: 0, gitlab: 0, slack: 5 * 60, linear: 6 * 3600, stripe: 3 * 86_400, "hmac-sha256": Infinity, "github-actions": Infinity };
+
+/**
+ * A limit refuses a request for `seconds` (a minute, or until 00:00 UTC). The answer must never get the webhook turned off:
+ *  - GitLab turns a webhook off after 4 failures in a row (any 4xx or 5xx) and tries nothing again by itself: always 200,
+ *    with "accepted": false. The event is lost; GitLab's list of events shows the sentence.
+ *  - GitHub tries nothing again, and no rule that turns a failing webhook off is on its pages: 429, so that the delivery shows
+ *    as failed, and a person can press "Redeliver".
+ *  - Slack, Linear and Stripe try again by themselves: 429 when one of their next tries comes after the limit ends; else
+ *    200 with "accepted": false (a try that fails again only counts against the webhook).
+ *  - peerlink's own senders: 429; `peerlink hook send --wait` tries again.
+ */
+export function limitAnswer(kind: string, seconds: number, message: string): HookAnswer {
+  const k = (SIGNING_KINDS as readonly string[]).includes(kind) ? (kind as SigningKind) : "hmac-sha256";
+  const s = Math.max(1, Math.ceil(seconds));
+  if (k === "github" || s <= TRIES_FOR_S[k]) return { status: 429, headers: { "retry-after": String(s) }, body: { ok: false, error: "rate_limited", message } };
+  return { status: 200, body: { ok: true, accepted: false, message: `${message.replace(/ ?Nothing was delivered\.$/, "")} Nothing was delivered, and this event is lost.` } };
+}
+
+/**
+ * A request from a network that the service does not publish, for a webhook of that service, on a day with events of a
+ * wrong signature (hook-gate.ts). GitLab and Linear can turn a failing webhook off: 200 with "accepted": false for them.
+ */
+export function outsideAnswer(kind: string): HookAnswer {
+  const name = ({ github: "GitHub", stripe: "Stripe", gitlab: "GitLab.com", linear: "Linear" } as Record<string, string>)[kind] ?? "the service";
+  const message = `this webhook takes events only from the networks that ${name} publishes for its webhooks today, because events with a wrong signature came. Nothing was delivered.`;
+  if (kind === "gitlab" || kind === "linear") return { status: 200, body: { ok: true, accepted: false, message } };
+  return { status: 403, body: { ok: false, error: "forbidden", message } };
+}
+
+/** The session is open, and its helper did not answer in time: it is not known if it has the event. A repeat arrives one time. */
+export function noAnswer(kind: SigningKind): HookAnswer {
+  const message = "The session of this webhook did not answer in time. It is not known if it has the event.";
+  // (GitLab sends nothing again by itself, and counts each failure.)
+  if (RETRY_FOR_MS[kind] === 0) return { status: 200, body: { ok: true, accepted: false, message } };
+  return { status: 503, headers: { "retry-after": "60" }, body: { ok: false, error: "no_answer", message: `${message} If you send it again, it arrives one time.` } };
+}
+
+/**
+ * How long the request of a service waits for the helper. `most`: the server's setting (5 seconds). Slack waits 3 seconds for
+ * an answer and Linear 5, so they get less; a file needs time on a slow line.
+ */
+export function answerMs(kind: SigningKind, file: boolean, most = 5000): number {
+  if (file) return most * 6;
+  return kind === "slack" ? most / 2 : kind === "linear" ? most * 0.8 : most;
+}
+
+/** What a provider may ask back when it checks a webhook URL: one plain token, never markup or a sentence. */
+const CHALLENGE = /^[A-Za-z0-9._~+/=-]{1,200}$/;
+/** A sentence of the helper for the sender's log: plain characters only, and short. */
+const plain = (s: unknown): string | undefined => (typeof s === "string" && s ? s.replace(/[^\x20-\x7e]/g, " ").slice(0, 300) : undefined);
+
+/** The helper's answer, as the answer for the service. null: not an answer that this server knows. */
+export function helperAnswer(f: HookAnswerFrame): HookAnswer | null {
+  const message = plain(f.message);
+  switch (f.r) {
+    case "taken":
+      return { status: 200, body: { ok: true } };
+    case "duplicate":
+      return { status: 200, body: { ok: true, duplicate: true, message: "this event came before, so it was not delivered again" } };
+    case "ignored":
+      return { status: 200, body: { ok: true, ignored: true, ...(message ? { message } : {}) } };
+    case "challenge":
+      return typeof f.challenge === "string" && CHALLENGE.test(f.challenge) ? { status: 200, body: { ok: true, challenge: f.challenge } } : null;
+    case "false":
+      return { status: 401, body: { ok: false, error: "unauthorized", message: message ?? "bad signature" } };
+    case "refused":
+      return { status: 400, body: { ok: false, error: "refused", message: message ?? "the session did not take this event" } };
+    default:
+      return null;
   }
-  const good = outsideFileName(name);
-  if (!good) return "this kind of file is not taken: send a PNG, JPEG, WebP or GIF picture, a PDF, or a text or code file";
-  if (!bytes.length) return "the file is empty";
-  if (bytes.length > maxBytes) return `a file can be at most ${Math.round(maxBytes / 1_000_000)} MB`;
-  return { name: good, bytes, fields };
 }
 
-export { toHex };
+// ---------------------------------------------------------------- on the way to the helper
+
+interface Waiting {
+  ws: WebSocket;
+  done: (f: HookAnswerFrame | null) => void;
+}
+
+/** Requests that are on their way to a helper now. In memory only: when this object stops, the service gets no answer and sends again. */
+export class HookPass {
+  private waiting = new Map<string, Waiting>();
+  /** Connections whose helper said that its agent is gone (a closed window, or a reload): they get no request any more. */
+  private shut = new Set<WebSocket>();
+
+  /** The helper of this connection lost its agent. */
+  agentGone(ws: WebSocket): void {
+    this.shut.add(ws);
+  }
+
+  /** Can this connection still hand an event to its agent? */
+  takes(ws: WebSocket): boolean {
+    return !this.shut.has(ws);
+  }
+
+  /**
+   * One request to one connection: the headers and the bytes exactly as they came, in pieces. Resolves with the helper's
+   * answer, or null when none came in `waitMs` or the connection ended.
+   */
+  pass(ws: WebSocket, n: string, about: { hook: string; at: number; headers: HookHeaders; file: { name: string | null } | null }, body: Uint8Array, waitMs: number): Promise<HookAnswerFrame | null> {
+    return new Promise((resolve) => {
+      const done = (f: HookAnswerFrame | null) => {
+        if (!this.waiting.delete(n)) return;
+        clearTimeout(late);
+        resolve(f);
+      };
+      const late = setTimeout(() => done(null), waitMs);
+      this.waiting.set(n, { ws, done });
+      try {
+        const parts = Math.ceil(body.length / HOOK_PART_BYTES);
+        ws.send(JSON.stringify({ t: "hook", n, hook: about.hook, at: about.at, headers: about.headers, bytes: body.length, parts, ...(about.file ? { file: about.file } : {}) }));
+        for (let i = 0; i < parts; i++) ws.send(JSON.stringify({ t: "hook_part", n, i, d: toB64(body.subarray(i * HOOK_PART_BYTES, (i + 1) * HOOK_PART_BYTES)) }));
+      } catch {
+        done(null);
+      }
+    });
+  }
+
+  /** A frame "hook_ok" of a helper. Only the connection that got the request can answer it. */
+  answer(ws: WebSocket, f: Record<string, unknown>): void {
+    const w = this.waiting.get(String(f.n));
+    if (w && w.ws === ws) w.done(f as unknown as HookAnswerFrame);
+  }
+
+  /** A connection ended: nobody waits for its answers. */
+  gone(ws: WebSocket): void {
+    this.shut.delete(ws);
+    for (const w of [...this.waiting.values()]) if (w.ws === ws) w.done(null);
+  }
+}
