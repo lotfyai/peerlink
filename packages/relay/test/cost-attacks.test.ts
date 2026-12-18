@@ -206,6 +206,35 @@ describe("inside a mailbox", () => {
     for (const c of [ac, bc, cc, dc, other[2], other[3]]) c.close();
   }, 60_000);
 
+  // M6 (sixth security pass): every frame type that a client can send passes the counters before any work or early return.
+  // An answer that the relay waits for (probe_ok, hook_ok, chat_ok, chat_part of a question that it asked this connection) is
+  // free one time; any other one counts, and a flood ends the connection.
+  it("a flood of answers that nobody waits for (hook_ok, probe_ok, chat_ok, chat_part) or of frames of no type counts: the connection ends", async () => {
+    for (const t of ["hook_ok", "probe_ok", "chat_ok", "chat_part", "nonsense", "env", "auth"]) {
+      const [a, , ac, bc] = await two();
+      await inside(a.code, (i) => (i.limits = { ...i.limits, framesPerDay: 20, framesPerMinute: 10_000 }));
+      for (let i = 0; i < 60 && !ac.closed; i++) {
+        ac.ws.send(JSON.stringify({ t, n: `x${i}`, i: 0, data: "y", r: "taken" }));
+        await new Promise((r) => setTimeout(r, 2));
+      }
+      await ac.waitClosed().catch(() => {});
+      expect(ac.closed, t).toMatchObject({ code: CLOSE.RATE_LIMITED, reason: expect.stringContaining("today") });
+      bc.close();
+    }
+  }, 60_000);
+
+  it("the same flood in one minute ends the connection at twice the number of a minute", async () => {
+    const [a, , ac, bc] = await two();
+    await inside(a.code, (i) => (i.limits = { ...i.limits, framesPerMinute: 10 }));
+    for (let i = 0; i < 40 && !ac.closed; i++) {
+      ac.ws.send(JSON.stringify({ t: "hook_ok", n: `x${i}`, r: "taken" }));
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    await ac.waitClosed().catch(() => {});
+    expect(ac.closed).toMatchObject({ code: CLOSE.RATE_LIMITED, reason: "too many frames" });
+    bc.close();
+  });
+
   it("confirmations count as frames: far over the number of one day the connection ends for today", async () => {
     const [a, , ac, bc] = await two();
     await inside(a.code, (i) => (i.limits = { ...i.limits, framesPerDay: 20 }));

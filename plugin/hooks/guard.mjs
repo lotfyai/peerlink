@@ -26,7 +26,7 @@
 //     that change contacts, invites or hooks.
 // It fails closed: in a guarded turn, a tool call it cannot read or a crash is denied.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -895,41 +895,86 @@ function writeOutside(j, homeDir) {
   writeFileSync(tmp, JSON.stringify(j), { mode: 0o600 });
   renameSync(tmp, outsideFile(homeDir));
 }
+/** Read, change and write the list under a lock: two guard processes at the same moment never lose a note. */
+function changeOutside(homeDir, change) {
+  mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  const lock = `${outsideFile(homeDir)}.lock`;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 300; i++) {
+    let fd = null;
+    try {
+      fd = openSync(lock, "wx", 0o600);
+    } catch (e) {
+      if (e?.code !== "EEXIST") break;
+      // (A lock that a process left behind: older than 5 seconds.)
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 5000) unlinkSync(lock);
+      } catch {
+        /* gone meanwhile */
+      }
+      Atomics.wait(pause, 0, 0, 10);
+      continue;
+    }
+    try {
+      closeSync(fd);
+      const j = readOutside(homeDir);
+      const r = change(j);
+      writeOutside(j, homeDir);
+      return r;
+    } finally {
+      try {
+        unlinkSync(lock);
+      } catch {
+        /* removed already */
+      }
+    }
+  }
+  // No lock in 3 seconds: the note is still written (losing it would open the project's commands).
+  const j = readOutside(homeDir);
+  const r = change(j);
+  writeOutside(j, homeDir);
+  return r;
+}
 /** The files that turns from outside wrote in this project (or a folder of it, or above it): [{ path, at, from }]. */
 export function outsideWrites(cwd, homeDir = home()) {
   const r = projectRoot(cwd);
+  const seen = new Set();
   return Object.entries(readOutside(homeDir).projects)
     .filter(([k]) => under(r, k) || under(k, r))
-    .flatMap(([, v]) => (Array.isArray(v) ? v.filter((x) => x && typeof x.path === "string") : []));
+    .flatMap(([, v]) => (Array.isArray(v) ? v.filter((x) => x && typeof x.path === "string") : []))
+    .filter((x) => !seen.has(x.path) && seen.add(x.path));
 }
 /** A turn with the data guard wrote these files (paths as the tool named them). */
 export function noteOutsideWrite(cwd, files, from, homeDir = home()) {
-  const r = projectRoot(cwd);
-  const j = readOutside(homeDir);
-  const list = Array.isArray(j.projects[r]) ? j.projects[r] : [];
-  for (const f of files) {
-    if (typeof f !== "string" || !f) continue;
-    // (path: for matching, folded; shown: as the tool named it, for the person.)
-    const e = { path: realPath(f, cwd), shown: path.resolve(cwd, f), at: Date.now(), from: String(from ?? "a message").slice(0, 80) };
-    const i = list.findIndex((x) => x?.path === e.path);
-    if (i >= 0) list.splice(i, 1);
-    list.push(e);
-  }
-  j.projects[r] = list.slice(-200);
-  writeOutside(j, homeDir);
+  const notes = files
+    .filter((f) => typeof f === "string" && f)
+    // (path: for matching, folded; shown: as the tool named it, for the person.) Kept under the session's project and
+    // under the file's own repository or folder: a write into another project marks that one too.
+    .map((f) => ({ e: { path: realPath(f, cwd), shown: path.resolve(cwd, f), at: Date.now(), from: String(from ?? "a message").slice(0, 80) }, keys: [...new Set([projectRoot(cwd), projectRoot(path.dirname(path.resolve(cwd, f)))])] }));
+  if (!notes.length) return;
+  changeOutside(homeDir, (j) => {
+    for (const { e, keys } of notes)
+      for (const k of keys) {
+        const list = Array.isArray(j.projects[k]) ? j.projects[k] : [];
+        const i = list.findIndex((x) => x?.path === e.path);
+        if (i >= 0) list.splice(i, 1);
+        list.push(e);
+        j.projects[k] = list.slice(-200);
+      }
+  });
 }
 /** The person looked (their typed `peerlink webhook resume`): the list of this project ends. */
 export function clearOutsideWrites(cwd, homeDir = home()) {
   const r = projectRoot(cwd);
-  const j = readOutside(homeDir);
-  let n = 0;
-  for (const k of Object.keys(j.projects))
-    if (under(r, k) || under(k, r)) {
-      n += Array.isArray(j.projects[k]) ? j.projects[k].length : 0;
-      delete j.projects[k];
-    }
-  writeOutside(j, homeDir);
-  return n;
+  return changeOutside(homeDir, (j) => {
+    const seen = new Set();
+    for (const k of Object.keys(j.projects))
+      if (under(r, k) || under(k, r)) {
+        for (const x of Array.isArray(j.projects[k]) ? j.projects[k] : []) seen.add(x?.path);
+        delete j.projects[k];
+      }
+    return seen.size;
+  });
 }
 /** The refusal of an allowed command while the project has such files. */
 export function outsideReason(cmd, from, list) {
@@ -1071,7 +1116,10 @@ export function decide(tool, input, from, cwd, turn = {}) {
     const out = outsideProject(p, cwd);
     if (out === "runs")
       return reason(`peerlink guard: this turn handles a message from ${from}, so it cannot change files in the hidden folders of the home folder, in folders with programs, or in the system. If the user really wants this, they must ask for it in their own turn.`);
-    if (out) return outside;
+    // Only inside this session's own project (real path, no way out by ".." or a link): a file of another project or of a
+    // folder above it could be run there later by its own commands (the owner's rule after the fifth review).
+    if (out || !inProject(p, cwd))
+      return reason(`peerlink guard: this turn handles a message from ${from}, so it changes files only inside this session's own project; this file is outside it. If the user really wants this, they must ask for it in their own turn.`);
     return null;
   }
   if (shell) {

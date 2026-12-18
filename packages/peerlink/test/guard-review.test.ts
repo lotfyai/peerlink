@@ -77,8 +77,10 @@ describe("reading commands that can write, or that read a file the guard did not
 describe("writes in a guarded turn stay in the project", () => {
   const write = (f: typeof ask, p: string, cwd = proj) => f("Write", { file_path: p }, cwd);
 
-  it("the project and the temporary folder, nothing else", () => {
-    for (const p of [path.join(proj, "src", "new.ts"), "src/new.ts", path.join(os.tmpdir(), "pl-x.txt"), "/tmp/pl-x.txt"]) expect(write(ask, p), p).toBeNull();
+  it("the project, nothing else: the temporary folder is outside it too", () => {
+    for (const p of [path.join(proj, "src", "new.ts"), "src/new.ts"]) expect(write(ask, p), p).toBeNull();
+    // A turn with the data guard writes only inside its own project (the sixth review, M1): a temporary folder is not the project.
+    for (const p of [path.join(os.tmpdir(), "pl-x.txt"), "/tmp/pl-x.txt"]) expect(write(ask, p)?.permissionDecision, p).toBe("deny");
     // Started in a subfolder of the project: still the same project.
     expect(write(ask, path.join(proj, "README.md"), path.join(proj, "src"))).toBeNull();
     for (const p of [".oh-my-zsh/custom/x.zsh", ".local/bin/git", "tools/ls", ".vimrc", ".tmux.conf", ".config/nvim/init.lua"]) expect(write(ask, at(p))?.permissionDecision, p).toBe("deny");
@@ -86,7 +88,7 @@ describe("writes in a guarded turn stay in the project", () => {
     // (This test can run inside a temporary folder, so "another place" is one that never is.)
     vi.stubEnv("CLAUDE_PROJECT_DIR", "/srv/pl/shop");
     for (const p of ["/srv/pl/other/package.json", "../other/package.json", "/srv/pl/shop-2/a.ts", "/srv/notes.txt"]) {
-      expect(write(ask, p, "/srv/pl/shop")?.permissionDecisionReason, p).toMatch(/their prompt after it allows it[\s\S]*outside this project/);
+      expect(write(ask, p, "/srv/pl/shop")?.permissionDecisionReason, p).toMatch(/only inside this session's own project; this file is outside it/);
     }
     expect(write(ask, "/srv/pl/shop/a.ts", "/srv/pl/shop/src")).toBeNull();
     vi.stubEnv("CLAUDE_PROJECT_DIR", proj);
@@ -103,9 +105,9 @@ describe("writes in a guarded turn stay in the project", () => {
     await fs.rm(link);
   });
 
-  it("a session in the home folder: its normal files, not the hidden ones and not the programs", () => {
+  it("a session in the home folder: the home folder is no project, so a turn with the data guard writes nothing there", () => {
     vi.stubEnv("CLAUDE_PROJECT_DIR", home);
-    for (const p of ["notes.txt", "work/other/package.json"]) expect(write(ask, at(p), home), p).toBeNull();
+    for (const p of ["notes.txt", "work/other/package.json"]) expect(write(ask, at(p), home)?.permissionDecision, p).toBe("deny");
     for (const p of [".vimrc", ".oh-my-zsh/custom/x.zsh", ".local/bin/git", "tools/ls"]) expect(write(ask, at(p), home), p).not.toBeNull();
     vi.stubEnv("CLAUDE_PROJECT_DIR", proj);
   });

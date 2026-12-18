@@ -76,7 +76,9 @@ describe("PowerShell and cmd in a guarded turn", () => {
     expect(folderProblem(path.dirname(os.homedir()), process.cwd())).not.toBeNull();
     const write = (file_path: string) => decide("Write", { file_path, content: "" }, "Ahmed", process.cwd(), {} as never)?.permissionDecision ?? "allow";
     expect(write(path.join(os.homedir(), "AppData", "Roaming", "x", "settings.json"))).toBe("deny");
-    expect(write(path.join(os.tmpdir(), "pl-x.txt"))).toBe("allow");
+    // A turn with the data guard writes only inside its own project: the temporary folder is outside it.
+    expect(write(path.join(os.tmpdir(), "pl-x.txt"))).toBe("deny");
+    expect(write(path.join(process.cwd(), "pl-x.txt"))).toBe("allow");
     vi.unstubAllEnvs();
     await fs.rm(home, { recursive: true, force: true });
   });

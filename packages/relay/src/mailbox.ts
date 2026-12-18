@@ -479,12 +479,41 @@ export class MailboxBase extends DurableObject<Env> {
     this.setMeta("day", JSON.stringify(this.day));
   }
 
-  /** Operator usage alerts (from the Directory). */
+  /**
+   * Operator alerts (from the Directory and the org objects). An open helper of the operator hears it at once, and nothing
+   * keeps it. Nobody open: a usage alert waits as numbers and short words only (which limit, which percent; no text), at most
+   * 20, until the operator's next login (alertsAtLogin); any other alert is not kept (false: the caller writes its log line).
+   */
   async operatorNotice(event: string, text: string, data: Record<string, string | number>): Promise<boolean> {
     this.req();
     if (!this.keys()) return false;
-    await this.notify(event, text, data, null);
+    if (this.sockets().length) {
+      await this.tell(event, text, data, null);
+      return true;
+    }
+    if (event !== "usage_alert") return false;
+    const small = Object.fromEntries(Object.entries(data).filter(([k, v]) => /^[a-z_]{1,20}$/.test(k) && (typeof v === "number" ? Number.isFinite(v) : /^[A-Za-z0-9_.:-]{0,40}$/.test(v))));
+    const list = (JSON.parse(this.getMeta("alerts") ?? "[]") as Array<Record<string, string | number>>).concat([small]).slice(-20);
+    this.setMeta("alerts", JSON.stringify(list));
     return true;
+  }
+
+  /** The operator logs in: the usage alerts that waited go to this helper, then nothing of them stays. */
+  private async alertsAtLogin(att: Attachment): Promise<void> {
+    const waiting = this.getMeta("alerts");
+    if (!waiting) return;
+    this.sql.exec("DELETE FROM meta WHERE k = 'alerts'");
+    for (const data of JSON.parse(waiting) as Array<Record<string, string | number>>) await this.tell("usage_alert", "", data, att.session);
+  }
+
+  /**
+   * A webhook was turned off (too many real events): its session hears it at once if it is open, else at its next login.
+   * Kept meanwhile: only the state of the webhook's own row (enabled = -1: off, not told yet; 0: off, told). No notice waits.
+   */
+  private async hookOffTell(name: string, session: string): Promise<void> {
+    if (!this.sockets().some((s) => s.a.session === session)) return;
+    await this.tell("hook_disabled", `The event URL "${name}" was turned off: it received too many real events for ${this.limits.hookDisableAfterMinutes} minutes. Ask me for a new event URL to turn it on again.`, { hook_name: name }, session);
+    this.sql.exec("UPDATE hooks SET enabled = 0 WHERE name = ? AND enabled = -1", name);
   }
 
   // ---------------------------------------------------------------- keys
@@ -721,8 +750,9 @@ export class MailboxBase extends DurableObject<Env> {
       const done = this.probes.get(String(f.n));
       if (done) return done(true);
     }
-    // (The same for the answer to a webhook request that this relay passed on.)
-    if (f.t === "hook_ok") return this.hookPass.answer(ws, f);
+    // (The same for the answer to a webhook request that this relay passed on, from the connection that got it, one time.
+    // Any other hook_ok, probe_ok or chat answer is a frame like every other: counted below, then dropped. M6.)
+    if (f.t === "hook_ok" && this.hookPass.answer(ws, f)) return;
     // One code must not use up the relay's daily quota with frames after login.
     const minute = Math.floor(Date.now() / 60_000);
     if (minute !== this.frames.minute) this.frames = { minute, n: 0 };
@@ -732,7 +762,6 @@ export class MailboxBase extends DurableObject<Env> {
       if (this.frames.n > this.limits.framesPerMinute * 2) closeQuietly(ws, CLOSE.RATE_LIMITED, "too many frames");
       return;
     }
-    if (f.t === "probe_ok") return;
     // The answer of a helper to a question of this relay for a chat app (chat-apps.ts): it counts like the answer to a check.
     if ((f.t === "chat_ok" || f.t === "chat_part") && this.chatApps?.onFrame(ws, f)) return;
     // Confirming goes on over the limit: else the message would come again and again. Far over it, the connection ends for today.
@@ -740,6 +769,8 @@ export class MailboxBase extends DurableObject<Env> {
       if ((this.today().n.frames ?? 0) >= 1.5 * this.limits.framesPerDay) return closeQuietly(ws, CLOSE.RATE_LIMITED, "too many frames today");
       this.spend("frames", 1, Infinity);
     }
+    // (An answer that nobody waits for: counted, and dropped.)
+    if (f.t === "probe_ok" || f.t === "hook_ok" || f.t === "chat_ok" || f.t === "chat_part") return;
     if (f.t === "ack") return this.onAck(ws, att, f);
     // The background service of this account holds closed sessions for chat apps (chat-apps.ts hold): in memory only.
     if (f.t === "chat_hold") return void (this.chatUsed() && this.chat.hold(ws, f));
@@ -845,6 +876,9 @@ export class MailboxBase extends DurableObject<Env> {
     );
     this.pushPending(ws, att);
     this.ctx.waitUntil(this.marksAtLogin(ws).catch((e) => console.warn("marks", (e as Error).message)));
+    this.ctx.waitUntil(this.alertsAtLogin(att).catch((e) => console.warn("alerts", (e as Error).message)));
+    for (const h of this.sql.exec<{ name: string }>("SELECT name FROM hooks WHERE enabled = -1 AND session = ?", att.session).toArray())
+      this.ctx.waitUntil(this.hookOffTell(h.name, att.session).catch((e) => console.warn("hook off", (e as Error).message)));
     await this.onSessionOnline(ws, att);
   }
 
@@ -887,7 +921,8 @@ export class MailboxBase extends DurableObject<Env> {
     if (!Array.isArray(f.seqs)) return;
     const all = f.seqs.filter((s): s is number => typeof s === "number" && Number.isInteger(s)).slice(0, 500);
     for (const s of all) this.onWay.get(s)?.(true);
-    const ids = all.map((s) => (s < 0 ? (this.storedLate.get(s) ?? 0) : s)).filter((s) => s > 0);
+    // (A row exists only from before 0.3.0: nothing writes to "envelopes" now.)
+    const ids = all.filter((s) => s > 0);
     if (ids.length === 0) return;
     this.onAcked(ws, att, ids);
     for (const some of parts(ids)) this.sql.exec(`DELETE FROM envelopes WHERE (session = ? OR session IS NULL) AND seq IN (${some.map(() => "?").join(",")})`, att.session, ...some);
@@ -1629,7 +1664,7 @@ export class MailboxBase extends DurableObject<Env> {
     const ranged = (RANGE_KINDS as string[]).includes(kind) && !row.any_network && this.limits.hookServiceNetworks !== 0;
     const out = (a: HookAnswer, verdict: Verdict, more: Partial<Learned> = {}): HookResult => ({ ...a, learn: { kind, strict: ranged ? this.counterExp(`hookstrict:${name}`) : 0, verdict, ...more } });
     const refuse = (a: HookAnswer, more: Partial<Learned> = {}): HookResult => (this.hookCount("no", name), out(a, "refused", more));
-    if (!row.enabled) return out({ status: 410, body: { ok: false, error: "gone", message: "hook disabled" } }, "refused");
+    if (row.enabled !== 1) return out({ status: 410, body: { ok: false, error: "gone", message: "hook disabled" } }, "refused");
     if (file && !FILE_SIGNING.includes(kind)) return out({ status: 415, body: { ok: false, error: "no_files", message: "this webhook takes no files. Files work with a webhook of the kind github-actions or hmac-sha256" } }, "refused");
     const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
     const midnight = Date.parse(MailboxBase.nextUtcMidnight(now));
@@ -1660,13 +1695,8 @@ export class MailboxBase extends DurableObject<Env> {
       if (r.real >= this.limits.hookPerMinute) {
         r.overSince ??= minute * 60_000;
         if (now - r.overSince >= this.limits.hookDisableAfterMinutes * 60_000) {
-          this.sql.exec("UPDATE hooks SET enabled = 0 WHERE name = ?", name);
-          await this.notify(
-            "hook_disabled",
-            `The event URL "${name}" was turned off: it received more than ${this.limits.hookPerMinute} events a minute for ${this.limits.hookDisableAfterMinutes} minutes. Ask me for a new event URL to turn it on again.`,
-            { hook_name: name },
-            row.session,
-          );
+          this.sql.exec("UPDATE hooks SET enabled = -1 WHERE name = ?", name);
+          await this.hookOffTell(name, row.session);
           return out({ status: 410, body: { ok: false, error: "gone", message: "hook disabled" } }, "refused");
         }
       }
@@ -2369,23 +2399,6 @@ export class MailboxBase extends DurableObject<Env> {
     else this.mark(code, "out");
   }
 
-  /** For whichever session of this person handles it: stored one time, pushed to every live session, gone with the first ack. */
-  protected storeForAll(env: Envelope, fromSession: string | null = null): DeliverResult {
-    const r = this.store(env, null, null, null, fromSession);
-    const row = this.sql.exec<{ seq: number }>("SELECT seq FROM envelopes WHERE id = ? AND session IS NULL", env.id).toArray()[0];
-    if (!row) return r;
-    let pushed = false;
-    for (const s of this.sockets()) {
-      try {
-        s.ws.send(`{"t":"env","seq":${row.seq},"env":${JSON.stringify(env)}}`);
-        pushed = true;
-      } catch {
-        /* closed under us: the next session gets it */
-      }
-    }
-    return pushed ? { ...r, status: "delivered" } : r;
-  }
-
   // ---------------------------------------------------------------- to a session that is open now: no row at all
   //
   // The message goes to the session, and the sender hears "delivered" only when the helper confirmed it (it saved the message on
@@ -2395,7 +2408,6 @@ export class MailboxBase extends DurableObject<Env> {
 
   /** Messages on their way to a session, by a number that only they have (negative: no row). */
   private onWay = new Map<number, (confirmed: boolean) => void>();
-  private storedLate = new Map<number, number>();
   private sameId = new Map<string, Promise<boolean>>();
 
   private hand(env: Envelope, ws: WebSocket, seq: number, waitMs: number, tells: boolean): Promise<boolean> {
@@ -2448,7 +2460,7 @@ export class MailboxBase extends DurableObject<Env> {
     if (!sock) {
       if (receipt) return this.markFor(env);
       if (keysNotice) this.mark(env.from);
-      return only ? this.notThere(env, session) : this.store(env, session, null, instance, fromSession);
+      return this.notThere(env, session);
     }
     const target = sock.a.session;
     const seq = -(1 + Math.floor(Math.random() * 2 ** 46));
@@ -2462,27 +2474,19 @@ export class MailboxBase extends DurableObject<Env> {
       if (!twin) this.onTaken(sock.ws, env, fromSession);
       return { status: "delivered", id: env.id, session: target };
     }
-    if (twin) return { status: only ? "unconfirmed" : "queued", id: env.id, session: target };
+    if (twin) return { status: "unconfirmed", id: env.id, session: target };
     if (receipt) return this.markFor(env);
     if (keysNotice) this.mark(env.from);
-    // The same session can be back on a new connection already: then it goes there.
+    // The same session can be back on a new connection already: then it goes there. One more try there, and no row in any
+    // case: the sender hears that it is not known, and sends the same message again.
     const now = newestOf(this.sockets().filter((x) => x.a.session === target));
-    if (only) {
-      // One more try there, and no row in any case: the sender hears that it is not known, and sends the same message again.
-      if (now && now.ws !== sock.ws && (await this.hand(env, now.ws, seq - 1, this.limits.confirmMs, true))) {
-        this.onTaken(now.ws, env, fromSession);
-        return { status: "delivered", id: env.id, session: target };
-      }
-      // (Is that helper still there? One that answers nothing is closed as "lost", so the next try hears "offline" at once.)
-      if (now) this.onUnconfirmed(now.ws, now.a);
-      return now ? { status: "unconfirmed", id: env.id, session: target } : this.notThere(env, target);
+    if (now && now.ws !== sock.ws && (await this.hand(env, now.ws, seq - 1, this.limits.confirmMs, true))) {
+      this.onTaken(now.ws, env, fromSession);
+      return { status: "delivered", id: env.id, session: target };
     }
-    if (now && now.ws !== sock.ws) return this.store(env, target, now, null, fromSession);
-    const r = this.store(env, target, null, sock.a.instance, fromSession, now !== null);
-    const row = this.sql.exec<{ seq: number }>("SELECT seq FROM envelopes WHERE id = ? AND session IS ?", env.id, target).toArray()[0];
-    if (this.storedLate.size > 500) this.storedLate.clear();
-    if (row) this.storedLate.set(seq, row.seq);
-    return r;
+    // (Is that helper still there? One that answers nothing is closed as "lost", so the next try hears "offline" at once.)
+    if (now) this.onUnconfirmed(now.ws, now.a);
+    return now ? { status: "unconfirmed", id: env.id, session: target } : this.notThere(env, target);
   }
 
   /** Extension points (presence, the list of shared sessions): this person allowed a code, dropped one, or leaves. */
@@ -2495,42 +2499,6 @@ export class MailboxBase extends DurableObject<Env> {
 
   /** Extension point (presence): this session has the message now. */
   protected onTaken(_ws: WebSocket, _env: Envelope, _fromSession: string | null): void {}
-
-  /** Insert (once per id) and push if a live socket was chosen. `pushed`: the session has it already, and did not confirm it. */
-  protected store(env: Envelope, session: string | null, sock: { ws: WebSocket; a: Attachment } | null, instance: string | null = null, fromSession: string | null = null, pushed = false): DeliverResult {
-    const body = JSON.stringify(env);
-    const target = sock ? sock.a.session : session;
-    const inst = sock ? sock.a.instance : instance;
-    const dup = this.sql.exec<{ seq: number }>("SELECT seq FROM envelopes WHERE id = ? AND session IS ?", env.id, target).toArray()[0];
-    const now = Date.now();
-    const seq =
-      dup?.seq ??
-      this.sql
-        .exec<{ seq: number }>(
-          "INSERT INTO envelopes (id, session, instance, from_code, from_session, ts, pushed_at, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq",
-          env.id,
-          target,
-          inst,
-          env.kind === "peer" ? env.from : null,
-          fromSession,
-          now,
-          sock || pushed ? now : null,
-          body,
-        )
-        .one().seq;
-    if (!dup) {
-      this.scheduleAlarm().catch((e) => console.error("alarm", e));
-    }
-    if (sock) {
-      try {
-        sock.ws.send(`{"t":"env","seq":${seq},"env":${body}}`);
-        return { status: "delivered", id: env.id, session: target };
-      } catch {
-        /* closed under us: stays queued */
-      }
-    }
-    return { status: "queued", id: env.id, session: target };
-  }
 
   /**
    * A message from somebody who is not a contact: a contact request. It goes to a helper of this person that is open in
@@ -2615,18 +2583,6 @@ export class MailboxBase extends DurableObject<Env> {
         /* closed under us */
       }
     }
-  }
-
-  /** A notice of the server that waits for the owner. session null = every online session (or the next one to connect). */
-  protected async notify(event: string, text: string, data: SystemPlain["data"], session: string | null): Promise<void> {
-    const env = await this.sealed(event, text, data, session);
-    const live = this.sockets();
-    if (session !== null) {
-      const m = live.filter((s) => s.a.session === session);
-      this.store(env, session, newestOf(m));
-      return;
-    }
-    this.storeForAll(env);
   }
 
   // ---------------------------------------------------------------- expiry and alarms

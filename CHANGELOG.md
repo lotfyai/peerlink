@@ -12,6 +12,8 @@ The first version where peerlink's server stores nothing of what you send. (0.3.
 - **A closed session can open by itself** for a sender with "Always allow" or "It's me" (Claude Code and Codex): `/peer service`, `/peer service stop`.
 - **Org accounts:** `/peer org <work address>` shows the colleagues at your company domain.
 - **Webhooks with nothing stored:** the signing secret stays on your computer; `peerlink hook send` seals an event for you. A file that a message from outside changed stops the webhooks' commands until you looked: `/peer webhook resume`.
+- **A turn with the data guard writes only inside its own project** (no "..", no link out; the home folder, a whole disk and /tmp are no project). In a strong row's turn, git beyond a read asks.
+- **The server counts every frame before any work**, and a server notice goes to an open helper or nowhere: only an offline operator's usage alerts (numbers only) and a webhook turned off while closed stay until the next login.
 - **Tasks are gone:** "Always allow" does that work. A busy network gets usernames with a little more work, and Enter at "Take X for ever?" is No.
 - **Update every computer:** `npx -y peerlink-cli@next setup`. An older peerlink is refused by the server with "update peerlink"; connect a chat app again.
 

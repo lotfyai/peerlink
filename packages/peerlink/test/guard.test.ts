@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 // The PreToolUse guard (pure decisions).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promises as fs, symlinkSync } from "node:fs";
@@ -212,9 +213,10 @@ describe("normal project work stays with the user's own settings", () => {
   it("reads and edits of project files pass", () => {
     expect(decide("Read", { file_path: "src/app.ts" }, "Ahmed", cwd)).toBeNull();
     expect(decide("Edit", { file_path: path.join(cwd, "README.md") }, "Ahmed", cwd)).toBeNull();
-    // A chat asks for a new page: a new file in a new folder of this project goes through, also when the session runs in the home folder.
+    // A chat asks for a new page: a new file in a new folder of this project goes through. (A session in the home folder has
+    // no project: the home folder holds the other projects, so a turn with the data guard writes nothing there.)
     expect(decide("Write", { file_path: path.join(cwd, "pages", "index.html"), content: "x" }, "Claude chat", cwd)).toBeNull();
-    expect(decide("Write", { file_path: path.join(os.homedir(), "pl-new-folder", "index.html"), content: "x" }, "Claude chat", os.homedir())).toBeNull();
+    expect(decide("Write", { file_path: path.join(os.homedir(), "pl-new-folder", "index.html"), content: "x" }, "Claude chat", os.homedir())?.permissionDecision).toBe("deny");
     expect(decide("Bash", { command: "open index.html" }, "Claude chat", cwd)?.permissionDecision).toBe("deny");
     expect(isSecretPath("src/environment.ts", cwd)).toBe(false);
     expect(mentionsSecret("node scripts/env-check.js")).toBe(false);
@@ -468,6 +470,52 @@ describe("the sixth review: git's commondir trick in a subfolder of a real repos
           expect(say("Bash", { command: c }, at, "yes"), `${c} in ${at}`).toBe("runs");
           expect(say("Bash", { command: c }, at), `${c} in ${at}, data`).toBe("deny");
         }
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a turn with the data guard writes only inside its own project (the owner's rule after the fifth review)", () => {
+  it("another project, a folder above it, the home folder and /tmp: asked; a note of a write into another project marks that one; no note is lost to a race", async () => {
+    const { execFileSync, spawnSync } = await import("node:child_process");
+    const { guardDecision } = await import("../src/opencode-plugin.ts");
+    const { antigravityGuard } = await import("../src/antigravity-hook.ts");
+    const { noteOutsideWrite, outsideWrites } = await import("../../../plugin/hooks/guard.mjs");
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pl-own-")));
+    const work = path.join(root, "work");
+    const A = path.join(work, "a");
+    const B = path.join(work, "b");
+    for (const d of [A, B]) execFileSync("git", ["init", "-q", d]);
+    const plHome = path.join(root, "pl");
+    try {
+      const w = (p: string) => decide("Write", { file_path: p, content: "x" }, "webhook gh", A, { exposed: true, allowed: [] })?.permissionDecision ?? "allow";
+      expect(w(path.join(B, "package.json"))).toBe("deny");
+      expect(w(path.join(work, "conftest.py"))).toBe("deny");
+      expect(w(path.join(A, "..", "b", "x.js"))).toBe("deny");
+      expect(w(path.join(os.tmpdir(), "pl-own-x.js"))).toBe("deny");
+      expect(w(path.join(A, "src", "a.ts"))).toBe("allow");
+      expect(decide("Write", { file_path: path.join(B, "package.json") }, "webhook gh", A, { exposed: true, allowed: [] })?.permissionDecisionReason).toContain("only inside this session's own project");
+      // A link inside the project that points out of it is no way out.
+      await fs.symlink(B, path.join(A, "to-b"));
+      expect(w(path.join(A, "to-b", "package.json"))).toBe("deny");
+      expect(guardDecision("edit", [path.join(B, "package.json")], "webhook gh", A)?.effect).toBe("deny");
+      expect(antigravityGuard("write_file", { Path: path.join(B, "package.json") }, "webhook gh", A)).not.toBeNull();
+      // Forced through anyway (a strong turn's shell, an old version): the note marks B too.
+      noteOutsideWrite(A, [path.join(B, "package.json")], "webhook gh", plHome);
+      expect(outsideWrites(B, plHome).length).toBe(1);
+      expect(outsideWrites(A, plHome).length).toBe(1);
+      // Ten guards that note at the same moment: no note is lost.
+      const G = path.resolve(import.meta.dirname, "../../../plugin/hooks/guard.mjs");
+      const { spawn } = await import("node:child_process");
+      const codes = await Promise.all(
+        Array.from({ length: 10 }, (_, k) =>
+          new Promise<number | null>((res) => spawn(process.execPath, ["--input-type=module", "-e", `const { noteOutsideWrite } = await import(${JSON.stringify(pathToFileURL(G).href)}); noteOutsideWrite(${JSON.stringify(A)}, [${JSON.stringify(path.join(A, `f${k}.js`))}], "x", ${JSON.stringify(plHome)});`], { stdio: "ignore" }).on("exit", res)),
+        ),
+      );
+      expect(codes).toEqual(Array(10).fill(0));
+      void spawnSync;
+      expect(outsideWrites(A, plHome).length).toBe(11);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
