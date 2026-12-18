@@ -147,7 +147,7 @@ describe("the agent opens nothing by itself", () => {
     await tool(sara, "unshare ali");
     expect(await shares()).toEqual([]);
     const asks: Array<[string, RegExp]> = [
-      ["share with ali ask first", /^Share this session \("payments"\) with Ali\?\n\n {2}Each message waits for your yes\.\n {2}Type yes or no$/],
+      ["share with ali ask first", /^Share this session \("payments"\) with Ali\?\n\n {2}Each message waits for your yes\.\n {2}To answer: peerlink yes {3}or {3}peerlink no$/],
       ["tasks on ali", /^Let Ali send tasks to the sessions that you share with Ali\?/],
       ["allow ali to run: npm test", /^Let tasks from Ali run this exact command with no question\?\n\n {2}npm test\n/],
       ["files on ali", /^Take files from Ali again\?/],

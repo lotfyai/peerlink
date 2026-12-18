@@ -319,12 +319,14 @@ describe("peerlink ... and Enter", () => {
       expect(await enter(t), t).toBe(t);
   });
 
-  it("shows peerlink's answer to the person only; yes answers its question; no answer says what to do", async () => {
+  it("shows peerlink's answer to the person only; a question names its answer (\"/peer yes\"), and a plain yes stays the person's text; no answer says what to do", async () => {
     ran = [];
-    answers = { filter: "", hook: JSON.stringify({ decision: "block", reason: "First message to Sara.\n\nSend it? Type yes or no" }) };
-    expect(await run("message sara: hi")).toEqual({ text: "First message to Sara.\n\nSend it? Type yes or no", context: [expect.stringMatching(/^peerlink handled the \/peer command above by itself.*do not run it/)], isTextDisplayOnly: true });
+    answers = { filter: "", hook: JSON.stringify({ decision: "block", reason: "First message to Sara.\n\nSend it? To answer: peerlink yes   or   peerlink no" }) };
+    expect(await run("message sara: hi")).toEqual({ text: "First message to Sara.\n\nSend it? To answer: peerlink yes   or   peerlink no", context: [expect.stringMatching(/^peerlink handled the \/peer command above by itself.*do not run it/)], isTextDisplayOnly: true });
     expect(ran).toEqual([["sh peerlink-filter", "peerlink message sara: hi"], ["peerlink-hook signal.mjs UserPromptSubmit", "peerlink message sara: hi"]]);
-    expect(await enter("yes")).toBe("/peer yes");
+    // A plain yes is no line of peerlink, also after a question: it stays as typed. The answer has the root.
+    expect(await enter("yes")).toBe("yes");
+    expect(await enter("peerlink yes")).toBe("/peer yes");
     ran = [];
     answers.hook = JSON.stringify({ continue: false, stopReason: "Sent." });
     expect((await run("yes")).text).toBe("Sent.");

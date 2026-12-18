@@ -350,7 +350,18 @@ export function holdsPeerlinkLine(text) {
   return text.split(/\r?\n/).some((l) => /^[\s"'`>*-]*(?:[/$]peer|peerlink(?:\s+\S|-[a-z]))/i.test(l) && !/^[\s"'`>*-]*peerlink\s+(?:is|was|has|had|repo|project|build|tests?|code|docs?|issue|pr|ci)\b/i.test(l));
 }
 
-/** Forms the fast path may try (the helper checks each one again before it does anything). */
+/**
+ * A line is for peerlink only when it starts with its root: "/peer" (Codex: "$peerlink") or the word peerlink, which
+ * typedCommand all turns into "peerlink ...". The one line with no root is the line of an invite, pasted as it is
+ * ("peer accept <link>": typedCommand reads it too). A plain line ("share with sara", "reply: ok", "yes") is text for
+ * the agent, in every agent: it can never be taken by mistake.
+ */
+export const rooted = (line) => typeof line === "string" && /^peerlink(?=\s|$)/i.test(line);
+
+/**
+ * The exact forms after the root that the fast path may try (the helper checks each one again before it does
+ * anything). They count only in a line that has the root (`rooted`).
+ */
 export const FAST = /^(yes|no|accept\s+https:\/\/peerlink-cli\.com\/i\/\S+(?:\s+as\s+\S.{0,39})?|(?:un)?block\s+\S{1,40}|message\s+[^:\n]{1,80}:\s*\S[\s\S]*|task\s+[^:\n]{1,80}:\s*\S[\s\S]*|tasks|tasks\s+(?:on|off)\s+\S{1,40}|(?:allow|disallow)\s+\S{1,40}\s+to\s+run:\s*\S.{0,299}|reply(?:\s+[^:\n]{1,40})?\s*:\s*\S[\s\S]*|(?:add|invite)\s+[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}|share with\s+\S{1,40}|unshare\s+\S{1,40}|peerlink (status(?: all)?|help(?: \S{1,40})?|doctor)|send\s+\S{1,40}\s+the\s+files?\s+.+|file\s+[^:\n]{1,40}:\s*\S.*|(?:stop|allow)\s+files\s+from\s+\S{1,40}|files(?:\s+(?:on|off)(?:\s+\S{1,40})?)?|ask\s+\S{1,40}\s+for\s+access|(?:allow|deny)\s+\S{1,40}|get\s+\S.{0,119})$/iu;
 
 /** "peerlink " in front of a command that has a form without it. ("peerlink status" keeps the word.) */
@@ -365,6 +376,7 @@ export const PREFIXED_COMMAND = /^(?:(?:inbox|message|msg|tell|reply|send|rename
 
 /** A typed line that may run with no model: the words for the helper (which checks them again), and whether "peerlink" was typed. */
 export function fastCommand(line) {
+  if (!rooted(line)) return null;
   const prefixed = AFTER_PEERLINK.test(line);
   // ("msg" is the short word of "message"; only after the root.)
   const args = prefixed ? line.replace(AFTER_PEERLINK, "").replace(/^add(?=\s+\S+$|$)/i, "invite").replace(/^msg(?=\s|$)/i, "message") : line;

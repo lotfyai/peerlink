@@ -111,8 +111,8 @@ async function turnStarts(input: Rec, agy: { pid: number; args: string }): Promi
   // (The shared forms: "/peer message sara: hi" and the plugin's row "/peerlink:message sara: hi" are "peerlink message sara: hi".)
   const form = typedCommand(plainSlash(text), "antigravity");
   const line = form.text;
-  // Only with "/peer" or the word peerlink, or a plain yes or no: other words are for the model.
-  const run = /^(?:peerlink(?:\s|$)|(?:yes|no)$)/i.test(line) ? fastCommand(/^peerlink$/i.test(line) ? "peerlink help" : line) : null;
+  // Only with "/peer" or the word peerlink: every other line, also a plain yes or no, is for the model.
+  const run = /^peerlink(?:\s|$)/i.test(line) ? fastCommand(/^peerlink$/i.test(line) ? "peerlink help" : line) : null;
   if ((run || form.say) && agyWithoutScreen(agy.args)) return; // agy -p: nobody typed it
   if (form.say && helper) return end(form.say);
   if (!helper && (form.say || (run && /^peerlink/i.test(line)))) {

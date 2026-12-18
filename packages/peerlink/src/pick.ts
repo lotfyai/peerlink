@@ -74,7 +74,7 @@ export async function askMissing(r: Record<string, unknown>, words: string, ask:
 }
 
 /** An answer that waits for one more line of the person: that line stays the last one. */
-export const OPEN_QUESTION = /\bType yes or no\b|\n *Type the number: peerlink 1|\n *To do it: peerlink [^\n]+$/;
+export const OPEN_QUESTION = /\bTo answer: peerlink yes {3}or {3}peerlink no\b|\n *Type the number: peerlink 1|\n *To do it: peerlink [^\n]+$/;
 
 export const NUMBER = /^(\d{1,2})\s*(?::\s*([\s\S]*))?$/;
 

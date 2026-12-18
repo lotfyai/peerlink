@@ -810,7 +810,7 @@ describe("the runner (peerlink anywhere-hook)", () => {
         return { status: "delivered", say: "Sent. Sara's session got it." };
       },
     };
-    const asks = async () => ({ status: "needs_confirmation", say: "Send this message to Sara?\n\n> hi\n\n  Type yes or no", confirm_id: "cf_1" });
+    const asks = async () => ({ status: "needs_confirmation", say: "Send this message to Sara?\n\n> hi\n\n  To answer: peerlink yes   or   peerlink no", confirm_id: "cf_1" });
     expect(await runForm(app as never, asks as never, { kind: "message", words: "message sara: hi" })).toBe("Sent. Sara's session got it.");
     expect(answered).toEqual([{ yes: true, typed: true }]);
     const choice = async () => ({

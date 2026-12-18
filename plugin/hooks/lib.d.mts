@@ -34,6 +34,8 @@ export function pidSpace(): string;
 /** Commands that run with no model after the word peerlink. */
 export const PREFIXED_COMMAND: RegExp;
 export function holdsPeerlinkLine(text: unknown): boolean;
+/** Does this line (as typedCommand gives it) start with peerlink's root? Only such a line is a command. */
+export function rooted(line: unknown): boolean;
 /** What happened first; each thing to do on a line of its own. */
 export function clearLines(say: string, width?: number): string;
 /** A line (after the word peerlink) with a mail address or a mail code: never for the model. */

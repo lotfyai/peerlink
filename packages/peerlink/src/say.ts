@@ -153,7 +153,7 @@ export function grouped<T>(xs: readonly T[], key: (x: T) => string): Array<{ fir
 export const times = (n: number): string => (n > 1 ? ` (${n} times)` : "");
 
 /** A question: exactly what happens and for whom, then how to answer. (pick.ts and register.js know its last line.) */
-export const ANSWER_WORDS = "Type yes or no";
+export const ANSWER_WORDS = "To answer: peerlink yes   or   peerlink no";
 export function asQuestion(what: string): string {
   const m = /^(.*?\?)\s+([\s\S]+)$/.exec(what);
   const more = m ? m[2]!.split("\n").map((l) => `  ${l}`) : [];

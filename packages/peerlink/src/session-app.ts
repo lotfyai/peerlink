@@ -39,7 +39,7 @@ import { CannotStart, runProgram } from "./program.ts";
 import { isPerson, REQUEST_NOTE, addToTimeline, loadContacts, loadState, parseAddress, updateState, type Contact, type OutgoingRecord, type StateFile, type TimelineState } from "./store.ts";
 import { codexState } from "./codex-state.ts";
 import type { BarLive } from "../../../plugin/hooks/colors.mjs";
-import { HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
+import { ANSWER_WORDS, HAS_SESSION_HEAD, and, answer, done, failed, step } from "./say.ts";
 import { endRows, endWindow, endpointById, isConversationId, isEndpointId, openConversation, otherAgent, sameConversation, takeNews, type Endpoint } from "./endpoints.ts";
 import { normalizeRelay } from "./identity.ts";
 import { RelayCallError } from "./relay-client.ts";
@@ -2285,7 +2285,7 @@ export class SessionApp extends PeerApp {
           return { handled: false };
         }
         this.hookQuestion = { id: key, at: Date.now() };
-        return { handled: true, say: "Make an invite link to connect with a person?\n\n  A coding task? Press Enter again.\n  Type yes or no" };
+        return { handled: true, say: `Make an invite link to connect with a person?\n\n  A coding task? Press Enter again.\n  ${ANSWER_WORDS}` };
       }
       args = a;
     }

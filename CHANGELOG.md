@@ -15,6 +15,8 @@
 - The time and the session of your last message, who waits for your yes, and a new chat app with the line that stops it are in `/peer status`.
 - Codex and Antigravity show the same line under each answer of peerlink.
 - A notice ("Sara accepted your invite") is one line for you at your next prompt in Claude Code too; the bar holds only its short form (`sara · accepted`).
+- **A plain line is never a command.** A line is for peerlink only when it starts with `/peer` (Codex: `$peerlink`) or the word `peerlink`. `share with sara`, `reply: ok`, `tasks` or `yes` with no root go to your agent as your own text, in every agent. The one line with no root that peerlink takes is a pasted invite: `peer accept <link>`. You can still ask your agent in your own words.
+- **A question of peerlink names its answer**: `To answer: /peer yes   or   /peer no` (before: "Type yes or no").
 - `msg` is a short word for `message`: `/peer msg sara: hi`.
 - `/share` alone is not peerlink: in Claude Code it is Claude Code's own command, and it sends your conversation as a report.
 

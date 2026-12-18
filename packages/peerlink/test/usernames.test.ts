@@ -40,7 +40,7 @@ const cmd = async (p: Peer, args: string) => {
 /** Choose a username as a person does: the question, then their own yes. (A wrong form gets no question.) */
 const take = async (p: Peer, name: string) => {
   const asked = await cmd(p, `username ${name}`);
-  if (!asked.say.endsWith("Type yes or no")) return asked;
+  if (!asked.say.endsWith("To answer: peerlink yes   or   peerlink no")) return asked;
   await p.userSays();
   return cmd(p, "yes");
 };
@@ -119,7 +119,7 @@ describe("an invite with usernames", () => {
       ["lot\u200bfy", "A username has only the letters a-z, numbers and single hyphens\n\n  Type: peerlink username lot-fy"],
     ] as const) expect((await cmd(lotfy, `username ${typed}`)).say, typed).toBe(want);
     // A typing mistake would stay for ever: one question, and no takes nothing.
-    const question = "Take the username lotfy?\n\n  You can never change it, and nobody else can get it.\n  Type yes or no";
+    const question = "Take the username lotfy?\n\n  You can never change it, and nobody else can get it.\n  To answer: peerlink yes   or   peerlink no";
     expect((await cmd(lotfy, "username @Lotfy")).say).toBe(question);
     expect((await cmd(lotfy, "no")).say).toBe("✗ Nothing changed");
     expect((await cmd(lotfy, "username")).say).toBe(`You have no username yet\n\n  ${step}`);
@@ -339,10 +339,11 @@ describe("the terminal", () => {
     expect([bad.code, bad.out]).toEqual([1, "A username has letters a-z, numbers and single hyphens. Use: --username no-good. Nothing was changed.\n"]);
     const none = await cli(["setup"], env);
     expect(none.code, none.out).toBe(0);
-    expect(none.out).toContain("You have no username yet. Before your first invite, type: peerlink username <name>");
+    // (A line for a terminal has the short name of the program, which this setup added.)
+    expect(none.out).toContain("You have no username yet. Before your first invite, type: peer username <name>");
     const taken = await cli(["setup", "--username", "zeina"], env);
     expect(taken.code).toBe(1);
-    expect(taken.out).toContain('zeina is not available. Choose another name. To choose your username, run: peerlink username <name>');
+    expect(taken.out).toContain('zeina is not available. Choose another name. To choose your username, run: peer username <name>');
     const ok = await cli(["setup", "--username", "karim-s"], env);
     expect(ok.code, ok.out).toBe(0);
     expect(ok.out).not.toContain("no username");

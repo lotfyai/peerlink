@@ -202,9 +202,6 @@ async function load($) {
   return names;
 }
 
-/** peerlink's last answer was a question ("Send it? (yes or no)"): a typed yes or no is for peerlink. */
-let asked = false;
-
 /** Run one line in peerlink's own programs (the same ones as its hooks); the text to show, or null. */
 async function answer($, words) {
   if (home === null) await load($);
@@ -420,7 +417,8 @@ export const register = (on) => {
     }
     // (The long word with no sign, and the line of an invite as a person pastes it: "peer accept https://peerlink-cli.com/i/#...".)
     const mine = /^(?:peerlink|peer(?=\s+accept\s+https:\/\/peerlink-cli\.com\/i\/\S))(?:\s+([\s\S]+))?$/i.exec(line);
-    const words = mine ? (mine[1] ?? "") : asked && /^(?:yes|no)$/i.test(line) ? line : null;
+    // (A plain "yes" is no line of peerlink: a question of peerlink names its answer, "/peer yes".)
+    const words = mine ? (mine[1] ?? "") : null;
     // (A pasted picture in a message: peerlink itself says that it is only a changed copy. Nothing of it goes to the model to send.)
     const picture = /\[Image #\d/.test(text) && !/^(?:message|tell|reply|task|send|file)\b/i.test(words ?? "");
     if (words === null || !answers(words) || /\[Pasted text #\d/.test(text) || picture) return next(e);
@@ -452,7 +450,6 @@ export const register = (on) => {
       text = loaded(text);
       void reload($);
     }
-    asked = /\bType yes or no\s*$/.test(text ?? "");
     // For the person only: what another person wrote never reaches the model this way.
     const busy = (text === null || text.includes("A turn is running")) && (await stateOfThis($)) === "working";
     if (busy) text = "✗ Nothing done\n\n  Claude is working now. Type it again when the turn ends.";

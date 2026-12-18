@@ -121,7 +121,10 @@ describe("the peerlink form in a session where peerlink is on", () => {
     await hook("Stop");
     const paste = Array.from({ length: 6000 }, (_, i) => `line ${i}: the payment tests are green, and the build finished`).join("\n");
     expect(paste.length).toBeGreaterThan(256 * 1024);
-    const out = await hook("UserPromptSubmit", { prompt: `message nobody: \n\n<pasted_content id="8590">\n${paste}\n</pasted_content id="8590">\n` });
+    // (With no root the same paste is the person's text for the agent: peerlink takes nothing of it.)
+    expect(await hook("UserPromptSubmit", { prompt: `message nobody: \n\n<pasted_content id="8590">\n${paste.slice(0, 2000)}\n</pasted_content id="8590">\n` })).not.toMatch(/"decision":"block"|"continue":false/);
+    await hook("Stop");
+    const out = await hook("UserPromptSubmit", { prompt: `peerlink message nobody: \n\n<pasted_content id="8590">\n${paste}\n</pasted_content id="8590">\n` });
     expect(JSON.parse(out)).toEqual({
       decision: "block",
       reason: "nobody is not a contact yet\n\n  To connect with a person: peerlink invite",

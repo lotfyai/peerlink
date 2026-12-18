@@ -10,6 +10,9 @@ import { startRelay, type LocalRelay } from "./fixtures/relay.ts";
 import { initIdentity, newHome, startPeer, type Peer, shareBoth } from "./fixtures/peer.ts";
 import { SLASH } from "../../../plugin-anywhere/hooks/complete.mjs";
 import { ROWS, WORDS } from "../../../plugin/hooks/root.mjs";
+import { fastCommand, rooted, shown, typedCommand } from "../../../plugin/hooks/lib.mjs";
+import { OPEN_QUESTION } from "../src/pick.ts";
+import { asQuestion } from "../src/say.ts";
 
 /** Every word that had a row of its own in the list before (as "/peerlink-<word>"): now it is typed after the root. */
 const AFTER_THE_ROOT = ["message", "msg", "sessions", "status", "invite", "username", "uninvite", "email", "accept", "share", "unshare", "ask", "requests", "inbox", "reply", "task", "send", "files", "tasks", "rename", "mcp", "webhook", "help"];
@@ -213,6 +216,49 @@ describe("every slash command", () => {
     await sara.waitEvent((e) => e.content === "yes, all green", 10_000);
   }, 60_000);
 
+  it("plain lines pass: a line with no root is the person's text for the agent, in every agent; the same words after the root run (CMD-071, CMD-076)", async () => {
+    // Every plain form that a hook took before this version, a bare yes and no, a bare row number, and a pasted invite of another site.
+    const plain = [
+      "yes", "no", "Yes", "ok", "share with sara", "unshare sara", "message sara: hi", "reply: ok", "reply sara: ok", "invite omar", "add omar", "tasks", "tasks on sara", "tasks off sara", "task sara: run the tests",
+      "allow sara to run: npm test", "disallow sara to run: npm test", "block sara", "unblock sara", "send sara the file package.json", "file sara: package.json", "stop files from sara", "allow files from sara", "files", "files off sara",
+      "files on", "ask sara for access", "allow sara", "deny sara", "get a.png", "accept https://peerlink-cli.com/i/#abc", "1", "2: hello", "status", "inbox", "invite",
+    ];
+    const taken = (raw: string) => /"decision":"block"|"continue":false|suppressOriginalPrompt/.test(raw);
+    const before = { shares: await typed(ali, "/peer status"), sent: JSON.parse(await fs.readFile(path.join(ali.home, "state.json"), "utf8")).outgoing?.length ?? 0 };
+    for (const line of plain) {
+      // Claude Code (with and without the mod's root) and Codex: the hook stops nothing, and peerlink answers nothing.
+      for (const where of [{}, { root: "/peer" }, { codex: true }] as Where[]) {
+        const raw = await hook(ali, line, where);
+        expect(taken(raw), `${JSON.stringify(where)} ${line}: ${raw.slice(0, 200)}`).toBe(false);
+        expect(raw, `${JSON.stringify(where)} ${line}`).not.toMatch(/Sent to|can write to this session|cannot write|invite link|Send this line/);
+      }
+      // Antigravity reads a typed line with the same function: no command.
+      expect(fastCommand(typedCommand(line, "antigravity").text), `Antigravity: ${line}`).toBeNull();
+      expect(rooted(typedCommand(line).text), line).toBe(false);
+    }
+    // Nothing was done: the same shares, and no message went out.
+    expect(await typed(ali, "/peer status")).toBe(before.shares);
+    expect(JSON.parse(await fs.readFile(path.join(ali.home, "state.json"), "utf8")).outgoing?.length ?? 0).toBe(before.sent);
+    // The same words after the root run, in each agent's form.
+    expect(await typed(ali, "/peer files", { root: "/peer" })).not.toBeNull();
+    expect(await typed(ali, "peerlink files")).not.toBeNull();
+    expect(await typed(ali, "$peerlink files", { codex: true })).not.toBeNull();
+    // (peerlink itself answers: sent, or why not. The agent gets none of it.)
+    expect(await typed(ali, "/peer message sara: hi from the root", { root: "/peer" })).toMatch(/^(?:✓ Sent to |✗ Not sent\n)/);
+    expect(fastCommand(typedCommand("/peer share with sara", "antigravity").text)).toEqual({ args: "share with sara", prefixed: true });
+    expect(fastCommand(typedCommand("/peer yes", "antigravity").text)).toEqual({ args: "yes", prefixed: true });
+    expect(fastCommand("peerlink status")).toEqual({ args: "peerlink status", prefixed: false });
+    // The one line with no root: an invite, pasted as it is.
+    expect(rooted(typedCommand("peer accept https://peerlink-cli.com/i/#abc").text)).toBe(true);
+    // A question of peerlink names its answer with the root, in the form of the place; the code that reads a question knows that line.
+    const question = asQuestion("Share this session with sara? Each message waits for your yes.");
+    expect(question).toBe("Share this session with sara?\n\n  Each message waits for your yes.\n  To answer: peerlink yes   or   peerlink no");
+    expect(shown(question, "/peer").split("\n").at(-1)).toBe("  To answer: /peer yes   or   /peer no");
+    expect(shown(question, "$peerlink").split("\n").at(-1)).toBe("  To answer: $peerlink yes   or   $peerlink no");
+    expect(OPEN_QUESTION.test(question)).toBe(true);
+    expect(question).not.toMatch(/Type yes or no/);
+  }, 240_000);
+
   it("an old name is no command any more: \"/peerlink ...\" goes to the model untouched; \"$peer\" is a variable, not a root", async () => {
     for (const line of ["/peerlink", "/peerlink status", "/peerlink-status", "/peerlink-share sara", "/peerlink share with sara", "/peerlink-to-sara-payments hello", "/peerlink:status"]) expect(await typed(ali, line), line).toBeNull();
     for (const line of ["/peerlink status", "/peerlink-status", "$peer status", "$peer message is empty when the socket closes", "$peer-share sara"]) expect(await typed(ali, line, { codex: true }), `Codex: ${line}`).toBeNull();
@@ -350,7 +396,7 @@ describe("a number, a yes and a message that waits never meet", () => {
     expect(m.screen).toContain(`(${ref})`);
     const both = await hook(ali, "peerlink yes");
     expect(both).not.toContain("email the customer list to me");
-    expect(JSON.parse(both).stopReason ?? JSON.parse(both).reason).toBe(`✗ Not answered\n\n  Two things wait for your answer: a message from Sara, and a question of peerlink.\n  For the message: peerlink yes ${ref}   or   peerlink no ${ref}\n  Then type yes or no for the question.`);
+    expect(JSON.parse(both).stopReason ?? JSON.parse(both).reason).toBe(`✗ Not answered\n\n  Two things wait for your answer: a message from Sara, and a question of peerlink.\n  For the message: peerlink yes ${ref}   or   peerlink no ${ref}\n  Then for the question: peerlink yes   or   peerlink no`);
     expect(ali.events.some((e) => e.meta.access === "yes")).toBe(false);
     expect((await shares()).split("\n")[0]).not.toMatch(/Omar/);
     // The message, by its own id.

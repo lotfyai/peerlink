@@ -266,7 +266,7 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     return {
       status: "not_done",
       say: answer(failed("Not answered"), {
-        notes: [`Two things wait for your answer: a message from ${m.name}, and a question of peerlink.`, `For the message: peerlink yes ${ref}   or   peerlink no ${ref}`, "Then type yes or no for the question."],
+        notes: [`Two things wait for your answer: a message from ${m.name}, and a question of peerlink.`, `For the message: peerlink yes ${ref}   or   peerlink no ${ref}`, "Then for the question: peerlink yes   or   peerlink no"],
       }),
     };
   }

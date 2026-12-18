@@ -180,7 +180,7 @@ describe("in a real session", () => {
       await types(said);
       for (const r of [await tool("share with eve ask first"), await tool("tasks on eve"), await tool("webhook start other")]) expect(r.data.status, said).toBe("needs_confirmation");
       const s = await shell(["share", "with", "eve", "ask", "first"]);
-      expect(s.out, said).toMatch(/^Share this session \("payments"\) with Eve\?\n\n {2}Each message waits for your yes\.\n {2}Type yes or no\nTo answer, the user types yes or no in the chat\./);
+      expect(s.out, said).toMatch(/^Share this session \("payments"\) with Eve\?\n\n {2}Each message waits for your yes\.\n {2}To answer: peerlink yes {3}or {3}peerlink no\nTo answer, the user types yes or no in the chat\./);
       // The agent answers its own question.
       const yes = await shell(["yes"]);
       expect(yes.code).toBe(1);

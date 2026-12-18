@@ -443,12 +443,12 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
       await aliApp.signal({ event: "Stop", last: r.data.say });
       return String(r.data.say);
     };
-    expect(await asks()).toContain("Type yes or no");
+    expect(await asks()).toContain("To answer: peerlink yes   or   peerlink no");
     await aliApp.userSays(); // the user moves on: a prompt to the model
     await aliApp.signal({ event: "Stop" }); // that turn ends
     expect((await run("yes")).handled).toBe(false);
     // The same when a message started the model's turn after the question: the yes may answer the model.
-    expect(await asks()).toContain("Type yes or no");
+    expect(await asks()).toContain("To answer: peerlink yes   or   peerlink no");
     await aliApp.peerTurn("Eve");
     await aliApp.signal({ event: "Stop" });
     expect((await run("yes")).handled).toBe(false);
@@ -474,7 +474,7 @@ describe("hook fast path: exact typed peerlink commands run without the model", 
     await aliApp.signal({ event: "Stop" });
     expect((await run("peerlink status")).handled).toBe(true);
     // "add <word>" asks before an invite link exists; yes makes it, no makes nothing.
-    expect((await run("add omar3")).say).toBe("Make an invite link to connect with a person?\n\n  A coding task? Press Enter again.\n  Type yes or no");
+    expect((await run("add omar3")).say).toBe("Make an invite link to connect with a person?\n\n  A coding task? Press Enter again.\n  To answer: peerlink yes   or   peerlink no");
     expect((await run("yes")).say).toMatch(/^Send this line to one person\b[^\n]*\n\n {2}peer accept https:\/\/peerlink-cli\.com\/i\//i);
     await run("add omar4");
     expect((await run("no")).say).toBe("No invite was made.");
