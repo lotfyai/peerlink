@@ -344,6 +344,19 @@ describe("a session where peerlink is not loaded: the small prompt filter", () =
     expect(f.ran()).toBe(true);
   });
 
+  it.skipIf(process.platform === "win32")("F-O01, the account's marker: the filter starts peerlink for a line of only digits in EVERY conversation, also for Arabic-Indic digits; never for a sentence", async () => {
+    const f = await filterHome();
+    await fs.writeFile(path.join(f.home, "run", "code-open"), String(Date.now() + 600_000));
+    for (const prompt of ["my port is 48217730", "fix the bug in line 4821 7730", "what is 2 + 2 in hex"]) f.run({ session_id: "conv-9", prompt, hook_event_name: "UserPromptSubmit" });
+    expect(f.ran()).toBe(false);
+    f.run({ session_id: "conv-9", prompt: "٤٨٢١ ٧٧٣٠", hook_event_name: "UserPromptSubmit" });
+    expect(f.ran()).toBe(true);
+    const g = await filterHome();
+    await fs.writeFile(path.join(g.home, "run", "code-open"), String(Date.now() + 600_000));
+    g.run({ session_id: "any-other-conversation", prompt: "4821-7730", hook_event_name: "UserPromptSubmit" });
+    expect(g.ran()).toBe(true);
+  });
+
   it.skipIf(process.platform === "win32")("the filter still starts peerlink for the org lines, as for every line that begins with the word peerlink", async () => {
     const f = await filterHome();
     f.run({ session_id: "conv-1", prompt: "peerlink org", hook_event_name: "UserPromptSubmit" });
@@ -367,5 +380,10 @@ describe("a session where peerlink is not loaded: the small prompt filter", () =
     expect(run({ session_id: "conv-2", prompt: "4821 7730" })).toBe("");
     expect(run({ session_id: "conv-1", prompt: "4821 7730" })).toBe("ran anywhere-hook");
     expect(run({ session_id: "conv-1", prompt: "peerlink org" })).toBe("ran anywhere-hook");
+    // F-O01: the account's marker, for every conversation, also with Arabic-Indic digits.
+    await fs.writeFile(path.join(home, "run", "code-open"), String(Date.now() + 600_000));
+    expect(run({ session_id: "conv-2", prompt: "4821 7730" })).toBe("ran anywhere-hook");
+    expect(run({ session_id: "conv-3", prompt: "٤٨٢١ ٧٧٣٠" })).toBe("ran anywhere-hook");
+    expect(run({ session_id: "conv-3", prompt: "my port is 48217730" })).toBe("");
   });
 });

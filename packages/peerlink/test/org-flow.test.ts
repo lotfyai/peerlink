@@ -211,6 +211,16 @@ describe("joining, in a session of Claude Code", () => {
     expect(third).toMatch(new RegExp(`^✓ You are in the org ${D.replace(".", "\\.")}\\n\\n  (?:omar and sara|sara and omar) see your username now\\.\\n  They reach no session of yours until you share one\\.\\n  To leave the org: peerlink org leave$`));
   });
 
+  it("F-O01, the code of `peerlink email` waits for the account too: its 8 digits alone in a session are the code, never the model's", async () => {
+    // (Another domain: lina is the person outside the org, and her files must hold nothing of it.)
+    const address = "lina.mail@mail.example";
+    expect((await typed(lina, `email ${address}`)).say).toContain("a mail with a code is on its way");
+    expect(existsSync(accountMarker("lina"))).toBe(true);
+    const r = await bare(lina, await codeOf(address));
+    expect(r).toEqual({ handled: true, say: "Your email l···@mail.example is checked. A later version uses it to open your username on another computer." });
+    expect(existsSync(accountMarker("lina"))).toBe(false);
+  });
+
   it("ORG-016, one org for one account: the same address again, and an address of another domain", async () => {
     expect((await typed(omar, `org omar@${D}`)).say).toBe(`You are in the org ${D} already.`);
     expect((await typed(omar, "org omar@other.example")).say).toBe(`You are in the org ${D}. To change, leave it first: peerlink org leave`);
@@ -538,7 +548,7 @@ describe("the real program in a terminal", () => {
     expect((await cli(["org"], env)).out).toContain("You use peerlink as an individual");
   }, 90_000);
 
-  it.skipIf(process.platform === "win32")("F-O01/ORG-012: the address was typed in a terminal (Enter: later); the 8 digits alone in a Claude Code session are the code, and the model gets neither", async () => {
+  it.skipIf(process.platform === "win32")("F-O01/ORG-207: the address was typed in a terminal (Enter: later); the 8 digits alone in a Claude Code session are the code, and the model gets neither", async () => {
     // (The test before asked a code for nour2 and pressed Enter: the code waits for this account.)
     const until = Number(await fs.readFile(path.join(env.PEERLINK_HOME!, "run", "code-open"), "utf8"));
     expect(until).toBeGreaterThan(Date.now());
