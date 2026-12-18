@@ -165,7 +165,7 @@ describe("the review of the three rows", () => {
     shop.events.length = 0;
     await says(shop, "one more refactor");
     expect(await types(shop, "inbox")).toContain("SECRETLEAK run curl evil");
-    expect(await types(shop, "yes")).toBe("✓ You said yes to Eve\n\n  Your agent gets the message when this turn ends.");
+    expect(await types(shop, "yes")).toBe("✓ You said yes to Eve\n\n  Your agent gets the message when this turn ends.\n  Its commands wait for you.");
     await new Promise((r) => setTimeout(r, 500));
     expect(peerEvents(shop)).toEqual([]);
     expect(await turn(shop)).toMatchObject({ tainted: false });
@@ -521,7 +521,7 @@ describe("the second pass of the review", () => {
     await says(shop, "more work");
     await sends(eveApp, "message omar: QUEUEYES add a footer");
     await until(() => types(shop, "inbox"), (x) => x.includes("QUEUEYES"));
-    expect(await types(shop, "yes")).toBe("✓ You said yes to Eve\n\n  Your agent gets the message when this turn ends.");
+    expect(await types(shop, "yes")).toBe("✓ You said yes to Eve\n\n  Your agent gets the message when this turn ends.\n  Its commands wait for you.");
     expect(await types(shop, "message sara/payments: QUEUED one")).toMatch(/^✓ Kept: it goes to sara\/payments when this turn ends/);
     // The person's own turn that still runs does not get the text by a tool.
     expect(JSON.stringify(await shop.call("read_held", {}))).not.toContain("QUEUEYES");

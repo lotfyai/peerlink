@@ -245,7 +245,16 @@ export async function runSetup(typed: string[]): Promise<void> {
     const at = x.toLowerCase().lastIndexOf("run: ");
     const command = at > 0 ? x.slice(at + 5).trim() : "";
     const alone = command && !/\.\s/.test(command) && command.length <= 72;
-    wrap(alone ? x.slice(0, at + 4) : x, 74).forEach((l, i) => line(i ? `  ${l}` : `${yellow("!")} ${l}`));
+    // A path stands on a line of its own: its length (other on every computer) never decides where the sentence breaks, so
+    // the notice looks the same on every system.
+    const text = alone ? x.slice(0, at + 4) : x;
+    const p = /(?:^|\s)((?:[A-Za-z]:\\|\/)\S+)/.exec(text);
+    const path1 = p?.[1] ?? "";
+    const start = p ? p.index + p[0].length - path1.length : 0;
+    const parts = p ? [text.slice(0, start).trimEnd(), path1, text.slice(start + path1.length).trimStart()] : [text];
+    parts
+      .flatMap((part, k) => (p && k === 1 ? [part] : part ? wrap(part, 74) : []))
+      .forEach((l, i) => line(i ? `  ${l}` : `${yellow("!")} ${l}`));
     if (alone) line(`  ${cmd(command.replace(/\.$/, ""))}`);
   }
   if (fixes.length) line();
