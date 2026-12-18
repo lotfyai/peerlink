@@ -159,8 +159,8 @@ describe.skipIf(process.platform === "win32")("two names in a terminal (CMD-141,
     // An unknown word, and a word that needs a session: the next step has the form of the place it is typed in.
     expect((await start(path.join(bin, "peer"), ["nothing"], env)).err).toBe('peerlink: there is no command "nothing". To see every command: peer help\n');
     const share = await start(path.join(bin, "peer"), ["share", "with", "sara"], { ...env, PEERLINK_TEST_TTY: "1" });
-    // (The sentence names the four agents on a line of its own, then the line to type: access-rows' terminal text.)
-    expect(`${share.out}${share.err}`).toMatch(/session that you mean[\s\S]*?:\s+peerlink\s+share sara/);
+    // (The head that names the session ends with the colon, so the line under it keeps the long word: root.mjs.)
+    expect(`${share.out}${share.err}`).toMatch(/in the session that you mean:\n\s+peerlink share sara/);
     // In an agent (the hooks and the helper read the same record): a line for a terminal has the short name.
     const before = process.env.PEERLINK_HOME;
     const beforePath = process.env.PATH;

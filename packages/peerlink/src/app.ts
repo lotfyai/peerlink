@@ -3358,7 +3358,7 @@ export class PeerApp {
   private notASession(line: string): UserError {
     return new UserError(
       this.session === "terminal"
-        ? `A terminal is not a session\n\n  Type this line in the session that you mean\n  (Claude Code, Codex, OpenCode or Antigravity):\n  ${line}`
+        ? `A terminal is not a session\n\n  In Claude Code, Codex, OpenCode or Antigravity,\n  type this line in the session that you mean:\n  ${line}`
         : "This session cannot be shared: peerlink is not on in it. Type a peerlink command in it first (the first time in a project, peerlink turns itself on there).",
     );
   }
