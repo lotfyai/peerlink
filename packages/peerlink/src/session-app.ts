@@ -1920,9 +1920,10 @@ export class SessionApp extends PeerApp {
     // Only something that was done counts as "already done": a question, a choice or a refusal can be typed again at once.
     const done = !list.listed && typeof r.ask !== "string" && !/^(not_|no_|needs_choice)/.test(String(r.status ?? "")) && !/doctor$/i.test(a);
     this.lastHookRun = done ? { args: a, at: Date.now(), say } : null;
-    // A task went out: Claude Code follows it with a task-watch subagent (the hook hands the model that one step).
-    const sentLike = ["delivered", "queued", "waiting_open", "sent"].includes(String(r.status ?? ""));
-    if (/^task\b/i.test(args) && sentLike && typeof r.msg_id === "string" && (await this.agentKind) === "claude-code") return { handled: true, say, watch: r.msg_id };
+    // A task that the other session HAS: Claude Code follows it with a task-watch subagent (the hook hands the model that
+    // one step). A task that waits for a closed session gets none: nothing would change for a long time, the follower
+    // would only wait and cost model turns; the bar says that it waits, and the result comes as a normal line.
+    if (/^task\b/i.test(args) && r.status === "delivered" && typeof r.msg_id === "string" && (await this.agentKind) === "claude-code") return { handled: true, say, watch: r.msg_id };
     return { handled: true, say };
   }
 
