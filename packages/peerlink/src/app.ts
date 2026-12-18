@@ -4032,6 +4032,10 @@ export class PeerApp {
 
   async listSessions(query: string): Promise<Record<string, unknown>> {
     const t = await this.resolveTarget(query);
+    // The server never tells a contact which sessions exist (privacy): the sessions that this contact shared with us are
+    // the ones its helper told us about, the same list that list_contacts shows.
+    const c = (await loadContacts()).find((x) => x.code === t.code && !x.blocked);
+    if (c) return { contact: t.name, sessions: await this.stateForList(c) };
     const r = (await this.relayOp(t.relay, "list_sessions", { code: t.code })) as { sessions: Array<Record<string, unknown>> };
     return { contact: t.name, sessions: relaySafe(r.sessions) };
   }
