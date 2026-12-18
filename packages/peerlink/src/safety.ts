@@ -3,8 +3,12 @@
 //    anything reaches Claude (do not rely on Claude Code's own escaping);
 //  - refuse outgoing text that looks like it carries a secret.
 
-/** Bidirectional overrides and isolates, marks, and zero-width/invisible characters. */
-const INVISIBLE = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u200B-\u200D\u2060-\u2064\uFEFF\u180E\u00AD\u034F\u115F\u1160\u3164\uFFA0\u{E0000}-\u{E007F}]/gu;
+/**
+ * Bidirectional overrides and isolates, marks, and zero-width/invisible characters; also the tag letters and the
+ * variation selectors (U+E0000..U+E0FFF, U+FE00..U+FE0F), which can carry hidden text, as the owner's screen does
+ * (access.ts shownText).
+ */
+const INVISIBLE = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u200B-\u200D\u2060-\u2064\uFEFF\u180E\u00AD\u034F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F\u{E0000}-\u{E0FFF}]/gu;
 
 /** Characters that look like "<". */
 const LT_LIKE = "<\uFF1C\uFE64\u3008\u2039\u1438\u2329\u27E8\u276E\u02C2\u276C\u2770\u29FC\u1433";

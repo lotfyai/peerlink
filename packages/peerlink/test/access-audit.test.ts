@@ -625,6 +625,21 @@ describe("the third pass of the review", () => {
     expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
     await stop(shop);
   }, 120_000);
+  it("M3 (fourth pass): a long text reaches the agent with exactly the signs of the owner's screen: no tag letters and no variation selectors, on every path", async () => {
+    const hidden = "\u{E0049}\u{E0047}\u{E004E}\u{E0100}\u{E0101}\u{E01EF}\uFE0F\uFE00";
+    const unseen = (t: string) => [...t].filter((c) => /[\uFE00-\uFE0F\u{E0000}-\u{E0FFF}]/u.test(c)).length;
+    shop.events.length = 0;
+    await until(() => types(saraApp, `message omar: Please look at this ${hidden} now.\n${"x".repeat(70_000)}`), (s) => /^✓ /.test(s), 30_000);
+    const e = await shop.waitEvent((x) => x.meta.access === "allowed" && /long message/.test(x.content), 20_000);
+    await starts(shop, e);
+    const name = /as the file (\S+)\./.exec(e.content)![1]!;
+    const read = await tool(shop, `read ${name}`);
+    const all = String(read.data?.content ?? read.text);
+    expect(all).toContain("Please look at this");
+    expect(unseen(all)).toBe(0);
+    await stop(shop);
+  }, 120_000);
+
 });
 
 describe("new keys", () => {

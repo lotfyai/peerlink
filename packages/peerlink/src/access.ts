@@ -156,7 +156,7 @@ export function shownText(text: string): { text: string; hidden: number } {
     // Control signs (not the line break and the tab), zero-width and direction signs, the tag letters and variation
     // selectors (all of U+E0000..U+E0FFF, and U+FE00..U+FE0F), and letters that show nothing (braille blank, the Hangul
     // fillers, the combining joiner, the Khmer and Mongolian signs with no form).
-    .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|\udb40[\udc00-\udfff]/g, () => (hidden++, ""))
+    .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|[\udb40-\udb43][\udc00-\udfff]/g, () => (hidden++, ""))
     // Every kind of space is a plain space (the no-break space, the wide and thin spaces): no space can look like a margin of peerlink.
     .replace(/[\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, (c) => (c === "\t" ? "  " : " "));
   return { text: clean.replace(/ +$/gm, "").trim(), hidden };
