@@ -7,7 +7,7 @@ import { CallToolResultSchema, type JSONRPCMessage, type RequestId } from "@mode
 import { asleepAnswer, callElsewhere, conversationOf } from "./codex-sleeper.ts";
 import { allEndpoints } from "./endpoints.ts";
 import { homeFile, readJson } from "./fsutil.ts";
-import { input } from "./keep.ts";
+import { LINE_MAX, input } from "./keep.ts";
 import { loadContacts } from "./store.ts";
 
 /**
@@ -26,7 +26,7 @@ export class ResumedTransport extends StdioServerTransport {
     private swallow = true,
     private initialized = true,
   ) {
-    super(input());
+    super(input(), process.stdout, { maxBufferSize: LINE_MAX });
   }
   override async start(): Promise<void> {
     // One Codex process with several windows: a call of another window's conversation goes to the helper that has it.

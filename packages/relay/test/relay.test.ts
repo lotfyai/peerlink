@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { fromB64, fromUtf8, openSealBox, toB64, randomBytes, registerMessage, type SystemPlain } from "@peerlink/protocol";
 import type { Mailbox } from "../src/presence.ts";
-import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, sig, signedPost, sleep, type Frame, randomIp, solvePow } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, register, serverNotice, sig, signedPost, sleep, type Frame, randomIp, solvePow } from "./helpers.ts";
 
 function openSystem(f: Frame, c: { boxPk: Uint8Array; boxSk: Uint8Array }): SystemPlain {
   const env = f.env as { ciphertext: string };
@@ -175,13 +175,13 @@ describe("delivery", () => {
     ac.close();
   });
 
-  it("a notice between helpers: only an ack deletes it, a reconnect gets all the others again, whatever last_seq it names (at-least-once)", async () => {
+  it("a notice of the server: only an ack deletes it, a reconnect gets all the others again, whatever last_seq it names (at-least-once)", async () => {
     const { a, b } = await pair();
     const bc = await connect(b, "work");
     await bc.req("allow", { code: a.code });
     const ac = await connect(a, "main");
-    await ac.req("send", { env: peerEnvelope(a, b, "one", "x-control") });
-    await ac.req("send", { env: peerEnvelope(a, b, "two", "x-control") });
+    await serverNotice(b, "one");
+    await serverNotice(b, "two");
     const f1 = await bc.next((x) => x.t === "env");
     const f2 = await bc.next((x) => x.t === "env");
     const id1 = (f1.env as { id: string }).id;
@@ -206,11 +206,7 @@ describe("delivery", () => {
     await sleep(20);
     const ac = await connect(a, "main");
     const ids: string[] = [];
-    for (const text of ["one", "two"]) {
-      const r = await ac.req("send", { env: peerEnvelope(a, b, text, "x-control") });
-      expect((r.data as { status: string }).status).toBe("queued");
-      ids.push((r.data as { id: string }).id);
-    }
+    for (const text of ["one", "two"]) ids.push(await serverNotice(b, text));
     const bc = await connect(b, "work", { lastSeq: 1_000_000 });
     const got = [await bc.next((x) => x.t === "env"), await bc.next((x) => x.t === "env")].map((f) => (f.env as { id: string }).id);
     expect(got).toEqual(ids);
@@ -250,7 +246,7 @@ describe("delivery", () => {
     for (const c of [b1, b2, ac]) c.close();
   });
 
-  it("nobody online: a message with no session named is not kept; a notice between helpers waits for the first session that logs in", async () => {
+  it("nobody online: a message with no session named is not kept; a notice of the server waits for the first session that logs in", async () => {
     const { a, b } = await pair();
     const old = await connect(b, "old");
     await old.req("allow", { code: a.code });
@@ -264,12 +260,12 @@ describe("delivery", () => {
     // The answer never names a session that the sender did not name, and does not say if one is open (sessions are private).
     expect(r.data).toMatchObject({ status: "queued", session: null, hidden: true });
     expect(await count(b.code, "envelopes")).toBe(0);
-    // A control message with nobody online waits for the first session that logs in.
-    const c2 = await ac.req("send", { env: peerEnvelope(a, b, "control later", "x-control") });
-    expect(c2.data).toMatchObject({ status: "queued", session: null });
+    // A notice of the server with nobody online waits for the first session that logs in. (A notice between two helpers
+    // does not: it leaves the small mark, marks.test.ts.)
+    const id = await serverNotice(b, "later");
     const next = await connect(b, "next");
     const f = await next.next((x) => x.t === "env");
-    expect((f.env as { session: string }).session).toBe("x-control");
+    expect((f.env as { id: string; kind: string })).toMatchObject({ id, kind: "system" });
     await sleep(100);
     expect(next.frames.filter((x) => x.t === "env")).toEqual([]);
     for (const c of [next, ac]) c.close();
@@ -280,13 +276,13 @@ describe("delivery", () => {
     const b1 = await connect(b, "terminal");
     await b1.req("allow", { code: a.code });
     const ac = await connect(a, "main");
-    await ac.req("send", { env: peerEnvelope(a, b, "control", "x-control") });
+    const id = await serverNotice(b, "control");
     await b1.next((x) => x.t === "env");
     b1.close(); // no ack
     await sleep(30);
     const b2 = await connect(b, "web");
     const f = await b2.next((x) => x.t === "env");
-    expect((f.env as { session: string }).session).toBe("x-control");
+    expect((f.env as { id: string }).id).toBe(id);
     b2.ws.send(JSON.stringify({ t: "ack", seqs: [f.seq] }));
     await sleep(60);
     expect(await runInDurableObject(env.MAILBOX.getByName(b.code), async (_i: Mailbox, state) => state.storage.sql.exec("SELECT id FROM envelopes").toArray())).toEqual([]);
@@ -419,14 +415,12 @@ describe("delivery", () => {
     ac.close();
   });
 
-  it("a notice between helpers that nobody took ends after 7 days, with an alarm", async () => {
+  it("a notice of the server that nobody took ends after 7 days, with an alarm", async () => {
     const { a, b } = await pair();
     const bc = await connect(b, "x");
     await bc.req("allow", { code: a.code });
     bc.close();
-    const ac = await connect(a, "main");
-    await ac.req("send", { env: peerEnvelope(a, b, "old", "x-control") });
-    ac.close();
+    await serverNotice(b, "old");
     const stub = env.MAILBOX.getByName(b.code);
     await runInDurableObject(stub, async (_i: Mailbox, state) => {
       state.storage.sql.exec("UPDATE envelopes SET ts = ?", Date.now() - 8 * 24 * 3600 * 1000);

@@ -32,6 +32,7 @@ import {
   type PeerPlain,
   type ControlPlain,
   CONTROL_SESSION,
+  isCode,
   type DropReason,
   type ReceiptPlain,
   type ReceiptState,
@@ -63,7 +64,7 @@ import { FileRefused, agentInstructionLines, classify, pdfText, prepareFile, siz
 import { textSize } from "./paste.ts";
 import { wishes, type Wish } from "./wish.ts";
 import { accessOfMessage, keyMark, rowOf, type StrongRow, type TurnAccess } from "./access.ts";
-import { FileCheckError, checkManifest, cleanInbox, downloadFile, downloadFileBytes, downloadOutsideFile, saveInInbox, saveOutsideFile, signManifest, uploadFile } from "./file-transfer.ts";
+import { FileCheckError, FileGone, LivePull, checkManifest, cleanInbox, downloadFile, downloadFileBytes, downloadOutsideFile, dropOutbox, keepForPeer, outboxPieces, saveInInbox, saveOutsideFile, signManifest, uploadFile } from "./file-transfer.ts";
 import { inProject, isSecretPath, noProject, noProjectText, outsideProject, persistentKind } from "../../../plugin/hooks/guard.mjs";
 import type { FileIn, LocalLink } from "./store.ts";
 import { existsSync, promises as fs } from "node:fs";
@@ -403,6 +404,8 @@ export const bigText = (text: string): boolean => Buffer.byteLength(text, "utf8"
 /** "80 KB, 1,028 lines", and why when a text under 64 KB is still too big for one message. */
 const bigSize = (text: string): string => `${textSize(text)}${Buffer.byteLength(text, "utf8") > MAX_TEXT_CHARS ? "" : ", with many quotes, line breaks or special characters"}`;
 
+/** Notices of the last 7 days that are kept to be sent again (store.ts, notices_out). */
+const MAX_NOTICES_OUT = 100;
 /** Contact requests that wait on this computer (one for each person). */
 const MAX_CONTACT_REQUESTS = 100;
 
@@ -748,6 +751,7 @@ export class PeerApp {
     conn.on("ready", (info) => {
       // What other people share with me comes from the server's list (no notice between helpers). A server before 0.3.0 has none.
       this.listsShares = info.shared_rev !== undefined;
+      this.liveFiles = info.files_live === true;
       if (info.shared_rev !== undefined) this.sharedSync = this.syncShared(info.shared_rev).catch((e) => this.log(`shared sessions: ${(e as Error).message}`));
       // (A server before 0.3.0 keeps the requests and says how many; from 0.3.0 on they are on this computer.)
       if (info.requests > 0) this.requestHint = info.requests;
@@ -759,9 +763,16 @@ export class PeerApp {
       void this.sendWaitingControls().catch((e) => this.log(`waiting notices not sent: ${(e as Error).message}`));
       void this.sendKept().catch((e) => this.log(`waiting messages: ${(e as Error).message}`));
       void this.tellDownloads().then(() => this.serverTodo()).catch((e) => this.log(`open steps: ${(e as Error).message}`));
-      if (!this.identity.secrets.next) void this.sendKeyNotices().catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
+      void this.dropFilesOfGoneWindows().catch((e) => this.log(`files of closed windows: ${(e as Error).message}`));
+      // (A notice of new keys that could not go out at all goes now, as before; what went out goes again only when asked.)
+      if (!this.identity.secrets.next) void this.sendKeyNotices(null, true).catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
+      void this.keptAgain().catch((e) => this.log(`kept notices not sent: ${(e as Error).message}`));
     });
     conn.on("frame", (f) => {
+      if (f.t === "file_piece" && typeof f.code === "string" && typeof f.id === "string") this.livePulls.get(`${f.code} ${f.id}`)?.piece(Number(f.i), Number(f.n), String(f.data ?? ""), f.gone === 1);
+      if (f.t === "file_want") void this.serveFile(f).catch((e) => this.log(`file not given: ${(e as Error).message}`));
+      if (f.t === "file_news") void this.onFileNews(f).catch((e) => this.log(`file news: ${(e as Error).message}`));
+      if (f.t === "again" && isCode(f.code)) void this.onAgain(f.code).catch((e) => this.log(`sending again: ${(e as Error).message}`));
       if (f.t === "shared") void this.inOrder(() => this.onSharedFrame(f)).catch((e) => this.log(`shared session: ${(e as Error).message}`));
       if (f.t === "requests" && typeof f.n === "number") this.requestHint = f.n;
       // A webhook request that the server passed on: checked on this computer, and answered (hook-events.ts).
@@ -1085,13 +1096,20 @@ export class PeerApp {
    * now. "old": nothing changed. "unknown": the server cannot be reached, so both key pairs stay saved.
    */
   /** Tell the contacts about my new keys (signed with the old ones); who could not be told yet, and why. */
-  private async sendKeyNotices(): Promise<Map<string, string>> {
+  private async sendKeyNotices(only: string | null = null, unsent = false): Promise<Map<string, string>> {
     const failed = new Map<string, string>();
-    for (const n of (await loadState()).key_notices ?? []) {
+    for (const n of ((await loadState()).key_notices ?? []).filter((x) => (only === null || x.code === only) && !(unsent && x.sent))) {
       const c = (await loadContacts()).find((x) => isPerson(x, n.code));
       if (c && !c.blocked && Date.now() - n.at < 7 * 24 * 3_600_000) {
         try {
+          // The server's answer never says if that person's helper took it (it is hidden), and nothing waits at the server:
+          // the notice stays here for 7 days and goes again when that person logs in ("again") or at this computer's login.
           await this.sendEnvelope(n.env, c.relay);
+          if (!n.sent)
+            await updateState((s) => {
+              for (const x of s.key_notices ?? []) if (x.env.id === n.env.id) x.sent = true;
+            });
+          continue;
         } catch (e) {
           failed.set(n.code, (e as Error).message);
           if (!(e instanceof RelayCallError && e.code === "unknown_code")) continue;
@@ -1219,7 +1237,7 @@ export class PeerApp {
     // that: their descriptions stay in memory with the message, nothing is downloaded, and no list names them.
     const held: FileIn[] = [];
     const waits = kind.access === "wait";
-    const fileLines = Array.isArray(plain.files) && plain.files.length ? await this.receiveFiles(c, env, plain.files, plain.long_text === true, waits ? held : null) : [];
+    const fileLines = Array.isArray(plain.files) && plain.files.length ? await this.receiveFiles(c, env, plain.files, plain.long_text === true, waits ? held : null, typeof plain.from_session === "string" && isSessionTarget(plain.from_session) ? plain.from_session : null) : [];
     const body = [plain.text, ...fileLines].filter((x) => x).join("\n");
     return {
       ...(waits && held.length ? { ask: { text: plain.text, files: held, long: held.length === 1 && held[0]!.long_text === true } } : {}),
@@ -2180,9 +2198,23 @@ export class PeerApp {
     const max = fileMaxBytes();
     const ok: CheckedFile[] = [];
     const refused: string[] = [];
+    // A server from 0.3.0 on: the count of the day first, before any file is read (a line that would go over the count sends
+    // nothing and uses nothing up). Then one file at a time: read, checked, encrypted into the outbox, and not held in memory.
+    const live = this.liveFiles;
+    if (live) {
+      if (paths.length > MAX_FILES_IN) throw new UserError(`Nothing was sent: one message takes at most ${MAX_FILES_IN} files, and this line has ${paths.length}.`);
+      const r = (await this.requireConn().request("file_offer", { n: paths.length, dry: true }, 20_000)) as { left?: unknown; resets?: unknown };
+      const left = typeof r?.left === "number" ? r.left : Infinity;
+      if (paths.length > left)
+        throw new UserError(left <= 0 ? `Nothing was sent: you sent the most files for today. The count starts again at ${String(r.resets ?? "00:00 UTC")}.` : `Nothing was sent: you can send ${left} more ${left === 1 ? "file" : "files"} today, and this line has ${paths.length}.`);
+    }
     for (const p of paths) {
       try {
-        ok.push(await prepareFile(p, max, cwd));
+        const f = await prepareFile(p, max, cwd);
+        if (live) {
+          const k = await keepForPeer(f);
+          ok.push({ ...f, bytes: new Uint8Array(0), kept: k.manifest });
+        } else ok.push(f);
       } catch (e) {
         if (e instanceof FileRefused) refused.push(e.message);
         else throw e;
@@ -2230,13 +2262,25 @@ export class PeerApp {
   ): Promise<Record<string, unknown>> {
     const conn = this.requireConn();
     const msgId = ulid();
-    const total = files.reduce((a, f) => a + f.bytes.length, 0);
+    const total = files.reduce((a, f) => a + (f.kept?.size ?? f.bytes.length), 0);
     let sentBytes = 0;
     const manifests: FileManifest[] = [];
     const notes: string[] = [];
     await this.reloadKeys(); // the file keys are signed below
     const bind = { from: this.identity.code, to: c.code, to_session: t.endpoint, msg_id: msgId };
+    // A server from 0.3.0 on keeps no file: it stays here, encrypted, until the receiver takes it (see serveFile). The
+    // server still counts the files of a day, before anything goes.
+    const live = this.liveFiles;
     for (const [i, f] of files.entries()) {
+      if (live) {
+        const size = f.kept?.size ?? f.bytes.length;
+        this.progress?.(`Preparing ${i + 1} of ${files.length}: ${f.name} (${sizeText(size)})`, sentBytes, total);
+        const m = f.kept ?? (await keepForPeer(f)).manifest;
+        sentBytes += size;
+        manifests.push(signManifest(m, bind, this.identity.signSk));
+        notes.push(...f.notes);
+        continue;
+      }
       const report = () => this.progress?.(`Uploading ${i + 1} of ${files.length}: ${f.name} (${sizeText(sentBytes)} of ${sizeText(total)})`, sentBytes, total);
       report();
       let last = Date.now();
@@ -2262,13 +2306,13 @@ export class PeerApp {
       manifests.push(signManifest(r.manifest, bind, this.identity.signSk));
       notes.push(...f.notes);
     }
-    this.progress?.(`Uploaded ${files.length} file(s), ${sizeText(total)}.`, total, total);
+    this.progress?.(live ? `Ready: ${files.length} file(s), ${sizeText(total)}.` : `Uploaded ${files.length} file(s), ${sizeText(total)}.`, total, total);
     const to = { code: c.code, relay: c.relay, sign_pk: c.sign_pk, box_pk: c.box_pk, name: c.name, contact: c };
     const env = this.buildPeer(to, { text, hop: 0, files: manifests, id: msgId, ...extra }, t.endpoint);
     this.targetNames.set(env.id, t.name);
     // Recorded before the message goes: the receiver can refuse a file at once.
     await updateState((s) => {
-      s.files_sent = [...(s.files_sent ?? []), ...manifests.map((m) => ({ id: m.id, msg_id: msgId, name: m.name, size: m.size, to: c.code, to_name: c.name, state: "uploaded" as const, at: Date.now() }))].slice(-500);
+      s.files_sent = [...(s.files_sent ?? []), ...manifests.map((m) => ({ id: m.id, msg_id: msgId, name: m.name, size: m.size, to: c.code, to_name: c.name, state: "uploaded" as const, at: Date.now(), ...(live ? { live: true as const, session: this.session, csize: m.csize } : {}) }))].slice(-500);
     });
     const info: SentInfo = { ...(extra.reply_to ? { reply_to: extra.reply_to } : {}) };
     let r: SendResult;
@@ -2297,6 +2341,8 @@ export class PeerApp {
       });
       return this.describeSend(to, r, null);
     }
+    // The files of the day count now, for what really went out (a long message counts as a message, not as files).
+    if (live && !extra.long_text) await conn.request("file_offer", { n: manifests.length, bytes: total }, 20_000).catch((e: Error) => this.log(`files not counted: ${e.message}`));
     const names = manifests.map((m) => m.name).join(", ");
     if (extra.long_text) {
       return {
@@ -2307,8 +2353,9 @@ export class PeerApp {
     }
     return {
       status: r.status,
+      sent_files: files.flatMap((f, i) => (f.path ? [{ path: f.path, sha256: manifests[i]!.sha256 }] : [])),
       say: answer(done(`${names} sent to ${c.name}, ${sizeText(total)}`), {
-        notes: [`${c.name} decides when to download ${manifests.length === 1 ? "it" : "them"}.`, ...notes.map((n) => `${n.charAt(0).toUpperCase()}${n.slice(1)}.`), refused.length ? `Not sent: ${refused.join("; ")}.` : null],
+        notes: [`${c.name} decides when to download ${manifests.length === 1 ? "it" : "them"}.`, ...notes.map((n) => `${n}.`), refused.length ? `Not sent: ${refused.join("; ")}.` : null],
       }),
       msg_id: env.id,
     };
@@ -2316,7 +2363,116 @@ export class PeerApp {
 
   /** Files that were uploaded for a message that did not go: delete them at the relay (an older relay keeps them 24 hours). */
   private dropUploads(manifests: FileManifest[]): void {
-    for (const m of manifests) void this.conn?.request("file_put_abort", { id: m.id }).catch(() => {});
+    const kept = manifests.filter((m) => m.via === "live").map((m) => m.id);
+    if (kept.length) void dropOutbox(kept);
+    for (const m of manifests.filter((x) => x.via !== "live")) void this.conn?.request("file_put_abort", { id: m.id }).catch(() => {});
+  }
+
+  // ------------------------------------------------------------------ a file between two sessions, live
+
+  /** Files that this helper fetches now (sender's code and file id -> the pieces that came). */
+  private livePulls = new Map<string, LivePull>();
+  /** Files that this helper gives now: a new question for the same file ends the one before. */
+  private serving = new Map<string, number>();
+  private skippedOnce = false;
+
+  /** The receiver's helper asks for a file that this session sent: its pieces go, from the outbox on this computer. */
+  private async serveFile(f: Record<string, unknown>): Promise<void> {
+    const code = String(f.code ?? "");
+    const id = String(f.id ?? "");
+    const at = Number(f.at ?? 0);
+    const rec = ((await loadState()).files_sent ?? []).find((x) => x.id === id && x.live);
+    // Only the person it was sent to, from the session that sent it, and only while it is not taken or refused.
+    if (!rec || rec.to !== code || rec.session !== this.session || !Number.isInteger(at) || at < 0) return;
+    const conn = this.conn;
+    if (!conn) return;
+    const to = { to: code, session: String(f.session ?? ""), id };
+    const pieces = rec.state === "uploaded" && rec.csize ? await outboxPieces(id, rec.csize, at) : null;
+    if (!pieces) return void (await conn.request("file_piece", { ...to, gone: true }, 20_000).catch(() => {}));
+    const token = Date.now() + Math.random();
+    this.serving.set(`${code} ${id}`, token);
+    // (Tests: one piece is left out one time, as a piece that got lost on its way.)
+    const skip = TEST_BUILD && !this.skippedOnce && process.env.PEERLINK_TEST_SKIP_PIECE === String(at);
+    if (skip) this.skippedOnce = true;
+    for (const p of skip ? pieces.slice(1) : pieces) {
+      if (this.serving.get(`${code} ${id}`) !== token) return;
+      const r = (await conn.request("file_piece", { ...to, ...p }, 120_000).catch(() => null)) as { passed?: unknown } | null;
+      if (r?.passed !== true) break;
+    }
+    if (this.serving.get(`${code} ${id}`) === token) this.serving.delete(`${code} ${id}`);
+  }
+
+  /** The receiver says what happened to files of mine: the timeline, and the outbox copy goes. */
+  private async onFileNews(f: Record<string, unknown>): Promise<void> {
+    const code = String(f.code ?? "");
+    const ids = (Array.isArray(f.ids) ? f.ids : []).map(String).filter((x) => ULID_RE.test(x));
+    const state = f.outcome === "downloaded" ? "downloaded" : "refused";
+    const mine = ((await loadState()).files_sent ?? []).filter((x) => ids.includes(x.id) && x.to === code && x.live && x.state === "uploaded");
+    if (!mine.length) return;
+    await dropOutbox(mine.map((x) => x.id));
+    for (const x of mine) {
+      const line = await this.onFileOutcome({ t: "system", id: ulid(), to: this.identity.code, ts: Date.now(), event: `file_${state}`, text: "", data: { file_id: x.id, ...(typeof f.reason === "string" ? { reason: f.reason.slice(0, 200) } : {}) } } as SystemPlain);
+      // (Only the session that sent it hears a refusal, as before: one of peerlink's fixed sentences.)
+      if (line && x.session === this.session) await this.fileLine(line).catch((e) => this.log(`file line: ${(e as Error).message}`));
+    }
+  }
+
+  /** A line about a file of mine for this session (as the server's notice did before 0.3.0). */
+  private async fileLine(text: string): Promise<void> {
+    const env: Envelope = { v: 1, id: ulid(), kind: "system", from: "relay", to: this.identity.code, session: this.session, hop: 0, ts: Date.now(), ciphertext: "" };
+    await this.deliverToClaude(env, { content: text, meta: cleanMeta({ kind: "system", event: "file_refused", msg_id: env.id }) });
+  }
+
+  /** The bytes of a file between two sessions, fetched live from the sender's session (nothing waits at the server). */
+  private async pullLive(f: FileIn, onBytes: (n: number) => void): Promise<Uint8Array> {
+    const conn = this.requireConn();
+    if (!f.from_session) throw new FileGone("unknown");
+    const k = `${f.from} ${f.id}`;
+    const pull = new LivePull(f.from, f.id, f.manifest.csize);
+    this.livePulls.set(k, pull);
+    let asked = 0;
+    const want = async (at: number): Promise<string> => {
+      if (asked++) this.log(`${f.name}: no piece for a moment; asked again from piece ${at + 1}`);
+      return String(((await conn.request("file_want", { from: f.from, id: f.id, session: f.from_session, at }, 30_000)) as { status?: unknown } | null)?.status ?? "");
+    };
+    try {
+      return await pull.run(want, onBytes, TEST_BUILD ? Number(process.env.PEERLINK_TEST_PIECE_WAIT_MS ?? 30_000) : 30_000);
+    } finally {
+      this.livePulls.delete(k);
+    }
+  }
+
+  /** The sender's words for a file that cannot come live: its session is closed, or it does not have the file any more. */
+  private static goneWords(f: FileIn, e: FileGone): string {
+    return e.message === "closed" || e.message === "offline"
+      ? `it is not available any more: ${f.from_name} closed the session that sent it. Ask ${f.from_name} to send it again`
+      : `it is not available any more: ${f.from_name}'s computer does not have it now. Ask ${f.from_name} to send it again`;
+  }
+
+  /** Files of a message that this session does not take: each sender hears it (live: from helper to helper; else the server). */
+  protected refuseFiles(files: Array<Pick<FileIn, "id" | "from" | "manifest">>, reason: string): void {
+    const live = new Map<string, string[]>();
+    const old: string[] = [];
+    for (const f of files) {
+      if (f.manifest?.via === "live") live.set(f.from, [...(live.get(f.from) ?? []), f.id]);
+      else old.push(f.id);
+    }
+    for (const [to, ids] of live) void this.conn?.request("file_news", { to, ids: ids.slice(0, 50), outcome: "refused", reason }).catch(() => {});
+    if (old.length) void this.conn?.request("file_reject", { ids: old.slice(0, 50), reason }).catch(() => {});
+  }
+
+  /** The window that sent files closes: what nobody took is not available any more (the copies here go). */
+  protected async dropSentFiles(): Promise<void> {
+    const ids: string[] = [];
+    await updateState((s) => {
+      for (const x of s.files_sent ?? [])
+        if (x.live && x.session === this.session && x.state === "uploaded") {
+          x.state = "expired";
+          x.note = "the session that sent it was closed";
+          ids.push(x.id);
+        }
+    });
+    if (ids.length) await dropOutbox(ids);
   }
 
   /**
@@ -2405,7 +2561,7 @@ export class PeerApp {
   }
 
   /** Receiver: check each file description; keep the good ones (not downloaded); one line for each. */
-  private async receiveFiles(c: Contact, env: Envelope, files: FileManifest[], longText = false, hold: FileIn[] | null = null): Promise<string[]> {
+  private async receiveFiles(c: Contact, env: Envelope, files: FileManifest[], longText = false, hold: FileIn[] | null = null, fromSession: string | null = null): Promise<string[]> {
     // A long message: one plain-text file that is the message itself. It comes like a message (no file
     // question, also when files are off) and downloads at once; reading it is still guarded.
     const long = longText && files.length === 1 && typeof files[0]?.type === "string" && files[0].type.startsWith("text/plain");
@@ -2426,17 +2582,18 @@ export class PeerApp {
       const err = checkManifest(m, { from: c.code, to: this.identity.code, to_session: this.session, msg_id: env.id }, fromB64(c.sign_pk), max);
       const name = typeof m?.name === "string" ? oneLine(m.name, 120) : "a file";
       if (err) {
-        await conn?.request("file_reject", { id: String(m?.id ?? ""), reason: err }).catch(() => {});
+        if (m?.via === "live" && ULID_RE.test(String(m.id))) this.refuseFiles([{ id: m.id, from: c.code, manifest: m }], err);
+        else await conn?.request("file_reject", { id: String(m?.id ?? ""), reason: err }).catch(() => {});
         lines.push(`${c.name} sent ${name}, but it was refused: ${err}.`);
         continue;
       }
       if (!long && (off.contacts.includes(c.code) || off.sessions.includes(this.session))) {
-        await conn?.request("file_reject", { id: m.id, reason: "files are turned off there" }).catch(() => {});
+        this.refuseFiles([{ id: m.id, from: c.code, manifest: m }], "files are turned off there");
         lines.push(`${c.name} tried to send ${name}; it was refused, because files are turned off ${off.contacts.includes(c.code) ? `for ${c.name}` : "in this session"}.`);
         void lower;
         continue;
       }
-      keep.push({ id: m.id, msg_id: env.id, from: c.code, from_name: c.name, session: this.session, name: m.name, size: m.size, type: m.type, manifest: m, received_at: Date.now(), state: "waiting", ...(long ? { long_text: true } : {}) });
+      keep.push({ id: m.id, msg_id: env.id, from: c.code, from_name: c.name, session: this.session, name: m.name, size: m.size, type: m.type, manifest: m, received_at: Date.now(), state: "waiting", ...(long ? { long_text: true } : {}), ...(fromSession ? { from_session: fromSession } : {}) });
       lines.push(hold ? (long ? `A long message (${sizeText(m.size)}).` : `File: ${m.name} (${sizeText(m.size)}, ${kindWord(m.type)}). Fetched only after your yes.`) : PeerApp.fileLine(c.name, m, long));
     }
     // The sender is asked first: the descriptions go back to the caller, and nothing is saved or downloaded here.
@@ -2459,7 +2616,7 @@ export class PeerApp {
   /** A long message of a sender who is asked first: its text, into memory only (the owner reads it with "peerlink inbox"). */
   protected async longTextInMemory(f: FileIn): Promise<Uint8Array> {
     const conn = this.requireConn();
-    const r = await downloadFileBytes(f.manifest, { request: (op, args) => conn.request(op, args, 60_000), origin: this.fileOrigin(), msgId: f.msg_id, maxBytes: fileMaxBytes(), onBytes: () => {} });
+    const r = await downloadFileBytes(f.manifest, { request: (op, args) => conn.request(op, args, 60_000), origin: this.fileOrigin(), msgId: f.msg_id, maxBytes: fileMaxBytes(), onBytes: () => {}, ...(f.manifest.via === "live" ? { cipher: () => this.pullLive(f, () => {}) } : {}) });
     return r.bytes;
   }
 
@@ -2482,7 +2639,8 @@ export class PeerApp {
   /** The owner said no (or the message ended): its files are refused at the server. (A chat app's file is only in this helper's memory: it goes.) */
   protected rejectFiles(files: FileIn[], outside: string | null, reason: string): void {
     if (outside && this.heldChatFiles.delete(outside)) outside = null;
-    for (const id of [...files.map((f) => f.id), ...(outside ? [outside] : [])]) void this.conn?.request("file_reject", { id, reason }).catch(() => {});
+    this.refuseFiles(files, reason);
+    if (outside) void this.conn?.request("file_reject", { id: outside, reason }).catch(() => {});
   }
 
   /**
@@ -2495,6 +2653,7 @@ export class PeerApp {
     if (/not shared/.test(r)) return "that session is not shared with you any more";
     // (The window closed before the person fetched it: nothing of it is kept there. Send it again when the session is open.)
     if (/was closed before/.test(r)) return "that session was closed before it took the file; send it again when it is open";
+    if (/session ended/.test(r)) return "that session was closed before the person answered; send it again when it is open";
     if (/no longer on/.test(r)) return "the peerlink server did not have it any more; send it again";
     if (/hash|changed|decrypt/.test(r)) return "the file was changed on the way";
     if (/signature|signed|manifest|does not match|not for this/.test(r)) return "its signature did not check";
@@ -2532,6 +2691,7 @@ export class PeerApp {
    * (the newest one), or a part of a name when only one name has it.
    */
   private async findFileIn(query: string): Promise<FileIn | null> {
+    query = query.trim().replace(/^(["'])(.*)\1$/, "$2");
     const q = query.trim().replace(/^#/, "").toLowerCase();
     if (!q) return null;
     const list = ((await loadState()).files_in ?? []).filter((f) => f.session === this.session).reverse();
@@ -2546,10 +2706,35 @@ export class PeerApp {
 
   /** No such file in this session: say so, and name my other session that got it. */
   private async noFile(query: string): Promise<UserError> {
-    const q = query.trim().toLowerCase();
+    const q = query.trim().replace(/^(["'])(.*)\1$/, "$2").toLowerCase();
     const other = ((await loadState()).files_in ?? []).find((f) => f.session !== this.session && f.name.toLowerCase() === q);
     const where = other ? (await endpointById(other.session))?.name : undefined;
+    // (A window with the same name that is gone: an earlier window of this folder, not another session to go to.)
+    const here = (await endpointById(this.session))?.name ?? this.sessionLabel;
+    if (other && where === here && !other.from.includes(":") && other.state !== "downloaded" && !(await findHelperFor(other.session)))
+      return new UserError(`${other.name} was sent to an earlier window of "${where}", which is closed. Ask ${other.from_name} to send it again.`);
     return new UserError(`No file named "${oneLine(query, 80)}" was sent to this session.${where ? ` It was sent to your session "${where}": type the same command there.` : " To see the files: peerlink files"}`);
+  }
+
+  /**
+   * A window that closed with no goodbye (a crash, a killed terminal) could not give back the files that were announced to
+   * it: this helper does it at its start, so that their senders hear it. (Only a window that is gone for a minute.)
+   */
+  private async dropFilesOfGoneWindows(): Promise<void> {
+    if (!isEndpointId(this.session)) return;
+    const gap = TEST_BUILD && process.env.PEERLINK_TEST_GONE_WINDOW_MS ? Number(process.env.PEERLINK_TEST_GONE_WINDOW_MS) : 60_000;
+    const waiting = ((await loadState()).files_in ?? []).filter((f) => f.state === "waiting" && f.session !== this.session && Date.now() - f.received_at > gap);
+    const gone: FileIn[] = [];
+    for (const s of new Set(waiting.map((f) => f.session))) if (!(await findHelperFor(s))) gone.push(...waiting.filter((f) => f.session === s));
+    if (!gone.length) return;
+    await updateState((st) => {
+      for (const x of st.files_in ?? [])
+        if (gone.some((g) => g.id === x.id && g.session === x.session)) {
+          x.state = "refused";
+          x.note = "the window was closed before it took the file";
+        }
+    });
+    this.refuseFiles(gone, "that session was closed before it took the file");
   }
 
   /** A saved file whose copy is gone (received files are deleted after 24 hours, or earlier when the folder is full). */
@@ -2585,7 +2770,8 @@ export class PeerApp {
   private async tellDownloads(): Promise<void> {
     for (const f of ((await loadState()).files_in ?? []).filter((x) => x.told === false)) {
       try {
-        await this.requireConn().request("file_done", { id: f.id });
+        if (f.manifest?.via === "live") await this.requireConn().request("file_news", { to: f.from, ids: [f.id], outcome: "downloaded" });
+        else await this.requireConn().request("file_done", { id: f.id });
       } catch (e) {
         this.log(`the server was not told that file ${f.id} is here: ${(e as Error).message}`);
         if (!(e instanceof RelayCallError) || !/not_found|gone/.test(e.code)) continue;
@@ -2627,18 +2813,20 @@ export class PeerApp {
     let gotBytes = 0;
     let last = 0;
     try {
+      const onBytes = (n: number) => {
+        gotBytes += n;
+        if (Date.now() - last > 500) {
+          last = Date.now();
+          this.progress?.(`Downloading ${f.name} (${sizeText(Math.min(gotBytes, f.size))} of ${sizeText(f.size)})`, gotBytes, f.manifest.csize);
+        }
+      };
       const r = await downloadFile(f.manifest, {
         request: (op, args) => conn.request(op, args, 60_000),
         origin: this.fileOrigin(),
         msgId: f.msg_id,
         maxBytes: fileMaxBytes(),
-        onBytes: (n) => {
-          gotBytes += n;
-          if (Date.now() - last > 500) {
-            last = Date.now();
-            this.progress?.(`Downloading ${f.name} (${sizeText(Math.min(gotBytes, f.size))} of ${sizeText(f.size)})`, gotBytes, f.manifest.csize);
-          }
-        },
+        onBytes,
+        ...(f.manifest.via === "live" ? { cipher: () => this.pullLive(f, onBytes) } : {}),
       });
       // Saved here first: if the connection drops now, the file is not lost (the relay keeps its copy for 24 hours).
       await updateState((s) => {
@@ -2658,12 +2846,22 @@ export class PeerApp {
         path: r.path,
       };
     } catch (e) {
+      if (e instanceof FileGone) {
+        await updateState((s) => {
+          const x = (s.files_in ?? []).find((y) => y.id === f.id && y.session === f.session);
+          if (x) {
+            x.state = "expired";
+            x.note = "the sender's session was closed";
+          }
+        });
+        throw new UserError(`${f.name} was not saved: ${PeerApp.goneWords(f, e)}.`);
+      }
       const why = e instanceof FileCheckError || e instanceof FileRefused ? e.message : relayWords((e as Error).message);
       // Another window of this project was faster: the file is here.
       const here = ((await loadState()).files_in ?? []).find((y) => y.id === f.id && y.session === f.session);
       if (here?.state === "downloaded" && here.path && existsSync(here.path)) return { say: `${f.name} is already saved: ${here.path}. To read it: peerlink read ${f.name}`, path: here.path };
       // Also when the server lost the stored bytes: its record goes, and the sender learns it.
-      if (e instanceof FileCheckError || e instanceof FileRefused || /no longer on the peerlink server/.test(why)) await conn.request("file_reject", { id: f.id, reason: why }).catch(() => {});
+      if (e instanceof FileCheckError || e instanceof FileRefused || /no longer on the peerlink server/.test(why)) this.refuseFiles([f], why);
       await updateState((s) => {
         const x = (s.files_in ?? []).find((y) => y.id === f.id && y.session === f.session);
         if (x && (e instanceof FileCheckError || e instanceof FileRefused || /no longer on the peerlink server/.test(why))) {
@@ -2878,8 +3076,64 @@ export class PeerApp {
     const { nonce, ciphertext } = boxEncryptAfterNm(utf8(JSON.stringify(plain)), this.sharedKey(c));
     const env: Envelope = { v: 1, id, kind: "peer", from: this.identity.code, to: c.code, session: CONTROL_SESSION, hop: 0, ts: created_at, nonce: toB64(nonce), ciphertext: toB64(ciphertext) };
     const r = await this.sendEnvelope(env, c.relay);
-    return { id, status: String((r as { status?: unknown } | null)?.status ?? "") };
+    const status = String((r as { status?: unknown } | null)?.status ?? "");
+    // A request for access and its answer are kept here for 7 days (the newest of each kind for one person): the server
+    // keeps no notice, and its answer does not say if a helper of that person took it (see onAgain). ("delivered": a server
+    // before 0.3.0 gave it to an open helper. "request_sent": that person has no contact with this code.)
+    if ((op === "access_request" || op === "access_answer") && status !== "delivered" && status !== "request_sent")
+      await updateState((s) => {
+        s.notices_out = [...(s.notices_out ?? []).filter((x) => !(x.code === c.code && x.op === op)), { code: c.code, op, env, at: created_at }].slice(-MAX_NOTICES_OUT);
+      });
+    return { id, status };
   }
+
+  /**
+   * The server says: a helper of `code` logged in, and something of this person did not reach them while they were closed.
+   * The server keeps none of it (it knows only that there was something), so this computer sends again what it has for
+   * them: the kept notices of the last 7 days, the notices of new keys, and the last word about each of their messages.
+   * (Every open helper of this computer hears the call: one of them does it.)
+   */
+  private async onAgain(code: string): Promise<void> {
+    const c = (await loadContacts()).find((x) => isPerson(x, code));
+    if (!c || c.blocked) return;
+    let mine = false;
+    await updateState((s) => {
+      const now = Date.now();
+      if (now - (s.again_at?.[code] ?? 0) < 5000) return;
+      s.again_at = { ...Object.fromEntries(Object.entries(s.again_at ?? {}).filter(([, at]) => now - at < 60_000)), [code]: now };
+      mine = true;
+    });
+    if (!mine) return;
+    await this.noticesAgain(code);
+    if (!this.identity.secrets.next) await this.sendKeyNotices(code).catch((e) => this.log(`key notices not sent again: ${(e as Error).message}`));
+    await this.receiptsAgain(code).catch((e) => this.log(`receipts not sent again: ${(e as Error).message}`));
+  }
+
+  /** The kept notices for one person (or all), in the order they were made. */
+  private async noticesAgain(code: string | null): Promise<void> {
+    const contacts = await loadContacts();
+    for (const n of ((await loadState()).notices_out ?? []).filter((x) => (code === null || x.code === code) && Date.now() - x.at < 7 * 24 * 3_600_000)) {
+      const c = contacts.find((x) => isPerson(x, n.code));
+      if (!c || c.blocked || c.key_mismatch || c.key_confirm) continue;
+      await this.sendEnvelope(n.env, c.relay).catch((e) => this.log(`notice not sent again: ${(e as Error).message}`));
+    }
+  }
+
+  /** Connected: the kept notices and the notices of new keys go again, at most every 10 minutes for this computer. */
+  private async keptAgain(): Promise<void> {
+    let now = false;
+    await updateState((s) => {
+      if (Date.now() - (s.notices_again_at ?? 0) < 10 * 60_000) return;
+      s.notices_again_at = Date.now();
+      now = true;
+    });
+    if (!now) return;
+    await this.noticesAgain(null);
+    if (!this.identity.secrets.next) await this.sendKeyNotices().catch((e) => this.log(`key notices not sent: ${(e as Error).message}`));
+  }
+
+  /** Extension point (session-app.ts): the last word about each message of `code`, again. */
+  protected async receiptsAgain(_code: string): Promise<void> {}
 
   /** A share, unshare or answer could not go out now: it waits (the last tellContact calls). */
   noticeWaits = false;
@@ -3108,6 +3362,8 @@ export class PeerApp {
 
   /** The server of this connection keeps that list (0.3.0 on). */
   private listsShares = false;
+  /** This server passes a file between two sessions live (0.3.0), and keeps none: the sender's helper keeps it. */
+  private liveFiles = false;
   /** The list of this login is read (caughtUp waits for it). */
   private sharedSync: Promise<void> = Promise.resolve();
 
@@ -3116,9 +3372,14 @@ export class PeerApp {
    * words give the same sealed text (its nonce comes from the words and the key), so the server sees when nothing changed
    * and tells nobody. It learns nothing else from that.
    */
-  private sealShare(c: { code: string; box_pk: string }, name: string, access: StrongRow | null, wake?: string): string {
-    // (`w`: the session's second address, only for a person with a strong row there (WAKE). Sealed like the name.)
-    const text = utf8(JSON.stringify({ n: name, ...(access ? { a: access } : {}), ...(wake ? { w: wake } : {}) }));
+  /**
+   * One person's entry of a share list: the session's name and the row, sealed with the pair's key. Inside the seal also the
+   * session's id, the owner's code and the reader's code, so that a server cannot show the entry under another session, or
+   * give it back to its owner as an entry of the other person (both can open what the pair's key sealed). (`w`: the
+   * session's second address, only for a person with a strong row there (WAKE). Sealed like the name.)
+   */
+  private sealShare(c: { code: string; box_pk: string }, session: string, name: string, access: StrongRow | null, wake?: string): string {
+    const text = utf8(JSON.stringify({ s: session, o: this.identity.code, r: c.code, n: name, ...(access ? { a: access } : {}), ...(wake ? { w: wake } : {}) }));
     const key = this.sharedKey(c);
     const nonce = new Uint8Array(createHmac("sha256", key).update("peerlink share entry\n").update(text).digest().subarray(0, 24));
     const ct = boxEncryptAfterNmWith(text, nonce, key);
@@ -3128,14 +3389,16 @@ export class PeerApp {
     return toB64(out);
   }
 
-  private openShare(c: { code: string; box_pk: string }, sealed: string): { name: string; access: StrongRow | null; wake?: string } | null {
+  private openShare(c: { code: string; box_pk: string }, session: string, sealed: string): { name: string; access: StrongRow | null; wake?: string } | null {
     try {
       const all = fromB64(sealed);
       const [nonce, ct] = [all.subarray(0, 24), all.subarray(24)];
       for (const kp of this.identity.boxKeyPairs) {
         const pt = boxDecryptAfterNm(ct, nonce, this.sharedKey(c, kp.sk));
         if (!pt) continue;
-        const p = JSON.parse(fromUtf8(pt)) as { n?: unknown; a?: unknown; w?: unknown };
+        const p = JSON.parse(fromUtf8(pt)) as { s?: unknown; o?: unknown; r?: unknown; n?: unknown; a?: unknown; w?: unknown };
+        // (Made by that person, for me, for this session: anything else is no entry.)
+        if (p.s !== session || p.o !== c.code || p.r !== this.identity.code) return null;
         return typeof p.n === "string" ? { name: p.n, access: p.a === "always" || p.a === "me" ? p.a : null, ...(isWakeId(p.w) ? { wake: p.w } : {}) } : null;
       }
     } catch {
@@ -3155,7 +3418,7 @@ export class PeerApp {
       const w: { wake?: string; row?: StrongRow } = await wakeFor(ep.id, code).catch(() => ({}));
       const own = rowOf(ep, c, process.pid);
       const row = own === "ask" ? (w.row ?? "ask") : own;
-      out[code] = this.sealShare(c, ep.name, row === "ask" ? null : row, row === "ask" ? undefined : w.wake);
+      out[code] = this.sealShare(c, ep.id, ep.name, row === "ask" ? null : row, row === "ask" ? undefined : w.wake);
     }
     return out;
   }
@@ -3167,7 +3430,7 @@ export class PeerApp {
     if (typeof f.rev === "number") await updateState((s) => void (s.shared_rev = f.rev as number));
     if (!c || c.blocked) return;
     if (f.name === null) return this.unsharedWithMe(c, f.session);
-    const p = typeof f.name === "string" ? this.openShare(c, f.name) : null;
+    const p = typeof f.name === "string" ? this.openShare(c, f.session, f.name) : null;
     if (p) await this.sharedWithMe(c, f.session, p.name, p.access, false, p.wake);
   }
 
@@ -3179,7 +3442,7 @@ export class PeerApp {
     const open: Array<{ c: Contact; session: string; name: string; access: StrongRow | null; wake?: string }> = [];
     for (const x of r.list ?? []) {
       const c = contacts.find((y) => isPerson(y, x.code));
-      const p = c && !c.blocked && isEndpointId(x.session) && typeof x.name === "string" ? this.openShare(c, x.name) : null;
+      const p = c && !c.blocked && isEndpointId(x.session) && typeof x.name === "string" ? this.openShare(c, x.session, x.name) : null;
       if (c && p) open.push({ c, session: x.session, ...p });
     }
     await this.inOrder(async () => {

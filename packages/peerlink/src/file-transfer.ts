@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { OUTSIDE_FILE_EXTRA, ULID_RE, fileSignMessage, fromB64, toB64, type FileManifest } from "@peerlink/protocol";
+import { FILE_PIECE_BYTES, OUTSIDE_FILE_EXTRA, ULID_RE, fileSignMessage, fromB64, toB64, ulid, type FileManifest } from "@peerlink/protocol";
 import { fileCipherSize, fileDecrypt, fileEncrypt, randomBuf, sign, verify } from "@peerlink/protocol/sodium";
 import { classify, safeName, sizeText, type CheckedFile } from "./files.ts";
 import { envNumber, peerlinkHome } from "./fsutil.ts";
@@ -145,7 +145,7 @@ function silence(ms = 60_000): { signal: AbortSignal; heard: () => void } {
 /** Download, verify and decrypt one file into the quarantine folder. */
 export async function downloadFile(
   m: FileManifest,
-  o: { request: Request; origin: string; msgId: string; maxBytes: number; onBytes: (n: number) => void },
+  o: { request: Request; origin: string; msgId: string; maxBytes: number; onBytes: (n: number) => void; cipher?: () => Promise<Uint8Array> },
 ): Promise<{ path: string; kind: string }> {
   const r = await downloadFileBytes(m, o);
   return { path: await saveInInbox(o.msgId, m.name, r.bytes), kind: r.kind };
@@ -154,10 +154,11 @@ export async function downloadFile(
 /** The same, into memory only: nothing is written to this computer. (A long message of a sender who is asked first.) */
 export async function downloadFileBytes(
   m: FileManifest,
-  o: { request: Request; origin: string; msgId: string; maxBytes: number; onBytes: (n: number) => void },
+  o: { request: Request; origin: string; msgId: string; maxBytes: number; onBytes: (n: number) => void; cipher?: () => Promise<Uint8Array> },
 ): Promise<{ bytes: Uint8Array; kind: string }> {
   inboxFolder(o.msgId, m.name); // checked before anything is downloaded
-  const cipher = await getCipher(m.id, m.csize, o);
+  // (A file between two sessions comes live from the sender's helper; a file of an older server from its bucket.)
+  const cipher = o.cipher ? await o.cipher() : await getCipher(m.id, m.csize, o);
   if (TESTS && process.env.PEERLINK_TEST_FLIP_BYTE === "1" && cipher.length > 0) {
     const at = Math.min(100, cipher.length - 1);
     cipher[at] = (cipher[at] ?? 0) ^ 1; // tests: a changed byte
@@ -300,6 +301,124 @@ export async function cleanInbox(need = 0): Promise<void> {
       await fs.rm(e.dir, { recursive: true, force: true });
       total -= e.size;
     }
+  }
+}
+
+
+// ---------------------------------------------------------------- a file between two sessions, live (0.3.0)
+//
+// The sender's helper encrypts the file with a fresh key (the key travels only in the end-to-end message) and keeps the
+// encrypted bytes here, on the sender's computer, in the outbox: until the receiver took it, the sending session closed,
+// or 24 hours. The receiver's helper asks for it, and the pieces pass through the two open connections: the peerlink server
+// keeps nothing of it. The receiver checks the SHA-256 of the encrypted bytes and of the file itself before it saves it.
+
+export const outboxDir = () => path.join(peerlinkHome(), "outbox");
+const OUTBOX_MS = 24 * 3600 * 1000;
+
+export function outboxPath(id: string): string {
+  if (!ULID_RE.test(id)) throw new FileCheckError("the file's id is not safe");
+  return path.join(outboxDir(), `${id}.bin`);
+}
+
+/** Encrypt one checked file for a contact and keep it in the outbox. Returns its manifest (without the signature). */
+export async function keepForPeer(f: CheckedFile): Promise<{ manifest: Omit<FileManifest, "sig">; key: Uint8Array }> {
+  const key = randomBuf(32);
+  const cipher = fileEncrypt(f.bytes, key);
+  const id = ulid();
+  await fs.mkdir(outboxDir(), { recursive: true, mode: 0o700 });
+  await fs.writeFile(outboxPath(id), cipher, { mode: 0o600 });
+  return {
+    key,
+    manifest: { id, name: f.name, size: f.bytes.length, type: f.type, sha256: sha(f.bytes), csize: cipher.length, csha256: sha(cipher), key: toB64(key), expires: Date.now() + OUTBOX_MS, via: "live" },
+  };
+}
+
+/** The outbox copies go: these ids, or (none named) every copy older than 24 hours. */
+export async function dropOutbox(ids: string[] | null = null): Promise<void> {
+  if (ids) {
+    for (const id of ids) await fs.rm(outboxPath(id), { force: true }).catch(() => {});
+    return;
+  }
+  for (const n of await fs.readdir(outboxDir()).catch(() => [] as string[])) {
+    const p = path.join(outboxDir(), n);
+    const st = await fs.stat(p).catch(() => null);
+    if (st && Date.now() - st.mtimeMs > OUTBOX_MS) await fs.rm(p, { force: true }).catch(() => {});
+  }
+}
+
+/** The pieces of a kept file, as the receiver asked for them (from piece `at` on). Null: it is not here any more. */
+export async function outboxPieces(id: string, csize: number, at: number): Promise<Array<{ i: number; n: number; data: string }> | null> {
+  const bytes = await fs.readFile(outboxPath(id)).catch(() => null);
+  if (!bytes || bytes.length !== csize) return null;
+  const n = Math.max(1, Math.ceil(bytes.length / FILE_PIECE_BYTES));
+  const out: Array<{ i: number; n: number; data: string }> = [];
+  for (let i = at; i < n; i++) out.push({ i, n, data: bytes.subarray(i * FILE_PIECE_BYTES, (i + 1) * FILE_PIECE_BYTES).toString("base64") });
+  return out;
+}
+
+/** Why a live file could not be fetched: the sender's session is closed, or it does not have the file any more. */
+export class FileGone extends Error {}
+
+/** One file that the receiver fetches now: the pieces arrive as frames (app.ts gives them here). */
+export class LivePull {
+  private parts: Uint8Array[] = [];
+  private next = 0;
+  private wake: (() => void) | null = null;
+  private failed: Error | null = null;
+  constructor(
+    readonly code: string,
+    readonly id: string,
+    private csize: number,
+  ) {}
+  get n(): number {
+    return Math.max(1, Math.ceil(this.csize / FILE_PIECE_BYTES));
+  }
+
+  /** A frame from the sender's helper. `gone`: it does not have the file any more. */
+  piece(i: number, n: number, data: string, gone = false): void {
+    if (gone) {
+      this.failed ??= new FileGone("gone");
+      return void this.wake?.();
+    }
+    if (i !== this.next || n !== this.n || this.failed) return;
+    const b = Buffer.from(data, "base64");
+    // Each piece but the last is whole; the sizes must add up to the announced size.
+    if (b.length > FILE_PIECE_BYTES || (i < n - 1 && b.length !== FILE_PIECE_BYTES) || this.parts.reduce((a, p) => a + p.length, 0) + b.length > this.csize) {
+      this.failed = new FileCheckError("the file was changed on the way (a piece has the wrong size)");
+    } else {
+      this.parts.push(b);
+      this.next += 1;
+    }
+    this.wake?.();
+  }
+
+  /**
+   * Ask, and wait for every piece. A gap of 30 seconds asks again from the first missing piece (3 times); the sender's
+   * session that closed ends it at once.
+   */
+  async run(want: (at: number) => Promise<string>, onBytes: (n: number) => void, silentMs = 30_000): Promise<Uint8Array> {
+    for (let asks = 0, from = -1; this.next < this.n; ) {
+      if (this.failed) throw this.failed;
+      // (A file that comes slowly but comes is no failure: the count starts again with each piece.)
+      if (this.next > from) [asks, from] = [0, this.next];
+      const status = await want(this.next);
+      if (status !== "asked") throw new FileGone(status);
+      asks += 1;
+      for (;;) {
+        const before = this.next;
+        await new Promise<void>((done) => {
+          const t = setTimeout(done, silentMs);
+          this.wake = () => (clearTimeout(t), done());
+        });
+        this.wake = null;
+        if (this.failed) throw this.failed;
+        for (let k = before; k < this.next; k++) onBytes(this.parts[k]!.length);
+        if (this.next >= this.n) break;
+        if (this.next === before) break; // silent: ask again from here
+      }
+      if (this.next < this.n && asks >= 4) throw new Error(`the file stopped at ${Math.floor((this.next / this.n) * 100)}%: the sender's connection gave nothing for a while. Ask for it again`);
+    }
+    return new Uint8Array(Buffer.concat(this.parts));
   }
 }
 

@@ -1,6 +1,7 @@
 // The keeper in Node.js: the same as keeper-sh.ts, for Windows, and for a start that does not go through setup's files
 // ("npx peerlink-cli serve", an older setup). Read keeper-sh.ts first: this file must do exactly that, and nothing else.
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +13,11 @@ import { TEST_BUILD } from "./test-build.ts";
 const cli = (TEST_BUILD ? process.env.PEERLINK_KEEPER_HELPER : undefined) ?? fileURLToPath(new URL("./cli.js", import.meta.url));
 const run = path.join(process.env.PEERLINK_HOME || path.join(os.homedir(), ".peerlink"), "run");
 const k = path.join(run, `k-${process.pid}`);
+// (Whatever has this keeper's number is of a keeper that is gone: removed first. Then its own mark: see keeper-sh.ts.)
+for (const f of [`${k}.q`, `${k}.json`, `${k}.at`, `${k}.ref`, `${k}.eof`, `${k}.f`, `${k}.id`, path.join(run, `h-${process.pid}.json`)]) rmSync(f, { force: true, recursive: true });
 mkdirSync(`${k}.q`, { recursive: true, mode: 0o700 });
+const kid = `${process.pid}-${Math.floor(Date.now() / 1000)}-${randomBytes(8).toString("hex")}`;
+writeFileSync(`${k}.id`, `${kid}\n`, { mode: 0o600 });
 
 let child: ChildProcess | null = null;
 let n = 0;
@@ -30,7 +35,7 @@ function start(): void {
   const c = spawn(process.execPath, [cli, "serve", ...process.argv.slice(3)], {
     stdio: ["pipe", "pipe", "inherit"],
     windowsHide: true,
-    env: { ...process.env, PEERLINK_WINDOW_PID: String(process.pid), PEERLINK_AGENT_PID: process.env.PEERLINK_KEEPER_AGENT_PID ?? String(process.ppid), PEERLINK_KEEP_FILE: `${k}.json`, PEERLINK_KEEPER: "node", PEERLINK_KEEP_ENDS: String(n) },
+    env: { ...process.env, PEERLINK_WINDOW_PID: String(process.pid), PEERLINK_AGENT_PID: process.env.PEERLINK_KEEPER_AGENT_PID ?? String(process.ppid), PEERLINK_KEEP_FILE: `${k}.json`, PEERLINK_KEEPER: "node", PEERLINK_KEEP_ENDS: String(n), PEERLINK_KEEP_ID: kid },
   });
   child = c;
   c.stdin!.on("error", () => {});
@@ -61,7 +66,7 @@ function start(): void {
 
 function end(): void {
   over = true;
-  for (const f of [`${k}.json`, `${k}.at`, `${k}.ref`, `${k}.eof`, `${k}.f`, `${k}.q`]) rmSync(f, { force: true, recursive: true });
+  for (const f of [`${k}.json`, `${k}.at`, `${k}.ref`, `${k}.eof`, `${k}.f`, `${k}.id`, `${k}.q`]) rmSync(f, { force: true, recursive: true });
   process.exit(0);
 }
 

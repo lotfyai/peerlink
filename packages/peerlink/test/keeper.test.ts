@@ -13,7 +13,7 @@ const HELPER = `
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 const dir = process.env.T_DIR, log = dir + "/log";
 const w = (o) => appendFileSync(log, JSON.stringify({ pid: process.pid, ...o }) + "\\n");
-w({ ev: "start", window: process.env.PEERLINK_WINDOW_PID, agent: process.env.PEERLINK_AGENT_PID, file: process.env.PEERLINK_KEEP_FILE, ends: process.env.PEERLINK_KEEP_ENDS, args: process.argv.slice(2) });
+w({ ev: "start", window: process.env.PEERLINK_WINDOW_PID, agent: process.env.PEERLINK_AGENT_PID, file: process.env.PEERLINK_KEEP_FILE, ends: process.env.PEERLINK_KEEP_ENDS, id: process.env.PEERLINK_KEEP_ID, args: process.argv.slice(2) });
 const f = process.env.PEERLINK_KEEP_FILE;
 writeFileSync(f, "{}");
 if (existsSync(dir + "/beat")) setInterval(() => { const t = new Date(); utimesSync(f, t, t); }, 200);
@@ -41,7 +41,7 @@ process.stdin.on("data", (d) => { for (const numbered of String(d).split("\\n").
 process.stdin.on("end", () => { w({ ev: "end" }); if (!existsSync(dir + "/stay")) process.exit(0); });
 setInterval(() => {}, 1000);
 `;
-interface Row { pid: number; ev: string; l?: string; n?: number; window?: string; agent?: string; file?: string; ends?: string; c?: number; args?: string[] }
+interface Row { pid: number; ev: string; l?: string; n?: number; window?: string; agent?: string; file?: string; ends?: string; id?: string; c?: number; args?: string[] }
 class Keeper {
   out: string[] = [];
   raw = "";
@@ -268,5 +268,82 @@ describe.skipIf(process.platform === "win32")("the script itself", () => {
       expect(await new Promise((r) => c.on("exit", r)), sh).toBe(0);
     }
     for (const text of [KEEPER_SH, keeperSh(true)]) expect(text).not.toMatch(/\[\[|local |function |<<<|\$\{[a-z]+:[0-9]|==/);
+  });
+});
+
+// Attacker audit S2: a keeper that gets the process number of a keeper that is gone takes over nothing of that window.
+describe.each(["sh", "node"] as const)("a new keeper with the number of one that is gone (%s keeper)", (kind) => {
+  it("removes what has its number first and gives its helper its own mark: the old window's lines, note and registry are not taken", async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pl-keep-")));
+    const helper = path.join(dir, "helper.mjs");
+    await fs.writeFile(helper, HELPER);
+    const home = path.join(dir, "home");
+    const run = path.join(home, "run");
+    // The shell before `exec` has the number that the keeper then has: the files of "the keeper that was gone" first.
+    const stale = [
+      `mkdir -p "$H/run/k-$$.q"`,
+      `printf '%s\\n' 'message sara: a line of the old window' > "$H/run/k-$$.q/58"`,
+      `printf '%s' '{"v":1,"keeper":"old","taken":57,"open":[5],"cwd":"/"}' > "$H/run/k-$$.json"`,
+      `printf 'old\\n' > "$H/run/k-$$.id"`,
+      `printf '%s' '{"pid":1}' > "$H/run/h-$$.json"`,
+    ].join(" && ");
+    const exec = kind === "sh" ? `exec /bin/sh "${KEEPER}" "${process.execPath}" "${helper}"` : `exec "${process.execPath}" "${NODE_KEEPER}"`;
+    const p = spawn("/bin/sh", ["-c", `${stale} && ${exec}`], {
+      stdio: ["pipe", "pipe", "ignore"],
+      env: { ...process.env, H: home, PEERLINK_HOME: home, T_DIR: dir, PEERLINK_KEEPER_HELPER: helper },
+      detached: true,
+    });
+    const k = new Keeper(p, dir);
+    all.push(k);
+    await until(async () => (await k.starts()).length === 1);
+    const [s] = (await k.starts()) as Array<Row & { id?: string }>;
+    expect(Number(s!.window)).toBe(p.pid);
+    expect(s!.id).toMatch(new RegExp(`^${p.pid}-\\d+-[0-9a-f]{16}$`));
+    expect((await fs.readFile(path.join(run, `k-${p.pid}.id`), "utf8")).trim()).toBe(s!.id);
+    await new Promise((r) => setTimeout(r, 300));
+    // The old window's line never reached the new helper; its registry is gone.
+    expect((await k.log()).filter((x) => x.ev === "in")).toEqual([]);
+    expect(existsSync(path.join(run, `k-${p.pid}.q`, "58"))).toBe(false);
+    expect(existsSync(path.join(run, `h-${p.pid}.json`))).toBe(false);
+  });
+});
+
+describe("the helper's side: a note with another keeper's mark", () => {
+  /** Loads the real keep.ts as a helper behind keeper `mark` would, with the files that `files` writes first. */
+  async function helperSees(mark: string, files: { json?: string; id?: string }): Promise<{ before: unknown; cwd: string; json: string | null; wrote: boolean }> {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pl-keep-")));
+    const run = path.join(dir, "run");
+    await fs.mkdir(path.join(run, "k-4242.q"), { recursive: true });
+    if (files.json !== undefined) await fs.writeFile(path.join(run, "k-4242.json"), files.json);
+    if (files.id !== undefined) await fs.writeFile(path.join(run, "k-4242.id"), `${files.id}\n`);
+    const keep = path.resolve(import.meta.dirname, "../src/keep.ts");
+    const script = `const k = await import(${JSON.stringify(keep)}); k.note({ any: 1 }); await new Promise((r) => setTimeout(r, 200)); const fs = await import("node:fs"); const j = fs.existsSync(${JSON.stringify(path.join(run, "k-4242.json"))}) ? fs.readFileSync(${JSON.stringify(path.join(run, "k-4242.json"))}, "utf8") : null; process.stdout.write(JSON.stringify({ before: k.before, cwd: process.cwd(), json: j }));`;
+    const out = await new Promise<string>((done) => {
+      const c = spawn(process.execPath, ["--input-type=module", "-e", script], {
+        cwd: dir,
+        env: { ...process.env, PEERLINK_HOME: dir, PEERLINK_KEEP_FILE: path.join(run, "k-4242.json"), PEERLINK_WINDOW_PID: "4242", PEERLINK_AGENT_PID: String(process.pid), PEERLINK_KEEPER: "sh", PEERLINK_KEEP_ID: mark },
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      let o = "";
+      c.stdout!.on("data", (d) => (o += d));
+      c.on("exit", () => done(o));
+    });
+    await fs.rm(dir, { recursive: true, force: true });
+    const r = JSON.parse(out) as { before: unknown; cwd: string; json: string | null };
+    return { ...r, wrote: r.json !== null && r.json.includes('"any":1') };
+  }
+
+  it("a note of another keeper (a helper of the old one wrote it late) is removed and not read; the new note carries the mark", async () => {
+    const r = await helperSees("4242-1-new", { id: "4242-1-new", json: JSON.stringify({ v: 1, keeper: "4242-0-old", taken: 57, open: [5], cwd: "/", note: { turn: "guarded" } }) });
+    expect(r.before).toBeNull();
+    expect(r.cwd).not.toBe("/");
+    expect(r.wrote).toBe(true);
+    expect(JSON.parse(r.json!)).toMatchObject({ keeper: "4242-1-new", taken: 0, open: [] });
+  });
+
+  it("a helper whose keeper is gone (the window's mark is another keeper's now) takes nothing over and writes nothing", async () => {
+    const r = await helperSees("4242-0-old", { id: "4242-1-new", json: JSON.stringify({ v: 1, keeper: "4242-1-new", taken: 3, open: [], note: null }) });
+    expect(r.before).toBeNull();
+    expect(r.wrote).toBe(false);
   });
 });

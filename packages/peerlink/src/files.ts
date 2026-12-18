@@ -14,6 +14,17 @@ import { isSecretPath } from "../../../plugin/hooks/guard.mjs";
 export const TEXT_EXT = [
   "md", "txt", "json", "csv", "yaml", "yml", "toml", "log", "xml", "html", "css",
   "js", "ts", "jsx", "tsx", "py", "go", "rs", "java", "kt", "swift", "rb", "php", "c", "h", "cpp", "cs", "sh", "sql",
+  // Code and data files that are plain text too (valid UTF-8, the secret check as for every text).
+  "mjs", "cjs", "mts", "cts", "vue", "svelte", "scss", "sass", "less", "tsv", "ini", "cfg", "conf", "lock", "diff", "patch", "graphql", "gql", "proto", "env.example",
+];
+/** Files with no extension that are plain text by their name. */
+const TEXT_NAMES = new Set(["makefile", "dockerfile", "readme", "license", "changelog", "procfile", "gemfile", "rakefile", ".gitignore", ".dockerignore", ".editorconfig"]);
+/** Kinds that people send every day and peerlink does not: the next step for each. */
+const OTHER_KINDS: Array<[RegExp, (name: string) => string]> = [
+  [/^(heic|heif)$/, (n) => `${n} is an iPhone photo (HEIC), and peerlink sends JPEG or PNG. Convert it first: on a Mac, open it and choose File > Export > JPEG, or type: sips -s format jpeg "${n}" --out "${n.replace(/\.[^.]+$/, "")}.jpg"`],
+  [/^(tif|tiff|bmp)$/, (n) => `${n} is a ${n.split(".").pop()!.toUpperCase()} image, and peerlink sends PNG or JPEG. Convert it first (on a Mac: sips -s format png "${n}" --out "${n.replace(/\.[^.]+$/, "")}.png")`],
+  [/^(mov|mp4|m4v|avi|mkv|webm)$/, (n) => `${n} is a video, and peerlink sends no video. Share a link to it, or send a picture of it`],
+  [/^(ipynb)$/, (n) => `${n} is a notebook. Export it as a .py or .md file first, then send that`],
 ];
 export const IMAGE_EXT: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
 export const MAX_NAME = 120;
@@ -26,6 +37,10 @@ export interface CheckedFile {
   bytes: Uint8Array;
   /** Notes for the sender, for example that location data was removed. */
   notes: string[];
+  /** Where it was read (a file on disk; none for a long text). */
+  path?: string;
+  /** Already encrypted into the outbox (a file between two sessions, live): its bytes are not held in memory any more. */
+  kept?: Omit<import("@peerlink/protocol").FileManifest, "sig">;
 }
 
 export class FileRefused extends Error {}
@@ -43,7 +58,13 @@ export function safeName(name: string): string {
   n = n.replace(/\.{2,}/g, ".").replace(/^[.\s]+/, "").trim();
   if (n.length > MAX_NAME) {
     const ext = path.extname(n).slice(0, 12);
-    n = n.slice(0, MAX_NAME - ext.length) + ext;
+    const chars = [...n.slice(0, n.length - path.extname(n).length)];
+    let out = "";
+    for (const c of chars) {
+      if (out.length + c.length > MAX_NAME - ext.length) break;
+      out += c;
+    }
+    n = out + ext;
   }
   return n || "file";
 }
@@ -93,7 +114,9 @@ const TEXT_TYPE: Record<string, string> = { md: "text/markdown", json: "applicat
 export function classify(name: string, b: Uint8Array, maxBytes: number): { kind: FileKind; type: string } {
   const ext = path.extname(name).slice(1).toLowerCase();
   if (b.length > maxBytes) throw new FileRefused(`${name} is ${mb(b.length)}; a file can be at most ${mb(maxBytes)}`);
-  const sn = sniff(b);
+  const textName = TEXT_EXT.includes(ext) || TEXT_EXT.some((x) => name.toLowerCase().endsWith(`.${x}`)) || TEXT_NAMES.has(name.toLowerCase());
+  // (A text that starts with "MZ" or "Rar!" is still text: a program or an archive has bytes that are no UTF-8 text.)
+  const sn = textName && isUtf8Text(b) && /^blocked:(a program \(Windows\)|an archive \(rar\))$/.test(sniff(b) ?? "") ? null : sniff(b);
   if (sn?.startsWith("blocked:")) throw new FileRefused(`${name} is ${sn.slice(8)}; peerlink does not send that kind of file`);
   if (ext === "svg") throw new FileRefused(`${name} is an SVG image, which can carry scripts; send a PNG instead`);
   if (IMAGE_EXT[ext]) {
@@ -104,12 +127,14 @@ export function classify(name: string, b: Uint8Array, maxBytes: number): { kind:
     if (sn !== "application/pdf") throw new FileRefused(`${name} does not contain a PDF; nothing was sent`);
     return { kind: "pdf", type: "application/pdf" };
   }
-  if (TEXT_EXT.includes(ext)) {
+  if (textName) {
     if (sn) throw new FileRefused(`${name} is named like text, but its content is ${sn}; nothing was sent`);
     if (!isUtf8Text(b)) throw new FileRefused(`${name} is not plain UTF-8 text; nothing was sent`);
     return { kind: "text", type: TEXT_TYPE[ext] ?? "text/plain" };
   }
-  throw new FileRefused(`${name}: peerlink sends only text and code files, PNG, JPEG, WebP and GIF images, and PDFs`);
+  const other = OTHER_KINDS.find(([re]) => re.test(ext));
+  if (other) throw new FileRefused(other[1](name));
+  throw new FileRefused(`${name}: peerlink sends only text and code files, PNG, JPEG, WebP and GIF images, and PDFs. Put it into one of these forms first`);
 }
 
 const mb = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")} MB` : n >= 1000 ? `${Math.round(n / 1000)} KB` : `${n} bytes`);
@@ -180,11 +205,68 @@ export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd
     const hit = findSecretPattern(text);
     if (hit) throw new FileRefused(`${name} contains what looks like a secret (${hit.kind}); nothing was sent`);
   }
+  // The words inside a picture or a PDF that nobody sees (comments, author, keywords, camera notes): the same check. The
+  // file itself is never changed: it goes byte for byte, or it is refused.
+  if (kind === "image" || kind === "pdf") {
+    const hit = findSecretPattern(metadataText(bytes, type));
+    if (hit) throw new FileRefused(`${name} has what looks like a secret (${hit.kind}) in its hidden data (comments, author or keywords); nothing was sent. Remove it there first`);
+  }
   if (kind === "image" && carriesCameraData(bytes, type)) notes.push(`${name} keeps its camera data, which can hold the place of the photo: it goes exactly as it is`);
-  return { name, kind, type, bytes, notes };
+  return { name, kind, type, bytes, notes, path: abs };
 }
 
 // ---------------------------------------------------------------- image metadata
+
+/**
+ * The text of a picture's or a PDF's metadata, for the secret check: PNG text chunks (tEXt, zTXt, iTXt), JPEG comments and
+ * APP segments (Exif, XMP), WebP EXIF and XMP, and a PDF's document information and XMP. Never shown, only checked.
+ */
+export function metadataText(b: Uint8Array, type: string): string {
+  const out: string[] = [];
+  const latin = (x: Uint8Array) => Buffer.from(x).toString("latin1");
+  if (type === "image/png") {
+    for (let i = 8; i + 12 <= b.length; ) {
+      const len = ((b[i]! << 24) >>> 0) + (b[i + 1]! << 16) + (b[i + 2]! << 8) + b[i + 3]!;
+      const kind = String.fromCharCode(...b.subarray(i + 4, i + 8));
+      const data = b.subarray(i + 8, Math.min(b.length, i + 8 + len));
+      if (kind === "tEXt" || kind === "iTXt" || kind === "eXIf") out.push(Buffer.from(data).toString("utf8"), latin(data));
+      if (kind === "zTXt" || kind === "iTXt") {
+        const z = data.indexOf(0);
+        for (const at of [z + 2, z + 5]) {
+          try {
+            out.push(Buffer.from(inflateSync(data.subarray(at))).toString("utf8"));
+            break;
+          } catch {
+            /* not compressed there */
+          }
+        }
+      }
+      if (kind === "IEND") break;
+      i += 12 + len;
+    }
+  } else if (type === "image/jpeg") {
+    for (let i = 2; i + 4 <= b.length && b[i] === 0xff && b[i + 1] !== 0xda; i += 2 + ((b[i + 2]! << 8) | b[i + 3]!)) {
+      const len = (b[i + 2]! << 8) | b[i + 3]!;
+      if ((b[i + 1]! >= 0xe1 && b[i + 1]! <= 0xef) || b[i + 1] === 0xfe) out.push(latin(b.subarray(i + 4, i + 2 + len)));
+    }
+  } else if (type === "image/webp") {
+    for (let i = 12; i + 8 <= b.length; ) {
+      const kind = String.fromCharCode(...b.subarray(i, i + 4));
+      const len = (b[i + 4]! | (b[i + 5]! << 8) | (b[i + 6]! << 16) | (b[i + 7]! << 24)) >>> 0;
+      if (kind === "EXIF" || kind === "XMP ") out.push(latin(b.subarray(i + 8, i + 8 + len)));
+      i += 8 + len + (len & 1);
+    }
+  } else if (type === "application/pdf") {
+    const s = latin(b);
+    // The document information (/Author (...), /Keywords <...>) and an XMP packet that is not compressed.
+    for (const m of s.matchAll(/\/(?:Title|Author|Subject|Keywords|Creator|Producer)\s*(\((?:\\.|[^\\)]){0,2000}\)|<[0-9A-Fa-f\s]{0,4000}>)/g)) {
+      const v = m[1]!;
+      out.push(v.startsWith("<") ? Buffer.from(v.slice(1, -1).replace(/\s/g, ""), "hex").toString("latin1") : v.slice(1, -1));
+    }
+    for (const m of s.matchAll(/<x:xmpmeta[\s\S]{0,200000}?<\/x:xmpmeta>/g)) out.push(m[0]);
+  }
+  return out.join("\n");
+}
 
 /**
  * Does this picture carry Exif (camera, maybe GPS), XMP, IPTC or comments? A file goes out byte for byte, so nothing

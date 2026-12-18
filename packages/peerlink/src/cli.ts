@@ -135,7 +135,7 @@ async function serve(): Promise<void> {
       ? new ResumedTransport(woken?.lines ?? [], () => app?.codexThread ?? null, () => app?.notInFront === true, swallow, said)
       : again
         ? new WokenTransport(again.hello, swallow, said)
-        : new StdioServerTransport(keep.input());
+        : new StdioServerTransport(keep.input(), process.stdout, { maxBufferSize: keep.LINE_MAX });
   keep.watch();
   keep.answers(stdio);
   await mcp.connect(stdio);

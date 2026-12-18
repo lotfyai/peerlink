@@ -7,6 +7,8 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   CONTROL_SESSION,
+  FILE_PIECE_BYTES,
+  ULID_RE,
   OUTSIDE_FILE_EXTRA,
   CHALLENGE_TTL_MS,
   CLOSE,
@@ -129,6 +131,14 @@ type InviteOwner = Keys & { payload: string; username?: string | null };
 type UsernameAnswer = { username: string | null };
 
 const MAX_INVITE_HOURS = 24 * 7;
+/** A file between two sessions, in pieces through the open connections (fileWant). */
+const PIECE_B64 = Math.ceil(FILE_PIECE_BYTES / 3) * 4;
+const MAX_PIECES = 64;
+const OLD_FILES = "update peerlink: files go straight between the two sessions now, and this server keeps none. Run in a terminal: npx -y peerlink-cli setup";
+/** The small marks of one person (see mark): how many at most, how many a login works on, and how long one lives. */
+const MAX_MARKS = 200;
+const MARKS_AT_LOGIN = 50;
+const MARK_MS = 7 * 24 * 3600 * 1000;
 /** Files that one request can refuse: the most that one person sends in a day. */
 const MAX_REJECT = 50;
 /** An upload link works for 1 hour: an upload that is still unfinished a little later holds no space. */
@@ -205,9 +215,9 @@ const newestOf = <T extends { a: Attachment }>(m: T[]): T | null => [...m].sort(
 
 
 /** What one code may do in one UTC day (limits.ts): one row in this mailbox. */
-type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames" | "hooks" | "hookBytes" | "calls";
+type DayKind = "messages" | "receipts" | "bytes" | "ops" | "logins" | "frames" | "hooks" | "hookBytes" | "calls" | "file_bytes";
 const DAY_WORDS: Record<DayKind, string> = {
-  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests", hooks: "webhook events", hookBytes: "data in webhook events", calls: "requests to other people",
+  messages: "messages", receipts: "receipts", bytes: "data in messages", ops: "peerlink actions", logins: "connections", frames: "requests", hooks: "webhook events", hookBytes: "data in webhook events", calls: "requests to other people", file_bytes: "data in files",
 };
 
 /** Operations that only read: they cost no row and do not count for opsPerDay. (Messages, receipts and changed share lists have their own counts.) */
@@ -283,6 +293,9 @@ export class MailboxBase extends DurableObject<Env> {
         from_code TEXT, from_session TEXT, ts INTEGER NOT NULL, pushed_at INTEGER, body TEXT NOT NULL);
       -- (Before 0.3.0 a message of a stranger waited here. It goes to an open helper now, or nowhere: passRequest.)
       DROP TABLE IF EXISTS requests;
+      -- The small mark (see mark()): "peer has a notice for this person" (in), or "this person has one for peer" (out). Two
+      -- codes and a time: no content, and not which notice.
+      CREATE TABLE IF NOT EXISTS marks (peer TEXT NOT NULL, dir TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (peer, dir)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS contacts (code TEXT PRIMARY KEY, state TEXT NOT NULL, ts INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS seen_sigs (h TEXT PRIMARY KEY, exp INTEGER NOT NULL) WITHOUT ROWID;
@@ -691,7 +704,8 @@ export class MailboxBase extends DurableObject<Env> {
   private async onMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return ws.close(CLOSE.PROTOCOL, "text frames only");
     // Hard cap per frame. Envelopes over the limit get a "too_large" reply instead.
-    if (message.length > Math.max(this.limits.maxEnvelopeBytes * 4, 256 * 1024)) return ws.close(CLOSE.PROTOCOL, "frame too large");
+    // (A piece of a file between two sessions is the largest frame: fileWant.)
+    if (message.length > Math.max(this.limits.maxEnvelopeBytes * 4, 256 * 1024, PIECE_B64 + 64 * 1024)) return ws.close(CLOSE.PROTOCOL, "frame too large");
     let f: Record<string, unknown>;
     try {
       f = JSON.parse(message) as Record<string, unknown>;
@@ -817,6 +831,8 @@ export class MailboxBase extends DurableObject<Env> {
         share_status: this.getMeta("share_status") === "off" ? "invisible" : "contacts",
         // The number of the list "what other people share with me" (presence.ts): a helper with an older number asks for the list.
         shared_rev: Number(this.getMeta("shared_rev") ?? 0),
+        // A file between two sessions goes live, through the open connections, and this server keeps none (fileWant).
+        files: "live",
         // Absent: this relay has no usernames. null: this person has none yet.
         ...(this.usernamesOn() ? { username: this.myUsername() } : {}),
         // For the next connection (the Worker then knows that this code is registered). None without the relay's secret.
@@ -827,6 +843,7 @@ export class MailboxBase extends DurableObject<Env> {
       }),
     );
     this.pushPending(ws, att);
+    this.ctx.waitUntil(this.marksAtLogin(ws).catch((e) => console.warn("marks", (e as Error).message)));
     await this.onSessionOnline(ws, att);
   }
 
@@ -986,6 +1003,7 @@ export class MailboxBase extends DurableObject<Env> {
         if (this.contactState(c) === null) this.sql.exec("INSERT INTO strangers (code, net, ts, blocked) VALUES (?, '', ?, 1) ON CONFLICT(code) DO UPDATE SET blocked = 1", c, 0);
         this.setContact(c, "blocked");
         this.onContactGone(c);
+        this.sql.exec("DELETE FROM marks WHERE peer = ?", c);
         return { ok: true };
       }
       case "unblock":
@@ -1112,40 +1130,12 @@ export class MailboxBase extends DurableObject<Env> {
     return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
   }
 
-  /** Sender: reserve room at the recipient and in the bucket, start a multipart upload, return an upload token. */
-  private async filePutStart(args: Record<string, unknown>, att: Attachment | null): Promise<unknown> {
-    await this.month(FILES, "new files");
-    const me = this.requireKeys();
-    const bucket = this.bucket();
-    // (A file for the person of a chat app is not stored here: it goes through the open connection, chat-apps.ts.)
-    const to = codeArg(args.to);
-    const toSession = str(args.to_session, "to_session", 64);
-    const size = Number(args.size);
-    if (!Number.isInteger(size) || size <= 0) throw new RelayError(400, "bad_request", "size must be a positive integer");
-    if (size > this.maxCipherBytes()) throw new RelayError(413, "file_too_big", `a file can be at most ${Math.round(this.limits.maxFileBytes / 1_000_000)} MB`);
-    const dayKey = `files:${utcDay()}`;
-    const today = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", dayKey).toArray()[0]?.n ?? 0;
-    if (today >= this.limits.filesPerPersonDay)
-      throw new RelayError(429, "files_limit", `you already sent ${this.limits.filesPerPersonDay} files today, the most for one day; the limit resets at ${MailboxBase.nextUtcMidnight()} (midnight UTC)`);
-    const id = ulid();
-    const obj = `f/${randomToken(128)}`;
-    // The recipient's mailbox checks that we are an accepted contact and that the session has room.
-    await this.other(to).fileReserve(me.code, toSession, size, id, obj, att?.net ?? "");
-    let uploadId: string;
-    try {
-      uploadId = (await bucket.createMultipartUpload(obj)).uploadId;
-    } catch (e) {
-      await this.env.MAILBOX.getByName(to).fileDrop(id);
-      throw e;
-    }
-    this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1", dayKey, Date.now() + 2 * 24 * 3600 * 1000);
-    const now = Date.now();
-    this.sql.exec(
-      "INSERT INTO files_out (id, to_code, to_session, obj, upload_id, size, state, from_session, created, expires) VALUES (?, ?, ?, ?, ?, ?, 'uploading', ?, ?, ?)",
-      id, to, toSession, obj, uploadId, size, att?.session ?? null, now, now + this.limits.fileTtlMs,
-    );
-    const token = await this.fileToken(id, "up", 60 * 60 * 1000);
-    return { id, upload: `/f/${me.code}/${token}`, part_bytes: this.limits.filePartBytes, expires: now + this.limits.fileTtlMs, sent_today: today + 1, per_day: this.limits.filesPerPersonDay };
+  /**
+   * The old way of a file, through the bucket: refused. A file between two sessions goes through the open connections
+   * (fileWanted, filePiece), a file of a chat app through its session's open connection (chat-apps.ts): this server keeps none.
+   */
+  private async filePutStart(_args: Record<string, unknown>, _att: Attachment | null): Promise<unknown> {
+    throw new RelayError(409, "old_helper", OLD_FILES);
   }
 
   private async fileToken(id: string, kind: "up" | "down", ttlMs: number): Promise<string> {
@@ -1403,6 +1393,121 @@ export class MailboxBase extends DurableObject<Env> {
     }
   }
 
+  // ---------------------------------------------------------------- a file between two sessions, live
+  //
+  // The sender's helper keeps its file (encrypted with a key that only the message carries) on its own computer. The
+  // receiver's helper asks for it; this server passes the question to the sender's open session, and each piece from there
+  // to the receiver's open session. Nothing is written here: no row, no object in a bucket. A closed sender: "closed".
+  // Cost of one piece (2 MiB): one incoming frame at each end (a twentieth of a request each) and one call between the two
+  // objects (one request); the objects only pass it on, so they are awake for milliseconds.
+
+  /** The sender's helper sends files with a message: the files of one day are counted first (the server keeps none of them). */
+  private async fileOffer(args: Record<string, unknown>): Promise<{ sent_today: number; per_day: number } | { left: number; resets: string }> {
+    await this.month(FILES, "new files");
+    const n = Number(args.n);
+    const bytes = Number(args.bytes ?? 0);
+    if (!Number.isInteger(n) || n < 1 || n > 50 || !Number.isFinite(bytes) || bytes < 0 || bytes > n * this.limits.maxFileBytes) throw new RelayError(400, "bad_request", "n or bytes is not valid");
+    const dayKey = `files:${utcDay()}`;
+    const today = this.sql.exec<{ n: number }>("SELECT n FROM counters WHERE k = ?", dayKey).toArray()[0]?.n ?? 0;
+    // (Before anything is read or sent: how many are left today. Nothing is counted.)
+    if (args.dry === true) return { left: Math.max(0, this.limits.filesPerPersonDay - today), resets: MailboxBase.nextUtcMidnight() };
+    if (today + n > this.limits.filesPerPersonDay)
+      throw new RelayError(429, "files_limit", `you already sent ${today} files today, the most for one day; the limit resets at ${MailboxBase.nextUtcMidnight()} (midnight UTC)`);
+    this.sql.exec("INSERT INTO counters (k, n, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET n = n + ?", dayKey, n, Date.now() + 2 * 24 * 3600 * 1000, n);
+    return { sent_today: today + n, per_day: this.limits.filesPerPersonDay };
+  }
+
+  /** The receiver asks for the pieces of a file, from piece `at` on. */
+  private async fileWant(args: Record<string, unknown>, att: Attachment | null): Promise<{ status: string }> {
+    if (!att) throw new RelayError(400, "bad_request", "a file is asked for from an open session");
+    const me = this.requireKeys();
+    const from = codeArg(args.from);
+    const id = str(args.id, "id", 26);
+    const session = str(args.session, "session", 64);
+    const at = Number(args.at ?? 0);
+    if (!ULID_RE.test(id) || !isSessionTarget(session) || !Number.isInteger(at) || at < 0 || at > MAX_PIECES) throw new RelayError(400, "bad_request", "id, session or at is not valid");
+    if (from === me.code || this.contactState(from) !== "allowed") return { status: "gone" };
+    return again(async () => this.other(from).fileWanted(me.code, att.session, id, session, at));
+  }
+
+  /** RPC from the receiver's mailbox: ask the sender's session that sent the file (its helper has it). */
+  async fileWanted(by: string, bySession: string, id: string, session: string, at: number): Promise<{ status: string }> {
+    this.req();
+    if (!this.keys() || !isCode(by) || this.contactState(by) !== "allowed") return { status: "gone" };
+    const name = splitTarget(session).name;
+    const sock = newestOf(this.sockets().filter((s) => s.a.session === name));
+    if (!sock) return { status: this.notThere({ v: 1, id, kind: "peer", from: by, to: this.keys()!.code, session: name, hop: 0, ts: Date.now(), ciphertext: "" } as Envelope, name).status };
+    try {
+      sock.ws.send(JSON.stringify({ t: "file_want", code: by, session: bySession, id, at }));
+    } catch {
+      return { status: "offline" };
+    }
+    return { status: "asked" };
+  }
+
+  /** The sender's helper passes one piece on, to the session that asked. */
+  private async filePieceOut(args: Record<string, unknown>, att: Attachment | null): Promise<{ passed: boolean }> {
+    if (!att) throw new RelayError(400, "bad_request", "a piece comes from an open session");
+    const me = this.requireKeys();
+    const to = codeArg(args.to);
+    const id = str(args.id, "id", 26);
+    const session = str(args.session, "session", 64);
+    // (The sender's helper does not have the file any more: the receiver hears it at once.)
+    if (args.gone === true) {
+      if (!ULID_RE.test(id) || !isSessionTarget(session) || to === me.code || this.contactState(to) !== "allowed") return { passed: false };
+      return again(async () => this.other(to).filePiece(me.code, session, id, 0, 0, "", true));
+    }
+    const [i, n] = [Number(args.i), Number(args.n)];
+    const data = typeof args.data === "string" ? args.data : "";
+    if (!ULID_RE.test(id) || !isSessionTarget(session) || !Number.isInteger(n) || n < 1 || n > MAX_PIECES || !Number.isInteger(i) || i < 0 || i >= n) throw new RelayError(400, "bad_request", "id, session, i or n is not valid");
+    if (data.length > PIECE_B64 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new RelayError(413, "too_large", `a piece is at most ${FILE_PIECE_BYTES} bytes`);
+    if (to === me.code || this.contactState(to) !== "allowed") return { passed: false };
+    // (The bytes of files that one person passes on in a day: as many as the files of a day can have.)
+    this.spend("file_bytes", Math.floor((data.length * 3) / 4), this.limits.maxFileBytes * this.limits.filesPerPersonDay);
+    return again(async () => this.other(to).filePiece(me.code, session, id, i, n, data));
+  }
+
+  /** RPC from the sender's mailbox: one piece for a session of this person that asked for it. */
+  async filePiece(from: string, session: string, id: string, i: number, n: number, data: string, gone = false): Promise<{ passed: boolean }> {
+    this.req();
+    if (!this.keys() || !isCode(from) || this.contactState(from) !== "allowed") return { passed: false };
+    const sock = newestOf(this.sockets().filter((s) => s.a.session === splitTarget(session).name));
+    if (!sock) return { passed: false };
+    try {
+      sock.ws.send(JSON.stringify(gone ? { t: "file_piece", code: from, id, gone: 1 } : { t: "file_piece", code: from, id, i, n, data }));
+      return { passed: true };
+    } catch {
+      return { passed: false };
+    }
+  }
+
+  /** The receiver says what happened to a file (it took it, or it refused it): to the sender's open helpers, kept nowhere. */
+  private async fileNewsOut(args: Record<string, unknown>): Promise<{ ok: true }> {
+    const me = this.requireKeys();
+    const to = codeArg(args.to);
+    const ids = (Array.isArray(args.ids) ? args.ids : [args.id]).slice(0, MAX_REJECT).map((x) => str(x, "id", 26));
+    const outcome = args.outcome === "downloaded" ? "downloaded" : "refused";
+    const reason = typeof args.reason === "string" ? args.reason.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 200) : "";
+    if (!ids.every((x) => ULID_RE.test(x))) throw new RelayError(400, "bad_request", "ids are not valid");
+    if (to === me.code || this.contactState(to) === null) return { ok: true };
+    await again(async () => this.other(to).fileNews(me.code, ids, outcome, reason)).catch(() => {});
+    return { ok: true };
+  }
+
+  /** RPC from the receiver's mailbox. A closed sender hears nothing: its copy ends with its session anyway. */
+  async fileNews(from: string, ids: string[], outcome: string, reason: string): Promise<void> {
+    this.req();
+    if (!this.keys() || !isCode(from) || this.contactState(from) === null) return;
+    const frame = JSON.stringify({ t: "file_news", code: from, ids: ids.slice(0, MAX_REJECT), outcome, reason: reason.slice(0, 200) });
+    for (const s of this.sockets()) {
+      try {
+        s.ws.send(frame);
+      } catch {
+        /* closed under us */
+      }
+    }
+  }
+
   /** Ops added by later phases. */
   protected async extraOp(op: string, args: Record<string, unknown>, att: Attachment | null): Promise<unknown> {
     switch (op) {
@@ -1416,6 +1521,14 @@ export class MailboxBase extends DurableObject<Env> {
         return this.filePutAbort(str(args.id, "id", 64));
       case "file_get":
         return this.fileGet(str(args.id, "id", 64));
+      case "file_offer":
+        return this.fileOffer(args);
+      case "file_want":
+        return this.fileWant(args, att);
+      case "file_piece":
+        return this.filePieceOut(args, att);
+      case "file_news":
+        return this.fileNewsOut(args);
       case "file_done":
         return this.fileFinish(str(args.id, "id", 64), "downloaded");
       case "file_reject":
@@ -2399,11 +2512,9 @@ export class MailboxBase extends DurableObject<Env> {
       const { name, instance } = splitTarget(target);
       return live.filter((s) => s.a.session === name && (instance === null || s.a.instance === instance));
     };
-    // A control message between the two people's helpers (never shown in a session): every live session
-    // of this person gets a copy; with none live it waits for the first session that logs in.
-    if (env.session === CONTROL_SESSION) {
-      return { ...this.storeForAll(env, opts.fromSession), session: live.length ? CONTROL_SESSION : null };
-    }
+    // A hidden notice between the two people's helpers (never shown in a session): every open helper of this person gets
+    // it. Nothing keeps it: with nobody there, or nobody who confirms it, only the small mark stays (passNotice).
+    if (env.session === CONTROL_SESSION) return this.passNotice(env);
     if (env.session !== null) {
       const { name, instance } = splitTarget(env.session);
       const m = pick(env.session);
@@ -2432,6 +2543,86 @@ export class MailboxBase extends DurableObject<Env> {
     // Nobody online: queue for the most recently active session.
     const recent = this.sql.exec<{ name: string }>("SELECT name FROM sessions ORDER BY last_seen DESC LIMIT 1").toArray()[0]?.name ?? null;
     return this.put(env, recent, null, null, opts.fromSession, opts.waitMs);
+  }
+
+  // ---------------------------------------------------------------- the small mark
+  //
+  // A hidden notice between two helpers (a request for access and its answer), a notice of new keys and a receipt have no
+  // home at this server: they pass to an open helper, or they are dropped. So that they still arrive, the server keeps one
+  // small fact for a pair of people: "X has something for Y". When a helper of Y logs in, the server tells X's open helpers
+  // to send it again (X's helper keeps its own notices on X's computer, for 7 days). If X is closed in that moment, the
+  // mark turns around and waits for X's login. Two codes and a time; never content, and never which notice.
+
+  /** `peer` has something for this person (in), or this person has something for `peer` (out). */
+  protected mark(peer: string, dir: "in" | "out" = "in"): void {
+    // An invisible person keeps no mark: nobody may learn from it when they log in.
+    if (this.getMeta("share_status") === "off" || !isCode(peer)) return;
+    if (peer !== this.keys()?.code && this.contactState(peer) !== "allowed") return;
+    this.sql.exec("INSERT INTO marks (peer, dir, at) VALUES (?, ?, ?) ON CONFLICT(peer, dir) DO UPDATE SET at = excluded.at", peer, dir, Date.now());
+    this.sql.exec("DELETE FROM marks WHERE (peer, dir) IN (SELECT peer, dir FROM marks ORDER BY at DESC LIMIT -1 OFFSET ?)", MAX_MARKS);
+    this.scheduleAlarm().catch((e) => console.error("alarm", e));
+  }
+
+  private markFor(env: Envelope): DeliverResult {
+    this.mark(env.from);
+    return { status: "queued", id: env.id, session: null };
+  }
+
+  /**
+   * A hidden notice between two helpers: to every open helper of this person, and kept nowhere. Nobody there, or nobody
+   * confirms it in time: the mark. The answer is the same in every case and comes at once (it must not say if a helper is
+   * there, not by its time either).
+   */
+  private passNotice(env: Envelope): DeliverResult {
+    const live = this.sockets();
+    if (!live.length) this.mark(env.from);
+    else {
+      const seq = -(1 + Math.floor(Math.random() * 2 ** 46));
+      this.ctx.waitUntil(
+        Promise.all(live.map((s, i) => this.hand(env, s.ws, seq - i, this.limits.confirmMs, false)))
+          .then((all) => void (all.some(Boolean) || this.mark(env.from)))
+          .catch(() => {}),
+      );
+    }
+    return { status: "queued", id: env.id, session: null };
+  }
+
+  /** A helper of this person logged in: who has something for this person hears it; this helper hears who waits for its own. */
+  private async marksAtLogin(ws: WebSocket): Promise<void> {
+    this.sql.exec("DELETE FROM marks WHERE at < ?", Date.now() - MARK_MS);
+    const rows = this.sql.exec<{ peer: string; dir: string }>("SELECT peer, dir FROM marks ORDER BY at LIMIT ?", MARKS_AT_LOGIN).toArray();
+    if (!rows.length) return;
+    const me = this.requireKeys();
+    // Invisible now: nobody is called (they would learn that this person is online). The marks end.
+    const quiet = this.getMeta("share_status") === "off";
+    for (const r of rows) {
+      this.sql.exec("DELETE FROM marks WHERE peer = ? AND dir = ?", r.peer, r.dir);
+      if (r.dir === "out") this.sayAgain([ws], r.peer);
+      // (My own sessions: their helpers are on this mailbox too.)
+      else if (r.peer === me.code) this.sayAgain(this.sockets().map((s) => s.ws), me.code);
+      else if (!quiet) await again(async () => this.other(r.peer).comeAgain(me.code)).catch((e) => console.warn("mark not passed on", (e as Error).message));
+    }
+  }
+
+  private sayAgain(to: WebSocket[], code: string): void {
+    const frame = JSON.stringify({ t: "again", code });
+    for (const ws of to) {
+      try {
+        ws.send(frame);
+      } catch {
+        /* closed under us */
+      }
+    }
+  }
+
+  /** RPC from the mailbox of `code`, whose helper just logged in: this person's helpers have something for them. It says nothing else. */
+  async comeAgain(code: string): Promise<void> {
+    this.req();
+    const me = this.keys();
+    if (!me || !isCode(code) || this.contactState(code) !== "allowed") return;
+    const live = this.sockets();
+    if (live.length) this.sayAgain(live.map((s) => s.ws), code);
+    else this.mark(code, "out");
   }
 
   /** For whichever session of this person handles it: stored one time, pushed to every live session, gone with the first ack. */
@@ -2503,7 +2694,15 @@ export class MailboxBase extends DurableObject<Env> {
   /** For one session: handed over when it is open. Not open, or no confirmation: a message is refused, everything else is stored. */
   protected async put(env: Envelope, session: string | null, sock: { ws: WebSocket; a: Attachment } | null, instance: string | null = null, fromSession: string | null = null, waitMs = this.limits.confirmMs): Promise<DeliverResult> {
     const only = MailboxBase.passesOnly(env);
-    if (!sock) return only ? this.notThere(env, session) : this.store(env, session, null, instance, fromSession);
+    // A receipt is kept nowhere either: with nobody there it leaves the small mark, and its sender's helper says its last
+    // word again when both are online. The same for a notice with no session named (new keys): the mark, and the refusal.
+    const receipt = env.kind === "receipt";
+    const keysNotice = only && session === null && env.from !== env.to;
+    if (!sock) {
+      if (receipt) return this.markFor(env);
+      if (keysNotice) this.mark(env.from);
+      return only ? this.notThere(env, session) : this.store(env, session, null, instance, fromSession);
+    }
     const target = sock.a.session;
     const seq = -(1 + Math.floor(Math.random() * 2 ** 46));
     // (The sender asks again while the first one is on its way.)
@@ -2517,6 +2716,8 @@ export class MailboxBase extends DurableObject<Env> {
       return { status: "delivered", id: env.id, session: target };
     }
     if (twin) return { status: only ? "unconfirmed" : "queued", id: env.id, session: target };
+    if (receipt) return this.markFor(env);
+    if (keysNotice) this.mark(env.from);
     // The same session can be back on a new connection already: then it goes there.
     const now = newestOf(this.sockets().filter((x) => x.a.session === target));
     if (only) {
@@ -2693,6 +2894,7 @@ export class MailboxBase extends DurableObject<Env> {
     this.onExpire(cutoff);
     this.sql.exec("DELETE FROM envelopes WHERE ts < ?", cutoff);
     this.sql.exec("DELETE FROM strangers WHERE ts < ? AND blocked = 0", cutoff);
+    this.sql.exec("DELETE FROM marks WHERE at < ?", Date.now() - MARK_MS);
     this.sql.exec("UPDATE strangers SET ts = 0 WHERE ts > 0 AND ts < ?", cutoff);
     this.desk.purge();
     const now = Date.now();
@@ -2713,9 +2915,10 @@ export class MailboxBase extends DurableObject<Env> {
     const fileT = this.sql.exec<{ t: number | null }>(`SELECT MIN(t) AS t FROM (SELECT MIN(expires) AS t FROM files_in UNION ALL SELECT MIN(expires) - ${this.limits.fileTtlMs - UPLOAD_MS} AS t FROM files_in WHERE state = 'uploading' UNION ALL SELECT MIN(expires) + ${FILE_OUT_GRACE_MS} AS t FROM files_out)`).one().t;
     const fileExpiry = fileT === null ? null : fileT + 1000;
     const codeT = this.desk.nextEnd();
+    const markT = this.sql.exec<{ t: number | null }>("SELECT MIN(at) AS t FROM marks").one().t;
     const linkT = this.chatUsed() ? this.chat.nextEnd() : null;
     const paused = Number(this.getMeta("paused") ?? 0);
-    const all = [envExpiry === null ? null : Math.max(envExpiry, paused + 1000), fileExpiry, linkT === null ? null : linkT + 1000, codeT === null ? null : codeT + 1000, this.nextExtraDeadline()].filter((t): t is number => t !== null);
+    const all = [envExpiry === null ? null : Math.max(envExpiry, paused + 1000), fileExpiry, linkT === null ? null : linkT + 1000, codeT === null ? null : codeT + 1000, markT === null ? null : markT + MARK_MS + 1000, this.nextExtraDeadline()].filter((t): t is number => t !== null);
     return all.length ? Math.min(...all) : null;
   }
 

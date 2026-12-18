@@ -220,3 +220,17 @@ export async function earlyInMinute(need = 10_000): Promise<void> {
   const left = 60_000 - (Date.now() % 60_000);
   if (left < need) await new Promise((r) => setTimeout(r, left + 50));
 }
+
+/**
+ * A notice of the server for this person (as for a webhook event or "accepted your invite"): it waits in `envelopes` for
+ * the first session that logs in, until one acks it. Returns its id. (A notice between two helpers waits nowhere any more:
+ * it leaves the small mark, see marks.test.ts.)
+ */
+export async function serverNotice(c: Client, text = "a notice"): Promise<string> {
+  const { env } = await import("cloudflare:workers");
+  const { runInDurableObject } = await import("cloudflare:test");
+  return runInDurableObject((env as unknown as { MAILBOX: DurableObjectNamespace }).MAILBOX.getByName(c.code), async (m: unknown, s: DurableObjectState) => {
+    await (m as { notify(e: string, t: string, d: Record<string, string>, session: string | null): Promise<void> }).notify("usage_alert", text, {}, null);
+    return s.storage.sql.exec<{ id: string }>("SELECT id FROM envelopes ORDER BY seq DESC LIMIT 1").one().id;
+  });
+}

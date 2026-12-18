@@ -427,28 +427,7 @@ describe("one request, one time", () => {
   });
 });
 
-describe("file space that nobody uses", () => {
-  it("one network reserves a limited part; a reservation with no upload ends after the life of its link, with no new event", async () => {
-    const [r, r2] = [await person(), await person()];
-    const ip = "198.51.100.91";
-    const s = await person();
-    const rc = await connect(r, "main");
-    const r2c = await connect(r2, "main");
-    for (const c of [rc, r2c]) await c.req("allow", { code: s.code });
-    const sc = await connect(s, "x", { ip });
-    const put = async (c: Conn, to: Client, size: number) => String((await c.req("file_put_start", { to: to.code, to_session: "main", size })).error ?? "ok");
-    // Test limits: 16 MB for one network and day.
-    expect([await put(sc, r, 8_000_000), await put(sc, r2, 8_000_000), await put(sc, r2, 1_000_000)]).toEqual(["ok", "ok", "files_limit"]);
-    const used = () => env.DIRECTORY.getByName("global").bytesUsed();
-    const before = await used();
-    for (const c of [r, r2]) {
-      await inside(c.code, (_i, sql) => void sql.exec("UPDATE files_in SET expires = expires - ?", 66 * 60_000));
-      expect(await runDurableObjectAlarm(env.MAILBOX.getByName(c.code)), "an alarm waits for it").toBe(true);
-    }
-    expect(before - (await used())).toBe(16_000_000);
-    for (const c of [rc, r2c, sc]) c.close();
-  });
-
+describe("files that are refused", () => {
   it("many files are refused with one request", async () => {
     const a = await person();
     const ac = await connect(a, "main");

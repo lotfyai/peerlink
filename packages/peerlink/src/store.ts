@@ -86,6 +86,8 @@ export interface InboxEntry {
   thread: string;
   hop: number;
   received_at: number;
+  /** The last word that a session of this computer said to the sender about this message (a receipt): said again when the sender was closed. */
+  last?: { state: string; at: number; why?: string; ask?: string };
 }
 
 export interface SessionState {
@@ -127,6 +129,8 @@ export interface FileIn {
   note?: string;
   /** The file is a long message (a text over 64 KB): it downloads with no file question. */
   long_text?: boolean;
+  /** The sender's session that sent it: a file between two sessions is fetched live from there (FileManifest.via). */
+  from_session?: string;
 }
 
 /** A link between two sessions of the same person (see StateFile.links). */
@@ -180,7 +184,19 @@ export interface StateFile {
   /** Steps at the server that wait for a connection. */
   server_todo?: Array<{ code: string; op: "block" | "allow" | "forget" }>;
   /** "My keys changed" notices (made with the old keys) that did not go out yet. */
-  key_notices?: Array<{ code: string; env: Envelope; at: number }>;
+  /** (`sent`: it went out one time; it stays for 7 days, see app.ts sendKeyNotices.) */
+  key_notices?: Array<{ code: string; env: Envelope; at: number; sent?: true }>;
+  /**
+   * The newest request for access and the newest answer to one, for each person, of the last 7 days, sealed as they went.
+   * The server keeps no notice and does not say if the other person's helper took it: when that person was closed, the
+   * server tells this computer at their next login ("again"), and the helper sends these again (app.ts, onAgain). The
+   * same id arrives one time.
+   */
+  notices_out?: Array<{ code: string; op: string; env: Envelope; at: number }>;
+  /** When a helper of this computer last sent everything again for a person (all open helpers hear the same call). */
+  again_at?: Record<string, number>;
+  /** When the helpers of this computer last sent their kept notices again at a login (at most every 10 minutes). */
+  notices_again_at?: number;
   /** Messages that were typed while there was no connection: sealed already, they go out at the next connection (session-app.ts). */
   waiting_out?: Array<{ env: Envelope; code: string; from: string; at: number }>;
   /**
@@ -203,7 +219,11 @@ export interface StateFile {
   /** Files turned off by the receiver: for contacts (codes, all sessions) and for sessions (endpoint ids, everyone). */
   files_off?: { contacts: string[]; sessions: string[] };
   /** Files this person sent (newest last, max 500): written before the message goes, so an early answer finds them. */
-  files_sent?: Array<{ id: string; msg_id: string; name: string; size: number; to: string; to_name: string; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string; at: number }>;
+  /**
+   * Files this person sent. `live`: its encrypted copy is in the outbox on this computer (file-transfer.ts), for the receiver
+   * to fetch from `session` while that session is open; `csize`: its size there. ("uploaded": not taken yet.)
+   */
+  files_sent?: Array<{ id: string; msg_id: string; name: string; size: number; to: string; to_name: string; state: "uploaded" | "downloaded" | "expired" | "refused"; note?: string; at: number; live?: true; session?: string; csize?: number }>;
   /** Invites this identity created: token hash -> the saved contact it is for (new keys; else null), the link secret, and the
    * session (endpoint id) it was made in: accepting it shares that session with the new contact. */
   invites: Record<string, { name: string | null; created: number; expires: number; secret?: string; endpoint?: string; agent?: string; used_local?: boolean; /** Taken back by its owner: whoever uses it is not connected. */ cancelled?: boolean; /** A helper connects the person now (time). */ claimed?: number; /** The session that used it. */ used_by?: string }>;
@@ -360,6 +380,10 @@ export async function updateState(fn: (s: StateFile) => void): Promise<StateFile
     // Nobody answered in 7 days: an access request ends on both sides, and the server deleted a contact request.
     if (s.requests_in) s.requests_in = s.requests_in.filter((r) => r.state !== "pending" || now - r.at < WEEK);
     if (s.contact_requests) s.contact_requests = s.contact_requests.filter((r) => now - r.at < WEEK);
+    if (s.notices_out) s.notices_out = s.notices_out.filter((r) => now - r.at < WEEK);
+    if (s.key_notices) s.key_notices = s.key_notices.filter((r) => now - r.at < WEEK);
+    if (s.key_notices && !s.key_notices.length) delete s.key_notices;
+    if (s.notices_out && !s.notices_out.length) delete s.notices_out;
     for (const r of s.requests_out ?? []) if (r.state === "sent" && now - r.at > WEEK) r.state = "expired";
     for (const o of s.outgoing ?? []) if (o.timeline?.length === 1 && o.timeline[0]!.note === REQUEST_NOTE && now - o.sent_at > WEEK) addToTimeline(o, "expired", now, "they did not accept your contact request in 7 days");
     if (s.outgoing) {

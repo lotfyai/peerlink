@@ -491,7 +491,7 @@ export function findHelpers(sessionId) {
     } catch {
       continue;
     }
-    if (!r || typeof r !== "object" || (r.space !== undefined && r.space !== pidSpace()) || !alive(r.pid)) continue;
+    if (!r || typeof r !== "object" || (r.space !== undefined && r.space !== pidSpace()) || !alive(r.pid) || !keeperOf(r)) continue;
     // The helper of a run with no window serves the hooks of that run only: a window that the person opened beside the run
     // has no helper until the run ended (its prompt waits), so its commands and its end never reach the run's helper.
     if (typeof r.wake_run === "string" && r.wake_run !== process.env.PEERLINK_WAKE_RUN) continue;
@@ -521,6 +521,19 @@ export async function waitForHelpers(sessionId, ms) {
     if (found.length) return found;
   }
   return [];
+}
+
+/**
+ * A helper behind a keeper belongs to the window only while that window's keeper has the helper's mark: a keeper that is gone
+ * can leave its number to a new one (packages/peerlink/src/keeper-sh.ts, "its mark").
+ */
+function keeperOf(r) {
+  if (r.kept !== true || typeof r.keeper !== "string") return true;
+  try {
+    return readFileSync(path.join(runDir(), `k-${r.pid}.id`), "utf8").trim() === r.keeper;
+  } catch {
+    return false;
+  }
 }
 
 /** The one helper that answers for this session. */
@@ -561,7 +574,7 @@ export async function request(helper, msg, waitMs = 60, onTimeout = null) {
     } catch {
       /* being written */
     }
-    if (!now?.sock || now.sock === helper.sock || !alive(now.pid)) continue;
+    if (!now?.sock || now.sock === helper.sock || !alive(now.pid) || !keeperOf(now)) continue;
     const r = await requestOnce(now, msg, waitMs, onTimeout);
     if (r !== NO_HELPER) return r;
   }

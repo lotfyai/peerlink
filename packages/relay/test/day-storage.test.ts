@@ -16,10 +16,10 @@
 import { env as testEnv, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, lockChatFirst, randomBytes, requestMessage, toB64, toHex, utf8 } from "@peerlink/protocol";
+import { CONTROL_SESSION, HDR_CODE, HDR_SIG, HDR_TIME, lockChatFirst, randomBytes, requestMessage, toB64, toHex, ulid, utf8 } from "@peerlink/protocol";
 import type { Env } from "../src/util.ts";
 import { Account, CHATGPT, ask, connectApp } from "./chat-helper.ts";
-import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, register, sig, type Client, type Conn } from "./helpers.ts";
+import { ORIGIN, call, connect, newClient, peerEnvelope, postJson, randomIp, receiptEnvelope, register, sig, type Client, type Conn } from "./helpers.ts";
 import { company, join } from "./org-helpers.ts";
 
 const env = testEnv as unknown as Env & { OAUTH_KV: KVNamespace };
@@ -28,7 +28,7 @@ const SECRET = ["day", "signing", "secret", "1234567890"].join("-"); // fake; sp
 /** The company of the day: Ali joins its org with his work mail address. */
 const ORG_DOMAIN = company("daycorp");
 const ORG_ADDRESS = `ali.daywork@${ORG_DOMAIN}`;
-const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY", "DAY-HOOK-FILE", "day-hook-delivery", "day-signing-secret", "DAY-NOTICE-TEXT", "DAY-CHAT-QUESTION", "DAY-CHAT-ANSWER", "DAY-CHAT-FILE", "DAY-CHAT-SESSION", "DAY-CHAT-CLOSED", ORG_ADDRESS, "ali.daywork", ORG_DOMAIN];
+const WORDS = ["DAY-TEXT-OPEN", "DAY-TEXT-CLOSED", "DAY-REQUEST-TEXT", "DAY-HOOK-TITLE", "DAY-HOOK-BODY", "DAY-HOOK-FILE", "day-hook-delivery", "day-signing-secret", "DAY-NOTICE-TEXT", "DAY-FILE-BYTES", "DAY-CHAT-QUESTION", "DAY-CHAT-ANSWER", "DAY-CHAT-FILE", "DAY-CHAT-SESSION", "DAY-CHAT-CLOSED", ORG_ADDRESS, "ali.daywork", ORG_DOMAIN];
 
 interface Find {
   /** Which kind of object, which table (or "bucket", "kv"), which column. */
@@ -96,6 +96,9 @@ const MAY_STAY: Record<string, Record<string, string>> = {
   "mailbox.shared_to_me": { code: "code", session: S, name: "sealed-name", at: N },
   "mailbox.sessions": { name: S, instance: S, machine: S, folder: S, last_seen: N, state: S, since: N, wip_next: N, wip_step: N },
   "mailbox.strangers": { code: "code", net: "short|hash", ts: N, blocked: N },
+  // The small mark: that this code has a notice (a receipt, a request for access, new keys) for this person, or this person
+  // has one for that code. Two codes and a time, until both are online together, at most 7 days.
+  "mailbox.marks": { peer: "code", dir: S, at: N },
   "mailbox.counters": { k: S, n: N, exp: N },
   "mailbox.seen_sigs": { h: "hash", exp: N },
   "mailbox.invites": { hash: "hash", expires: N },
@@ -258,6 +261,14 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   const oc = await connect(omar, "main", { auto: true });
   await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) });
   expect((await sc.next((f) => f.t === "env" && f.request === 1)).env).toMatchObject({ from: omar.code });
+  // A file between the two open sessions: Sara's helper asks, Ali's gives it in pieces, Sara says she has it.
+  const fileId = ulid();
+  await sc.req("file_want", { from: ali.code, id: fileId, session: "main", at: 0 });
+  await ac.next((f) => f.t === "file_want");
+  await ok(ac, "file_offer", { n: 1, bytes: 3000 });
+  expect((await ac.req("file_piece", { to: sara.code, session: "main", id: fileId, i: 0, n: 1, data: toB64(utf8("DAY-FILE-BYTES".padEnd(3000, "-"))) })).data).toEqual({ passed: true });
+  await sc.next((f) => f.t === "file_piece");
+  await sc.req("file_news", { to: ali.code, ids: [fileId], outcome: "downloaded" });
   // An invite that nobody used yet. (The helper encrypts its words with the secret part of the link: random bytes here.)
   await ok(ac, "create_invite", { payload: toB64(randomBytes(120)), expires_in_hours: 24 });
   // Two webhooks of Sara: GitHub, and a script of her own that also sends files. Her helper has the signing secrets; an
@@ -281,18 +292,14 @@ async function day(): Promise<{ ali: Client; sara: Client; omar: Client }> {
   await new Promise((r) => setTimeout(r, 300));
   // A message to the closed session: Ali hears at once that it is closed.
   sent.closed = ((await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-TEXT-CLOSED", "main") })).data as { status: string }).status;
-  // A hidden notice between the two helpers (a share, a rename) for the closed session: the server still keeps it, sealed.
+  // A request for access (a notice between the two helpers) and a receipt for Sara, who is closed: only the small mark.
   await ac.req("send", { env: peerEnvelope(ali, sara, "DAY-NOTICE-TEXT", CONTROL_SESSION) });
+  await ac.req("send", { env: receiptEnvelope(ali, sara, ulid(), "done", "main") });
   // The stranger again, now that nobody is there: lost, with the same answer.
   expect((await oc.req("send", { env: peerEnvelope(omar, sara, "DAY-REQUEST-TEXT", null) })).data).toMatchObject({ status: "request_sent" });
-  // A file for the closed session (the helper encrypts it; here its bytes stand for that).
-  const data = randomBytes(3000);
-  const put = await ac.req("file_put_start", { to: sara.code, to_session: "main", size: data.length });
-  if (put.ok) {
-    const { id, upload } = put.data as { id: string; upload: string };
-    expect((await call(`${upload}?part=1`, { method: "PUT", body: data, headers: { "content-length": String(data.length) } })).status).toBe(200);
-    await ac.req("file_put_done", { id });
-  }
+  // A file for the closed session: the old way through the bucket is refused ("update peerlink"), and the new way asks the
+  // sender's open session, which only an open receiver can do.
+  expect((await ac.req("file_put_start", { to: sara.code, to_session: "main", size: 3000 })).ok).toBe(false);
   // A GitHub event for the closed session: nothing is kept, and GitHub hears that it failed.
   hooked.closed = await github();
   ac.close();
@@ -335,10 +342,7 @@ async function chatDay(): Promise<void> {
 // ------------------------------------------------------------------------------- what is still stored, and until when
 /** Each find that is known today, with the step of "nothing stored" that removes it. Nothing else may be found. */
 const STILL_STORED: Record<string, string> = {
-  "mailbox.envelopes": "a message of a person, a contact request, the notice 'that session closed', a webhook event (nd-hooks) and a chat question (nd-chat) are not kept any more. Still kept: a receipt and a hidden notice between two helpers for a person who is closed (step 3b), and 'accepted your invite' (step 8)",
-  "mailbox.files_out": "step 4: a file goes in pieces through the open connection",
-  "mailbox.files_in": "step 4",
-  "bucket.object": "step 4: the bucket and its code go away",
+  "mailbox.envelopes": "a message of a person, a contact request, the notice 'that session closed', a webhook event (nd-hooks), a chat question (nd-chat), a receipt and a notice between two helpers (the small mark stands for the last two) are not kept any more. Still kept: 'accepted your invite' (step 8)",
   "mailbox.invites.payload": "step 8: the words of an invite move into the secret part of the link",
 };
 
@@ -358,7 +362,10 @@ describe("what the server holds after a day", () => {
     expect(Object.fromEntries(all.finds.map((f) => [f.where, f.why]))).toEqual(Object.fromEntries(Object.keys(STILL_STORED).map((k) => [k, expect.any(String)])));
   });
 
-  // (The hidden notice of the day is a row still: its step comes.)
+  it("a receipt and a notice between helpers for a closed person leave only the mark: two codes and a time", async () => {
+    expect(all.rows["mailbox.marks"]).toBe(1);
+  });
+
   it("a message between sessions leaves no row: not for the open session, and not for the closed one", async () => {
     let kept = 0;
     for (const id of await listDurableObjectIds(env.MAILBOX as unknown as DurableObjectNamespace))

@@ -18,6 +18,11 @@
 //   signals  TERM is how an agent ends its server: the keeper ends at once and leaves the helper alone, which finds out by
 //            itself if the window closed or peerlink was only loaded again. INT and HUP (Ctrl+C, a closed terminal) end
 //            nothing here: the helper sees the agent go.
+//   its mark a keeper that starts has a process number that no living keeper has, so whatever has that name in run/ is of a
+//            keeper that is gone (killed, or the computer stopped; Windows gives numbers again fast): it is removed first.
+//            Then the keeper writes its own mark (its number, its start, random bytes) into run/k-<pid>.id and gives it
+//            to its helpers (PEERLINK_KEEP_ID). A helper takes over a note only when it has this mark, writes only while
+//            the mark is its keeper's, and the hooks ignore a helper whose mark is not the window's (keep.ts, parent.ts).
 //
 // Its process id is the number of the window for the hooks and for the files in run/ (parent.ts, windowPid).
 
@@ -43,13 +48,16 @@ shift 2
 h=\${PEERLINK_HOME:-$HOME/.peerlink}
 umask 077
 k=$h/run/k-$$
+rm -rf "$k.q" "$k.json" "$k.at" "$k.ref" "$k.eof" "$k.f" "$k.id" "$h/run/h-$$.json" 2>/dev/null
 mkdir -p "$k.q" 2>/dev/null
+kid="$$-$(date +%s)-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \\n')"
+printf '%s\\n' "$kid" > "$k.id"
 tab=$(printf '\\t')
 # The helper touches its file every 20 s. Two looks in a row with no touch: it hangs.
 tick=${test ? "${PEERLINK_KEEPER_TICK:-45}" : "45"}
 # A helper that lived shorter than this did not start well (seconds).
 young=${test ? `\${PEERLINK_KEEPER_YOUNG:-${KEEPER_YOUNG_S}}` : KEEPER_YOUNG_S}
-export PEERLINK_WINDOW_PID=$$ PEERLINK_AGENT_PID=$PPID PEERLINK_KEEP_FILE="$k.json" PEERLINK_KEEPER=sh
+export PEERLINK_WINDOW_PID=$$ PEERLINK_AGENT_PID=$PPID PEERLINK_KEEP_FILE="$k.json" PEERLINK_KEEPER=sh PEERLINK_KEEP_ID="$kid"
 # (Bytes, not characters: a line is cut at its tab also in a locale that this text does not fit.)
 LC_ALL=C
 exec 3<&0
@@ -108,7 +116,7 @@ supervise() {
   # The helper said goodbye while the agent's pipe is still open (somebody ended peerlink in this window): the part that
   # reads the agent ends too, so that the keeper ends and the agent sees that its server is gone.
   read -r f < "$k.f" 2>/dev/null && kill "$f" 2>/dev/null
-  rm -f "$k.json" "$k.at" "$k.ref" "$k.eof" "$k.f" "$k.q"/* 2>/dev/null
+  rm -f "$k.json" "$k.at" "$k.ref" "$k.eof" "$k.f" "$k.id" "$k.q"/* 2>/dev/null
   rmdir "$k.q" 2>/dev/null
 }
 

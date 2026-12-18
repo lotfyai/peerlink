@@ -284,6 +284,15 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
   let rest1 = words.slice(1).join(" ");
   // The text of a message or reply keeps its line breaks and spaces (code, lists, pasted logs).
   const rawRest = args.slice(words[0]!.length).trim();
+  // The same text exactly as typed: only the spaces right after the colon, one line break there, and one line break at the
+  // end go (an indented first line, a trailing space and an empty line inside stay).
+  const exact = (text: string): string => {
+    const i = input.indexOf(":", input.toLowerCase().indexOf(words[0]!.toLowerCase()) + words[0]!.length);
+    if (i < 0) return text.trim();
+    const t = input.slice(i + 1).replace(/^[ \t]*(?:\r?\n)?/, "").replace(/\r?\n$/, "");
+    // (Only when it is the same text: a line that was changed on its way here keeps the trimmed form.)
+    return t.trim() === text.trim() ? t : text.trim();
+  };
   // Plain file forms (the help teaches them): "send sara the file a.png", "send the files a.png, b.md to
   // sara", "stop files from sara", "allow files from sara".
   let fm: RegExpExecArray | null;
@@ -531,11 +540,11 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
       };
       if (link) {
         if (!text.trim()) return { ask: `What should I send to ${link.name}?`, next: `Then call the command tool with: message ${link.name}: <text>` };
-        return kept(await app.sendLocal(link, text.trim()));
+        return kept(await app.sendLocal(link, exact(text)));
       }
       const c = await oneContact(app, slashed ? slashed[1]! : who.trim());
       if (!text.trim()) return { ask: `What should I send to ${c.name}?`, next: `Then call the command tool with: message ${short(c)}: <text>` };
-      return kept(await app.sendMessage(c.code, typed ? c.code : c.name, text.trim(), slashed ? slashed[2]! : null, {}));
+      return kept(await app.sendMessage(c.code, typed ? c.code : c.name, exact(text), slashed ? slashed[2]! : null, {}));
     });
   }
 

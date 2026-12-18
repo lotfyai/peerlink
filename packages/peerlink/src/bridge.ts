@@ -7,7 +7,7 @@
 // ancestors contain its CLAUDE_PID, connects, sends one line, and exits.
 // The MCP server's own CLAUDE_PID variable is NOT used: it is inherited from
 // whatever started Claude Code and can name another process.
-import { agentPpid, kept, windowPid } from "./parent.ts";
+import { agentPpid, keepId, keeperOwns, kept, windowPid } from "./parent.ts";
 import { pidSpace, withoutScreen } from "../../../plugin/hooks/lib.mjs";
 import { CODEX_ON_WINDOWS, WINDOWS, parentsIn, processesSoon } from "../../../plugin/hooks/windows.mjs";
 import { execFile } from "node:child_process";
@@ -114,6 +114,8 @@ export interface Registry {
   /** Working folder: an agent's plugin that serves many folders (OpenCode) picks its helper by it. */
   cwd: string;
   started_at: number;
+  /** Behind a keeper: the keeper's mark (keeper-sh.ts). The hooks take this helper only when run/k-<pid>.id has the same. */
+  keeper?: string;
   /** Windows: the peerlink copy that this helper runs from. */
   app?: string;
   /** Codex on Windows: a person sees its window (not codex exec). */
@@ -215,6 +217,10 @@ export class HookBridge {
   private server: net.Server | null = null;
   private reg!: Registry;
   private file = "";
+  /** The registry file, written only while this window's keeper is still the one that started this helper. */
+  private async writeReg(): Promise<void> {
+    if (keeperOwns()) await writeFileAtomic(this.file, JSON.stringify(this.reg));
+  }
   /** A plugin that stays connected and receives events (OpenCode). One at a time; a new one replaces the old. */
   private attached: net.Socket | null = null;
   /** The attached plugin could not take the last event: another one may take its place. */
@@ -388,16 +394,19 @@ export class HookBridge {
       last_push_kind: null,
       last_push_from: null,
     };
+    // (The keeper's mark: the hooks ignore this file when the window's keeper is another one, with the same number.)
+    if (keepId()) this.reg.keeper = keepId()!;
     this.file = path.join(runDir(), `h-${windowPid()}.json`);
     // A helper that ends in the middle of a write of this file leaves the half-written copy: taken away at its end.
     process.once("exit", () => this.removeOwnTemps());
     if (info.thread) this.reg.thread = info.thread;
     markAwake(info.thread ?? null);
-    await writeFileAtomic(this.file, JSON.stringify(this.reg));
+    await this.writeReg();
     const cleanup = () => {
       clearAwake(this.reg.thread ?? null);
       try {
-        unlinkSync(this.file);
+        // (Only while the window is this helper's keeper's: a new keeper with the same number has its own file.)
+        if (keeperOwns()) unlinkSync(this.file);
       } catch {
         /* gone */
       }
@@ -420,21 +429,21 @@ export class HookBridge {
     this.reg.ancestors = codex ? [...up, CODEX_ON_WINDOWS] : up;
     const agent = codex ? up.map((p) => table.get(p)!.args).find((a) => /(^|\/)codex(\.js)?(\s|$)/.test(a)) : undefined;
     if (agent) this.reg.screen = !withoutScreen(agent, "codex");
-    await writeFileAtomic(this.file, JSON.stringify(this.reg));
+    await this.writeReg();
   }
 
   /** This window has another conversation now, and so another session. */
   async setSession(session: string): Promise<void> {
     if (!this.file || this.reg.session === session) return;
     this.reg = { ...this.reg, session };
-    await writeFileAtomic(this.file, JSON.stringify(this.reg)).catch(() => {});
+    await this.writeReg().catch(() => {});
   }
 
   /** The agent process named itself (its SessionStart hook): the hooks of another agent around it leave this helper alone. */
   async setAgentPid(pid: number): Promise<void> {
     if (!this.file || this.reg.agent_pid === pid || !this.reg.ancestors.includes(pid)) return;
     this.reg = { ...this.reg, agent_pid: pid };
-    await writeFileAtomic(this.file, JSON.stringify(this.reg)).catch(() => {});
+    await this.writeReg().catch(() => {});
   }
 
   /** Codex: the conversation this helper serves. */
@@ -444,14 +453,14 @@ export class HookBridge {
     this.reg = { ...this.reg };
     if (thread === null) delete this.reg.thread;
     else this.reg.thread = thread;
-    await writeFileAtomic(this.file, JSON.stringify(this.reg)).catch(() => {});
+    await this.writeReg().catch(() => {});
   }
 
   /** Record a push (the hooks use it for the "turn starts within 5 s after a push" rule). */
   async notePush(kind: string, from: string): Promise<void> {
     if (!this.file) return;
     this.reg = { ...this.reg, last_push_at: Date.now(), last_push_kind: kind, last_push_from: from };
-    await writeFileAtomic(this.file, JSON.stringify(this.reg)).catch(() => {});
+    await this.writeReg().catch(() => {});
   }
 
   private async cleanStale(): Promise<void> {
