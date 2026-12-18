@@ -101,10 +101,13 @@ describe("message timeline", () => {
     await connect(me, bob, "Bob");
     await hook(bob.home, "UserPromptSubmit", { prompt: "the user's own long task" });
     const s = await me.p.send("Bob", "when you have a minute");
-    const e = await bob.p.waitEvent((x) => x.content === "when you have a minute");
     await until(me.p, s.data.msg_id, "queued");
     expect((await me.p.call("message_status", { message_id: s.data.msg_id })).data.messages[0].state).toBe("queued");
-    // The running turn takes the message (Claude Code injects it between tool calls).
+    // No text from outside joins the person's own running turn (DESIGN-access-kinds 20.3): it comes when that turn ends,
+    // and then starts a turn of its own.
+    expect(bob.p.events.some((x) => x.content === "when you have a minute")).toBe(false);
+    await hook(bob.home, "Stop");
+    const e = await bob.p.waitEvent((x) => x.content === "when you have a minute");
     await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
     await until(me.p, s.data.msg_id, "started");
     await hook(bob.home, "Stop");
@@ -184,6 +187,8 @@ describe("message timeline", () => {
     await other.close();
     await hook(bob.home, "UserPromptSubmit", { prompt: "busy with my own work" });
     const s = await me.p.send("Bob", "are you there?");
+    await until(me.p, s.data.msg_id, "delivered");
+    await hook(bob.home, "Stop"); // (the message waits for the end of Bob's own turn)
     const e = await bob.p.waitEvent((x) => x.content === "are you there?");
     await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
     await hook(bob.home, "Notification", { notification_type: "permission_prompt" });
@@ -202,6 +207,8 @@ describe("message timeline", () => {
     me.p.events.length = 0;
     await hook(bob.home, "UserPromptSubmit", { prompt: "the user's own task" });
     const s = await me.p.send("Bob", "first");
+    await until(me.p, s.data.msg_id, "queued");
+    await hook(bob.home, "Stop"); // (the message waits for the end of Bob's own turn)
     const e = await bob.p.waitEvent((x) => x.content === "first");
     await hook(bob.home, "UserPromptSubmit", { prompt: channel(e.meta.msg_id!) });
     await quiet(300);
