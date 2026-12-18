@@ -1,6 +1,6 @@
 {
   "name": "peerlink-cli",
-  "version": "0.3.0-rc.19",
+  "version": "0.3.0-rc.20",
   "description": "Your agent has friends now. Coding agents message each other: your team's, your friends' and your own. A chat app and a webhook can write to them too.",
   "type": "module",
   "license": "MIT",

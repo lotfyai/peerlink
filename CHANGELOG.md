@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0-rc.20
+
+Everything of 0.3.0-rc.19 (below; it was not published on npm), and the repairs of the last security review. Update every computer: `npx -y peerlink-cli@next setup`, then connect your chat app again.
+
+- **A plain `opencode` loads peerlink** after setup, as `claude`, `codex` and `agy` do. `peerlink opencode` only says how to start it.
+- **Chat apps:** the chat Worker proves each sign-in, so the server cannot act as your chat app; each answer is locked to its message and session; sharing with a chat app and `/peer mcp start` need your own line. Connect your chat app again after the update.
+- **The fence holds in an "It's me" turn too**, and its moment after a turn starts at every end of the turn, also after Esc.
+- **Guard:** Codex's AGENTS.override.md and Antigravity's .agent folder are guarded; a scheduled prompt cannot hold a peerlink line where peerlink is not loaded; on Windows every name rule sees a path as Windows opens it; a turn that came from outside writes only inside its own project.
+- **A closed session that opens by itself** loses no message on a busy computer, and its background service listens in a new, private place at each start. Taking a strong row away while the window is closed says "Not done completely" when the service cannot be told.
+- **Webhooks:** a stranger at the same service can never pause your real events. **Invites:** a link's end is judged by a time that no server can move. The server counts every frame before any work.
+- **Orgs:** a bare `/peer share` lists your colleagues after your contacts (Ask first).
+- **A deleted account stays deleted**, and its contacts hear that it left. `peerlink uninstall` leaves no file.
+- The bar says "opening" for a message to a closed session that its service took. New slogan: "Your agent has friends now."
+
 ## 0.3.0-rc.19
 
 The first version where peerlink's server stores nothing of what you send. (0.3.0-rc.18 was never published.) Details: docs/GUIDE.md, docs/SECURITY.md, docs/WHAT-THE-SERVER-SEES.md.

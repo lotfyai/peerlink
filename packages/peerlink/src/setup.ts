@@ -74,7 +74,7 @@ import { anywhereChecks, installAnywhere, openClaudeSessions, openSessionsNote, 
 import { installCompletions, removeCompletions } from "./completion-install.ts";
 
 
-export const VERSION = "0.3.0-rc.19";
+export const VERSION = "0.3.0-rc.20";
 const PKG_NAME = "peerlink-cli";
 /**
  * The oldest Claude Code that was tried with everything: typed commands, a message that wakes an idle session (plugin
