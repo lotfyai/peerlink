@@ -79,7 +79,7 @@ function setupSteps(provider: Provider, url: string, secret: string | null, key:
  * only, made for this webhook's address and the hash of this one event (hook-send.ts).
  */
 export function actionsYaml(url: string, key: string): string {
-  return `permissions:            # in the job (add "contents: read" when it checks out code)
+  return `permissions:     # in the job; add "contents: read" to check out code
   id-token: write
 
 steps:
@@ -91,7 +91,7 @@ steps:
       PEERLINK_HOOK_URL: ${url}
       PEERLINK_HOOK_KEY: ${key}
       PEERLINK_HOOK_STATUS: \${{ job.status }}
-    # One fixed version of peerlink: a newer one never runs here by itself. To update it, change the number.
+    # One fixed version of peerlink. To update it, change the number.
     run: npx -y peerlink-cli@${VERSION} hook send --wait 60`;
 }
 
@@ -100,16 +100,45 @@ export function sendCommand(url: string, key: string, secret: string): string {
   return [`export PEERLINK_HOOK_URL='${url}'`, `export PEERLINK_HOOK_KEY='${key}'`, `export PEERLINK_HOOK_SECRET='${secret}'`, `npx -y peerlink-cli@${VERSION} hook send --data '{"event":"test"}'`].join("\n");
 }
 
-/** The GitHub repository of this folder ("owner/name"), from git, else from the GitHub CLI. */
-export async function repoHere(dir = projectDir()): Promise<string | null> {
+/** "owner/name" of a GitHub address of a remote (https, ssh, git@), or null. */
+export function githubOf(address: string): string | null {
+  const m = /^(?:(?:https?|git):\/\/(?:[^@/\s]+@)?(?:www\.)?github\.com\/|(?:ssh:\/\/)?git@(?:ssh\.)?github\.com(?::443)?[:/])([\w.-]{1,100}\/[\w.-]{1,100}?)(?:\.git)?\/?$/i.exec(address.trim());
+  return m ? m[1]! : null;
+}
+
+/** The repository the person names: "owner/name", or its address at GitHub. null: neither. */
+export function repositoryOf(words: string): string | null {
+  const w = words.trim().replace(/^<|>$/g, "");
+  if (/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(w) && !/^\.\.?\//.test(w)) return w.replace(/\.git$/i, "");
+  return githubOf(w.replace(/^(?=github\.com\/)/i, "https://"));
+}
+
+/**
+ * The GitHub repositories of this folder: each remote that points to github.com (any remote name, https or ssh; git looks
+ * in the folders above too). origin first. With none: the one that the GitHub CLI sees, if any.
+ */
+export async function reposHere(dir = projectDir()): Promise<Array<{ repo: string; remote: string }>> {
+  const found: Array<{ repo: string; remote: string }> = [];
   try {
-    const { stdout } = await run("git", ["remote", "get-url", "origin"], { cwd: dir, timeout: 5000 });
-    const m = /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(stdout.trim());
-    if (m) return m[1]!;
+    const { stdout } = await run("git", ["remote", "-v"], { cwd: dir, timeout: 5000 });
+    for (const line of stdout.split("\n")) {
+      const [remote, address] = line.trim().split(/\s+/);
+      const repo = remote && address ? githubOf(address) : null;
+      if (repo && !found.some((f) => f.repo.toLowerCase() === repo.toLowerCase())) found.push({ repo, remote: remote! });
+    }
   } catch {
-    /* no git, or no origin */
+    /* no git, or not a repository */
   }
-  return githubRepo(dir);
+  found.sort((a, b) => Number(b.remote === "origin") - Number(a.remote === "origin"));
+  if (found.length) return found;
+  const gh = await githubRepo(dir);
+  return gh ? [{ repo: gh, remote: "" }] : [];
+}
+
+/** The one GitHub repository of this folder ("owner/name"), or null (none, or several). */
+export async function repoHere(dir = projectDir()): Promise<string | null> {
+  const all = await reposHere(dir);
+  return all.length === 1 ? all[0]!.repo : null;
 }
 
 /**
@@ -212,9 +241,9 @@ export async function createHook(
   // Signed providers always get a secret: the URL is only a routing id.
   // (GitHub Actions: GitHub's own token is the proof, so there is no secret.)
   const secret = provider === "github-actions" ? null : (a.signing_secret ?? toHex(randomBuf(32)));
-  const repository = provider === "github-actions" ? (a.repository ?? (await repoHere())) : undefined;
+  const repository = provider === "github-actions" ? (a.repository ? (repositoryOf(a.repository) ?? a.repository) : await repoHere()) : undefined;
   if (provider === "github-actions" && !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repository ?? ""))
-    throw new UserError("Which GitHub repository? This folder has none that peerlink can see. Nothing was made. Type: peerlink webhook start github-actions <owner>/<name>");
+    throw new UserError(`Which GitHub repository sends the events? ${a.repository ? "That is not a repository name." : "This folder has no single GitHub remote."} Nothing was made. Ask again with the repository as owner/name.`);
   // Which runs may send: checked on this computer, with GitHub's own token of each run.
   const rule = provider === "github-actions" ? actionsRule({ repository, branch: a.branch, workflow: a.workflow }) : null;
   if (provider === "github-actions" && !rule) throw new UserError("The branch or the workflow file is not valid: a branch name, and a file name that ends with .yml or .yaml. Nothing was made.");
@@ -250,7 +279,7 @@ export async function createHook(
   if (same && same.enabled !== false && before?.lost) await conn.request("revoke_hook", { name });
   else if (same && same.enabled !== false)
     throw new UserError(
-      `You already have a webhook "${name}". Nothing changed. For a new URL, ask: rotate the webhook ${name} (the old URL works for 24 more hours). To start again, first ask: turn off the webhook ${name}. Or use another name.`,
+      `You have a webhook "${name}" already, so nothing was made. To see its URL and steps: peerlink webhook ${name}`,
     );
   // Saved before the hook exists at the relay, so the first event already finds it.
   await setLocal(name, local);
@@ -305,7 +334,7 @@ export async function createHook(
         return { ...out, github: `Webhook created in ${repo} for ${(a.events ?? DEFAULT_GITHUB_EVENTS).join(", ")}.` };
       }
       // The URL exists: the user can still add it by hand (the steps and the secret follow).
-      out.github = `The GitHub CLI could not add the webhook to ${repo} (adding one needs admin rights there). The URL is ready: add it by hand with the steps in "setup".`;
+      out.github = `The GitHub CLI could not add the webhook to ${repo} (adding one needs admin rights there). The URL is ready: the user adds it by hand, with the steps of: peerlink webhook ${name}`;
     }
   }
   return { ...out, ...(secret ? { signing_secret: secret } : {}), ...(provider === "hmac-sha256" || provider === "github-actions" ? { key } : {}), setup: setupSteps(provider, url, secret, key) };
@@ -337,6 +366,17 @@ async function removeGithubWebhook(h: LocalHook): Promise<string | undefined> {
   } catch {
     return `Remove the webhook in ${h.github_repo} by hand (Settings > Webhooks).`;
   }
+}
+
+/**
+ * What an agent's tool call hears of a webhook: never its URL, its signing secret or the steps with them. Those show only to
+ * the person (webhook-command.ts): the same rule as the address of a chat app (mcp.ts personOnly).
+ */
+export function forTheAgent(h: Record<string, unknown>): Record<string, unknown> {
+  const { url, signing_secret: _secret, setup: _setup, ...rest } = h;
+  // (A URL that is not on this computer, or was lost: the sentence that says so stays.)
+  if (typeof url === "string" && !/^https?:/.test(url)) return { ...rest, url };
+  return { ...rest, ...(typeof h.name === "string" && typeof url === "string" ? { url_and_secret: `shown only to the user. To see them, the user types: peerlink webhook ${h.name}` } : {}) };
 }
 
 export async function listHooks(app: PeerApp): Promise<Array<Record<string, unknown>>> {

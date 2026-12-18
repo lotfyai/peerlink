@@ -306,7 +306,7 @@ export function clearLines(say, width = 78) {
 
 /**
  * A line (after the word peerlink) with a mail address or the code from the mail: "email sara@...", "org omar@...",
- * "4821 7730". The model must never read it, so its prompt is blocked and left out of the history, never only stopped.
+ * "4821 7730", or with the signing secret of a service: "webhook start stripe whsec_...". The model must never read it, so its prompt is blocked and left out of the history, never only stopped.
  * (After "org", one word that is not a word of the command is an address, also with a wrong form; and every line with an @.
  * A sentence about the org, "peerlink org is slow, find out why", is for the model.)
  */

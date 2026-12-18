@@ -71,15 +71,41 @@ export class Peer {
       }
     }
     try {
+      // A line that makes or shows a webhook's URL: its URL and secret show only to the person (webhook-command.ts), so the
+      // test types it as the person does (the hook's RunCommand), never as the agent's call.
+      // (Not in a test that plays every user turn itself: there the agent's call is what it tests.)
+      const own = this.userTurns && name === "command" && typeof args.args === "string" && Peer.PERSON_LINE.test(args.args) ? await this.typedLine(args.args) : null;
+      if (own) return own;
       const r = await this.callRaw(name, args);
       // The agent called something that opens a session or changes rights: the user says yes.
-      if (!this.userTurns || r.data?.opens !== true) return r;
+      if (!this.userTurns || r.data?.opens !== true) return await this.asThePersonSees(name, r);
       await this.userSays();
       played = true;
-      return await this.callRaw("confirm_send", { confirm_id: r.data.confirm_id });
+      return await this.asThePersonSees(name, await this.callRaw("confirm_send", { confirm_id: r.data.confirm_id }));
     } finally {
       if (played) await this.signal({ event: "Stop" }).catch(() => null);
     }
+  }
+
+  /**
+   * The agent's create_hook and rotate_hook never hear the URL or the secret (webhook-command.ts): the test reads them where
+   * the person can, in this computer's own file (as "peerlink webhook <name>" shows them).
+   */
+  private async asThePersonSees(name: string, r: { data: any; isError: boolean; text: string }): Promise<{ data: any; isError: boolean; text: string }> {
+    if ((name !== "create_hook" && name !== "rotate_hook") || r.isError || !r.data || typeof r.data !== "object" || typeof r.data.name !== "string") return r;
+    const local = (JSON.parse(await fs.readFile(path.join(this.home, "hooks.json"), "utf8").catch(() => "{}")) as { hooks?: Record<string, { url?: string; signing_secret?: string | null }> }).hooks?.[r.data.name];
+    return { ...r, data: { ...r.data, ...(local?.url ? { url: local.url } : {}), ...(local?.signing_secret && name === "create_hook" ? { signing_secret: local.signing_secret } : {}) } };
+  }
+
+  /** A webhook line that makes or shows a URL (start, rotate, the details of one). */
+  static readonly PERSON_LINE = /^\s*(?:peerlink\s+)?webhooks?\s+(?:(?:start|rotate|new)\s+\S|(?!(?:start|stop|off|delete|remove|list|resume|rotate|new)\b)\S+\s*$)/i;
+
+  /** The line as the person types it: the hook hands it to the helper, and only the person reads the answer. */
+  async typedLine(args: string): Promise<{ data: any; isError: boolean; text: string } | null> {
+    const r = (await this.signal({ event: "RunCommand", args, prefixed: true })) as { handled?: boolean; say?: string; status?: string } | null;
+    if (!r?.handled || typeof r.say !== "string") return null;
+    const data = { say: r.say, ...(r.status ? { status: r.status } : {}) };
+    return { data, isError: false, text: JSON.stringify(data) };
   }
 
   private async callRaw(name: string, args: Record<string, unknown>): Promise<{ data: any; isError: boolean; text: string }> {

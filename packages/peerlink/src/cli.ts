@@ -550,6 +550,15 @@ async function main(): Promise<void> {
         // The same words as in a session.
         if (!readOnly && ((await needsPerson(typed)) || (await fenced(typed)))) return;
         if (/^webhooks?$/i.test(cmd)) {
+          // "peerlink webhook <name>" at the person's own terminal: its URL, secret and steps (an agent where every answer
+          // goes to the model, OpenCode, sends the person here). Never in a terminal that an agent made.
+          const name = rest.length === 1 ? rest[0]!.toLowerCase() : "";
+          const h = name ? await (await import("./hook-local.ts")).localHook(name) : undefined;
+          if (h && (await import("./agent-shell.ts")).personTerminal().is === "person") {
+            const key = (await readJson<{ box_pk?: string }>(homeFile("identity.json")))?.box_pk ?? "";
+            process.stdout.write(`${(await import("./webhook-command.ts")).detailsText({ eventsWake: () => true }, name, h, key)}\n`);
+            return;
+          }
           process.stdout.write("A webhook belongs to one session, and a terminal is not a session.\nIn the chat box of that Claude Code or Codex session, type: peerlink webhook start\n");
           return;
         }

@@ -146,18 +146,18 @@ In a session, `/peer webhook` shows its webhooks, `/peer webhook start` makes on
 
 > give me a GitHub URL for this session
 
-Your agent asks one question: what to do when an event arrives (default: *"Tell me which workflow failed and on which branch, and ask me if you should find the cause."*), and which exact commands may run without asking you in those turns (for example `npm test`, `npm run lint`; none by default). If the GitHub CLI is logged in and the folder is a GitHub repository, the agent can create the webhook for you; otherwise it shows the URL, the signing secret and the setup steps.
+Your agent asks one question: what to do when an event arrives (default: *"Tell me which workflow failed and on which branch, and ask me if you should find the cause."*), and which exact commands may run without asking you in those turns (for example `npm test`, `npm run lint`; none by default). If the GitHub CLI is logged in and the folder is a GitHub repository, the agent can create the webhook for you. The URL, the signing secret and the steps at the service show only to you, never to the agent: type `/peer webhook <name>` (in OpenCode, where the agent reads every answer, run `peerlink webhook <name>` in a terminal). `/peer webhook start` shows them at once, with a way to test the webhook.
 
 A GitHub webhook listens to one event by default, `workflow_run`. With the default instruction, only runs that did not pass wake the session. With your own instruction, every finished run does. peerlink also keeps back GitHub's first ping and every run that only starts.
 
-peerlink checks the signatures of GitHub, Stripe, GitLab, Slack and Linear, and of any program that signs with `hmac-sha256`. **The check runs on your own computer**, in the helper of the session: the signing secret is saved there (`~/.peerlink/hooks.json`) and nowhere else. The peerlink server has no secret. It passes each request on to your open session and stores nothing of it. Stripe, Slack, Linear and GitLab make the signing secret themselves: get it first, then give it to the agent. For Stripe: make the endpoint in Stripe with any https URL, copy its secret (`whsec_...`), ask for the webhook with that secret, then change the endpoint's URL to the one you get. An event without a correct signature never reaches the agent: the helper drops it, and the sender hears `401`.
+peerlink checks the signatures of GitHub, Stripe, GitLab, Slack and Linear, and of any program that signs with `hmac-sha256`. **The check runs on your own computer**, in the helper of the session: the signing secret is saved there (`~/.peerlink/hooks.json`) and nowhere else. The peerlink server has no secret. It passes each request on to your open session and stores nothing of it. Stripe, Slack, Linear and GitLab make the signing secret themselves: get it first, then give it to the agent. For Stripe: in Workbench > Webhooks, create an event destination (Webhook endpoint) with any https URL, select Reveal secret and copy it (`whsec_...`), type `/peer webhook start stripe <the secret>`, then change the destination's Endpoint URL to the one you get. A line with a signing secret never goes into the conversation. An event without a correct signature never reaches the agent: the helper drops it, and the sender hears `401`.
 
 **GitLab.** In the GitLab project, open Settings > Webhooks > Add new webhook and select **Generate signing token** (GitLab's own advice for new webhooks, [webhooks](https://docs.gitlab.com/user/project/integrations/webhooks/)). Copy the token (`whsec_...`), keep the page open, and type `/peer webhook start gitlab <the token>`. Put the URL that you get into the same form, and save it. GitLab signs each event with that token and its time; your helper checks both, and the peerlink server never sees the token. A GitLab on your own server: `/peer webhook start gitlab-server`, with its signing token, or with none (then peerlink makes a secret token, the older way, which travels with each event).
 
 **GitHub Actions, with GitHub's own token.** `/peer webhook start github-actions` gives you a step for a workflow:
 
 ```yaml
-permissions:            # in the job (add "contents: read" when it checks out code)
+permissions:     # in the job; add "contents: read" to check out code
   id-token: write
 
 steps:
@@ -169,7 +169,7 @@ steps:
       PEERLINK_HOOK_URL: https://relay.peerlink-cli.com/h/<secret>
       PEERLINK_HOOK_KEY: <your public key>
       PEERLINK_HOOK_STATUS: ${{ job.status }}
-    # One fixed version of peerlink: a newer one never runs here by itself. To update it, change the number.
+    # One fixed version of peerlink. To update it, change the number.
     run: npx -y peerlink-cli@0.3.0 hook send --wait 60
 ```
 

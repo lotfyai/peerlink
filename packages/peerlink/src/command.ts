@@ -864,7 +864,8 @@ async function run(app: SessionApp, input: string, typed: boolean, agreed: boole
     app.assertUserTurn("webhook resume");
     return { say: app.resumeOutside() };
   }
-  if (first === "webhook" || first === "webhooks") return webhookCommand(app, rest1, first === "webhooks" && !rest1);
+  // (`byPerson`: only the person reads this answer, so it may show a URL and a secret: webhook-command.ts.)
+  if (first === "webhook" || first === "webhooks") return webhookCommand(app, rest1, first === "webhooks" && !rest1, byPerson);
   if (first === "mcp") return mcpCommand(app, rest1, typed || app.typedCommand(args));
   if ((first === "allow" || first === "deny") && words.length >= 2) return answerRequest(app, first === "allow", rest1, typed, ownLine);
   // No name: the people who ask now, as rows (never "allow is not a contact").
