@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SERVICE_LABEL, installService, readServiceFile, removeService, serviceFile, serviceHost, serviceKind, serviceState, type ServiceHost } from "../src/service-install.ts";
+import { SERVICE_LABEL, installService, readServiceFile, removeService, serviceFile, serviceHost, serviceKind, serviceState, testMark, type ServiceHost } from "../src/service-install.ts";
 
 let dir: string;
 const calls = (): string[][] => {
@@ -151,6 +151,32 @@ describe("wake: safety of the installer", () => {
     expect(serviceKind(h)).toBe("none");
     expect((await h.run("/bin/launchctl", ["list"])).code).toBe(1);
     expect(await installService(h, prog)).toMatchObject({ ok: false });
+  });
+
+  it("a program whose home folder is not this user's own (a test folder, a sandbox; an agent can drop the stand-in variable) never reaches the real service manager", async () => {
+    const home = process.env.HOME;
+    process.env.HOME = mkdtempSync(path.join(os.tmpdir(), "pl-otherhome-"));
+    try {
+      // (No VITEST in this environment: only the home check stands between it and launchd.)
+      const h = serviceHost({ HOME: process.env.HOME });
+      expect(serviceKind(h)).toBe("none");
+      expect((await h.run("launchctl", ["bootstrap"])).out).toMatch(/^refused: /);
+      const r = await installService(h);
+      expect(r.ok).toBe(false);
+    } finally {
+      rmSync(process.env.HOME!, { recursive: true, force: true });
+      process.env.HOME = home;
+    }
+  });
+
+  it("any mark of a test refuses the product's login service: a test runner, a peerlink folder that is not ~/.peerlink, the test build; a throwaway test label is allowed", async () => {
+    const own = os.userInfo().homedir;
+    expect(testMark({ VITEST: "true" }, own)).toMatch(/test/);
+    expect(testMark({ PEERLINK_HOME: path.join(os.tmpdir(), "pl-x") }, own)).toMatch(/not this user's own ~\/.peerlink/);
+    expect(testMark({}, path.join(os.tmpdir(), "pl-home"))).toMatch(/home folder is not this user's own/);
+    // (Under vitest this source is the test build's: the test runner's own variable counts.)
+    expect(serviceKind(serviceHost({ PEERLINK_HOME: path.join(os.tmpdir(), "pl-x") }))).toBe("none");
+    expect(serviceKind(serviceHost({ VITEST: "true", PEERLINK_SERVICE_LABEL: "com.peerlink-cli.test-throwaway" }))).not.toBe("none");
   });
 
   it("a system with no service manager that peerlink knows: a plain sentence", async () => {

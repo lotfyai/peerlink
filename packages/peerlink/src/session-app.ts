@@ -2565,8 +2565,11 @@ export class SessionApp extends PeerApp {
     this.hookSeen = true;
     this.wake.progress();
     // Codex: the person types here, so this conversation is in front, and the others of this window are not.
-    if (this.front && ((s.event === "UserPromptSubmit" && s.user_typed === true) || s.event === "RunCommand")) {
-      const back = this.toFront();
+    // (WAKE: the one prompt of a run through Codex's own background program brings this conversation to the front too, but
+    // as no person's typing: the other windows of Codex stay where they are. With no window, it goes away again by itself.)
+    const woken = s.event === "UserPromptSubmit" && (s as { wake?: unknown }).wake === true;
+    if (this.front && ((s.event === "UserPromptSubmit" && (s.user_typed === true || woken)) || s.event === "RunCommand")) {
+      const back = this.toFront(!woken);
       return back.then(() => this.onSessionSignal(s));
     }
     const change = this.agentNow === "codex" ? this.noteCodexThread(s.session_id, false, s.source) : this.followConversation(s);

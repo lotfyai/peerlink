@@ -50,6 +50,12 @@ export class WakeSession {
 
   /** Before the helper connects: which position is it in? */
   async begin(): Promise<void> {
+    // (A helper that served a run through Codex's own background program serves no run any more: a new start or a new
+    // front asks again. The helper of a run that peerlink started keeps its run.)
+    if (!process.env.PEERLINK_WAKE_RUN) {
+      this.side = null;
+      this.held = null;
+    }
     const session = this.h.session();
     if (!/^e[a-z0-9]{19}$/.test(session)) return;
     this.conv = (await endpointById(session))?.convs?.[0] ?? null;

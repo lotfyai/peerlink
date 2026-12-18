@@ -20,6 +20,7 @@ import { existsSync, promises as fs, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { TEST_BUILD } from "./test-build.ts";
 import { peerlinkHome } from "./fsutil.ts";
 import { askService, serviceInfo } from "./wake-store.ts";
 
@@ -61,6 +62,22 @@ export const serviceLabel = (env: NodeJS.ProcessEnv = process.env): string => {
   return l && /^[A-Za-z0-9][A-Za-z0-9._-]{2,80}$/.test(l) ? l : SERVICE_LABEL;
 };
 
+/** Why this program may be a test, or null. (The product's login service is refused then: serviceHost.) */
+export function testMark(env: NodeJS.ProcessEnv, home: string): string | null {
+  let own: string | null = null;
+  try {
+    own = os.userInfo().homedir;
+  } catch {
+    /* no such entry */
+  }
+  if (!own) return "the user's own home folder is not known";
+  if (path.resolve(home) !== path.resolve(own)) return "the home folder is not this user's own";
+  if (env.PEERLINK_HOME && path.resolve(env.PEERLINK_HOME) !== path.resolve(own, ".peerlink")) return "the peerlink folder is not this user's own ~/.peerlink";
+  if (env.VITEST || env.NODE_TEST_CONTEXT) return "a test must use PEERLINK_SERVICE_HOST=fake:<folder>";
+  if (TEST_BUILD) return "this is the test build";
+  return null;
+}
+
 export function serviceHost(env: NodeJS.ProcessEnv = process.env): ServiceHost {
   const base = { platform: process.platform, home: os.homedir(), uid: typeof process.getuid === "function" ? process.getuid() : 0, user: os.userInfo().username, env };
   const fake = /^fake(-files)?:(.+)$/.exec(env.PEERLINK_SERVICE_HOST ?? "");
@@ -79,11 +96,13 @@ export function serviceHost(env: NodeJS.ProcessEnv = process.env): ServiceHost {
       },
     };
   }
-  // A test that forgot the stand-in must never reach this computer's real login services.
-  const underTest = Boolean(env.VITEST || env.NODE_TEST_CONTEXT);
-  if (underTest && serviceLabel(env) === SERVICE_LABEL) {
-    return { ...base, platform: "aix", run: async () => ({ code: 1, out: "refused: a test must use PEERLINK_SERVICE_HOST=fake:<folder>" }) };
-  }
+  // The product's login service is never installed or loaded where a test can be: with ANY mark of a test (the test build,
+  // a test runner, a peerlink folder that is not the real user's own ~/.peerlink, or a home folder that is not the user's
+  // own). An agent can drop PEERLINK_SERVICE_HOST from the environment of its tools, so the stand-in is no guard by itself.
+  // A real login service in a test is allowed only under a throwaway test label (PEERLINK_SERVICE_LABEL), which that test
+  // removes itself.
+  const mark = testMark(env, base.home);
+  if (mark && serviceLabel(env) === SERVICE_LABEL) return { ...base, platform: "aix", run: async () => ({ code: 1, out: `refused: ${mark}` }) };
   return { ...base, run: realRun };
 }
 

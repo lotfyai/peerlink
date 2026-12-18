@@ -17,6 +17,8 @@ export function userServerToml(): string {
   const win = process.platform === "win32";
   const env: Record<string, string> = { PEERLINK_AGENT: "codex", PEERLINK_CODEX_BIN: whichBin(codexBin()), CODEX_HOME: codexHome() };
   if (process.env.PEERLINK_HOME) env.PEERLINK_HOME = process.env.PEERLINK_HOME;
+  // (Tests only: the stand-in service manager. Codex gives its tools only the variables named here.)
+  for (const k of ["PEERLINK_SERVICE_HOST", "PEERLINK_SERVICE_PLATFORM"] as const) if (process.env[k]) env[k] = process.env[k]!;
   return [
     BEGIN,
     "[mcp_servers.peerlink]",
