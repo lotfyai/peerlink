@@ -131,7 +131,10 @@ export function checkRows(table: string, rows: Array<Record<string, unknown>>, r
   for (const r of rows)
     for (const [col, v] of Object.entries(r)) {
       if (v === null || v === undefined) continue;
-      const k = kind(v).replace(/\(\d+\)/, "");
+      let k = kind(v).replace(/\(\d+\)/, "");
+      // (A short name sealed for one person has the same form as a locked name: the column says which of the two it is. The
+      // same rule as the day test.)
+      if (k === "locked" && may[col]?.split("|").includes("sealed-name") && typeof v === "string" && SEALED_NAME.test(v)) k = "sealed-name";
       if (!may[col]) bad.set(col, "a column that must be empty");
       else if (!may[col].split("|").includes(k)) bad.set(col, `${k}, not ${may[col]}`);
     }

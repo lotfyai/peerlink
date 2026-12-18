@@ -465,6 +465,8 @@ describe("what the server holds after a day", () => {
   // API (here: the same calls, answered from this test's objects), not through the relay's code.
   it("the operator's check uses this same list, reads every object through Cloudflare's API, and finds the same; it shows no value", async () => {
     expect(OPERATOR_RULES).toEqual(MAY_STAY);
+    // (Read again now: the tests before this one made objects of their own after the day's first read.)
+    const all = await everything();
     const r = await checkWorker({ api: cloudflareApi(), account: "acc", worker: "peerlink-relay" });
     expect(r.notRead).toEqual([]);
     expect(Object.values(r.objects).reduce((x, y) => x + y, 0)).toBe(all.objects);
