@@ -361,7 +361,8 @@ describe("one account on two computers (FIX-QUEUE B-B1)", () => {
     homes.push(laptop.home);
     await promisify(execFile)(process.execPath, [CLI, "restore", file], { env: env(laptop.home), timeout: 30_000 });
     const lap = await session(laptop, "notes");
-    await until(() => statusOf(lap), (s) => /Contacts: +Kim/.test(s), 15_000);
+    // (The joined status names the contact in "You can write to": what Kim shares, from the server's list.)
+    await until(() => statusOf(lap), (s) => /You can write to: +kim\/kim-app/.test(s), 15_000);
     // (The notices of the second computer's first login have arrived by now.)
     await new Promise((r) => setTimeout(r, 2_000));
     expect(await statusOf(kimApp)).toMatch(/You can write to: +lina\/shop/);

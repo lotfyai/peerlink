@@ -271,7 +271,8 @@ describe("share a session with the chat app", () => {
         continue;
       }
       try {
-      expect(await shop.signal({ event: "TurnState" })).toMatchObject({ tainted: true, access: "allowed" });
+      // (The owner's decision, access-rows c00d91a: a turn of an "It's me" sender has its own access "me".)
+      expect(await shop.signal({ event: "TurnState" })).toMatchObject({ tainted: true, access: row === "it's me" ? "me" : "allowed" });
       for (const c of ["share with claude chat it's me", "share with claude chat always allow", "share with sara", "mcp start", "mcp start it's me", "mcp stop claude chat", "webhook start other"]) expect((await shop.callInTurn(c)).isError, `${row}: ${c}`).toBe(true);
       // "one session stays one session": what I have is not for a chat.
       expect((await shop.callInTurn("status")).text).not.toContain("payments");
