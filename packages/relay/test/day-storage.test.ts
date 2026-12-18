@@ -8,7 +8,7 @@
 //
 // Not played yet in this day: a chat app (its tables are read, and are empty here) and a checked mail address. They come in
 // with their steps.
-import { env as testEnv, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
+import { env as testEnv, evictDurableObject, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { HDR_CODE, HDR_SIG, HDR_TIME, randomBytes, requestMessage, toB64, toHex, ulid, utf8 } from "@peerlink/protocol";
@@ -304,5 +304,68 @@ describe("what the server holds after a day", () => {
 
   it("the list of what may stay names no table that does not exist (a typing mistake would allow nothing, but hide nothing either)", () => {
     for (const t of Object.keys(all.rows).filter((t) => all.rows[t]! > 0 && !/^(bucket|kv)$/.test(t))) expect(Object.keys(MAY_STAY).includes(t) || Object.keys(STILL_STORED).some((k) => k === t || k.startsWith(`${t}.`)), t).toBe(true);
+  });
+});
+
+// ------------------------------------------------------------------- a harder day: restarts, breaks, a hard stop
+// NODATA-098, 099: many messages, receipts and notices for closed people, files in pieces, objects that leave memory
+// (a restart), connections that break with no goodbye, and an object that stops hard in the middle of a message. Then
+// everything is read again: no word of this day is anywhere, and nothing new is stored.
+const HARD = "HARD-DAY-TEXT";
+describe("what the server holds after a harder day", () => {
+  let all: Awaited<ReturnType<typeof everything>>;
+  beforeAll(async () => {
+    const [ali, sara] = [newClient(), newClient()];
+    for (const c of [ali, sara]) await register(c);
+    let [ac, sc] = [await connect(ali, "main", { auto: true }), await connect(sara, "main", { auto: true })];
+    for (const [x, o] of [[ac, sara], [sc, ali]] as const) {
+      await ok(x, "allow", { code: o.code });
+      await ok(x, "set_shares", { session: "main", codes: [o.code], names: { [o.code]: toB64(randomBytes(70)) } });
+    }
+    for (let round = 0; round < 6; round++) {
+      // Ten messages to the open session, and a receipt for each back.
+      for (let i = 0; i < 10; i++) {
+        const e = peerEnvelope(ali, sara, `${HARD}-${round}-${i}`, "main");
+        await ac.req("send", { env: e });
+        await sc.req("send", { env: receiptEnvelope(sara, ali, e.id, "done", "main") });
+      }
+      // A file in pieces, through both connections.
+      const id = ulid();
+      await sc.req("file_want", { from: ali.code, id, session: "main", at: 0 });
+      await ac.next((f) => f.t === "file_want");
+      await ac.req("file_piece", { to: sara.code, session: "main", id, i: 0, n: 1, data: toB64(utf8(`${HARD}-FILE-${round}`)) });
+      if (round % 2 === 0) {
+        // Sara's connection breaks with no goodbye; a message, a notice and a receipt for her meanwhile.
+        sc.ws.close(4000, "the line broke");
+        await new Promise((r) => setTimeout(r, 100));
+        await ac.req("send", { env: peerEnvelope(ali, sara, `${HARD}-while-broken-${round}`, "main") });
+        await ac.req("send", { env: peerEnvelope(ali, sara, `${HARD}-notice-${round}`, "x-control") });
+        await ac.req("send", { env: receiptEnvelope(ali, sara, ulid(), "done", "main") });
+        // Both objects leave memory (a restart of the server), then Sara comes back.
+        for (const c of [ali, sara]) await evictDurableObject(env.MAILBOX.getByName(c.code), { webSockets: "hibernate" });
+        sc = await connect(sara, "main", { auto: true });
+      } else {
+        // A hard stop of Sara's object while a message is on its way to her helper.
+        sc.auto = false;
+        const first = ac.req("send", { env: peerEnvelope(ali, sara, `${HARD}-stopped-${round}`, "main") });
+        await sc.next((f) => f.t === "env");
+        await runInDurableObject(env.MAILBOX.getByName(sara.code), (_i: unknown, s: DurableObjectState) => void s.abort("test: a hard stop")).catch(() => {});
+        await first.catch(() => {});
+        ac.close();
+        ac = await connect(ali, "main", { auto: true });
+        sc = await connect(sara, "main", { auto: true });
+      }
+    }
+    for (const c of [ac, sc]) c.close();
+    await new Promise((r) => setTimeout(r, 300));
+    all = await everything();
+  }, 180_000);
+
+  it("no word of the harder day is readable anywhere", () => {
+    expect(all.text.includes(HARD)).toBe(false);
+  });
+
+  it("nothing new is stored: only what the page names, and the known list", () => {
+    for (const f of all.finds) expect(Object.keys(STILL_STORED), `${f.where}: ${f.why}`).toContain(f.where);
   });
 });
