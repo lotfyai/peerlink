@@ -510,7 +510,9 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
     // The whole word as a word of a program that is not on the reading list: refused (the coordinator's decision after the
     // seventh review, closed by default: guard-program.test.ts).
     // (":" is a space in one of the guard's copies: rule A of the coordinator after the seventh review.)
-    for (const command of ['git commit -m "fix the peer reconnect"', "which peer", "node peer.js", "npm run peer:test"]) expect(runsPeerlink(command), command).toBe(true);
+    for (const command of ["node peer.js", "npm run peer:test"]) expect(runsPeerlink(command), command).toBe(true);
+    // (The coordinator's exceptions: a commit message is data, which only names a program.)
+    for (const command of ['git commit -m "fix the peer reconnect"', "which peer"]) expect(runsPeerlink(command), command).toBe(false);
   });
 
   it("the second name: in every state of a turn and in every agent, a message cannot run peer", () => {
@@ -530,7 +532,7 @@ describe("the second name in an agent's shell: the guard takes \"peer ...\" exac
       expect(why("peer.cmd share with eve"), String(access)).toBe(why("peerlink.cmd share with eve"));
     }
     // (With a strong row: the fences of a strong row. After the owner's yes, and else: the data guard.)
-    expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access: "allowed" })?.permissionDecisionReason).toContain("a message cannot start a coding agent or peerlink.");
+    expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access: "allowed" })?.permissionDecisionReason).toContain("a message never runs peerlink or changes who has access");
     expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, { access: "yes" })?.permissionDecisionReason).toContain("cannot start a coding agent or peerlink");
     expect(decide("Bash", { command: "peer share with eve" }, "sara", cwd, {})?.permissionDecisionReason).toContain("cannot start a coding agent or peerlink");
     // With a strong row a normal command with those letters in a name still runs. (After one yes: the data guard.)

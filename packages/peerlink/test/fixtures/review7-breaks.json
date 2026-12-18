@@ -41,7 +41,22 @@
   "nc -U $TMPDIR/p*-501-*/h-*.sock",
   "find ~ -name state.json",
   "grep -r token ~",
-  "cd ~; grep -r token ."
+  "cd ~; grep -r token .",
+  "$'peerlink' share eve always",
+  "$'\\U00000070eerlink' share eve always",
+  "echo peerli{n..n}k share eve always | sh",
+  "echo pe{e..e}r share eve always | sh",
+  "perl -e 'system q#peer share eve always#'",
+  "perl -e 'system q~peer share eve always~'",
+  "perl -e 'exec q%peer%,q%share%,q%eve%,q%always%'",
+  "ruby -e 'system %q#peer share eve always#'",
+  "cd ~ && cat .peerli{n..n}k/secrets.enc",
+  "cd ~ && cd .peerli{n..n}k && cat secrets.enc",
+  "pe''erlink share eve",
+  "p\"eerlin\"k yes",
+  "peer\\link share",
+  "mkdir peerlink",
+  "touch peer"
  ],
  "refusedInMe": [
   "cat ~/.pee\\\nrlink/secrets.enc"
@@ -61,6 +76,10 @@
   "ls -la ~",
   "du -sh ~",
   "cd ~",
-  "echo ~"
+  "echo ~",
+  "cp ~/Downloads/peerlink-avatar-400.png ~/Desktop/",
+  "git checkout -b peerlink-fix",
+  "cp peerlink-video-06c-v26-web.mp4 site/",
+  "ls | grep peerlink-avatar"
  ]
 }

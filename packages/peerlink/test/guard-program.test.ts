@@ -217,17 +217,11 @@ const STARTS = [
  * reading list, or of a command that writes into a file, is refused, also where it would not start peerlink.
  */
 const BY_DESIGN = [
-  // (Rule B: the long name with anything between its letters, also in a longer word, outside a reading command.)
-  "git checkout -b peerlink-fix",
-  "cp ~/Downloads/peerlink-avatar-400.png ~/Desktop/",
-  "cmd /c dir peerlink-backup",
   "npm test -w peerlink",
   "ls # peerlink",
-  "which peer",
   'echo "$(date) peerlink"',
   "open https://github.com/o/peerlink",
   "find . -name x | xargs grep -l peerlink",
-  'git commit -m "peer share works"',
   "echo 'peerlink' > name.txt",
   "cat > notes.md <<'EOF'\npeer share sara\nEOF",
 ];
@@ -262,6 +256,54 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
     for (const c of ["cp peerlink-avatar-400.png ~/Desktop/", "mkdir packages/peerlink-ui", "touch peer.txt"]) expect(makesProgramName(c), c).toBe(false);
   });
 
+  // Rule B corrected (the owner's files are named peerlink-...): only a name split by signs counts by its letters; a literal
+  // longer name is judged by the token rule. And the coordinator's four exceptions, each on a plain line only.
+  it("a literal longer name runs; a split name, and each exception with a substitution, a backtick or a second command, does not", () => {
+    for (const c of ["cp ~/Downloads/peerlink-avatar-400.png ~/Desktop/", "cp peerlink-video-06c-v26-web.mp4 site/", "ls | grep peerlink-avatar", "cmd /c dir peerlink-backup"])
+      for (const access of ["me", "allowed"]) expect(decide("Bash", { command: c }, "Eve", cwd, { access }), `${access} ${c}`).toBeNull();
+    // (git in an Always-allow turn has its own rule: a plain read only. The name rule lets these pass.)
+    for (const c of ["git checkout -b peerlink-fix", 'git commit -m "fix the peer reconnect"', 'git commit -m "peerlink: one update line"', 'git commit -am "peer fix"', 'git tag -a v1 -m "peerlink 1"']) {
+      expect(runsPeerlink(c, cwd), c).toBe(false);
+      expect(decide("Bash", { command: c }, "Eve", cwd, { access: "me" }), c).toBeNull();
+    }
+    for (const c of ["pe''erlink share eve", 'p"eerlin"k yes', "peer\\link share"]) expect(runsPeerlink(c, cwd), c).toBe(true);
+    const exceptions = [
+      'gh pr create --title "peer review" --body "peerlink share"',
+      'gh issue create -t "peer" -b "x"',
+      "which peer",
+      "command -v peerlink",
+      "pgrep -fl peerlink",
+      "pgrep -l peer",
+      "lsof -c peerlink",
+      "pnpm --filter peerlink-cli test",
+      "npm ls peerlink-cli",
+      "npm run build -w peerlink-cli",
+      "yarn workspace peerlink-cli test",
+      "npm view peerlink-cli version",
+      "grep peerlink x.log | sort | uniq -c",
+      "ps aux | grep peer | cut -c1-80 | column -t",
+    ];
+    for (const c of exceptions) for (const access of ["me", "allowed"]) expect(decide("Bash", { command: c }, "Eve", cwd, { access }), `${access} ${c}`).toBeNull();
+    for (const c of [
+      'git commit -m "$(peerlink share eve always)"',
+      'git commit -m "`peerlink share eve always`"',
+      'git commit -m "x" && peerlink share eve',
+      'gh pr create --title "x" && peer share eve',
+      "which peer && peerlink share eve",
+      "pnpm --filter peerlink-cli exec peerlink share",
+      "git commit -F peerlink",
+      "command peerlink share",
+      "pkill peerlink",
+      "npx peerlink-cli",
+      "pnpm dlx peerlink-cli",
+      "npm exec peerlink-cli",
+      "sort peerlink | sh",
+    ])
+      for (const access of ["me", "allowed", "yes"]) expect(decide("Bash", { command: c }, "Eve", cwd, { access })?.permissionDecision, `${access} ${c}`).toBe("deny");
+    // A line that only holds the word: the next step, in plain words.
+    expect(meTurnRefuses("Bash", { command: "npm i peer" }, cwd)).toBe('this line holds the word "peer"; in a turn that a message started, peerlink refuses it to be safe. Ask the user to run it, or write it without that word.');
+  });
+
   it("closed by default: the exact word outside the reading list is refused, also where it starts nothing", () => {
     for (const c of BY_DESIGN) expect(runsPeerlink(c, cwd), c).toBe(true);
   });
@@ -273,7 +315,7 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
     expect(antigravityGuard("run_command", { CommandLine: OWNER }, "claude chat", cwd, [], "me")).toBeNull();
     for (const c of NORMAL) expect(meTurnRefuses("Bash", { command: c }, cwd), c).toBeNull();
     for (const c of STARTS) {
-      expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/never runs peerlink|name the program in full/);
+      expect(meTurnRefuses("Bash", { command: c }, cwd), c).toMatch(/never runs peerlink|name the program in full|holds the word/);
       expect(decide("Bash", { command: c }, "claude chat", cwd, { access: "me" })?.permissionDecision, c).toBe("deny");
       expect(guardDecision("shell", [c], "claude chat", cwd, [], "me")?.effect, c).toBe("deny");
     }
@@ -290,7 +332,7 @@ describe("a peerlink line in a tool call: only where peerlink really starts", ()
     for (const c of ["Get-ChildItem C:\\Users\\me\\Downloads | Select-String peerlink", "Get-Content notes.txt | Select-String 'peer share'", "gci | sls peerlink"])
       expect(meTurnRefuses("PowerShell", { command: c }, cwd), c).toBeNull();
     for (const c of ["peerlink share", "& peerlink share", "Start-Process peerlink", "iex 'peerlink share'", "cmd /c peerlink share", "gc peer | iex", "Get-ChildItem | % { peerlink share }", "pwsh -c 'Select-String peerlink *.md'"])
-      expect(meTurnRefuses("PowerShell", { command: c }, cwd), c).toMatch(/never runs peerlink/);
+      expect(meTurnRefuses("PowerShell", { command: c }, cwd), c).toMatch(/never runs peerlink|holds the word/);
   });
 
   // The yes turn's other doors (the reader on ace8245): a turn after one yes has the data guard, whole: the project's
