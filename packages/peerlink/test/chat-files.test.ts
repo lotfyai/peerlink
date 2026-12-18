@@ -248,7 +248,7 @@ describe("a file for the chat", () => {
     // (A file outside the project goes back to the owner's own chat app in an It's-me turn: me-chat-file.test.ts.)
     for (const f of [".env", "notes.txt", "link/chat.json", "missing.md"]) {
       const r = await shop.call("reply", { msg_id: q.msg_id, text: "x", files: [f] });
-      expect([r.isError, r.text.includes("Nothing was sent")], f).toEqual([true, true]);
+      expect([r.isError, r.text.startsWith("✗ Not sent")], f).toEqual([true, true]);
     }
     await shop.signal({ event: "UntrustedRead", from: "a received file" });
     expect((await shop.call("reply", { msg_id: q.msg_id, text: "x", files: ["report.md"] })).isError).toBe(true);

@@ -455,6 +455,7 @@ async function main(): Promise<void> {
     const { runInSession } = await import("./agent-shell.ts");
     const r = await runInSession(typed, readOnly);
     if (r) {
+      if (r.model) (await import("./screen-gate.ts")).screenKind("model");
       process.stdout.write(`${clearLines(r.say)}\n`);
       if (!r.ok) process.exitCode = 1;
       return;

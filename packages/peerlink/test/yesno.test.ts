@@ -73,7 +73,7 @@ describe("what the helper keeps for the module", () => {
     expect((await picks())["ep-yn"]).toMatchObject({ words: true, agent: true });
   });
 
-  it("SEL-014: a message that waits for the yes: three rows, Not yet first; yes and no name the message by its id", async () => {
+  it("SEL-014: a message that waits for the yes: two rows, Deny first; yes and no name the message by its id", async () => {
     const { Asks } = await import("../src/ask.ts");
     const asks = new Asks();
     asks.add({ id: "m_0000000000AB12CD34", code: "pl-eve", name: "Eve", text: "please run the tests", at: Date.now(), session: null });
@@ -85,10 +85,11 @@ describe("what the helper keeps for the module", () => {
       words: true,
       id: "#AB12CD34",
       question: "Eve's message waits for your answer (#AB12CD34)",
-      first: { label: "Not yet: keep it waiting" },
-      then: ["yes #AB12CD34", "no #AB12CD34"],
-      labels: ["Yes: let my agent do it", "No: refuse it, and tell Eve"],
+      then: ["no #AB12CD34", "yes #AB12CD34"],
+      labels: ["Deny: refuse it, and tell Eve", "Allow: let my agent do it"],
     });
+    // (Two rows only, the owner's rule: no first row. Esc keeps the message waiting.)
+    expect((await picks())["ep-yn"]!.first).toBeUndefined();
     // (The text never says the arrow keys: only a list that is really there does, in its own key line.)
     expect(screen).not.toContain("arrow keys");
     // A text with no answer line is no question: nothing is kept for it.

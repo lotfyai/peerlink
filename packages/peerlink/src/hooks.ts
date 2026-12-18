@@ -167,7 +167,7 @@ export function checkAllowedCommands(list: unknown): string[] {
   for (const raw of list) {
     const c = typeof raw === "string" ? raw.trim() : "";
     if (!c || c.length > 200) throw new UserError("allowed_commands: each command must have 1 to 200 characters.");
-    if (/[\r\n\0*?[\]{}$`]/.test(c)) throw new UserError(`allowed_commands: "${c.slice(0, 24)}" has a wildcard, a variable or a break. Write each command exactly as it runs, for example: npm test`);
+    if (/[\r\n\0*?[\]{}$`]/.test(c)) throw new UserError(`allowed_commands: "${c.slice(0, 24)}" is not exact\n\n  No wildcard, variable or break: write it as it runs, for example: npm test`);
     if (!out.includes(c)) out.push(c);
   }
   return out;

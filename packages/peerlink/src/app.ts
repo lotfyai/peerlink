@@ -145,6 +145,11 @@ const fileNotSent = (why: string): string => answer(failed("Not sent"), { notes:
 const heldFile = (name: string, held: string): string => answer(failed(`Not sent: no file goes to ${name} now`), { notes: [`${capital(held)}. Send the text alone.`] });
 /** An answer to a message that came from the terminal: nothing goes back there. */
 const fromTerminal = (): string => answer(failed("Not sent: this message came from your terminal"), { notes: ["A terminal cannot receive messages. Show the answer here, in this session."] });
+/** When the count of the day starts again: "00:00 UTC" (the server says it as an ISO time). */
+const resetTime = (at: unknown): string => {
+  const d = typeof at === "string" && /^\d{4}-\d\d-\d\dT/.test(at) ? new Date(at) : null;
+  return d && !Number.isNaN(d.getTime()) ? `${d.toISOString().slice(11, 16)} UTC` : typeof at === "string" && at ? at : "00:00 UTC";
+};
 /** A file outside this session's project, in a turn that somebody else's text started: only the person sends it. */
 const outsideFile = (p: string, cwd: string): string =>
   answer(failed(`Not sent: ${path.basename(p)} is outside this project`), { notes: [{ disk: "This session is at the top of a disk, so only the user can send files.", home: "This session is in the home folder, so only the user can send files." }[noProject(cwd) as string] ?? "Only the user can send it, in a message of their own."] });
@@ -2395,7 +2400,7 @@ export class PeerApp {
       const r = (await this.requireConn().request("file_offer", { n: paths.length, dry: true }, 20_000)) as { left?: unknown; resets?: unknown };
       const left = typeof r?.left === "number" ? r.left : Infinity;
       if (paths.length > left)
-        throw new UserError(left <= 0 ? `Nothing was sent: you sent the most files for today. The count starts again at ${String(r.resets ?? "00:00 UTC")}.` : `Nothing was sent: you can send ${left} more ${left === 1 ? "file" : "files"} today, and this message has ${paths.length}.`);
+        throw new UserError(left <= 0 ? `Nothing was sent: you sent the most files for today. The count starts again at ${resetTime(r.resets)}.` : `Nothing was sent: you can send ${left} more ${left === 1 ? "file" : "files"} today, and this message has ${paths.length}.`);
     }
     // One file at a time: read, checked, encrypted into the outbox, and not held in memory. One that is refused stops the
     // whole message: nothing goes, and the copies of the others go too.
@@ -2544,7 +2549,8 @@ export class PeerApp {
       sent_files: files.flatMap((f, i) => (f.path ? [{ path: f.path, sha256: manifests[i]!.sha256 }] : [])),
       // (The session is named: peerlink can have chosen it, and a wrong one is seen at once.)
       say: answer(done(`Sent to ${where}`), {
-        notes: [withLine, r.status === "queued" ? "It arrives when that session is open." : notes[0] ? `${notes[0]}.` : null],
+        // (One line: that it waits, else what the person must know about a file, else what went.)
+        notes: [r.status === "queued" ? "It arrives when that session is open." : notes[0] ? `${notes[0]}.` : withLine],
       }),
       msg_id: env.id,
     };
@@ -5055,7 +5061,7 @@ export class PeerApp {
   async confirmSend(confirmId: string): Promise<Record<string, unknown>> {
     this.assertUserTurn("confirm_send");
     // (As a question that timed out: the agent reads why, and asks again if it is still wanted.)
-    if (this.endedByLine.has(confirmId)) throw new UserError("That question ended: the user typed other lines after it, so nothing was changed. If it is still wanted, ask again.");
+    if (this.endedByLine.has(confirmId)) throw new UserError("That question ended: the user typed other lines after it, so nothing was changed. Ask again.");
     // Not answered yet: the question stays open for the user's own yes.
     const said = this.saidYes(confirmId);
     // (Short lines: a question of several lines keeps its own breaks.)
@@ -5073,7 +5079,7 @@ export class PeerApp {
     const p = this.pending.get(confirmId);
     if (!p || questionOver(p)) {
       this.pending.delete(confirmId);
-      throw new UserError("Unknown or expired confirm_id (they last 10 minutes). Call send_message again. Nothing was sent.");
+      throw new UserError("Unknown or expired confirm_id. Call send_message again. Nothing was sent.");
     }
     const c = await this.contactOf(p.code, p.session).then((x) => (x?.blocked ? undefined : x));
     if (said === false) {
@@ -5163,7 +5169,7 @@ export class PeerApp {
     if (sn.replace(/\D/g, "") !== String(safetyNumber).replace(/\D/g, "")) {
       throw new UserError(forModel(`That is not the new safety number of ${label(c)}. Sending stays blocked. The number to compare is: ${sn}.`));
     }
-    if (!asked) return this.needsYes(`Does ${c.name} see this same number?\n  ${sn}\nCompare by phone or in person. Then messages go to the new keys.`, [sn], () => this.confirmSafetyNumber(contactId, safetyNumber, true));
+    if (!asked) return this.needsYes(`Does ${c.name} see this same number?\nCompare by phone or in person. Then messages go to the new keys.\n  ${sn}`, [sn], () => this.confirmSafetyNumber(contactId, safetyNumber, true));
     await updateContacts((l) => {
       const x = l.find((y) => isPerson(y, c.code));
       if (!x) return;

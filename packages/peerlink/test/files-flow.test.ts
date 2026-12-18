@@ -126,7 +126,7 @@ describe("files between contacts", () => {
 
   it("a photo arrives byte for byte, with its camera data (rotation and HDR data are in there), and the sender is told", async () => {
     const r = await yes(aliApp, "message sara: @photo.jpg");
-    expect(r.data.say).toContain("photo.jpg keeps its camera data, which can hold the place of the photo: it goes exactly as it is.");
+    expect(r.data.say).toMatch(/^✓ Sent to \S+\n\n  photo\.jpg goes with its camera data, which can show where it was taken\.$/);
     const row = await until(async () => (await filesIn(sara)).find((f) => f.name === "photo.jpg"), (f) => f?.state === "downloaded");
     const bytes = await fs.readFile(String(row!.path));
     const original = await fs.readFile(path.join(projectOf(ali, "ali-app"), "photo.jpg"));
@@ -214,7 +214,7 @@ describe("files between contacts", () => {
     // The test relay allows 9 files a day: send until one is refused.
     let r = await yes(aliApp, "message sara/payments: @notes.md");
     for (let i = 0; i < 9 && !r.isError; i++) r = await yes(aliApp, "message sara/payments: @notes.md");
-    expect(r.text).toMatch(/You sent the most files for today\. The count starts again at \d{4}-\d\d-\d\dT00:00:00\.000Z/);
+    expect(r.text).toMatch(/You sent the most files for today\. The count starts again at 00:00 UTC\./);
     expect(private_.events.filter((e) => e.meta.kind === "peer")).toEqual([]);
   }, 90_000);
 });

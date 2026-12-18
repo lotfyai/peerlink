@@ -261,7 +261,13 @@ describe("folders, updates and the peerlink command", () => {
     await fs.writeFile(path.join(run, `h-${session.pid}.json`), JSON.stringify({ pid: session.pid, cwd: tmp }));
     const r = await cli(["setup"], env);
     expect(r.code, r.out).toBe(0);
-    expect((await fs.readdir(apps)).sort()).toEqual(["0.2.4", VERSION].sort());
+    // (An old copy is renamed to .trash-* at once and deleted by a program of its own after setup: install.ts.)
+    const versions = async (): Promise<string[]> => {
+      const t0 = Date.now();
+      while ((await fs.readdir(apps)).some((d) => d.startsWith(".trash-")) && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 100));
+      return (await fs.readdir(apps)).sort();
+    };
+    expect(await versions()).toEqual(["0.2.4", VERSION].sort());
     expect((await identity(env)).code).toBe(before.code);
     expect(existsSync(profile)).toBe(false);
     expect(await fs.readFile(path.join(env.PEERLINK_BIN_DIR, "peerlink"), "utf8")).toContain(`APP='${path.join(apps, VERSION)}'`);
@@ -269,7 +275,7 @@ describe("folders, updates and the peerlink command", () => {
     session.kill("SIGKILL");
     await gone;
     expect((await cli(["setup"], env)).code).toBe(0);
-    expect(await fs.readdir(apps)).toEqual([VERSION]);
+    expect(await versions()).toEqual([VERSION]);
     // An older version over a newer one: allowed, and said.
     await fs.writeFile(path.join(env.PEERLINK_HOME, "install.json"), JSON.stringify({ ...(await read(path.join(env.PEERLINK_HOME, "install.json"))), version: "99.0.0-rc.1" }));
     expect((await cli(["setup"], env)).out).toContain(`This computer had peerlink 99.0.0-rc.1. Setup installed the older ${VERSION}. For the newest version, run: npx -y peerlink-cli@next setup\n`);

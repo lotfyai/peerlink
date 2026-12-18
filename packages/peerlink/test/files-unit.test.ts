@@ -154,7 +154,7 @@ describe("names and metadata", () => {
     await fs.writeFile(photo, jpeg);
     const f = await prepareFile(photo, MAX, dir);
     expect(Buffer.from(f.bytes).equals(jpeg)).toBe(true);
-    expect(f.notes).toEqual(["photo.jpg keeps its camera data, which can hold the place of the photo: it goes exactly as it is"]);
+    expect(f.notes).toEqual(["photo.jpg goes with its camera data, which can show where it was taken"]);
     // PNG with an eXIf chunk, and one with none.
     const chunk = (type: string, data: Buffer) => {
       const len = Buffer.alloc(4);

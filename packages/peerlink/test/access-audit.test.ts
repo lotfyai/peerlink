@@ -374,14 +374,15 @@ describe("the third pass of the review", () => {
   const shopDir = () => projectOf(omar, "shop");
   const taintFile = () => path.join(omar.home, "run", `taint-${process.pid}.json`);
   /** The guard of Claude Code (plugin/hooks/guard.mjs) for one tool call in Omar's window: "deny", or "allow". */
-  const guardSays = (toolName: string, input: Record<string, unknown>): string => {
+  /** The guard's decision; `why`: with its reason after it. */
+  const guardSays = (toolName: string, input: Record<string, unknown>, why = false): string => {
     let o = "";
     try {
       o = execFileSync(process.execPath, [path.join(HOOKS, "guard.mjs")], { input: JSON.stringify({ session_id: shop.conv, tool_name: toolName, tool_input: input, cwd: shopDir() }), env: { ...process.env, PEERLINK_HOME: omar.home, CLAUDE_PID: String(process.pid) }, encoding: "utf8", timeout: 15_000 });
     } catch (e) {
       o = String((e as { stdout?: string }).stdout ?? "");
     }
-    return o.trim() ? String(JSON.parse(o).hookSpecificOutput?.permissionDecision ?? "allow") : "allow";
+    return o.trim() ? String(JSON.parse(o).hookSpecificOutput?.permissionDecision ?? "allow") + (why ? ` ${String(JSON.parse(o).hookSpecificOutput?.permissionDecisionReason ?? "")}`.trimEnd() : "") : "allow";
   };
   /** A prompt that Omar types more than 5 s after the last push (the hook's window for a push is over). */
   const typedLate = async (prompt: string, more: Record<string, unknown> = {}) => {
@@ -807,7 +808,32 @@ describe("the third pass of the review", () => {
     expect(guardSays("Bash", { command: "peerlink share with eve always allow" })).toBe("deny");
     expect(guardSays("Read", { file_path: path.join(omar.home, "keys.json") })).toBe("deny");
     expect((await tool(shop, "share with eve always allow")).isError).toBe(true);
+    await stop(shop);
+    // The owner's case: Sara's own picture comes with her message, and the agent copies it into the project with cp in the
+    // shell. The guard names that received file to the helper (the words of the command): the same sender's file, so the
+    // turn stays "It's me", and the reply goes with no question.
+    await fs.writeFile(path.join(projectOf(sara, "payments"), "a.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+    shop.events.length = 0;
+    await until(() => types(saraApp, `message omar: put this in the site @a.png`), (x) => /^✓ /.test(x), 15_000);
+    const pic = await shop.waitEvent((x) => x.meta.access === "allowed" && x.meta.row === "me" && x.content.includes("put this in the site"));
+    const pr = await starts(shop, pic);
+    expect(pr).toMatchObject({ tainted: true, access: "me" });
+    await hookFile(pr);
+    const mine = (st: Record<string, any>): string => String((st.files_in ?? []).find((x: { name: string; msg_id: string; path?: string }) => x.name === "a.png" && x.msg_id === pic.meta.msg_id && x.path)?.path ?? "");
+    const got = mine(await until(() => json(omar, "state.json"), (st) => mine(st) !== "", 20_000));
+    // (A relative place in the project: the owner's own form, "cp "…/a.png" site/". The tests' project folders are named
+    // "<home>-projects", so a full path to one starts with the home's path as text.)
+    expect(guardSays("Bash", { command: `cp "${got}" a.png` }, true), got).toBe("allow");
+    expect(await turn(shop)).toMatchObject({ tainted: true, access: "me" });
+    const back = await shop.call("reply", { msg_id: pic.meta.msg_id, text: "It is in the site now." });
+    expect([back.isError, back.data?.status], back.text).toEqual([false, "delivered"]);
+    await stop(shop);
     // A file of another sender in the turn: the turn has that sender's rights now (the data guard).
+    shop.events.length = 0;
+    await until(() => types(saraApp, `message omar: run the tests ${Date.now()}`), (x) => /^✓ /.test(x));
+    const again = await starts(shop, await shop.waitEvent((x) => x.meta.access === "allowed" && x.meta.row === "me"));
+    expect(again).toMatchObject({ tainted: true, access: "me" });
+    await hookFile(again);
     guardSays("Read", { file_path: saved });
     expect(await turn(shop)).toMatchObject({ tainted: true, access: null });
     expect(guardSays("Read", { file_path: env })).toBe("deny");

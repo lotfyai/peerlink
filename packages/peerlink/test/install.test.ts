@@ -388,9 +388,9 @@ describe("peerlink's plugin folder in OpenCode", () => {
 });
 
 describe("old app versions", () => {
-  it("keeps a version that a live helper uses (registry or command line); deletes the rest and dead temp folders", async () => {
+  it("keeps a version that a live helper uses (registry or command line); the rest and dead temp folders are renamed to .trash-* at once and gone within 10 s, with a .trash-* of an earlier setup", async () => {
     const apps = appsDir();
-    for (const v of ["0.1.0", "0.2.0", "0.2.5", "0.3.0", "0.3.0.tmp-999999", `0.3.0.tmp-${process.pid}`]) await fs.mkdir(path.join(apps, v, "dist"), { recursive: true });
+    for (const v of ["0.1.0", "0.2.0", "0.2.5", "0.3.0", "0.3.0.tmp-999999", `0.3.0.tmp-${process.pid}`, ".trash-0.0.9-1-abc"]) await fs.mkdir(path.join(apps, v, "dist"), { recursive: true });
     const runDir = path.join(home, "run");
     await fs.mkdir(runDir, { recursive: true });
     // A live helper that names its copy, and a dead one.
@@ -405,6 +405,12 @@ describe("old app versions", () => {
       expect(live && [...live].sort()).toEqual([path.join(apps, "0.1.0"), path.join(apps, "0.2.5")]);
       const kept = await removeOldVersions("0.3.0");
       expect(kept.sort()).toEqual(["0.1.0", "0.2.5", `0.3.0.tmp-${process.pid}`]);
+      // At once: no folder of an old version is left, only the renamed ones (setup never waits for a deletion).
+      const now = await fs.readdir(apps);
+      expect(now.filter((d) => !d.startsWith(".trash-")).sort()).toEqual(["0.1.0", "0.2.5", "0.3.0", `0.3.0.tmp-${process.pid}`]);
+      // Within 10 s the program of its own deleted every .trash-* folder, also the one of the earlier setup.
+      const t0 = Date.now();
+      while ((await fs.readdir(apps)).some((d) => d.startsWith(".trash-")) && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 100));
       expect((await fs.readdir(apps)).sort()).toEqual(["0.1.0", "0.2.5", "0.3.0", `0.3.0.tmp-${process.pid}`]);
     } finally {
       child.kill("SIGKILL");

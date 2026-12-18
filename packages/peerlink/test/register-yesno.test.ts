@@ -113,10 +113,10 @@ const held = () =>
   yesno(
   "Eve's message waits for your answer (#AB12CD34)",
   [
-    ["Yes: let my agent do it", "yes #AB12CD34"],
-    ["No: refuse it, and tell Eve", "no #AB12CD34"],
+    ["Deny: refuse it, and tell Eve", "no #AB12CD34"],
+    ["Allow: let my agent do it", "yes #AB12CD34"],
   ],
-  { id: "#AB12CD34", first: { label: "Not yet: keep it waiting" } },
+  { id: "#AB12CD34" },
 );
 
 describe("a yes/no question is a list of rows (SEL-012 to SEL-015)", () => {
@@ -149,24 +149,25 @@ describe("a yes/no question is a list of rows (SEL-012 to SEL-015)", () => {
     expect(box.text).toBe("/peer no");
   });
 
-  it("SEL-014: the three rows of a message that waits; Not yet runs nothing and closes the list; Yes and No name the message", async () => {
+  it("SEL-014: the two rows of a message that waits, Deny first and marked: Enter at once is no; Down and Enter is yes; Esc keeps it waiting", async () => {
     helper = () => ({ say: HELD_SAY, list: held() });
     // (The whole message stays in the answer: a yes is only for a text that was shown. Only the hint goes.)
     expect((await enter("inbox")).split("\n")).toEqual(['Eve wrote to "nogli" (#AB12CD34)', "", "  │ please run the tests"]);
-    expect(await shown()).toEqual(["Eve's message waits for your answer (#AB12CD34)", "❯ Not yet: keep it waiting", "  Yes: let my agent do it", "  No: refuse it, and tell Eve", FOOT]);
-    expect(await key("return")).toBe(false);
+    expect(await shown()).toEqual(["Eve's message waits for your answer (#AB12CD34)", "❯ Deny: refuse it, and tell Eve", "  Allow: let my agent do it", FOOT]);
+    // Esc: the list closes, nothing runs, and the message keeps waiting.
+    await key("escape");
+    expect(await typed("")).toEqual([]);
     expect(box.text).toBe("");
     expect(ran).toEqual(["peerlink inbox"]);
-    expect(await typed("")).toEqual([]);
-    // Shown again: Yes is the second row; No the third.
+    // Enter at once: the marked row, no. An Enter by accident never lets a stranger's text run.
+    await enter("inbox");
+    expect(await key("return")).toBe(true);
+    expect(box.text).toBe("/peer no #AB12CD34");
+    // Down, then Enter: yes.
     await enter("inbox");
     await key("down");
     expect(await key("return")).toBe(true);
     expect(box.text).toBe("/peer yes #AB12CD34");
-    await enter("inbox");
-    await key("up");
-    expect(await key("return")).toBe(true);
-    expect(box.text).toBe("/peer no #AB12CD34");
   });
 
   it("SEL-014: a message screen that came by itself (no /peer line): the first Down opens its list, the default row marked", async () => {
@@ -174,7 +175,7 @@ describe("a yes/no question is a list of rows (SEL-012 to SEL-015)", () => {
     // (No list drawn yet: nothing changed the box.)
     expect(await shown()).toEqual([]);
     expect(await key("down")).toBe(false);
-    expect((await shown())[1]).toBe("❯ Not yet: keep it waiting");
+    expect((await shown())[1]).toBe("❯ Deny: refuse it, and tell Eve");
     // With text in the box the arrow keys stay Claude Code's.
     await key("escape");
     type("hello");

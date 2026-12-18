@@ -35,6 +35,8 @@ export function forModel(text: string): string {
   if (ON()) for (const s of text.split(/(?<=[.!?])\s+|\n/)) if (s.trim().length > 30) forAgent.add(s.trim());
   return text;
 }
+/** Does this text hold a sentence for the agent only (forModel)? Only in the tests' build; another process takes the mark. */
+export const holdsForModel = (text: string): boolean => Boolean(ON()) && [...forAgent].some((s) => text.includes(s));
 const plain = (t: string): string => t.replace(/(?:\/peer|\$peerlink) /g, "peerlink ").trim();
 
 function write(origin: string, kind: ScreenKind | undefined, text: string, why: string[]): void {
@@ -79,8 +81,15 @@ export function watchOutput(where: string, kindOf: () => ScreenKind | undefined)
     return (write as (...a: unknown[]) => boolean)(chunk, ...more);
   }) as typeof process.stdout.write;
   process.on("exit", () => {
-    // (A spinner writes its line again after a "\r": only what stays on the screen counts.)
-    const shownNow = out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n").map((l) => l.split("\r").pop() ?? "").join("\n").trim();
+    // (A spinner writes its line again after a "\r", and a list of the terminal draws itself again over its old lines
+    // (ui.ts: "up n lines, clear down"): only what stays on the screen counts.)
+    let t = out;
+    for (let m = /\x1b\[(\d+)A\r?\x1b\[J/.exec(t); m; m = /\x1b\[(\d+)A\r?\x1b\[J/.exec(t)) {
+      const lines = t.slice(0, m.index).split("\n");
+      const kept = lines.slice(0, Math.max(0, lines.length - 1 - Number(m[1])));
+      t = `${kept.length ? `${kept.join("\n")}\n` : ""}${t.slice(m.index + m[0].length)}`;
+    }
+    const shownNow = t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n").map((l) => l.split("\r").pop() ?? "").join("\n").trim();
     if (shownNow) screen(shownNow, where, kindOf());
   });
 }

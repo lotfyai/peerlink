@@ -21,10 +21,13 @@ const cols = (s) => [...s].length;
  */
 export const isRow = (l) =>
   /^ {4,}\S/.test(l) || /^\s*(?:❯\s*)?\d{1,3}(?:\s{2}|\. )\S/.test(l) || /^ {0,2}[^ :][^:]{0,40}:(?: {3,}\S.*)?$/.test(l) || /^ {0,2}\S.*:$/.test(l) || /^\s+(?:\S+ ){0,2}https?:\/\/\S+$/.test(l) || /^\s*(?:│|> )/.test(l);
-/** A next step: what it does, then the exact line to type ("To stop it: peerlink unshare sara"), or the line alone. */
+/**
+ * A next step: what it does, then the exact line to type ("To stop it: peerlink unshare sara", "Type its number: peerlink
+ * 2"), or the line alone.
+ */
 export const isStep = (l) => {
   const t = l.trim();
-  return /(?:: |\btype |\b[Rr]un )(?:\/peer\b|\$peerlink\b|peerlink [a-z<#]|npx )/.test(t) || /^To [^:]{1,60}: \S/.test(t) || (/^(?:\/peer|\$peerlink|peerlink|npx -y) \S/.test(t) && !/[.!?]$/.test(t));
+  return /(?:: |\btype |\b[Rr]un )(?:\/peer\b|\$peerlink\b|peerlink [a-z<#\d]|npx )/.test(t) || /^To [^:]{1,60}: \S/.test(t) || (/^(?:\/peer|\$peerlink|peerlink|npx -y) \S/.test(t) && !/[.!?]$/.test(t));
 };
 
 /** "Sara shared "payments" with you. To write: peerlink message ...": one line that holds the result and its step. */

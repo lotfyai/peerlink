@@ -249,7 +249,7 @@ export async function prepareFile(p: string, maxBytes: number, cwd = process.cwd
     const hit = findSecretPattern(metadataText(bytes, type));
     if (hit) throw new FileRefused(`${name} has what looks like a secret (${hit.kind}) in its hidden data (comments, author or keywords); remove it there first`);
   }
-  if (kind === "image" && carriesCameraData(bytes, type)) notes.push(`${name} keeps its camera data, which can hold the place of the photo: it goes exactly as it is`);
+  if (kind === "image" && carriesCameraData(bytes, type)) notes.push(`${name} goes with its camera data, which can show where it was taken`);
   return { name, kind, type, bytes, notes, path: abs };
 }
 

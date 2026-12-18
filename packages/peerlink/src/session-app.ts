@@ -1,5 +1,5 @@
 // Presence, receipts and the hook bridge on top of PeerApp.
-import { forModel } from "./screen-gate.ts";
+import { forModel, holdsForModel } from "./screen-gate.ts";
 import { agentPpid, windowPid } from "./parent.ts";
 import { TEST_BUILD } from "./test-build.ts";
 import { PREFIXED_COMMAND, PRIVATE_LINE, ROOT, clearLines, lastTurnStopped, processInfo, rootHere, shown, withoutScreen } from "../../../plugin/hooks/lib.mjs";
@@ -809,7 +809,7 @@ export class SessionApp extends PeerApp {
   async reachLine(): Promise<string | null> {
     const r = await this.reach();
     // (At a start every sender is asked first: a strong row ended with the session before.)
-    const people = r.shared_with.length ? `this session is shared with ${and(r.shared_with, 5)}. You are asked first. To stop it: peerlink unshare` : null;
+    const people = r.shared_with.length ? `this session is shared with ${and(r.shared_with, 5)} (Ask first). To stop it: peerlink unshare` : null;
     return [people, r.mcp, ...(r.news ?? []).map((l) => l.replace(/\.$/, ""))].filter(Boolean).join(". ") || null;
   }
 
@@ -3179,7 +3179,8 @@ export class SessionApp extends PeerApp {
           .finally(() => (this.hookLine = null));
       case "ShellCommand":
         if (this.away) return { ok: false, say: ASLEEP };
-        return this.runFromShell(hookArgs(s));
+        // (A text for the agent only, made here: the terminal that prints it checks it as one: screen-gate.ts.)
+        return this.runFromShell(hookArgs(s)).then((r) => (holdsForModel(r.say) ? { ...r, model: true } : r));
       case "UntrustedRead": {
         this.toolSignal();
         // The agent's guard saw a read of a received file: the rest of the turn is guarded. When the guard names the file,

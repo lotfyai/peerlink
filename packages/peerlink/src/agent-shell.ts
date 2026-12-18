@@ -208,7 +208,7 @@ const NAMES: Record<ShellAgent, string> = { claude: "Claude Code", codex: "Codex
  * Run `words` (after the word peerlink) in the session around this shell. null: no agent is around it, or a command that
  * only reads runs as in any terminal (`reads`). ok: it was done, or asks the person.
  */
-export async function runInSession(words: string, reads: boolean): Promise<{ say: string; ok: boolean } | null> {
+export async function runInSession(words: string, reads: boolean): Promise<{ say: string; ok: boolean; model?: boolean } | null> {
   const a = agentAbove() ?? (await namedSession());
   if (!a) return null;
   const here = `peerlink ${words.split("\n")[0]!.slice(0, 120)}`;
@@ -229,7 +229,7 @@ export async function runInSession(words: string, reads: boolean): Promise<{ say
     msg = { event: "ShellCommand", args_file: name };
   }
   const r = await askHelper(h.sock, msg, 100_000);
-  if (typeof r?.say === "string") return { say: r.say, ok: r.ok === true };
+  if (typeof r?.say === "string") return { say: r.say, ok: r.ok === true, ...(r.model === true ? { model: true } : {}) };
   // Codex can keep its shell away from everything outside the project.
   return { ok: false, say: `peerlink did not answer this shell. Maybe nothing was done.\nIn the chat box, type: ${/^(?:message|reply|send|file)\b/i.test(words) ? "peerlink status" : here}` };
 }
