@@ -761,7 +761,7 @@ describe("the documents", () => {
       "**The operator:** with the secret key of the server, the operator can test if a domain or an address that the operator guesses is in the table. A stolen database without the key shows no domain and no address. An alert about a paused org names its domain.",
       // F-O05: the log.
       "the Worker's log never holds a domain, an address or a code: when no operator gets the alert, the log names the keyed id of the org only.",
-      "**Removal:** `peerlink org leave` and `peerlink uninstall` delete the rows at once.",
+      "**Removal:** `/peer org leave` and `peerlink uninstall` (in a terminal) delete the rows at once.",
     ])
       expect(part, line).toContain(line);
   });
@@ -773,7 +773,7 @@ describe("the documents", () => {
     expect(text).toContain("No session, no message text, no mail address. A code that somebody learned works for a contact request later, as every code does.");
     expect(text).toContain("The person who runs the mail of a domain, and the new owner of a domain that was sold, can join as any address there and see the usernames in the list.");
     expect(text).toContain('it does not prove a real name: a username is the person\'s own choice ("sara-cfo" is possible)');
-    expect(text).toContain("An account stays in its org until the person leaves it (`peerlink org leave`) or deletes the account. Also after the person left the company.");
+    expect(text).toContain("An account stays in its org until the person leaves it (`/peer org leave`) or deletes the account. Also after the person left the company.");
     expect(text).toContain("The server gave these keys. One link that you send yourself checks them.");
     // ORG-211, said in the documents: a scheduled prompt in Codex can at most use up a try.
     expect(text).toContain("in Codex it can at most use up one of the 5 tries of a code, because only the reader of the mailbox knows the code");
