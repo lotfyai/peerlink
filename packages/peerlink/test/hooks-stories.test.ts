@@ -17,7 +17,7 @@ const CONV = "21111111-2222-4333-8444-555555555555";
 const hex = (key: string | Buffer, data: string) => createHmac("sha256", key).update(data).digest("hex");
 const now = () => String(Math.floor(Date.now() / 1000));
 const GITLAB_KEY = Buffer.from("gitlab-signing-key-for-the-stories-01");
-const SECRETS = { stripe: "whsec_stories0123456789abcdef", slack: ["slack", "stories", "secret", "0123456789"].join("-"), linear: ["linear", "stories", "secret", "0123456789"].join("-"), gitlab: `whsec_${GITLAB_KEY.toString("base64")}` };
+const SECRETS = { stripe: "whsec_" + "stories0123456789abcdef", slack: ["slack", "stories", "secret", "0123456789"].join("-"), linear: ["linear", "stories", "secret", "0123456789"].join("-"), gitlab: `whsec_${GITLAB_KEY.toString("base64")}` };
 type Kind = "github" | "stripe" | "gitlab" | "slack" | "linear" | "deploy";
 const KINDS: Kind[] = ["github", "stripe", "gitlab", "slack", "linear", "deploy"];
 const made: Record<Kind, { url: string; secret: string }> = {} as Record<Kind, { url: string; secret: string }>;

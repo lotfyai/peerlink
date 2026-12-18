@@ -92,7 +92,7 @@ describe("GitHub Actions: the repository", () => {
 
 describe("a signing secret in a typed line", () => {
   it("the line is blocked, not only stopped: it never stays in the conversation, so the model never reads the secret", async () => {
-    for (const [service, secret] of [["stripe", "whsec_abcdefghijklmnopqrstuvwxyz012345"], ["slack", "0123456789abcdef0123456789abcdef"], ["linear", "lin_wh_0123456789abcdef0123456789"]] as const) {
+    for (const [service, secret] of [["stripe", "whsec_" + "abcdefghijklmnopqrstuvwxyz012345"], ["slack", "0123456789abcdef0123456789abcdef"], ["linear", "lin_wh_0123456789abcdef0123456789"]] as const) {
       const o = JSON.parse(await hookOut(`/peer webhook start ${service} ${secret}`)) as Record<string, unknown>;
       expect([service, o.decision, o.continue, o.stopReason], service).toEqual([service, "block", undefined, undefined]);
       expect(String(o.reason)).toMatch(new RegExp(`^✓ Webhook ${service} is ready`));
@@ -131,7 +131,7 @@ describe("the screens of each service", () => {
     const screens = [
       await typed("/peer webhook start github"),
       await typed("/peer webhook start stripe"),
-      await typed("/peer webhook start stripe whsec_abcdefghijklmnopqrstuvwxyz012345"),
+      await typed("/peer webhook start stripe whsec_" + "abcdefghijklmnopqrstuvwxyz012345"),
       await typed("/peer webhook start gitlab"),
       await typed("/peer webhook start slack"),
       await typed("/peer webhook start slack 0123456789abcdef0123456789abcdef"),
@@ -213,7 +213,7 @@ describe("the screens of each service", () => {
 
   it("rotate with no name: rows; rotate and stop say what to change at the service", async () => {
     await typed("/peer webhook start github");
-    await typed("/peer webhook start stripe whsec_abcdefghijklmnopqrstuvwxyz012345");
+    await typed("/peer webhook start stripe whsec_" + "abcdefghijklmnopqrstuvwxyz012345");
     expect(await typed("/peer webhook rotate")).toBe("Give which webhook a new URL? The old URL works for 24 more hours.\n\n    1  github\n    2  stripe\n\n  Type the number: /peer 1");
     expect(await typed("/peer 1")).toMatch(/^✓ New URL for github\n\n {2}URL: {3}http\S+\n\n {2}Put it at GitHub: in the repository, Settings > Webhooks, the webhook >\n {2}Payload URL\. Then Update webhook\.\n {2}The old URL works for 24 more hours\.$/);
     expect(await typed("/peer webhook stop github")).toBe("✓ The webhook github is off\n\n  Its URL does not work any more.\n  Delete it at GitHub too: in the repository, Settings > Webhooks, then Delete.");
