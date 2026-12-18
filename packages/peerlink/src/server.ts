@@ -10,6 +10,7 @@ import type { SessionApp } from "./session-app.ts";
 import { RelayCallError } from "./relay-client.ts";
 import { DEFAULT_GITHUB_INSTRUCTION, createHook, forTheAgent, githubRepo, listHooks, revokeHook, rotateHook } from "./hooks.ts";
 import { acceptQuestion, runCommand, webhookQuestion } from "./command.ts";
+import { inWindow } from "./opencode-list.ts";
 import { endpointById } from "./endpoints.ts";
 import { isPerson, loadContacts, loadState } from "./store.ts";
 import { clearLines, shown } from "../../../plugin/hooks/lib.mjs";
@@ -239,7 +240,8 @@ export function createServer(getApp: () => SessionApp): McpServer {
     wrap(async (a: { args?: string; command?: string }, extra?: ToolExtra) => {
       app().markExposed();
       return forPerson(withProgress(app(), extra, async () => {
-        const r = await runCommand(app(), a.args ?? a.command ?? "");
+        // (OpenCode: a list that its window opens is not printed a second time: opencode-list.ts.)
+        const r = await inWindow(app(), await runCommand(app(), a.args ?? a.command ?? ""));
         // (The bar's strong rows, before the answer: a share or an unshare shows at the next draw.)
         await (app() as { afterCommand?: () => Promise<void> }).afterCommand?.();
         return r;

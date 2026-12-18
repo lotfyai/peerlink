@@ -49,7 +49,7 @@ export async function savePicks(session: string, rows: string[], byAgent = true)
 export function ownRows(rows: string[]): { own: true; labels: string[]; question: string } {
   const names = new Set<string>();
   const labels = rows.map((t) => {
-    if (/^not (?:now|yet)$/i.test(t.trim())) return "Not now: share nothing.";
+    if (/^not (?:now|yet)\b/i.test(t.trim())) return "Not now: share nothing.";
     const m = /^share\s+(.+)$/i.exec(t.trim());
     if (!m) return t;
     const said = rowWords(m[1]!);
