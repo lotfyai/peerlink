@@ -2009,6 +2009,13 @@ export class SessionApp extends PeerApp {
   taintTurn(from: string, hook: string | null, source: Source, kind: { access: TurnAccess; code: string | null } = { access: null, code: null }): void {
     // The line of a waiting message has no text of its sender: in the owner's own running turn it changes nothing.
     if (kind.access === "wait" && !this.turn.tainted && (this.status === "busy" || this.status === "waiting_permission")) return;
+    // A text that comes after the proof that the turn before has ended (endProven: each agent's proof, Esc, a new
+    // conversation) starts a turn of its own: the senders, the rights and `by` of the ended turn are gone (two chat
+    // questions back to back, two "Always allow" senders one after the other). A text that comes before that proof joins
+    // the turn that runs and lowers it, as always. (A turn that a text made after the proof is not that ended turn.)
+    if (this.turn.tainted && this.turnMadeAt < Math.max(this.turnStartAt, this.toolAt, this.endSeenAt) && this.endProven()) this.turn = cleanTurn();
+    this.sourceAt.set(JSON.stringify(source), ++this.eventNo);
+    if (this.sourceAt.size > 100) this.sourceAt.delete(this.sourceAt.keys().next().value!);
     // What the turn may do after this text joined it (access.ts: "allowed" holds for one sender only).
     const access = joinAccess(this.turn.tainted ? { access: this.turn.access, code: this.turn.by } : null, kind);
     // OpenCode's guard runs in its plugin, which keeps its own turn state: tell it too.
@@ -2019,6 +2026,7 @@ export class SessionApp extends PeerApp {
     if (!this.turn.tainted) {
       // Pushed into a running turn: that turn may have read files already.
       this.turn = { tainted: true, from: oneLine(from), exposed: this.status === "busy", asked: new Set(), hook, sources: [source], access, by: access === "allowed" || access === "me" || access === "yes" ? kind.code : null };
+      this.turnMadeAt = ++this.eventNo;
       return;
     }
     if (this.turn.hook !== hook) this.turn.hook = null;
@@ -2119,7 +2127,8 @@ export class SessionApp extends PeerApp {
       if (!this.turn.tainted || (!midTurn && over)) {
         // A new turn: exposure and the texts the user saw start fresh. Pushes this helper made count.
         const known = this.turn.tainted ? this.turn.hook : null;
-        const before = this.turn.tainted ? this.turn.sources : [];
+        // (Only texts that came after the agent's last Stop: an older one was in the turn that ended, as for `given`.)
+        const before = this.turn.tainted ? this.turn.sources.filter((x) => (this.sourceAt.get(JSON.stringify(x)) ?? 0) > this.stopAt) : [];
         // No message named (a notice, a push that the hook did not see): the data guard, never a strong row.
         // (`keep`: an adapter that names no message, right after this helper's own push: what the push set holds.)
         const kind = named.length ? join(null)! : keep && this.turn.tainted ? { access: this.turn.access, code: this.turn.by } : { access: null, code: null };
@@ -3045,6 +3054,9 @@ export class SessionApp extends PeerApp {
    * came, and when the last tool call came (toolSignal).
    */
   private eventNo = 0;
+  /** When a text made the turn object that is there now (taintTurn), and when each sender's text joined a turn. */
+  private turnMadeAt = 0;
+  private sourceAt = new Map<string, number>();
   private stopAt = 0;
   private toolAt = 0;
   /** When the last prompt came (a turn started or went on), and when the agent program last proved that a turn ended. */

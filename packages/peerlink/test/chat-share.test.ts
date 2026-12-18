@@ -85,7 +85,7 @@ async function answered(app: ChatApp, p: Peer, name: string, text: string, answe
     await ends(p);
     expect(await typed(p, "inbox")).toContain(`${e.meta.from_name} wrote to "${name}"`);
     p.events.length = 0;
-    expect(await typed(p, "yes")).toBe(`✓ You said yes to ${e.meta.from_name}\n\n  Your agent gets the message now, as your own prompt.`);
+    expect(await typed(p, "yes")).toBe(`✓ You said yes to ${e.meta.from_name}\n\n  Your agent gets the message now, as your own prompt.\n  Its commands wait for you.`);
     now = await p.waitEvent((x) => x.meta.chat_app === "true" && x.meta.access === "yes");
     expect(now.meta.msg_id).toBe(e.meta.msg_id);
   }
